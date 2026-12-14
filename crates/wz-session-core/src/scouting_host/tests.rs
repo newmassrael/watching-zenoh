@@ -72,6 +72,14 @@ fn a_scouting_locator_reads_zenoh_picos_keys_and_names_any_other() {
     assert_eq!(iface("udp/224.0.0.224:7446#"), Ok(None));
     assert_eq!(iface("udp/224.0.0.224:7446?#iface=lo"), Ok(Some("lo")));
     assert_eq!(iface("udp/224.0.0.224:7446#iface="), Err(NoInterface));
+    assert_eq!(
+        iface("udp/224.0.0.224:7446#iface=lo;iface="),
+        Err(NoInterface)
+    );
+    assert_eq!(
+        iface("udp/224.0.0.224:7446#iface=;iface=lo"),
+        Ok(Some("lo"))
+    );
     assert_eq!(iface("udp/224.0.0.224:7446#iface"), Err(NoValue("iface")));
     assert_eq!(
         iface("udp/224.0.0.224:7446#iface=lo;ttl=1"),

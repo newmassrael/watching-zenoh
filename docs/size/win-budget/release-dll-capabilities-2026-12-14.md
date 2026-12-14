@@ -16,15 +16,17 @@ overlap and do not add up.
 | cap-A | the four write doors, `publication-options` and what it implies | 9,363 | 3,311 |
 | cap-B | `link-history-gate`: the gate beside each walk that picks faces | 4,622 | 1,164 |
 | cap-E | `publication-targets`: a put to a set of nodes, and the judging of it | 11,526 | not read |
-| cap-C | `link-history-gate`: the publisher's own table of gates | 3,205 | 1,340 |
+| cap-C | `link-history-gate`: the publisher's own table of gates | 3,205 | 1,605 |
 | cap-F | `shared-key-ids`, `key-wire-forms`: the key's forms and the member's readers | 27,164 | 23,281 |
 
 Two steps both reach 768 of the bytes, so the aims do not add up either. They are read off
 the symbols: the bytes of the bodies a step deletes or makes one of, less what the one body it
 leaves holds. They were read in the form where the session's faces share one send lock; the
 release has since turned `face-send-places` on, which replaces bodies cap-B and cap-E name.
-cap-E was aimed for sending without the promises, which that form does not allow (section 2), so
-what it takes back is read when it lands.
+cap-E was aimed for sending without the promises, which that form does not allow (section 2). It
+took 812 bytes of the release DLL's image on the tree it landed on. cap-C and cap-F were measured
+together and not apart: 8,140 bytes of the image, 8,336 less of code and 196 more of constants,
+with the memory unmoved.
 
 ## 2. The steps
 
@@ -50,12 +52,16 @@ they are made under, and the send could be the ordinary one over the faces alrea
 send place for each face they do not: another thread's put takes the places between the two, and a
 put sent without its promises then finds no room, which `tests::put_targets` holds by making such a
 put there. The promises stay, and the walk of the faces that asks and the one that sends are one
-body, beside the retry's.
+body.
 
-**cap-C.** The gate of a publisher's link is a time, and it is kept on the face's record beside the
-node the link named rather than in a table of its own looked up by the node. What a program sees of
-a node with two links is held by tests written against the table first.
+**cap-C.** A publisher's gates and a subscriber's are rows of one kind of table, 8 of them in the one
+and 10 in the other, and the length was the type's, so the image held the rules of the table twice.
+The rules are written on the rows as a slice and both tables are judged by one body. What a program
+sees was unchanged by it. A second link to a node then closed the first as well, at both ends,
+and what the first carried meanwhile was lost: a publisher's gates have since been the links', and
+a subscriber's, which are the nodes', are left as they stand by a link that joins another.
 
 **cap-F.** The readers of the document's members that are lists of rows (`zext/key-ids`, the groups
-and the links of entities) read a row by a table of its members in one body, and the doors that
-name a key on a link go by one.
+and the links of entities) read a row by a table of its members in one body
+(`wz_session_core::json5_rows`), and a get's key, a filter's Interest and a liveliness
+subscriber's are named on a link by one door.

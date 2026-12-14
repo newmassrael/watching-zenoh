@@ -4342,7 +4342,7 @@ mod tests {
         let session = crate::open(peer(&endpoint, ""))
             .wait()
             .expect("a peer opens alone");
-        let retry = crate::sample::AdmissionRetry::new(2, 5).expect("a retry");
+        let retry = crate::sample::AdmissionRetry::new(2, 5_000).expect("a retry");
         decides(
             "put",
             session.put("lab/retry", "v").admission_retry(retry).wait(),

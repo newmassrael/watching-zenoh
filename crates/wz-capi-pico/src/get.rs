@@ -1534,34 +1534,51 @@ pub(crate) unsafe fn parameters_in<'a>(
     }
 }
 
-/// Where a get is asked from: a session, with the get's key, its options, the node it is
-/// addressed to (`zext_get`'s destination) or the code that refusal answers (`Ok(None)` for every
-/// `z_*` door) and the set of links it is limited to (`zext_get`'s links, [`DoorLinks::NONE`] for
-/// every other door), a querier, with the get's options, or the session a liveliness snapshot is
-/// asked on. The one difference between the get doors, which [`get_family`] reads.
+/// Where a get is asked from: a session, with the get's options, a querier, with the get's
+/// options, or the session a liveliness snapshot is asked on. The one difference between the get doors, which [`get_family`] reads.
 pub(crate) enum GetFrom {
     Session {
-        zs: *const z_loaned_session_t,
-        keyexpr: *const z_loaned_keyexpr_t,
+        on: OnSession,
         options: *mut z_get_options_t,
-        addressed: Result<Option<SessionZid>, ZResult>,
-        /// How the node `addressed` names is asked where no link reaches it.
-        fallback: NodeFallback,
-        links: DoorLinks,
     },
     Querier {
         querier: *const crate::querier::z_loaned_querier_t,
         options: *mut crate::querier::z_querier_get_options_t,
     },
-    /// A liveliness snapshot of the tokens alive under the key, on the session `zs` names, asked
-    /// on the links of `links` (`zext_liveliness_get`), every link for the upstream door.
+    /// A liveliness snapshot of the tokens alive under the key, asked on the links of `on`
+    /// (`zext_liveliness_get`), every link for the upstream door.
     #[cfg(feature = "liveliness-get")]
     Liveliness {
+        on: OnSession,
+        options: *mut crate::liveliness::z_liveliness_get_options_t,
+    },
+}
+
+/// The session a get is asked on, the get's key, the node it is addressed to (`zext_get`'s
+/// destination) or the code that refusal answers, how that node is asked where no link reaches
+/// it, and the set of links the get is limited to (`zext_get`'s, `zext_liveliness_get`'s).
+pub(crate) struct OnSession {
+    pub(crate) zs: *const z_loaned_session_t,
+    pub(crate) keyexpr: *const z_loaned_keyexpr_t,
+    pub(crate) addressed: Result<Option<SessionZid>, ZResult>,
+    pub(crate) fallback: NodeFallback,
+    pub(crate) links: DoorLinks,
+}
+
+impl OnSession {
+    /// What every `z_*` door asks: every node, on every link.
+    pub(crate) const fn of(
         zs: *const z_loaned_session_t,
         keyexpr: *const z_loaned_keyexpr_t,
-        options: *mut crate::liveliness::z_liveliness_get_options_t,
-        links: DoorLinks,
-    },
+    ) -> Self {
+        Self {
+            zs,
+            keyexpr,
+            addressed: Ok(None),
+            fallback: NodeFallback::Nothing,
+            links: DoorLinks::NONE,
+        }
+    }
 }
 
 /// What a get asks of the faces it reaches: a query, by its shape and the encoding a value with
@@ -1582,11 +1599,8 @@ pub(crate) struct GetSource<'a> {
     pub(crate) engine: &'a EngineHold,
     pub(crate) keyexpr: &'a str,
     pub(crate) wire: WireKey,
-    pub(crate) asks: Asks<'a>,
+    pub(crate) asks: &'a Asks<'a>,
     pub(crate) asked_for: GetFor,
-    /// The get's one callback, which holds whom the get is asked under until the closure's drop
-    /// has run ([`reply_callback`]).
-    pub(crate) callback: crate::session::Reply,
 }
 
 /// Whom a get is asked for beside its key: the node it is addressed to (`zext_get`), the
@@ -1622,8 +1636,7 @@ impl GetFor {
 /// `z_querier_get`, `z_querier_get_with_parameters_substr`, `z_liveliness_get`,
 /// `zext_liveliness_get`): the moved parts of the options taken, the closure adopted, what the get
 /// asks under read from where it is asked ([`GetFrom`]), the closure made the get's callback with
-/// a hold of whom it is asked under, and the engine's one get asked, of a query or of a liveliness
-/// snapshot, across the fan ([`fan_get_told`]). `ext` is what a wz door adds to its twin
+/// a hold of whom it is asked under, and the engine's one get asked ([`Getting::ask`]). `ext` is what a wz door adds to its twin
 /// (`crate::get_end`): the get's end told where it says, and the door's own refusal answered once
 /// the closure is adopted; every upstream door hands [`crate::get_end::GetExt::NONE`].
 ///
@@ -1645,17 +1658,20 @@ pub(crate) unsafe fn get_family(
     callback: *mut z_moved_closure_reply_t,
     ext: crate::get_end::GetExt,
 ) -> ZResult {
-    let mut moved = match &from {
-        GetFrom::Session { options, .. } => GetMoved::of(options.cast(), &GET_MOVED),
-        GetFrom::Querier { options, .. } => {
-            GetMoved::of(options.cast(), &crate::querier::QUERIER_GET_MOVED)
-        }
+    let (options, facts): (*mut c_void, _) = match &from {
+        GetFrom::Session { options, .. } => (options.cast(), &GET_MOVED),
+        GetFrom::Querier { options, .. } => (options.cast(), &crate::querier::QUERIER_GET_MOVED),
         #[cfg(feature = "liveliness-get")]
         GetFrom::Liveliness { options, .. } => {
-            GetMoved::of(options.cast(), &crate::liveliness::LIVELINESS_GET_MOVED)
+            (options.cast(), &crate::liveliness::LIVELINESS_GET_MOVED)
         }
     };
-    let closure = match moved.adopt(callback) {
+    let mut get = Getting {
+        moved: GetMoved::of(options, facts),
+        parameters: parameters_in(parameters, parameters_len),
+        ext,
+    };
+    let closure = match get.moved.adopt(callback) {
         Ok(adopted) => adopted,
         Err(code) => return code,
     };
@@ -1667,142 +1683,140 @@ pub(crate) unsafe fn get_family(
     if ext.refused() != Z_OK {
         return ext.refused();
     }
-    let source = match from {
-        GetFrom::Session {
-            zs,
-            keyexpr,
-            options,
-            addressed,
-            fallback,
-            links,
-        } => {
+    // A refusal drops the closure adopted above, or the callback made of it, so the get is
+    // reported over with nothing sent.
+    let asked = match &from {
+        GetFrom::Session { on, options } => {
             let asks = Asks::Query {
                 shape: GetShape::of(options.cast(), &GET_SHAPE),
                 fallback: None,
             };
-            session_source(zs, keyexpr, asks, addressed, links, closure).map(|mut source| {
-                source.asked_for.node_fallback = fallback;
-                source
-            })
+            session_get(on, &asks, closure, &mut get)
         }
-        GetFrom::Querier { querier, .. } => crate::querier::source_of(querier, closure),
-        #[cfg(feature = "liveliness-get")]
-        GetFrom::Liveliness {
-            zs,
-            keyexpr,
-            options,
-            links,
-        } => crate::liveliness::source_of(zs, keyexpr, options, links, closure),
-    };
-    // A refusal drops the closure adopted above, or the callback made of it, so the get is
-    // reported over with nothing sent.
-    let GetSource {
-        engine,
-        keyexpr,
-        wire,
-        asks,
-        asked_for,
-        callback,
-    } = match source {
-        Ok(source) => source,
-        Err(code) => return code,
-    };
-    let GetFor {
-        owner,
-        target_peer,
-        node_fallback,
-        filter,
-        links,
-    } = asked_for;
-    let token = moved.token.take().map(TokenRef::shared);
-    let mut request;
-    // The set a snapshot is asked on: a query carries its own.
-    let (kind, of, snapshot_links) = match asks {
-        Asks::Query { shape, fallback } => {
-            // A get on a session the application drives while no link of it is up is refused and
-            // counted, as a put is (`wz_capi_coop::Session::write_unlinked`).
-            if engine.write_unlinked() {
-                return crate::result::Z_ERR_TRANSPORT_NOT_AVAILABLE;
-            }
-            request = moved.ask(parameters_in(parameters, parameters_len), shape, fallback);
-            // Set where the query lies, as the target is below; an engine that cannot honour a
-            // set asks no link and the get answers `ZEXT_ERR_UNSUPPORTED`
-            // (`refusal::refusal_code`).
-            request.links = links.set();
-            #[cfg(feature = "entity-link-rules")]
-            {
-                request.link_rule = links.rule();
-            }
-            // SAFETY: the door's report stands for the call (`zext_get`'s frame), and the query
-            // lends it for the call alone.
-            #[cfg(feature = "link-report")]
-            if let Some(report) = unsafe { ext.report() } {
-                request.link_report = Some(report);
-            }
-            // A target reaches here only from `zext_get`'s destination, admitted by the
-            // session's snapshot, so only a build whose domain allows the `targeted-query` policy
-            // on can be handed one. Read as a `const` item, the domain is decided when the crate
-            // is compiled, so a build that allows only off has no addressed path: off costs
-            // nothing. (A plain call of a `const fn` is not folded; measured +1,824 bytes of the
-            // get's body that way in the default pico build.) An engine that cannot address a get
-            // to one node asks no link and the get answers `ZEXT_ERR_UNSUPPORTED`, completed with
-            // no reply.
-            const TARGETED: bool = crate::get_to_peer::TARGETED_IN_DOMAIN;
-            if TARGETED {
-                request.target_peer = target_peer;
-                request.node_fallback = node_fallback;
-            }
-            (
-                crate::object_slot::Kind::Get,
-                wz_capi_port::GetOf::Query(&request),
-                LinkRestriction::Any,
-            )
+        GetFrom::Querier { querier, .. } => {
+            crate::querier::get_through(*querier, closure, &mut get)
         }
-        // A snapshot is asked as a declaration-plane Interest, not as a query: it carries none of
-        // a query's values, and is asked of every link.
         #[cfg(feature = "liveliness-get")]
-        Asks::Tokens { timeout_ms } => (
-            crate::object_slot::Kind::LivelinessGet,
-            wz_capi_port::GetOf::Tokens {
-                timeout_ms,
-                // zenoh-pico's liveliness get keeps no deadline at all
-                // (`vendor/zenoh-pico/src/net/liveliness.c` @ `_ZP_UNUSED(timeout_ms);`) and
-                // never hands an error reply: the deadline wz keeps ends it with the drop alone.
-                told: wz_session_core::reply_sink::DeadlineTold::Silent,
-            },
-            links.set(),
-        ),
+        GetFrom::Liveliness { on, options } => {
+            crate::liveliness::get_tokens(on, *options, closure, &mut get)
+        }
     };
-    fan_get_told(
-        engine,
-        kind,
-        callback,
-        keyexpr,
-        token,
-        ext,
-        &mut |asked, token, leg| {
-            let ask = wz_capi_port::GetAsk {
-                keyexpr: asked,
-                wire: &wire,
-                of,
-            };
-            let leg = match owner {
-                Some(owner) => leg.asked_for(owner),
-                None => leg,
-            };
-            match filter {
-                Some(filter) => engine.get_through_filter(filter, ask, token, leg),
-                // Read as a constant first, so a build whose doors state no set keeps no branch.
-                None if cfg!(feature = "switch-doors") && snapshot_links.is_restricted() => {
-                    engine.get_on_link_set(ask, snapshot_links, token, leg)
-                }
-                None => engine.get(ask, token, leg),
-            }
-        },
-    )
+    match asked {
+        Ok(code) | Err(code) => code,
+    }
 }
 
-/// What a get on the session `zs` names asks under. A refused target, then a refused set of
+/// A get whose closure is adopted: what its options moved in, its parameters and what a wz door
+/// adds, for the length of the call.
+pub(crate) struct Getting<'a> {
+    moved: GetMoved,
+    parameters: &'a [u8],
+    ext: crate::get_end::GetExt,
+}
+
+impl Getting<'_> {
+    /// Ask the engine's one get under what `source` says, of a query or of a liveliness snapshot,
+    /// across the fan ([`fan_get_told`]), its replies handed to `callback`. What the get asks under
+    /// is read where its maker wrote it.
+    // Out of line: one body under the session's gets, a querier's and a snapshot's.
+    #[inline(never)]
+    pub(crate) fn ask(
+        &mut self,
+        source: &GetSource<'_>,
+        callback: crate::session::Reply,
+    ) -> ZResult {
+        let engine = source.engine;
+        let asked_for = &source.asked_for;
+        let token = self.moved.token.take().map(TokenRef::shared);
+        let mut request;
+        // The set a snapshot is asked on: a query carries its own.
+        let (kind, of, snapshot_links) = match source.asks {
+            Asks::Query { shape, fallback } => {
+                // A get on a session the application drives while no link of it is up is refused and
+                // counted, as a put is (`wz_capi_coop::Session::write_unlinked`).
+                if engine.write_unlinked() {
+                    return crate::result::Z_ERR_TRANSPORT_NOT_AVAILABLE;
+                }
+                request = self.moved.ask(self.parameters, *shape, *fallback);
+                // Set where the query lies, as the target is below; an engine that cannot honour a
+                // set asks no link and the get answers `ZEXT_ERR_UNSUPPORTED`
+                // (`refusal::refusal_code`).
+                request.links = asked_for.links.set();
+                #[cfg(feature = "entity-link-rules")]
+                {
+                    request.link_rule = asked_for.links.rule();
+                }
+                // SAFETY: the door's report stands for the call (`zext_get`'s frame), and the query
+                // lends it for the call alone.
+                #[cfg(feature = "link-report")]
+                if let Some(report) = unsafe { self.ext.report() } {
+                    request.link_report = Some(report);
+                }
+                // A target reaches here only from `zext_get`'s destination, admitted by the
+                // session's snapshot, so only a build whose domain allows the `targeted-query` policy
+                // on can be handed one. Read as a `const` item, the domain is decided when the crate
+                // is compiled, so a build that allows only off has no addressed path: off costs
+                // nothing. (A plain call of a `const fn` is not folded; measured +1,824 bytes of the
+                // get's body that way in the default pico build.) An engine that cannot address a get
+                // to one node asks no link and the get answers `ZEXT_ERR_UNSUPPORTED`, completed with
+                // no reply.
+                const TARGETED: bool = crate::get_to_peer::TARGETED_IN_DOMAIN;
+                if TARGETED {
+                    request.target_peer = asked_for.target_peer;
+                    request.node_fallback = asked_for.node_fallback;
+                }
+                (
+                    crate::object_slot::Kind::Get,
+                    wz_capi_port::GetOf::Query(&request),
+                    LinkRestriction::Any,
+                )
+            }
+            // A snapshot is asked as a declaration-plane Interest, not as a query: it carries none of
+            // a query's values, and is asked of every link.
+            #[cfg(feature = "liveliness-get")]
+            Asks::Tokens { timeout_ms } => (
+                crate::object_slot::Kind::LivelinessGet,
+                wz_capi_port::GetOf::Tokens {
+                    timeout_ms: *timeout_ms,
+                    // zenoh-pico's liveliness get keeps no deadline at all
+                    // (`vendor/zenoh-pico/src/net/liveliness.c` @ `_ZP_UNUSED(timeout_ms);`) and
+                    // never hands an error reply: the deadline wz keeps ends it with the drop alone.
+                    told: wz_session_core::reply_sink::DeadlineTold::Silent,
+                },
+                asked_for.links.set(),
+            ),
+        };
+        fan_get_told(
+            engine,
+            kind,
+            callback,
+            source.keyexpr,
+            token,
+            self.ext,
+            &mut |asked, token, leg| {
+                let ask = wz_capi_port::GetAsk {
+                    keyexpr: asked,
+                    wire: &source.wire,
+                    of,
+                };
+                let leg = match asked_for.owner {
+                    Some(owner) => leg.asked_for(owner),
+                    None => leg,
+                };
+                match asked_for.filter {
+                    Some(filter) => engine.get_through_filter(filter, ask, token, leg),
+                    // Read as a constant first, so a build whose doors state no set keeps no branch.
+                    None if cfg!(feature = "switch-doors") && snapshot_links.is_restricted() => {
+                        engine.get_on_link_set(ask, snapshot_links, token, leg)
+                    }
+                    None => engine.get(ask, token, leg),
+                }
+            },
+        )
+    }
+}
+
+/// Ask a get on the session `on` names, what it asks `asks`. A refused target, then a refused set of
 /// links, is answered before the session is read, as the zenoh-c ABI's statement doors answer
 /// theirs; a closed session issues no get; the session's close waits for the get's closure to
 /// finish and be dropped, and the place of its handle stands until then; a non-canonical or
@@ -1813,41 +1827,40 @@ pub(crate) unsafe fn get_family(
 /// One body for every get a session asks, a query or a snapshot.
 ///
 /// # Safety
-/// `zs` and `keyexpr` are null or live loans.
-pub(crate) unsafe fn session_source<'a>(
-    zs: *const z_loaned_session_t,
-    keyexpr: *const z_loaned_keyexpr_t,
-    asks: Asks<'a>,
-    addressed: Result<Option<SessionZid>, ZResult>,
-    links: DoorLinks,
+/// The session and the key of `on` are null or live loans.
+pub(crate) unsafe fn session_get(
+    on: &OnSession,
+    asks: &Asks<'_>,
     closure: CReplyClosure,
-) -> Result<GetSource<'a>, ZResult> {
-    let target_peer = addressed?;
-    let links = links.admitted_links()?;
-    let handle = crate::session::open_session_handle(zs)?;
-    let ke = crate::keyexpr::outbound_keyexpr(keyexpr, handle.ext.key_gate())?;
+    get: &mut Getting<'_>,
+) -> Result<ZResult, ZResult> {
+    let target_peer = on.addressed?;
+    let links = on.links.admitted_links()?;
+    let handle = crate::session::open_session_handle(on.zs)?;
+    let ke = crate::keyexpr::outbound_keyexpr(on.keyexpr, handle.ext.key_gate())?;
     // Held last, once nothing is left to refuse the get, so no refusal has a hold to let go of.
     // SAFETY: the caller's: `zs` was read open just above, and its handle is not let go of
     // within this door's call.
-    let then = unsafe { crate::session::session_let_go(zs) };
+    let then = unsafe { crate::session::session_let_go(on.zs) };
     let engine = crate::session::engine_held(handle);
     let wire = match asks {
-        Asks::Query { .. } => wire_key_of(keyexpr, crate::session::EngineHold::as_ref(engine)),
+        Asks::Query { .. } => wire_key_of(on.keyexpr, crate::session::EngineHold::as_ref(engine)),
         #[cfg(feature = "liveliness-get")]
         Asks::Tokens { .. } => WireKey::literal(),
     };
-    Ok(GetSource {
+    let source = GetSource {
         engine,
         keyexpr: ke,
         wire,
         asks,
         asked_for: GetFor {
             target_peer,
+            node_fallback: on.fallback,
             links,
             ..GetFor::SESSION
         },
-        callback: reply_callback(closure, Some(then)),
-    })
+    };
+    Ok(get.ask(&source, reply_callback(closure, Some(then))))
 }
 
 /// Adopt a moved reply closure and null the source, exactly as pico does
@@ -2056,12 +2069,8 @@ pub unsafe extern "C" fn z_get(
         let len = crate::abi::c_str_len(parameters);
         get_family(
             GetFrom::Session {
-                zs,
-                keyexpr,
+                on: OnSession::of(zs, keyexpr),
                 options,
-                addressed: Ok(None),
-                fallback: NodeFallback::Nothing,
-                links: DoorLinks::NONE,
             },
             parameters,
             len,
@@ -2086,12 +2095,8 @@ pub unsafe extern "C" fn z_get_with_parameters_substr(
     guarded(|| {
         get_family(
             GetFrom::Session {
-                zs,
-                keyexpr,
+                on: OnSession::of(zs, keyexpr),
                 options,
-                addressed: Ok(None),
-                fallback: NodeFallback::Nothing,
-                links: DoorLinks::NONE,
             },
             parameters,
             parameters_len,
@@ -2669,7 +2674,7 @@ mod tests {
         laid_in_chunks(&mut one, 4, b"huge").expect("a chunk");
         let huge = ChainRun::of(
             ChunkSpan::over_bytes(&mut one, 8),
-            ChunkId::from_index(0),
+            ChunkId::FIRST,
             0,
             usize::MAX / 2,
         );

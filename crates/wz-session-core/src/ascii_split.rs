@@ -85,25 +85,6 @@ pub fn rsplit_once<const N: usize>(text: &str, separator: AsciiSep<N>) -> Option
     Some((before, rest.get(N..)?))
 }
 
-/// The pieces of `text` between its `separator`s, from its end, as `str::rsplit` yields them:
-/// [`split`]'s pieces in the reverse order.
-pub fn rsplit<const N: usize>(text: &str, separator: AsciiSep<N>) -> impl Iterator<Item = &str> {
-    let mut rest = Some(text);
-    core::iter::from_fn(move || {
-        let current = rest?;
-        match rsplit_once(current, separator) {
-            Some((before, piece)) => {
-                rest = Some(before);
-                Some(piece)
-            }
-            None => {
-                rest = None;
-                Some(current)
-            }
-        }
-    })
-}
-
 #[cfg(all(test, feature = "alloc"))]
 mod tests {
     use super::*;
@@ -138,9 +119,8 @@ mod tests {
         }
     }
 
-    /// A cut from the end is the one `str::rsplit_once` makes, and the pieces from the end the
-    /// ones `str::rsplit` yields, for a separator of one byte and of two. Turned red by a cut at
-    /// the first match, or pieces that drop an empty one or the first.
+    /// A cut from the end is the one `str::rsplit_once` makes, for a separator of one byte and of
+    /// two. Turned red by a cut at the first match.
     #[test]
     fn the_cuts_from_the_end_are_the_ones_str_makes() {
         for text in ["a;b", ";", "a;", ";b", "a;b;c", "", "ab", "é;ü", "ü"] {
@@ -148,11 +128,6 @@ mod tests {
         }
         for text in ["1..2", "..", "1...2", "1..2..3", "é..ü", ""] {
             assert_eq!(rsplit_once(text, DOTS), text.rsplit_once(".."), "{text:?}");
-        }
-        for text in ["a;b;c", "", ";", ";;", "a;", ";a", "a", "é;;ü;"] {
-            let ours: Vec<&str> = rsplit(text, SEMI).collect();
-            let strs: Vec<&str> = text.rsplit(';').collect();
-            assert_eq!(ours, strs, "{text:?}");
         }
     }
 }

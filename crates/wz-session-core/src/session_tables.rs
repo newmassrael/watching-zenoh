@@ -4656,7 +4656,7 @@ fn admit_key<'a, P: Storage>(
     // A key the gate refuses is kept unproven, and each send of it judges it and refuses it as
     // before.
     #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
-    let proven = crate::keyexpr_canon::check_outbound_keyexpr_pico_safe(text).is_ok();
+    let proven = crate::keyexpr_canon::is_outbound_pico_safe(text);
     // The holds the row takes, the prefix's first: each declaration once, and none of the one whose
     // hold the caller handed the row, which counts it already.
     let mut taken = [form.handed(), None];

@@ -60,18 +60,21 @@
 //! send-lock form, an operation writes its sends to the faces after the session's lock, from a
 //! plan decided under it, as the cfg `wz_plans` reads it (`src/engine/plan.rs`). Where such a build reads from several
 //! threads at once (`concurrent-reads`), the reads lead and follow each other on the reader's seat,
-//! as the cfg `wz_leaders` reads it (`src/engine/leader_seat.rs`). Every build that answers
+//! as the cfg `wz_leaders` reads it (`src/engine/leader_seat.rs`). In a build without
+//! `reader-never-waits` every send ends in the call that makes it, waiting there for its link's
+//! room, as the cfg `wz_in_place` reads it. Every other build that answers
 //! queries (`queryable`), in every form, keeps what its link has no room for: a Final stays in
 //! its query's row and a reply is held for the link, both sent again once it has room
-//! (`src/engine/owed.rs`). Every form waits for a link's room for a blocking
+//! (`src/engine/owed.rs`); and it waits for a link's room for a blocking
 //! send with nothing held, by the one wait every such send makes (`src/engine/room_wait.rs`); a
 //! build whose only face is the dial role's and whose read steps it under its own place lets go of
 //! that place for it, as the cfg `wz_dial_alone` reads it, and one of one thread on that face
 //! waits on its link alone, as the cfg `wz_one_link` reads it. Where another thread's droppable send
 //! could take the room such a wait is for (a read task beside the program's calls), a droppable
 //! send is dropped on a face a blocking send waits on, as the cfg `wz_behind_waiters` reads it.
-//! A build of one face and one thread keeps nothing of what its peer was told of its declarations
-//! and sends each change as it is made, as the cfg `wz_told_at_once` reads it.
+//! A build whose every send ends in its call, and one of one face and one thread, keeps nothing of
+//! what its peers were told of its declarations and sends each change as it is made, as the cfg
+//! `wz_told_at_once` reads it.
 //!
 //! And of whether the build keeps the process's table of engines (`engine-rows`), through which
 //! an `EngineHandle` reaches an engine, as the metadata key `engine_rows` of
@@ -174,6 +177,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_put_marks)");
     println!("cargo:rustc-check-cfg=cfg(wz_drops_whole)");
     println!("cargo:rustc-check-cfg=cfg(wz_send_legs)");
+    println!("cargo:rustc-check-cfg=cfg(wz_request_after_take)");
     println!("cargo:rustc-check-cfg=cfg(wz_dial_wire)");
     println!("cargo:rustc-check-cfg=cfg(wz_send_waits)");
     println!("cargo:rustc-check-cfg=cfg(wz_blocking_waits)");
@@ -198,6 +202,9 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_dial_alone)");
     println!("cargo:rustc-check-cfg=cfg(wz_told_at_once)");
     println!("cargo:rustc-check-cfg=cfg(wz_one_link)");
+    println!("cargo:rustc-check-cfg=cfg(wz_in_place)");
+    println!("cargo:rustc-check-cfg=cfg(wz_links_wait)");
+    println!("cargo:rustc-check-cfg=cfg(wz_owes_answers)");
     println!("cargo:rustc-check-cfg=cfg(wz_leaders)");
     println!("cargo:rustc-check-cfg=cfg(wz_owners)");
     println!("cargo:rustc-check-cfg=cfg(wz_pushes_apart)");
@@ -408,11 +415,26 @@ fn main() {
     if one_link {
         println!("cargo:rustc-cfg=wz_one_link");
     }
+    // Every send ends in the call that makes it, the read's own among them: one that may not be
+    // dropped waits there for its link's room, as zenoh-pico's send waits in its socket's write
+    // (`docs/design/reader-stops-for-room.md`, section 7). Not where `reader-never-waits` is
+    // named, and not where the wait would hold the lock the read needs: the one-lock form, whose
+    // every send is made under the session's lock, and the dial role's one face beside a read
+    // task, whose place the read steps the link under.
+    let in_place =
+        !set("CARGO_FEATURE_READER_NEVER_WAITS") && !one_lock && (takes_faces || !threads);
+    if in_place {
+        println!("cargo:rustc-cfg=wz_in_place");
+    }
+    // The links wait for their own room (`SessionRuntime::LINKS_WAIT_FOR_ROOM`).
+    if one_link || in_place {
+        println!("cargo:rustc-cfg=wz_links_wait");
+    }
     // A blocking send that waits for a face's room with nothing held marks the face, and a
     // droppable send that reaches a marked face is dropped there, where another thread's sends
     // can take the room the wait is for: a read task beside the program's calls, in every form of
-    // its locks.
-    if pushes && threads {
+    // its locks. A send that waits in place holds the send lock, which a droppable one tries.
+    if pushes && threads && !in_place {
         println!("cargo:rustc-cfg=wz_behind_waiters");
     }
     // Where a face's send place is held apart from the session's lock (not one place for every
@@ -426,8 +448,9 @@ fn main() {
     // Where a droppable send dropped behind another sender on one of a session's faces may be
     // dropped on every face instead, as the `held-publish-drop` policy says, each face is judged
     // before any is sent: only where another thread's send can hold a face, and more than one face
-    // can be up.
-    if pushes && threads && takes_faces {
+    // can be up. Where sends wait in place, the send lock a droppable put finds held drops it on
+    // every face whatever the policy, as zenoh-pico's transmit lock does.
+    if pushes && threads && takes_faces && !in_place {
         println!("cargo:rustc-cfg=wz_drops_whole");
     }
     // The names below each stand for one part of the send machinery that more than one kind of
@@ -436,29 +459,43 @@ fn main() {
     let filter_links = set("CARGO_FEATURE_FILTER_LINKS");
     // A send written face by face after the take that decided it, each leg telling what its link
     // made of it (`LegFate`) and naming the send its link keeps a cut chain for: every put, and a
-    // get's request where its legs are written after its take, under the send lock or the one
-    // lock.
-    let send_legs = pushes || (queries && (one_lock || send_lock));
+    // get's request where its legs are written after its take, by `wz_request_after_take` or the
+    // one lock.
+    let request_after_take = queries && (send_lock || (face_places && plans));
+    let send_legs = pushes || (queries && one_lock) || request_after_take;
+    // A get's request is written to each face once the take that decided the get is let go of, as
+    // a put's leg is, where another thread can stand behind the session's lock and each face's
+    // link is lent apart from it: under the send lock, or under the face's own place. It then
+    // needs no plan: nothing waits for its legs but the get itself.
+    if request_after_take {
+        println!("cargo:rustc-cfg=wz_request_after_take");
+    }
     if send_legs {
         println!("cargo:rustc-cfg=wz_send_legs");
     }
     // A send that may wait for its links' room with nothing held (`Session::until_room`), and
     // writes the changes of the declarations its faces are owed before it: a send written face by
-    // face after its take, and every write of a plan.
-    let send_waits = send_legs || plans;
+    // face after its take, and every write of a plan. None where each send waits in place.
+    let send_waits = (send_legs || plans) && !in_place;
     if send_waits {
         println!("cargo:rustc-cfg=wz_send_waits");
     }
     let queryables = set("CARGO_FEATURE_QUERYABLE");
+    // What the session's reader keeps of the answers its links had no room for (`src/engine/owed.rs`,
+    // `src/engine/parked.rs`): none where each send, the reader's among them, waits in place.
+    let owes_answers = queryables && !in_place;
+    if owes_answers {
+        println!("cargo:rustc-cfg=wz_owes_answers");
+    }
     // Whether a send of the calling thread may wait for its links' room
     // (`Session::waits_for_no_room`): asked by every send that waits for room with nothing held,
     // by a queryable's reply and by a put.
-    if (send_waits && !one_link) || pushes || queryables {
+    if !in_place && ((send_waits && !one_link) || pushes || owes_answers) {
         println!("cargo:rustc-cfg=wz_room_asks");
     }
     // A blocking message's wait within the lease (`blocking_wait_us`): a send that waits for room
     // with nothing held, the one link's wait in place, and the reply a queryable owes.
-    if send_waits || one_link || queryables {
+    if send_waits || one_link || in_place || owes_answers {
         println!("cargo:rustc-cfg=wz_blocking_waits");
     }
     // A droppable publish that finds the session, or its face's place, held by another send asks
@@ -509,8 +546,8 @@ fn main() {
     }
     // The faces a reach takes, read before the legs are written apart from the take
     // (`Session::faces_reached`): every write where each face keeps its own place, and a put's
-    // under the send lock.
-    if face_places || (send_lock && pushes) {
+    // and a get's under the send lock.
+    if face_places || (send_lock && (pushes || queries)) {
         println!("cargo:rustc-cfg=wz_reached_faces");
     }
     // A fan-out of one write over the session's faces, whose outcome is a `FanoutError`: a send
@@ -525,8 +562,9 @@ fn main() {
         println!("cargo:rustc-cfg=wz_walks_face_sets");
     }
     // A set of the session's faces a write names (`DroppedOn`): a send that may wait for room with
-    // nothing held, and every write where each face keeps its own place.
-    if (send_waits && !one_link) || face_places {
+    // nothing held, one written face by face after the take that decides it, and every write where
+    // each face keeps its own place.
+    if ((send_waits || send_legs) && !one_link) || face_places {
         println!("cargo:rustc-cfg=wz_face_sets");
     }
     // The set of a face looked up for a dispatch to lend (`registry::face_set`): what a Push, a
@@ -580,11 +618,14 @@ fn main() {
         // The threads of a read team past its first own faces, each waiting on its own in a
         // readiness set of its stack's (`src/engine/owners.rs`): only a session that takes faces
         // has faces of its own to give them, and only a host's stack (POSIX or Windows) makes a
-        // set, whose monotonic clock the owners read a stuck turn on.
+        // set, whose monotonic clock the owners read a stuck turn on. An image whose threads are
+        // a kernel's may be built for such a family too (a simulated board's), so the build says
+        // the threads are the host's (`std` or `host-sys`).
         let family = std::env::var("CARGO_CFG_TARGET_FAMILY").unwrap_or_default();
-        let host = family
-            .split(',')
-            .any(|family| family == "unix" || family == "windows");
+        let host = (set("CARGO_FEATURE_STD") || set("CARGO_FEATURE_HOST_SYS"))
+            && family
+                .split(',')
+                .any(|family| family == "unix" || family == "windows");
         if set("CARGO_FEATURE_READ_TEAM") && takes_faces && threads && host {
             println!("cargo:rustc-cfg=wz_owners");
         }
@@ -611,28 +652,30 @@ fn main() {
     if interest_answer || set("CARGO_FEATURE_LISTEN") || set("CARGO_FEATURE_GROUP") {
         println!("cargo:rustc-cfg=wz_initial_final");
     }
-    // One face and one thread: nothing stands behind a change of the declarations that waits for
-    // the link's room, so each is sent as it is made and nothing is kept of what the peer was told
-    // (`src/engine/replay/at_once.rs`). Not where the program's own steps make the link's room
-    // (`app-transport`), where the router speaks for the session (`router`), where the peer's
-    // Interests decide what it is told (`interest-answer`), or where a refusal excludes the peer.
-    let told_at_once = !threads
-        && !takes_faces
-        && !interest_answer
-        && ![
-            "CARGO_FEATURE_ROUTER",
-            "CARGO_FEATURE_APP_TRANSPORT",
-            "CARGO_FEATURE_INTEREST_ANSWER",
-            "CARGO_FEATURE_DECLARATION_REFUSAL_EXCLUDES",
-        ]
-        .into_iter()
-        .any(set);
+    // Each change of the declarations is sent as it is made, to each face whose link is up, and
+    // nothing is kept of what a peer was told (`src/engine/replay/at_once.rs`): wherever every send
+    // ends in its call, and, where the reader waits for no room, on one face and one thread, where
+    // nothing stands behind a change that waits for the link's. That last not where the program's
+    // own steps make the link's room (`app-transport`), where the router speaks for the session
+    // (`router`), where the peer's Interests decide what it is told (`interest-answer`), each of
+    // which names `reader-never-waits`, or where a refusal excludes the peer.
+    let told_at_once = in_place
+        || (one_link
+            && !interest_answer
+            && ![
+                "CARGO_FEATURE_ROUTER",
+                "CARGO_FEATURE_APP_TRANSPORT",
+                "CARGO_FEATURE_INTEREST_ANSWER",
+                "CARGO_FEATURE_DECLARATION_REFUSAL_EXCLUDES",
+            ]
+            .into_iter()
+            .any(set));
     if told_at_once {
         println!("cargo:rustc-cfg=wz_told_at_once");
     }
     // The dial role's one link lent alone to a send (`FaceTx::alone_wire`): a put's, and a change
-    // of the declarations told at once.
-    let alone_sends = pushes || told_at_once;
+    // of the declarations told at once where the reader waits for no room.
+    let alone_sends = pushes || (told_at_once && !in_place);
     if alone_sends {
         println!("cargo:rustc-cfg=wz_alone_sends");
     }

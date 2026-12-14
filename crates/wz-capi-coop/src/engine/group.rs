@@ -1931,7 +1931,7 @@ impl<
     /// Whether a Final left in its query's row is still this join's to send:
     /// its query came in under this join's generation, and the join's session has not ended
     /// (`Self::answers_as`).
-    #[cfg(feature = "queryable")]
+    #[cfg(wz_owes_answers)]
     pub(super) fn answers_unsent(
         &self,
         unsent: &wz_session_core::query_plane::UnsentFinal,
@@ -2763,7 +2763,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// group or refused by its codec, which an offer again would refuse the same. One the socket
     /// had no room for stays in that row, as a link's Final its link had no room for does
     /// (`Session::send_answers_owed`), and is counted nowhere.
-    #[cfg(feature = "queryable")]
+    #[cfg(wz_owes_answers)]
     pub(super) fn offer_final(
         &self,
         rid: wz_session_core::wire_id::RequestId,
@@ -2853,7 +2853,7 @@ pub(super) trait GroupPush {
 
     /// Offer the Final of the query `rid`, of `qos`, at once: whether it left its query's row
     /// (`GroupTx::offer_final`).
-    #[cfg(feature = "queryable")]
+    #[cfg(wz_owes_answers)]
     fn final_taken(
         &self,
         rid: wz_session_core::wire_id::RequestId,
@@ -2905,7 +2905,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         ));
     }
 
-    #[cfg(feature = "queryable")]
+    #[cfg(wz_owes_answers)]
     fn final_taken(
         &self,
         rid: wz_session_core::wire_id::RequestId,
@@ -4291,11 +4291,6 @@ impl<
 
     fn joined(&self) -> bool {
         GroupFace::joined(self)
-    }
-
-    #[cfg(feature = "query")]
-    fn asks_queries(&self) -> bool {
-        self.declarations().asks_queries()
     }
 }
 

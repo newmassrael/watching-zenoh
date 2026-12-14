@@ -44,6 +44,10 @@ const SECOND_ZID: u8 = 0xc4;
 const THIRD_AT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 4)), 7447);
 const THIRD_ZID: u8 = 0xc5;
 
+/// Where a node of several links is dialled beside [`SECOND_AT`] and [`THIRD_AT`].
+const FOURTH_AT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)), 7447);
+const FIFTH_AT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 6)), 7447);
+
 fn wait() -> NonZeroU32 {
     NonZeroU32::new(WAIT_MS).expect("a wait")
 }
@@ -309,6 +313,129 @@ fn a_put_the_history_makes_while_it_answers_does_not_leak_onto_the_asking_link()
             pushes_after_a_barrier(&sim, engine, [first, second, third]),
             [1, 1, 1],
             "seed {seed:#x}: opened as the callback returned"
+        );
+    });
+}
+
+/// A link of the gated session to `router`, at `at`, up as its `faces`th and the router a
+/// subscriber of [`KEY`].
+fn attach(
+    sim: &Sim,
+    engine: &EngineHold<IpEngine>,
+    (router, at): (&StandIn, SocketAddr),
+    faces: usize,
+) {
+    engine
+        .attach_face(&format!("udp/{at}"))
+        .expect("a router is dialled");
+    sim.reads_until(engine, "the face to be up", || engine.faces_up() == faces);
+    router.send(Command::DeclareSubscriber(1, KEY));
+    sim.rest(engine);
+}
+
+/// The link to `router` gone, `faces` left.
+fn leave(sim: &Sim, engine: &EngineHold<IpEngine>, router: &StandIn, faces: usize) {
+    router.send(Command::Close);
+    sim.reads_until(engine, "the face to be lost", || engine.faces_up() == faces);
+    sim.rest(engine);
+}
+
+/// The history asked over the link of `router`, and answered.
+fn ask_history(sim: &Sim, engine: &EngineHold<IpEngine>, router: &StandIn) {
+    let finals = || router.seen(|s| s.answers.iter().filter(|a| **a == "final").count());
+    let before = finals();
+    router.send(Command::Query(7, ASKED));
+    sim.reads_until(engine, "the history's final", || finals() > before);
+    sim.rest(engine);
+}
+
+/// Each link has its own gate, so a second link to a node whose history was answered takes none
+/// of the puts until the history is answered over it, and the first link, which stood already,
+/// takes each of them all the while; a link that goes takes its own gate with it and no other; and
+/// the node's next link is closed anew. The link whose history is being answered as another comes
+/// up is `link_gate::publishers`' own test, as nothing steps the session in a callback. The
+/// CONTROL is the first router, sent every put. Turned red by a gate kept for each node, closed
+/// for every link of it by the one that comes up (`PublisherGates::link_up`) or opened for every
+/// one by an answer over another (`PublisherGates::history_began`).
+#[test]
+fn a_second_link_to_a_node_is_closed_alone_until_its_history_is_answered_over_it() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let first = sim.stand_in(CatchAll::None);
+        let one = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
+        let two = sim.stand_in_as(THIRD_AT, SECOND_ZID, CatchAll::None);
+        let three = sim.stand_in_as(FOURTH_AT, SECOND_ZID, CatchAll::None);
+        let config = sim.config();
+        let policy = crate::engine::resolve_policy(&config);
+        let engine = &sim.open_ip_under(config, policy);
+        sim.reads_until(engine, "the first face to be up", || engine.faces_up() == 1);
+        first.send(Command::DeclareSubscriber(1, KEY));
+        let queryable = history(engine, HISTORY, || {});
+        let filter = publisher(engine);
+        assert_eq!(
+            engine.gate_write_filter_links(filter, queryable, wait()),
+            Ok(())
+        );
+
+        attach(&sim, engine, (&one, SECOND_AT), 2);
+        put_sent(engine, filter);
+        assert_eq!(pushes_after_a_barrier(&sim, engine, [&first, &one]), [1, 0]);
+        ask_history(&sim, engine, &one);
+        put_sent(engine, filter);
+        assert_eq!(pushes_after_a_barrier(&sim, engine, [&first, &one]), [1, 1]);
+
+        attach(&sim, engine, (&two, THIRD_AT), 3);
+        put_sent(engine, filter);
+        assert_eq!(
+            pushes_after_a_barrier(&sim, engine, [&first, &one, &two]),
+            [1, 1, 0],
+            "seed {seed:#x}: the second link is closed, the link that stood is not"
+        );
+        ask_history(&sim, engine, &one);
+        put_sent(engine, filter);
+        assert_eq!(
+            pushes_after_a_barrier(&sim, engine, [&first, &one, &two]),
+            [1, 1, 0],
+            "seed {seed:#x}: an answer over the first link opens the first alone"
+        );
+        ask_history(&sim, engine, &two);
+        put_sent(engine, filter);
+        assert_eq!(
+            pushes_after_a_barrier(&sim, engine, [&first, &one, &two]),
+            [1, 1, 1],
+            "seed {seed:#x}: answered over the second, it opens"
+        );
+        leave(&sim, engine, &one, 2);
+        put_sent(engine, filter);
+        assert_eq!(
+            pushes_after_a_barrier(&sim, engine, [&first, &two]),
+            [1, 1],
+            "seed {seed:#x}: the first went and left the second open"
+        );
+
+        attach(&sim, engine, (&three, FOURTH_AT), 3);
+        leave(&sim, engine, &two, 2);
+        put_sent(engine, filter);
+        assert_eq!(
+            pushes_after_a_barrier(&sim, engine, [&first, &three]),
+            [1, 0],
+            "seed {seed:#x}: the one before it went and left the new one closed"
+        );
+        sim.advance_ms(u64::from(WAIT_MS));
+        put_sent(engine, filter);
+        assert_eq!(
+            pushes_after_a_barrier(&sim, engine, [&first, &three]),
+            [1, 1],
+            "seed {seed:#x}: the wait opened it"
+        );
+        leave(&sim, engine, &three, 1);
+        let next = sim.stand_in_as(FIFTH_AT, SECOND_ZID, CatchAll::None);
+        attach(&sim, engine, (&next, FIFTH_AT), 2);
+        put_sent(engine, filter);
+        assert_eq!(
+            pushes_after_a_barrier(&sim, engine, [&first, &next]),
+            [1, 0],
+            "seed {seed:#x}: the node's next link is closed anew"
         );
     });
 }
