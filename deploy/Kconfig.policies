@@ -2587,8 +2587,9 @@ config WZ_POLICY_LINK_ADMISSION
 	  every link that ends its handshake is a face of its own, so two nodes that dial
 	  each other hold two faces. On, as zenoh's and zenoh-c's sessions hold one
 	  transport to a node, each link is asked about in its handshake, and a second
-	  link to a node the session holds is refused with MAX_LINKS: of two links that
-	  went the same way the first up is kept, and of two nodes that dialled each other
+	  link to a node the session holds is refused as link-refusal says, a Close with
+	  MAX_LINKS or the link's end alone: of two links that went the same way the
+	  first up is kept, and of two nodes that dialled each other
 	  the link the link-tie-order policy names is kept at both ends. A build without
 	  the link-admission capability has only off.
 	  Upstream: Each link zenoh-pico's peer accepts or dials is a peer of its own
@@ -3127,8 +3128,11 @@ choice WZ_POLICY_LINK_REFUSAL
 	  a Close of the link with the reason MAX_LINKS, which the peer's handshake reads
 	  in place of its answer, and closes the connection. `fin`, as zenoh-pico's
 	  accept task does, closes the connection unread, and the peer reads the end of
-	  the stream. A connection that arrives while as many handshakes are under way as
-	  accept_pending admits is not refused here (accept-pending-close).
+	  the stream. A link the link admission refuses, a second link to a node the
+	  session holds, is told the same way at either end of it: zenoh's refusal of a
+	  link past the count it holds is the same Close, and zenoh-pico writes nothing on
+	  a link it refuses. A connection that arrives while as many handshakes are under
+	  way as accept_pending admits is not refused here (accept-pending-close).
 	  Upstream: Closes a link past the count it holds with a Close that says why
 	  (`io/zenoh-transport/src/unicast/universal/transport.rs` @
 	  `return Err((e.into(), l, asl, close::reason::MAX_LINKS));`).
@@ -3168,8 +3172,8 @@ choice WZ_POLICY_ESTABLISHMENT_FAILURE
 	  and accept do, writes nothing and closes the link, and the peer reads the end
 	  of the stream. The session's own record of why the link ended is the same
 	  under either value. An established session that closes tells its peer under
-	  either value, a peer a full listener has no room for is answered by
-	  link-refusal, and a link refused for another to the same node by link-admission.
+	  either value, and a peer a full listener has no room for, or a link the link
+	  admission refuses for another to the same node, is answered by link-refusal.
 	  Upstream: Closes the link of a unicast establishment that fails with a Close
 	  that says why, at either end
 	  (`io/zenoh-transport/src/unicast/establishment/accept.rs` @

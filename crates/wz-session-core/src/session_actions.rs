@@ -10628,9 +10628,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 == crate::policy::EstablishmentFailure::Fin
     }
 
-    /// The node refused this link during its handshake: the peer is told why, with the reason
-    /// zenoh gives a link refused for the node it already holds (`MAX_LINKS`), and nothing was
-    /// declared over it by either end.
+    /// The node refused this link during its handshake, nothing declared over it by either end:
+    /// the peer is told as the session's `link-refusal` policy tells a link the session has no
+    /// room for, the refusal zenoh makes of a link past the count it holds. Under
+    /// `close-with-reason` it is told why, with the reason zenoh gives a link refused for the node
+    /// it already holds (`MAX_LINKS`); under `fin` nothing is written and the link's end is all
+    /// the peer reads, as zenoh-pico writes nothing on a link it refuses
+    /// (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
+    /// `_Z_INFO("Refusing connection as max connections currently reached");`).
     // Called from the admission of a frame walk alone (`drive::decide_admitted`).
     #[cfg(all(
         feature = "link-admission",
@@ -10639,6 +10644,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         wz_frame_admission
     ))]
     pub(crate) fn refuse_link(&self) {
+        if self.params.policy.link_refusal() == crate::policy::LinkRefusal::Fin {
+            return;
+        }
         self.send_close_with_reason(CloseReason::MaxLinks);
     }
 

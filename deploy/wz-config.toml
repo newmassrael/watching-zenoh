@@ -3479,7 +3479,7 @@ upstream_on = ["zenoh", "zenoh-c"]
 abis = ["core", "pico", "c"]
 default_off_abis = ["pico"]
 implies = ["peer"]
-help = "One link to a remote node when both dial, or one dials twice, as zenoh's and zenoh-c's sessions hold one transport to a node: each link is asked about in its handshake, and a second link to a node the session holds is refused with MAX_LINKS, of two that went the same way the first up being kept, and of two nodes that dialled each other the one the node with the lower zid dialled, at both ends. Off, every link that ends its handshake is a face of its own, as each link zenoh-pico's peer accepts or dials is a peer of its own, so two nodes that dial each other hold two faces."
+help = "One link to a remote node when both dial, or one dials twice, as zenoh's and zenoh-c's sessions hold one transport to a node: each link is asked about in its handshake, and a second link to a node the session holds is refused as link-refusal says, of two that went the same way the first up being kept, and of two nodes that dialled each other the one the node with the lower zid dialled, at both ends. Off, every link that ends its handshake is a face of its own, as each link zenoh-pico's peer accepts or dials is a peer of its own, so two nodes that dial each other hold two faces."
 
 [[capability]]
 id = "accept-cookie"
@@ -10865,8 +10865,9 @@ How many links a session keeps to one remote node. Off, as zenoh-pico's peer,
 every link that ends its handshake is a face of its own, so two nodes that dial
 each other hold two faces. On, as zenoh's and zenoh-c's sessions hold one
 transport to a node, each link is asked about in its handshake, and a second
-link to a node the session holds is refused with MAX_LINKS: of two links that
-went the same way the first up is kept, and of two nodes that dialled each other
+link to a node the session holds is refused as link-refusal says, a Close with
+MAX_LINKS or the link's end alone: of two links that went the same way the
+first up is kept, and of two nodes that dialled each other
 the link the link-tie-order policy names is kept at both ends. A build without
 the link-admission capability has only off.
 '''
@@ -11290,8 +11291,11 @@ it holds as many links as max_faces admits, or no place or memory for another.
 a Close of the link with the reason MAX_LINKS, which the peer's handshake reads
 in place of its answer, and closes the connection. `fin`, as zenoh-pico's
 accept task does, closes the connection unread, and the peer reads the end of
-the stream. A connection that arrives while as many handshakes are under way as
-accept_pending admits is not refused here (accept-pending-close).
+the stream. A link the link admission refuses, a second link to a node the
+session holds, is told the same way at either end of it: zenoh's refusal of a
+link past the count it holds is the same Close, and zenoh-pico writes nothing on
+a link it refuses. A connection that arrives while as many handshakes are under
+way as accept_pending admits is not refused here (accept-pending-close).
 '''
 
 [policy.original_default]
@@ -11321,8 +11325,8 @@ Close with the reason, then the link is closed. `fin`, as zenoh-pico's dial
 and accept do, writes nothing and closes the link, and the peer reads the end
 of the stream. The session's own record of why the link ended is the same
 under either value. An established session that closes tells its peer under
-either value, a peer a full listener has no room for is answered by
-link-refusal, and a link refused for another to the same node by link-admission.
+either value, and a peer a full listener has no room for, or a link the link
+admission refuses for another to the same node, is answered by link-refusal.
 '''
 
 [policy.original_default]
