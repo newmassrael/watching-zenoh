@@ -297,8 +297,7 @@ impl Book {
         if whole {
             return self.forget(at);
         }
-        let _ = stands;
-        if taken > 0 {
+        if taken > 0 || stands {
             let before = self.part.map_or(0, |(_, part)| part);
             self.part = Some((at, before.saturating_add(taken)));
         }

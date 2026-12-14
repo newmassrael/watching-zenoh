@@ -284,6 +284,19 @@ const MARKED: u8 = 4;
 const UNSKIPPED: u8 = 8;
 /// Of a socket `UNSKIPPED`, its operation's packet was dequeued since it was posted.
 const LANDED: u8 = 16;
+/// A completion of the socket's send was taken off its port and not yet read by its write: the room
+/// the stack made, which a wait for room on the socket answers, until that write reads it.
+const ROOM: u8 = 32;
+/// Of a socket `UNSKIPPED`, its send's packet was dequeued since it was posted.
+const SENT: u8 = 64;
+
+/// Which of a slot's two operations: the one of [`Slot::op`] (a receive, an armed receive or an
+/// accept) or its send ([`Slot::tx_op`]), each with its own structure and its own landing.
+#[derive(Clone, Copy)]
+enum Op {
+    Read,
+    Write,
+}
 
 /// What a post found.
 enum Posting {
@@ -331,6 +344,9 @@ struct Slot {
     names: UnsafeCell<Names>,
     /// The flags of the receive standing, which the system reads and writes until it completes.
     flags: UnsafeCell<u32>,
+    /// The structure of the send a stream left standing ([`Posted::post_write`]): apart from
+    /// `op`, so a receive and a send stand at once, each owed its packet.
+    tx_op: UnsafeCell<OVERLAPPED>,
     /// The key the socket is associated under: the slot's address and its generation.
     key: AtomicUsize,
     /// The socket that holds the slot.
@@ -340,7 +356,10 @@ struct Slot {
     life: AtomicU8,
     /// What stands: [`IDLE`], [`READ`], [`ARM`] or [`ACCEPT`].
     standing: AtomicU8,
-    /// [`HELD`], [`READY`], [`MARKED`], [`UNSKIPPED`] and [`LANDED`], with the port's lock held.
+    /// Whether a send stands in `tx_op`: written by the socket's own write and its drop.
+    writing: AtomicBool,
+    /// [`HELD`], [`READY`], [`MARKED`], [`UNSKIPPED`], [`LANDED`], [`ROOM`] and [`SENT`], with
+    /// the port's lock held.
     bits: AtomicU8,
     /// Whether the port skips a completion in place: set where the port associated the socket with
     /// the skip (`InPlace::Skipped`). Where it did not, such a completion queues its packet all the
@@ -410,11 +429,13 @@ impl Slot {
                 accept: [0; 2 * ACCEPT_NAME],
             }),
             flags: UnsafeCell::new(0),
+            tx_op: UnsafeCell::new(OVERLAPPED::default()),
             key: AtomicUsize::new(0),
             socket: AtomicUsize::new(ws::INVALID_SOCKET),
             protocol: AtomicI32::new(0),
             life: AtomicU8::new(FREE),
             standing: AtomicU8::new(IDLE),
+            writing: AtomicBool::new(false),
             bits: AtomicU8::new(0),
             skips: AtomicBool::new(false),
             stuck: AtomicBool::new(false),
@@ -533,11 +554,27 @@ impl Slot {
         }
     }
 
-    /// Whether the operation posted last has completed: a volatile read of its status word.
-    fn completed(&self) -> bool {
+    /// The structure of `op`.
+    fn structure(&self, op: Op) -> *mut OVERLAPPED {
+        match op {
+            Op::Read => self.op.get(),
+            Op::Write => self.tx_op.get(),
+        }
+    }
+
+    /// The port bit that tells `op`'s packet was dequeued.
+    fn landing(op: Op) -> u8 {
+        match op {
+            Op::Read => LANDED,
+            Op::Write => SENT,
+        }
+    }
+
+    /// Whether `op`, posted last, has completed: a volatile read of its status word.
+    fn completed_of(&self, op: Op) -> bool {
         // SAFETY: the structure lies in this slot for the process's life; the system writes the
         // word when the operation completes, and it is read whole.
-        let status = unsafe { ptr::read_volatile(ptr::addr_of!((*self.op.get()).Internal)) };
+        let status = unsafe { ptr::read_volatile(ptr::addr_of!((*self.structure(op)).Internal)) };
         if status == PENDING {
             return false;
         }
@@ -547,13 +584,18 @@ impl Slot {
 
     /// What the operation posted last completed with: its count of bytes, or its Winsock code.
     fn result(&self) -> Result<u32, i32> {
+        self.result_of(Op::Read)
+    }
+
+    /// [`Self::result`] of `op`.
+    fn result_of(&self, op: Op) -> Result<u32, i32> {
         let mut got: u32 = 0;
         let mut flags: u32 = 0;
         // SAFETY: the operation completed on this socket and this structure; the counts are live.
         let ok = unsafe {
             ws::WSAGetOverlappedResult(
                 self.socket.load(Ordering::Relaxed),
-                self.op.get(),
+                self.structure(op),
                 &mut got,
                 0,
                 &mut flags,
@@ -570,27 +612,42 @@ impl Slot {
     /// skip a completion in place for, its packet was dequeued, so nothing writes the structure
     /// again.
     fn done(&self) -> bool {
+        self.done_of(Op::Read)
+    }
+
+    /// [`Self::done`] of `op`.
+    fn done_of(&self, op: Op) -> bool {
         if self.skips.load(Ordering::Relaxed) {
-            return self.completed();
+            return self.completed_of(op);
         }
         match self.port() {
-            Some(port) => port.with_state(|_| self.done_in()),
-            None => self.completed(),
+            Some(port) => port.with_state(|_| self.done_in_of(op)),
+            None => self.completed_of(op),
         }
     }
 
-    /// [`Self::done`], read with the port's lock held.
-    fn done_in(&self) -> bool {
-        self.completed() && (self.skips.load(Ordering::Relaxed) || self.has(LANDED))
+    /// [`Self::done_of`], read with the port's lock held.
+    fn done_in_of(&self, op: Op) -> bool {
+        self.completed_of(op) && (self.skips.load(Ordering::Relaxed) || self.has(Self::landing(op)))
     }
 
     /// Cancel the operation standing, which completes as aborted unless it completed first. A
     /// refusal is one that completed first (`ERROR_NOT_FOUND`): its packet is still the port's,
     /// which [`Self::settle`] takes all the same.
     fn cancel(&self) {
+        self.cancel_of(Op::Read);
+    }
+
+    /// [`Self::cancel`] of `op`.
+    fn cancel_of(&self, op: Op) {
         // SAFETY: a socket is a kernel handle the call takes by value; the structure is the one the
         // operation was posted with.
-        unsafe { CancelIoEx(self.socket.load(Ordering::Relaxed) as HANDLE, self.op.get()) };
+        unsafe {
+            CancelIoEx(
+                self.socket.load(Ordering::Relaxed) as HANDLE,
+                self.structure(op),
+            )
+        };
     }
 
     /// Wait up to `bound_ms` for the operation standing to complete, which a cancel makes it do
@@ -600,13 +657,18 @@ impl Slot {
     /// status reads complete; what that dequeue takes for other sockets is kept ready, as a wait's
     /// is. Whether it completed.
     fn settle(&self, bound_ms: u32) -> bool {
+        self.settle_of(Op::Read, bound_ms)
+    }
+
+    /// [`Self::settle`] of `op`.
+    fn settle_of(&self, op: Op, bound_ms: u32) -> bool {
         // An operation stands only on a socket a port holds.
         if let Some(port) = self.port() {
             port.wait_for(u64::from(bound_ms).saturating_mul(1_000), |_| {
-                self.done_in()
+                self.done_in_of(op)
             });
         }
-        self.done()
+        self.done_of(op)
     }
 
     /// End whatever stands, so the structure and the buffer it names are the socket's again:
@@ -627,18 +689,48 @@ impl Slot {
         true
     }
 
+    /// End the send standing, as [`Self::end_standing`] ends a receive: `false` when it did not
+    /// complete within [`SETTLE_MS`] of its cancel, which leaves the socket stuck, with the send
+    /// standing.
+    fn end_write_standing(&self) -> bool {
+        if !self.writing.load(Ordering::Relaxed) {
+            return true;
+        }
+        if !self.done_of(Op::Write) {
+            self.cancel_of(Op::Write);
+            if !self.settle_of(Op::Write, SETTLE_MS) {
+                self.stuck.store(true, Ordering::Relaxed);
+                return false;
+            }
+        }
+        self.writing.store(false, Ordering::Relaxed);
+        true
+    }
+
+    /// Whether a wait for the socket's room is told by its port: a send of it stands, or one
+    /// completed whose room its write has not read. Read without the port's lock, as a hint: a
+    /// wait it leaves to the port answers when the send completes.
+    fn room_told(&self) -> bool {
+        self.writing.load(Ordering::Acquire) || self.has(ROOM)
+    }
+
     /// Ready the structure for a new operation, whose packet has not landed yet.
     fn fresh(&self) {
-        // SAFETY: nothing stands, so the system writes none of the structure.
+        self.fresh_of(Op::Read);
+    }
+
+    /// [`Self::fresh`] of `op`.
+    fn fresh_of(&self, op: Op) {
+        // SAFETY: nothing stands of `op`, so the system writes none of its structure.
         unsafe {
-            self.op.get().write(OVERLAPPED {
+            self.structure(op).write(OVERLAPPED {
                 Internal: PENDING,
                 ..OVERLAPPED::default()
             });
         }
         if !self.skips.load(Ordering::Relaxed) {
             if let Some(port) = self.port() {
-                port.unland(self);
+                port.unland(self, Self::landing(op));
             }
         }
     }
@@ -758,6 +850,53 @@ impl Slot {
         }
         self.standing.store(ACCEPT, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// Post a send of `bytes` in [`Self::tx_op`], owed its packet from before it is posted, as a
+    /// receive is.
+    ///
+    /// # Safety
+    ///
+    /// No send stands, and `bytes` stay where they lie, unwritten, until the send completes or is
+    /// ended.
+    unsafe fn post_write(&'static self, bytes: &[u8]) -> Posting {
+        self.fresh_of(Op::Write);
+        let buffer = ws::WSABUF {
+            len: u32::try_from(bytes.len()).unwrap_or(u32::MAX),
+            buf: bytes.as_ptr().cast_mut(),
+        };
+        let mut sent: u32 = 0;
+        self.owe();
+        // SAFETY: the buffer names live bytes the caller keeps where they lie until the send
+        // completes or is ended; the structure lies in the slot, which outlives the send; Winsock
+        // takes the one `WSABUF` before it returns.
+        let rc = unsafe {
+            ws::WSASend(
+                self.socket.load(Ordering::Relaxed),
+                &buffer,
+                1,
+                &mut sent,
+                0,
+                self.tx_op.get(),
+                None,
+            )
+        };
+        if rc == 0 {
+            // As a receive's: a completion in place still queues its packet where the port does
+            // not skip it.
+            if !self.skips.load(Ordering::Relaxed) {
+                return Posting::Pending;
+            }
+            self.paid();
+            return Posting::InPlace(sent as usize);
+        }
+        match last_error() {
+            ws::WSA_IO_PENDING => Posting::Pending,
+            code => {
+                self.paid();
+                Posting::Failed(code)
+            }
+        }
     }
 }
 
@@ -1130,11 +1269,78 @@ impl Posted {
         })
     }
 
+    /// What the send left standing ([`Self::post_write`]) completed with, its count of bytes or its
+    /// Winsock code, or `Ok(None)` while it stands; `None` where none stands. The room a completion
+    /// made is read here, so the next wait for room on the socket waits for the next.
+    pub(crate) fn take_write(&self) -> Option<Result<Option<usize>, i32>> {
+        let slot = self.slot()?;
+        if !slot.writing.load(Ordering::Relaxed) {
+            return None;
+        }
+        // Read before the look, so a completion after it readies room again.
+        if let Some(port) = slot.port() {
+            port.with_state(|_| slot.set(ROOM, false));
+        }
+        if !slot.done_of(Op::Write) {
+            return Some(Ok(None));
+        }
+        slot.writing.store(false, Ordering::Relaxed);
+        Some(slot.result_of(Op::Write).map(|sent| Some(sent as usize)))
+    }
+
+    /// Leave a send of `bytes` standing on the socket's port, its completion the room a wait for
+    /// room on the socket ends on: `Ok(None)` while it stands, `Ok(Some(n))` where it completed in
+    /// the call, the Winsock code where it failed there; `None` where no session's waits hold the
+    /// socket, whose waits look for its room.
+    ///
+    /// # Safety
+    ///
+    /// No send stands ([`Self::take_write`] answered none), and `bytes` stay where they lie,
+    /// unwritten, until [`Self::take_write`] answers what it completed with, [`Self::end_write`]
+    /// answers `true`, or [`Self::end`].
+    pub(crate) unsafe fn post_write(&self, bytes: &[u8]) -> Option<Result<Option<usize>, i32>> {
+        let slot = self.slot()?;
+        slot.port()?;
+        // A move between ports refuses a socket whose send stands; held across the post, so none
+        // stands up beside a move under way.
+        #[cfg(feature = "owner-ports")]
+        let _moving = slot.moving.lock();
+        if slot.stuck.load(Ordering::Relaxed) {
+            return Some(Err(ws::WSAETIMEDOUT));
+        }
+        // SAFETY: the caller's contract.
+        Some(match unsafe { slot.post_write(bytes) } {
+            Posting::Pending => {
+                slot.writing.store(true, Ordering::Release);
+                Ok(None)
+            }
+            Posting::InPlace(sent) => Ok(Some(sent)),
+            Posting::Failed(code) => Err(code),
+        })
+    }
+
+    /// Wait up to `timeout_us` for the send standing to complete, as a wait for the socket's room:
+    /// whether it did; `None` where none stands.
+    pub(crate) fn wait_write(&self, timeout_us: u64) -> Option<bool> {
+        let slot = self.slot()?;
+        if !slot.writing.load(Ordering::Relaxed) {
+            return None;
+        }
+        let port = slot.port()?;
+        port.wait_for(timeout_us, |_| slot.done_in_of(Op::Write));
+        Some(slot.done_of(Op::Write))
+    }
+
+    /// End the send standing, as the drop does: whether none stands now.
+    pub(crate) fn end_write(&self) -> bool {
+        self.slot().is_none_or(Slot::end_write_standing)
+    }
+
     /// End what stands and take the socket out of every wait: the drop of its value. `true` when
     /// the handle is still the caller's to close; `false` when an operation that did not complete
     /// within [`SETTLE_MS`] of its cancel made this close it, which ends every operation on it, so
-    /// no receive writes its buffer after; the slot then owes that operation's packet, and is not
-    /// given to another socket until a dequeue takes it.
+    /// no receive writes its buffer after and no send reads its bytes; the slot then owes that
+    /// operation's packet, and is not given to another socket until a dequeue takes it.
     #[must_use]
     pub(crate) fn end(&self) -> bool {
         let Some(slot) = self.slot() else {
@@ -1143,7 +1349,8 @@ impl Posted {
         if let Some(port) = slot.port() {
             port.release(slot);
         }
-        let ended = slot.end_standing();
+        let sent = slot.end_write_standing();
+        let ended = slot.end_standing() && sent;
         #[cfg(feature = "owner-ports")]
         unhold(slot);
         if let Some(port) = slot.port() {
@@ -1343,6 +1550,31 @@ impl Port {
             && slot.on(self)
     }
 
+    /// Whether `key`, one [`Self::held_key`] answered, names a socket whose send completed and
+    /// whose write has not read it since ([`ROOM`]): room, as a wait for it asks.
+    pub(crate) fn room(&self, state: &Ready, key: usize) -> bool {
+        if key == WAKE_KEY {
+            return false;
+        }
+        // SAFETY: a key a slot had.
+        let slot = unsafe { Slot::of_key(key) };
+        slot.key.load(Ordering::Relaxed) == key && self.room_slot(state, slot)
+    }
+
+    /// [`Self::room`] of `slot`, which a socket holds.
+    fn room_slot(&self, _state: &Ready, slot: &Slot) -> bool {
+        slot.life.load(Ordering::Relaxed) == TAKEN
+            && slot.has(HELD)
+            && slot.has(ROOM)
+            && slot.on(self)
+    }
+
+    /// Whether a wait for `socket`'s room is told by this port, as a completion of its send
+    /// ([`Slot::room_told`]); one that is not is looked at.
+    pub(crate) fn tells_room(&self, socket: usize) -> bool {
+        find(socket).is_some_and(|slot| slot.on(self) && slot.room_told())
+    }
+
     /// Take `slot` out of the ready ones, and answer the marks posted for it: its read looks at
     /// it now.
     fn forget(&self, slot: &Slot) {
@@ -1365,6 +1597,7 @@ impl Port {
         self.with_state(|_| {
             slot.set(HELD, false);
             slot.set(READY, false);
+            slot.set(ROOM, false);
         });
     }
 
@@ -1374,12 +1607,14 @@ impl Port {
         self.with_state(|_| {
             slot.set(UNSKIPPED, false);
             slot.set(LANDED, false);
+            slot.set(SENT, false);
         });
     }
 
-    /// Forget that `slot`'s last operation landed, as the next is posted.
-    fn unland(&self, slot: &Slot) {
-        self.with_state(|_| slot.set(LANDED, false));
+    /// Forget that `slot`'s last operation of the landing bit `landing` landed, as the next is
+    /// posted.
+    fn unland(&self, slot: &Slot, landing: u8) {
+        self.with_state(|_| slot.set(landing, false));
     }
 
     /// Associate `socket` with the port, once, in a slot of the port's run: whether the port holds
@@ -1428,6 +1663,7 @@ impl Port {
         slot.socket.store(socket, Ordering::Relaxed);
         slot.protocol.store(protocol, Ordering::Relaxed);
         slot.standing.store(IDLE, Ordering::Relaxed);
+        slot.writing.store(false, Ordering::Relaxed);
         slot.bits.store(0, Ordering::Relaxed);
         slot.skips.store(false, Ordering::Relaxed);
         slot.stuck.store(false, Ordering::Relaxed);
@@ -1532,7 +1768,9 @@ impl Port {
             if slot.life.load(Ordering::Relaxed) == TAKEN && slot.on(self) {
                 // A packet that names an operation, not a mark.
                 let operation = !entry.lpOverlapped.is_null();
-                let tells = operation || {
+                // A send's tells of room, not of input.
+                let sent = ptr::eq(entry.lpOverlapped, slot.tx_op.get());
+                let tells = (operation && !sent) || {
                     let marked = slot.has(MARKED);
                     slot.set(MARKED, false);
                     marked
@@ -1540,8 +1778,11 @@ impl Port {
                 if tells && slot.has(HELD) {
                     slot.set(READY, true);
                 }
+                if sent && slot.has(HELD) {
+                    slot.set(ROOM, true);
+                }
                 if operation && slot.has(UNSKIPPED) {
-                    slot.set(LANDED, true);
+                    slot.set(if sent { SENT } else { LANDED }, true);
                 }
             }
             slot.paid();
@@ -1622,6 +1863,11 @@ fn move_socket(slot: &'static Slot, to: Option<&'static Port>, leaving: Option<&
         return true;
     }
     if slot.stuck.load(Ordering::Relaxed) {
+        return false;
+    }
+    // A send standing reads the stream's ring until it completes, on the port it was posted to;
+    // ended early it would leave the stream short of what it took (`Posted::post_write`).
+    if slot.writing.load(Ordering::Acquire) {
         return false;
     }
     match slot.standing.load(Ordering::Relaxed) {
@@ -1837,14 +2083,17 @@ impl wz_runtime_coop::session_drive::ReadySet for OwnerSet {
 
     fn wait(&self, keys: &mut [usize], timeout_ms: u32) -> usize {
         let port = self.port;
-        // Room is not a completion the port is told of.
+        // Room is a completion the port is told of only where a send of the socket stands.
         let look = any_held(&self.held().lock(), |slot| {
-            slot.owner_room.load(Ordering::Relaxed)
+            slot.owner_room.load(Ordering::Relaxed) && !slot.room_told()
         });
         let timeout_ms = if look { timeout_ms.min(1) } else { timeout_ms };
         port.wait_for(u64::from(timeout_ms).saturating_mul(1_000), |state| {
             port.ready(state, WAKE_KEY)
-                || any_held(&self.held().lock(), |slot| port.ready_slot(state, slot))
+                || any_held(&self.held().lock(), |slot| {
+                    port.ready_slot(state, slot)
+                        || (slot.owner_room.load(Ordering::Relaxed) && port.room_slot(state, slot))
+                })
         });
         port.with_state(|state| {
             state.take_wake();
@@ -1854,7 +2103,9 @@ impl wz_runtime_coop::session_drive::ReadySet for OwnerSet {
                     return true;
                 };
                 let room = slot.owner_room.load(Ordering::Relaxed)
-                    && super::poll_writable(slot.socket.load(Ordering::Relaxed), 0);
+                    && (port.room_slot(state, slot)
+                        || (!slot.room_told()
+                            && super::poll_writable(slot.socket.load(Ordering::Relaxed), 0)));
                 if port.ready_slot(state, slot) || room {
                     *place = slot.owner_key.load(Ordering::Relaxed);
                     found += 1;

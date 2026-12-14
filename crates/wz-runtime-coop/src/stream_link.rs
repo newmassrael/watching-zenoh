@@ -1877,8 +1877,9 @@ fn front(held: &[u8], capacity: usize) -> Front {
 /// The socket is held in the place `P` its composer states ([`crate::erased_socket`]): every
 /// stream of the links that compose it, so one body of the link serves them all.
 pub struct StreamFlow<P, C: CellFlag = Cell<bool>> {
-    /// Dropped before the receive buffer (`rx`): a read the stream posted into the buffer
-    /// ([`StreamSocket::read_posted`]) ends in the stream's drop, before its bytes go.
+    /// Dropped before the receive buffer (`rx`) and the ring (`tx`): a read the stream posted into
+    /// the buffer ([`StreamSocket::read_posted`]), and a write it left standing on a record of the
+    /// ring ([`StreamSocket::write_posted`]), end in the stream's drop, before their bytes go.
     socket: ErasedSocket<P, C, StreamSide>,
     /// How batches lie on the stream.
     framing: StreamFraming,
@@ -3209,7 +3210,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let mut took = false;
         loop {
             if self.unwritable() {
-                tx.region().discard();
+                self.discard(tx);
                 return Wrote { done: true, took };
             }
             // A unit of the framing's own the stream took part of is finished before a record
@@ -3234,6 +3235,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             }
             if !self.may_write() {
                 return Wrote { done: false, took };
+            }
+            #[cfg(feature = "posted-writes")]
+            if self.socket.completes_from_buffer() {
+                match self.write_first_posted(tx, &mut took) {
+                    Some(wrote) => return wrote,
+                    None => continue,
+                }
             }
             let mut failed = None;
             let mut short = false;
@@ -3264,12 +3272,66 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
     }
 
+    /// [`Self::write_owed`]'s write of the first published record, for a stream whose writes may
+    /// stand ([`StreamSocket::write_posted`]): `None` once the stream took it whole, the walk going
+    /// on to the next; else what the walk answers, the rest left standing, or for the next step
+    /// that finds the stream room, or the link ended by the stream's failure.
+    #[cfg(feature = "posted-writes")]
+    #[inline(never)]
+    fn write_first_posted(&self, tx: &TxHold<'_, C>, took: &mut bool) -> Option<Wrote> {
+        let mut failed = None;
+        let mut short = false;
+        tx.region().write_first_posted(|rest| {
+            // SAFETY: the first published record stays the ring's first, its bytes where they lie,
+            // while a write of its rest stands (`TxRegion::write_first_posted`), and nothing writes
+            // a published record's bytes; every write of the link to the stream goes through this
+            // walk or leads the ring, so none is made while a record is owed; what is published is
+            // dropped only once the stream ended what stood (`Self::discard`), and the ring goes
+            // after the stream (the field order of `StreamFlow`).
+            match unsafe { self.socket.write_posted(rest) } {
+                Ok(Some(taken)) => {
+                    short = taken < rest.len();
+                    *took |= taken > 0;
+                    Some(taken)
+                }
+                Ok(None) => {
+                    short = true;
+                    None
+                }
+                Err(e) => {
+                    failed = Some(e);
+                    Some(0)
+                }
+            }
+        });
+        if let Some(e) = failed {
+            self.fail(tx, e);
+            return Some(Wrote {
+                done: true,
+                took: *took,
+            });
+        }
+        short.then_some(Wrote {
+            done: false,
+            took: *took,
+        })
+    }
+
+    /// Drop what was published unwritten, the link having ended, once a write the stream left
+    /// standing on a record of it has ended ([`StreamSocket::end_posted_write`]): one that did not
+    /// end keeps the records where they lie, for the stream's drop to end it first.
+    fn discard(&self, tx: &TxHold<'_, C>) {
+        if self.socket.end_posted_write() {
+            tx.region().discard();
+        }
+    }
+
     /// The stream failed a write with `error`: the link writes nothing more and what was published
     /// is dropped unwritten. The failure is kept and REPORTED, not swallowed, as the link's cause
     /// once its receive has read what the stream still holds and met its end.
     fn fail(&self, tx: &TxHold<'_, C>, error: SocketFault) {
         self.error.set(error);
-        tx.region().discard();
+        self.discard(tx);
     }
 
     // A sender that asks for room is answered past the frames the link promised
@@ -3675,9 +3737,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             return LinkSendOutcome::Dropped(LinkDropCause::Oversize);
         };
         // A stream that took part of the frame, or none, has no room now: the rest is written by
-        // the next step that finds it room, as the walk leaves it.
+        // the next step that finds it room, as the walk leaves it, or left standing on the stack
+        // now by a stream whose writes may stand, whose completion is that room.
         let short = through.taken.is_some_and(|taken| taken < through.published);
-        if begun || (!short && (through.owes || self.framing.owes_control())) {
+        if begun
+            || (short && self.socket.completes_from_buffer())
+            || (!short && (through.owes || self.framing.owes_control()))
+        {
             self.write_owed(&tx);
         }
         if self.unwritable() {
@@ -3837,7 +3903,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             LostCause::PeerClosed
         };
         self.end(cause);
-        tx.region().discard();
+        self.discard(&tx);
         tx.set_close_due_us(CLOSE_ENDED);
         CloseTurn::Ended
     }

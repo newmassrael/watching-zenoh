@@ -571,13 +571,16 @@ impl StreamSocket for WindowsTcpSocket {
         poll_readable(self.socket, timeout_ms);
     }
 
-    // Timed on the host's monotonic clock, as the session's timers are.
+    // Timed on the host's monotonic clock, as the session's timers are. A send left standing is
+    // the room: its completion on the session's port ends the wait, with no poll.
     fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
         let started = super::WindowsClock.now_us();
-        let room = poll_writable(
-            self.socket,
-            i32::try_from(timeout_us.div_ceil(1_000)).unwrap_or(i32::MAX),
-        );
+        let room = self.posted.wait_write(timeout_us).unwrap_or_else(|| {
+            poll_writable(
+                self.socket,
+                i32::try_from(timeout_us.div_ceil(1_000)).unwrap_or(i32::MAX),
+            )
+        });
         (room, super::WindowsClock.now_us().saturating_sub(started))
     }
 
@@ -601,6 +604,39 @@ impl StreamSocket for WindowsTcpSocket {
 
     fn posted_read(&self) -> wz_runtime_coop::session_drive::PostedRead {
         self.posted.standing()
+    }
+
+    const COMPLETES_FROM_BUFFER: bool = super::Standing::POSTS;
+
+    // What Winsock has room for now is taken in the call (`Self::write`), and the rest is left
+    // standing as an overlapped `WSASend` on the session's port, whose completion is the room a
+    // wait for it ends on, so no wait polls for room while it stands
+    // (docs/size/win-budget/win-io-structure.md section 4.2). A stack that refuses another
+    // standing send (`WSAEWOULDBLOCK`) leaves the rest to the waits' look.
+    unsafe fn write_posted(&self, bytes: &[u8]) -> Result<Option<usize>, WindowsNetError> {
+        if let Some(stood) = self.posted.take_write() {
+            return stood.map_err(WindowsNetError::Write);
+        }
+        let taken = self.write(bytes)?;
+        let Some(rest) = bytes.get(taken..).filter(|rest| !rest.is_empty()) else {
+            return Ok(Some(taken));
+        };
+        // SAFETY: no send stands (`take_write` answered none), and the caller keeps the trait's
+        // contract for `bytes`, of which `rest` is what the next call is handed.
+        match unsafe { self.posted.post_write(rest) } {
+            Some(Ok(None)) if taken == 0 => Ok(None),
+            Some(Ok(sent)) => Ok(Some(taken.saturating_add(sent.unwrap_or(0)))),
+            Some(Err(code)) if taken == 0 && code != ws::WSAEWOULDBLOCK => {
+                Err(WindowsNetError::Write(code))
+            }
+            // A failure after a part was taken answers the part, as a write does, and the next
+            // write meets it.
+            Some(Err(_)) | None => Ok(Some(taken)),
+        }
+    }
+
+    fn end_posted_write(&self) -> bool {
+        self.posted.end_write()
     }
 
     // The sending half alone: the peer reads what was sent, then the FIN. Winsock resets a
