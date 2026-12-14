@@ -11051,6 +11051,21 @@
       "carry_forward_bullets": [
         "The layer has not run in the release profile with these two."
       ]
+    },
+    "Round 5864": {
+      "decision_summary": "Protect a transfer's segments in one body, judged once instead of three times.",
+      "changes_bullets": [
+        "refactor(app-frame): Protect a transfer's segments in one body."
+      ],
+      "verification_bullets": [
+        "Release DLL -39,412 B against 8af282d1f8, of which -38,268 landed with transfer-read; nostd, pdef and api +0; the message bench reads the same for every row but split, 323 to 306 instructions a piece; 11 and 31 named tests, clippy and 16 static gates green."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "payload_write and payload_read are still +0.50 % and +0.18 % against the form before transfer-read."
+      ]
     }
   },
   "inventory_entries": {
