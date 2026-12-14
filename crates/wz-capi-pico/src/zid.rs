@@ -150,12 +150,12 @@ pub unsafe extern "C" fn z_closure_zid_take(
     src: *mut z_moved_closure_zid_t,
 ) -> ZResult {
     crate::abi::owned_row!(
-        take z_owned_closure_zid_t, z_closure_zid_take, facts || &crate::abi::CLOSURE
+        take z_owned_closure_zid_t, z_closure_zid_take, facts || crate::abi::CLOSURE
     );
     if closure.is_null() || src.is_null() {
         return Z_ERR_NULL;
     }
-    crate::abi::obj_move(closure.cast(), src.cast(), &crate::abi::CLOSURE);
+    crate::abi::obj_move(closure.cast(), src.cast(), crate::abi::CLOSURE);
     Z_OK
 }
 
@@ -164,7 +164,7 @@ pub unsafe extern "C" fn z_closure_zid_take(
 #[no_mangle]
 pub unsafe extern "C" fn z_closure_zid_drop(closure: *mut z_moved_closure_zid_t) -> ZResult {
     crate::abi::owned_row!(
-        drop z_owned_closure_zid_t, z_closure_zid_drop, facts || &crate::abi::CLOSURE
+        drop z_owned_closure_zid_t, z_closure_zid_drop, facts || crate::abi::CLOSURE
     );
     crate::abi::closure_drop(closure.cast())
 }

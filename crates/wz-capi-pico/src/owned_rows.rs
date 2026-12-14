@@ -23,7 +23,7 @@ pub(crate) struct Row {
     /// The owned type, as its family names it.
     ty: &'static str,
     /// The facts the rule's bodies read of the type.
-    facts: fn() -> &'static TypeFacts,
+    facts: fn() -> TypeFacts,
     door: Door,
     /// What writes a live value of the type into a zeroed block, for a type whose doors read the
     /// value before the rule's body does (an encoding's drop reads its id); `None` for a type any
@@ -49,7 +49,7 @@ impl Row {
     /// The row of `door` of the type `ty`.
     pub(crate) const fn new(
         ty: &'static str,
-        facts: fn() -> &'static TypeFacts,
+        facts: fn() -> TypeFacts,
         door: Door,
         live: Option<unsafe fn(*mut u8)>,
     ) -> Self {
@@ -131,7 +131,7 @@ mod tests {
 
     /// The doors of one owned type the registry holds.
     struct Doors {
-        facts: fn() -> &'static TypeFacts,
+        facts: fn() -> TypeFacts,
         live: Option<unsafe fn(*mut u8)>,
         takes: Vec<TakeDoor>,
         drops: Vec<DropDoor>,
@@ -185,7 +185,7 @@ mod tests {
     /// its drops: what each step found against the rule, empty when it held.
     fn walk(
         ty: &str,
-        facts: &TypeFacts,
+        facts: TypeFacts,
         live: Option<unsafe fn(*mut u8)>,
         take: Option<TakeDoor>,
         (dropped_by, let_go): DropDoor,
@@ -249,9 +249,9 @@ mod tests {
     /// registry knows of with no drop in it fails too: its drop is not the rule's body. Turned red
     /// by a take that copies and leaves the source (`core::ptr::write_bytes(src, 0, size)` in
     /// `crate::abi::take_block` gone, or a take of its own that copies), a drop that runs its
-    /// release for a gravestone (`|| !facts.holds(obj)` in `crate::abi::obj_retire` gone), a drop
-    /// of its own beside facts (`z_bytes_drop` off its family), or a family door whose body calls
-    /// another type's facts.
+    /// release for a gravestone (`if !holds` in `crate::abi::retire_with` gone),
+    /// a drop of its own beside the rule's body (`z_bytes_drop` off it), or a family door whose
+    /// body calls another type's facts.
     #[test]
     fn every_owned_type_leaves_a_gravestone_after_a_move() {
         let doors = doors();

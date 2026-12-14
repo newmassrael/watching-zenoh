@@ -439,10 +439,11 @@ pub(crate) unsafe fn view_bytes<'a>(start: *const u8, len: usize) -> Option<&'a 
 // body of each, out of line, and each export a call into it, where each type had a copy of its own.
 // ---------------------------------------------------------------------------
 
-/// What the bodies every owned family shares read of one type: the bytes of its owned block and
-/// what lets go of what its handle holds. One static per type, emitted with its family
-/// (`facts()` on the owned type), so each export is a call into one body with its type's facts,
-/// and no export holds a copy of the body sized to its type.
+/// What the bodies every owned family shares read of one type: the bytes of its owned block, what
+/// makes it live and what lets go of what it holds. A value, a constant of each type (`facts()` on
+/// the owned type): each export hands its fields to the one out-of-line body as immediates, so no
+/// type keeps a static of its facts in the image and no export holds a copy of the body.
+#[derive(Clone, Copy)]
 pub(crate) struct TypeFacts {
     /// The bytes of the owned block.
     size: u16,
@@ -455,7 +456,7 @@ pub(crate) struct TypeFacts {
 /// What makes an owned block live. The gravestone is all zero bits for every type, so the drop of
 /// one is the same no-op whichever reading the type needs.
 #[derive(Clone, Copy)]
-enum Live {
+pub(crate) enum Live {
     /// Its first word, the handle, is not null.
     Handle,
     /// Any of its bytes is set: a value the program's own storage holds as the host lays it out
@@ -479,10 +480,28 @@ enum Release {
     Block(unsafe fn(*mut u8) -> crate::result::ZResult),
 }
 
+impl Release {
+    /// Let go of what the live block at `obj` holds, answering what was found there.
+    ///
+    /// # Safety
+    /// `obj` points at a live owned block of the type this release lets go of, let go of once.
+    #[inline(always)]
+    unsafe fn run(self, obj: *mut u8) -> crate::result::ZResult {
+        match self {
+            Release::Handle(free) => {
+                free(obj.cast::<Handle>().read());
+                crate::result::Z_OK
+            }
+            Release::Block(free) => free(obj),
+            Release::None => crate::result::Z_OK,
+        }
+    }
+}
+
 impl TypeFacts {
     /// The facts of an owned block of `size` bytes whose first word is its handle and whose null
     /// value is all zero bits. A block too small for its handle, or larger than a `u16` counts,
-    /// does not compile, because the facts are a static's value.
+    /// does not compile, because the facts are a constant.
     pub(crate) const fn of(size: usize, drop: Option<unsafe fn(*mut c_void)>) -> Self {
         assert!(
             size >= core::mem::size_of::<Handle>(),
@@ -535,8 +554,9 @@ impl TypeFacts {
 
     /// The facts of an owned block of `size` bytes that is the value itself, with no handle: live
     /// while any byte is set, let go of by `release`, given the whole block, or by nothing when
-    /// the value holds nothing to let go of.
-    #[cfg(any(feature = "multi-thread", feature = "connectivity"))]
+    /// the value holds nothing to let go of. A value type's own family builds its facts (`sync`);
+    /// the value types of `connectivity` read theirs in one body of their own, and the test's.
+    #[cfg(any(feature = "multi-thread", all(test, feature = "connectivity")))]
     pub(crate) const fn of_bytes(
         size: usize,
         release: Option<unsafe fn(*mut u8) -> crate::result::ZResult>,
@@ -556,21 +576,6 @@ impl TypeFacts {
         }
     }
 
-    /// Whether the block at `obj` is live, not a gravestone.
-    ///
-    /// # Safety
-    /// `obj` points at an owned block of the type these facts describe.
-    #[inline]
-    unsafe fn holds(&self, obj: *const u8) -> bool {
-        match self.live {
-            Live::Handle => !obj.cast::<Handle>().read().is_null(),
-            #[cfg(any(feature = "multi-thread", feature = "connectivity"))]
-            Live::Bytes => core::slice::from_raw_parts(obj, usize::from(self.size))
-                .iter()
-                .any(|&byte| byte != 0),
-        }
-    }
-
     /// Whether the facts name what lets go of a live block: a type whose drop retracts something.
     #[cfg(test)]
     pub(crate) fn releases(&self) -> bool {
@@ -584,17 +589,27 @@ impl TypeFacts {
     }
 }
 
+// Each door below is in line, and hands the facts' fields to its out-of-line body: the export is
+// then its type's constants and a jump, and the body is one copy for every type. The constants
+// come last, so an export's own arguments stay in the registers they arrived in.
+
 /// Zero the owned block at `obj` (pico `z_internal_*_null`); a null pointer is left alone.
-///
-/// The facts come last here and in the bodies below: an export's own arguments then stay in the
-/// registers they arrived in, and the export is the facts' address and a jump.
 ///
 /// # Safety
 /// `obj` is null or points at an owned block of the type `facts` describes.
+#[inline(always)]
+pub(crate) unsafe fn obj_null(obj: *mut u8, facts: TypeFacts) {
+    null_block(obj, usize::from(facts.size));
+}
+
+/// [`obj_null`]'s body.
+///
+/// # Safety
+/// As [`obj_null`]'s, for a block of `size` bytes.
 #[inline(never)]
-pub(crate) unsafe fn obj_null(obj: *mut u8, facts: &TypeFacts) {
+unsafe fn null_block(obj: *mut u8, size: usize) {
     if !obj.is_null() {
-        core::ptr::write_bytes(obj, 0, usize::from(facts.size));
+        core::ptr::write_bytes(obj, 0, size);
     }
 }
 
@@ -614,9 +629,18 @@ pub(crate) unsafe fn obj_check(obj: *const u8) -> bool {
 ///
 /// # Safety
 /// Each pointer is null or points at an owned block of the type `facts` describes.
+#[inline(always)]
+pub(crate) unsafe fn obj_move(dst: *mut u8, src: *mut u8, facts: TypeFacts) {
+    move_block(dst, src, usize::from(facts.size));
+}
+
+/// [`obj_move`]'s body.
+///
+/// # Safety
+/// As [`obj_move`]'s, for blocks of `size` bytes.
 #[inline(never)]
-pub(crate) unsafe fn obj_move(dst: *mut u8, src: *mut u8, facts: &TypeFacts) {
-    take_block(dst, src, usize::from(facts.size));
+unsafe fn move_block(dst: *mut u8, src: *mut u8, size: usize) {
+    take_block(dst, src, size);
 }
 
 /// Drop the owned block at `obj` (pico `z_*_drop`): what its handle holds is let go with the
@@ -626,49 +650,104 @@ pub(crate) unsafe fn obj_move(dst: *mut u8, src: *mut u8, facts: &TypeFacts) {
 /// # Safety
 /// `obj` is null or points at an owned block of the type `facts` describes, whose handle is null
 /// or one its `drop` takes.
-#[inline]
-pub(crate) unsafe fn obj_drop(obj: *mut u8, facts: &TypeFacts) {
+#[inline(always)]
+pub(crate) unsafe fn obj_drop(obj: *mut u8, facts: TypeFacts) {
     let _ = obj_retire(obj, crate::result::Z_OK, facts);
 }
 
 /// Let go of the owned block at `obj` as [`obj_drop`] does, answering what was found there, the
 /// code of a door that undeclares an entity (pico `z_undeclare_*`, [`retire_doors`]): a null
-/// pointer or a null handle, the gravestone a drop, a move or an undeclaration leaves, is
-/// `vacant`, the code the door's zenoh-pico body answers for a value that names no session; a
-/// live handle is the release's answer. Guarded, because the object's `Drop` runs here: the one
-/// guard of every family's drop. The block is nulled after the type's `drop` has run, as
-/// zenoh-pico clears an entity and then its value.
+/// pointer or a gravestone, the null block a drop, a move or an undeclaration leaves, is `vacant`,
+/// the code the door's zenoh-pico body answers for a value that names no session; a live block is
+/// the release's answer. The rule's body ([`retire_with`]), out of line once for every type.
 ///
 /// # Safety
 /// As [`obj_drop`]'s.
-#[inline(never)]
+#[inline(always)]
 pub(crate) unsafe fn obj_retire(
     obj: *mut u8,
     vacant: crate::result::ZResult,
-    facts: &TypeFacts,
+    facts: TypeFacts,
+) -> crate::result::ZResult {
+    retire_block(
+        obj,
+        vacant,
+        usize::from(facts.size),
+        facts.live,
+        facts.release,
+    )
+}
+
+/// [`obj_retire`]'s body.
+///
+/// # Safety
+/// As [`obj_retire`]'s, for a block of `size` bytes that `live` reads and `release` lets go of.
+#[inline(never)]
+unsafe fn retire_block(
+    obj: *mut u8,
+    vacant: crate::result::ZResult,
+    size: usize,
+    live: Live,
+    release: Release,
+) -> crate::result::ZResult {
+    retire_with(obj, vacant, size, live, |obj| release.run(obj))
+}
+
+/// Drop the owned block at `obj` as [`obj_drop`] does, with the rule's body in line: for the type
+/// whose drop is the one export that lets its value go (bytes), whose release is then compiled
+/// into it instead of called through a pointer.
+///
+/// # Safety
+/// As [`obj_drop`]'s.
+#[inline(always)]
+pub(crate) unsafe fn obj_drop_in_line(obj: *mut u8, facts: TypeFacts) {
+    let _ = retire_with(
+        obj,
+        crate::result::Z_OK,
+        usize::from(facts.size),
+        facts.live,
+        |obj| facts.release.run(obj),
+    );
+}
+
+/// The rule every owned type's drop follows, its one body: a null pointer or a gravestone (a block
+/// `live` does not read as live) is `vacant` and lets nothing go; a live block is let go of once
+/// by `release`, whose answer it is, and left a gravestone, every byte zero, after the release has
+/// run, as zenoh-pico clears an entity and then its value. Guarded, because the value's `Drop`
+/// runs here.
+///
+/// # Safety
+/// `obj` is null or points at an owned block of `size` bytes that `live` reads, whose live value
+/// `release` lets go of.
+#[inline(always)]
+pub(crate) unsafe fn retire_with(
+    obj: *mut u8,
+    vacant: crate::result::ZResult,
+    size: usize,
+    live: Live,
+    release: impl FnOnce(*mut u8) -> crate::result::ZResult,
 ) -> crate::result::ZResult {
     crate::ffi::guarded(|| {
-        if obj.is_null() || !facts.holds(obj) {
+        if obj.is_null() {
+            return vacant;
+        }
+        let holds = match live {
+            Live::Handle => !obj.cast::<Handle>().read().is_null(),
+            #[cfg(any(feature = "multi-thread", feature = "connectivity"))]
+            Live::Bytes => core::slice::from_raw_parts(obj, size)
+                .iter()
+                .any(|&byte| byte != 0),
+        };
+        if !holds {
             return vacant;
         }
         #[cfg(test)]
         if crate::owned_rows::counted_instead() {
-            core::ptr::write_bytes(obj, 0, usize::from(facts.size));
+            core::ptr::write_bytes(obj, 0, size);
             return crate::result::Z_OK;
         }
-        let found = match facts.release {
-            Release::Handle(free) => {
-                // Nulled before the free runs: what the free calls back into, or a panic it
-                // raises, finds a gravestone, not a handle let go of already.
-                let handle = obj.cast::<Handle>().read();
-                core::ptr::write_bytes(obj, 0, usize::from(facts.size));
-                free(handle);
-                crate::result::Z_OK
-            }
-            Release::Block(free) => free(obj),
-            Release::None => crate::result::Z_OK,
-        };
-        core::ptr::write_bytes(obj, 0, usize::from(facts.size));
+        let found = release(obj);
+        core::ptr::write_bytes(obj, 0, size);
         found
     })
 }
@@ -701,17 +780,31 @@ pub(crate) type KeepCopy = unsafe fn(*const c_void) -> Result<*mut c_void, crate
 /// # Safety
 /// `dst` is null or a writable owned block of the type `facts` describes, whose first word is its
 /// handle; `src` is null or a loaned element `keep` reads.
-#[inline(never)]
+#[inline(always)]
 pub(crate) unsafe fn element_copy_into(
     dst: *mut u8,
     src: *const c_void,
-    facts: &TypeFacts,
+    facts: TypeFacts,
+    keep: KeepCopy,
+) -> crate::result::ZResult {
+    copy_into_block(dst, src, usize::from(facts.size), keep)
+}
+
+/// [`element_copy_into`]'s body.
+///
+/// # Safety
+/// As [`element_copy_into`]'s, for a block of `size` bytes.
+#[inline(never)]
+unsafe fn copy_into_block(
+    dst: *mut u8,
+    src: *const c_void,
+    size: usize,
     keep: KeepCopy,
 ) -> crate::result::ZResult {
     if dst.is_null() {
         return crate::result::Z_ERR_NULL;
     }
-    obj_null(dst, facts);
+    null_block(dst, size);
     if src.is_null() {
         return crate::result::Z_ERR_NULL;
     }
@@ -738,16 +831,29 @@ pub(crate) unsafe fn element_copy_into(
     not(any(feature = "scout", feature = "scout-mcu")),
     not(feature = "query")
 ))]
-#[inline(never)]
+#[inline(always)]
 pub(crate) unsafe fn element_copy_none(
     dst: *mut u8,
     src: *const c_void,
-    facts: &TypeFacts,
+    facts: TypeFacts,
 ) -> crate::result::ZResult {
+    copy_none_block(dst, src, usize::from(facts.size))
+}
+
+/// [`element_copy_none`]'s body.
+///
+/// # Safety
+/// As [`element_copy_none`]'s, for a block of `size` bytes.
+#[cfg(any(
+    not(any(feature = "scout", feature = "scout-mcu")),
+    not(feature = "query")
+))]
+#[inline(never)]
+unsafe fn copy_none_block(dst: *mut u8, src: *const c_void, size: usize) -> crate::result::ZResult {
     if dst.is_null() {
         return crate::result::Z_ERR_NULL;
     }
-    obj_null(dst, facts);
+    null_block(dst, size);
     if src.is_null() {
         return crate::result::Z_ERR_NULL;
     }
@@ -782,7 +888,7 @@ impl ClosureBlock {
 
 /// The facts of every closure, which null and take read. No `drop`: what lets go of a closure's
 /// context is the program's own callback, which [`closure_drop`] calls.
-pub(crate) static CLOSURE: TypeFacts = TypeFacts::of(core::mem::size_of::<ClosureBlock>(), None);
+pub(crate) const CLOSURE: TypeFacts = TypeFacts::of(core::mem::size_of::<ClosureBlock>(), None);
 
 /// Whether the closure at `obj` holds a callback (pico `z_internal_closure_*_check`).
 ///
@@ -920,7 +1026,7 @@ macro_rules! impl_closure_doors {
         /// Zero an owned closure (pico `z_internal_closure_*_null`).
         #[no_mangle]
         pub unsafe extern "C" fn $null(closure: *mut $Owned) {
-            $crate::abi::obj_null(closure.cast(), &$crate::abi::CLOSURE);
+            $crate::abi::obj_null(closure.cast(), $crate::abi::CLOSURE);
         }
 
         /// `true` iff the closure holds a callback (pico `z_internal_closure_*_check`).
@@ -1028,7 +1134,7 @@ macro_rules! owned_row {
 
 pub(crate) use owned_row;
 
-/// `facts()` on an owned type: one static of its [`TypeFacts`], `$drop` its `drop`. Every family
+/// `facts()` on an owned type: its [`TypeFacts`], a constant, `$drop` its `drop`. Every family
 /// emits it, and a family written out by hand (a loan that is not a reinterpretation, a drop of its
 /// own) names it so that its null, take and drop are the shared bodies too.
 macro_rules! impl_type_facts {
@@ -1037,10 +1143,10 @@ macro_rules! impl_type_facts {
             /// The facts of this type the families' shared bodies read: a handle the whole block
             /// holds.
             #[inline(always)]
-            pub(crate) fn facts() -> &'static $crate::abi::TypeFacts {
-                static FACTS: $crate::abi::TypeFacts =
+            pub(crate) const fn facts() -> $crate::abi::TypeFacts {
+                const FACTS: $crate::abi::TypeFacts =
                     $crate::abi::TypeFacts::of_block(::core::mem::size_of::<$Owned>(), $release);
-                &FACTS
+                FACTS
             }
         }
         $crate::abi::owned_row!(facts $Owned);
@@ -1049,10 +1155,10 @@ macro_rules! impl_type_facts {
         impl $Owned {
             /// The facts of this type the families' shared bodies read: an entity's handle.
             #[inline(always)]
-            pub(crate) fn facts() -> &'static $crate::abi::TypeFacts {
-                static FACTS: $crate::abi::TypeFacts =
+            pub(crate) const fn facts() -> $crate::abi::TypeFacts {
+                const FACTS: $crate::abi::TypeFacts =
                     $crate::abi::TypeFacts::of_entity(::core::mem::size_of::<$Owned>());
-                &FACTS
+                FACTS
             }
         }
         $crate::abi::owned_row!(facts $Owned);
@@ -1061,10 +1167,10 @@ macro_rules! impl_type_facts {
         impl $Owned {
             /// The facts of this type the families' shared bodies read.
             #[inline(always)]
-            pub(crate) fn facts() -> &'static $crate::abi::TypeFacts {
-                static FACTS: $crate::abi::TypeFacts =
+            pub(crate) const fn facts() -> $crate::abi::TypeFacts {
+                const FACTS: $crate::abi::TypeFacts =
                     $crate::abi::TypeFacts::of(::core::mem::size_of::<$Owned>(), $drop);
-                &FACTS
+                FACTS
             }
         }
         $crate::abi::owned_row!(facts $Owned);
@@ -1155,8 +1261,8 @@ pub(crate) use impl_owned_family;
 /// [`impl_value_ownership`].
 ///
 /// Each export is a call into the body every family shares, with its type's facts. A type with a
-/// borrowed form (`HandleOwnership::BORROWABLE`) does not compile with a free function: that drop
-/// lets go of every live handle, where a block's release reads whose the value is (bytes).
+/// borrowed form (`HandleOwnership::BORROWABLE`) does not compile here: this drop lets go of
+/// every live handle.
 macro_rules! impl_handle_ownership7 {
     ($Owned:ty, $Loaned:ty, $Moved:ty, entity,
      $null:ident, $check:ident, $loan:ident, $loan_mut:ident,
@@ -1565,22 +1671,19 @@ mod tests {
         // the body reads no handle.
         unsafe {
             assert_eq!(
-                element_copy_none(core::ptr::null_mut(), named, &facts),
+                element_copy_none(core::ptr::null_mut(), named, facts),
                 crate::result::Z_ERR_NULL
             );
             let mut dst = block(9, [4, 5, 6]);
             let at = (&mut dst as *mut z_owned_config_t).cast::<u8>();
             assert_eq!(
-                element_copy_none(at, core::ptr::null(), &facts),
+                element_copy_none(at, core::ptr::null(), facts),
                 crate::result::Z_ERR_NULL
             );
             assert_eq!(words(&dst), [0; 4]);
             let mut dst = block(9, [4, 5, 6]);
             let at = (&mut dst as *mut z_owned_config_t).cast::<u8>();
-            assert_eq!(
-                element_copy_none(at, named, &facts),
-                crate::result::Z_EINVAL
-            );
+            assert_eq!(element_copy_none(at, named, facts), crate::result::Z_EINVAL);
             assert_eq!(words(&dst), [0; 4]);
         }
     }
@@ -1641,7 +1744,7 @@ mod tests {
     }
 
     /// The facts of a block of `SIZE` bytes whose handle `free_counted` lets go of.
-    static COUNTED: TypeFacts = TypeFacts::of(SIZE, Some(free_counted));
+    const COUNTED: TypeFacts = TypeFacts::of(SIZE, Some(free_counted));
 
     /// A drop frees what the handle holds once and leaves the whole block null, so a second drop
     /// frees nothing. Turned red by a drop that zeroes fewer bytes than the facts' size, or frees a
@@ -1652,18 +1755,18 @@ mod tests {
         let mut obj = block(handle, [1, 2, 3]);
         let at = (&mut obj as *mut z_owned_config_t).cast::<u8>();
         // SAFETY: the block's handle is a boxed word `free_counted` takes, dropped once.
-        unsafe { obj_drop(at, &COUNTED) };
+        unsafe { obj_drop(at, COUNTED) };
         assert_eq!(FREED.load(Ordering::SeqCst), 1);
         assert_eq!(words(&obj), [0; 4]);
         // SAFETY: the block is null now, which a drop leaves alone.
-        unsafe { obj_drop(at, &COUNTED) };
+        unsafe { obj_drop(at, COUNTED) };
         assert_eq!(
             FREED.load(Ordering::SeqCst),
             1,
             "a null block is not freed again"
         );
         // SAFETY: a null pointer is no block.
-        unsafe { obj_drop(core::ptr::null_mut(), &COUNTED) };
+        unsafe { obj_drop(core::ptr::null_mut(), COUNTED) };
     }
 
     /// The copy a test's `keep` makes: the source's address plus one, or a refusal for a source
@@ -1682,25 +1785,25 @@ mod tests {
     /// copy past the handle word.
     #[test]
     fn an_element_copy_nulls_its_block_then_holds_the_copy() {
-        static FACTS: TypeFacts = TypeFacts::of(SIZE, None);
+        const FACTS: TypeFacts = TypeFacts::of(SIZE, None);
         let mut obj = block(0x60, [1, 2, 3]);
         let at = (&mut obj as *mut z_owned_config_t).cast::<u8>();
         // SAFETY: a block of `SIZE` bytes and sources `keep_plus_one` reads as numbers.
         unsafe {
             assert_eq!(
-                element_copy_into(at, core::ptr::null(), &FACTS, keep_plus_one),
+                element_copy_into(at, core::ptr::null(), FACTS, keep_plus_one),
                 crate::result::Z_ERR_NULL
             );
             assert_eq!(words(&obj), [0; 4], "a null source leaves the block null");
             obj = block(0x61, [4, 5, 6]);
             let at = (&mut obj as *mut z_owned_config_t).cast::<u8>();
             assert_eq!(
-                element_copy_into(at, core::ptr::dangling::<c_void>(), &FACTS, keep_plus_one),
+                element_copy_into(at, core::ptr::dangling::<c_void>(), FACTS, keep_plus_one),
                 crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY
             );
             assert_eq!(words(&obj), [0; 4], "a refused copy leaves the block null");
             assert_eq!(
-                element_copy_into(at, 0x70 as *const c_void, &FACTS, keep_plus_one),
+                element_copy_into(at, 0x70 as *const c_void, FACTS, keep_plus_one),
                 crate::result::Z_OK
             );
             assert_eq!(words(&obj), [0x71, 0, 0, 0]);
@@ -1708,7 +1811,7 @@ mod tests {
                 element_copy_into(
                     core::ptr::null_mut(),
                     0x70 as *const c_void,
-                    &FACTS,
+                    FACTS,
                     keep_plus_one
                 ),
                 crate::result::Z_ERR_NULL
@@ -1764,7 +1867,7 @@ mod tests {
             CALLED.store(0, Ordering::SeqCst);
             closure_call(core::ptr::null(), 0x2 as *const c_void);
             assert!(closure_check(at));
-            obj_null(at, &CLOSURE);
+            obj_null(at, CLOSURE);
             closure_call(at, 0x2 as *const c_void);
         }
         assert_eq!(CALLED.load(Ordering::SeqCst), 0, "nothing called");
@@ -1827,7 +1930,7 @@ mod tests {
     /// a live handle, which it lets go of once, leaving the whole block null; a drop row does the
     /// same and answers nothing. Turned red by a row that calls anything but the one drop with its
     /// own type's facts (the release is not counted, or the padding stays), or by an undeclaration
-    /// of a gravestone answered `Z_OK` (`return vacant;` in [`obj_retire`]).
+    /// of a gravestone answered `Z_OK` (`return vacant;` in [`retire_with`]).
     #[test]
     fn a_retire_row_lets_its_handle_go_once_and_answers_what_it_found() {
         let mut moved = RetireMoved {
@@ -1904,7 +2007,7 @@ mod tests {
     }
 
     /// Whether a type's facts name what lets go of a live handle.
-    fn names_its_release(facts: &TypeFacts) -> bool {
+    fn names_its_release(facts: TypeFacts) -> bool {
         facts.releases()
     }
 
@@ -1952,10 +2055,10 @@ mod tests {
     /// leaves its block null and calls nothing.
     #[test]
     fn obj_drop_with_no_drop_in_the_facts_only_nulls_the_block() {
-        static UNFREED: TypeFacts = TypeFacts::of(SIZE, None);
+        const UNFREED: TypeFacts = TypeFacts::of(SIZE, None);
         let mut obj = block(0x30, [4, 5, 6]);
         // SAFETY: an owned block of `SIZE` bytes, its handle let go by no one.
-        unsafe { obj_drop((&mut obj as *mut z_owned_config_t).cast(), &UNFREED) };
+        unsafe { obj_drop((&mut obj as *mut z_owned_config_t).cast(), UNFREED) };
         assert_eq!(words(&obj), [0; 4]);
     }
 
@@ -1964,16 +2067,16 @@ mod tests {
     /// facts, or a check that reads the padding.
     #[test]
     fn the_shared_bodies_work_on_the_size_the_facts_give() {
-        static HALF: TypeFacts = TypeFacts::of(SIZE / 2, None);
+        const HALF: TypeFacts = TypeFacts::of(SIZE / 2, None);
         let mut obj = block(0x40, [7, 8, 9]);
         let at = (&mut obj as *mut z_owned_config_t).cast::<u8>();
         // SAFETY: `HALF` describes a block no larger than `obj`.
         unsafe {
             assert!(obj_check(at));
-            obj_null(at, &HALF);
+            obj_null(at, HALF);
             assert!(!obj_check(at));
             assert!(!obj_check(core::ptr::null()));
-            obj_null(core::ptr::null_mut(), &HALF);
+            obj_null(core::ptr::null_mut(), HALF);
         }
         assert_eq!(
             words(&obj),
@@ -1988,7 +2091,7 @@ mod tests {
             obj_move(
                 (&mut dst as *mut z_owned_config_t).cast(),
                 (&mut src as *mut z_owned_config_t).cast(),
-                &COUNTED,
+                COUNTED,
             )
         };
         assert_eq!(words(&dst), [0x50, 1, 2, 3]);
@@ -2174,7 +2277,7 @@ mod tests {
     /// named for another type.
     #[test]
     fn each_hand_written_familys_facts_are_its_own_size() {
-        fn bytes_of(facts: &TypeFacts) -> usize {
+        fn bytes_of(facts: TypeFacts) -> usize {
             usize::from(facts.size)
         }
         use crate::session::z_owned_session_t;
@@ -2194,7 +2297,7 @@ mod tests {
             bytes_of(z_owned_keyexpr_t::facts()),
             core::mem::size_of::<z_owned_keyexpr_t>()
         );
-        assert_eq!(bytes_of(&CLOSURE), 3 * core::mem::size_of::<usize>());
+        assert_eq!(bytes_of(CLOSURE), 3 * core::mem::size_of::<usize>());
         {
             use crate::matching::z_owned_matching_listener_t;
             use crate::string_array::z_owned_string_array_t;
@@ -2240,8 +2343,8 @@ mod tests {
         }
     }
 
-    /// Only bytes has a borrowed form; the types the 7-function family emits for with a free
-    /// function have none, which the family asserts when it is compiled.
+    /// Only bytes has a borrowed form; the types the 7-function family emits for have none, which
+    /// the family asserts when it is compiled.
     #[test]
     fn only_bytes_is_borrowable() {
         const { assert!(<z_owned_bytes_t as HandleOwnership>::BORROWABLE) };
@@ -2257,10 +2360,6 @@ mod tests {
             usize::from(z_owned_config_t::facts().size),
             core::mem::size_of::<z_owned_config_t>()
         );
-        assert!(core::ptr::eq(
-            z_owned_config_t::facts(),
-            z_owned_config_t::facts()
-        ));
         let mut obj = block(0x60, [1, 2, 3]);
         // SAFETY: a live owned config block whose handle is never freed: it is moved out first.
         unsafe {

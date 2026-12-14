@@ -2005,15 +2005,15 @@ macro_rules! closure_family {
         /// Release a closure: run its `drop(context)` once and null it.
         #[no_mangle]
         pub unsafe extern "C" fn $drop(closure: *mut $moved) {
-            $crate::abi::owned_row!(drop $owned, $drop, facts || &$crate::abi::CLOSURE);
+            $crate::abi::owned_row!(drop $owned, $drop, facts || $crate::abi::CLOSURE);
             let _ = $crate::abi::closure_drop(closure.cast());
         }
 
         /// Take a moved closure, nulling the source so its `drop` runs once.
         #[no_mangle]
         pub unsafe extern "C" fn $take(closure: *mut $owned, src: *mut $moved) {
-            $crate::abi::owned_row!(take $owned, $take, facts || &$crate::abi::CLOSURE);
-            $crate::abi::obj_move(closure.cast(), src.cast(), &$crate::abi::CLOSURE);
+            $crate::abi::owned_row!(take $owned, $take, facts || $crate::abi::CLOSURE);
+            $crate::abi::obj_move(closure.cast(), src.cast(), $crate::abi::CLOSURE);
         }
     };
 }
@@ -2091,21 +2091,13 @@ struct ValueFacts {
     /// Where the link's `src` lies in the value, its `dst` right after it; `None` for a value
     /// that owns no text.
     texts_at: Option<u16>,
-    /// The facts the rule's move and drop bodies read of the value: live while any byte is set,
-    /// let go of by its texts' release.
-    owned: crate::abi::TypeFacts,
 }
 
 impl ValueFacts {
     /// The facts of a value of `size` bytes whose zid lies at `zid_at` and whose link's texts, if
-    /// it holds a link, lie from `texts_at`, let go of by `release`. A value larger than a `u16`
-    /// counts does not compile, because the facts are a static's value.
-    const fn of(
-        size: usize,
-        zid_at: usize,
-        texts_at: Option<usize>,
-        release: Option<unsafe fn(*mut u8) -> ZResult>,
-    ) -> Self {
+    /// it holds a link, lie from `texts_at`. A value larger than a `u16` counts does not compile,
+    /// because the facts are a static's value.
+    const fn of(size: usize, zid_at: usize, texts_at: Option<usize>) -> Self {
         assert!(size <= u16::MAX as usize, "a value's size fits its facts");
         assert!(
             matches!(
@@ -2132,8 +2124,13 @@ impl ValueFacts {
             size: size as u16,
             zid_at: zid_at as u16,
             texts_at,
-            owned: crate::abi::TypeFacts::of_bytes(size, release),
         }
+    }
+
+    /// The facts the gravestone test reads of the value: its bytes, live while any is set.
+    #[cfg(test)]
+    fn owned(&self) -> crate::abi::TypeFacts {
+        crate::abi::TypeFacts::of_bytes(usize::from(self.size), None)
     }
 }
 
@@ -2166,14 +2163,12 @@ static TRANSPORT: ValueFacts = ValueFacts::of(
     core::mem::size_of::<z_loaned_transport_t>(),
     core::mem::offset_of!(z_loaned_transport_t, zid),
     None,
-    None,
 );
 
 static LINK: ValueFacts = ValueFacts::of(
     core::mem::size_of::<z_loaned_link_t>(),
     core::mem::offset_of!(z_loaned_link_t, zid),
     Some(core::mem::offset_of!(z_loaned_link_t, src)),
-    Some(release_link),
 );
 
 static TRANSPORT_EVENT: ValueFacts = ValueFacts::of(
@@ -2182,7 +2177,6 @@ static TRANSPORT_EVENT: ValueFacts = ValueFacts::of(
         core::mem::offset_of!(z_loaned_transport_event_t, transport),
         core::mem::offset_of!(z_loaned_transport_t, zid),
     ),
-    None,
     None,
 );
 
@@ -2196,40 +2190,7 @@ static LINK_EVENT: ValueFacts = ValueFacts::of(
         core::mem::offset_of!(z_loaned_link_event_t, link),
         core::mem::offset_of!(z_loaned_link_t, src),
     )),
-    Some(release_link_event),
 );
-
-/// The release of a live link: its texts.
-///
-/// # Safety
-/// `obj` is a live link of which no bitwise copy is still in use.
-unsafe fn release_link(obj: *mut u8) -> ZResult {
-    release_texts(obj, &LINK);
-    Z_OK
-}
-
-/// The release of a live link event: its link's texts.
-///
-/// # Safety
-/// As [`release_link`]'s, for a link event.
-unsafe fn release_link_event(obj: *mut u8) -> ZResult {
-    release_texts(obj, &LINK_EVENT);
-    Z_OK
-}
-
-/// Release the texts the value at `obj` owns, if it holds a link.
-///
-/// # Safety
-/// `obj` points at a value of the type `facts` describes, of which no bitwise copy is still in
-/// use.
-unsafe fn release_texts(obj: *mut u8, facts: &ValueFacts) {
-    if let Some(at) = facts.texts_at {
-        let texts = obj.add(usize::from(at)).cast::<ConnText>();
-        for k in 0..LINK_TEXTS {
-            (*texts.add(k)).release();
-        }
-    }
-}
 
 // The bodies take the facts last: an export's own arguments then stay in the registers they
 // arrived in, and the export is the facts' address and a jump.
@@ -2313,14 +2274,29 @@ unsafe fn value_clone(obj: *mut u8, src: *const u8, facts: &ValueFacts) -> ZResu
 }
 
 /// Release what the value at `obj` owns, a link's texts, and leave it null (pico `z_*_drop`): the
-/// rule's one drop body, which passes over a null pointer and the null value a move leaves.
+/// rule's one body, which passes over a null pointer and the null value a move leaves, here once
+/// for every value type, the texts' release read from the facts.
 ///
 /// # Safety
 /// `obj` is null or points at a value of the type `facts` describes, of which no bitwise copy
 /// is still in use.
 #[inline(never)]
 unsafe fn value_drop(obj: *mut u8, facts: &ValueFacts) {
-    let _ = crate::abi::obj_retire(obj, Z_OK, &facts.owned);
+    let _ = crate::abi::retire_with(
+        obj,
+        Z_OK,
+        usize::from(facts.size),
+        crate::abi::Live::Bytes,
+        |obj| {
+            if let Some(at) = facts.texts_at {
+                let texts = obj.add(usize::from(at)).cast::<ConnText>();
+                for k in 0..LINK_TEXTS {
+                    (*texts.add(k)).release();
+                }
+            }
+            Z_OK
+        },
+    );
 }
 
 /// Generates the nine exports pico's `_Z_OWNED_FUNCTIONS_VALUE_IMPL` makes for a
@@ -2371,7 +2347,7 @@ macro_rules! value_family {
         /// Take a moved value, nulling the source.
         #[no_mangle]
         pub unsafe extern "C" fn $take(obj: *mut $owned, src: *mut $moved) {
-            crate::abi::owned_row!(take $owned, $take, facts || &$facts.owned);
+            crate::abi::owned_row!(take $owned, $take, facts || $facts.owned());
             let _ = value_take(obj.cast(), src.cast(), &$facts);
         }
 
@@ -2390,7 +2366,7 @@ macro_rules! value_family {
         /// Release a moved value.
         #[no_mangle]
         pub unsafe extern "C" fn $drop(obj: *mut $moved) {
-            crate::abi::owned_row!(drop $owned, $drop, facts || &$facts.owned);
+            crate::abi::owned_row!(drop $owned, $drop, facts || $facts.owned());
             value_drop(obj.cast(), &$facts);
         }
     };

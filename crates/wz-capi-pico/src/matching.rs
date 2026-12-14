@@ -212,12 +212,12 @@ pub unsafe extern "C" fn z_closure_matching_status_take(
 ) -> ZResult {
     crate::abi::owned_row!(
         take z_owned_closure_matching_status_t, z_closure_matching_status_take,
-        facts || &crate::abi::CLOSURE
+        facts || crate::abi::CLOSURE
     );
     if closure.is_null() || src.is_null() {
         return Z_ERR_NULL;
     }
-    crate::abi::obj_move(closure.cast(), src.cast(), &crate::abi::CLOSURE);
+    crate::abi::obj_move(closure.cast(), src.cast(), crate::abi::CLOSURE);
     Z_OK
 }
 
@@ -229,7 +229,7 @@ pub unsafe extern "C" fn z_closure_matching_status_drop(
 ) -> ZResult {
     crate::abi::owned_row!(
         drop z_owned_closure_matching_status_t, z_closure_matching_status_drop,
-        facts || &crate::abi::CLOSURE
+        facts || crate::abi::CLOSURE
     );
     crate::abi::closure_drop(closure.cast())
 }

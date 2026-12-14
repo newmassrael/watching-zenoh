@@ -266,7 +266,7 @@ crate::abi::impl_closure_doors!(
 #[no_mangle]
 pub unsafe extern "C" fn z_closure_hello_drop(closure: *mut z_moved_closure_hello_t) {
     crate::abi::owned_row!(
-        drop z_owned_closure_hello_t, z_closure_hello_drop, facts || &crate::abi::CLOSURE
+        drop z_owned_closure_hello_t, z_closure_hello_drop, facts || crate::abi::CLOSURE
     );
     crate::abi::closure_drop(closure.cast());
 }
@@ -282,9 +282,9 @@ pub unsafe extern "C" fn z_closure_hello_take(
     src: *mut z_moved_closure_hello_t,
 ) {
     crate::abi::owned_row!(
-        take z_owned_closure_hello_t, z_closure_hello_take, facts || &crate::abi::CLOSURE
+        take z_owned_closure_hello_t, z_closure_hello_take, facts || crate::abi::CLOSURE
     );
-    crate::abi::obj_move(dst.cast(), src.cast(), &crate::abi::CLOSURE);
+    crate::abi::obj_move(dst.cast(), src.cast(), crate::abi::CLOSURE);
 }
 
 #[cfg(test)]

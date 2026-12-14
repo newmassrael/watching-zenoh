@@ -75,7 +75,7 @@ pub type z_moved_mutex_t = os::RawMutex;
 /// of it is set, let go of by the host's destroy. A mutex a host leaves all zero when it is
 /// initialised (glibc's default one) reads as the gravestone, and holds nothing a destroy would
 /// give back.
-static MUTEX: TypeFacts =
+const MUTEX: TypeFacts =
     TypeFacts::of_bytes(core::mem::size_of::<z_owned_mutex_t>(), Some(destroy_mutex));
 
 /// The release of a live mutex.
@@ -101,11 +101,11 @@ pub unsafe extern "C" fn z_mutex_init(m: *mut z_owned_mutex_t) -> ZResult {
 /// is no mutex and is not destroyed again.
 #[no_mangle]
 pub unsafe extern "C" fn z_mutex_drop(m: *mut z_moved_mutex_t) -> ZResult {
-    crate::abi::owned_row!(drop z_owned_mutex_t, z_mutex_drop, facts || &MUTEX);
+    crate::abi::owned_row!(drop z_owned_mutex_t, z_mutex_drop, facts || MUTEX);
     if m.is_null() {
         return Z_ERR_NULL;
     }
-    crate::abi::obj_retire(m.cast(), Z_OK, &MUTEX)
+    crate::abi::obj_retire(m.cast(), Z_OK, MUTEX)
 }
 
 /// Loan a mutex immutably (pico `z_mutex_loan`) — `&obj->_val`, offset 0.
@@ -137,8 +137,8 @@ pub unsafe extern "C" fn z_mutex_move(m: *mut z_owned_mutex_t) -> *mut z_moved_m
 /// nothing.
 #[no_mangle]
 pub unsafe extern "C" fn z_mutex_take(obj: *mut z_owned_mutex_t, src: *mut z_moved_mutex_t) {
-    crate::abi::owned_row!(take z_owned_mutex_t, z_mutex_take, facts || &MUTEX);
-    crate::abi::obj_move(obj.cast(), src.cast(), &MUTEX);
+    crate::abi::owned_row!(take z_owned_mutex_t, z_mutex_take, facts || MUTEX);
+    crate::abi::obj_move(obj.cast(), src.cast(), MUTEX);
 }
 
 /// Lock, blocking (pico `z_mutex_lock`).
@@ -193,7 +193,7 @@ pub type z_loaned_condvar_t = os::RawCondvar;
 pub type z_moved_condvar_t = os::RawCondvar;
 
 /// The facts of an owned condvar the rule's bodies read, as [`MUTEX`]'s.
-static CONDVAR: TypeFacts = TypeFacts::of_bytes(
+const CONDVAR: TypeFacts = TypeFacts::of_bytes(
     core::mem::size_of::<z_owned_condvar_t>(),
     Some(destroy_condvar),
 );
@@ -224,11 +224,11 @@ pub unsafe extern "C" fn z_condvar_init(cv: *mut z_owned_condvar_t) -> ZResult {
 /// Destroy a condvar (pico `z_condvar_drop`) and leave it null, as [`z_mutex_drop`] does.
 #[no_mangle]
 pub unsafe extern "C" fn z_condvar_drop(cv: *mut z_moved_condvar_t) -> ZResult {
-    crate::abi::owned_row!(drop z_owned_condvar_t, z_condvar_drop, facts || &CONDVAR);
+    crate::abi::owned_row!(drop z_owned_condvar_t, z_condvar_drop, facts || CONDVAR);
     if cv.is_null() {
         return Z_ERR_NULL;
     }
-    crate::abi::obj_retire(cv.cast(), Z_OK, &CONDVAR)
+    crate::abi::obj_retire(cv.cast(), Z_OK, CONDVAR)
 }
 
 /// Loan a condvar immutably (pico `z_condvar_loan`).
@@ -253,8 +253,8 @@ pub unsafe extern "C" fn z_condvar_move(cv: *mut z_owned_condvar_t) -> *mut z_mo
 /// left null, and no status, as [`z_mutex_take`].
 #[no_mangle]
 pub unsafe extern "C" fn z_condvar_take(obj: *mut z_owned_condvar_t, src: *mut z_moved_condvar_t) {
-    crate::abi::owned_row!(take z_owned_condvar_t, z_condvar_take, facts || &CONDVAR);
-    crate::abi::obj_move(obj.cast(), src.cast(), &CONDVAR);
+    crate::abi::owned_row!(take z_owned_condvar_t, z_condvar_take, facts || CONDVAR);
+    crate::abi::obj_move(obj.cast(), src.cast(), CONDVAR);
 }
 
 /// Wake one waiter (pico `z_condvar_signal`).
@@ -386,7 +386,7 @@ pub unsafe extern "C" fn z_task_join(task: *mut z_moved_task_t) -> ZResult {
 
 /// The facts of an owned task the rule's bodies read: the host's thread handle, live while any
 /// byte of it is set (`os::TASK_NULL` is all zero on every host), let go of by its detach.
-static TASK: TypeFacts =
+const TASK: TypeFacts =
     TypeFacts::of_bytes(core::mem::size_of::<z_owned_task_t>(), Some(detach_task));
 
 /// The release of a live task: its detach.
@@ -404,11 +404,11 @@ unsafe fn detach_task(block: *mut u8) -> ZResult {
 /// As [`z_task_join`].
 #[no_mangle]
 pub unsafe extern "C" fn z_task_detach(task: *mut z_moved_task_t) -> ZResult {
-    crate::abi::owned_row!(drop z_owned_task_t, z_task_detach, facts || &TASK);
+    crate::abi::owned_row!(drop z_owned_task_t, z_task_detach, facts || TASK);
     if task.is_null() {
         return Z_ERR_NULL;
     }
-    crate::abi::obj_retire(task.cast(), Z_OK, &TASK)
+    crate::abi::obj_retire(task.cast(), Z_OK, TASK)
 }
 
 /// Drop a task (pico `z_task_drop`) — upstream documents this as EXACTLY
@@ -418,7 +418,7 @@ pub unsafe extern "C" fn z_task_detach(task: *mut z_moved_task_t) -> ZResult {
 /// As [`z_task_join`].
 #[no_mangle]
 pub unsafe extern "C" fn z_task_drop(task: *mut z_moved_task_t) -> ZResult {
-    crate::abi::owned_row!(drop z_owned_task_t, z_task_drop, facts || &TASK);
+    crate::abi::owned_row!(drop z_owned_task_t, z_task_drop, facts || TASK);
     z_task_detach(task)
 }
 
@@ -455,8 +455,8 @@ pub unsafe extern "C" fn z_task_move(task: *mut z_owned_task_t) -> *mut z_moved_
 /// Both pointers must be null or valid and writable.
 #[no_mangle]
 pub unsafe extern "C" fn z_task_take(dst: *mut z_owned_task_t, src: *mut z_moved_task_t) {
-    crate::abi::owned_row!(take z_owned_task_t, z_task_take, facts || &TASK);
-    crate::abi::obj_move(dst.cast(), src.cast(), &TASK);
+    crate::abi::owned_row!(take z_owned_task_t, z_task_take, facts || TASK);
+    crate::abi::obj_move(dst.cast(), src.cast(), TASK);
 }
 
 /// Zero an owned task (pico `z_internal_task_null`).

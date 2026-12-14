@@ -184,7 +184,7 @@ impl Kind {
     }
 
     /// What the owned element's shared bodies read of its type.
-    fn facts(self) -> &'static TypeFacts {
+    fn facts(self) -> TypeFacts {
         match self {
             Self::Sample => <crate::pubsub::z_owned_sample_t>::facts(),
             #[cfg(feature = "queryable")]
