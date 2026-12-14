@@ -29,6 +29,12 @@ fn main() {
     // the one library.
     println!("cargo:rustc-check-cfg=cfg(wz_additional_library)");
     println!("cargo:rustc-cfg=wz_additional_library");
+    // The core's features the binding's tests run under (`transfer_endpoint/binding.rs`), over the
+    // core's simulated world: the doors' tests are the core crate's to run, so this library offers
+    // none of them, and names them here so the shared file's `cfg` reads as off.
+    println!(
+        "cargo:rustc-check-cfg=cfg(feature, values(\"peer\", \"config-policy\", \"config-limits\", \"app-transport\", \"session-step\", \"config-drive\"))"
+    );
     // The `cfg` of a core whose additional doors are this library: `door_reads.rs`, which both
     // compile, leaves out under it what only a door of the core's own calls.
     println!("cargo:rustc-check-cfg=cfg(wz_additional_apart)");

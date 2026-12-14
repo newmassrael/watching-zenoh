@@ -862,7 +862,7 @@ mod tests {
         };
 
         // The engine names each link's node, so a fact written off is the core's omission.
-        assert!(crate::link_peer::CARRIED);
+        const { assert!(crate::link_peer::CARRIED) };
         let port = wz_host_test_support::free_port();
         let listen = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).expect("a locator");
         // SAFETY: locals the doors may write; the session is closed and dropped before it goes.
