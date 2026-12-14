@@ -5544,14 +5544,21 @@ mod spent_retry_tests {
     use super::spent_after;
     use wz_capi_port::FanoutError;
 
-    /// A failure the passes went on past answers the put; a drop on a held place and no failure
-    /// at all are the retry spent. Turned red by a failure hidden behind the spent retry.
+    /// A failure the passes went on past answers the put in a build with a list; a drop on a held
+    /// place, no failure at all and any failure where no list is built are the retry spent. Turned
+    /// red by a failure hidden behind the spent retry, or by one told where no list is built.
     #[test]
     fn a_failure_gone_past_answers_before_the_want_of_room() {
         #[cfg(feature = "publish-reached-targets")]
         assert_eq!(
             spent_after(Err(FanoutError::ExceedsCapacity)),
             FanoutError::ExceedsCapacity
+        );
+        // With no list to go on for, a put goes on past no failure.
+        #[cfg(not(feature = "publish-reached-targets"))]
+        assert_eq!(
+            spent_after(Err(FanoutError::ExceedsCapacity)),
+            FanoutError::RetrySpent
         );
         assert_eq!(
             spent_after(Err(FanoutError::HeldConduit)),
