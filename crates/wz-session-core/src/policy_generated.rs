@@ -1628,8 +1628,11 @@ impl Default for EntityKeyDeclaration {
 /// `close-with-reason` is upstream's: the session reads what the peer sent, writes a Close
 /// of the link with the reason MAX_LINKS, which the peer's handshake reads in place of its
 /// answer, and closes the connection. `fin`, as zenoh-pico's accept task does, closes the
-/// connection unread, and the peer reads the end of the stream. A connection that arrives
-/// while as many handshakes are under way as accept_pending admits is not refused here
+/// connection unread, and the peer reads the end of the stream. A link the link admission
+/// refuses, a second link to a node the session holds, is told the same way at either end
+/// of it: zenoh's refusal of a link past the count it holds is the same Close, and
+/// zenoh-pico writes nothing on a link it refuses. A connection that arrives while as many
+/// handshakes are under way as accept_pending admits is not refused here
 /// (accept-pending-close).
 /// Upstream: Closes a link past the count it holds with a Close that says why
 /// (`io/zenoh-transport/src/unicast/universal/transport.rs` @
@@ -1673,9 +1676,9 @@ impl Default for LinkRefusal {
 /// Close with the reason, then the link is closed. `fin`, as zenoh-pico's dial and accept
 /// do, writes nothing and closes the link, and the peer reads the end of the stream. The
 /// session's own record of why the link ended is the same under either value. An
-/// established session that closes tells its peer under either value, a peer a full
-/// listener has no room for is answered by link-refusal, and a link refused for another to
-/// the same node by link-admission.
+/// established session that closes tells its peer under either value, and a peer a full
+/// listener has no room for, or a link the link admission refuses for another to the same
+/// node, is answered by link-refusal.
 /// Upstream: Closes the link of a unicast establishment that fails with a Close that says
 /// why, at either end (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
 /// `let _ = link_unicast.close(reason).await;`).

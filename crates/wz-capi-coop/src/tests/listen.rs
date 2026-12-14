@@ -429,6 +429,25 @@ fn refusing(
     policy
 }
 
+/// The cookie the InitAck at the head of `stream` carries, behind the stream's two bytes of length:
+/// past its header, the protocol's version, the byte of its zid's length and its role, the zid,
+/// and, where the header's S flag is set, the resolutions and the batch size. `None` for a stream
+/// that holds no such InitAck, or a cookie whose length takes more than one byte.
+#[cfg(feature = "link-admission")]
+fn init_ack_cookie(stream: &[u8]) -> Option<&[u8]> {
+    let unit = stream.get(2..)?;
+    let header = *unit.first()?;
+    let zid = usize::from(unit.get(2)? >> 4).saturating_add(1);
+    let sizes = if header & 0x40 != 0 { 3 } else { 0 };
+    let at = zid.saturating_add(3).saturating_add(sizes);
+    let len = usize::from(*unit.get(at)?);
+    if len >= 0x80 {
+        return None;
+    }
+    let from = at.saturating_add(1);
+    unit.get(from..from.saturating_add(len))
+}
+
 /// Read what `stream` holds into `into`: whether the other end has closed it, the end of the
 /// stream read past every byte before it. A stream still open reads nothing more.
 fn read_to_end(stream: &SimStream, into: &mut Vec<u8>) -> bool {
@@ -474,6 +493,92 @@ fn a_full_listener_tells_a_refused_connection_why_where_the_policy_says() {
             });
             assert_eq!(read, told, "{value:?}: what the refused peer reads");
             assert_eq!(full.faces_up(), 1, "{value:?}: the face it holds stands");
+        }
+    });
+}
+
+/// What a peer reads when the session refuses its link to a node it holds already is the session's
+/// `link-refusal` policy too, the refusal zenoh makes of a link past the count it holds
+/// (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+/// `return Err((e.into(), l, asl, close::reason::MAX_LINKS));`): under `close-with-reason`, a Close
+/// of the link with the reason MAX_LINKS (the stream's two bytes of length, the Close's header with
+/// the session flag clear, the reason), then the stream's end; under `fin`, the end alone, as
+/// zenoh-pico closes a link it refuses with nothing written
+/// (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
+/// `_Z_INFO("Refusing connection as max connections currently reached");`). The listener asks its
+/// admission at the OpenSyn, once its InitAck went, so the refused peer reads the InitAck first.
+/// Either way the face that holds the node stands. Turned red by an admission's refusal that does
+/// not read the policy (`refuse_link` of the session core). Run under each seed of `SEEDS`.
+#[cfg(feature = "link-admission")]
+#[test]
+fn a_link_to_a_node_the_session_holds_is_refused_as_the_link_refusal_policy_says() {
+    use wz_session_core::policy::{LinkAdmission, LinkRefusal};
+    /// The InitSyn of a client that names the held client's zid, behind the two bytes a stream
+    /// gives its length: the header, the protocol's version, the length of its zid and its role in
+    /// one byte, and its zid.
+    const INIT_SYN: [u8; 9] = [7, 0, 0x01, 0x09, 0x32, 0xc1, 0xc1, 0xc1, 0xc1];
+    each_seed(|seed| {
+        for (value, told) in [
+            (LinkRefusal::CloseWithReason, &[2u8, 0, 0x03, 0x04][..]),
+            (LinkRefusal::Fin, &[][..]),
+        ] {
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = world_listener_under(
+                &sim,
+                SESSION_HOST,
+                |_| {},
+                |config| {
+                    let mut policy = refusing(config, value);
+                    policy
+                        .select_link_admission(LinkAdmission::On)
+                        .expect("a build carrying link-admission admits it on");
+                    policy
+                },
+            );
+            let listener = sim.hand(listener);
+            let _held = world_client(&sim, &endpoint, 3, 0xc1);
+            sim.turns_until("the held node's face to be up", || listener.faces_up() == 1);
+            let second = raw_dial(&endpoint, 4);
+            assert!(
+                matches!(second.write(&INIT_SYN), Ok(9)),
+                "{value:?}: the InitSyn goes whole"
+            );
+            let mut ack = Vec::new();
+            sim.turns_until("the listener's InitAck", || {
+                let mut buf = [0u8; 256];
+                while let Ok(Some(n @ 1..)) = second.try_read(&mut buf) {
+                    ack.extend_from_slice(buf.get(..n).unwrap_or_default());
+                }
+                matches!(ack.as_slice(), [lo, hi, unit @ ..]
+                    if unit.len() >= usize::from(u16::from_le_bytes([*lo, *hi])))
+            });
+            // The OpenSyn that follows it echoes the InitAck's cookie: behind its length, the
+            // header, a lease of 10 s in milliseconds, the initial sequence number and the cookie.
+            let cookie = init_ack_cookie(&ack).expect("the InitAck carries a cookie");
+            let mut open_syn = vec![0x02, 0x90, 0x4e, 0x00];
+            open_syn.push(u8::try_from(cookie.len()).expect("a cookie below 0x80 bytes"));
+            open_syn.extend_from_slice(cookie);
+            let length = u16::try_from(open_syn.len()).expect("a short OpenSyn");
+            let mut framed = length.to_le_bytes().to_vec();
+            framed.extend_from_slice(&open_syn);
+            assert!(
+                matches!(second.write(&framed), Ok(n) if n == framed.len()),
+                "{value:?}: the OpenSyn goes whole"
+            );
+            let mut read = Vec::new();
+            // A Close is given time to leave before the link ends.
+            sim.turns_with_time(10, "the listener to refuse the link", || {
+                read_to_end(&second, &mut read)
+            });
+            assert_eq!(
+                read, told,
+                "{value:?}: what the refused peer reads past the InitAck {ack:?}"
+            );
+            assert_eq!(
+                listener.faces_up(),
+                1,
+                "{value:?}: the face that holds the node stands"
+            );
         }
     });
 }
