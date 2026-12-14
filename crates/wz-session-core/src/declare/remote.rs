@@ -1746,14 +1746,14 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
     }
 
     /// One Declare lent where its frame lies, through the table of `kind`, read as
-    /// [`Self::dispatch_declare_view_with_local`] reads it. Answers whether
-    /// the record is the final of the initial interest (`ends_first_declarations`), and what it
-    /// did to the table, read against `meets` ([`Told`]).
-    // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
-    // calls each plane in turn, and each plane's temporaries stay in a frame of its own.
-    #[inline(never)]
+    /// [`Self::dispatch_declare_view_with_local`] reads it: what it did to the table, read against
+    /// `reads` ([`Told`]). The subscribers' kind is the one whose reader takes the records that
+    /// declare nothing, so the final of the initial interest is taken with it.
+    // Written into its caller: a dispatch that tells the record's kind hands it to the one table
+    // of that kind from one place (`SlotObserverOf::declarations_of_record`).
+    #[inline]
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    pub(crate) fn dispatch_record_with_local<'a, Q: Storage, PS: Storage, OS: Storage>(
+    pub(crate) fn dispatch_record_of_kind<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
         kind: DeclKind,
         peer: &mut RemoteDeclPeer<Q>,
@@ -1761,7 +1761,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         declare: crate::driver_loop::LentDeclare<'_, '_, '_>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         reads: Reads<'_>,
-    ) -> (bool, Told) {
+    ) -> Told {
         let sender = declare.sender();
         let declare = declare.view();
         // A peer learnt to answer Interests reads every row it holds by another rule
@@ -1775,11 +1775,17 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             MappingSpaces::from_sender(peer_keyexpr_table.into(), sender),
             reads,
         );
-        let ended = ends_first_declarations(
-            matches!(declare.body, DeclareVariant::CodecZenohDeclFinal(_)),
-            declare.interest_id.as_option().copied(),
-        );
-        (ended, if learnt { Told::Met } else { told })
+        if kind == DeclKind::Subscriber {
+            peer.final_arrived(ends_first_declarations(
+                matches!(declare.body, DeclareVariant::CodecZenohDeclFinal(_)),
+                declare.interest_id.as_option().copied(),
+            ));
+        }
+        if learnt {
+            Told::Met
+        } else {
+            told
+        }
     }
 }
 

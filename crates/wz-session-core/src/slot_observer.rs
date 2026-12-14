@@ -2345,7 +2345,6 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             feature = "liveliness-token"
         ))]
         use crate::declare::remote::DeclKind;
-        use crate::declare::remote::Told;
         #[cfg(feature = "liveliness-subscriber")]
         {
             #[cfg(feature = "liveliness-get")]
@@ -2417,61 +2416,46 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         };
         // Read once: one plane takes a record, and the listeners on tokens a token's alone.
         #[cfg(any(
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
+            all(feature = "declare-subscriber", feature = "declare-queryable"),
             feature = "liveliness-token"
         ))]
         let named = DeclKind::named_by(&declare.view().body);
         // What a Declare says of the peer beside its declaration (an Interest answered, its first
         // declarations ended) is read by the plane that takes it, so one takes every record.
+        #[cfg(all(feature = "declare-subscriber", feature = "declare-queryable"))]
+        let by_queryables = named == Some(DeclKind::Queryable);
+        // One place reads the record into the table of the kind its plane is, the subscribers' and
+        // the queryables' being one table's body.
         #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
-        let by_queryables = cfg!(feature = "declare-queryable")
-            && (cfg!(not(feature = "declare-subscriber")) || named == Some(DeclKind::Queryable));
-        #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
-        let face = peers.face_link();
-        let told = Told::Elsewhere;
-        #[cfg(feature = "declare-queryable")]
-        let told = if by_queryables {
-            self.remote_queryables.dispatch_record_of_kind(
-                crate::table_view::TableViewMut::from_set(
-                    &mut peers.remote,
-                    crate::table_view::SetLent::new(&peers.keys, face),
-                )
-                .into_queryables(),
+        let told = {
+            #[cfg(all(feature = "declare-subscriber", feature = "declare-queryable"))]
+            let (kind, table) = if by_queryables {
+                (DeclKind::Queryable, &mut self.remote_queryables.0)
+            } else {
+                (DeclKind::Subscriber, &mut self.remote_subscribers.0)
+            };
+            #[cfg(all(feature = "declare-subscriber", not(feature = "declare-queryable")))]
+            let (kind, table) = (DeclKind::Subscriber, &mut self.remote_subscribers.0);
+            #[cfg(all(feature = "declare-queryable", not(feature = "declare-subscriber")))]
+            let (kind, table) = (DeclKind::Queryable, &mut self.remote_queryables.0);
+            let meets = |key: &str| own_tables.watches_declared(kind, key);
+            table.dispatch_record_of_kind(
+                kind,
+                &mut peers.remote,
+                &peers.keys,
                 declare,
                 peer_table,
-                &own,
-                crate::declare::remote::Watches::new(
-                    crate::declare::remote::KeyMeets::new(&|key| {
-                        own_tables.watches_declared(DeclKind::Queryable, key)
-                    }),
-                    own_tables.filter_moves(),
-                ),
+                crate::declare::remote::Reads {
+                    local: &own,
+                    watches: crate::declare::remote::Watches::new(
+                        crate::declare::remote::KeyMeets::new(&meets),
+                        own_tables.filter_moves(),
+                    ),
+                },
             )
-        } else {
-            told
         };
-        #[cfg(feature = "declare-subscriber")]
-        let told = if !by_queryables {
-            self.remote_subscribers.dispatch_record_of_kind(
-                crate::table_view::TableViewMut::from_set(
-                    &mut peers.remote,
-                    crate::table_view::SetLent::new(&peers.keys, face),
-                )
-                .into_subscribers(),
-                declare,
-                peer_table,
-                &own,
-                crate::declare::remote::Watches::new(
-                    crate::declare::remote::KeyMeets::new(&|key| {
-                        own_tables.watches_declared(DeclKind::Subscriber, key)
-                    }),
-                    own_tables.filter_moves(),
-                ),
-            )
-        } else {
-            told
-        };
+        #[cfg(not(any(feature = "declare-subscriber", feature = "declare-queryable")))]
+        let told = crate::declare::remote::Told::Elsewhere;
         #[cfg(feature = "liveliness-token")]
         if named == Some(DeclKind::Token) {
             #[cfg(feature = "liveliness-get")]

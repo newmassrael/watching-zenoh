@@ -819,20 +819,27 @@ fn judge_entry(
     carrier: ExtCarrier,
     entry: JudgedEntry<'_>,
 ) -> Option<ExtAdmission> {
-    let Some(declared) = declared_identities(carrier) else {
-        return Some(ExtAdmission::Unjudged);
-    };
-    if let Some(refusal) = judge_header(rules, carrier, declared, entry.header) {
-        return Some(refusal);
-    }
-    // A header judged alone, the transport chains' case, has no body to look a rule up for.
-    if matches!(entry.body, JudgedBody::Unread) {
-        return None;
-    }
     let eid = ext_eid(entry.header);
-    let reads = match body_rule(carrier, eid) {
-        Some(rule) => body_reads(rules, rule, entry.body),
-        None => rules.body(carrier, eid, entry.body)?,
+    // Asked first: an extension whose body its reader can refuse is one the message declares and
+    // the build reads, mandatory or not, so the declared identities are looked up for no such
+    // entry.
+    let reads = if let Some(rule) = body_rule(carrier, eid) {
+        if let Some(refusal) = rules.header(eid) {
+            return Some(refusal);
+        }
+        body_reads(rules, rule, entry.body)
+    } else {
+        let Some(declared) = declared_identities(carrier) else {
+            return Some(ExtAdmission::Unjudged);
+        };
+        if let Some(refusal) = judge_header(rules, carrier, declared, entry.header) {
+            return Some(refusal);
+        }
+        // A header judged alone, the transport chains' case, has no body to judge.
+        if matches!(entry.body, JudgedBody::Unread) {
+            return None;
+        }
+        rules.body(carrier, eid, entry.body)?
     };
     (!reads).then_some(ExtAdmission::MalformedExt { eid })
 }
@@ -1846,9 +1853,28 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
             return;
         }
         let carrier = declaration_at(site);
+        if let Some(refusal) = judge_entry(self.rules, carrier, JudgedEntry::of(entry)) {
+            self.refuse_declaration(carrier, refusal);
+        }
+    }
+
+    /// An entry of the declaration `carrier` names is refused: its chain is entered here, so the
+    /// chain of a declaration with nothing refused, every well-formed one, is never entered.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-declare",
+        feature = "rx-control",
+        any(
+            all(test, feature = "alloc"),
+            feature = "session-unicast",
+            wz_group_frames
+        )
+    ))]
+    #[cold]
+    fn refuse_declaration(&mut self, carrier: ExtCarrier, refusal: ExtAdmission) {
         self.enter(Some(carrier));
         if self.settled.is_none() && self.answer.is_none() {
-            self.answer = judge_entry(self.rules, carrier, JudgedEntry::of(entry));
+            self.answer = Some(refusal);
         }
     }
 
@@ -3459,22 +3485,33 @@ mod tests {
             (&[0x9B], K::Final, false),
         ];
         for (declaration, kind, admitted) in cases {
-            let wire = [&[wire_const::N_MID_DECLARE][..], declaration, &keyexpr_ext].concat();
-            let mut cursor = sce_forge_runtime::codec::SceCursor::new(&wire);
-            let mut view = wz_codecs::declare::DeclareView::default();
-            let mut hook = ChainAdmission::new(
-                ChainRules::BUILD,
-                ExtCarrier::Network(NetworkEnvelope::Declare),
-            );
-            wz_codecs::declare::DeclareView::decode_with(&mut cursor, &mut view, &mut hook)
-                .expect("the declare reads");
-            assert_eq!(cursor.remaining(), 0, "{kind:?}: read whole");
+            // The verdict on the declaration with `ext` behind it, and the chain the hook entered.
+            let judged = |ext: &[u8]| {
+                let wire = [&[wire_const::N_MID_DECLARE][..], declaration, ext].concat();
+                let mut cursor = sce_forge_runtime::codec::SceCursor::new(&wire);
+                let mut view = wz_codecs::declare::DeclareView::default();
+                let mut hook = ChainAdmission::new(
+                    ChainRules::BUILD,
+                    ExtCarrier::Network(NetworkEnvelope::Declare),
+                );
+                wz_codecs::declare::DeclareView::decode_with(&mut cursor, &mut view, &mut hook)
+                    .expect("the declare reads");
+                assert_eq!(cursor.remaining(), 0, "{kind:?}: read whole");
+                (hook.verdict(), hook.current)
+            };
+            let named = Some(ExtCarrier::Declaration(kind));
+            let own = Some(ExtCarrier::Network(NetworkEnvelope::Declare));
+            // An extension no declaration reads is refused as that declaration's.
             assert_eq!(
-                hook.current,
-                Some(ExtCarrier::Declaration(kind)),
-                "{wire:02x?}"
+                judged(&[0x1D]),
+                (ExtAdmission::UnknownMandatory { eid: 0x1D }, named)
             );
-            let verdict = hook.verdict();
+            let (verdict, entered) = judged(&keyexpr_ext);
+            assert_eq!(
+                entered,
+                if admitted { own } else { named },
+                "{kind:?}: a chain with nothing refused is not entered"
+            );
             assert_eq!(verdict == ExtAdmission::Admissible, admitted, "{kind:?}");
             assert_eq!(
                 verdict,

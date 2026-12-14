@@ -248,7 +248,7 @@ pub struct RemoteQueryableTable<
     U: UndeclSink,
     P: Storage = Profile,
     M: MatchingReport = DefaultMatchingReport,
->(RemoteDeclTable<D, U, P, M>);
+>(pub(crate) RemoteDeclTable<D, U, P, M>);
 
 #[cfg(all(
     feature = "storage-profile",
@@ -1228,15 +1228,14 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
     ) -> crate::declare::remote::Told {
         let (peer, lent) = peer.into_lent();
         let keys = lent.keys();
-        let (_, told) = self.0.dispatch_record_with_local(
+        self.0.dispatch_record_of_kind(
             KIND,
             &mut peer.0,
             keys,
             declare,
             peer_keyexpr_table,
             crate::declare::remote::Reads { local, watches },
-        );
-        told
+        )
     }
 }
 
