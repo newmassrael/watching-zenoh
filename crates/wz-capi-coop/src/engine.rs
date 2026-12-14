@@ -2470,6 +2470,14 @@ pub enum OpenError {
     /// The heap had no room for a link's shared handle, or, at the open, for the lane of a path's
     /// dispatch task. Nothing of the link, or of the session, stays.
     HeapRefused,
+    /// The host made none of what the session's waits are made of (`LinksRefused::NoWait`): on
+    /// Windows its completion port, or the timer of high resolution its waits end at. The
+    /// system's code. Nothing was bound, joined or dialled.
+    #[cfg(windows)]
+    NoWait {
+        /// The system's code.
+        code: u32,
+    },
     /// The session's node clock could not be built: the bound its configuration or the
     /// environment states is one it does not honour (`CoopConfig::node_clock`). Nothing was
     /// bound, joined or dialled.
@@ -14696,11 +14704,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What the stack's waits keep for each handle the session's links may hold at once, kept
         // now: a link placed, accepted or dialled after the open takes nothing of the heap for its
         // wait.
-        waits.hold_links(planned.handles).map_err(
-            |wz_runtime_coop::session_drive::LinksRefused::NoMemory { bytes }| {
-                ArenaRefused::NoMemory { bytes }
-            },
-        )?;
+        waits
+            .hold_links(planned.handles)
+            .map_err(|refused| match refused {
+                wz_runtime_coop::session_drive::LinksRefused::NoMemory { bytes } => {
+                    OpenError::from(ArenaRefused::NoMemory { bytes })
+                }
+                #[cfg(windows)]
+                wz_runtime_coop::session_drive::LinksRefused::NoWait { code } => {
+                    OpenError::NoWait { code }
+                }
+            })?;
         // The session's one wake (`EngineHalf::wake`), the one its reader's seat waits on, made with the
         // session's other holds wherever another thread can cause the session work: a get asked
         // from another thread wakes its wait through the ledger, and a clock the program moves

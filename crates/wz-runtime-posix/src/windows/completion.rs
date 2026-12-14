@@ -16,12 +16,28 @@
 //! With `owner-ports` a socket can be moved from the port it is associated with to another
 //! ([`CompletionPort::take_over`]): how a thread of a read team that owns a face has the face's
 //! completions on a port of its own (docs/size/win-budget/win-io-structure.md section 4.5).
+//!
+//! A dequeue that is to end at an instant ([`CompletionPort::dequeue_until`]) is ended by the
+//! port's own timer of high resolution, which queues a packet to the port when it rings: the
+//! system's wait alone ends at a tick of its timer (15.625 ms unless a process asks for less),
+//! which would make every wait of a millisecond one of a tick. Win32 has no call that ties an object
+//! to a port, so the packet is the I/O manager's (`NtAssociateWaitCompletionPacket`), and a
+//! system without it or without the timer (before Windows 10 1803) makes no port.
 
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::ffi::c_void;
+use core::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
-use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_PROC_NOT_FOUND, GENERIC_ALL, HANDLE, INVALID_HANDLE_VALUE,
+    NTSTATUS, STATUS_CANCELLED, STATUS_SUCCESS,
+};
 use windows_sys::Win32::Networking::WinSock as ws;
 use windows_sys::Win32::Storage::FileSystem::SetFileCompletionNotificationModes;
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows_sys::Win32::System::Threading::{
+    CreateWaitableTimerExW, SetWaitableTimer, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+    TIMER_ALL_ACCESS,
+};
 use windows_sys::Win32::System::WindowsProgramming::{
     FILE_SKIP_COMPLETION_PORT_ON_SUCCESS, FILE_SKIP_SET_EVENT_ON_HANDLE,
 };
@@ -39,6 +55,80 @@ use windows_sys::{
 
 /// The key of a wake's packet: `INVALID_SOCKET`'s value, which no socket's handle is.
 pub const WAKE_KEY: usize = usize::MAX;
+
+/// The key of the packet the port's timer queues when it rings, which no socket's key is (a
+/// slot's address) and which no dequeue hands out.
+const TIMER_KEY: usize = usize::MAX - 1;
+
+/// How far from the instant a dequeue is to end at the timer may already be armed for and be left
+/// as it is: the half millisecond a timer of high resolution rings late by on the hosts measured,
+/// so a wait made again for the same due (a reader woken by input) arms nothing.
+const TIMER_REACH_NS: u64 = 500_000;
+
+/// What [`CompletionPort::armed_for`] holds while the timer is armed for no instant.
+const UNARMED: u64 = 0;
+
+/// `ntdll`'s `NtCreateWaitCompletionPacket`: a packet object an object's signal queues to a port.
+type CreatePacket = unsafe extern "system" fn(*mut HANDLE, u32, *const c_void) -> NTSTATUS;
+/// `ntdll`'s `NtAssociateWaitCompletionPacket`: queue the packet to a port, under a key, once an
+/// object is signalled; whether it already was is written to the last argument.
+type AssociatePacket = unsafe extern "system" fn(
+    HANDLE,
+    HANDLE,
+    HANDLE,
+    *mut c_void,
+    *mut c_void,
+    NTSTATUS,
+    usize,
+    *mut u8,
+) -> NTSTATUS;
+/// `ntdll`'s `NtCancelWaitCompletionPacket`: end the packet's association, and take its packet
+/// off the port where it is queued and the second argument asks so.
+type CancelPacket = unsafe extern "system" fn(HANDLE, u8) -> NTSTATUS;
+
+/// The I/O manager's calls a port's timer is tied to the port with.
+#[derive(Clone, Copy)]
+struct WaitPackets {
+    create: CreatePacket,
+    associate: AssociatePacket,
+    cancel: CancelPacket,
+}
+
+/// [`WaitPackets`], found once a process, at its first port; `None` where `ntdll` has one of
+/// them not.
+static WAIT_PACKETS: wz_host_sync::OnceLock<Option<WaitPackets>> = wz_host_sync::OnceLock::new();
+
+/// The calls of [`WaitPackets`], or `None` where the system has them not.
+fn wait_packets() -> Option<&'static WaitPackets> {
+    WAIT_PACKETS.get_or_init(find_wait_packets).as_ref()
+}
+
+/// Look the calls of [`WaitPackets`] up in `ntdll`.
+fn find_wait_packets() -> Option<WaitPackets> {
+    // SAFETY: a module every process has loaded, named by a live string; no reference is taken.
+    let ntdll = unsafe { GetModuleHandleW(windows_sys::w!("ntdll.dll")) };
+    if ntdll.is_null() {
+        return None;
+    }
+    // SAFETY: each name is a live string of a call of `ntdll`, and each address found is that
+    // call's, whose signature is the one it is read as.
+    unsafe {
+        let create = GetProcAddress(ntdll, windows_sys::s!("NtCreateWaitCompletionPacket"))?;
+        let associate = GetProcAddress(ntdll, windows_sys::s!("NtAssociateWaitCompletionPacket"))?;
+        let cancel = GetProcAddress(ntdll, windows_sys::s!("NtCancelWaitCompletionPacket"))?;
+        Some(WaitPackets {
+            create: core::mem::transmute::<unsafe extern "system" fn() -> isize, CreatePacket>(
+                create,
+            ),
+            associate: core::mem::transmute::<unsafe extern "system" fn() -> isize, AssociatePacket>(
+                associate,
+            ),
+            cancel: core::mem::transmute::<unsafe extern "system" fn() -> isize, CancelPacket>(
+                cancel,
+            ),
+        })
+    }
+}
 
 /// The modes an associated socket is given where its providers allow: a completion in place
 /// queues no packet, and sets no event of the socket's handle, which no wait reads.
@@ -60,9 +150,17 @@ pub enum InPlace {
 }
 
 /// An I/O completion port: the one wait of a read task, over every socket associated with it and the
-/// wakes posted to it.
+/// wakes posted to it, and the timer that ends a dequeue at its instant.
 pub struct CompletionPort {
     port: HANDLE,
+    /// A timer of high resolution, whose ring queues [`TIMER_KEY`] through `packet`.
+    timer: HANDLE,
+    /// The packet the timer's ring queues to the port while it is associated.
+    packet: HANDLE,
+    calls: &'static WaitPackets,
+    /// The instant on the host's monotonic clock the timer is armed for, [`UNARMED`] for none:
+    /// read and written by the one thread that dequeues at a time.
+    armed_for: AtomicU64,
 }
 
 // SAFETY: the port is a kernel object; associating, posting to and dequeuing from one port are
@@ -81,9 +179,11 @@ unsafe impl Sync for CompletionPort {}
 const RUNNING_THREADS: u32 = u32::MAX;
 
 impl CompletionPort {
-    /// A port of its own, whose dequeue no running thread holds back ([`RUNNING_THREADS`]): the
-    /// system's error code when it makes none.
+    /// A port of its own, whose dequeue no running thread holds back ([`RUNNING_THREADS`]), with
+    /// its timer: the system's code when it makes none, a Win32 error, or the I/O manager's status
+    /// where it made no packet (`ERROR_PROC_NOT_FOUND` where `ntdll` has none of the calls).
     pub fn new() -> Result<Self, u32> {
+        let calls = wait_packets().ok_or(ERROR_PROC_NOT_FOUND)?;
         // SAFETY: no file and no port are named; the call makes a port.
         let port = unsafe {
             CreateIoCompletionPort(
@@ -97,7 +197,42 @@ impl CompletionPort {
             // SAFETY: reads the calling thread's own error slot.
             return Err(unsafe { GetLastError() });
         }
-        Ok(Self { port })
+        // SAFETY: no attributes and no name; a refusal is a null handle.
+        let timer = unsafe {
+            CreateWaitableTimerExW(
+                core::ptr::null(),
+                core::ptr::null(),
+                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                TIMER_ALL_ACCESS,
+            )
+        };
+        if timer.is_null() {
+            // SAFETY: reads the calling thread's own error slot, then closes the port made above,
+            // once.
+            return Err(unsafe {
+                let code = GetLastError();
+                CloseHandle(port);
+                code
+            });
+        }
+        let mut packet: HANDLE = core::ptr::null_mut();
+        // SAFETY: `packet` is a live handle the call writes; no attributes are named.
+        let made = unsafe { (calls.create)(&mut packet, GENERIC_ALL, core::ptr::null()) };
+        if made < 0 {
+            // SAFETY: the two handles made above, each closed once.
+            unsafe {
+                CloseHandle(timer);
+                CloseHandle(port);
+            }
+            return Err(made as u32);
+        }
+        Ok(Self {
+            port,
+            timer,
+            packet,
+            calls,
+            armed_for: AtomicU64::new(UNARMED),
+        })
     }
 
     /// Associate `socket`, of `protocol` (`IPPROTO_TCP` or `IPPROTO_UDP`), with the port: every
@@ -177,7 +312,8 @@ impl CompletionPort {
 
     /// Take every completion and wake that is ready, up to the length of `into`, in one call,
     /// waiting up to `timeout_ms` milliseconds for the first: the entries taken, written to the
-    /// front of `into`, none when the time ran out. The wait is not alertable.
+    /// front of `into`, none when the time ran out. The wait is not alertable. The timer's packet
+    /// ends the wait and is not among the entries; the timer is armed for nothing after it.
     pub fn dequeue<'e>(
         &self,
         into: &'e mut [OVERLAPPED_ENTRY],
@@ -203,14 +339,104 @@ impl CompletionPort {
             return &[];
         }
         let removed = usize::try_from(removed).unwrap_or(0);
-        into.get(..removed).unwrap_or_default()
+        let taken = into.get_mut(..removed).unwrap_or_default();
+        let mut kept = 0usize;
+        for at in 0..taken.len() {
+            if taken
+                .get(at)
+                .is_some_and(|entry| entry.lpCompletionKey == TIMER_KEY)
+            {
+                self.armed_for.store(UNARMED, Ordering::Relaxed);
+                continue;
+            }
+            taken.swap(kept, at);
+            kept += 1;
+        }
+        let taken: &'e [OVERLAPPED_ENTRY] = taken;
+        taken.get(..kept).unwrap_or_default()
+    }
+
+    /// [`Self::dequeue`] until the host's monotonic clock (`wz_host_sync::monotonic_ns`) reads
+    /// `deadline_ns`, which the port's timer ends it at where the system's wait would end it at
+    /// its next tick: none taken once that instant came, at once where it has already. Made by
+    /// the one thread that dequeues the port at a time.
+    pub fn dequeue_until<'e>(
+        &self,
+        into: &'e mut [OVERLAPPED_ENTRY],
+        deadline_ns: u64,
+    ) -> &'e [OVERLAPPED_ENTRY] {
+        let left_ns = deadline_ns.saturating_sub(wz_host_sync::monotonic_ns());
+        // Below the system's "for ever", which no timer is armed for.
+        let timeout_ms = u32::try_from(left_ns.div_ceil(1_000_000))
+            .unwrap_or(u32::MAX)
+            .min(u32::MAX - 1);
+        if left_ns > 0 && timeout_ms < u32::MAX - 1 && self.arm(deadline_ns, left_ns) {
+            return &[];
+        }
+        self.dequeue(into, timeout_ms)
+    }
+
+    /// Have the timer ring at `deadline_ns`, `left_ns` from now, unless it is armed within its
+    /// reach of it already: whether that instant came while it was armed. A call of the system's
+    /// that fails leaves the dequeue to its own bound in milliseconds, as a cancel that finds the
+    /// packet on its way to the port leaves it to that packet.
+    fn arm(&self, deadline_ns: u64, left_ns: u64) -> bool {
+        let armed = self.armed_for.load(Ordering::Relaxed);
+        if armed != UNARMED && armed.abs_diff(deadline_ns) <= TIMER_REACH_NS {
+            return false;
+        }
+        self.armed_for.store(UNARMED, Ordering::Relaxed);
+        // SAFETY: the port's own packet; a packet queued for an association before is taken off
+        // the port with it.
+        let cancelled = unsafe { (self.calls.cancel)(self.packet, 1) };
+        if cancelled != STATUS_SUCCESS && cancelled != STATUS_CANCELLED {
+            return false;
+        }
+        // Hundreds of nanoseconds, below zero for a time from now, rounded up so it never rings
+        // before the instant.
+        let due = -i64::try_from(left_ns.div_ceil(100)).unwrap_or(i64::MAX);
+        #[cfg(test)]
+        ARMED.with(|armed| armed.borrow_mut().push(due.unsigned_abs()));
+        // SAFETY: the port's own timer, and `due` a live local; no routine is queued.
+        if unsafe { SetWaitableTimer(self.timer, &due, 0, None, core::ptr::null(), 0) } == 0 {
+            return false;
+        }
+        let mut rang = 0u8;
+        // SAFETY: the port's own packet, port and timer, all live while the port is; `rang` is a
+        // live local the call writes.
+        let associated = unsafe {
+            (self.calls.associate)(
+                self.packet,
+                self.port,
+                self.timer,
+                core::ptr::without_provenance_mut::<c_void>(TIMER_KEY),
+                core::ptr::null_mut(),
+                STATUS_SUCCESS,
+                0,
+                &mut rang,
+            )
+        };
+        if associated < 0 {
+            return false;
+        }
+        if rang != 0 {
+            return true;
+        }
+        self.armed_for.store(deadline_ns, Ordering::Relaxed);
+        false
     }
 }
 
 impl Drop for CompletionPort {
     fn drop(&mut self) {
-        // SAFETY: the port's own handle, closed once.
-        unsafe { CloseHandle(self.port) };
+        // SAFETY: the port's own packet, timer and port, the association ended first and each
+        // handle closed once.
+        unsafe {
+            (self.calls.cancel)(self.packet, 1);
+            CloseHandle(self.packet);
+            CloseHandle(self.timer);
+            CloseHandle(self.port);
+        }
     }
 }
 
@@ -225,6 +451,20 @@ pub(crate) fn dequeues() -> usize {
 #[cfg(test)]
 pub(crate) fn keep_room_for_dequeues(more: usize) {
     DEQUEUES.with(|dequeues| dequeues.borrow_mut().reserve(more));
+    ARMED.with(|armed| armed.borrow_mut().reserve(more));
+}
+
+/// The times this thread armed a port's timer for.
+#[cfg(test)]
+pub(crate) fn armed() -> usize {
+    ARMED.with(|armed| armed.borrow().len())
+}
+
+/// The hundreds of nanoseconds each arm of a port's timer by this thread after its first `before`
+/// was asked to ring in, in their order.
+#[cfg(test)]
+pub(crate) fn armed_since(before: usize) -> std::vec::Vec<u64> {
+    ARMED.with(|armed| armed.borrow().get(before..).unwrap_or_default().to_vec())
 }
 
 /// The milliseconds each dequeue of this thread after its first `before` was asked to wait, in
@@ -238,6 +478,10 @@ pub(crate) fn asked_since(before: usize) -> std::vec::Vec<u32> {
 std::thread_local! {
     /// What each dequeue of the thread was asked to wait.
     static DEQUEUES: core::cell::RefCell<std::vec::Vec<u32>> =
+        const { core::cell::RefCell::new(std::vec::Vec::new()) };
+    /// What each arm of a port's timer by the thread asked it to ring in, in hundreds of
+    /// nanoseconds.
+    static ARMED: core::cell::RefCell<std::vec::Vec<u64>> =
         const { core::cell::RefCell::new(std::vec::Vec::new()) };
 }
 
@@ -399,6 +643,87 @@ mod tests {
             started.elapsed() >= Duration::from_millis(40),
             "the second dequeue waited its time"
         );
+    }
+
+    /// A dequeue until an instant arms the port's timer once for it, and a dequeue made again for
+    /// the same instant (a wake ended the first) arms nothing; the timer's ring ends the last at
+    /// its instant and is handed out as no entry, after which a dequeue for another instant arms
+    /// the timer again. Turned red by a timer armed again for every dequeue (the second asks for
+    /// a second arm), one whose packet is handed out (the ring is an entry), or one armed for
+    /// nothing after it rang (the last dequeue runs to its bound unarmed).
+    #[test]
+    fn a_timer_armed_for_an_instant_is_armed_once_and_its_ring_is_no_entry() {
+        let port = CompletionPort::new().expect("a port");
+        let mut entries = [OVERLAPPED_ENTRY::default(); 8];
+        let before = armed();
+        let deadline = wz_host_sync::monotonic_ns() + 30_000_000;
+        assert!(port.wake());
+        assert_eq!(
+            port.dequeue_until(&mut entries, deadline).len(),
+            1,
+            "the wake"
+        );
+        assert!(port.wake());
+        assert_eq!(
+            port.dequeue_until(&mut entries, deadline).len(),
+            1,
+            "the wake"
+        );
+        let asked = armed_since(before);
+        assert_eq!(asked.len(), 1, "one arm for one instant: {asked:?}");
+        assert!(
+            asked.iter().all(|&due| due > 290_000 && due <= 300_000),
+            "armed for the time left, in hundreds of nanoseconds: {asked:?}"
+        );
+        // As a port's wait dequeues: again for what is left, where the system's wait ended first.
+        while wz_host_sync::monotonic_ns() < deadline {
+            assert!(
+                port.dequeue_until(&mut entries, deadline).is_empty(),
+                "the ring is no entry"
+            );
+        }
+        assert_eq!(
+            armed_since(before).len(),
+            1,
+            "not armed again for the instant"
+        );
+        let later = wz_host_sync::monotonic_ns() + 2_000_000;
+        while wz_host_sync::monotonic_ns() < later {
+            assert!(port.dequeue_until(&mut entries, later).is_empty());
+        }
+        assert_eq!(
+            armed_since(before).len(),
+            2,
+            "armed again for another instant"
+        );
+    }
+
+    /// The timer's packet left on the port, by a ring no dequeue was waiting for, is taken by the
+    /// next dequeue and handed out as no entry, beside a wake that is. Turned red by a dequeue
+    /// that hands out the timer's packet, which a port's reader would read as a socket's slot.
+    #[test]
+    fn a_ring_left_on_the_port_is_no_entry_of_the_next_dequeue() {
+        let port = CompletionPort::new().expect("a port");
+        let mut entries = [OVERLAPPED_ENTRY::default(); 8];
+        assert!(port.wake());
+        let deadline = wz_host_sync::monotonic_ns() + 1_000_000;
+        assert_eq!(
+            port.dequeue_until(&mut entries, deadline).len(),
+            1,
+            "CONTROL: the wake"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(port.wake());
+        let taken = port.dequeue(&mut entries, 0);
+        assert_eq!(
+            taken
+                .iter()
+                .map(|entry| entry.lpCompletionKey)
+                .collect::<std::vec::Vec<_>>(),
+            std::vec![WAKE_KEY],
+            "the wake alone"
+        );
+        assert!(port.dequeue(&mut entries, 0).is_empty(), "nothing is left");
     }
 
     /// Three packets ready are taken by one dequeue. Turned red by a dequeue of one entry a call

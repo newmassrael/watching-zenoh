@@ -724,7 +724,8 @@ wz_runtime_coop::with_heap_link_seams! {
 /// dequeuing thread took, never by taking it from that thread. What the port cannot tell (room on a
 /// link that owes its stack the rest of a frame, a link of the program's, a socket the system
 /// refused to associate, one past the slots the session kept) bounds the wait at a look of a
-/// millisecond. A socket's completions go to
+/// millisecond. A wait ends at its time on the port's timer of high resolution, not at a tick of the
+/// system's timer. A socket's completions go to
 /// the one port it is associated with: with `owner-ports` each owner of the process's pool has a
 /// port of its own (`LinkWaits::ready_set`, `posted::OwnerSet`), each face's socket moved onto it
 /// from its session's port as the face is given and back as it leaves; without it, or on a system
@@ -732,8 +733,9 @@ wz_runtime_coop::with_heap_link_seams! {
 /// threads wait on their links with the session's reader. A clone is the same port.
 #[derive(Clone)]
 pub struct WindowsWaits {
-    /// The session's port; `None` where the system made none, every wait then a look.
-    port: Option<alloc::sync::Arc<posted::Port>>,
+    /// The session's port, or the system's code where it made none, whose session is refused at
+    /// its open (`LinkWaits::hold_links`).
+    port: Result<alloc::sync::Arc<posted::Port>, u32>,
 }
 
 #[cfg(not(feature = "alloc"))]
@@ -755,7 +757,7 @@ impl Default for WindowsWaits {
 impl core::fmt::Debug for WindowsWaits {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("WindowsWaits")
-            .field("port", &self.port.is_some())
+            .field("port", &self.port.is_ok())
             .finish()
     }
 }
@@ -794,19 +796,15 @@ impl WindowsWaits {
     /// Wait on `on` for at most `timeout_us`: the port, once the wait ended. The sockets of `on`
     /// the port does not hold yet are associated first, each marked ready by its association so its
     /// first read since is made at once; an entry the port cannot tell of bounds the wait at a look.
-    /// `None` where the system made no port, after a look.
+    /// `None`, and no wait, where the system made no port: no session waits on such waits, as
+    /// its open was refused (`LinkWaits::hold_links`).
     fn waited(
         &self,
         on: &[wz_runtime_coop::session_drive::LinkWait],
         timeout_us: u64,
     ) -> Option<&alloc::sync::Arc<posted::Port>> {
-        use wz_runtime_coop::session_drive::{wait_ms, WaitOn, LOOK_US};
-        let Some(port) = self.port.as_ref() else {
-            let look_ms = wait_ms(timeout_us.min(LOOK_US));
-            // SAFETY: a plain system call with a value argument.
-            unsafe { windows_sys::Win32::System::Threading::Sleep(look_ms) };
-            return None;
-        };
+        use wz_runtime_coop::session_drive::{WaitOn, LOOK_US};
+        let port = self.port.as_ref().ok()?;
         let wake = port.wake_id();
         let mut fresh = [0usize; FRESH_SOCKETS];
         let mut fresh_count = 0usize;
@@ -830,14 +828,14 @@ impl WindowsWaits {
         for socket in fresh.iter().take(fresh_count) {
             look |= !port.hold(*socket);
         }
-        let timeout_ms = wait_ms(if look {
+        let timeout_us = if look {
             timeout_us.min(LOOK_US)
         } else {
             timeout_us
-        });
+        };
         // A socket waited on for its room alone is not ended by its input, which its read leaves
         // where it lies: its key stays ready until that read, and would end every wait at once.
-        port.wait_for(timeout_ms, |state| {
+        port.wait_for(timeout_us, |state| {
             on.iter().any(|wait| {
                 wait.input
                     && Self::key_of(port, wake, wait).is_some_and(|key| port.ready(state, key))
@@ -901,18 +899,18 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
 
     fn attach(&self, on: wz_runtime_coop::session_drive::WaitOn) {
         use wz_runtime_coop::session_drive::WaitOn;
-        if let (Some(port), WaitOn::Socket(socket)) = (&self.port, on) {
+        if let (Ok(port), WaitOn::Socket(socket)) = (&self.port, on) {
             port.hold(socket);
         }
     }
 
     // A slot of the port for each handle, the overlapped operation of its socket standing in it,
-    // kept as the session opens (`posted::Port::keep_slots`). A session with no port of its own
-    // keeps nothing: its waits look at each socket.
+    // kept as the session opens (`posted::Port::keep_slots`). A session the system made no port
+    // for is refused here, its open with it: none of its waits could end at its time.
     fn hold_links(&self, links: usize) -> Result<(), wz_runtime_coop::session_drive::LinksRefused> {
         match &self.port {
-            Some(port) => port.keep_slots(links),
-            None => Ok(()),
+            Ok(port) => port.keep_slots(links),
+            Err(code) => Err(wz_runtime_coop::session_drive::LinksRefused::NoWait { code: *code }),
         }
     }
 
@@ -934,7 +932,7 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
     type Wake = wz_runtime_coop::session_drive::StackWake;
 
     fn wake(&self) -> Option<wz_runtime_coop::session_drive::StackWake> {
-        let port = self.port.as_ref()?;
+        let port = self.port.as_ref().ok()?;
         Some(wz_runtime_coop::session_drive::StackWake {
             on: wz_runtime_coop::session_drive::WaitOn::Wake(port.wake_id()),
             waker: core::task::Waker::from(alloc::sync::Arc::clone(port)),
@@ -948,7 +946,7 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
     fn ready_set(
         &self,
     ) -> Option<alloc::boxed::Box<dyn wz_runtime_coop::session_drive::ReadySet>> {
-        self.port.as_ref()?;
+        self.port.as_ref().ok()?;
         posted::OwnerSet::made().map(|set| {
             alloc::boxed::Box::new(set)
                 as alloc::boxed::Box<dyn wz_runtime_coop::session_drive::ReadySet>
@@ -962,7 +960,7 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
     fn makes_ready_sets(&self) -> bool {
         #[cfg(feature = "owner-ports")]
         {
-            self.port.is_some() && completion::moves_sockets()
+            self.port.is_ok() && completion::moves_sockets()
         }
         #[cfg(not(feature = "owner-ports"))]
         {
@@ -1440,16 +1438,30 @@ mod tests {
         #[test]
         fn the_stack_makes_sets_where_it_tells_it_does() {
             let waits = WindowsWaits::holding(8);
-            assert!(waits.port.is_some(), "CONTROL: the system made a port");
+            assert!(waits.port.is_ok(), "CONTROL: the system made a port");
             #[cfg(feature = "owner-ports")]
             let makes = completion::moves_sockets();
             #[cfg(not(feature = "owner-ports"))]
             let makes = false;
             assert_eq!(waits.makes_ready_sets(), makes);
             assert_eq!(waits.ready_set().is_some(), makes);
-            let portless = WindowsWaits { port: None };
+            let portless = WindowsWaits { port: Err(1) };
             assert!(!portless.makes_ready_sets());
             assert!(portless.ready_set().is_none());
+        }
+
+        /// Waits the system made no port for refuse the open they are kept at, with the system's
+        /// code, where they would wait every time at a look of a tick. CONTROL: waits with a port
+        /// keep their slots. Turned red by `hold_links` answering `Ok` for no port.
+        #[test]
+        fn waits_with_no_port_refuse_the_open() {
+            use wz_runtime_coop::session_drive::LinksRefused;
+            assert_eq!(WindowsWaits::default().hold_links(8), Ok(()), "CONTROL");
+            let portless = WindowsWaits { port: Err(1450) };
+            assert_eq!(
+                portless.hold_links(8),
+                Err(LinksRefused::NoWait { code: 1450 })
+            );
         }
 
         /// A quiet wait shorter than a tick of the system's timer ends at its time, not at the
