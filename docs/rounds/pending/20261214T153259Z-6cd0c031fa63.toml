@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The lend-only encode tests compare against the heap encoders and SigningKey::new, which exist with alloc alone, so the file is built where alloc is; the slot legs with alloc still cover the lend encoder, which compiles the same with or without alloc. zeroize is optional and alloc turns it on, as only the alloc signing key uses it. The widest cookie of the cookie-array test carries the longest region name, as the cookie now writes the name at its own length.
+'''
+changes = '''
+wz-session-core: tests/it tx_lend_only_encode cfg adds alloc; zeroize optional behind alloc, signing_key import cfg; cookie-array test's widest cookie; deploy/mcu-noheap-probe/Cargo.lock drops zeroize.
+'''
+verification = '''
+clippy -D warnings --all-targets of wz-session-core in the slot form and the default form exit 0; tx_lend_only_encode ran 8 pass with and without tx-lend-only (7 pass, 1 fail before); cargo metadata --locked of the noheap probe rc 0. No image moves: zeroize had no user in the forms that drop it.
+'''
+carry = '''
+none
+'''
