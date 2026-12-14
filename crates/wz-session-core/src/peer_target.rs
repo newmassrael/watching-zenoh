@@ -279,22 +279,7 @@ impl<'a> TargetNodes<'a> {
     /// The set `nodes` names, or why it names none: an empty list, an all-zero identity or one
     /// that repeats an earlier node.
     pub fn new(nodes: &'a [[u8; MAX_PEER_ID_BYTES]]) -> Result<Self, TargetNodesError> {
-        if nodes.is_empty() {
-            return Err(TargetNodesError::Empty);
-        }
-        for (at, node) in nodes.iter().enumerate() {
-            if node.iter().all(|byte| *byte == 0) {
-                return Err(TargetNodesError::NoNode(at));
-            }
-            if nodes.iter().take(at).any(|earlier| earlier == node) {
-                return Err(TargetNodesError::Repeated(at));
-            }
-        }
-        Ok(Self {
-            nodes,
-            #[cfg(feature = "publish-reached-targets")]
-            whole: true,
-        })
+        Self::checked(nodes, true)
     }
 
     /// The list `nodes` names, whose write goes to each node of it that is reached and passes the
@@ -303,16 +288,35 @@ impl<'a> TargetNodes<'a> {
     /// whether the list names its peer.
     #[cfg(feature = "publish-reached-targets")]
     pub fn reached(nodes: &'a [[u8; MAX_PEER_ID_BYTES]]) -> Result<Self, TargetNodesError> {
-        match nodes
-            .iter()
-            .position(|node| node.iter().all(|byte| *byte == 0))
-        {
-            Some(at) => Err(TargetNodesError::NoNode(at)),
-            None => Ok(Self {
-                nodes,
-                whole: false,
-            }),
+        Self::checked(nodes, false)
+    }
+
+    /// The nodes `nodes` names, sent to all or none where `whole`, which is then neither empty nor
+    /// names a node twice, and to those reached otherwise.
+    // Out of line: a C door checks the nodes as it reads a write's options and lays them over the
+    // write again, and the set and the list are checked by one body.
+    #[inline(never)]
+    fn checked(
+        nodes: &'a [[u8; MAX_PEER_ID_BYTES]],
+        whole: bool,
+    ) -> Result<Self, TargetNodesError> {
+        if whole && nodes.is_empty() {
+            return Err(TargetNodesError::Empty);
         }
+        for (at, node) in nodes.iter().enumerate() {
+            if node.iter().all(|byte| *byte == 0) {
+                return Err(TargetNodesError::NoNode(at));
+            }
+            let earlier = if whole { at } else { 0 };
+            if nodes.iter().take(earlier).any(|earlier| earlier == node) {
+                return Err(TargetNodesError::Repeated(at));
+            }
+        }
+        Ok(Self {
+            nodes,
+            #[cfg(feature = "publish-reached-targets")]
+            whole,
+        })
     }
 
     /// Whether the write goes to every node named or to none ([`Self::new`]), and not to those
@@ -345,17 +349,21 @@ impl<'a> TargetNodes<'a> {
         self.nodes.iter().any(|node| !names_node(node, own))
     }
 
-    /// Whether `reaches` holds of every node of the set other than `own`, each asked once in the
-    /// set's order until one is not reached.
-    pub fn reaches_others(
-        self,
-        own: &[u8],
-        reaches: impl FnMut(&[u8; MAX_PEER_ID_BYTES]) -> bool,
-    ) -> bool {
-        self.nodes
-            .iter()
-            .filter(|node| !names_node(node.as_slice(), own))
-            .all(reaches)
+    /// Whether `reaches` holds of every node of the set other than `own`, each asked once, as a
+    /// set of it alone, in the set's order until one is not reached; of a list sent to the nodes
+    /// reached, whether it holds of the list, asked once and whole, and never of an empty one.
+    pub fn reaches_others(self, own: &[u8], mut reaches: impl FnMut(Self) -> bool) -> bool {
+        let whole = self.all_or_none();
+        // One walk for the two, so `reaches` is built into it once.
+        let at_once = if whole { 1 } else { self.nodes.len().max(1) };
+        #[cfg(feature = "publish-reached-targets")]
+        if self.nodes.is_empty() {
+            return false;
+        }
+        self.nodes.chunks(at_once).all(|nodes| {
+            (whole && nodes.iter().all(|node| names_node(node, own)))
+                || reaches(Self { nodes, ..self })
+        })
     }
 }
 
@@ -429,26 +437,18 @@ impl Target<'_> {
     /// node of which other than the session `reached` does not hold of. `reached` is asked each such
     /// node as a set of it alone, in the set's order, until one is not reached; never for another
     /// target, which is never unreached. A list sent to the nodes reached alone is unreached where
-    /// none is, the session among them, each asked until one is.
-    pub fn unreached(
-        self,
-        own: OwnNode<'_>,
-        mut reached: impl FnMut(TargetNodes<'_>) -> bool,
-    ) -> bool {
+    /// none is, the session among them: asked whole, once, unless it names the session and `own`
+    /// may be handed the write on it.
+    pub fn unreached(self, own: OwnNode<'_>, reached: impl FnMut(TargetNodes<'_>) -> bool) -> bool {
         let Self::Nodes(nodes) = self else {
             return false;
         };
-        let mut reaches = |node: &[u8; MAX_PEER_ID_BYTES]| {
-            reached(TargetNodes {
-                nodes: core::slice::from_ref(node),
-                #[cfg(feature = "publish-reached-targets")]
-                whole: nodes.whole,
-            })
-        };
-        if nodes.all_or_none() {
-            return (nodes.names(own.zid) && !own.takes) || !nodes.reaches_others(own.zid, reaches);
+        // The session's own node settles a set it may not be handed on, and a list it may.
+        let whole = nodes.all_or_none();
+        if own.takes != whole && nodes.names(own.zid) {
+            return whole;
         }
-        !(nodes.names(own.zid) && own.takes) && nodes.reaches_others(own.zid, |node| !reaches(node))
+        !nodes.reaches_others(own.zid, reached)
     }
 }
 
@@ -770,6 +770,14 @@ mod tests {
             "its own node passed over, the other reached"
         );
 
+        let mut asked = 0;
+        assert!(listed(&own_and_c2).unreached(quiet, |list| {
+            asked += 1;
+            assert_eq!(list.nodes(), &own_and_c2);
+            false
+        }));
+        assert_eq!(asked, 1, "a list is asked whole, once");
+
         let none = [gone];
         assert!(unreached(listed(&none), takes, &up));
         assert!(!listed(&[]).takes_links(&own));
@@ -798,7 +806,7 @@ mod tests {
         let mut asked = [0u8; 3];
         let mut count = 0;
         assert!(nodes.reaches_others(&own, |node| {
-            asked[count] = node[0];
+            asked[count] = node.nodes()[0][0];
             count += 1;
             true
         }));
@@ -809,9 +817,9 @@ mod tests {
         );
         count = 0;
         assert!(!nodes.reaches_others(&own, |node| {
-            asked[count] = node[0];
+            asked[count] = node.nodes()[0][0];
             count += 1;
-            node[0] != 0xc1
+            !node.names(&[0xc1])
         }));
         assert_eq!(
             asked[..count],
