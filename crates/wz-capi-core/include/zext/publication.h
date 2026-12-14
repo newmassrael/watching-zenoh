@@ -332,12 +332,26 @@ typedef struct zext_send_report_t {
  * ZEXT_ERR_UNSUPPORTED where the link cannot carry the send out as stated
  * and ZEXT_ERR_GENERIC otherwise (a message too large, the egress gate's, a
  * cause not kept). Written zero by a library before revision
- * @abi-revision(link-outcome-result), whose byte it was reserved. */
+ * @abi-revision(link-outcome-result), whose byte it was reserved.
+ *
+ * reason: why the send came to outcome, where the library judged more than
+ * outcome says: ZEXT_SEND_REASON_ABORTED, the link was up when the operation
+ * was decided for it and ended before or as its send was written (outcome
+ * _NO_ROUTE); ZEXT_SEND_REASON_NO_PEER, the group held no member when its
+ * send was decided; ZEXT_SEND_REASON_NONE otherwise. Written zero by a
+ * library before revision @abi-revision(link-outcome-reason), whose byte it
+ * was reserved. */
+typedef uint8_t zext_send_reason_t;
+#define ZEXT_SEND_REASON_NONE ((zext_send_reason_t)0)
+#define ZEXT_SEND_REASON_ABORTED ((zext_send_reason_t)1)
+#define ZEXT_SEND_REASON_NO_PEER ((zext_send_reason_t)2)
+
 typedef struct zext_link_outcome_t {
   uint8_t slot;
   zext_send_outcome_t outcome;
   z_result_t result;
-  uint8_t reserved[5];
+  zext_send_reason_t reason;
+  uint8_t reserved[4];
   z_id_t node;
 } zext_link_outcome_t;
 

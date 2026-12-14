@@ -11822,7 +11822,8 @@ trait FaceWires<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     /// Note in `report`, where it notes a group by its members, one entry for each member of each
     /// group of `reached`, the groups the take that decided a write read it goes to
     /// (`Groups::groups_reached`, `None` for every group), as a send not made yet, which the
-    /// group's leg settles once it was sent (`link_report::ReportedLegs::note_group`).
+    /// group's leg settles once it was sent (`link_report::ReportedLegs::note_group`); and, in
+    /// every report, which of those groups held no member as the take read them.
     #[cfg(all(feature = "group", wz_write_reports))]
     fn note_group_members(
         &self,
@@ -11884,11 +11885,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         report: &link_report::ReportedLegs<'_>,
         reached: Option<filter_scope::GroupPlaces>,
     ) {
-        if !report.by_member() {
-            return;
-        }
         for (at, group) in self.engine.groups.placed() {
             if reached.is_none_or(|reached| reached.contains(at)) {
+                if group.holds_no_member() {
+                    report.keep_no_member(at);
+                }
                 report.keep_members(at, link_sets::group(at), group.member_ids());
             }
         }
@@ -19974,14 +19975,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             #[cfg(feature = "link-report")]
                             if let (Some(reported), Some((link, node))) = (reported.as_ref(), named)
                             {
-                                let outcome = match took {
-                                    None => link_report::LinkOutcome::Dropped,
+                                match took {
+                                    None => reported.note_face(
+                                        at,
+                                        link,
+                                        node.as_ref(),
+                                        link_report::LinkOutcome::Dropped,
+                                    ),
+                                    // Its link ended under the send the walk decided for it.
                                     Some(_) if send.ended.get().owes(at) => {
-                                        link_report::LinkOutcome::NoRoute
+                                        reported.note_face_aborted(at, link, node.as_ref());
                                     }
-                                    Some(_) => link_report::refused(send.refused.get()),
-                                };
-                                reported.note_face(at, link, node.as_ref(), outcome);
+                                    Some(_) => reported.note_face(
+                                        at,
+                                        link,
+                                        node.as_ref(),
+                                        link_report::refused(send.refused.get()),
+                                    ),
+                                }
                             }
                             // A link that refused the leg as it was sent leaves the view, as one that
                             // refused it at a plan's write does; a stream that ended is left to its
@@ -20062,14 +20073,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let gated = send.answered.get().owes(at);
                 #[cfg(not(feature = "interceptors"))]
                 let gated = false;
+                // Decided on a link that ended before the plan's write reached it.
+                if !gated && !took.owes(at) && link_ended.owes(at) {
+                    reported.settle_aborted(at);
+                    continue;
+                }
                 // The cause of a refusal here is the last link's to refuse, which another link
                 // may have been: none is told.
                 let outcome = if gated {
                     link_report::LinkOutcome::Refused(link_report::LinkRefusal::Gate)
                 } else if took.owes(at) {
                     link_report::LinkOutcome::Sent
-                } else if link_ended.owes(at) {
-                    link_report::LinkOutcome::NoRoute
                 } else {
                     link_report::LinkOutcome::Refused(link_report::LinkRefusal::Unstated)
                 };

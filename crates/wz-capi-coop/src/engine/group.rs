@@ -2019,6 +2019,13 @@ impl<
             })
     }
 
+    /// Whether the group's table holds no member now, while its session stands: a write sent on
+    /// it reaches no node, which its report is told (`super::link_report::LinkReason::NoPeer`).
+    #[cfg(wz_write_reports)]
+    pub(super) fn holds_no_member(&self) -> bool {
+        !self.has_ended() && self.member_ids().next().is_none()
+    }
+
     /// Ask the group the query `rid` on `keyexpr`, named to the peers as `wire`, asking what
     /// `query` states. The key is named as a put on the group names it: by the declaration the
     /// group was told when it is told the session's keyexprs, and in full otherwise

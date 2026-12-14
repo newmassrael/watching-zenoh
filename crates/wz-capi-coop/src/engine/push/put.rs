@@ -504,7 +504,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> LegAfterTake<C, D> for LinkL
     #[cfg(wz_write_reports)]
     fn on_no_link(&self, at: usize) {
         if let Some(report) = self.report {
-            report.settle(at, link_report::LinkOutcome::NoRoute);
+            report.settle_aborted(at);
         }
     }
 }

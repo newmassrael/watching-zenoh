@@ -12,18 +12,30 @@
 /// numbers).
 pub const ZEXT_LINK_SLOT_NONE: u8 = u8::MAX;
 
+/// Why a send came to its outcome, where the engine judged more than the outcome says (a
+/// `ZEXT_SEND_REASON_*` value).
+pub type zext_send_reason_t = u8;
+/// `reason`: nothing judged beyond the outcome; what a library before the member writes.
+pub const ZEXT_SEND_REASON_NONE: zext_send_reason_t = 0;
+/// `reason`: the link was up when the operation was decided for it and ended before or as its
+/// send was written, the outcome no route.
+pub const ZEXT_SEND_REASON_ABORTED: zext_send_reason_t = 1;
+/// `reason`: the group held no member when its send was decided, no node there to take it.
+pub const ZEXT_SEND_REASON_NO_PEER: zext_send_reason_t = 2;
+
 /// What became of one send on one link or group: the link's slot, as `zext_link_set_t` numbers
 /// it, what became of the send (a `ZEXT_SEND_*` value), the code the operation answers for a send
-/// that came to it, and the node at the link's far end, all zero for a group or a peer that named
-/// none.
+/// that came to it, why it came to it where the engine judged that, and the node at the link's far
+/// end, all zero for a group or a peer that named none.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct zext_link_outcome_t {
     pub slot: u8,
     pub outcome: u8,
     pub result: crate::result::ZResult,
+    pub reason: zext_send_reason_t,
     /// Written zero.
-    pub reserved: [u8; 5],
+    pub reserved: [u8; 4],
     pub node: crate::zid::z_id_t,
 }
 
@@ -257,7 +269,8 @@ impl wz_session_core::link_report::LinkReport for ReportOut {
             slot: slot.map_or(ZEXT_LINK_SLOT_NONE, |slot| slot.get()),
             outcome: outcome_code(outcome),
             result: outcome_result(outcome, self.of),
-            reserved: [0; 5],
+            reason: ZEXT_SEND_REASON_NONE,
+            reserved: [0; 4],
             node: node.map_or_else(crate::zid::z_id_t::empty, |node| {
                 crate::zid::z_id_t::from_wire(node.as_slice())
             }),
@@ -287,6 +300,27 @@ impl wz_session_core::link_report::LinkReport for ReportOut {
     fn by_member(&self) -> bool {
         self.by_member
     }
+
+    fn tell_reason(&self, entry: usize, reason: wz_session_core::link_report::LinkReason) {
+        if entry >= self.count.get() {
+            return;
+        }
+        // SAFETY: as `note`'s: `entry` was written, so it lies within the program's array.
+        unsafe {
+            core::ptr::addr_of_mut!((*self.entries.add(entry)).reason)
+                .write_unaligned(reason_code(reason));
+        }
+    }
+}
+
+/// The `ZEXT_SEND_REASON_*` value of `reason`.
+#[cfg(feature = "link-report")]
+fn reason_code(reason: wz_session_core::link_report::LinkReason) -> zext_send_reason_t {
+    use wz_session_core::link_report::LinkReason;
+    match reason {
+        LinkReason::Aborted => ZEXT_SEND_REASON_ABORTED,
+        LinkReason::NoPeer => ZEXT_SEND_REASON_NO_PEER,
+    }
 }
 
 #[cfg(all(test, feature = "link-report"))]
@@ -300,7 +334,8 @@ mod tests {
         slot: 0xee,
         outcome: 0xee,
         result: 0x6e,
-        reserved: [0xee; 5],
+        reason: 0xee,
+        reserved: [0xee; 4],
         node: crate::zid::z_id_t { id: [0xee; 16] },
     };
 
@@ -349,8 +384,20 @@ mod tests {
         assert_eq!((report.count, report.past_capacity), (2, 1));
         let [first, second, third] = entries;
         assert_eq!(
-            (first.slot, first.outcome, first.reserved, first.node.id),
-            (2, crate::publication::ZEXT_SEND_REFUSED, [0; 5], [3; 16])
+            (
+                first.slot,
+                first.outcome,
+                first.reason,
+                first.reserved,
+                first.node.id
+            ),
+            (
+                2,
+                crate::publication::ZEXT_SEND_REFUSED,
+                ZEXT_SEND_REASON_NONE,
+                [0; 4],
+                [3; 16]
+            )
         );
         assert_eq!(
             first.result,
@@ -498,6 +545,37 @@ mod tests {
         }
     }
 
+    /// An entry noted is told no reason, and a reason told to it is written in its own byte as its
+    /// value, past the room nothing: an aborted send's and a group's with no member, each apart.
+    /// Turned red by a reason left out of `tell_reason`, written as another value
+    /// (`reason_code`), or a note that leaves the program's byte as it was.
+    #[test]
+    fn an_entry_holds_the_reason_it_was_told() {
+        use wz_session_core::link_report::LinkReason;
+        let mut entries = [BLANK; 2];
+        let mut report = report_of(entries.as_mut_ptr(), 2);
+        // SAFETY: `report` and its entries stand for the test.
+        let out = unsafe { ReportOut::of(&mut report, ReportOf::Get) }.expect("a report");
+        assert_eq!(out.note(None, None, LinkOutcome::NoRoute), Some(0));
+        assert_eq!(out.note(None, None, LinkOutcome::Sent), Some(1));
+        // SAFETY: the entries were written by the notes.
+        let reason = |at: usize| unsafe { (*report.entries.add(at)).reason };
+        assert_eq!(
+            (reason(0), reason(1)),
+            (ZEXT_SEND_REASON_NONE, ZEXT_SEND_REASON_NONE),
+            "CONTROL: none told"
+        );
+        out.tell_reason(0, LinkReason::Aborted);
+        out.tell_reason(1, LinkReason::NoPeer);
+        out.tell_reason(2, LinkReason::Aborted);
+        assert_eq!(
+            (reason(0), reason(1)),
+            (ZEXT_SEND_REASON_ABORTED, ZEXT_SEND_REASON_NO_PEER)
+        );
+        out.finish();
+        assert_eq!(report.count, 2, "a reason past the room writes nothing");
+    }
+
     /// The entry and the report have the layout the header declares: an entry of 24 bytes on
     /// every target, its node at 8, and a report sized by its first field whose members past
     /// `struct_size` start at 8 on every target, with no byte a C compiler pads. Turned red by a
@@ -509,7 +587,8 @@ mod tests {
         assert_eq!(offset_of!(zext_link_outcome_t, slot), 0);
         assert_eq!(offset_of!(zext_link_outcome_t, outcome), 1);
         assert_eq!(offset_of!(zext_link_outcome_t, result), 2);
-        assert_eq!(offset_of!(zext_link_outcome_t, reserved), 3);
+        assert_eq!(offset_of!(zext_link_outcome_t, reason), 3);
+        assert_eq!(offset_of!(zext_link_outcome_t, reserved), 4);
         assert_eq!(offset_of!(zext_link_outcome_t, node), 8);
         assert_eq!(size_of::<zext_link_outcome_t>(), 24);
         assert_eq!(align_of::<zext_link_outcome_t>(), 1);
@@ -641,7 +720,8 @@ mod world_tests {
             slot: 0xee,
             outcome: 0xee,
             result: 0x6e,
-            reserved: [0xee; 5],
+            reason: 0xee,
+            reserved: [0xee; 4],
             node: crate::zid::z_id_t { id: [0xee; 16] },
         }];
         let mut report = zext_link_report_t {
@@ -659,8 +739,20 @@ mod world_tests {
         assert_eq!((report.count, report.past_capacity), (1, 0));
         let [entry] = entries;
         assert_eq!(
-            (entry.slot, entry.outcome, entry.result, entry.reserved),
-            (0, crate::publication::ZEXT_SEND_SENT, Z_OK, [0; 5])
+            (
+                entry.slot,
+                entry.outcome,
+                entry.result,
+                entry.reason,
+                entry.reserved
+            ),
+            (
+                0,
+                crate::publication::ZEXT_SEND_SENT,
+                Z_OK,
+                ZEXT_SEND_REASON_NONE,
+                [0; 4]
+            )
         );
         assert_eq!(entry.node.id, peer.id, "the listening session, by its id");
         world.turns_until("CONTROL: the get to end", || {

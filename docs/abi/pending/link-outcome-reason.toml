@@ -1,0 +1,10 @@
+summary = '''
+Each entry of a link report says why its send came to its outcome where the library judged it
+(link-report): zext_link_outcome_t names its reserved byte at offset 3 reason, a
+zext_send_reason_t: ZEXT_SEND_REASON_ABORTED for a send whose link was up when the operation was
+decided for it and ended before or as the send was written (outcome no route), and
+ZEXT_SEND_REASON_NO_PEER for a group's send decided while the group held no member. Every other
+entry, and every entry a library before the member writes, holds ZEXT_SEND_REASON_NONE (0). The
+outcome values are unchanged.
+'''
+change = "addition"

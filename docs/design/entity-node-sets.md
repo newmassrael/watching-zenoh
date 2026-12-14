@@ -203,6 +203,16 @@ zext_link_report_t  { size_t struct_size; [reserved_size]; zext_link_outcome_t *
   (`LinkRefusal`), and the door maps outcome and cause to the code it answers
   the whole get or write with (`outcome_result`), a get's drop and a write's
   apart.
+- `reason` (the byte at offset 3, `zext_send_reason_t`) says why a send came
+  to its outcome where the engine judged it, and is `NONE` everywhere else:
+  `ABORTED` for a face decided on a live link whose link ended before or as its
+  send was written (a get's face its walk found ended under the send, a get's
+  or a write's face whose plan's or leg's write found no link,
+  `ReportedLegs::note_face_aborted`, `settle_aborted`), and `NO_PEER` for a
+  write's group whose table held no member as its take read it
+  (`keep_no_member`). No value is made for a send whose acceptance is
+  uncertain: no write of the engine learns that a stream took part of a send,
+  a frame a stream took in part being finished by its next write.
 - Read from the column of each face's outcome the get's send already keeps
   (`GetSend::told`), and the put's per-face fan-out result.
 - A write's report (`link_report` past the fallback in the write's options,

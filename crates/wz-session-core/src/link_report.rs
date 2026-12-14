@@ -45,6 +45,17 @@ pub enum LinkRefusal {
     Unstated,
 }
 
+/// Why a send came to its outcome, where the engine judged more than the outcome says. A send the
+/// engine judged nothing more of is told no reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkReason {
+    /// The link was up when the operation was decided for it and ended before or as its send was
+    /// written: the send was cut off by the link's end, not refused by a link already gone.
+    Aborted,
+    /// The group held no member when its send was decided: no node was there to take it.
+    NoPeer,
+}
+
 /// A report of what became of each send of one operation, link by link.
 ///
 /// The engine notes one entry for each face or group a send was decided for: a face by its link's
@@ -73,6 +84,12 @@ pub trait LinkReport: core::fmt::Debug + Sync {
     /// holds no member is noted once either way.
     fn by_member(&self) -> bool {
         false
+    }
+
+    /// Tell entry `entry`, which `Self::note` answered, why its send came to its last outcome.
+    /// Nothing by default: a report that keeps no reason has the outcome alone.
+    fn tell_reason(&self, entry: usize, reason: LinkReason) {
+        let _ = (entry, reason);
     }
 }
 
@@ -125,6 +142,9 @@ mod tests {
         let report: &dyn LinkReport = &two;
         let node = SessionZid::from_array([0xc1]);
         assert!(!report.by_member(), "a group once unless the report asks");
+        // A report that keeps no reason is told one through the provided method, which changes
+        // nothing of it.
+        report.tell_reason(0, LinkReason::Aborted);
         let first = report.note(LinkSlot::new(1), Some(&node), LinkOutcome::Sent);
         let group = report.note(LinkSlot::new(32), None, LinkOutcome::Sent);
         assert_eq!((first, group), (Some(0), Some(1)));

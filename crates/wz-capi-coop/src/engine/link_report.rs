@@ -10,10 +10,12 @@
 //! (`GetSend::told`), a write's by its leg (`LinkLeg::settle`). A write's face is noted dropped as
 //! its leg is decided, so one whose leg was never handed its link, behind another holder of its
 //! place or past its wait, reads as a send that did not leave. A group is noted once its leg was
-//! written or not, by its slot alone: no one node answers for a group.
+//! written or not, by its slot alone: no one node answers for a group. Where the engine judged why
+//! a send came to its outcome, a link's end cutting it off or a group with no member, the entry is
+//! told so (`LinkReason`).
 
 use wz_session_core::link_report::LinkReport;
-pub(super) use wz_session_core::link_report::{LinkOutcome, LinkRefusal};
+pub(super) use wz_session_core::link_report::{LinkOutcome, LinkReason, LinkRefusal};
 use wz_session_core::link_restriction::{FaceLink, LinkSlot};
 use wz_session_core::send_wire_error::SendWireError;
 use wz_session_core::session_zid::SessionZid;
@@ -33,6 +35,10 @@ pub(super) struct ReportedLegs<'r> {
     /// entry `entries` keeps for that place: its leg settles them all (`Self::keep_members`).
     #[cfg(all(feature = "group", wz_write_reports))]
     members: [core::cell::Cell<u16>; super::registry::LEG_FACES],
+    /// Whether a write's take found the group at each place holding no member
+    /// (`Self::keep_no_member`): its leg's entry is told so (`LinkReason::NoPeer`).
+    #[cfg(all(feature = "group", wz_write_reports))]
+    no_member: [core::cell::Cell<bool>; super::registry::LEG_FACES],
 }
 
 impl<'r> ReportedLegs<'r> {
@@ -43,6 +49,8 @@ impl<'r> ReportedLegs<'r> {
             entries: [const { core::cell::Cell::new(UNNOTED) }; super::registry::LEG_FACES],
             #[cfg(all(feature = "group", wz_write_reports))]
             members: [const { core::cell::Cell::new(0) }; super::registry::LEG_FACES],
+            #[cfg(all(feature = "group", wz_write_reports))]
+            no_member: [const { core::cell::Cell::new(false) }; super::registry::LEG_FACES],
         }
     }
 
@@ -61,6 +69,17 @@ impl<'r> ReportedLegs<'r> {
         node: Option<&SessionZid>,
         outcome: LinkOutcome,
     ) {
+        let _ = self.note_face_entry(at, link, node, outcome);
+    }
+
+    /// [`Self::note_face`], answering the entry the report gave the face.
+    fn note_face_entry(
+        &self,
+        at: usize,
+        link: FaceLink,
+        node: Option<&SessionZid>,
+        outcome: LinkOutcome,
+    ) -> Option<usize> {
         let entry = self.report.note(slot_of(link), node, outcome);
         #[cfg(any(feature = "threads", wz_write_reports))]
         if let Some(kept) = self.entries.get(at) {
@@ -71,7 +90,17 @@ impl<'r> ReportedLegs<'r> {
             );
         }
         #[cfg(not(any(feature = "threads", wz_write_reports)))]
-        let _ = (at, entry);
+        let _ = at;
+        entry
+    }
+
+    /// Note the leg decided for the face at place `at`, whose link is `link` and whose peer
+    /// announced `node`, as a send its link's end cut off under the call: no route, told why
+    /// (`LinkReason::Aborted`).
+    pub(super) fn note_face_aborted(&self, at: usize, link: FaceLink, node: Option<&SessionZid>) {
+        if let Some(entry) = self.note_face_entry(at, link, node, LinkOutcome::NoRoute) {
+            self.report.tell_reason(entry, LinkReason::Aborted);
+        }
     }
 
     /// Note the leg of the group at place `at`, whose link is `link`, as `outcome`, where its
@@ -130,14 +159,29 @@ impl<'r> ReportedLegs<'r> {
         }
     }
 
+    /// A write's take found the group at place `at` holding no member: its leg's entry is told
+    /// so (`Self::note_group`).
+    #[cfg(all(feature = "group", wz_write_reports))]
+    pub(super) fn keep_no_member(&self, at: usize) {
+        if let Some(none) = self.no_member.get(at) {
+            none.set(true);
+        }
+    }
+
     /// Note the leg of a write's group at place `at`, whose link is `link`, as `outcome`: the
     /// entries its take kept for the group's members settled (`Self::keep_members`), or one entry
-    /// by the group's slot alone where it kept none.
+    /// by the group's slot alone where it kept none, told that no member was there where its take
+    /// found none (`Self::keep_no_member`).
     #[cfg(all(feature = "group", wz_write_reports))]
     pub(super) fn note_group(&self, at: usize, link: FaceLink, outcome: LinkOutcome) {
         let kept = self.members.get(at).map_or(0, core::cell::Cell::get);
         if kept == 0 {
-            let _ = self.report.note(slot_of(link), None, outcome);
+            let entry = self.report.note(slot_of(link), None, outcome);
+            if let Some(entry) =
+                entry.filter(|_| self.no_member.get(at).is_some_and(core::cell::Cell::get))
+            {
+                self.report.tell_reason(entry, LinkReason::NoPeer);
+            }
             return;
         }
         let first = self.entries.get(at).map_or(UNNOTED, core::cell::Cell::get);
@@ -158,14 +202,29 @@ impl<'r> ReportedLegs<'r> {
     /// of a put's leg. A place never noted, or noted past the report's room, settles nothing.
     #[cfg(any(feature = "threads", wz_write_reports))]
     pub(super) fn settle(&self, at: usize, outcome: LinkOutcome) {
-        if let Some(entry) = self
-            .entries
+        if let Some(entry) = self.entry_of(at) {
+            self.report.settle(entry, outcome);
+        }
+    }
+
+    /// The face at place `at`, which the decision found up, held no link by its write: its send
+    /// was cut off by its link's end, settled as no route and told why (`LinkReason::Aborted`).
+    #[cfg(any(feature = "threads", wz_write_reports))]
+    pub(super) fn settle_aborted(&self, at: usize) {
+        if let Some(entry) = self.entry_of(at) {
+            self.report.settle(entry, LinkOutcome::NoRoute);
+            self.report.tell_reason(entry, LinkReason::Aborted);
+        }
+    }
+
+    /// The entry the face at place `at` was noted under, where it was noted within the room.
+    #[cfg(any(feature = "threads", wz_write_reports))]
+    fn entry_of(&self, at: usize) -> Option<usize> {
+        self.entries
             .get(at)
             .map(core::cell::Cell::get)
             .filter(|entry| *entry != UNNOTED)
-        {
-            self.report.settle(usize::from(entry), outcome);
-        }
+            .map(usize::from)
     }
 }
 
@@ -233,13 +292,18 @@ mod tests {
 
     type Entry = (Option<LinkSlot>, Option<SessionZid>, LinkOutcome);
 
-    /// A report of two entries, and the notes past them.
+    /// A report of two entries, the notes past them, and each reason told, by entry.
     #[derive(Debug, Default)]
     struct Two {
         entries: Mutex<([Option<Entry>; 2], usize)>,
+        reasons: Mutex<Vec<(usize, LinkReason)>>,
     }
 
     impl Two {
+        fn reasons(&self) -> Vec<(usize, LinkReason)> {
+            self.reasons.lock().unwrap().clone()
+        }
+
         fn entry(&self, at: usize) -> Option<Entry> {
             self.entries.lock().unwrap().0[at]
         }
@@ -271,6 +335,53 @@ mod tests {
                 noted.2 = outcome;
             }
         }
+
+        fn tell_reason(&self, entry: usize, reason: LinkReason) {
+            self.reasons.lock().unwrap().push((entry, reason));
+        }
+    }
+
+    /// A send its link's end cut off under the call is noted no route and told so, whether its
+    /// face is noted so as its leg is decided or settled so once the write found its link gone; a
+    /// face noted or settled otherwise is told no reason, and a place never noted settles nothing.
+    /// Turned red by `note_face_aborted` or `settle_aborted` telling no reason, or noting
+    /// another outcome.
+    #[test]
+    fn a_send_its_links_end_cut_off_is_noted_aborted() {
+        let two = Two::default();
+        let reported = ReportedLegs::new(&two);
+        reported.note_face_aborted(0, FaceLink::UNNAMED, None);
+        assert_eq!(
+            two.entry(0).map(|entry| entry.2),
+            Some(LinkOutcome::NoRoute)
+        );
+        assert_eq!(two.reasons(), vec![(0, LinkReason::Aborted)]);
+        reported.note_face(0, FaceLink::UNNAMED, None, LinkOutcome::Dropped);
+        assert_eq!(
+            two.reasons().len(),
+            1,
+            "CONTROL: a face noted dropped, no reason"
+        );
+        // A build may hold one place alone: the settle is read off a report of its own.
+        #[cfg(any(feature = "threads", wz_write_reports))]
+        {
+            let later = Two::default();
+            let reported = ReportedLegs::new(&later);
+            reported.note_face(0, FaceLink::UNNAMED, None, LinkOutcome::Dropped);
+            reported.settle(0, LinkOutcome::NoRoute);
+            assert!(
+                later.reasons().is_empty(),
+                "CONTROL: a plain settle, no reason"
+            );
+            reported.settle_aborted(0);
+            assert_eq!(
+                later.entry(0).map(|entry| entry.2),
+                Some(LinkOutcome::NoRoute)
+            );
+            assert_eq!(later.reasons(), vec![(0, LinkReason::Aborted)]);
+            reported.settle_aborted(super::super::registry::LEG_FACES);
+            assert_eq!(later.reasons().len(), 1, "a place past the column");
+        }
     }
 
     /// A report of any count of entries that notes a group by its members where `by_member`.
@@ -279,6 +390,7 @@ mod tests {
     struct Many {
         entries: Mutex<Vec<Entry>>,
         by_member: bool,
+        reasons: Mutex<Vec<(usize, LinkReason)>>,
     }
 
     #[cfg(feature = "group")]
@@ -292,6 +404,11 @@ mod tests {
 
         fn entries(&self) -> Vec<Entry> {
             self.entries.lock().unwrap().clone()
+        }
+
+        #[cfg(wz_write_reports)]
+        fn reasons(&self) -> Vec<(usize, LinkReason)> {
+            self.reasons.lock().unwrap().clone()
         }
     }
 
@@ -316,6 +433,39 @@ mod tests {
 
         fn by_member(&self) -> bool {
             self.by_member
+        }
+
+        fn tell_reason(&self, entry: usize, reason: LinkReason) {
+            self.reasons.lock().unwrap().push((entry, reason));
+        }
+    }
+
+    /// A write's group its take found holding no member is noted once at its leg and told that no
+    /// member was there, whether the report notes a group once or by its members; a group the take
+    /// found members in is told no reason. Turned red by `note_group` telling no reason, or one
+    /// told where the take found members (`keep_no_member` read for another place).
+    #[cfg(all(feature = "group", wz_write_reports))]
+    #[test]
+    fn a_writes_group_its_take_found_empty_is_told_no_peer() {
+        let member = SessionZid::from_array([0xc1]);
+        for report in [Many::default(), Many::by_member()] {
+            let reported = ReportedLegs::new(&report);
+            reported.keep_no_member(0);
+            reported.keep_members(0, FaceLink::UNNAMED, core::iter::empty());
+            reported.keep_members(1, FaceLink::UNNAMED, core::iter::once(member));
+            reported.note_group(0, FaceLink::UNNAMED, LinkOutcome::Sent);
+            reported.note_group(1, FaceLink::UNNAMED, LinkOutcome::Sent);
+            let entries = report.entries();
+            let empty = entries
+                .iter()
+                .position(|entry| entry.1.is_none())
+                .expect("the empty group's one entry");
+            assert_eq!(entries[empty].2, LinkOutcome::Sent);
+            assert_eq!(
+                report.reasons(),
+                vec![(empty, LinkReason::NoPeer)],
+                "the empty group's alone: {entries:?}"
+            );
         }
     }
 
