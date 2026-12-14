@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A face dialled from a program's thread is asked at once: the dial rings the read's wake, so a short lease is not lost to an idle wait; a multilink cookie and a cookie's region name are written into buffers that hold them. Defect fixes; the wake costs pdef +32 B and api +16 B (dial_face), ship -912 B.
+'''
+changes = '''
+crates/wz-capi-coop: the dial rings the read's wake; tests read short leases and keep-alives on the world's clock. crates/wz-session-core: the multilink cookie is minted into a buffer that holds it, and a cookie's region name is written at its length.
+'''
+verification = '''
+Size verdict 14ecd52900 against bfa2e5beed: nostd +0, pdef +32, api +16, ship -912; the growth is the dial_face closure's wake ring, the fix itself. Merge 64ae201fb6 resolves engine.rs keeping RequestLeg::excludes, which holds main's test-only refusal check, so no image code differs from the measured tip; wz-capi-coop check, 12 named tests and clippy pass.
+'''
+carry = '''
+none
+'''
