@@ -53,16 +53,28 @@ fn crossing(crossing: CrossingLinks) -> SessionPolicy {
 /// again a second after a round of them failed once a link was lost, as a peer of the pico ABI
 /// does; handed to the world.
 fn node(sim: &Sim, last: u8, id: u8, policy: SessionPolicy, connect: OpenRetry) -> HandedSession {
+    let others: Vec<u8> = HOSTS.into_iter().filter(|other| *other != last).collect();
+    node_dialling(sim, last, id, policy, connect, &others)
+}
+
+/// [`node`], dialling the nodes on the hosts `dials` alone.
+fn node_dialling(
+    sim: &Sim,
+    last: u8,
+    id: u8,
+    policy: SessionPolicy,
+    connect: OpenRetry,
+    dials: &[u8],
+) -> HandedSession {
     let (engine, _) = world_listener_under(
         sim,
         host(last),
         |config: &mut CoopConfig| {
             config.zid = config_zid(id);
             config.listen = vec![format!("tcp/{}", port_of(last))];
-            config.endpoints = HOSTS
-                .into_iter()
-                .filter(|other| *other != last)
-                .map(|other| format!("tcp/{}", port_of(other)))
+            config.endpoints = dials
+                .iter()
+                .map(|other| format!("tcp/{}", port_of(*other)))
                 .collect();
             config.dial_set = DialSet::Every;
             config.persistence = OpenPersistence {
@@ -238,6 +250,45 @@ fn a_peer_whose_first_dials_ended_unanswered_dials_no_endpoint_past_its_answer()
                     }
                 }
             }
+        }
+    });
+}
+
+/// A node that dials two peers, one of which never dials it and answers each of its dials with
+/// an InitAck and a close (`Sim::end_dials_after_answer`): the session holds no link to that
+/// node, so a cut there is no answer of a node the session holds, and the node dials that
+/// endpoint again while its retry lasts; the other peer's endpoint, whose node the session holds,
+/// it dials up to the answer and not past it. Turned red by a reading that takes every cut at a
+/// node as an answer, held or not (`LinkSupervisor::cut_reads_node`), which leaves a node that
+/// lost or never had its session with a peer dialling it no more.
+#[test]
+fn a_peer_dials_again_an_endpoint_whose_node_it_does_not_hold() {
+    each_seed(|seed| {
+        for (named, policy) in policies() {
+            let sim = Sim::new(seed);
+            let [first, second, third] = HOSTS;
+            sim.end_dials_after_answer(host(first), port_of(third));
+            let connect = OpenRetry::For { ms: 10_000 };
+            let nodes = [
+                node(&sim, first, 0x11, policy, connect),
+                node_dialling(&sim, second, 0x55, policy, connect, &[first]),
+                node_dialling(&sim, third, 0x99, policy, connect, &[]),
+            ];
+            let since = sim.clock().now_us();
+            sim.turns_with_time(10, "the nodes to be watched", || {
+                sim.clock().now_us() - since >= WATCHED_US
+            });
+            let [held, unheld] = [second, third].map(|to| sim.dialled(host(first), port_of(to)));
+            drop(nodes);
+            assert!(
+                unheld.made >= 2,
+                "seed {seed:#x}, {named}: the node no link holds is dialled again: {unheld:?}"
+            );
+            assert!(
+                held.made <= 1 && held.after_made == 0,
+                "seed {seed:#x}, {named}: the node the session holds is dialled up to its answer: \
+                 {held:?}"
+            );
         }
     });
 }
