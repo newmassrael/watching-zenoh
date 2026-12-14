@@ -382,14 +382,14 @@ impl ChunkQueue {
         &self,
         table: &mut CacheTable,
         reserved: Reserved,
-        body: SampleBody<'_>,
+        body: &SampleBody<'_>,
         source_info: Option<&SourceInfo>,
         timestamp: &TimestampHint,
     ) {
         self.settle(table);
         while self.len(table) >= self.max_samples as usize && self.evict_oldest(table) {}
         let head = reserved.head;
-        write_sample(table, head, &body, source_info, timestamp);
+        write_sample(table, head, body, source_info, timestamp);
         let queue = self.at(table);
         // SAFETY: `Self::at`'s; the chain writes the samples' chunks and its own words alone.
         unsafe { (*queue).chain.push(table, head) };

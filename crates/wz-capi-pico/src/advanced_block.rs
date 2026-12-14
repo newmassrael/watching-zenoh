@@ -368,11 +368,38 @@ impl crate::object_slot::KeptPast for AdvPubKept {
 /// # Safety
 /// `kept` is the kept part of a place going back, or of one whose publisher was refused before it
 /// stood, read by nothing any more, ended once.
+// Out of line: a place going back and a refused declaration end it through this one body.
+#[inline(never)]
 pub(crate) unsafe fn end_kept(kept: *mut AdvPubKept) {
     // SAFETY: the caller's.
     unsafe {
         core::ptr::drop_in_place(core::ptr::addr_of_mut!((*kept).lent));
         core::ptr::drop_in_place(core::ptr::addr_of_mut!((*kept).key));
+    }
+}
+
+/// The cache of an advanced publisher under declaration, until its block takes it: the bytes a
+/// program lends it, until the cache is made over them, then the cache made. Dropped with the
+/// bytes in it, it gives them back; a cache in it is let go of by [`Self::let_go`] alone.
+pub(crate) struct PendingCache {
+    storage: Option<HistoryStorage>,
+    made: Option<MadeCache>,
+}
+
+impl PendingCache {
+    pub(crate) fn of(storage: Option<HistoryStorage>) -> Self {
+        Self {
+            storage,
+            made: None,
+        }
+    }
+
+    /// Let go of the cache the block has not taken, on the one way out of a refused declaration;
+    /// nothing for one that made none, or whose block took it.
+    pub(crate) fn let_go(&mut self) {
+        if let Some(MadeCache { store, back }) = self.made.take() {
+            let_go_of(store, back);
+        }
     }
 }
 
@@ -422,13 +449,14 @@ unsafe fn cache_of(
 /// Let the samples of `cache` go, so their chunks and its queue's come back to the session's other
 /// caches, or, for a cache over the program's bytes, which `back` gives back, let the bytes go and
 /// give them back: a query in flight then finds no sample, and an answer under way has finished.
+// Out of line: a refused declaration and the publisher's retraction let a cache go through this
+// one body.
+#[inline(never)]
 fn let_go_of(cache: CacheIn, back: Option<GiveBack>) {
-    match back {
-        None => cache.retract(),
-        Some(back) => {
-            cache.let_go();
-            drop(back);
-        }
+    cache.retract();
+    if let Some(back) = back {
+        cache.let_memory_go();
+        drop(back);
     }
 }
 
@@ -571,6 +599,29 @@ fn unsent_code(refused: PublishError) -> ZResult {
     }
 }
 
+/// The publisher's own `@adv` key, `@adv/pub/<zid>/<eid|uhlc>/<meta|_>` under `keyexpr`, written in
+/// `key` over what it held.
+// Out of line: a declaration writes it twice, once to judge it and once with its publisher's id.
+#[inline(never)]
+fn write_own_key(
+    key: &mut AdvKey,
+    engine: &EngineHold,
+    keyexpr: &str,
+    options: &BlockOptions<'_>,
+    eid: u32,
+) {
+    key.clear();
+    wz_ext_pubsub::advanced_ke::write_entity_adv_ke(
+        key,
+        AdvancedContract::ZenohPico,
+        keyexpr,
+        wz_ext_pubsub::advanced_ke::KE_ADV_PUB,
+        engine.session_zid().as_slice(),
+        (options.sequencing == Sequencing::SequenceNumber).then_some(eid),
+        options.metadata,
+    );
+}
+
 impl Block {
     /// Begin an advanced publisher on `keyexpr`: what can be refused without a declaration is
     /// refused first (an `@adv` key no peer could take, `Z_EINVAL` where the session's outbound key
@@ -580,42 +631,29 @@ impl Block {
     /// is (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
     /// `_Z_RETURN_IF_ERR(z_declare_publisher(zs, &pub->_val._publisher, keyexpr, &opt.publisher_options));`);
     /// an `@adv` key longer than a session stores is refused as a plain key of that length is.
-    /// The bytes `storage` lends
-    /// the cache are given back on every refusal, after the cache let them go. Answers the
-    /// publisher and the cache [`Self::declare_rest`] declares the queryable of, with the `@adv`
-    /// key the rest is declared on written in `adv_keyexpr`: the rest needs the publisher's place,
-    /// which its queryable and its heartbeat's job hold. The memory over lent bytes is made in
-    /// `lent_at`, which the place ends, on a refusal too ([`end_kept`]).
+    /// The cache [`Self::declare_rest`] declares the queryable of is made in `cache`, over the bytes
+    /// it lends if any, which its caller lets go of on every refusal ([`PendingCache::let_go`]).
+    /// Answers the publisher, with the `@adv` key the rest is declared on written in
+    /// `adv_keyexpr`: the rest needs the publisher's place, which its queryable and its heartbeat's
+    /// job hold. The memory over lent bytes is made in `lent_at`, which the place ends, on a
+    /// refusal too ([`end_kept`]).
     ///
     /// # Safety
     /// `lent_at` is the kept part's of the place the publisher is declared for, holding none.
     pub(crate) unsafe fn begin(
         session: PicoSession<'_>,
         keyexpr: &str,
-        declared: PublisherQos,
+        declared: &PublisherQos,
         options: &BlockOptions<'_>,
-        storage: Option<HistoryStorage>,
+        cache: &mut PendingCache,
         adv_keyexpr: &mut AdvKey,
         lent_at: &mut Option<CacheMemory>,
-    ) -> Result<(PlainPublisher, Option<MadeCache>), ZResult> {
-        let zid = session.engine.session_zid();
+    ) -> Result<PlainPublisher, ZResult> {
         // `@adv/pub/<zid>/<eid|uhlc>/<meta|_>`, written in place: the entity id is the
         // publisher's, which does not exist before it is declared, and is digits that cannot change
         // whether the key parses, so the check reads it with the most digits an id has, and a key
         // that fits then fits with the publisher's own.
-        let write_adv_keyexpr = |key: &mut AdvKey, eid: u32| {
-            key.clear();
-            wz_ext_pubsub::advanced_ke::write_entity_adv_ke(
-                key,
-                AdvancedContract::ZenohPico,
-                keyexpr,
-                wz_ext_pubsub::advanced_ke::KE_ADV_PUB,
-                zid.as_slice(),
-                (options.sequencing == Sequencing::SequenceNumber).then_some(eid),
-                options.metadata,
-            );
-        };
-        write_adv_keyexpr(&mut *adv_keyexpr, u32::MAX);
+        write_own_key(adv_keyexpr, session.engine, keyexpr, options, u32::MAX);
         // A key longer than a session stores is one no session would declare: refused as its
         // declaration would be.
         let widest = adv_keyexpr.finish().map_err(|_| {
@@ -631,31 +669,28 @@ impl Block {
         if options.link_history.is_some() && options.cache.is_none() {
             return Err(Z_EINVAL);
         }
-        let cache = match options.cache {
-            // SAFETY: the caller's.
-            Some(config) => Some(unsafe { cache_of(session.engine, config, storage, lent_at) }?),
+        match options.cache {
+            Some(config) => {
+                // SAFETY: the caller's.
+                let made =
+                    unsafe { cache_of(session.engine, config, cache.storage.take(), lent_at) }?;
+                cache.made = Some(made);
+            }
             // Lent bytes and no cache to lend them to: the declaration's own refusal.
-            None if storage.is_some() => return Err(Z_EINVAL),
-            None => None,
-        };
-        let publisher = match PlainPublisher::declare(
+            None if cache.storage.is_some() => return Err(Z_EINVAL),
+            None => {}
+        }
+        let publisher = PlainPublisher::declare(
             session,
             keyexpr,
             None,
-            &declared,
+            declared,
             EntityLinks::of(options.links),
             None,
-        ) {
-            Ok(publisher) => publisher,
-            Err(code) => {
-                if let Some(MadeCache { store, back }) = cache {
-                    let_go_of(store, back);
-                }
-                return Err(code);
-            }
-        };
-        write_adv_keyexpr(&mut *adv_keyexpr, publisher.entity_id(session.engine));
-        Ok((publisher, cache))
+        )?;
+        let eid = publisher.entity_id(session.engine);
+        write_own_key(adv_keyexpr, session.engine, keyexpr, options, eid);
+        Ok(publisher)
     }
 
     /// The block of a publisher just declared, with nothing declared beside it, on `clocks`.
@@ -685,33 +720,24 @@ impl Block {
         session: PicoSession<'_>,
         publisher: &PlainPublisher,
         adv_keyexpr: &str,
-        cache: Option<MadeCache>,
+        cache: &mut PendingCache,
         options: &BlockOptions<'_>,
         place: *mut AdvPubState,
     ) -> Result<(), ZResult> {
-        if let Some(MadeCache { store, back }) = cache {
+        if let Some(store) = cache.made.as_ref().map(|made| made.store) {
             // The key a sample holds is the publisher's own declaration, as pico's cached sample
             // copies it; a key whose declaration's count has no room keeps nothing.
-            let key = publisher.key_copy(session.engine).ok();
+            let key = publisher.key_copy(session.engine, false).ok();
             // The answer names the samples with the key's text alone, so the declaration goes
             // where the block's key goes.
             let sample_key = match &key {
                 Some(key) => key.text_share(),
-                None => {
-                    let text = publisher.keyexpr(session.engine);
-                    crate::keyexpr::DeclaredKeyexpr::of_record(session.engine, None, text, text)
-                }
+                None => publisher.key_copy(session.engine, true),
             };
             // SAFETY: the caller's.
-            let queryable = match sample_key.and_then(|sample_key| unsafe {
-                declare_cache_queryable(session, adv_keyexpr, store, sample_key, place, options)
-            }) {
-                Ok(queryable) => queryable,
-                Err(code) => {
-                    let_go_of(store, back);
-                    return Err(code);
-                }
-            };
+            let queryable = unsafe {
+                declare_cache_queryable(session, adv_keyexpr, store, sample_key?, place, options)
+            }?;
             // The gate names the queryable's row, which the publisher's write filter keeps it by in
             // the engine; the queryable is the block's from here, so a refusal retracts it with
             // the rest.
@@ -724,7 +750,7 @@ impl Block {
                 store,
                 key: key.map(|key| Retained::new(Arc::new(key))),
                 key_cached: AtomicBool::new(false),
-                back,
+                back: cache.made.take().and_then(|made| made.back),
             });
             #[cfg(feature = "link-history-gate")]
             if let Some((filter, cache, wait)) = gated {
@@ -844,7 +870,7 @@ impl Block {
             },
             self.cache.as_ref().map(|cache| &cache.store),
             || self.time.history_stamp(clock),
-            wire,
+            &mut wire,
             |options| {
                 sent = publisher.publish(engine, payload, Some(options));
                 // Whatever the cause, which `sent` keeps: nothing went out, so nothing is kept.
@@ -878,15 +904,12 @@ impl Block {
     #[inline(never)]
     pub(crate) fn retract(&mut self, publisher: &PlainPublisher, engine: &EngineHold) {
         publisher.retract(engine);
-        let cached_key = self.cache.as_mut().and_then(|cache| {
-            let key = cache.key.take();
-            if *cache.key_cached.get_mut() {
-                key
-            } else {
-                drop(key);
-                None
+        // A key no sample took goes with the publisher.
+        if let Some(cache) = &mut self.cache {
+            if !*cache.key_cached.get_mut() {
+                cache.key = None;
             }
-        });
+        }
         if let Some(token) = self.token.take() {
             engine.undeclare_entity(token);
         }
@@ -898,14 +921,15 @@ impl Block {
         if let Some(Cache {
             queryable,
             store,
+            key,
             back,
             ..
         }) = self.cache.take()
         {
             queryable.retract(engine);
             let_go_of(store, back);
+            drop(key);
         }
-        drop(cached_key);
     }
 
     /// The number the next sample takes, `None` for a publisher that numbers none.
@@ -1419,7 +1443,7 @@ mod tests {
                 },
                 None::<&CacheIn>,
                 || Ok(1),
-                PublishOptions::put(),
+                &mut PublishOptions::put(),
                 |options| {
                     *number = options.source_info.as_ref().map(|source| source.sn);
                     Ok(1)
@@ -1452,7 +1476,7 @@ mod tests {
             },
             None::<&CacheIn>,
             || Err(PublishError::TimestampExhausted),
-            PublishOptions::put(),
+            &mut PublishOptions::put(),
             |_| Ok(1),
         );
         assert_eq!(refused, Err(PublishError::TimestampExhausted));

@@ -1215,10 +1215,7 @@ fn a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks() {
         "a build that joins links keeps each face's place apart where it names the switch"
     );
     let remote = || PublishOptions::put().with_locality(Locality::Remote);
-    let retry = AdmissionRetry {
-        attempts: 2,
-        delay_ms: 1,
-    };
+    let retry = AdmissionRetry::new(2, 1_000).expect("a further pass");
     let stated = [
         (remote().with_atomic_tx(), &b"all-or-none"[..]),
         (remote().with_admission_retry(retry), &b"retried"[..]),

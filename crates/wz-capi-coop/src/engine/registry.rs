@@ -2634,7 +2634,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
     /// (`parked`), so no declaration the peer makes or lets go of meanwhile names it another way.
     /// `None` for a record that is no Request, a key that does not resolve or is past the bound,
     /// and a face the face table no longer holds: those the dispatch answers as they come.
-    #[cfg(feature = "queryable")]
+    #[cfg(wz_owes_answers)]
     pub(super) fn request_key<'k, 'f: 'k>(
         &'k mut self,
         face: HeldFace,

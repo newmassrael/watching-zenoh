@@ -2361,7 +2361,7 @@ owner = "ship-caps-1216"
 
 [[step]]
 id = "cap-C"
-title = "the rules of a table of link gates written once for both of its lengths"
+title = "the rules of a table of link gates written once for both of its lengths: 8,140 B of the release DLL with cap-F, measured as one"
 design = "docs/size/win-budget/release-dll-capabilities-2026-12-14.md"
 section = "2"
 status = "branch"
@@ -2375,7 +2375,7 @@ owner = "ship-caps-1216"
 
 [[step]]
 id = "cap-F"
-title = "the document's lists of rows read by one body, and a key named on a link by one door: 3,883 B of the release DLL"
+title = "the document's lists of rows read by one body, and a key named on a link by one door: 8,140 B of the release DLL with cap-C, measured as one"
 design = "docs/size/win-budget/release-dll-capabilities-2026-12-14.md"
 section = "2"
 status = "branch"
@@ -2390,14 +2390,26 @@ owner = "ship-caps-1216"
 
 [[step]]
 id = "left-doors"
-title = "the doors area's rows no step reaches, read again and counted by body"
+title = "the doors of the api image, counted by the work against zenoh-pico's and taken under it"
+design = "docs/c-abi-migration/doors-l4.md"
+section = "11"
+status = "branch"
+branch = "left-doors-1217c"
+change = "I6ce19f6ba9c663568974a34c7998501f891100c7"
+families = ["doors"]
+cases = ["pico-api-coop-nostd"]
+owner = "cp-f2"
+measured = ["pico-api-coop-nostd=-8466"]
+
+[[step]]
+id = "left-doors-small"
+title = "the doors area's rows in the smaller images, paired by the work as the api image's were"
 design = "docs/c-abi-migration/doors-l4.md"
 section = "11"
 status = "not-started"
 families = ["doors"]
-cases = ["*"]
+cases = ["pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
 owner = "unowned"
-measured = ["pico-api-coop-nostd=-5465", "pico-client-coop-nostd=-464"]
 
 [[step]]
 id = "left-advanced"
