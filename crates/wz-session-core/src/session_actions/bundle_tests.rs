@@ -494,34 +494,6 @@ fn bundle() -> (
     (actions, link)
 }
 
-/// [`bundle`] whose session states `value` for what its retractions name (`retraction-naming`).
-#[cfg(all(
-    feature = "declare-undeclare",
-    any(
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token"
-    )
-))]
-fn bundle_with_retraction_naming(
-    value: crate::policy::RetractionNaming,
-) -> (
-    Arc<SessionLinkActions<PlainRuntime, StillClock>>,
-    Arc<CountingLink>,
-) {
-    let link = Arc::new(CountingLink::default());
-    let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
-    let mut params = params();
-    params
-        .policy
-        .select_retraction_naming(value)
-        .expect("the test build selects every value");
-    let actions =
-        SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
-            .expect("the heap has room");
-    (actions, link)
-}
-
 /// [`bundle`] whose session states `rule` for its lease (`lease-expiry`).
 fn bundle_with_lease_expiry(
     rule: crate::policy::LeaseExpiry,
@@ -12584,8 +12556,10 @@ mod lease_expiry {
     not(feature = "tx-lend-only")
 ))]
 mod namespace_egress {
-    use super::{bundle_with_retraction_naming, CountingLink};
+    use super::{params, sink_of, CountingLink, PlainRuntime, StillClock};
     use crate::policy::RetractionNaming;
+    use crate::session_actions::SessionLinkActions;
+    use alloc::sync::Arc;
 
     /// What a session originates through its own declaration and interest sends goes out under
     /// its routing namespace, a queryable's retraction naming its key under it too, while a
@@ -12612,7 +12586,18 @@ mod namespace_egress {
         let literal = |text| NamedKey::literal(text).expect("a key");
 
         // The retractions name the keys they are handed.
-        let (actions, link) = bundle_with_retraction_naming(RetractionNaming::Declared);
+        let link = Arc::new(CountingLink::default());
+        let mut params = params();
+        params
+            .policy
+            .select_retraction_naming(RetractionNaming::Declared)
+            .expect("the test build selects every value");
+        let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+            sink_of(&link),
+            params,
+            StillClock,
+        )
+        .expect("the heap has room");
         actions.enter_established();
         assert_eq!(
             actions.send_declare_subscriber(1, literal("demo/s0")),
@@ -15112,17 +15097,22 @@ mod ring_lend {
     feature = "declare-token"
 ))]
 mod retraction_naming {
-    use super::{bundle_with_retraction_naming, CountingLink};
+    use super::{params, PlainRuntime, StillClock};
     use crate::declare_build::{
         build_undeclare_kexpr, build_undeclare_queryable, build_undeclare_queryable_on_wire,
         build_undeclare_subscriber, build_undeclare_subscriber_on_wire, build_undeclare_token,
         build_undeclare_token_on_wire,
     };
+    use crate::link::{BoxedLinkDriver, LinkSendOutcome, TxSlot, TxSlotGrant};
     use crate::policy::{DeclareQosExt, RetractionNaming};
+    use crate::qos::Priority;
+    use crate::reliability::Reliability;
     use crate::session_actions::{DeclaredKind, SessionLinkActions};
+    use alloc::sync::Arc;
     use alloc::vec::Vec;
+    use std::sync::Mutex;
 
-    type Actions = SessionLinkActions<super::PlainRuntime, super::StillClock>;
+    type Actions = SessionLinkActions<PlainRuntime, StillClock>;
 
     const VALUES: [RetractionNaming; 3] = [
         RetractionNaming::None,
@@ -15135,13 +15125,62 @@ mod retraction_naming {
         DeclaredKind::Token,
     ];
 
-    /// The bytes the link took from its `from`th frame on, in one run.
-    fn written_since(link: &CountingLink, from: usize) -> Vec<u8> {
-        link.frames.lock().expect("no write panicked")[from..].concat()
+    /// A link with room for every frame, written whole or into the one slot it lends, as a
+    /// lend-only session writes; it keeps each frame it takes.
+    #[derive(Default)]
+    struct KeptLink {
+        slot: Mutex<Vec<u8>>,
+        frames: Mutex<Vec<Vec<u8>>>,
     }
 
-    fn taken(link: &CountingLink) -> usize {
-        link.frames.lock().expect("no write panicked").len()
+    impl BoxedLinkDriver for KeptLink {
+        fn send_blocking(&self, bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+            self.frames.lock().expect("the frames").push(bytes.to_vec());
+            LinkSendOutcome::Sent
+        }
+
+        fn open_blocking(&self) {}
+
+        fn close_blocking(&self) {}
+
+        fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
+            Some(TxSlotGrant {
+                slot: TxSlot(0),
+                headroom: 0,
+            })
+        }
+
+        fn tx_slot_storage(&self, _slot: TxSlot) -> (*mut u8, usize) {
+            let mut slot = self.slot.lock().expect("the slot");
+            if slot.is_empty() {
+                slot.resize(8192, 0);
+            }
+            (slot.as_mut_ptr(), slot.len())
+        }
+
+        fn tx_slot_send(
+            &self,
+            _slot: TxSlot,
+            start: usize,
+            len: usize,
+            _reliability: Reliability,
+            _priority: Priority,
+        ) -> LinkSendOutcome {
+            let written = self.slot.lock().expect("the slot")[start..start + len].to_vec();
+            self.frames.lock().expect("the frames").push(written);
+            LinkSendOutcome::Sent
+        }
+
+        fn tx_slot_abort(&self, _slot: TxSlot) {}
+    }
+
+    /// The bytes the link took from its `from`th frame on, in one run.
+    fn written_since(link: &KeptLink, from: usize) -> Vec<u8> {
+        link.frames.lock().expect("the frames")[from..].concat()
+    }
+
+    fn taken(link: &KeptLink) -> usize {
+        link.frames.lock().expect("the frames").len()
     }
 
     /// The encoded retraction of the entity `id` of `kind`, naming `names` beside its id.
@@ -15173,10 +15212,17 @@ mod retraction_naming {
     }
 
     /// A session under `value`, established, holding its own declaration of `demo` as 5.
-    fn session(
-        value: RetractionNaming,
-    ) -> (alloc::sync::Arc<Actions>, alloc::sync::Arc<CountingLink>) {
-        let (actions, link) = bundle_with_retraction_naming(value);
+    fn session(value: RetractionNaming) -> (Arc<Actions>, Arc<KeptLink>) {
+        let link = Arc::new(KeptLink::default());
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let mut params = params();
+        params
+            .policy
+            .select_retraction_naming(value)
+            .expect("the test build selects every value");
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
+                .expect("the heap has room");
         actions.enter_established();
         assert_eq!(actions.send_declare_keyexpr(5, "demo"), Ok(()));
         (actions, link)
