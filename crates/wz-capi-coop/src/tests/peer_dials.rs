@@ -181,17 +181,17 @@ enum Answer {
     Cut,
 }
 
-/// The dials the first node made to the second and the third, which it opened before them with
-/// its dials of them ended unanswered (`Sim::end_dials_unanswered`) until `answered_after_ms`
-/// past the open of the two others, `gap_ms` after its own, and answered as `answer` says
-/// after: the two dial it, and are held by it, before a dial of its is answered.
-fn first_dials_unanswered(
+/// The three nodes, the first opened before the other two with its dials of them ended
+/// unanswered (`Sim::end_dials_unanswered`) until `answered_after_ms` past the open of the two
+/// others, `gap_ms` after its own, and answered as `answer` says after, once watched for
+/// [`WATCHED_US`]: the two dial it, and are held by it, before a dial of its is answered.
+fn open_first_dials_unanswered(
     sim: &Sim,
     policy: SessionPolicy,
     gap_ms: u64,
     answered_after_ms: u64,
     answer: Answer,
-) -> [DialCount; 2] {
+) -> Vec<HandedSession> {
     let [first, rest @ ..] = HOSTS;
     let ids = [0x11, 0x55, 0x99];
     for to in rest {
@@ -217,7 +217,25 @@ fn first_dials_unanswered(
     sim.turns_with_time(10, "the nodes to be watched", || {
         sim.clock().now_us() - since >= WATCHED_US
     });
-    let dialled = rest.map(|to| sim.dialled(host(first), port_of(to)));
+    nodes
+}
+
+/// The dials the first node made to the second and the third so far.
+fn first_nodes_dials(sim: &Sim) -> [DialCount; 2] {
+    let [first, rest @ ..] = HOSTS;
+    rest.map(|to| sim.dialled(host(first), port_of(to)))
+}
+
+/// The dials the first node of [`open_first_dials_unanswered`] made to the second and the third.
+fn first_dials_unanswered(
+    sim: &Sim,
+    policy: SessionPolicy,
+    gap_ms: u64,
+    answered_after_ms: u64,
+    answer: Answer,
+) -> [DialCount; 2] {
+    let nodes = open_first_dials_unanswered(sim, policy, gap_ms, answered_after_ms, answer);
+    let dialled = first_nodes_dials(sim);
     drop(nodes);
     dialled
 }
@@ -289,6 +307,43 @@ fn a_peer_dials_again_an_endpoint_whose_node_it_does_not_hold() {
                 "seed {seed:#x}, {named}: the node the session holds is dialled up to its answer: \
                  {held:?}"
             );
+        }
+    });
+}
+
+/// A node that closes while its sessions with the two others stand, over the links they dialled
+/// to it, its own dials of them answered (run whole, or cut by the node), begins no dial from its
+/// close on: the close ends each link, and with it the session with each node, but a closing
+/// session dials nothing, as zenoh's runtime ends its tasks, its connectors among them, before it
+/// closes its transports (`zenoh/src/net/runtime/mod.rs` @
+/// `self.task_controller.terminate_all_async().await;`) and zenoh-pico's close stops its runtime
+/// first (`vendor/zenoh-pico/src/session/utils.c` @
+/// `_Z_RETURN_IF_ERR(_z_runtime_stop(&zn->_runtime));`). Turned red by a close whose ends of the links
+/// read as sessions lost, so that a face dials their endpoints again while the session closes.
+#[test]
+fn a_closing_peer_dials_nothing_as_its_links_end() {
+    each_seed(|seed| {
+        for (named, policy) in policies() {
+            for answer in [Answer::Whole, Answer::Cut] {
+                let sim = Sim::new(seed);
+                let nodes = open_first_dials_unanswered(&sim, policy, 0, 100, answer);
+                let before = first_nodes_dials(&sim);
+                nodes[0].close();
+                let since = sim.clock().now_us();
+                sim.turns_with_time(10, "the close to be watched", || {
+                    sim.clock().now_us() - since >= WATCHED_US
+                });
+                let after = first_nodes_dials(&sim);
+                drop(nodes);
+                assert!(
+                    before
+                        .iter()
+                        .zip(&after)
+                        .all(|(before, after)| before.begun == after.begun),
+                    "seed {seed:#x}, {named}, {answer:?}: the first node's dials of the second \
+                     and the third before its close and after: {before:?}, {after:?}"
+                );
+            }
         }
     });
 }
