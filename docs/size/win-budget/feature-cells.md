@@ -311,6 +311,11 @@ then Windows x64 by the same ratio as today.
   `DocumentRows::read` -831, `next_member` -495, `keyword` +186 (now a body of its own). A
   string's text handed on between its escapes as one piece instead of a character at a time was
   measured and not kept: `walk_string_body` +85, +166 with the run found by `position`.
+- **CD5, one table walks the whole document.** The members of `zext` and `scouting/gossip` are
+  names of `config_members`' table, each read into the rows by its form (`RowsForm`), so one
+  walker reads the document and refuses a member stated twice or a name it does not hold by one
+  rule; the write and the doors stay. The reader's lasting owner is U12, a reader and printer
+  generated from the document's typed description (`docs/zenoh-logic-as-sce-kinds.md`).
 - **Confirmation.** Linux: section 5's reading, the door's library less config-policy's, after
   each step; Windows: the row, read by the main session on the tip of the last step.
 
