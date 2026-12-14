@@ -465,28 +465,30 @@ typedef struct zext_open_options_t {
 typedef uint32_t zext_close_failure_t;
 #define ZEXT_CLOSE_CONTINUE ((zext_close_failure_t)0)  /* every step, then the close */
 #define ZEXT_CLOSE_KEEP_OPEN ((zext_close_failure_t)1) /* stop, the session open */
-#if defined(ZEXT_FEATURE_SESSION_STATE) && ZEXT_FEATURE_SESSION_STATE == 1
-/* closing first; stop, the session left closing. Since revision
-   @abi-revision(session-state) */
+/* closing first; stop, the session left closing (session-state). Defined in
+   every build, so a program compiles by one value; a build without
+   session-state refuses it with Z_EINVAL, nothing undeclared or closed.
+   Since revision @abi-revision(session-state) */
 #define ZEXT_CLOSE_STAY_CLOSING ((zext_close_failure_t)2)
-#endif
 
 /* What zext_close does with a get or a query the session still owes its
  * program (zext_close_options_t's pending). */
 typedef uint32_t zext_close_pending_t;
 #define ZEXT_CLOSE_PENDING_END ((zext_close_pending_t)0)    /* ended, as z_close */
 #define ZEXT_CLOSE_PENDING_REFUSE ((zext_close_pending_t)1) /* the close refused */
-#if defined(ZEXT_FEATURE_SESSION_STATE) && ZEXT_FEATURE_SESSION_STATE == 1
 /* refused while the program keeps a query, a get ended; with
-   ZEXT_CLOSE_STAY_CLOSING and a timeout_ms other than 0 alone. Since revision
+   ZEXT_CLOSE_STAY_CLOSING and a timeout_ms other than 0 alone. Defined in
+   every build, as ZEXT_CLOSE_STAY_CLOSING is, and refused as it is by a build
+   without session-state. Since revision
    @abi-revision(close-waits-for-threads) */
 #define ZEXT_CLOSE_PENDING_REFUSE_KEPT ((zext_close_pending_t)2)
 
 /* The timeout_ms of a close that waits for the session's threads and
- * callbacks for as long as they take. Since revision
- * @abi-revision(close-waits-for-threads). */
+ * callbacks for as long as they take. Defined in every build: a timeout_ms
+ * is read only with ZEXT_CLOSE_STAY_CLOSING, so a build without
+ * session-state refuses it with Z_EINVAL as any other timeout_ms. Since
+ * revision @abi-revision(close-waits-for-threads). */
 #define ZEXT_CLOSE_WAIT_FOREVER ((uint32_t)0xFFFFFFFFu)
-#endif
 
 /* What zext_close adds to z_close, sized by the program: the entities of
  * declarations, an array of count elements, are undeclared before the
@@ -607,7 +609,9 @@ zext_session_start(const z_loaned_session_t *session);
  * ext NULL, or a count of 0 with no member set, is z_close.
  * ZEXT_ERR_NULL for a NULL session or a NULL array of a count; Z_EINVAL for an
  * ext whose struct_size is short of the struct (its base is the struct
- * before on_failure), a member no ZEXT_CLOSE_* names, a reserved byte set, a
+ * before on_failure), a member no ZEXT_CLOSE_* of the build reads (in a build
+ * without session-state, ZEXT_CLOSE_STAY_CLOSING and
+ * ZEXT_CLOSE_PENDING_REFUSE_KEPT among them), a reserved byte set, a
  * timeout_ms or a ZEXT_CLOSE_PENDING_REFUSE_KEPT with another on_failure than
  * ZEXT_CLOSE_STAY_CLOSING, a ZEXT_CLOSE_PENDING_REFUSE_KEPT with a timeout_ms
  * of 0, or an array whose sizes zext_open refuses; ZEXT_ERR_UNSUPPORTED for an
