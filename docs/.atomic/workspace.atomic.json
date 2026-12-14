@@ -11119,6 +11119,72 @@
       "carry_forward_bullets": [
         "lock_form_gate, the capi-pico files::link_settings integration test, Windows and the model check did not run."
       ]
+    },
+    "Round 5868": {
+      "decision_summary": "Land the session memory report off packed rows (door-bytes-1214, 36cf37759a): a session's memory report reads the arena's packed rows instead of a per-row walk, and a kept Requests' row is counted only where answers wait.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/arena.rs, held_memory.rs: the memory report reads packed rows",
+        "crates/wz-capi-pico/src/session_memory.rs: the C door reads the new report",
+        "crates/wz-capi-coop/src/tests/arena.rs: a kept Requests' row counts only where answers wait",
+        "deploy/fact_owners.json: one owner row for the new fact"
+      ],
+      "verification_bullets": [
+        "size-verdict against 3e706b2fbd: ship flash -2,364 (text -2,800, rodata +436), ram 0; nostd, pdef, api 0. Named tests of the arena module ran by the lane worker."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5869": {
+      "decision_summary": "Land the backed-up batch design (docs/design/backed-up-batch.md): a stream link that owes bytes holds the next batch open, the send low-water derived from the negotiated batch frame, with no new setting.",
+      "changes_bullets": [
+        "docs/design/backed-up-batch.md: the design, its measured base, and the coordinator's four decisions"
+      ],
+      "verification_bullets": [
+        "Documentation only; static gates ran by the lane worker. The design's measurement (two trees on one host) runs again in the reverse order before code."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Code waits for the put-rest item to land; the two-tree reverse pair is being measured."
+      ]
+    },
+    "Round 5870": {
+      "decision_summary": "Land the app-transport one-body table walk (app-transport-w, 99efd05f83): a transport's link table is walked in one body, and what a link owes the program is held as its state.",
+      "changes_bullets": [
+        "wz-session-core app_link_table, app_transport: one walk of a transport's table",
+        "wz-runtime-coop app_link: AppWaits::ready asks the one wait_link",
+        "app_link_table.rs: test that only an open link holding bytes owes the program"
+      ],
+      "verification_bullets": [
+        "size-verdict against bfa2e5beed: ship flash -26,532 (text -25,408, rodata -1,124), ram 0; nostd, pdef, api 0. Lane worker: named tests of wz-session-core 108, wz-runtime-coop 47, wz-runtime-tokio 15, wz-capi-coop 30, clippy of the four crates."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "AT1 (one host-stack link kind), AT3 and CD1 continue on the same lane against the Windows door budgets."
+      ]
+    },
+    "Round 5871": {
+      "decision_summary": "Land the doors pairing rule and its conserved ceilings (doors-job-w, 88ba5fecf1): the same work counts in the same family on both sides (an admin family on both, serialization in payload on both), and the ceilings move only by the bytes moved, their sum unchanged.",
+      "changes_bullets": [
+        "deploy/size_ledger.json: admin and payload name rows on both sides ahead of advanced; the wz advanced name no longer matches ze_ inside other words",
+        "deploy/size_ledger.json: ceilings moved by the bytes moved (Size-Move advanced to payload 1,691 and to keyexpr 20 in two cases), sum 57,265 unchanged"
+      ],
+      "verification_bullets": [
+        "Explain of both cases at 9d0e32dd2b against bfa2e5beed: per family before and after in the second commit's body. Still over after the move (real debt): api payload by 309, connectivity by 18. Static gates by the lane worker."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "api payload 309 over: the lane builds edge-parity D-P2 (one store body for made values)."
+      ]
     }
   },
   "inventory_entries": {
