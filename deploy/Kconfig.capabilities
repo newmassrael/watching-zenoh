@@ -966,6 +966,14 @@ config WZ_CAP_TASK_ATTRIBUTES
 	  The attributes of the threads the library starts for a session's tasks (its read task, each path's receive, lease and dispatch tasks), stated task by task as the session task doors key them (zext_session_task_set_attributes, zext_task_attributes_t): the bytes of a thread's stack, the CPUs it may run on and its priority under the host's time-sharing scheduler or POSIX's first-in-first-out or round-robin policy, each the host's default where it is not stated. An attribute the host has no form of or does not take is refused, by the door where it can be judged before a thread is made and by the task's start otherwise, never left unset.
 	  Exported by: pico.
 
+config WZ_CAP_TASK_DEADLINES
+	bool "task-deadlines"
+	default n
+	select WZ_CAP_TASK_ATTRIBUTES
+	help
+	  The deadlines of a session's read task's start and stop (zext_task_attributes_t's start_ms and stop_ms, read by zext_session_task_set_attributes): a start whose threads, a path's task's too, do not all begin by its deadline answers Z_ETIMEDOUT with the threads it made stopped, and a stop whose threads do not all end by its own answers Z_ETIMEDOUT, the rest of the task waited for by the next stop or the close and a start answering ZEXT_ERR_READ_TASK_RUNS until then; 0 is no deadline. A build without it, or a platform that keeps no deadline, refuses one stated; a path's task starts and stops with the read task and takes none of its own.
+	  Exported by: pico.
+
 config WZ_CAP_RX_CALLBACK_OFFLOAD
 	bool "rx-callback-offload"
 	default n

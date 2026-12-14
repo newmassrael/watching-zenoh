@@ -76,6 +76,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if reader.is_some() {
             return Err(ProgramTaskRefused::TaskRuns);
         }
+        // A stop that gave up at its deadline left threads of the run it ended running.
+        #[cfg(feature = "task-deadlines")]
+        if self.stop_under_way() {
+            return Err(ProgramTaskRefused::TaskRuns);
+        }
         // Read under the reader's lock, which every stop moves the run under too.
         let run = self.reader_run.load(Ordering::Acquire);
         #[cfg(wz_owners)]

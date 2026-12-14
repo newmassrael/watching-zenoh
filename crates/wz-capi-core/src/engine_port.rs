@@ -8,8 +8,8 @@
 use std::any::Any;
 
 use wz_capi_port::{
-    BatchStep, CalledFromReadTask, FanoutError, FilterId, FilterPlane, FilteredPut, FilteredWrite,
-    MatchId, MatchingSink, PeerIdentity, ReadTaskStartRefused, Refusal, SessionClosed,
+    BatchStep, FanoutError, FilterId, FilterPlane, FilteredPut, FilteredWrite, MatchId,
+    MatchingSink, PeerIdentity, ReadTaskStartRefused, ReadTaskStopRefused, Refusal, SessionClosed,
     SessionDrive, WireKey,
 };
 use wz_capi_port::{Declared, EntityOrder, EntityRow, OrderKind};
@@ -72,8 +72,8 @@ impl SessionDrive for SessionState {
         SessionState::start_read_task(self).map_err(ReadTaskStartRefused::from)
     }
 
-    fn stop_read_task(&self) -> Result<(), CalledFromReadTask> {
-        SessionState::stop_read_task(self)
+    fn stop_read_task(&self) -> Result<(), ReadTaskStopRefused> {
+        SessionState::stop_read_task(self).map_err(ReadTaskStopRefused::from)
     }
 
     fn read_task_is_running(&self) -> bool {

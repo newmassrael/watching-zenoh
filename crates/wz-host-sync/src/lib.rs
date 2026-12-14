@@ -152,11 +152,15 @@ pub mod std_thread;
 pub mod attributes;
 #[cfg(all(any(unix, windows), feature = "thread-attributes"))]
 pub use attributes::spawn_attributed;
+#[cfg(all(any(unix, windows), feature = "thread-deadlines"))]
+pub use attributes::spawn_attributed_by;
 
 #[cfg(any(unix, windows))]
 mod word;
+#[cfg(all(any(unix, windows), any(test, not(feature = "thread-deadlines"))))]
+use word::AtomicBool;
 #[cfg(any(unix, windows))]
-use word::{AtomicBool, AtomicU32};
+use word::AtomicU32;
 
 /// A point where the model checker may run another thread of a model's run, before a step another
 /// thread can see: each take and release of a lock, a park, an unpark and a notification. Nothing in a build without it.
@@ -782,7 +786,12 @@ pub struct ThreadRecord {
     /// hands its record back when it ends and a joined one when it is joined.
     holders: atomic::AtomicU8,
     /// Set once the body has returned.
+    #[cfg(not(feature = "thread-deadlines"))]
     finished: AtomicBool,
+    /// 1 once the body has returned, woken then for a join that gives up at a deadline
+    /// (`Thread::join_by`).
+    #[cfg(feature = "thread-deadlines")]
+    finished: AtomicU32,
     /// Run by the last end; written by the spawn, before either end has the record.
     give_back: UnsafeCell<Option<GiveBack>>,
     /// Moves the body out of [`Self::room`] and runs it; written with it, before the thread
@@ -803,7 +812,10 @@ impl ThreadRecord {
     pub const fn new() -> Self {
         Self {
             holders: atomic::AtomicU8::new(0),
+            #[cfg(not(feature = "thread-deadlines"))]
             finished: AtomicBool::new(false),
+            #[cfg(feature = "thread-deadlines")]
+            finished: AtomicU32::new(0),
             give_back: UnsafeCell::new(None),
             run: UnsafeCell::new(None),
             room: UnsafeCell::new(MaybeUninit::uninit()),
@@ -863,7 +875,13 @@ unsafe fn enter(arg: *mut c_void) {
         // SAFETY: the room holds the body `run` moves out, once.
         unsafe { run(laid.room.get().cast::<u8>()) };
     }
+    #[cfg(not(feature = "thread-deadlines"))]
     laid.finished.store(true, Ordering::Release);
+    #[cfg(feature = "thread-deadlines")]
+    {
+        laid.finished.swap(1, Ordering::Release);
+        sys::wake_all(&laid.finished);
+    }
     // SAFETY: the thread's end, once.
     unsafe { let_go(record, HELD_BY_THREAD) };
 }
@@ -928,9 +946,35 @@ impl Thread {
     /// Whether the thread's body has returned, without waiting for it.
     pub fn is_finished(&self) -> bool {
         // SAFETY: the handle holds the record until it is joined or dropped.
-        unsafe { self.record.as_ref() }
+        let finished = unsafe { self.record.as_ref() }
             .finished
-            .load(Ordering::Acquire)
+            .load(Ordering::Acquire);
+        #[cfg(not(feature = "thread-deadlines"))]
+        {
+            finished
+        }
+        #[cfg(feature = "thread-deadlines")]
+        {
+            finished != 0
+        }
+    }
+
+    /// [`Self::join`] where the thread ends before the monotonic clock reads `deadline_ns`
+    /// ([`monotonic_ns`]); past it the handle back, the thread still running.
+    #[cfg(feature = "thread-deadlines")]
+    pub fn join_by(self, deadline_ns: u64) -> Result<(), Self> {
+        loop {
+            if self.is_finished() {
+                self.join();
+                return Ok(());
+            }
+            if monotonic_ns() >= deadline_ns {
+                return Err(self);
+            }
+            // SAFETY: the handle holds the record until it is joined or dropped.
+            let finished = unsafe { &self.record.as_ref().finished };
+            sys::wait(finished, 0, Some(deadline_ns));
+        }
     }
 
     /// Wait until the thread has ended.
@@ -1186,7 +1230,10 @@ where
         laid.run.get().write(Some(run_body::<F>));
         laid.give_back.get().write(give_back);
     }
+    #[cfg(not(feature = "thread-deadlines"))]
     laid.finished.store(false, Ordering::Relaxed);
+    #[cfg(feature = "thread-deadlines")]
+    laid.finished.swap(0, Ordering::Relaxed);
     laid.holders
         .store(HELD_BY_HANDLE | HELD_BY_THREAD, Ordering::Relaxed);
     let thread = start(record);

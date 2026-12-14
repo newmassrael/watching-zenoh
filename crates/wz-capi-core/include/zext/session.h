@@ -297,7 +297,14 @@ zext_session_task_cancel(const z_loaned_session_t *session, size_t index);
  * Windows: -15, -2 to 2, 15), ZEXT_TASK_POLICY_FIFO and
  * ZEXT_TASK_POLICY_ROUND_ROBIN POSIX's SCHED_FIFO and SCHED_RR between the
  * host's least and most level, none on Windows; 0: at the priority of the
- * thread that starts it, policy and priority then 0. */
+ * thread that starts it, policy and priority then 0. start_ms, in a build with
+ * task-deadlines: how long a start of the read task waits for each thread it
+ * makes to begin, Z_ETIMEDOUT past it, the threads made stopped; stop_ms, in
+ * the same build: how long zp_stop_read_task waits for the task's threads to
+ * end, Z_ETIMEDOUT past it, the rest of them ending at their next turn and
+ * waited for by a later zp_stop_read_task or the close, a start answering
+ * ZEXT_ERR_READ_TASK_RUNS until one has. 0 for either: no deadline. Both are
+ * the read task's alone: a path's task starts and stops with it. */
 typedef uint8_t zext_task_policy_t;
 #define ZEXT_TASK_POLICY_SYSTEM ((zext_task_policy_t)0)
 #define ZEXT_TASK_POLICY_FIFO ((zext_task_policy_t)1)
@@ -314,6 +321,8 @@ typedef struct zext_task_attributes_t {
   zext_task_policy_t policy; /* ZEXT_TASK_POLICY_* */
   uint8_t priority_stated;   /* 1: priority under policy; 0: the starter's */
   uint8_t reserved[2];       /* zero */
+  uint32_t start_ms;         /* 0: a start waits until each thread begins */
+  uint32_t stop_ms;          /* 0: a stop waits until every thread ends */
 } zext_task_attributes_t;
 
 #if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1 && \
@@ -330,8 +339,10 @@ typedef struct zext_task_attributes_t {
  * process). Z_OK; ZEXT_ERR_NULL for a NULL session or attributes; Z_EINVAL for
  * an index past the count, a struct_size under the struct's, a malformed
  * member, or a value the host does not take; ZEXT_ERR_UNSUPPORTED for an
- * attribute the host has no form of, reserved bytes set, or on the tokio
- * engine. A refused call changes nothing.
+ * attribute the host has no form of, reserved bytes set, a deadline in a build
+ * without task-deadlines or on a platform that keeps none, or on the tokio
+ * engine; Z_EINVAL for a deadline stated of a path's task. A refused call
+ * changes nothing.
  * Requires: task-attributes, Z_FEATURE_MULTI_THREAD. Unstable. */
 ZEXT_API z_result_t ZEXT_CALL zext_session_task_set_attributes(
     const z_loaned_session_t *session, size_t index,

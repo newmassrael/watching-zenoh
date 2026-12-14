@@ -5475,6 +5475,173 @@ fn a_read_task_starts_with_the_attributes_stated_of_it() {
     SessionDrive::close(&*engine);
 }
 
+/// A session whose read task is held by a subscriber's callback: the callback tells `entered` it
+/// runs and waits for the word its sender gives. The thread it runs on sets the flag only as it
+/// exits, a little after its body returned, and a join waits for that, so a stop or a close that
+/// returned without joining the task's thread finds it unset. A stop given a deadline of 50 ms is
+/// stated.
+#[cfg(all(
+    feature = "task-deadlines",
+    feature = "push",
+    feature = "threads",
+    not(feature = "group")
+))]
+fn held_by_a_callback(
+    router: &Router,
+) -> (
+    EngineHold<Engine>,
+    Receiver<()>,
+    std::sync::mpsc::Sender<()>,
+    Arc<std::sync::atomic::AtomicBool>,
+) {
+    use crate::ReadTaskTiming;
+
+    use std::cell::RefCell;
+
+    /// Sets its flag as the thread holding it exits.
+    struct EndMark(Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for EndMark {
+        fn drop(&mut self) {
+            std::thread::sleep(Duration::from_millis(100));
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+    std::thread_local! {
+        static END_MARK: RefCell<Option<EndMark>> = const { RefCell::new(None) };
+    }
+
+    let engine = open(router);
+    let (entered, inside) = channel::<()>();
+    let (release, held) = channel::<()>();
+    let held = Mutex::new(held);
+    let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let marks = Arc::clone(&ended);
+    engine
+        .declare_entity_on_wire(
+            "demo/in/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                    END_MARK.with(|mark| {
+                        mark.borrow_mut()
+                            .get_or_insert_with(|| EndMark(Arc::clone(&marks)));
+                    });
+                    let _ = entered.send(());
+                    let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(10));
+                }),
+            ),
+        )
+        .expect("the session declares the subscriber");
+    engine
+        .set_read_task_timing(ReadTaskTiming {
+            start_ms: 0,
+            stop_ms: 50,
+        })
+        .expect("a host keeps deadlines");
+    (engine, inside, release, ended)
+}
+
+/// A stop of the read task given a deadline gives up at it while a callback holds a thread of the
+/// task, a start is refused until a later stop sees the rest of the task end, and that stop
+/// returns only once the thread the first left has ended. CONTROL: once the stop ended the task, a
+/// start given a deadline starts it, and its run hears a push. Turned red by a stop that waits
+/// past its deadline (`Session::stop_reader`), a start let through while the stop is left
+/// (`Session::stop_under_way`), or a thread the first stop left that no later stop joins (the
+/// task put back in `Session::reader`).
+#[cfg(all(
+    feature = "task-deadlines",
+    feature = "push",
+    feature = "threads",
+    not(feature = "group")
+))]
+#[test]
+fn a_stop_given_up_at_its_deadline_leaves_the_task_to_a_later_stop() {
+    use crate::ReadTaskTiming;
+    use wz_capi_port::{ReadTaskStartRefused, ReadTaskStopRefused};
+
+    let router = Router::start(CatchAll::Held);
+    let (engine, inside, release, ended) = held_by_a_callback(&router);
+    SessionDrive::start_read_task(&*engine).expect("a read task");
+    router.send(Command::Push("demo/in/a", b"in"));
+    inside
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the read task calls the callback");
+    let asked = Instant::now();
+    assert_eq!(
+        SessionDrive::stop_read_task(&*engine),
+        Err(ReadTaskStopRefused::TimedOut),
+        "a callback holds a thread of the task past the stop's deadline"
+    );
+    let waited = asked.elapsed();
+    assert!(
+        waited >= Duration::from_millis(50) && waited < Duration::from_secs(5),
+        "the stop gave up at its deadline, after {waited:?}"
+    );
+    assert_eq!(
+        SessionDrive::start_read_task(&*engine),
+        Err(ReadTaskStartRefused::Stopping),
+        "a start while the stop is left"
+    );
+    release.send(()).expect("the callback waits for its word");
+    engine
+        .set_read_task_timing(ReadTaskTiming {
+            start_ms: 3_000,
+            stop_ms: 3_000,
+        })
+        .expect("a host keeps deadlines");
+    SessionDrive::stop_read_task(&*engine).expect("the callback returns, so the task ends");
+    assert!(
+        ended.load(Ordering::SeqCst),
+        "the later stop returned before the thread the first one left ended"
+    );
+    assert!(
+        !SessionDrive::read_task_is_running(&*engine),
+        "the stop ended the task"
+    );
+    SessionDrive::start_read_task(&*engine).expect("CONTROL: a start once the stop ended the task");
+    router.send(Command::Push("demo/in/b", b"in"));
+    inside
+        .recv_timeout(Duration::from_secs(5))
+        .expect("CONTROL: the new run hears the push");
+    release.send(()).expect("the callback waits for its word");
+    SessionDrive::close(&*engine);
+}
+
+/// The close of a session whose stop of the read task gave up at its deadline joins the thread
+/// that stop left, with no deadline of its own. Turned red by a close that finds no task to join
+/// (the task the stop left not put back in `Session::reader`).
+#[cfg(all(
+    feature = "task-deadlines",
+    feature = "push",
+    feature = "threads",
+    not(feature = "group")
+))]
+#[test]
+fn a_stop_given_up_at_its_deadline_leaves_the_task_to_the_close() {
+    use wz_capi_port::ReadTaskStopRefused;
+
+    let router = Router::start(CatchAll::Held);
+    let (engine, inside, release, ended) = held_by_a_callback(&router);
+    SessionDrive::start_read_task(&*engine).expect("a read task");
+    router.send(Command::Push("demo/in/a", b"in"));
+    inside
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the read task calls the callback");
+    assert_eq!(
+        SessionDrive::stop_read_task(&*engine),
+        Err(ReadTaskStopRefused::TimedOut),
+        "a callback holds a thread of the task past the stop's deadline"
+    );
+    release.send(()).expect("the callback waits for its word");
+    SessionDrive::close(&*engine);
+    assert!(
+        ended.load(Ordering::SeqCst),
+        "the close returned before the thread the stop left ended"
+    );
+}
+
 /// Starting the read task makes nothing of the heap of its own: what the thread runs is a value
 /// handed to the system's spawn, and the stop moves the engine's run of tasks, so no box and no
 /// word is made for either. A system that gives no thread is the start's every step but the

@@ -8687,10 +8687,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Take the session's faces of the run `run`, of every run with `None`, back from the pool
     /// before a stop of the read task or the close goes on: returns once none is owned, those the
     /// calling thread owned let go of by it here, and each given back to the seat.
-    #[cfg(wz_owners)]
+    #[cfg(all(wz_owners, not(feature = "task-deadlines")))]
     pub(super) fn reclaim_owned(&self, run: Option<usize>) {
         let back = self.pool().reclaim(self.pooled_at(), run, &self.owners);
         self.back_owned(back);
+    }
+
+    /// Take the session's faces of the run `run`, of every run with `None`, back from the pool
+    /// before a stop of the read task or the close goes on: returns once none is owned, or `by`
+    /// passed, those the calling thread owned let go of by it here, and each taken given back to
+    /// the seat. Whether none is owned; a later reclaim of the run takes the rest.
+    #[cfg(all(wz_owners, feature = "task-deadlines"))]
+    pub(super) fn reclaim_owned(&self, run: Option<usize>, by: Option<os::Deadline>) -> bool {
+        let (back, ended) = self.pool().reclaim(self.pooled_at(), run, &self.owners, by);
+        self.back_owned(back);
+        ended
     }
 
     /// How many owners hold a face of the session now.

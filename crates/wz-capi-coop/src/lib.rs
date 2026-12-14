@@ -502,6 +502,9 @@ pub use engine::PathTaskRefused;
 /// Why a door of the read task run on the program's thread refused.
 #[cfg(feature = "threads")]
 pub use engine::ProgramTaskRefused;
+/// The deadlines a program states of a session's read task's start and stop.
+#[cfg(feature = "task-deadlines")]
+pub use engine::ReadTaskTiming;
 /// Why the process's runtime variable refused an open ([`OpenError::RuntimeVariable`]).
 #[cfg(wz_owners)]
 pub use engine::RuntimeVariableRefused;

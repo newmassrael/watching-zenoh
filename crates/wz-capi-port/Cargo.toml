@@ -69,6 +69,10 @@ entity-link-rules = ["wz-session-core/entity-link-rules"]
 # links, for a host library built without `std`, which runs threads and must export nothing but its
 # C ABI. Beside `std` it changes nothing: a `std` build answers the same names with the same calls.
 os-sys = ["wz-platform/os-sys"]
+# The answers of a start and a stop of the read task given a deadline (`ReadTaskStartRefused`'s
+# `TimedOut` and `Stopping`, `ReadTaskStopRefused`'s `TimedOut`), which an engine whose read task
+# keeps the deadlines a program states gives (the C ABIs' capability `task-deadlines`).
+task-deadlines = []
 # A Rust program's own closure as a subscriber's or a matching listener's callback, shared by a
 # count (`SubscriberSink::shared`, `MatchingSink::shared`): the form an engine with a Rust API
 # hands the port (`wz-capi-core`, `wz-zenoh`, and `wz-capi-c`'s matching, whose one closure every

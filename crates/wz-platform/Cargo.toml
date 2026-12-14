@@ -58,6 +58,10 @@ thread-names = ["wz-host-sync/thread-names"]
 # `thread-attributes`): its stack, its CPUs and its priority. An image's kernel starts a thread by
 # the image's call, which takes none, so an image's build refuses any stated.
 thread-attributes = ["wz-host-sync/thread-attributes"]
+# A deadline of a host thread's start and join (`wz-host-sync`'s `thread-deadlines`,
+# `os::Deadline`). An image's kernel keeps no clock its threads' waits read, so an image's build
+# has no deadline to state (`Deadline::KEPT`).
+thread-deadlines = ["thread-attributes", "wz-host-sync/thread-deadlines"]
 # The tracing span current where a session's work crosses onto another thread or task rides across
 # with it (`caller_span`), as upstream's `tracing-instrument` makes its runtime's spawns carry it.
 # Both engines cross through the same carrier, so the facade crate `zenoh` turns it on here with

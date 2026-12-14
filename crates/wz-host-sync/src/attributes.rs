@@ -87,6 +87,10 @@ pub enum AttributeRefused {
     NotPermitted,
     /// The system gave no thread.
     NoThread,
+    /// The thread did not begin by the deadline its start stated: it runs nothing, its body
+    /// dropped when it begins.
+    #[cfg(feature = "thread-deadlines")]
+    TimedOut,
 }
 
 impl ThreadAttributes {
@@ -144,6 +148,10 @@ const PENDING: u32 = 0;
 /// [`Told::word`]: the host took every attribute, and the body runs.
 #[cfg(any(unix, windows))]
 const TAKEN: u32 = 1;
+/// [`Told::word`]: the spawn gave up at its deadline before the thread told it anything, and the
+/// thread runs nothing.
+#[cfg(all(any(unix, windows), feature = "thread-deadlines"))]
+const WITHDRAWN: u32 = 2;
 /// [`Told::word`]: past it, the refusal the host answered, by its place in [`REFUSALS`].
 #[cfg(any(unix, windows))]
 const REFUSED: u32 = 0x100;
@@ -166,7 +174,8 @@ struct Told {
 
 #[cfg(any(unix, windows))]
 impl Told {
-    /// Tell the spawn what the host answered: whether the body runs.
+    /// Tell the spawn what the host answered: whether the body runs, which with `thread-deadlines`
+    /// it does not where the spawn gave up first.
     fn tell(&self, applied: Result<(), AttributeRefused>) -> bool {
         let word = match applied {
             Ok(()) => TAKEN,
@@ -175,17 +184,52 @@ impl Told {
                 .position(|&known| known == refused)
                 .map_or(REFUSED, |at| REFUSED + at as u32),
         };
+        #[cfg(not(feature = "thread-deadlines"))]
         self.word.swap(word, Ordering::Release);
+        #[cfg(feature = "thread-deadlines")]
+        if self
+            .word
+            .compare_exchange(PENDING, word, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return false;
+        }
         sys::wake_all(&self.word);
         applied.is_ok()
     }
 
-    /// Wait until the thread told what the host answered.
-    fn answer(&self) -> Result<(), AttributeRefused> {
+    /// Wait until the thread told what the host answered, or with `thread-deadlines` until the
+    /// monotonic clock reads `deadline_ns`, where the spawn gives up: the word withdrawn first, so
+    /// a thread that tells after it runs nothing.
+    fn answer(
+        &self,
+        #[cfg(feature = "thread-deadlines")] deadline_ns: Option<u64>,
+    ) -> Result<(), AttributeRefused> {
         loop {
             match self.word.load(Ordering::Acquire) {
+                #[cfg(not(feature = "thread-deadlines"))]
                 PENDING => sys::wait(&self.word, PENDING, None),
+                #[cfg(feature = "thread-deadlines")]
+                PENDING => match deadline_ns {
+                    Some(deadline) if crate::monotonic_ns() >= deadline => {
+                        if self
+                            .word
+                            .compare_exchange(
+                                PENDING,
+                                WITHDRAWN,
+                                Ordering::AcqRel,
+                                Ordering::Acquire,
+                            )
+                            .is_ok()
+                        {
+                            return Err(AttributeRefused::TimedOut);
+                        }
+                    }
+                    _ => sys::wait(&self.word, PENDING, deadline_ns),
+                },
                 TAKEN => return Ok(()),
+                #[cfg(feature = "thread-deadlines")]
+                WITHDRAWN => return Err(AttributeRefused::TimedOut),
                 refused => {
                     let at = refused.saturating_sub(REFUSED) as usize;
                     return Err(REFUSALS
@@ -209,8 +253,43 @@ pub fn spawn_attributed<F: FnOnce() + Send + 'static>(
     attributes: &ThreadAttributes,
     body: F,
 ) -> Result<Thread, AttributeRefused> {
+    #[cfg(not(feature = "thread-deadlines"))]
+    {
+        spawn_told(role, attributes, body)
+    }
+    #[cfg(feature = "thread-deadlines")]
+    {
+        spawn_told(role, attributes, None, body)
+    }
+}
+
+/// [`spawn_attributed`] whose spawn waits for the thread to begin until the monotonic clock reads
+/// `start_by` ([`crate::monotonic_ns`]) at most: past it [`AttributeRefused::TimedOut`], the
+/// thread left to end on its own, running nothing.
+#[cfg(all(any(unix, windows), feature = "thread-deadlines"))]
+pub fn spawn_attributed_by<F: FnOnce() + Send + 'static>(
+    role: Option<&'static ThreadRole>,
+    attributes: &ThreadAttributes,
+    start_by: u64,
+    body: F,
+) -> Result<Thread, AttributeRefused> {
+    spawn_told(role, attributes, Some(start_by), body)
+}
+
+/// [`spawn_attributed`], with a deadline of the start in a build with `thread-deadlines`.
+#[cfg(any(unix, windows))]
+fn spawn_told<F: FnOnce() + Send + 'static>(
+    role: Option<&'static ThreadRole>,
+    attributes: &ThreadAttributes,
+    #[cfg(feature = "thread-deadlines")] start_by: Option<u64>,
+    body: F,
+) -> Result<Thread, AttributeRefused> {
     attributes.check()?;
-    if !attributes.set_on_thread() {
+    #[cfg(not(feature = "thread-deadlines"))]
+    let waits = attributes.set_on_thread();
+    #[cfg(feature = "thread-deadlines")]
+    let waits = attributes.set_on_thread() || start_by.is_some();
+    if !waits {
         return crate::spawn_sized(role, attributes.stack_bytes, body)
             .ok_or(AttributeRefused::NoThread);
     }
@@ -227,8 +306,16 @@ pub fn spawn_attributed<F: FnOnce() + Send + 'static>(
         }
     })
     .ok_or(AttributeRefused::NoThread)?;
-    match told.answer() {
+    #[cfg(not(feature = "thread-deadlines"))]
+    let answered = told.answer();
+    #[cfg(feature = "thread-deadlines")]
+    let answered = told.answer(start_by);
+    match answered {
         Ok(()) => Ok(thread),
+        // The thread may not have been given a CPU yet, so nothing waits for it: dropped, it is
+        // detached, and its record goes back as it ends.
+        #[cfg(feature = "thread-deadlines")]
+        Err(AttributeRefused::TimedOut) => Err(AttributeRefused::TimedOut),
         Err(refused) => {
             thread.join();
             Err(refused)
@@ -769,6 +856,81 @@ mod tests {
         assert!(ThreadAttributes::HOST.is_host());
         assert_eq!(ThreadAttributes::HOST.check(), Ok(()));
         assert_eq!(seen_with(ThreadAttributes::HOST, || 7), Ok(7));
+    }
+
+    /// A spawn that gives up at its deadline before the thread told it anything withdraws the
+    /// start, so the thread runs nothing when it tells; one told first is taken whatever the
+    /// clock reads. Turned red by an answer that never gives up (`Told::answer`), or a tell that
+    /// runs the body past a withdrawal (`Told::tell`).
+    #[cfg(feature = "thread-deadlines")]
+    #[test]
+    fn a_start_given_up_at_its_deadline_runs_nothing_of_its_body() {
+        let late = Told {
+            word: AtomicU32::new(PENDING),
+            attributes: ThreadAttributes::HOST,
+        };
+        assert_eq!(
+            late.answer(Some(crate::monotonic_ns())),
+            Err(AttributeRefused::TimedOut)
+        );
+        assert!(
+            !late.tell(Ok(())),
+            "a thread told after the spawn gave up ran its body"
+        );
+        assert_eq!(late.answer(None), Err(AttributeRefused::TimedOut));
+        let first = Told {
+            word: AtomicU32::new(PENDING),
+            attributes: ThreadAttributes::HOST,
+        };
+        assert!(
+            first.tell(Ok(())),
+            "CONTROL: a thread told first runs its body"
+        );
+        assert_eq!(first.answer(Some(0)), Ok(()));
+    }
+
+    /// A start with a deadline and nothing stated waits for the thread to begin, and the body
+    /// runs. Turned red by a deadline that sends the spawn past the thread's word, or one that
+    /// withdraws a thread that began in time.
+    #[cfg(feature = "thread-deadlines")]
+    #[test]
+    fn a_thread_started_by_a_deadline_runs_its_body() {
+        let (tx, rx) = channel();
+        let by = crate::monotonic_ns() + 10_000_000_000;
+        let thread = spawn_attributed_by(None, &ThreadAttributes::HOST, by, move || {
+            let _ = tx.send(7);
+        })
+        .expect("a thread begins within ten seconds");
+        assert_eq!(rx.recv(), Ok(7));
+        thread.join();
+    }
+
+    /// A join that gives up at its deadline hands the thread back while it runs, and a later
+    /// one joins it once it ends. Turned red by a join past the deadline that waits on
+    /// (`Thread::join_by`), or one that never sees the thread end (`enter`'s wake).
+    #[cfg(feature = "thread-deadlines")]
+    #[test]
+    fn a_join_gives_up_at_its_deadline_and_a_later_one_joins() {
+        let (tx, rx) = channel::<()>();
+        let thread = spawn_attributed(None, &ThreadAttributes::HOST, move || {
+            let _ = rx.recv();
+        })
+        .expect("a thread of the host");
+        let asked = crate::monotonic_ns();
+        let Err(thread) = thread.join_by(asked + 20_000_000) else {
+            panic!("joined a thread still waiting for its word");
+        };
+        assert!(
+            crate::monotonic_ns() >= asked + 20_000_000,
+            "gave up before the deadline"
+        );
+        drop(tx);
+        assert!(
+            thread
+                .join_by(crate::monotonic_ns() + 10_000_000_000)
+                .is_ok(),
+            "a thread that ended is joined"
+        );
     }
 }
 

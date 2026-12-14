@@ -1503,6 +1503,16 @@ session-step = ["multi-thread"]
 # host does not take. zenoh-pico's task options carry its platform's thread attributes, which its
 # start of the read task reads not, so off as the reference build is.
 task-attributes = ["session-step", "wz-capi-coop?/task-attributes"]
+# `task-deadlines`: the deadlines `zext_task_attributes_t` states of the read task's start and stop
+# (`start_ms`, `stop_ms`), past which a start answers `Z_ETIMEDOUT` with the threads it made
+# stopped and a stop answers it with the rest of the task left to the next stop or the close.
+# zenoh-pico's start and stop of the read task wait as long as its threads take, so off as the
+# reference build is, and a build without it refuses a deadline stated.
+task-deadlines = [
+    "task-attributes",
+    "wz-capi-coop?/task-deadlines",
+    "wz-capi-port/task-deadlines",
+]
 # `config-drive`: `zext_config_set_drive`, a session the application drives on one thread.
 config-drive = ["multi-thread"]
 # `redeclare`: `zext_session_redeclare`, a session's declarations told to its peers again.
@@ -1889,6 +1899,7 @@ pinning-lock = [
     "link-tasks",
     "link-dispatch",
     "task-attributes",
+    "task-deadlines",
     "gossip",
     "multi-thread",
     "single-thread",

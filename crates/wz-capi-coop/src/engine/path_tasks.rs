@@ -38,8 +38,11 @@ use wz_platform::os::{self, JoinHandle};
 use wz_session_core::link_settings::{LinkPath, LinkStatements};
 
 use super::keep_alive_judge::OnLease;
+#[cfg(feature = "task-deadlines")]
+use super::wait_by;
 use super::{
-    lock, ClockSource, CoopLinks, EngineCallbacks, FaceWires, ProgramTaskRefused, Session, Timing,
+    lock, ClockSource, CoopLinks, EngineCallbacks, FaceWires, ProgramTaskRefused, Session,
+    StopEnded, Timing,
 };
 #[cfg(feature = "task-attributes")]
 use super::{start_refusal, TaskAttributesRefused};
@@ -412,7 +415,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// program's is armed for, each with the attributes stated of it: the refusal of the first the
     /// host gave no thread to, or did not start as stated, the threads made already left to the
     /// stop the caller makes.
-    pub(super) fn start_path_tasks(&self, run: usize) -> Result<(), ReadTaskStartRefused> {
+    pub(super) fn start_path_tasks(
+        &self,
+        run: usize,
+        #[cfg(feature = "task-deadlines")] start_by: Option<os::Deadline>,
+    ) -> Result<(), ReadTaskStartRefused> {
         for door in 0..self.path_task_count() {
             let Some((index, task)) = self
                 .task_at(door)
@@ -435,8 +442,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // read task's threads do.
             let caller = wz_platform::caller_span::CallerSpan::current();
             let body = move || caller.in_scope(|| engine.run_task(index, run));
-            #[cfg(feature = "task-attributes")]
+            #[cfg(all(feature = "task-attributes", not(feature = "task-deadlines")))]
             let started = os::spawn_attributed(None, &held.attributes, body).map_err(start_refusal);
+            #[cfg(feature = "task-deadlines")]
+            let started = os::spawn_attributed_by(None, &held.attributes, start_by, body)
+                .map_err(start_refusal);
             #[cfg(not(feature = "task-attributes"))]
             let started = os::spawn(body).ok_or(ReadTaskStartRefused::NoThread);
             let (thread, _) = started?;
@@ -465,10 +475,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Stop the path tasks of the run `stopped`, which the caller ended, of every run with
     /// `None` (the close): the library's threads are joined, and a run of the program's is waited
-    /// for until it returns or is withdrawn. The task whose turn the caller is in (a close from
-    /// its callback) is waited for by none: its faces are let go of here, the turn that holds
-    /// them below on this stack, and the task ends as that turn returns to it.
-    pub(super) fn stop_path_tasks(&self, stopped: Option<usize>) {
+    /// for until it returns or is withdrawn. The task whose turn the caller is in (a close from its
+    /// callback) is waited for by none: its faces are let go of here, the turn that holds them
+    /// below on this stack, and the task ends as that turn returns to it. With `task-deadlines`
+    /// each wait is given up at `by`, a thread not joined kept for the next stop, and the answer
+    /// is whether every task waited for ended.
+    pub(super) fn stop_path_tasks(
+        &self,
+        stopped: Option<usize>,
+        #[cfg(feature = "task-deadlines")] by: Option<os::Deadline>,
+    ) -> StopEnded {
+        #[cfg(feature = "task-deadlines")]
+        let mut ended = true;
         self.wake_path_tasks();
         let here = os::current_word();
         for index in 0..self.paths.tasks.len() {
@@ -489,7 +507,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             match held.run.take() {
                 Some(PathRun::Own(thread)) => {
                     drop(held);
+                    #[cfg(not(feature = "task-deadlines"))]
                     thread.join();
+                    // No start or arm begins while the stop is under way, so the place is the
+                    // stop's to put the thread back in.
+                    #[cfg(feature = "task-deadlines")]
+                    if let Err(thread) = thread.join_by(by) {
+                        lock(&task.held).run = Some(PathRun::Own(thread));
+                        ended = false;
+                    }
                 }
                 program => {
                     held.run = program;
@@ -499,10 +525,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         .and_then(PathRun::program_run)
                         .is_some_and(|run| stopped.is_none_or(|stopped| stopped == run))
                     {
-                        held = task.ended.wait(held);
+                        #[cfg(not(feature = "task-deadlines"))]
+                        {
+                            held = task.ended.wait(held);
+                        }
+                        #[cfg(feature = "task-deadlines")]
+                        {
+                            if by.is_some_and(|by| by.passed()) {
+                                ended = false;
+                                break;
+                            }
+                            held = wait_by(&task.ended, held, by);
+                        }
                     }
                 }
             }
+        }
+        #[cfg(feature = "task-deadlines")]
+        {
+            ended
         }
     }
 
@@ -522,6 +563,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // Read under the reader's lock, which every stop moves the run under too.
         let reader = lock(&self.reader);
+        // A stop that gave up at its deadline left threads of the run it ended running.
+        #[cfg(feature = "task-deadlines")]
+        if self.stop_under_way() {
+            return Err(ProgramTaskRefused::TaskRuns);
+        }
         let run = self.reader_run.load(Ordering::Acquire);
         let mut held = lock(&task.held);
         drop(reader);

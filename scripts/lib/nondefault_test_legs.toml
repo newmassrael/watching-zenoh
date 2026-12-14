@@ -1542,6 +1542,12 @@
 "wz-capi-coop:tests::a_session_built_without_the_push_refuses_each_publish_by_name:e71b3f34 std" = ""
 "wz-capi-coop:tests::a_session_built_without_the_push_refuses_each_publish_by_name:e71b3f34 threads" = ""
 
+# A stop of the read task given a deadline (`task-deadlines`): it gives up while a callback
+# holds the task, a start is refused until a later stop ends the task, and a later stop or the
+# close waits for the thread the stop left.
+"wz-capi-coop:tests::a_stop_given_up_at_its_deadline:a4cc6a35" = "wz-capi-coop|hook|tests::a_stop_given_up_at_its_deadline|"
+"wz-capi-coop:tests::a_stop_given_up_at_its_deadline:a4cc6a35 task-deadlines" = ""
+
 # The access control of a session's faces (`interceptors`): a put the ingress rules deny is
 # handed nowhere, a rule naming a peer governs that peer's face alone, a put the egress rules
 # deny leaves nothing on the link, and a key declared before the link is up is read by its gate.
@@ -5407,6 +5413,11 @@
 "wz-capi-pico:task_attributes::tests:::80d1ad21" = "wz-capi-pico|hook|task_attributes::tests::|"
 "wz-capi-pico:task_attributes::tests:::80d1ad21 task-attributes" = ""
 
+# The door of a task's attributes with the deadlines of the read task's start and stop
+# (`task-deadlines`): the deadlines read as stated of the read task and refused of a path's task.
+"wz-capi-pico:task_attributes::tests:::a4cc6a35" = "wz-capi-pico|hook|task_attributes::tests::|"
+"wz-capi-pico:task_attributes::tests:::a4cc6a35 task-deadlines" = ""
+
 # A time base the program supplies (`zext_time_base_*`): the doors' refusals and ownership
 # and a listening session that runs on the program's time with its control on the system's
 # (`time_base::`), a silent inbound link held to the accept timeout of the program's time
@@ -5695,6 +5706,11 @@
 # workspace's unified features and every other row adds one, so its address readers without
 # `locator-iface` ran in no lane.
 "wz-host-net:*:ffffffff" = "wz-host-net|lane||"
+
+# A thread's start and join given a deadline (`thread-deadlines`): a start given up withdraws the
+# thread, which runs nothing, and a join given up hands the thread back.
+"wz-host-sync:attributes::tests:::2b630720" = "wz-host-sync|hook|attributes::tests::|"
+"wz-host-sync:attributes::tests:::2b630720 thread-deadlines" = ""
 
 # A thread started with the attributes a program states of it (`thread-attributes`): each read
 # back on the thread, and what the host does not take refused with the body unrun.

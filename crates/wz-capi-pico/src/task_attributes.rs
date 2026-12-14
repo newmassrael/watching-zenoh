@@ -13,11 +13,22 @@
 //! never an attribute left unset: the door refuses what can be judged before a thread is made, and
 //! the start (`zp_start_read_task`, an open that starts the task) refuses what the host refuses as
 //! the thread sets it on itself, the task then not running.
+//!
+//! In a build with `task-deadlines` the read task's start and stop take deadlines here too: a
+//! start waits for each thread it makes to begin until `start_ms` past it, a stop for them to end
+//! until `stop_ms`, each answering `Z_ETIMEDOUT` past its own. A path's task starts and stops with
+//! the read task, so its deadlines are the read task's, and one stated of it is refused. The
+//! members are in the struct of every build, and a build without the capability refuses a deadline
+//! stated as one it has no form of.
 
+#[cfg(feature = "task-deadlines")]
+use wz_capi_coop::ReadTaskTiming;
 use wz_capi_coop::{
     AttributeRefused, SchedulingPolicy, TaskAttributesRefused, ThreadAttributes, ThreadPriority,
 };
 
+#[cfg(feature = "task-deadlines")]
+use crate::result::Z_ETIMEDOUT;
 use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL, Z_OK};
 use crate::session::{session_handle, z_loaned_session_t};
 use crate::session_task::{task_of, Task};
@@ -54,6 +65,12 @@ pub struct zext_task_attributes_t {
     pub priority_stated: u8,
     /// Zero.
     pub reserved: [u8; 2],
+    /// The milliseconds a start of the read task waits for each thread it makes to begin, 0 for
+    /// no deadline; the read task's alone, and a build with `task-deadlines`'s.
+    pub start_ms: u32,
+    /// The milliseconds a stop of the read task waits for its threads to end, 0 for no deadline;
+    /// the read task's alone, and a build with `task-deadlines`'s.
+    pub stop_ms: u32,
 }
 
 // SAFETY: `#[repr(C)]`, its first field `struct_size`, and all-zero bytes the host's default for
@@ -92,9 +109,37 @@ fn attributes_of(raw: &zext_task_attributes_t) -> Result<ThreadAttributes, ZResu
     })
 }
 
+/// The deadlines `raw` states of the read task's start and stop, or `Z_EINVAL` for one stated of
+/// a path's task, which starts and stops with the read task.
+#[cfg(feature = "task-deadlines")]
+fn timing_of(task: &Task, raw: &zext_task_attributes_t) -> Result<ReadTaskTiming, ZResult> {
+    let timing = ReadTaskTiming {
+        start_ms: raw.start_ms,
+        stop_ms: raw.stop_ms,
+    };
+    match task {
+        Task::Read => Ok(timing),
+        #[cfg(feature = "link-tasks")]
+        Task::Path(_) if timing != ReadTaskTiming::default() => Err(Z_EINVAL),
+        #[cfg(feature = "link-tasks")]
+        Task::Path(_) => Ok(timing),
+    }
+}
+
+/// `ZEXT_ERR_UNSUPPORTED` for a deadline `raw` states of a task's start or stop: a build without
+/// `task-deadlines` has no form of one.
+#[cfg(not(feature = "task-deadlines"))]
+fn no_deadline_stated(raw: &zext_task_attributes_t) -> Result<(), ZResult> {
+    if raw.start_ms != 0 || raw.stop_ms != 0 {
+        return Err(ZEXT_ERR_UNSUPPORTED);
+    }
+    Ok(())
+}
+
 /// The code an attribute the host does not take is refused with: `ZEXT_ERR_UNSUPPORTED` for one
-/// it has no form of, `Z_EINVAL` for a value it does not take, and zenoh-pico's code of a task not
-/// started for one refused to the process or a host that gives no thread.
+/// it has no form of, `Z_EINVAL` for a value it does not take, zenoh-pico's code of a task not
+/// started for one refused to the process or a host that gives no thread, and, with
+/// `task-deadlines`, `Z_ETIMEDOUT` for a thread that did not begin by the start's deadline.
 pub(crate) fn refusal_code(refused: AttributeRefused) -> ZResult {
     match refused {
         AttributeRefused::Unsupported => ZEXT_ERR_UNSUPPORTED,
@@ -102,14 +147,17 @@ pub(crate) fn refusal_code(refused: AttributeRefused) -> ZResult {
         AttributeRefused::NotPermitted | AttributeRefused::NoThread => {
             crate::result::Z_ERR_FAILED_TO_SPAWN_TASK
         }
+        #[cfg(feature = "task-deadlines")]
+        AttributeRefused::TimedOut => Z_ETIMEDOUT,
     }
 }
 
 /// State what `session`'s task `index` is started on from its next start: `attributes`, read no
 /// further than its `struct_size`. `Z_OK`; `Z_ERR_NULL` for a NULL session or attributes;
-/// `Z_EINVAL` for an index past the count, a malformed struct, or a value the host does not take;
-/// `ZEXT_ERR_UNSUPPORTED` for an attribute the host has no form of, or on the tokio engine. A
-/// refused call changes nothing.
+/// `Z_EINVAL` for an index past the count, a malformed struct, a value the host does not take, or
+/// a deadline stated of a path's task; `ZEXT_ERR_UNSUPPORTED` for an attribute the host has no
+/// form of, a deadline in a build without `task-deadlines` or on a platform that keeps none, or on
+/// the tokio engine. A refused call changes nothing.
 ///
 /// # Safety
 /// `session` is a loaned session of this library, or null; `attributes` is null or points at a
@@ -125,17 +173,38 @@ pub unsafe extern "C" fn zext_session_task_set_attributes(
             return Z_ERR_NULL;
         };
         // SAFETY: the caller's: null, or a struct of `struct_size` readable bytes.
-        let attributes = match unsafe { crate::sized_in::read_in(attributes) }
-            .and_then(|raw| attributes_of(&raw))
+        let (attributes, raw) = match unsafe { crate::sized_in::read_in(attributes) }
+            .and_then(|raw| Ok((attributes_of(&raw)?, raw)))
         {
-            Ok(attributes) => attributes,
+            Ok(read) => read,
             Err(code) => return code,
         };
-        let kept = match task_of(handle, index) {
-            Ok(Task::Read) => handle.drive.set_read_task_attributes(attributes),
-            #[cfg(feature = "link-tasks")]
-            Ok(Task::Path(path)) => handle.drive.set_path_task_attributes(path, attributes),
+        let task = match task_of(handle, index) {
+            Ok(task) => task,
             Err(code) => return code,
+        };
+        #[cfg(not(feature = "task-deadlines"))]
+        if let Err(code) = no_deadline_stated(&raw) {
+            return code;
+        }
+        #[cfg(feature = "task-deadlines")]
+        let timing = match timing_of(&task, &raw) {
+            Ok(timing) => timing,
+            Err(code) => return code,
+        };
+        let kept = match task {
+            #[cfg(not(feature = "task-deadlines"))]
+            Task::Read => handle.drive.set_read_task_attributes(attributes),
+            #[cfg(feature = "task-deadlines")]
+            Task::Read => match timing.check() {
+                Ok(()) => handle
+                    .drive
+                    .set_read_task_attributes(attributes)
+                    .and_then(|()| handle.drive.set_read_task_timing(timing)),
+                Err(refused) => Err(TaskAttributesRefused::Refused(refused)),
+            },
+            #[cfg(feature = "link-tasks")]
+            Task::Path(path) => handle.drive.set_path_task_attributes(path, attributes),
         };
         match kept {
             Ok(()) => Z_OK,
@@ -159,6 +228,8 @@ mod tests {
         policy: ZEXT_TASK_POLICY_SYSTEM,
         priority_stated: 0,
         reserved: [0; 2],
+        start_ms: 0,
+        stop_ms: 0,
     };
 
     /// The struct is laid as the header declares it. Turned red by a member moved or resized.
@@ -170,7 +241,9 @@ mod tests {
         assert_eq!(offset_of!(zext_task_attributes_t, priority), 24);
         assert_eq!(offset_of!(zext_task_attributes_t, policy), 28);
         assert_eq!(offset_of!(zext_task_attributes_t, priority_stated), 29);
-        assert_eq!(size_of::<zext_task_attributes_t>(), 32);
+        assert_eq!(offset_of!(zext_task_attributes_t, start_ms), 32);
+        assert_eq!(offset_of!(zext_task_attributes_t, stop_ms), 36);
+        assert_eq!(size_of::<zext_task_attributes_t>(), 40);
     }
 
     /// Each member is read as stated, zero the host's default. Turned red by a member read as
@@ -274,6 +347,63 @@ mod tests {
         assert_eq!(refusal_code(AttributeRefused::OutOfRange), Z_EINVAL);
         assert_eq!(refusal_code(AttributeRefused::NotPermitted), -121);
         assert_eq!(refusal_code(AttributeRefused::NoThread), -121);
+        #[cfg(feature = "task-deadlines")]
+        assert_eq!(refusal_code(AttributeRefused::TimedOut), Z_ETIMEDOUT);
+    }
+
+    /// The deadlines are read as stated of the read task, zero none, and refused of a path's
+    /// task, which starts and stops with it. Turned red by one read as the other, or a path's
+    /// task given a deadline the read task's stop never reads.
+    #[cfg(feature = "task-deadlines")]
+    #[test]
+    fn the_deadlines_are_read_as_stated_of_the_read_task_alone() {
+        assert_eq!(timing_of(&Task::Read, &HOST), Ok(ReadTaskTiming::default()));
+        let stated = zext_task_attributes_t {
+            start_ms: 20,
+            stop_ms: 50,
+            ..HOST
+        };
+        assert_eq!(
+            timing_of(&Task::Read, &stated),
+            Ok(ReadTaskTiming {
+                start_ms: 20,
+                stop_ms: 50,
+            })
+        );
+        #[cfg(feature = "link-tasks")]
+        {
+            assert_eq!(timing_of(&Task::Path(0), &stated), Err(Z_EINVAL));
+            assert_eq!(
+                timing_of(&Task::Path(0), &HOST),
+                Ok(ReadTaskTiming::default()),
+                "CONTROL: a path's task with no deadline is kept"
+            );
+        }
+    }
+
+    /// A build without `task-deadlines` refuses a deadline stated of a start or a stop as one it has
+    /// no form of, and takes the struct with none. Turned red by a deadline let through that no
+    /// start or stop of the build reads.
+    #[cfg(not(feature = "task-deadlines"))]
+    #[test]
+    fn a_deadline_is_refused_by_a_build_that_keeps_none() {
+        assert_eq!(
+            no_deadline_stated(&HOST),
+            Ok(()),
+            "CONTROL: no deadline stated"
+        );
+        for raw in [
+            zext_task_attributes_t {
+                start_ms: 20,
+                ..HOST
+            },
+            zext_task_attributes_t {
+                stop_ms: 50,
+                ..HOST
+            },
+        ] {
+            assert_eq!(no_deadline_stated(&raw), Err(ZEXT_ERR_UNSUPPORTED));
+        }
     }
 
     /// The door refuses a NULL session and NULL attributes before anything is kept, and keeps

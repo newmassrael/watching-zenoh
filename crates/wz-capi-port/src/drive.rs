@@ -36,6 +36,32 @@ pub enum ReadTaskStartRefused {
     /// The host did not start a thread of the task with the attributes the program stated of it
     /// (its stack, its CPUs, its priority): the task is not running, as with `NoThread`.
     AttributesRefused(AttributeRefusal),
+    /// A thread of the task did not begin by the start's deadline the program stated: the task
+    /// is not running, the threads made stopped.
+    #[cfg(feature = "task-deadlines")]
+    TimedOut,
+    /// A stop of the task ran past its deadline and its threads have not all ended: the task
+    /// starts once a stop has seen them end.
+    #[cfg(feature = "task-deadlines")]
+    Stopping,
+}
+
+/// Why a stop of the read task did not end it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadTaskStopRefused {
+    /// The stop was made from inside one of the session's own callbacks ([`CalledFromReadTask`]):
+    /// nothing is stopped.
+    CalledFromReadTask,
+    /// The task's threads had not all ended by the stop's deadline the program stated: they end
+    /// at their next turn, and a later stop, or the close, waits for the rest.
+    #[cfg(feature = "task-deadlines")]
+    TimedOut,
+}
+
+impl From<CalledFromReadTask> for ReadTaskStopRefused {
+    fn from(_: CalledFromReadTask) -> Self {
+        Self::CalledFromReadTask
+    }
 }
 
 /// Why the host did not take an attribute stated of a task's thread.
@@ -124,8 +150,8 @@ pub trait SessionDrive: Send + Sync + 'static {
     fn start_read_task(&self) -> Result<(), ReadTaskStartRefused>;
 
     /// Stop the read task (zenoh-pico `zp_stop_read_task`); idempotent. It returns once no
-    /// callback is running.
-    fn stop_read_task(&self) -> Result<(), CalledFromReadTask>;
+    /// callback is running, or at the stop's deadline where the program stated one.
+    fn stop_read_task(&self) -> Result<(), ReadTaskStopRefused>;
 
     /// Whether the read task runs (zenoh-pico `zp_read_task_is_running`).
     fn read_task_is_running(&self) -> bool;
@@ -433,7 +459,7 @@ mod tests {
             Ok(())
         }
 
-        fn stop_read_task(&self) -> Result<(), CalledFromReadTask> {
+        fn stop_read_task(&self) -> Result<(), ReadTaskStopRefused> {
             Ok(())
         }
 
