@@ -6125,3 +6125,115 @@ fn a_client_drains_a_peers_back_to_back_puts_of_every_size_without_a_silence_a_r
         "the client left its link unread for {silence:?} while its peer had input for it"
     );
 }
+
+/// [`a_client_drains_a_peers_back_to_back_puts_of_every_size_without_a_silence_a_router_ends`]
+/// both ways at once: the client and its peer each put to the other back to back on a thread of
+/// their own, each put waiting for room, while each session's read task drains its link. A put
+/// that waits for room and the read of the same session then wait on the same link at once, as a
+/// client's do below a router that forwards the other client's puts to it. Every put of each side
+/// is handed to the other whole and in order, and neither read leaves its link unread for as long
+/// as a router waits for room before it closes the link ([`PEER_BLOCK_BOUND`]). What the run took
+/// and each side's longest silence are printed as measures. Turned red by a read that a send of its
+/// own session waiting for room keeps from its link.
+#[test]
+fn two_sessions_putting_to_each_other_at_once_each_drain_their_link_without_a_silence_a_router_ends(
+) {
+    const PUTS: usize = 2000;
+    const KEY: [&str; 2] = ["demo/quiet/both/a", "demo/quiet/both/b"];
+    let largest = wz_session_core::caps::PICO_FRAG_MAX_BYTES - 256;
+    let sizes = [16, 200, 1400.min(largest), largest];
+    let payload = move |index: usize| {
+        let mut bytes =
+            vec![u8::try_from(index % 251).expect("below 251"); sizes[index % sizes.len()]];
+        bytes[..2].copy_from_slice(&u16::try_from(index).expect("a put's index").to_le_bytes());
+        bytes
+    };
+    let (listener, endpoint) = listening(|_| {});
+    let dialler = client(&endpoint, 0xc7);
+    let sides: [&Engine; 2] = [&listener, &dialler];
+    let heard: [Arc<std::sync::Mutex<Vec<(Vec<u8>, Instant)>>>; 2] = Default::default();
+    for (at, side) in sides.iter().enumerate() {
+        let into = heard[at].clone();
+        side.declare_entity_on_wire(
+            KEY[at ^ 1],
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    into.lock()
+                        .unwrap()
+                        .push((sample.payload.to_vec(), Instant::now()));
+                }),
+            ),
+        )
+        .expect("each side declares its subscriber");
+    }
+    let count = |at: usize| heard[at].lock().unwrap().len();
+    for at in 0..2 {
+        until_known_on(sides[at], KEY[at]);
+        put_on(sides[at], KEY[at]);
+        until("CONTROL: a put heard", || count(at ^ 1) == 1);
+    }
+    for side in &heard {
+        side.lock().unwrap().clear();
+    }
+
+    let opts = remote().with_congestion_control(CongestionControl::Block);
+    let started = Instant::now();
+    let sent_in: Vec<Duration> = std::thread::scope(|scope| {
+        let putters: Vec<_> = (0..2)
+            .map(|at| {
+                let (side, opts) = (sides[at], &opts);
+                scope.spawn(move || {
+                    for index in 0..PUTS {
+                        side.publish_on_wire_all(
+                            KEY[at],
+                            &WireKey::literal(),
+                            &payload(index),
+                            opts,
+                        )
+                        .expect("a put that waits for room is sent");
+                    }
+                    started.elapsed()
+                })
+            })
+            .collect();
+        putters
+            .into_iter()
+            .map(|putter| putter.join().expect("a putter"))
+            .collect()
+    });
+    until_reporting(
+        "every put heard both ways",
+        &[("listener", &listener), ("client", &dialler)],
+        || count(0) == PUTS && count(1) == PUTS,
+    );
+    for at in 0..2 {
+        let heard = heard[at].lock().unwrap();
+        let mut last = started;
+        let mut silence = Duration::ZERO;
+        for (_, when) in heard.iter() {
+            silence = silence.max(when.saturating_duration_since(last));
+            last = *when;
+        }
+        std::eprintln!(
+            "MEASURED: side {at}: the other's {PUTS} puts sent in {:?}, the last heard {:?} \
+             after the first sent, the longest silence {silence:?}",
+            sent_in[at ^ 1],
+            last.saturating_duration_since(started)
+        );
+        let torn: Vec<usize> = (0..PUTS)
+            .filter(|&index| heard[index].0 != payload(index))
+            .collect();
+        assert_eq!(
+            torn,
+            Vec::<usize>::new(),
+            "side {at}: puts not handed whole and in order"
+        );
+        assert!(
+            silence < PEER_BLOCK_BOUND,
+            "side {at} left its link unread for {silence:?} while its peer had input for it"
+        );
+    }
+}
