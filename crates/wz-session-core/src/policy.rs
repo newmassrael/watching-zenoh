@@ -806,6 +806,32 @@ mod tests {
             Some("fin")
         );
         assert_eq!(original_default("link-refusal", Original::Zenoh), None);
+        // zenoh-pico lets go of a link whose handshake failed with no Close; zenoh sends one.
+        assert_eq!(
+            original_default("establishment-failure", Original::ZenohPico),
+            Some("fin")
+        );
+        assert_eq!(
+            original_default("establishment-failure", Original::Zenoh),
+            None
+        );
+        assert_eq!(
+            original_default("establishment-failure", Original::ZenohC),
+            None
+        );
+        // zenoh-pico's listen has no link for a group that names no interface; zenoh's joins it.
+        assert_eq!(
+            original_default("multicast-link-requires-iface", Original::ZenohPico),
+            Some("on")
+        );
+        assert_eq!(
+            original_default("multicast-link-requires-iface", Original::Zenoh),
+            None
+        );
+        assert_eq!(
+            original_default("multicast-link-requires-iface", Original::ZenohC),
+            None
+        );
         assert_eq!(
             original_default("crossing-links", Original::ZenohPico),
             Some("keep-each")
@@ -949,6 +975,15 @@ mod tests {
                 .select_link_refusal(own_or_build(original, LinkRefusal::STATED))
                 .expect("inside the domain");
             build
+                .select_establishment_failure(own_or_build(original, EstablishmentFailure::STATED))
+                .expect("inside the domain");
+            build
+                .select_multicast_link_requires_iface(own_or_build(
+                    original,
+                    MulticastLinkRequiresIface::STATED,
+                ))
+                .expect("inside the domain");
+            build
                 .select_handshake_sieve(own_or_build(original, HandshakeSieve::STATED))
                 .expect("inside the domain");
             build
@@ -996,6 +1031,8 @@ mod tests {
                     "redeclared-key-announce",
                     "reply-err-key",
                     "link-refusal",
+                    "establishment-failure",
+                    "multicast-link-requires-iface",
                     "handshake-sieve",
                     "crossing-links",
                     "group-tx-coalesce",
@@ -1081,6 +1118,19 @@ mod tests {
                     SessionPolicy::of_original(pico).lease_expiry(),
                     LeaseExpiry::OnceALease
                 );
+            }
+            if !EstablishmentFailure::STATED && !EstablishmentFailure::own_allowance_stated(pico) {
+                assert!(EstablishmentFailure::DOMAIN.contains(EstablishmentFailure::Fin));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).establishment_failure(),
+                    EstablishmentFailure::Fin
+                );
+            }
+            if !MulticastLinkRequiresIface::STATED
+                && !MulticastLinkRequiresIface::own_allowance_stated(pico)
+            {
+                assert!(MulticastLinkRequiresIface::DOMAIN.contains(MulticastLinkRequiresIface::On));
+                assert!(SessionPolicy::of_original(pico).multicast_link_requires_iface());
             }
         }
         for (original, serves) in [

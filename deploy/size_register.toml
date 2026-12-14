@@ -1732,6 +1732,18 @@ estimate = [2300, 4619]
 deletes = ["StepReader", "GroupHand", "AwaitedGroup", "AwaitedReads", "AwaitedRun", "AwaitedWalk", "run_awaited", "read_awaited"]
 
 [[step]]
+id = "group-declare-writer"
+title = "one out-of-line writer of every declaration a group is told"
+design = "docs/size/steps/group-face-kind.md"
+section = "7"
+status = "withdrawn"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd", "pico-default"]
+owner = "a388"
+measured = ["pico-api-coop-nostd=+128", "pico-default=+48"]
+reason = "each declaration's encoder was already written once where it is told: one writer over all of them added its dispatch and took nothing out"
+
+[[step]]
 id = "GKN-1"
 title = "a group's open read against zenoh-pico's by line: one selector, no copies"
 design = "docs/size/steps/group-face-kind.md"

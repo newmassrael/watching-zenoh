@@ -1812,7 +1812,8 @@ jobs:
       # the release turns on) is held to WIN; each door over it to a size budget of its own, a ratchet
       # at its reading until what it adds is within the budget, then a lock at the budget; and each
       # behaviour over it to a ratchet (D9 rule 10). The twin and each door and behaviour over it alone
-      # are built as the release DLL is, in its target directory, and each is held to its row against
+      # are built as the release DLL is, side by side in its target directory and others beside it, and
+      # each is held to its row against
       # the reading the step above left, which is a same build of each while none of them turns a
       # switch of zenoh-pico's on (the judge holds it). It runs whatever the step above found, so a red release row still
       # reads the rows that say where the bytes are; a reading the step above did not leave fails it.

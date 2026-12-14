@@ -449,20 +449,24 @@ mod tests {
     /// transport and no group. Turned red by a group read off the listen locator alone.
     #[test]
     fn the_one_transport_is_a_group_when_its_locator_names_one() {
-        use crate::session::group_endpoint;
+        let joined = |listen: Option<&str>, connect: &'static str| {
+            let cfg = config(&[(Z_CONFIG_CONNECT_KEY, connect)]);
+            crate::session::opened_group(listen, cfg.values(Z_CONFIG_CONNECT_KEY)).map(String::from)
+        };
         let udp = "udp/224.0.0.224:7447#iface=lo";
         let tcp = "tcp/127.0.0.1:7447";
-        assert_eq!(group_endpoint(None, Some(udp)), Some(udp));
-        assert_eq!(group_endpoint(Some(udp), Some(tcp)), Some(udp));
-        assert_eq!(group_endpoint(Some(tcp), Some(udp)), None);
+        assert_eq!(joined(None, udp).as_deref(), Some(udp));
+        assert_eq!(joined(Some(udp), tcp).as_deref(), Some(udp));
+        #[cfg(feature = "link-tcp")]
+        assert_eq!(joined(Some(tcp), udp), None);
         assert_eq!(
-            group_endpoint(None, Some("udp/224.0.0.224:7447")),
+            joined(None, "udp/224.0.0.224:7447"),
             None,
             "a UDP locator naming no interface is pico's unicast UDP link"
         );
         let reth = "reth/30:03:8c:c8:00:a2#iface=lo";
         assert_eq!(
-            group_endpoint(None, Some(reth)),
+            joined(None, reth).as_deref(),
             cfg!(all(feature = "raweth-transport", target_os = "linux")).then_some(reth)
         );
     }

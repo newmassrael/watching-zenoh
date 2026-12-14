@@ -23,7 +23,7 @@
 //! ## The two tables, and what each is checked against
 //!
 //! [`WZ_CAPI_C_ABI_ORIGIN`] names, for every entry of
-//! `crate::abi::layout_names` (the tokio engine's), the upstream Rust type whose footprint the C
+//! `crate::abi::layout_names`, the upstream Rust type whose footprint the C
 //! type IS — read off `build-resources/opaque-types/src/lib.rs`, which is where
 //! zenoh-c itself declares that correspondence. Entries upstream's opaque
 //! generator does not describe carry `@transparent` (a struct whose fields are

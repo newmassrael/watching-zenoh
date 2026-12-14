@@ -9,9 +9,9 @@
 //! `handshake-stray-message`: what an establishment step does with an Init or an Open it does not
 //! await, driven through the real dispatch (`poll_and_dispatch_one`) with each value selected on
 //! the session's own snapshot. `fail` is upstream's (the attempt ends with `framing.error`, so a
-//! Close(INVALID)); `ignore` drops the message and the step keeps waiting, and a late Init or
-//! Open that reaches an established session is no sign of the peer's life. An OpenSyn whose cookie
-//! the acceptor refuses is judged the same way.
+//! Close(INVALID) where `establishment-failure` sends one); `ignore` drops the message and the
+//! step keeps waiting, and a late Init or Open that reaches an established session is no sign of
+//! the peer's life. An OpenSyn whose cookie the acceptor refuses is judged the same way.
 //!
 //! A value the build's domain leaves out is not selectable, and its half of each test is skipped:
 //! the build cannot run a session under it.
@@ -25,9 +25,13 @@ use wz_runtime_tokio::session_fsm_unicast::{
 };
 use wz_runtime_tokio::session_glue::{
     new_session_actions, new_session_engine, poll_and_dispatch_one, BoxedLinkDriver,
-    DriverLoopOutcome, SessionActionsBinding, SessionLinkActions,
+    DriverLoopOutcome, SessionActionsBinding, SessionInitParams, SessionLinkActions,
 };
 use wz_runtime_tokio::{LinkEvent, RxFrame};
+#[cfg(feature = "session-unicast-accept")]
+use wz_runtime_tokio_test_support::{
+    close_the_peer_reads, fixture_params_of_each_establishment_failure,
+};
 use wz_runtime_tokio_test_support::{
     fixture_session_init_params, LifecycleRecordingDriver, NoopOutboundDriver, QueueDriver,
 };
@@ -335,7 +339,18 @@ fn recording_session_under(
     Arc<SessionLinkActions>,
     TestEngine,
 )> {
-    let mut params = fixture_session_init_params();
+    recording_session_of(fixture_session_init_params(), value)
+}
+
+/// [`recording_session_under`] of a session of `params`.
+fn recording_session_of(
+    mut params: SessionInitParams,
+    value: HandshakeStrayMessage,
+) -> Option<(
+    Arc<LifecycleRecordingDriver>,
+    Arc<SessionLinkActions>,
+    TestEngine,
+)> {
     params.policy.select_handshake_stray_message(value).ok()?;
     let driver = Arc::new(LifecycleRecordingDriver::default());
     let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = driver.clone();
@@ -508,8 +523,9 @@ fn init_ack_cookie(init_ack: &[u8]) -> Vec<u8> {
 }
 
 /// An acceptor given the OpenSyn it awaits with a cookie it refuses (one it never minted, and
-/// none): `fail` ends the attempt with a Close(INVALID) on the wire, as upstream's acceptor
-/// answers an unknown cookie; `ignore` and `ignore-and-replay` send nothing, the step keeps
+/// none): `fail` ends the attempt, its reason INVALID, which the peer reads in a Close as
+/// upstream's acceptor answers an unknown cookie, or not at all under
+/// `establishment-failure = fin`; `ignore` and `ignore-and-replay` send nothing, the step keeps
 /// waiting, and the OpenSyn echoing the minted cookie still opens the session. Red while the
 /// acceptor drops every refused cookie silently whatever the policy.
 #[cfg(feature = "session-unicast-accept")]
@@ -520,8 +536,12 @@ async fn an_open_syn_with_a_refused_cookie_is_judged_by_the_policy() {
     use wz_session_wire_fixtures::{craft_initsyn_wire, craft_opensyn_wire};
     let mid = |bytes: &Vec<u8>| bytes.first().map(|header| header & 0x1f);
     for refused in [&[0xFFu8; 16][..], &[][..]] {
-        for value in ALL_VALUES {
-            let Some((driver, actions, mut engine)) = recording_session_under(value) else {
+        for (value, (failure, params)) in ALL_VALUES.into_iter().flat_map(|value| {
+            fixture_params_of_each_establishment_failure()
+                .into_iter()
+                .map(move |params| (value, params))
+        }) {
+            let Some((driver, actions, mut engine)) = recording_session_of(params, value) else {
                 continue;
             };
             engine.process_event(E::InboundStart);
@@ -554,15 +574,21 @@ async fn an_open_syn_with_a_refused_cookie_is_judged_by_the_policy() {
                     S::Closing,
                     "fail {refused:?}: the attempt ends, as upstream's acceptor ends it"
                 );
-                let closes: Vec<&Vec<u8>> = answered
+                assert_eq!(
+                    actions.close_reason(),
+                    Some(CloseReason::Invalid),
+                    "fail {refused:?} {failure:?}: the reason is recorded whatever is sent"
+                );
+                let closes: Vec<u8> = answered
                     .iter()
                     .filter(|&bytes| mid(bytes) == Some(T_MID_CLOSE))
+                    .map(|close| close[1])
                     .collect();
-                assert_eq!(closes.len(), 1, "fail {refused:?}: one Close: {answered:?}");
                 assert_eq!(
-                    closes[0].get(1).copied(),
-                    Some(CloseReason::Invalid as u8),
-                    "fail {refused:?}: the peer reads INVALID, upstream's reason"
+                    closes,
+                    Vec::from_iter(close_the_peer_reads(failure, CloseReason::Invalid)),
+                    "fail {refused:?} {failure:?}: the peer reads INVALID, upstream's reason, or \
+                     nothing: {answered:?}"
                 );
                 continue;
             }

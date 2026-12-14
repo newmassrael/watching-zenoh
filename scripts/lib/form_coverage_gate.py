@@ -22,6 +22,10 @@ of Layer C1bnl). No verdict is red (owner, 2026-12-12), and an arm no build comp
 * **The arms** (`population`): each local package of each workspace of the tree, and each feature
   its manifest declares (or an optional dependency's implicit one) that a `feature = "<f>"` of one
   of its Rust sources names, outside comments. Each such feature has two arms, on and off.
+  A copy of a published crate that `[patch]` selects (`patched_copies`) has no arms here: which
+  of them hold together is its publisher's statement, the copy exists for the one form the graph
+  resolves, and a build of it in another form is its publisher's. That a build compiles the copy is
+  asked of it as of any package.
 * **The forms** (`forms`), each one resolution of features, as a build makes it:
   - each cargo call of each lane of lanes.toml that `lane_digest` reads (`lane_digest.lane_forms`);
     a call it cannot read is in no form, as it is in no lane's key but as opaque;
@@ -55,13 +59,15 @@ resolve and an image that is no case fail too: a form unread is coverage unknown
 
 Whether a test runs in the arm: a build that compiles it is coverage, as the compiler is the
 first reader of an arm. A cfg on a target, `test` or a combination of features: the population is
-one feature at a time. A call whose features are computed (`"$F"`, an argv list): it builds a form
+one feature at a time. A change this tree makes inside a feature's arm of a patched copy: its patch
+note says what it changes. A call whose features are computed (`"$F"`, an argv list): it builds a form
 no reader can name, so the arms it may compile are gaps until a call names them.
 """
 
 from __future__ import annotations
 
 import argparse
+import posixpath
 import re
 import sys
 from pathlib import Path
@@ -101,6 +107,8 @@ def unnamed_rows(unnamed: Iterable[tuple[str, str, str]]) -> set[str]:
 
 #: A feature a cfg names, after comments are taken out.
 FEATURE = re.compile(r'\bfeature\s*=\s*"([^"\\]+)"')
+#: Where a `[patch]` entry says its copy is.
+PATCH_PATH = re.compile(r'\bpath\s*=\s*"([^"]+)"')
 #: The images of a landing's size verdict: `declare -A IMAGE=([nostd]=<case id> ...)`.
 IMAGES = re.compile(r"^declare -A IMAGE=\((?P<body>[^)]*)\)", re.M)
 
@@ -164,6 +172,18 @@ class Arms(NamedTuple):
     features: frozenset[str]
 
 
+def patched_copies(root: str, manifest: str) -> set[str]:
+    """The directories the `[patch.<registry>]` tables of the workspace manifest of `root` select."""
+    out: set[str] = set()
+    inside = False
+    for line in manifest.splitlines():
+        if line.startswith("["):
+            inside = line.startswith("[patch.")
+        elif inside and not line.startswith("#"):
+            out.update(posixpath.normpath(posixpath.join(root, at)) for at in PATCH_PATH.findall(line))
+    return out
+
+
 def population(tree, spaces: dict[str, lane_graph.Workspace]) -> dict[str, Arms]:
     """{package directory: its gated features} of every local package of every workspace."""
     out: dict[str, Arms] = {}
@@ -172,10 +192,14 @@ def population(tree, spaces: dict[str, lane_graph.Workspace]) -> dict[str, Arms]
         rs = [p for p in tree.under(root) if p.endswith(".rs")]
         sources = lane_graph.package_sources(spaces, root, local, rs)
         ws_text = tree.text(f"{root}/Cargo.toml" if root else "Cargo.toml") or ""
+        copies = patched_copies(root, ws_text)
         for key in local:
             p = ws.packages[key]
             d = p.dirs[0]
             if d in out:
+                continue
+            if d in copies and not p.member:
+                out[d] = Arms(d, p.name, frozenset())
                 continue
             model = lane_graph.feature_model(tree.text(f"{d}/Cargo.toml" if d else "Cargo.toml") or "", ws_text)
             declared = set(model.features) | {x.name for x in model.deps if x.optional} if model else set()
@@ -428,6 +452,26 @@ def selftest() -> int:
     check("each package's gated features are its declared ones",
           {d: sorted(a.features) for d, a in arms.items()} == {"w/top": ["log"], "w/low": ["fast", "slow"],
                                                                "w/lone": ["x"]}, arms)
+
+    patched = {
+        "Cargo.toml": '[workspace]\nmembers = ["own"]\nexclude = ["third"]\n\n[patch.crates-io]\n'
+                      '# kept = { path = "own" }\nx = { path = "third/x" }\n\n[profile.dev]\n',
+        "own/Cargo.toml": '[package]\nname = "own"\nversion = "0.1.0"\n\n[dependencies]\nx = "1"\n\n'
+                          '[features]\na = []\n',
+        "own/src/lib.rs": '#[cfg(feature = "a")]\npub fn a() {}\n',
+        "third/x/Cargo.toml": '[package]\nname = "x"\nversion = "1.0.0"\n\n[features]\nb = []\n',
+        "third/x/src/lib.rs": '#[cfg(feature = "b")]\npub fn b() {}\n',
+        "Cargo.lock": ('version = 3\n\n[[package]]\nname = "own"\nversion = "0.1.0"\ndependencies = [\n "x",\n]\n\n'
+                       '[[package]]\nname = "x"\nversion = "1.0.0"\n'),
+    }
+    copied = population(MemoryTree(patched), lane_graph.workspaces(MemoryTree(patched)))
+    # Red if a published crate's arms are this tree's to build, or a member's are taken for a copy's.
+    check("a patched copy of a published crate is a package with no arm of its own",
+          {d: sorted(a.features) for d, a in copied.items()} == {"own": ["a"], "third/x": []}, copied)
+    check("and one no form compiles is a gap", [g.line() for g in gaps(copied, {"own": [("leg", frozenset())]})]
+          == ["own a on", "third/x * built"], [g.line() for g in gaps(copied, {"own": [("leg", frozenset())]})])
+    check("a patch of no table is none", patched_copies("w", '[dependencies]\nx = { path = "../x" }\n') == set()
+          and patched_copies("w", '[patch.crates-io]\nx = { path = "../x" }\n') == {"x"})
 
     def form(source: str, key: str, feats, default: bool = True) -> Form:
         return Form(source, "w", (key,), lane_graph.Ask(None if feats is None else frozenset(feats), default))

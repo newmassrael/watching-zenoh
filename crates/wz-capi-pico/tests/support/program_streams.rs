@@ -58,6 +58,8 @@ struct Carried {
     listeners: Vec<(CString, End)>,
     /// The two ends of each stream.
     streams: Vec<[End; 2]>,
+    /// The listener's end of each stream the test dialled itself ([`Streams::dial_bare`]).
+    bare: Vec<End>,
     /// Streams accepted, which names each one's remote end.
     accepted: u8,
     /// The transports [`Streams::cut`] cut off, whose dials no listener takes.
@@ -262,8 +264,8 @@ impl Streams {
     /// The listener on `locator` takes a stream for `dial`, which is up at once.
     #[cfg(feature = "link-tcp")]
     fn dial(&self, dial: End, locator: &CStr) -> zext_link_result_t {
-        let (listener, accepted) = {
-            let mut carried = self.carried();
+        let listener = {
+            let carried = self.carried();
             if carried.cut_off.contains(&dial.transport) {
                 return ZEXT_LINK_CLOSED;
             }
@@ -274,8 +276,23 @@ impl Streams {
             else {
                 return ZEXT_LINK_CLOSED;
             };
+            listener
+        };
+        let Some(accepted) = self.accepted_by(listener) else {
+            return ZEXT_LINK_CLOSED;
+        };
+        self.carried().streams.push([dial, accepted]);
+        ZEXT_LINK_OK
+    }
+
+    /// The listener `listener` is told of a stream dialled to it: its end of the stream, `None`
+    /// where it refuses.
+    #[cfg(feature = "link-tcp")]
+    fn accepted_by(&self, listener: End) -> Option<End> {
+        let accepted = {
+            let mut carried = self.carried();
             carried.accepted += 1;
-            (listener, carried.accepted)
+            carried.accepted
         };
         let remote = CString::new(format!("tcp/192.0.2.{}:7447", 10 + u16::from(accepted)))
             .expect("a locator");
@@ -289,21 +306,50 @@ impl Streams {
                 &mut link,
             )
         };
-        if taken != Z_OK {
-            return ZEXT_LINK_CLOSED;
-        }
-        self.carried().streams.push([
-            dial,
-            End {
-                transport: listener.transport,
-                link,
-            },
-        ]);
-        ZEXT_LINK_OK
+        (taken == Z_OK).then_some(End {
+            transport: listener.transport,
+            link,
+        })
+    }
+
+    /// Dial the session that listens on [`Self::LOCATOR`] as a peer that is no session and send it
+    /// `bytes`: the listener's link of the stream. What the listener sends on it is taken and goes
+    /// to nobody, so it is read in [`Self::handed`], as is the listener's close.
+    #[cfg(feature = "link-tcp")]
+    pub(crate) fn dial_bare(&self, bytes: &[u8]) -> zext_link_t {
+        let listener = {
+            let carried = self.carried();
+            let at = carried
+                .listeners
+                .iter()
+                .find(|(at, _)| at.as_c_str() == Self::LOCATOR);
+            at.map(|(_, end)| *end).expect("a session listens")
+        };
+        let end = self.accepted_by(listener).expect("the listener takes it");
+        self.carried().bare.push(end);
+        // SAFETY: a loan of a transport of the streams, and bytes valid for the call.
+        let taken = unsafe {
+            zext_transport_received(
+                self.loan(end.transport),
+                end.link,
+                bytes.as_ptr(),
+                bytes.len(),
+                core::ptr::null(),
+            )
+        };
+        assert_eq!(taken, Z_OK, "the listener's link takes the bytes");
+        end.link
     }
 
     /// Carry `bytes` from `from` to the other end of its stream: what the send answers.
     fn send(&self, from: End, bytes: &[u8]) -> zext_link_result_t {
+        {
+            let mut carried = self.carried();
+            if carried.bare.contains(&from) {
+                carried.note(from, Handed::Bytes(bytes.to_vec()));
+                return ZEXT_LINK_OK;
+            }
+        }
         let Some(to) = self.carried().peer_of(from) else {
             return ZEXT_LINK_CLOSED;
         };

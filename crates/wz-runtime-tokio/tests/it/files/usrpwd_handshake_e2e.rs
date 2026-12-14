@@ -38,7 +38,7 @@ use wz_runtime_tokio::session_fsm_unicast::{
 };
 use wz_runtime_tokio::session_glue::{
     new_session_actions, new_session_engine, parse_inbound, poll_and_dispatch_one, BoxedLinkDriver,
-    CloseReason, DriverLoopOutcome, InboundFrame, SessionLinkActions,
+    CloseReason, DriverLoopOutcome, InboundFrame, SessionInitParams, SessionLinkActions,
 };
 use wz_runtime_tokio::session_open::{
     accept_and_open_session_with_auth, connect_and_open_session_with_auth, DialConfig, DialedLink,
@@ -46,6 +46,7 @@ use wz_runtime_tokio::session_open::{
 };
 use wz_runtime_tokio::{LinkEvent, RxFrame};
 use wz_runtime_tokio_test_support::{
+    close_the_peer_reads, fixture_params_of_each_establishment_failure,
     fixture_session_init_params, LifecycleRecordingDriver, QueueDriver,
 };
 use wz_session_core::auth_dispatch::{AuthDispatch, AuthIdentity};
@@ -57,12 +58,16 @@ const PASSWORD: &[u8] = b"s3cret";
 /// Iteration cap for the real-TCP open loops (matches accept_and_open_session.rs).
 const ITER_CAP_OPEN: usize = 64;
 
-/// Build one session side: actions over a recording outbound driver with the
+/// Build one session side of `params`: actions over a recording outbound driver with the
 /// usrpwd `dispatch` installed, plus its initialized engine.
-fn side(driver: &Arc<LifecycleRecordingDriver>, dispatch: AuthDispatch) -> Arc<SessionLinkActions> {
+fn side(
+    driver: &Arc<LifecycleRecordingDriver>,
+    params: SessionInitParams,
+    dispatch: AuthDispatch,
+) -> Arc<SessionLinkActions> {
     let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = driver.clone();
-    let actions = new_session_actions(outbound, fixture_session_init_params(), TokioTime::new())
-        .expect("the heap has room");
+    let actions =
+        new_session_actions(outbound, params, TokioTime::new()).expect("the heap has room");
     actions.install_auth_dispatch(dispatch);
     actions
 }
@@ -87,6 +92,8 @@ struct HandshakeOutcome {
     initiator_actions: Arc<SessionLinkActions>,
     responder_actions: Arc<SessionLinkActions>,
     init_syn_wire: Vec<u8>,
+    /// The reason byte of each Close the responder sent.
+    responder_closes: Vec<u8>,
 }
 
 /// Drive a complete initiator<->responder usrpwd handshake. The initiator
@@ -110,6 +117,20 @@ async fn drive_handshake_with_responder(
     initiator_password: &[u8],
     responder_method: UsrPwdMethod,
 ) -> HandshakeOutcome {
+    drive_handshake_of(
+        fixture_session_init_params(),
+        initiator_password,
+        responder_method,
+    )
+    .await
+}
+
+/// [`drive_handshake_with_responder`], the responder's session of `params`.
+async fn drive_handshake_of(
+    params: SessionInitParams,
+    initiator_password: &[u8],
+    responder_method: UsrPwdMethod,
+) -> HandshakeOutcome {
     let init_driver = Arc::new(LifecycleRecordingDriver::default());
     let resp_driver = Arc::new(LifecycleRecordingDriver::default());
 
@@ -125,8 +146,12 @@ async fn drive_handshake_with_responder(
     // moved into the session (open-debt item 803).
     let responder_dispatch = AuthDispatch::new(vec![Box::new(responder_method) as _]);
 
-    let init_actions = side(&init_driver, initiator_dispatch);
-    let resp_actions = side(&resp_driver, responder_dispatch);
+    let init_actions = side(
+        &init_driver,
+        fixture_session_init_params(),
+        initiator_dispatch,
+    );
+    let resp_actions = side(&resp_driver, params, responder_dispatch);
 
     let mut init_engine = new_session_engine(&init_actions);
     init_engine
@@ -180,6 +205,16 @@ async fn drive_handshake_with_responder(
         initiator_actions: init_actions,
         responder_actions: resp_actions,
         init_syn_wire,
+        responder_closes: resp_driver
+            .snapshot()
+            .sends
+            .iter()
+            .filter(|(bytes, _)| {
+                bytes.first().map(|header| header & 0x1f)
+                    == Some(wz_codecs::wire_const::T_MID_CLOSE)
+            })
+            .map(|(bytes, _)| bytes[1])
+            .collect(),
     }
 }
 
@@ -271,12 +306,14 @@ async fn the_usrpwd_challenge_rides_the_cookie_between_init_ack_and_open_syn() {
     let resp_driver = Arc::new(LifecycleRecordingDriver::default());
     let init_actions = side(
         &init_driver,
+        fixture_session_init_params(),
         AuthDispatch::new(vec![
             Box::new(UsrPwdMethod::initiator(USER.to_vec(), PASSWORD.to_vec())) as _,
         ]),
     );
     let resp_actions = side(
         &resp_driver,
+        fixture_session_init_params(),
         AuthDispatch::new(vec![Box::new(UsrPwdMethod::responder(
             vec![(USER.to_vec(), PASSWORD.to_vec())],
             0,
@@ -423,71 +460,83 @@ async fn a_user_removed_at_runtime_stops_authenticating() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn usrpwd_bad_password_rejects_and_tears_down_the_responder() {
-    let h = drive_handshake(b"wrong-password").await;
+    for (failure, params) in fixture_params_of_each_establishment_failure() {
+        let h = drive_handshake_of(
+            params,
+            b"wrong-password",
+            UsrPwdMethod::responder(vec![(USER.to_vec(), PASSWORD.to_vec())], 0),
+        )
+        .await;
 
-    // The reject must surface as the typed AuthRejected outcome (the wz mirror
-    // of zenoh's establishment FSM propagating the usrpwd verify error).
-    // R2779 — and for THIS reason. The test used to accept any rejection, so
-    // an acceptor that lost its challenge refused the handshake for a
-    // different reason and this test stayed green through it; the control
-    // that disabled the OpenSyn restore is what showed it.
-    assert!(
-        matches!(
-            h.responder_open_syn_outcome,
-            DriverLoopOutcome::AuthRejected(wz_session_core::auth_dispatch::AuthError::Rejected(
-                "usrpwd: bad password"
-            ))
-        ),
-        "a bad password must surface DriverLoopOutcome::AuthRejected for the \
-         password; got {:?}",
-        h.responder_open_syn_outcome
-    );
-    // establishment.ext_rejected tears the Accepting session down to
-    // Closing(Generic) — R311y823.
-    assert_eq!(
-        h.responder_state,
-        S::Closing,
-        "a bad credential must drive the responder Accepting -> Closing"
-    );
-    // R2566 — the anti-vacuity half of the join assertion in the matching-
-    // credentials test above. A REJECTED handshake must leave no principal
-    // behind: the username reached `decode_open_syn` here too, and the thing
-    // being pinned is that it goes no further when the HMAC fails. Without this
-    // arm, an implementation that recorded the CLAIMED username before
-    // verifying it would satisfy the positive test and silently hand the ACL
-    // plane an unauthenticated identity.
-    assert_eq!(
-        h.responder_actions.peer_auth_id(),
-        None,
-        "a rejected handshake must not leave an authenticated principal"
-    );
-    assert_ne!(
-        h.initiator_state,
-        S::Established,
-        "the initiator never gets an OpenAck, so it must not reach Established"
-    );
-    let resp_trace = h.responder_actions.trace_snapshot();
-    assert_eq!(
-        resp_trace.send_open_ack, 0,
-        "send_open_ack must NOT fire when the usrpwd HMAC verify fails"
-    );
-    assert!(
-        resp_trace.set_close_reason_count >= 1,
-        "the reject must run a close-reason mutator on the way to Closing"
-    );
-    // R311y823 — this used to say `set_close_reason_invalid (wire
-    // Close(INVALID))` in prose while asserting only that SOME reason ran, so
-    // it could not have caught the value being wrong. It is now the AUTH arm's
-    // witness for the establishment-extension family: zenoh closes GENERIC on
-    // every ext handler's failure, and its usrpwd verify error reaches
-    // `link.close(Some(GENERIC))` through exactly that map_err
-    // (`unicast/establishment/accept.rs:302`, `open.rs:329`).
-    assert_eq!(
-        h.responder_actions.close_reason(),
-        Some(CloseReason::Generic),
-        "an auth reject is an establishment-EXTENSION failure, so it closes \
-         GENERIC (wire Close(GENERIC)) rather than the body family's INVALID"
-    );
+        // The reject must surface as the typed AuthRejected outcome (the wz mirror
+        // of zenoh's establishment FSM propagating the usrpwd verify error).
+        // R2779 — and for THIS reason. The test used to accept any rejection, so
+        // an acceptor that lost its challenge refused the handshake for a
+        // different reason and this test stayed green through it; the control
+        // that disabled the OpenSyn restore is what showed it.
+        assert!(
+            matches!(
+                h.responder_open_syn_outcome,
+                DriverLoopOutcome::AuthRejected(
+                    wz_session_core::auth_dispatch::AuthError::Rejected("usrpwd: bad password")
+                )
+            ),
+            "a bad password must surface DriverLoopOutcome::AuthRejected for the \
+             password; got {:?}",
+            h.responder_open_syn_outcome
+        );
+        // establishment.ext_rejected tears the Accepting session down to
+        // Closing(Generic) — R311y823.
+        assert_eq!(
+            h.responder_state,
+            S::Closing,
+            "a bad credential must drive the responder Accepting -> Closing"
+        );
+        // R2566 — the anti-vacuity half of the join assertion in the matching-
+        // credentials test above. A REJECTED handshake must leave no principal
+        // behind: the username reached `decode_open_syn` here too, and the thing
+        // being pinned is that it goes no further when the HMAC fails. Without this
+        // arm, an implementation that recorded the CLAIMED username before
+        // verifying it would satisfy the positive test and silently hand the ACL
+        // plane an unauthenticated identity.
+        assert_eq!(
+            h.responder_actions.peer_auth_id(),
+            None,
+            "a rejected handshake must not leave an authenticated principal"
+        );
+        assert_ne!(
+            h.initiator_state,
+            S::Established,
+            "the initiator never gets an OpenAck, so it must not reach Established"
+        );
+        let resp_trace = h.responder_actions.trace_snapshot();
+        assert_eq!(
+            resp_trace.send_open_ack, 0,
+            "send_open_ack must NOT fire when the usrpwd HMAC verify fails"
+        );
+        assert!(
+            resp_trace.set_close_reason_count >= 1,
+            "the reject must run a close-reason mutator on the way to Closing"
+        );
+        // R311y823 — this used to say `set_close_reason_invalid (wire
+        // Close(INVALID))` in prose while asserting only that SOME reason ran, so
+        // it could not have caught the value being wrong. It is now the AUTH arm's
+        // witness for the establishment-extension family: zenoh closes GENERIC on
+        // every ext handler's failure, and its usrpwd verify error reaches
+        // `link.close(Some(GENERIC))` through exactly that map_err
+        // (`unicast/establishment/accept.rs:302`, `open.rs:329`).
+        assert_eq!(
+            h.responder_actions.close_reason(),
+            Some(CloseReason::Generic),
+            "an auth reject is an establishment-EXTENSION failure, so it closes \
+             GENERIC (wire Close(GENERIC)) rather than the body family's INVALID"
+        );
+        assert_eq!(
+            h.responder_closes,
+            Vec::from_iter(close_the_peer_reads(failure, CloseReason::Generic)),
+            "{failure:?}: what the refused peer reads"
+        );
+    }
 }
 
 /// R4a — the PRODUCTION open seams, end-to-end over a real TCP loopback: the
