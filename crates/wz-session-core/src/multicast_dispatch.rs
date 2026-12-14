@@ -777,10 +777,18 @@ impl<W: MemberRow> PeerSlot<W> {
         self.src.is_some()
     }
 
+    /// The zid of the member that holds the row, where [`Self::as_member`] names one: read alone,
+    /// with nothing else of the row copied.
+    fn member_zid(&self) -> Option<&SessionZid> {
+        self.rx
+            .zid()
+            .filter(|_| self.rx.whatami().is_some() && self.src.is_some())
+    }
+
     /// The member that holds the row, as the table reports it; `None` for a row no member holds.
     fn as_member(&self) -> Option<MulticastMember> {
         Some(MulticastMember {
-            peer: MulticastPeerId::from_wire(self.rx.zid()?),
+            peer: MulticastPeerId::from_wire(self.member_zid()?),
             whatami: self.rx.whatami()?,
             locator: self.src?,
         })
@@ -1809,6 +1817,12 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// keeps.
     pub fn members(&self) -> impl Iterator<Item = MulticastMember> + '_ {
         self.peers.iter().filter_map(PeerSlot::as_member)
+    }
+
+    /// The zid of each member [`Self::members`] lists, in the same order, read with nothing else
+    /// of its row: what a reader that names a member by its identity alone walks.
+    pub fn member_zids(&self) -> impl Iterator<Item = &SessionZid> + '_ {
+        self.peers.iter().filter_map(PeerSlot::member_zid)
     }
 
     /// The least lease a member that stood at the last whole walk of the leases stated, `None`
@@ -3663,6 +3677,35 @@ mod tests {
             .members()
             .map(|m| m.peer)
             .eq([MulticastPeerId::from_wire(&[0xC4])]));
+    }
+
+    /// The zids the table lists are those of the members it lists, in their order: none of an
+    /// empty table, each JOIN's once admitted, and the new zid of a known address once it took the
+    /// slot. Turned red by a zid listed for a row `members` passes over, or one other than its
+    /// member's (`PeerSlot::member_zid`).
+    #[test]
+    fn member_zids_name_the_members_in_their_order() {
+        let mut d = running_dispatcher::<4>(5_000);
+        let same = |d: &MulticastDispatcher<4>| {
+            d.member_zids()
+                .map(|zid| MulticastPeerId::from_wire(zid.as_slice()))
+                .eq(d.members().map(|member| member.peer))
+        };
+        assert_eq!(d.member_zids().count(), 0, "an empty table lists none");
+        let (a, b, c): (SessionZid, SessionZid, SessionZid) =
+            ([0xA1].into(), [0xB2, 0xB3].into(), [0xC4].into());
+        let _ = d.ingest_join(a, SRC_A, sn0_whatami(WhatAmI::Client), 0);
+        let _ = d.ingest_join(b, SRC_B, sn0_whatami(WhatAmI::Router), 0);
+        assert!(d.member_zids().copied().eq([a, b]), "each JOIN's");
+        assert!(same(&d));
+        let _ = d.sweep(0);
+        let _ = d.ingest_join(c, SRC_A, sn0_whatami(WhatAmI::Peer), 1_000);
+        assert!(d.member_zids().any(|zid| *zid == c), "the new zid at A");
+        assert!(
+            !d.member_zids().any(|zid| *zid == a),
+            "not the one it replaced"
+        );
+        assert!(same(&d), "CONTROL: the members' own");
     }
 
     /// The session lifecycle walks Idle -> LinkOpening -> Running ->

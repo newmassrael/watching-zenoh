@@ -143,25 +143,19 @@ type MemberTable = wz_session_core::multicast_dispatch::MulticastDispatcher<
     MemberColumns,
 >;
 
-/// The identities of a group's members, by the id each one's JOIN gave, read off its table row by
-/// row (`GroupFace::member_ids_of`): a member whose id names no session is passed over.
+/// The identities of a group's members, by the id each one's JOIN gave, read off its table
+/// (`GroupFace::member_ids_of`): none where there is no table to read.
 #[cfg(feature = "link-report")]
 pub(super) struct MemberIds<M>(Option<M>);
 
 #[cfg(feature = "link-report")]
-impl<M: Iterator<Item = wz_session_core::multicast_dispatch::MulticastMember>> Iterator
+impl<'t, M: Iterator<Item = &'t wz_session_core::session_zid::SessionZid>> Iterator
     for MemberIds<M>
 {
     type Item = wz_session_core::session_zid::SessionZid;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let members = self.0.as_mut()?;
-        loop {
-            let member = members.next()?;
-            if let Ok(id) = wz_session_core::session_zid::SessionZid::new(member.peer.as_slice()) {
-                return Some(id);
-            }
-        }
+        self.0.as_mut()?.next().copied()
     }
 }
 
@@ -2016,11 +2010,8 @@ impl<
     pub(super) fn holds_member(&self, node: &wz_session_core::session_zid::SessionZid) -> bool {
         !self.has_ended()
             && self.table().is_some_and(|table| {
-                table.members().any(|member| {
-                    wz_session_core::peer_target::names_node(
-                        node.as_slice(),
-                        member.peer.as_slice(),
-                    )
+                table.member_zids().any(|member| {
+                    wz_session_core::peer_target::names_node(node.as_slice(), member.as_slice())
                 })
             })
     }
@@ -2032,13 +2023,12 @@ impl<
     #[cfg(feature = "link-report")]
     pub(super) fn member_ids_of(
         group: Option<&Self>,
-    ) -> MemberIds<impl Iterator<Item = wz_session_core::multicast_dispatch::MulticastMember> + '_>
-    {
+    ) -> MemberIds<impl Iterator<Item = &wz_session_core::session_zid::SessionZid> + '_> {
         MemberIds(
             group
                 .filter(|group| !group.has_ended())
                 .and_then(Self::table)
-                .map(|table| table.members()),
+                .map(|table| table.member_zids()),
         )
     }
 
@@ -2049,7 +2039,7 @@ impl<
         !self.has_ended()
             && self
                 .table()
-                .is_none_or(|table| table.members().next().is_none())
+                .is_none_or(|table| table.member_zids().next().is_none())
     }
 
     /// Ask the group the query `rid` on `keyexpr`, named to the peers as `wire`, asking what
