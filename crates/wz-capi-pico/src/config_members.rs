@@ -85,8 +85,6 @@ enum Node {
     /// An object of members read into the rows, or `null`, which states nothing as the zenoh-c
     /// ABI's reader of the same document takes it: `zext`.
     RowsObject(&'static [Member]),
-    /// A member of a capability this build leaves out: refused by its name.
-    Refused,
 }
 
 /// A member read into the rows of the document, which no key of a config holds: what each form
@@ -158,48 +156,29 @@ const fn key(key: u8, form: Form, per_mode: bool) -> Node {
     }
 }
 
-/// `zext/key-ids`, read where the build carries the wire forms of shared key ids.
-#[cfg(feature = "key-wire-forms")]
-const KEY_IDS: Node = Node::Rows(RowsForm::KeyIds);
-#[cfg(not(feature = "key-wire-forms"))]
-const KEY_IDS: Node = Node::Refused;
-
-/// `zext/entity-links`, read where the build has the doors that give an entity its set.
-#[cfg(feature = "entity-link-table")]
-const ENTITY_LINKS: Node = Node::Rows(RowsForm::EntityLinks);
-#[cfg(not(feature = "entity-link-table"))]
-const ENTITY_LINKS: Node = Node::Refused;
-
-/// `zext/groups`, read where a session joins more than one group.
-#[cfg(feature = "session-groups")]
-const GROUPS: Node = Node::Rows(RowsForm::Groups);
-#[cfg(not(feature = "session-groups"))]
-const GROUPS: Node = Node::Refused;
-
-/// `zext/e2e`, read where the build carries the capability.
-#[cfg(feature = "config-e2e")]
-const E2E: Node = Node::Rows(RowsForm::E2e);
-#[cfg(not(feature = "config-e2e"))]
-const E2E: Node = Node::Refused;
-
 /// `scouting/gossip`, read where a peer gossips, and zenoh's otherwise.
 #[cfg(feature = "gossip")]
 const GOSSIP: Node = Node::Rows(RowsForm::Gossip);
 #[cfg(not(feature = "gossip"))]
 const GOSSIP: Node = Node::Over;
 
-/// The names of the `zext` member, wz's own.
+/// The names of the `zext` member, wz's own. A member of a capability the build leaves out is
+/// not among them, so it is refused by its name as any name the table does not hold.
 const ZEXT: &[Member] = &[
     member("version", Node::Rows(RowsForm::Version)),
     member("transport", Node::Rows(RowsForm::Transport)),
     member("profile", Node::Rows(RowsForm::Profile)),
     member("policies", Node::Rows(RowsForm::Policies)),
     member("limits", Node::Rows(RowsForm::Limits)),
-    member("key-ids", KEY_IDS),
+    #[cfg(feature = "key-wire-forms")]
+    member("key-ids", Node::Rows(RowsForm::KeyIds)),
     member("owned-address", Node::Rows(RowsForm::OwnedAddress)),
-    member("entity-links", ENTITY_LINKS),
-    member("groups", GROUPS),
-    member("e2e", E2E),
+    #[cfg(feature = "entity-link-table")]
+    member("entity-links", Node::Rows(RowsForm::EntityLinks)),
+    #[cfg(feature = "session-groups")]
+    member("groups", Node::Rows(RowsForm::Groups)),
+    #[cfg(feature = "config-e2e")]
+    member("e2e", Node::Rows(RowsForm::E2e)),
 ];
 
 /// The names of the document's object.
@@ -305,12 +284,7 @@ const fn lists_below(members: &[Member]) -> usize {
                 1
             }
         }
-        Node::Key { .. }
-        | Node::Unset(_)
-        | Node::Over
-        | Node::Rows(_)
-        | Node::RowsObject(_)
-        | Node::Refused => 0,
+        Node::Key { .. } | Node::Unset(_) | Node::Over | Node::Rows(_) | Node::RowsObject(_) => 0,
     };
     here.saturating_add(lists_below(rest))
 }
@@ -323,7 +297,7 @@ const fn keys_below(members: &[Member]) -> usize {
     let here = match first.node {
         Node::Object(inner) => keys_below(inner),
         Node::Key { .. } => 1,
-        Node::Unset(_) | Node::Over | Node::Rows(_) | Node::RowsObject(_) | Node::Refused => 0,
+        Node::Unset(_) | Node::Over | Node::Rows(_) | Node::RowsObject(_) => 0,
     };
     here.saturating_add(keys_below(rest))
 }
@@ -577,7 +551,7 @@ const MEMBER_DEPTH: usize = caps::CONFIG_DOCUMENT_DEPTH - 1;
 
 /// The room a text of the document is decoded into to be matched against what the reader knows:
 /// longer than every name, id and value it matches ([`KnownText`]).
-const KNOWN_TEXT_MAX: usize = 64;
+pub(crate) const KNOWN_TEXT_MAX: usize = 64;
 
 /// A member's name or a string of the document decoded once into room of its own, then matched
 /// against each name, id or value the reader knows without being decoded again.
@@ -689,7 +663,6 @@ impl<'t, R: ReadsRows<'t> + ?Sized> Walk<'_, 't, R> {
                 keys.read_key(key, form, per_mode, lex, depth)
             }
             Node::Rows(form) => self.rows.read_rows(form, lex),
-            Node::Refused => Err(Refused),
         }
     }
 
@@ -902,14 +875,21 @@ mod tests {
     }
 
     /// Each object holds each name once and fewer names than the mask that marks them read has
-    /// bits, and each key is written by one member: a second member writing one key would read as
-    /// one value stated twice. Turned red by a row added twice, or a table past 64 names.
+    /// bits, each name fits the room a name of the document is decoded into to be matched, and
+    /// each key is written by one member: a second member writing one key would read as one value
+    /// stated twice. Turned red by a row added twice, a table past 64 names, or a name longer than
+    /// `KNOWN_TEXT_MAX`.
     #[test]
     fn the_table_names_each_member_and_each_key_once() {
         let mut keys = Vec::new();
         for (path, members) in objects() {
             assert!(members.len() <= 64, "{path}");
             for (at, member) in members.iter().enumerate() {
+                assert!(
+                    member.name.len() <= KNOWN_TEXT_MAX,
+                    "{path}/{}",
+                    member.name
+                );
                 assert!(
                     !members[..at].iter().any(|other| other.name == member.name),
                     "{path}/{}",
@@ -1003,11 +983,8 @@ mod tests {
                 node: Node::Rows(form),
                 ..
             }) => Some(*form),
-            Some(Member {
-                node: Node::Refused,
-                ..
-            }) => None,
-            _ => panic!("{name} is no member of zext read into rows"),
+            None => None,
+            Some(_) => panic!("{name} is a member of zext not read into rows"),
         };
         assert_eq!(form("version"), Some(RowsForm::Version));
         assert_eq!(form("transport"), Some(RowsForm::Transport));
@@ -1031,7 +1008,9 @@ mod tests {
         assert_eq!(form("e2e"), Some(RowsForm::E2e));
         #[cfg(not(feature = "config-e2e"))]
         assert_eq!(form("e2e"), None);
-        assert_eq!(ZEXT.len(), 10);
+        assert!(ZEXT
+            .iter()
+            .all(|member| matches!(member.node, Node::Rows(_))));
     }
 
     /// One walk reads a config's document: the keys into the keys, the members of `zext` into the

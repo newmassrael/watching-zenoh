@@ -1655,6 +1655,8 @@ mod tests {
     use crate::abi::z_owned_config_t;
     use crate::config::{z_config_default, z_config_drop, z_config_loan_mut, z_config_move};
     #[cfg(feature = "config-document")]
+    use crate::config_members::KNOWN_TEXT_MAX;
+    #[cfg(feature = "config-document")]
     use crate::prelude::*;
     use crate::session::{resolve_policy, resolve_snapshots};
     use alloc::ffi::CString;
@@ -1662,6 +1664,8 @@ mod tests {
     use wz_session_core::json5::{self, Json5Value};
     use wz_session_core::policy_binding::{Binding, PolicyEntry};
     use wz_session_core::policy_document::Origin;
+    #[cfg(feature = "config-document")]
+    use wz_session_core::policy_document::EXT_MEMBER;
 
     /// A config made by `z_config_default`, which the test drops.
     struct Config(z_owned_config_t);
