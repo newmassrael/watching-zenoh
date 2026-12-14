@@ -11233,6 +11233,21 @@
       "carry_forward_bullets": [
         "AT1 rest: take EitherLinks out from around the engine body (program link as one kind of the host stack), then AT3 and CD1."
       ]
+    },
+    "Round 5875": {
+      "decision_summary": "Declarations are counted in one doors/declare family on both sides: pico's declare functions and wz's one declare body pair by export name and body, instead of sitting in pubsub, other, keyexpr and liveliness.",
+      "changes_bullets": [
+        "deploy/size_ledger.json: doors/declare rows for pico and wz; ceilings moved by the bytes moved only, family sums kept (api 57,659, client 26,341)."
+      ],
+      "verification_bullets": [
+        "size_ledger_gate --explain on 9b6c2f6877 for case-pico-api-coop-nostd and case-pico-client-coop-nostd; 14 static gates rc 0 on the rule and ceiling commits."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Over-ceiling debts unchanged by this move: api payload 115 and connectivity 18; client other 646, pubsub 3, payload, session, advanced, doors. D-P2 pays payload next."
+      ]
     }
   },
   "inventory_entries": {
