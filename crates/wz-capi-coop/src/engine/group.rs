@@ -2552,7 +2552,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     // Out of line: inlined in the walk of the faces, the put's bytes would be counted by a writer of
     // their own.
     #[inline(never)]
-    pub(super) fn publish(&self, put: GroupPut<'_>) -> GroupsSent {
+    pub(super) fn publish(&self, put: &GroupPut<'_>) -> GroupsSent {
         let Some(link) = self.link else {
             return GroupsSent::NONE;
         };
@@ -2573,7 +2573,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
 
     /// Write `put` on the group's open link ([`Self::publish`]).
     #[inline]
-    fn write_put(&self, put: GroupPut<'_>) -> Result<usize, FanoutError> {
+    fn write_put(&self, put: &GroupPut<'_>) -> Result<usize, FanoutError> {
         // A put the egress rules of a governed group refuse is not written, and answers as one
         // that was, as a link's refused put does; one they give a QoS of its own leaves with it.
         #[cfg(feature = "access-acl-multicast")]
@@ -2599,17 +2599,20 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         #[cfg(all(feature = "access-acl-multicast", feature = "access-qos-overwrite"))]
         let overwritten;
         #[cfg(all(feature = "access-acl-multicast", feature = "access-qos-overwrite"))]
+        let judged;
+        #[cfg(all(feature = "access-acl-multicast", feature = "access-qos-overwrite"))]
         let put = match verdict {
             EgressVerdict::AdmitWith(qos) => {
                 overwritten = PushMetadata {
                     qos: Some(qos),
                     ..put.meta.clone()
                 };
-                GroupPut {
+                judged = GroupPut {
                     meta: &overwritten,
                     priority: qos.priority(),
-                    ..put
-                }
+                    ..*put
+                };
+                &judged
             }
             _ => put,
         };
@@ -2659,7 +2662,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     #[cfg(feature = "transport-shm")]
     fn publish_shm(
         &self,
-        put: GroupPut<'_>,
+        put: &GroupPut<'_>,
         mapping_id: wz_session_core::wire_id::ExprId,
         suffix: Option<&str>,
         buffer: &wz_session_core::extshm::ShmSendHandle,
@@ -4307,11 +4310,6 @@ impl<
 
     fn joined(&self) -> bool {
         GroupFace::joined(self)
-    }
-
-    #[cfg(feature = "query")]
-    fn asks_queries(&self) -> bool {
-        self.declarations().asks_queries()
     }
 }
 
@@ -6340,12 +6338,12 @@ mod place_tests {
         );
     }
 
-    /// A chain a member began between two steps is in the session's due: one that comes before
-    /// the held due (here the next beacon, one interval away) has the due read anew, and the next
-    /// step holds the first of the beacon and the Router's first chain deadline, while nothing of
-    /// the members is read before the held due comes. The CONTROL is the due before the chain:
-    /// the beacon's. Turned red by a due that leaves the chains to a sweep on a tick of its own,
-    /// or that reads only the beacon (`GroupPlace::step`).
+    /// A chain a member began is in the session's due from the step that ends after it: one that
+    /// comes before the held due (here the next beacon, one interval away) brings the due down to
+    /// its deadline, with no step made only to read it, while nothing of the members is read
+    /// before the held due comes. The CONTROL is the due before the chain: the beacon's. Turned
+    /// red by a due that leaves the chains to a sweep on a tick of its own, that reads only the
+    /// beacon, or that is left to be read anew (`GroupPlace::step`).
     #[test]
     fn a_chain_begun_between_two_steps_is_in_the_sessions_due() {
         let shell = Shell::new();
@@ -6359,14 +6357,6 @@ mod place_tests {
         let chain_ms = shell.router.borrow().due_ms();
         assert_ne!(chain_ms, u64::MAX, "CONTROL: a chain begun has a deadline");
         assert!(shell.step(&mut place).is_none());
-        if chain_ms < 1_000 {
-            assert_eq!(
-                held_due(&place),
-                None,
-                "a chain first has the due read anew"
-            );
-            assert!(shell.step(&mut place).is_none());
-        }
         assert_eq!(
             held_due(&place),
             Some(chain_ms.min(1_000)),

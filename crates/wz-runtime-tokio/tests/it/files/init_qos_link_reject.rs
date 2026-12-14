@@ -30,10 +30,11 @@ use wz_runtime_tokio::session_fsm_unicast::{
 };
 use wz_runtime_tokio::session_glue::{
     new_session_actions, new_session_engine, poll_and_dispatch_one, BoxedLinkDriver, CloseReason,
-    DriverLoopOutcome,
+    DriverLoopOutcome, SessionInitParams,
 };
 use wz_runtime_tokio::{LinkEvent, RxFrame};
 use wz_runtime_tokio_test_support::{
+    close_the_peer_reads, fixture_params_of_each_establishment_failure,
     fixture_session_init_params, LifecycleRecordingDriver, QueueDriver,
 };
 use wz_session_core::extqos::QosLinkError;
@@ -51,11 +52,11 @@ struct Answer {
     answered: bool,
 }
 
-async fn acceptor_answers(init_syn_wire: Vec<u8>) -> Answer {
+async fn acceptor_answers(params: SessionInitParams, init_syn_wire: Vec<u8>) -> Answer {
     let driver = Arc::new(LifecycleRecordingDriver::default());
     let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = driver.clone();
-    let actions = new_session_actions(outbound, fixture_session_init_params(), TokioTime::new())
-        .expect("the heap has room");
+    let actions =
+        new_session_actions(outbound, params, TokioTime::new()).expect("the heap has room");
     let mut engine = new_session_engine(&actions);
     engine.initialize().unwrap_or_else(|never| match never {});
     engine.process_event(E::InboundStart);
@@ -90,32 +91,38 @@ async fn acceptor_answers(init_syn_wire: Vec<u8>) -> Answer {
 
 /// A reserved tag in the `QoSLink` body (`0b1000`: no tag bit, and neither 0
 /// nor 1) is refused: the dispatch names the `QoSLink` reason, the acceptor
-/// does not answer, and the Close it sends says GENERIC.
+/// does not answer, it records GENERIC, and the Close it sends, under an
+/// `establishment-failure` that sends one, says so.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unreadable_qos_link_closes_generic_on_the_wire() {
-    let answer = acceptor_answers(craft_initsyn_wire_with_qos_link(0b1000)).await;
-    assert!(
-        matches!(
-            answer.outcome,
-            DriverLoopOutcome::QosLinkRejected(QosLinkError::InvalidValue)
-        ),
-        "a QoSLink body upstream cannot read must surface QosLinkRejected(InvalidValue); \
-         got {:?}",
-        answer.outcome
-    );
-    assert_eq!(answer.state, S::Closing);
-    assert!(!answer.answered, "a refused InitSyn is not answered");
-    assert_eq!(
-        answer.recorded,
-        Some(CloseReason::Generic),
-        "a QoSLink reject is an establishment-EXTENSION failure, so it closes \
-         GENERIC rather than the body family's INVALID"
-    );
-    assert_eq!(
-        answer.close_byte,
-        Some(CloseReason::Generic as u8),
-        "the byte the peer reads must be GENERIC"
-    );
+    for (failure, params) in fixture_params_of_each_establishment_failure() {
+        let answer = acceptor_answers(params, craft_initsyn_wire_with_qos_link(0b1000)).await;
+        assert!(
+            matches!(
+                answer.outcome,
+                DriverLoopOutcome::QosLinkRejected(QosLinkError::InvalidValue)
+            ),
+            "{failure:?}: a QoSLink body upstream cannot read must surface \
+             QosLinkRejected(InvalidValue); got {:?}",
+            answer.outcome
+        );
+        assert_eq!(answer.state, S::Closing, "{failure:?}");
+        assert!(
+            !answer.answered,
+            "{failure:?}: a refused InitSyn is not answered"
+        );
+        assert_eq!(
+            answer.recorded,
+            Some(CloseReason::Generic),
+            "{failure:?}: a QoSLink reject is an establishment-EXTENSION failure, so it closes \
+             GENERIC rather than the body family's INVALID"
+        );
+        assert_eq!(
+            answer.close_byte,
+            close_the_peer_reads(failure, CloseReason::Generic),
+            "{failure:?}: the byte the peer reads must be GENERIC"
+        );
+    }
 }
 
 /// The control: the same InitSyn carrying a body upstream reads (`0b001`, QoS
@@ -124,7 +131,11 @@ async fn an_unreadable_qos_link_closes_generic_on_the_wire() {
 /// InitSyn carrying the extension.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_readable_qos_link_is_answered() {
-    let answer = acceptor_answers(craft_initsyn_wire_with_qos_link(0b001)).await;
+    let answer = acceptor_answers(
+        fixture_session_init_params(),
+        craft_initsyn_wire_with_qos_link(0b001),
+    )
+    .await;
     assert!(
         !matches!(answer.outcome, DriverLoopOutcome::QosLinkRejected(_)),
         "a readable QoSLink must not be refused; got {:?}",

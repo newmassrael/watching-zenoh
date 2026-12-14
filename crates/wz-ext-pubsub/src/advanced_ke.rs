@@ -115,20 +115,48 @@ pub fn write_entity_adv_ke(
     eid: Option<u32>,
     meta: Option<&str>,
 ) {
+    let source = Source { contract, zid, eid };
+    let tail = Some(meta.unwrap_or(KE_EMPTY));
+    write_chunks(out, base, kind, Some(source), tail);
+}
+
+/// The source a key names by its zid, in its contract's text, and its `<eid>` chunk,
+/// [`KE_ADV_UHLC`] for none.
+struct Source<'a> {
+    contract: AdvancedContract,
+    zid: &'a [u8],
+    eid: Option<u32>,
+}
+
+/// `<base>/@adv/<kind>`, the source's two chunks when the key names one, and `tail`, the last
+/// chunks, when it has any past those: every `@adv` key a host writes in place.
+// Out of line: a chunk is a call on the sink, so each key written where it is asked would lay the
+// calls of its chunks out again.
+#[inline(never)]
+fn write_chunks(
+    out: &mut dyn TextOut,
+    base: &str,
+    kind: &str,
+    source: Option<Source<'_>>,
+    tail: Option<&str>,
+) {
     out.push_str(base);
-    out.push('/');
-    out.push_str(KE_ADV_PREFIX);
-    out.push('/');
-    out.push_str(kind);
-    out.push('/');
-    contract.write_zid(zid, out);
-    out.push('/');
-    match eid {
-        Some(eid) => out.push_u64(u64::from(eid)),
-        None => out.push_str(KE_ADV_UHLC),
+    for chunk in ["/", KE_ADV_PREFIX, "/", kind] {
+        out.push_str(chunk);
     }
-    out.push('/');
-    out.push_str(meta.unwrap_or(KE_EMPTY));
+    if let Some(Source { contract, zid, eid }) = source {
+        out.push_str("/");
+        contract.write_zid(zid, out);
+        out.push_str("/");
+        match eid {
+            Some(eid) => out.push_u64(u64::from(eid)),
+            None => out.push_str(KE_ADV_UHLC),
+        }
+    }
+    if let Some(tail) = tail {
+        out.push_str("/");
+        out.push_str(tail);
+    }
 }
 
 /// `<base>/@adv` and each of `chunks` after a `/`: every `@adv` key expression above, written
@@ -188,14 +216,12 @@ pub fn write_recovery_get_ke(
     zid: &[u8],
     eid: u32,
 ) {
-    out.push_str(base);
-    out.push('/');
-    out.push_str(KE_ADV_PREFIX);
-    out.push_str("/*/");
-    contract.write_zid(zid, out);
-    out.push('/');
-    out.push_u64(u64::from(eid));
-    out.push_str("/**");
+    let source = Source {
+        contract,
+        zid,
+        eid: Some(eid),
+    };
+    write_chunks(out, base, "*", Some(source), Some("**"));
 }
 
 /// The startup history GET KE: `<base>/@adv/**` (every cached sample under the
@@ -206,10 +232,7 @@ pub fn history_get_ke(base: &str) -> String {
 
 /// [`history_get_ke`] written into `out`, with no memory of its own.
 pub fn write_history_get_ke(out: &mut dyn TextOut, base: &str) {
-    out.push_str(base);
-    out.push('/');
-    out.push_str(KE_ADV_PREFIX);
-    out.push_str("/**");
+    write_chunks(out, base, "**", None, None);
 }
 
 /// The publisher-detection subscriber KE: `<base>/@adv/pub/**` (the `@adv/pub`
@@ -229,12 +252,7 @@ pub fn publisher_detection_ke(base: &str) -> String {
 
 /// [`publisher_detection_ke`] written into `out`, with no memory of its own.
 pub fn write_publisher_detection_ke(out: &mut dyn TextOut, base: &str) {
-    out.push_str(base);
-    out.push('/');
-    out.push_str(KE_ADV_PREFIX);
-    out.push('/');
-    out.push_str(KE_ADV_PUB);
-    out.push_str("/**");
+    write_chunks(out, base, KE_ADV_PUB, None, Some("**"));
 }
 
 /// An `@adv` key written in place, with no memory of its own: as long as the longest key a

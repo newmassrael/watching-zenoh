@@ -127,9 +127,9 @@ pub(in crate::engine) fn passes<H>(
     promises: &mut Promises<H>,
     mut ask: impl FnMut(&mut Promises<H>) -> Result<Rooms, FanoutError>,
     mut send: impl FnMut(&mut Promises<H>) -> Result<usize, FanoutError>,
-    mut wait: impl FnMut(u16),
+    mut wait: impl FnMut(u32),
 ) -> Result<Option<usize>, FanoutError> {
-    let mut passes_left = retry.map_or(0, |retry| retry.attempts);
+    let mut passes_left = retry.map_or(0, |retry| retry.attempts.get());
     loop {
         match ask(promises)?.decide() {
             AllOrNone::Commit => return send(promises).map(Some),
@@ -140,10 +140,25 @@ pub(in crate::engine) fn passes<H>(
                     return Ok(None);
                 };
                 passes_left = left;
-                wait(retry.delay_ms);
+                wait(retry.delay_us);
             }
         }
     }
+}
+
+/// What a publish that reaches all of its faces or none answers once its last pass left it sent to
+/// none (`passes`): dropped, as a put is, and where it stated a retry, told that the retry's passes
+/// are spent.
+#[cfg(wz_atomic_tx)]
+pub(in crate::engine) fn unsent(retry: Option<AdmissionRetry>) -> Result<usize, FanoutError> {
+    #[cfg(feature = "admission-retry")]
+    if retry.is_some() {
+        return Err(FanoutError::RetrySpent);
+    }
+    // A build that carries no retry out refuses one by name before any pass.
+    #[cfg(not(feature = "admission-retry"))]
+    let _ = retry;
+    Ok(0)
 }
 
 /// How a pass of a publish sent under promises reads its faces
@@ -330,10 +345,7 @@ mod tests {
         let passes_made = Cell::new(0);
         let mut promises = Promises::of_sender(0);
         let answer = passes(
-            Some(AdmissionRetry {
-                attempts: 2,
-                delay_ms: 5,
-            }),
+            Some(AdmissionRetry::new(2, 5_000).expect("a further pass")),
             &mut promises,
             |promises| {
                 passes_made.set(passes_made.get() + 1);
@@ -345,21 +357,18 @@ mod tests {
                 Ok(pass(&rooms, &count, promises))
             },
             |promises| Ok(taken(promises)),
-            |delay_ms| {
+            |delay_us| {
                 assert_eq!(count.get(), 0, "nothing is held across the wait");
-                waits.borrow_mut().push(delay_ms);
+                waits.borrow_mut().push(delay_us);
             },
         );
         assert_eq!(answer, Ok(Some(2)));
-        assert_eq!(*waits.borrow(), [5, 5]);
+        assert_eq!(*waits.borrow(), [5_000, 5_000]);
 
         let spent = Cell::new(0);
         let mut promises = Promises::of_sender(0);
         let answer = passes(
-            Some(AdmissionRetry {
-                attempts: 1,
-                delay_ms: 3,
-            }),
+            Some(AdmissionRetry::new(1, 3_000).expect("a further pass")),
             &mut promises,
             |promises| {
                 spent.set(spent.get() + 1);
@@ -374,6 +383,12 @@ mod tests {
             2,
             "the first pass and the one further pass it states"
         );
+        #[cfg(feature = "admission-retry")]
+        assert_eq!(
+            unsent(AdmissionRetry::new(1, 0).ok()),
+            Err(FanoutError::RetrySpent)
+        );
+        assert_eq!(unsent(None), Ok(0), "a drop with no retry is as a put's");
     }
 
     /// A refusal while asking ends the publish with it, nothing sent. Turned red by a refusal

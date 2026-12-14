@@ -11,8 +11,7 @@
 //! this door once a cycle on its drive thread: in the step the session reads what its links hold,
 //! keeps each lease, dials a lost link again, runs what is due and hands what it read to the
 //! callbacks, on the caller's thread. A step of a session the library drives is refused while its
-//! read task runs. The cooperative engine carries it alone: a build of `session-step` on the tokio
-//! engine is refused by name (`src/lib.rs`).
+//! read task runs.
 
 use wz_capi_port::StepRefused;
 

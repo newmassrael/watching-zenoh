@@ -464,6 +464,26 @@ unsafe impl ZeroEmpty for core::sync::atomic::AtomicBool {}
 #[cfg(all(feature = "model", any(unix, windows)))]
 unsafe impl ZeroEmpty for wz_host_sync::atomic::AtomicBool {}
 
+macro_rules! zero_empty_atomics {
+    ($($width:literal $ty:ident),* $(,)?) => {
+        $(
+            // SAFETY: an atomic has the layout of its integer, whose zero is valid and holds
+            // nothing to give back.
+            #[cfg(target_has_atomic = $width)]
+            unsafe impl ZeroEmpty for core::sync::atomic::$ty {}
+        )*
+    };
+}
+
+zero_empty_atomics!("32" AtomicU32, "64" AtomicU64, "ptr" AtomicUsize);
+
+// SAFETY: an `UnsafeCell` has its value's layout, which zero bytes make its zero value.
+unsafe impl<T: ZeroEmpty> ZeroEmpty for core::cell::UnsafeCell<T> {}
+
+/// Leave the field at `_field`, of a value made in zeroed memory, as it is: empty, by its type's
+/// contract, which a field whose empty state is not zero does not compile under.
+pub const fn left_empty<T: ZeroEmpty>(_field: *const T) {}
+
 /// A value or none, whose all zero bytes are none whatever the value's type: a flag and a place
 /// for the value. An `Option<T>` is `None` at zero bytes only where `T` has a niche the language
 /// guarantees (a reference, `NonNull`, a `NonZero` integer), so a field of a region that may hold

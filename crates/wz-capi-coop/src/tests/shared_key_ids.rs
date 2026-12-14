@@ -386,7 +386,7 @@ mod shared_get_allocations {
     /// that one allocation and no other: the rest copied would be a second.
     ///
     /// Turned red by a key on the link that copies the rest (a `String` made of the choice's rest in
-    /// the engine's `get_names_on_link`).
+    /// the engine's `names_on_link`).
     #[test]
     fn a_get_by_a_shared_id_and_the_rest_allocates_nothing() {
         each_seed(|seed| {

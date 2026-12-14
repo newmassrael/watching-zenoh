@@ -53,6 +53,7 @@
 //! is held behind its owner's lock.
 
 use core::marker::PhantomData;
+use core::num::NonZeroU32;
 use core::ptr::NonNull;
 
 #[cfg(feature = "commit-rows")]
@@ -67,20 +68,46 @@ const END: u32 = u32::MAX;
 
 /// A chunk of a pool, by its place among the pool's chunks, or of a table, by its place among all
 /// the table's chunks, the classes' in the order they are laid.
+// Kept as the place and one, so that a chunk or none is one word, whose zero is none: a holder's
+// empty list is zeroed memory, and reading a chunk off a link is a sum with no branch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ChunkId(u32);
+pub struct ChunkId(NonZeroU32);
 
 impl ChunkId {
+    /// The first chunk of a pool or a table.
+    pub const FIRST: Self = Self(NonZeroU32::MIN);
+
     /// The chunk's place among its pool's chunks, or among all its table's.
     pub const fn index(self) -> usize {
-        self.0 as usize
+        self.at() as usize
     }
 
-    /// The chunk at `index` among a pool's or a table's chunks: how a holder that keeps a chunk's
-    /// index in memory of its own (a link of a list it lays in its chunks) names the chunk again.
-    /// Every call that takes an id answers nothing for an index of none of the chunks.
-    pub const fn from_index(index: u32) -> Self {
-        Self(index)
+    /// [`Self::index`] as the word the chunks keep it in.
+    const fn at(self) -> u32 {
+        self.0.get().wrapping_sub(1)
+    }
+
+    /// The chunk the link of a chain names by its place, none for [`END`].
+    const fn linked(link: u32) -> Option<Self> {
+        Self::of_word(link.wrapping_add(1))
+    }
+
+    /// The word a holder keeps `id` in, in memory of its own (a list it lays in its chunks): zero
+    /// for none.
+    pub const fn word_of(id: Option<Self>) -> u32 {
+        match id {
+            Some(id) => id.0.get(),
+            None => 0,
+        }
+    }
+
+    /// The chunk [`Self::word_of`] made `word` of. Every call that takes an id answers nothing for a
+    /// word made of none of its chunks.
+    pub const fn of_word(word: u32) -> Option<Self> {
+        match NonZeroU32::new(word) {
+            Some(word) => Some(Self(word)),
+            None => None,
+        }
     }
 }
 
@@ -309,18 +336,18 @@ impl ChunkPool {
 
     /// A free chunk, held until it is given back ([`Self::give`]); `None` when none is free.
     pub fn take(&mut self) -> Option<ChunkId> {
-        self.take_at().map(|(at, _)| ChunkId(at))
+        ChunkId::linked(self.take_at()?.0)
     }
 
     /// Give back `id`, a chunk this pool handed out and its holder holds: `false`, changing
     /// nothing, for an index of no chunk of the pool or a pool that holds none.
     pub fn give(&mut self, id: ChunkId) -> bool {
-        self.give_at(id.0)
+        self.give_at(id.at())
     }
 
     /// The first byte of chunk `id`, of [`Self::size`] bytes; `None` for an index of no chunk.
     pub fn place(&self, id: ChunkId) -> Option<NonNull<u8>> {
-        (id.0 < self.count).then(|| self.chunk(id.0))
+        (id.at() < self.count).then(|| self.chunk(id.at()))
     }
 
     /// The bytes of chunk `id`, to read: nothing for an index of no chunk. What a holder that is
@@ -373,7 +400,7 @@ impl ChunkPool {
         }
         // SAFETY: as above, for the chain's last chunk.
         unsafe { tail.cast::<u32>().as_ptr().write(END) };
-        Some(ChunkId(head))
+        ChunkId::linked(head)
     }
 
     /// Give back every chunk of the chain `head` names; how many were given back.
@@ -383,7 +410,7 @@ impl ChunkPool {
     #[inline(never)]
     pub unsafe fn give_chain(&mut self, head: ChunkId) -> usize {
         let mut given: usize = 0;
-        let mut at = head.0;
+        let mut at = head.at();
         while at < self.count {
             // The link is read before the give writes the free list's over it.
             // SAFETY: the caller's: every chunk of the chain holds its link.
@@ -414,6 +441,11 @@ impl ChunkPool {
         let mut last = head;
         for _ in 1..n {
             last = self.free_after(last);
+            // Never: `n` are free. A walk with this way out is laid out once, where one that only
+            // counts is laid out eight times over.
+            if last >= self.count {
+                return None;
+            }
         }
         self.vacant = self.free_after(last);
         self.set_free_after(last, self.count);
@@ -621,7 +653,7 @@ impl<const N: usize> ChunkTable<N> {
     /// A free chunk of class `class`, held until it is given back ([`Self::give`]); `None` when
     /// the class has none free, or past the classes.
     pub fn take_in(&mut self, class: usize) -> Option<ChunkId> {
-        take(&mut self.pools, &self.firsts, class).map(|(id, _)| ChunkId(id))
+        take(&mut self.pools, &self.firsts, class).and_then(|(id, _)| ChunkId::linked(id))
     }
 
     /// [`Self::take_in`] for a holder that names its chunk by its first byte, of
@@ -633,7 +665,7 @@ impl<const N: usize> ChunkTable<N> {
     /// Give back `id`, a chunk this table handed out and its holder holds: `false`, changing
     /// nothing, for an index of no chunk of the table or of a class that holds none.
     pub fn give(&mut self, id: ChunkId) -> bool {
-        give(&mut self.pools, &self.firsts, id.0)
+        give(&mut self.pools, &self.firsts, id.at())
     }
 
     /// Give back the chunk whose first byte is `place`, which this table handed out and its
@@ -646,23 +678,23 @@ impl<const N: usize> ChunkTable<N> {
     /// The chunk whose first byte is `place`; `None` for a place that is no chunk's start.
     pub fn id_of(&self, place: NonNull<u8>) -> Option<ChunkId> {
         let (class, at) = find(self.base, self.bytes, &self.pools, place)?;
-        Some(ChunkId(self.firsts.get(class)?.wrapping_add(at)))
+        ChunkId::linked(self.firsts.get(class)?.wrapping_add(at))
     }
 
     /// The first byte of chunk `id`, of [`Self::chunk_size`] bytes.
     pub fn place(&self, id: ChunkId) -> Option<NonNull<u8>> {
-        let (class, at) = locate(&self.pools, &self.firsts, id.0)?;
-        self.pools.get(class)?.place(ChunkId(at))
+        let (class, at) = locate(&self.pools, &self.firsts, id.at())?;
+        self.pools.get(class)?.place(ChunkId::linked(at)?)
     }
 
     /// The class chunk `id` is of; `None` for an index of no chunk.
     pub fn class_of(&self, id: ChunkId) -> Option<usize> {
-        locate(&self.pools, &self.firsts, id.0).map(|(class, _)| class)
+        locate(&self.pools, &self.firsts, id.at()).map(|(class, _)| class)
     }
 
     /// The bytes of chunk `id`; `None` for an index of no chunk.
     pub fn chunk_size(&self, id: ChunkId) -> Option<usize> {
-        let (class, _) = locate(&self.pools, &self.firsts, id.0)?;
+        let (class, _) = locate(&self.pools, &self.firsts, id.at())?;
         self.pools.get(class).map(ChunkPool::size)
     }
 }
@@ -755,7 +787,7 @@ impl<'t> ChunkSpan<'t> {
     fn place(&self, id: ChunkId) -> Option<NonNull<u8>> {
         // SAFETY: the index is below the count, so the span is of a chunk at least, its first byte
         // not null, and the chunk lies in it.
-        (id.0 < self.count).then(|| unsafe {
+        (id.at() < self.count).then(|| unsafe {
             NonNull::new_unchecked(self.first.add(id.index().wrapping_mul(self.size as usize)))
         })
     }
@@ -800,7 +832,7 @@ impl<'t> ChunkSpan<'t> {
             .bytes(id)
             .first_chunk::<4>()
             .map_or(END, |word| u32::from_ne_bytes(*word));
-        (link < self.count).then_some(ChunkId(link))
+        ChunkId::linked(link).filter(|_| link < self.count)
     }
 }
 
@@ -1055,6 +1087,33 @@ mod tests {
         ChunkClass { size, count }
     }
 
+    /// The chunk at place `at`.
+    fn chunk_at(at: u32) -> ChunkId {
+        ChunkId::linked(at).expect("the place of a chunk")
+    }
+
+    /// A link names the chunk of its place, the last place a link can name among them, and the end
+    /// names none; a chunk and none are read back from the words a holder keeps them in, none's
+    /// zero, and either is one word. Turned red by a link that names the chunk after or before its
+    /// own, by a word read as another chunk than it was made of, or by an identity with no room for
+    /// none.
+    #[test]
+    fn a_link_and_a_holders_word_name_their_chunk_and_none() {
+        for at in [0, 1, 7, END - 1] {
+            let id = ChunkId::linked(at);
+            assert_eq!(id.map(ChunkId::index), Some(at as usize));
+            assert_eq!(ChunkId::of_word(ChunkId::word_of(id)), id);
+        }
+        assert_eq!(ChunkId::linked(END), None);
+        assert_eq!(ChunkId::word_of(None), 0);
+        assert_eq!(ChunkId::of_word(0), None);
+        assert_eq!(ChunkId::FIRST.index(), 0);
+        assert_eq!(
+            core::mem::size_of::<Option<ChunkId>>(),
+            core::mem::size_of::<u32>()
+        );
+    }
+
     /// The plan of `classes`, which the test lays.
     fn plan<const N: usize>(classes: [ChunkClass; N]) -> ChunkPlan<N> {
         ChunkPlan::of(&classes).expect("a plan of whole links")
@@ -1070,11 +1129,11 @@ mod tests {
         // SAFETY: the array is aligned, holds the span and is used by nothing else.
         let pool = unsafe { ChunkPool::over(base, &plan([class(16, 3)])) }.expect("aligned");
         assert_eq!((pool.size(), pool.capacity(), pool.free()), (16, 3, 3));
-        assert_eq!(pool.place(ChunkId(2)), {
+        assert_eq!(pool.place(chunk_at(2)), {
             // SAFETY: the third chunk lies 32 bytes on.
             Some(unsafe { NonNull::new_unchecked(base.as_ptr().add(32)) })
         });
-        assert_eq!(pool.place(ChunkId(3)), None, "an index of no chunk");
+        assert_eq!(pool.place(chunk_at(3)), None, "an index of no chunk");
         assert!(span.0.iter().all(|&word| word == DIRTY));
         // SAFETY: as above; the place is one byte in.
         let off = unsafe { NonNull::new_unchecked(base.as_ptr().add(1)) };
@@ -1085,7 +1144,7 @@ mod tests {
             (none.capacity(), none.take(), none.take_chain(0)),
             (0, None, None)
         );
-        assert!(!none.give(ChunkId(0)));
+        assert!(!none.give(chunk_at(0)));
         assert!(none.reserve(1).is_none());
     }
 
@@ -1098,25 +1157,25 @@ mod tests {
         // SAFETY: the span is zero and the test's alone.
         let mut pool =
             unsafe { ChunkPool::over(span.base(), &plan([class(16, 3)])) }.expect("aligned");
-        pool.bytes_mut(ChunkId(1)).fill(7);
-        assert_eq!(pool.bytes(ChunkId(1)), &[7; 16]);
+        pool.bytes_mut(chunk_at(1)).fill(7);
+        assert_eq!(pool.bytes(chunk_at(1)), &[7; 16]);
         assert_eq!(
-            pool.bytes(ChunkId(1)).as_ptr(),
-            ChunkSpan::of(&pool).bytes(ChunkId(1)).as_ptr()
+            pool.bytes(chunk_at(1)).as_ptr(),
+            ChunkSpan::of(&pool).bytes(chunk_at(1)).as_ptr()
         );
         assert_eq!(
-            pool.bytes(ChunkId(0)),
+            pool.bytes(chunk_at(0)),
             &[0; 16],
             "the chunk before is not written"
         );
         assert_eq!(
-            pool.bytes(ChunkId(2)),
+            pool.bytes(chunk_at(2)),
             &[0; 16],
             "the chunk after is not written"
         );
-        assert!(pool.bytes(ChunkId(3)).is_empty(), "an index of no chunk");
-        assert!(pool.bytes_mut(ChunkId(3)).is_empty());
-        assert!(ChunkPool::none().bytes(ChunkId(0)).is_empty());
+        assert!(pool.bytes(chunk_at(3)).is_empty(), "an index of no chunk");
+        assert!(pool.bytes_mut(chunk_at(3)).is_empty());
+        assert!(ChunkPool::none().bytes(chunk_at(0)).is_empty());
     }
 
     /// A share takes its chunks from the pool whole, and the pool hands none of them out while
@@ -1163,7 +1222,7 @@ mod tests {
         // SAFETY: the chain is the share's and given up here whole.
         assert_eq!(unsafe { share.give_chain(chain) }, 3);
         let mut places: Vec<_> = (0..8)
-            .map(ChunkId)
+            .map(chunk_at)
             .filter(|id| !outside.contains(id))
             .collect();
         assert_eq!(pool.release(share), 5, "every chunk of the share");
@@ -1257,16 +1316,16 @@ mod tests {
     fn a_span_over_bytes_lays_the_chunks_they_hold_whole() {
         let mut bytes = [0u8; 70];
         let span = ChunkSpan::over_bytes(&mut bytes, 16);
-        assert_eq!(span.bytes(ChunkId(3)).len(), 16);
-        assert!(span.bytes(ChunkId(4)).is_empty(), "six bytes are no chunk");
-        assert!(span.holds(span.bytes(ChunkId(0)).as_ptr() as usize + 63));
-        assert!(!span.holds(span.bytes(ChunkId(0)).as_ptr() as usize + 64));
+        assert_eq!(span.bytes(chunk_at(3)).len(), 16);
+        assert!(span.bytes(chunk_at(4)).is_empty(), "six bytes are no chunk");
+        assert!(span.holds(span.bytes(chunk_at(0)).as_ptr() as usize + 63));
+        assert!(!span.holds(span.bytes(chunk_at(0)).as_ptr() as usize + 64));
         let none = ChunkSpan::over_bytes(&mut bytes, 0);
-        assert!(none.bytes(ChunkId(0)).is_empty(), "a size of no byte");
+        assert!(none.bytes(chunk_at(0)).is_empty(), "a size of no byte");
         #[cfg(target_pointer_width = "64")]
         {
             let past = ChunkSpan::over_bytes(&mut bytes, (1 << 32) + 16);
-            assert!(past.bytes(ChunkId(0)).is_empty(), "a size past a word");
+            assert!(past.bytes(chunk_at(0)).is_empty(), "a size past a word");
         }
     }
 
@@ -1324,20 +1383,12 @@ mod tests {
             (table.class_of(large), table.class_of(first)),
             (Some(1), Some(0))
         );
-        assert_eq!(table.class_of(ChunkId(5)), None);
+        assert_eq!(table.class_of(chunk_at(5)), None);
         assert_eq!(table.chunk_size(large), Some(32));
         assert_eq!(table.take_in(2), None, "no third class");
-        assert_eq!(
-            ChunkId::from_index(3),
-            large,
-            "an index read back names its chunk"
-        );
-        assert_eq!(
-            table.place(ChunkId::from_index(5)),
-            None,
-            "an index of no chunk"
-        );
-        for id in [first, second, ChunkId(2), large] {
+        assert_eq!(chunk_at(3), large, "an index read back names its chunk");
+        assert_eq!(table.place(chunk_at(5)), None, "an index of no chunk");
+        for id in [first, second, chunk_at(2), large] {
             assert!(table.give(id));
         }
         assert_eq!((table.free_in(0), table.free_in(1)), (3, 2));
@@ -1353,8 +1404,8 @@ mod tests {
         // SAFETY: the array is aligned, holds the span and is used by nothing else.
         let mut table = unsafe { ChunkTable::over(base, &plan([class(16, 2), class(0x20, 1)])) }
             .expect("an aligned span");
-        assert!(!table.give(ChunkId(0)), "a class that holds none");
-        assert!(!table.give(ChunkId(3)), "no chunk");
+        assert!(!table.give(chunk_at(0)), "a class that holds none");
+        assert!(!table.give(chunk_at(3)), "no chunk");
         let chunk = table.take_in(1).expect("the one large chunk");
         let at = table.place(chunk).expect("a chunk's place");
         assert_eq!(table.id_of(at), Some(chunk));
@@ -1491,8 +1542,8 @@ mod tests {
         assert_eq!(at, unsafe { NonNull::new_unchecked(base.as_ptr().add(32)) });
         assert_eq!(table.id_of(at), Some(small));
         assert_eq!(table.chunk_size(small), Some(16));
-        assert_eq!(table.class_of(ChunkId(3)), Some(1));
-        assert_eq!(table.class_of(ChunkId(4)), None, "past the last chunk");
+        assert_eq!(table.class_of(chunk_at(3)), Some(1));
+        assert_eq!(table.class_of(chunk_at(4)), None, "past the last chunk");
         assert_eq!(table.give_place(at), Some(1));
         assert_eq!((table.free_in(0), table.free_in(1)), (1, 3));
     }
@@ -1522,7 +1573,7 @@ mod tests {
             table.id_of(large).and_then(|id| table.class_of(id)),
             Some(1)
         );
-        assert_eq!(table.place(ChunkId(2)), Some(large));
+        assert_eq!(table.place(chunk_at(2)), Some(large));
         // SAFETY: inside the large chunk.
         let inside = unsafe { NonNull::new_unchecked(large.as_ptr().add(16)) };
         assert_eq!(table.give_place(inside), None, "a place inside a chunk");
@@ -1603,7 +1654,7 @@ mod tests {
         assert_eq!(at, unsafe { NonNull::new_unchecked(base.as_ptr().add(32)) });
         assert_eq!(table.id_of(at), Some(large));
         assert_eq!(
-            table.class_of(ChunkId(3)),
+            table.class_of(chunk_at(3)),
             None,
             "an index past the last chunk"
         );
@@ -1669,14 +1720,14 @@ mod tests {
             assert_eq!((table.capacity(0), table.free_in(0)), (100, 100));
             let first = table.take_in(0).expect("guaranteed");
             let second = table.take_in(0).expect("guaranteed");
-            assert_eq!((first, second), (ChunkId(0), ChunkId(1)));
+            assert_eq!((first, second), (chunk_at(0), chunk_at(1)));
             assert_eq!(taken(), [], "the guaranteed chunks ask nothing");
-            assert_eq!(table.take_in(0), Some(ChunkId(2)));
+            assert_eq!(table.take_in(0), Some(chunk_at(2)));
             assert_eq!(taken(), [(3 * PAGE, CHUNK)]);
             assert!(table.give(second));
             assert_eq!(table.take_in(0), Some(second), "given back, taken again");
             for at in 3..100 {
-                assert_eq!(table.take_in(0), Some(ChunkId(at)));
+                assert_eq!(table.take_in(0), Some(chunk_at(at)));
             }
             assert_eq!(table.take_in(0), None, "the class is full");
             assert_eq!(account.waiting(), 99 * PAGE, "the other class waits still");
@@ -1691,14 +1742,14 @@ mod tests {
             let account = LateBlock::new(door);
             let (mut table, whole) = laid(&block, &account, 1);
             assert!(whole);
-            assert_eq!(table.take_in(0), Some(ChunkId(0)));
+            assert_eq!(table.take_in(0), Some(chunk_at(0)));
             let waiting = account.waiting();
             refuse_after(Some(0));
             assert_eq!(table.take_in(0), None);
             assert_eq!((table.free_in(0), account.waiting()), (99, waiting));
-            assert_eq!(table.take_in(1), Some(ChunkId(100)), "another class");
+            assert_eq!(table.take_in(1), Some(chunk_at(100)), "another class");
             refuse_after(None);
-            assert_eq!(table.take_in(0), Some(ChunkId(1)));
+            assert_eq!(table.take_in(0), Some(chunk_at(1)));
         }
 
         /// A table whose block is refused at any step of its walk holds no chunk. Turned red by a

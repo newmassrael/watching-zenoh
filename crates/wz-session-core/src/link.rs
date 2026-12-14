@@ -342,8 +342,7 @@ impl LinkKind {
     #[cfg(feature = "alloc")]
     pub fn locator_for(&self, address: &str) -> String {
         let mut locator = String::new();
-        self.locator_text(LinkEnd::Named(address))
-            .write(&mut locator);
+        self.text_at(AddressText::Text(address)).write(&mut locator);
         locator
     }
 
@@ -391,12 +390,20 @@ impl LinkKind {
     /// as, for a reader that keeps it (`Self::locator_for`) and for one lent its ends
     /// ([`write_locator`]).
     pub const fn locator_text(self, end: LinkEnd<'_>) -> EndpointText<'_> {
+        self.text_at(match end {
+            LinkEnd::Ip(at) => AddressText::Socket(at),
+            #[cfg(feature = "link-end-names")]
+            LinkEnd::Named(name) => AddressText::Text(name),
+            #[cfg(not(feature = "link-end-names"))]
+            LinkEnd::Never(never, _) => match never {},
+        })
+    }
+
+    /// The locator of a link of this kind at `address`.
+    const fn text_at(self, address: AddressText<'_>) -> EndpointText<'_> {
         EndpointText {
             scheme: self.scheme(),
-            address: match end {
-                LinkEnd::Ip(at) => AddressText::Socket(at),
-                LinkEnd::Named(name) => AddressText::Text(name),
-            },
+            address,
             metadata: self.locator_metadata(),
             config: ConfigText::Span(""),
         }
@@ -1693,9 +1700,13 @@ pub trait BoxedLinkDriver {
     /// whose storage has no room for it once what it holds is written as far as its wire takes it
     /// writes none: a wire that takes nothing is the unresponsive link upstream writes no Close on
     /// (`io/zenoh-transport/src/unicast/universal/tx.rs` @
-    /// `// Do not enqueue a Close frame on an unresponsive pipeline:`). Upstream's Close leaves behind
-    /// every batch staged before it, the more urgent conduits' too: its transmit pipeline pulls the
-    /// most urgent conduit that holds a batch first, and the Close waits in the least urgent
+    /// `// Do not enqueue a Close frame on an unresponsive pipeline:`). Storage of one record
+    /// (`tx_ring::RING_RECORDS`) has no room behind any frame its wire took part of: where the
+    /// build's sessions tell their end (`close-tells-peers` of the engine), the link's close writes
+    /// the Close once that frame is written, if the wire takes the frame before the close gives up.
+    /// Upstream's Close leaves behind every batch staged before it, the more urgent conduits' too:
+    /// its transmit pipeline pulls the most urgent conduit that holds a batch first, and the Close
+    /// waits in the least urgent
     /// (`io/zenoh-transport/src/common/pipeline.rs` @ `while let Some(prio) = self.status.get_pending() {`).
     /// `at_once` marks a link taken down at once.
     ///
@@ -2070,7 +2081,13 @@ pub enum LinkEnd<'a> {
     Ip(SocketAddr),
     /// The address of a link of another family, as its kind writes it after the scheme: a
     /// socket path, a vsock `cid:port`, a pipe or a device.
+    #[cfg(feature = "link-end-names")]
     Named(&'a str),
+    /// No value: it holds the lifetime of the names a build whose links' ends are addresses alone
+    /// lends none of.
+    #[cfg(not(feature = "link-end-names"))]
+    #[doc(hidden)]
+    Never(core::convert::Infallible, core::marker::PhantomData<&'a ()>),
 }
 
 /// The two ends of a link and its kind, lent by its driver ([`BoxedLinkDriver::link_ends`]):
@@ -2096,6 +2113,7 @@ impl<'a> LinkEnds<'a> {
     }
 
     /// The ends of a link of `kind` whose ends are named by `local` and `peer`.
+    #[cfg(feature = "link-end-names")]
     pub const fn named(kind: LinkKind, local: &'a str, peer: &'a str) -> Self {
         Self {
             kind,
@@ -2190,6 +2208,7 @@ pub enum KeptLinkEnds {
         peer: SocketAddr,
     },
     /// An addressless link's kind and the names of its two ends.
+    #[cfg(feature = "link-end-names")]
     Named {
         /// The link's kind.
         kind: LinkKind,
@@ -2206,6 +2225,7 @@ impl KeptLinkEnds {
     pub fn ends(&self) -> LinkEnds<'_> {
         match self {
             KeptLinkEnds::Ip { kind, local, peer } => LinkEnds::ip(*kind, *local, *peer),
+            #[cfg(feature = "link-end-names")]
             KeptLinkEnds::Named { kind, local, peer } => LinkEnds::named(*kind, local, peer),
         }
     }

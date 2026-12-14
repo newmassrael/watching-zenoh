@@ -641,53 +641,6 @@ impl<T: TransportFaces> TransportState<T> {
         faces.face(0)
     }
 
-    /// The face of the least id past `after` (any, for none) whose link is up, when `remote`:
-    /// how a get walks the faces it asks one at a time, taking the session's lock for each and
-    /// keeping no list of them. A face that comes up during the walk with a greater id is asked
-    /// too, and one that goes is not.
-    #[cfg(feature = "query")]
-    pub fn next_up_face(
-        &self,
-        rows: &FaceRowsOf<T>,
-        remote: bool,
-        after: Option<FaceId>,
-    ) -> Option<FaceId> {
-        if !remote {
-            return None;
-        }
-        rows.placed()
-            .filter(|(_, place)| place.face.up(place.row).is_some())
-            .filter_map(|(_, place)| place.face.id(place.row))
-            .filter(|id| match after {
-                Some(after) => *id > after,
-                None => true,
-            })
-            .min()
-    }
-
-    /// The group of the least id past `after` (any, for none) the session asks queries of
-    /// (`GroupDeclarations::asks_queries`), when `remote`: how a get walks its groups as it walks
-    /// its faces ([`Self::next_up_face`]).
-    #[cfg(all(feature = "query", feature = "group"))]
-    pub fn next_group_to_ask<'g>(
-        groups: impl IntoIterator<Item = &'g GroupOf<T>>,
-        remote: bool,
-        after: Option<FaceId>,
-    ) -> Option<FaceId> {
-        if !remote {
-            return None;
-        }
-        groups
-            .into_iter()
-            .filter(|group| group.asks_queries())
-            .map(GroupRecord::id)
-            .filter(|id| match after {
-                Some(after) => *id > after,
-                None => true,
-            })
-            .min()
-    }
-
     /// The sink an answer to a query that came in on a group under `generation` goes through,
     /// while the group's session runs. A query that came in on a link is answered over that link,
     /// which the session finds by its own record of the face.

@@ -2384,11 +2384,16 @@ MACRO_READS = ("configs", ":(glob)deploy/Kconfig*", "deploy/wz-config.toml",
 # The files of a commit --macros runs on: those the resolution of a profile and the reading of a
 # record open, and the modules that make them. A file it lacks ends --macros without a finding,
 # which says it did not judge and is no pass; the process arms of the selftest run it on exactly this.
-MACRO_TREE_RE = re.compile(
-    r"bx\.toml|configs/.+|deploy/(?:Kconfig[^/]*|wz-config\.toml|ship_capabilities\.toml)|docs/abi/.+"
-    r"|(?:.+/)?Cargo\.toml|crates/wz-capi-(?:core|pico|c)/src/lib\.rs"
-    r"|crates/wz-capi-c/include/wz_capi_c\.h|crates/wz-zenoh/DEFAULT_CONFIG\.json5"
-    r"|scripts/requirements-kconfig\.txt|scripts/lib/[^/]+\.(?:py|toml)")
+# Each single file is named whole: the planner of the lanes reads a path out of this text, and the
+# half of one an alternation leaves (`deploy/`) is a directory to it, the test records under it too.
+MACRO_TREE_FILES = ("bx.toml", "deploy/wz-config.toml", "deploy/ship_capabilities.toml",
+                    "crates/wz-capi-core/src/lib.rs", "crates/wz-capi-pico/src/lib.rs",
+                    "crates/wz-capi-c/src/lib.rs", "crates/wz-capi-c/include/wz_capi_c.h",
+                    "crates/wz-zenoh/DEFAULT_CONFIG.json5", "scripts/requirements-kconfig.txt")
+MACRO_TREE_RE = re.compile("|".join([
+    *(re.escape(name) for name in MACRO_TREE_FILES),
+    r"deploy/Kconfig[^/]*", r"configs/.+", r"docs/abi/.+", r"(?:.+/)?Cargo\.toml",
+    r"scripts/lib/[^/]+\.(?:py|toml)"]))
 
 
 def macros_at(rev: str, repository: pathlib.Path = ROOT) -> tuple[int, list[str]]:
@@ -3406,7 +3411,7 @@ def selftest_kept(expect) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         expect("a kept profile's baselines lie outside this checkout, or in it where git ignores them",
                kept_directory_refusal(pathlib.Path(tmp)) is None
-               and kept_directory_refusal(ROOT / "target" / "kept-abi") is None
+               and kept_directory_refusal(artifact("target/kept-abi", env={})) is None
                and all("does not ignore" in (kept_directory_refusal(place) or "")
                        for place in (BASELINES, ROOT, ROOT / "configs" / "profiles")))
         stray = pathlib.Path(tmp) / "a--x86-windows.json"

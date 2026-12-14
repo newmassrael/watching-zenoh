@@ -22,13 +22,13 @@ use std::sync::atomic::Ordering;
 #[cfg(any(feature = "push", feature = "query", feature = "queryable"))]
 use std::sync::{Arc, Mutex};
 
-#[cfg(any(feature = "push", all(feature = "queryable", feature = "std")))]
+#[cfg(feature = "push")]
 use wz_capi_port::SubscriberSink;
 use wz_capi_port::{FilterPlane, SessionDrive, WireKey};
 use wz_session_core::locality::Locality;
 #[cfg(feature = "push")]
 use wz_session_core::publish_options::PublishOptions;
-#[cfg(any(feature = "push", all(feature = "queryable", feature = "std")))]
+#[cfg(feature = "push")]
 use wz_session_core::sink::SampleRef;
 
 use super::sim::{each_seed, Sim, STAND_IN_AT};
@@ -968,7 +968,7 @@ fn a_put_from_a_callback_leaves_while_the_frame_is_lent() {
 /// bring the answer to the router, as zenoh-pico's callback writes its answer in its put's own call.
 /// The CONTROL is the sample, handed once, and the put, which the session took. Turned red by a put
 /// from a callback held for a later read or handed to another thread rather than written on the
-/// link in its own call (`Session::wait_leg` and the link's send), which turns of the world
+/// link in its own call (`Session::face_leg` and the link's send), which turns of the world
 /// alone never bring to the router.
 #[test]
 #[cfg(feature = "push")]
@@ -2076,7 +2076,7 @@ fn a_publish_hands_each_face_a_leg_of_its_own() {
 /// up for any take at or before the last that found it up, a take made before its link was
 /// placed among them (`DirectFace::up_from_take`), or by a pass that sends the faces of its take
 /// by their places alone (`Session::legs_after_take`).
-#[cfg(any(wz_face_places, wz_send_lock))]
+#[cfg(all(wz_reached_faces, any(wz_face_places, wz_send_lock)))]
 #[test]
 fn a_publish_taken_before_its_faces_link_was_dialled_again_is_handed_no_leg_on_it() {
     use wz_session_core::link_life::LinkPhase;

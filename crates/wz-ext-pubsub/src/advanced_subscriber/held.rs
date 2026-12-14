@@ -45,10 +45,6 @@ const RECORD_HEAD_BYTES: usize = R_KEY + 4;
 // A chunk holds a record's header whole.
 const _: () = assert!(RECORD_HEAD_BYTES <= CHUNK_BYTES);
 
-/// The word no token is made of.
-#[cfg(feature = "engine-host")]
-const NONE: u32 = u32::MAX;
-
 /// How many chunks a record whose key, payload, schema and attachment take `sample_bytes` holds.
 #[cfg(feature = "engine-host")]
 fn chunks_of_record(sample_bytes: usize) -> Option<usize> {
@@ -134,7 +130,7 @@ impl Held {
     /// Where the hold-back's first chunk lies.
     #[cfg(all(test, feature = "engine-host"))]
     pub(crate) fn first_chunk_address(&self) -> usize {
-        self.chunks.bytes(ChunkId::from_index(0)).as_ptr() as usize
+        self.chunks.bytes(ChunkId::FIRST).as_ptr() as usize
     }
 
     /// Whether `address` lies in the chunks the hold-back's are among.
@@ -386,7 +382,7 @@ impl Kept {
     /// The token as the word a get's ask carries it in ([`wz_capi_port::column::AskOn::Key`]).
     #[cfg(feature = "engine-host")]
     pub(crate) fn into_word(self) -> usize {
-        self.0.index()
+        ChunkId::word_of(Some(self.0)) as usize
     }
 
     /// The token [`Self::into_word`] made `word` of.
@@ -395,7 +391,12 @@ impl Kept {
     /// `word` was made of a token by [`Self::into_word`], and is made a token again once.
     #[cfg(feature = "engine-host")]
     pub(crate) unsafe fn of_word(word: usize) -> Self {
-        Self(ChunkId::from_index(u32::try_from(word).unwrap_or(NONE)))
+        // The word is a `u32`, as `Self::into_word` made it.
+        match ChunkId::of_word(word as u32) {
+            Some(id) => Self(id),
+            // SAFETY: the caller's: the word was made of a chunk, so it is not none's.
+            None => unsafe { core::hint::unreachable_unchecked() },
+        }
     }
 }
 

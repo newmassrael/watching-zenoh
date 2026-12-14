@@ -16,37 +16,37 @@
 //! clock and the interleaving is the script's.
 
 // The stack whose rooms the tests of a held session ask serves no test of a build that asks none.
-#[cfg(any(feature = "group", feature = "listen", feature = "tx-held-wait"))]
+#[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 use core::ptr::NonNull;
-#[cfg(any(feature = "group", feature = "listen", feature = "tx-held-wait"))]
+#[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 use std::sync::{Arc, Mutex};
 
-#[cfg(any(feature = "group", feature = "listen", feature = "tx-held-wait"))]
+#[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
 
 #[cfg(all(
     not(wz_on_use),
-    any(feature = "group", feature = "listen", feature = "tx-held-wait")
+    any(feature = "group", feature = "listen", wz_held_waits)
 ))]
 use crate::arena::{AllocatorMemory, SessionArena};
 #[cfg(all(
     not(wz_on_use),
-    any(feature = "group", feature = "listen", feature = "tx-held-wait")
+    any(feature = "group", feature = "listen", wz_held_waits)
 ))]
 use crate::engine::RoomPlace;
-#[cfg(any(feature = "group", feature = "listen", feature = "tx-held-wait"))]
+#[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 use crate::engine::{LinkRooms, Room, RoomPlaces};
 #[cfg(all(
     not(wz_on_use),
-    any(feature = "group", feature = "listen", feature = "tx-held-wait")
+    any(feature = "group", feature = "listen", wz_held_waits)
 ))]
 use wz_session_core::bounded::Arena;
-#[cfg(any(feature = "group", feature = "listen", feature = "tx-held-wait"))]
+#[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 use wz_session_core::face_send::Holder;
 
 /// One face's handle in a test stack: the room it answers, as the test set it, and how long each
 /// ask of it was for.
-#[cfg(any(feature = "group", feature = "listen", feature = "tx-held-wait"))]
+#[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 struct Face {
     handle: usize,
     room: bool,
@@ -54,11 +54,11 @@ struct Face {
 }
 
 /// The waits of a test stack: its faces' handles.
-#[cfg(any(feature = "group", feature = "listen", feature = "tx-held-wait"))]
+#[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 #[derive(Clone, Default)]
 struct Answers(Arc<Mutex<Vec<Face>>>);
 
-#[cfg(any(feature = "group", feature = "listen", feature = "tx-held-wait"))]
+#[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 impl Answers {
     /// A face's handle, `handle`, whose room answers `room`.
     fn face(&self, handle: usize, room: bool) -> WaitOn {
@@ -82,7 +82,7 @@ impl Answers {
     }
 }
 
-#[cfg(any(feature = "group", feature = "listen", feature = "tx-held-wait"))]
+#[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 impl LinkWaits for Answers {
     type Wake = wz_runtime_coop::session_drive::StackWake;
 
@@ -107,7 +107,7 @@ impl LinkWaits for Answers {
 /// where it lays them out: as many as a build has faces where it has fewer.
 #[cfg(all(
     not(wz_on_use),
-    any(feature = "group", feature = "listen", feature = "tx-held-wait")
+    any(feature = "group", feature = "listen", wz_held_waits)
 ))]
 fn places(count: usize) -> RoomPlaces {
     let count = count.min(crate::arena::MAX_FACE_SETS);
@@ -124,17 +124,14 @@ fn places(count: usize) -> RoomPlaces {
 
 /// `count` rows of the table of rooms, each place made as its face's link is placed, as the open
 /// counts them where the tables take their memory on use.
-#[cfg(all(
-    wz_on_use,
-    any(feature = "group", feature = "listen", feature = "tx-held-wait")
-))]
+#[cfg(all(wz_on_use, any(feature = "group", feature = "listen", wz_held_waits)))]
 fn places(count: usize) -> RoomPlaces {
     RoomPlaces::counted(count).expect("the test allocator answers")
 }
 
 /// The rooms of a session over a stack whose waits are `answers`: four places, or the one of a
 /// build that takes no face beside its dial role's, which holds no more.
-#[cfg(any(feature = "group", feature = "listen", feature = "tx-held-wait"))]
+#[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 fn rooms(answers: &Answers) -> Box<LinkRooms<Answers>> {
     let places = places(crate::arena::MAX_FACE_SETS.min(4));
     let mut place = Box::<LinkRooms<Answers>>::new_uninit();
@@ -150,7 +147,7 @@ fn rooms(answers: &Answers) -> Box<LinkRooms<Answers>> {
 }
 
 /// The places of the faces `room` names congested, or `None` for another answer.
-#[cfg(feature = "tx-held-wait")]
+#[cfg(wz_held_waits)]
 fn congested(room: Room) -> Option<Vec<usize>> {
     match room {
         Room::Congested(set) => Some((0..64).filter(|at| set.contains(*at)).collect()),
@@ -159,7 +156,7 @@ fn congested(room: Room) -> Option<Vec<usize>> {
 }
 
 /// A session none of whose links gives a wait cannot be asked: the publish waits for the session.
-#[cfg(feature = "tx-held-wait")]
+#[cfg(wz_held_waits)]
 #[test]
 fn a_session_whose_links_give_no_wait_is_not_asked() {
     assert_eq!(rooms(&Answers::default()).within(1_000), Room::Unasked);
@@ -167,7 +164,7 @@ fn a_session_whose_links_give_no_wait_is_not_asked() {
 
 /// Each link that is up is asked, for the wait it is handed, and one that takes no bytes within it
 /// is the congestion; with room on every link, whoever holds the session is not waiting on one.
-#[cfg(feature = "tx-held-wait")]
+#[cfg(wz_held_waits)]
 #[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn each_link_is_asked_and_one_without_room_is_congestion() {
@@ -193,7 +190,7 @@ fn each_link_is_asked_and_one_without_room_is_congestion() {
 /// The congestion is the faces without room and no other: a face with room beside a full one is
 /// not dropped on. The first face without room spends the wait, and the faces asked after it are
 /// asked without one, so the publish spends one deadline however many faces the session has.
-#[cfg(feature = "tx-held-wait")]
+#[cfg(wz_held_waits)]
 #[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn only_the_faces_without_room_are_the_congestion() {
@@ -218,7 +215,7 @@ fn only_the_faces_without_room_are_the_congestion() {
 /// the drop names the face the holder sends on and no other. A session held by a publish between
 /// its sends is tried again, and one held by what is not a publish (a read step, a timer) is waited
 /// for, blocked, with nothing asked either. Under zenoh's profile the same publish asks the link.
-#[cfg(feature = "tx-held-wait")]
+#[cfg(wz_held_waits)]
 #[test]
 fn under_the_pico_profile_a_held_session_drops_without_asking() {
     use wz_session_core::session_init_params::HeldDrop;
@@ -252,7 +249,7 @@ fn under_the_pico_profile_a_held_session_drops_without_asking() {
 /// with no link asked for room: the read holds no send and lets go within its take, so zenoh's
 /// profile has no room to ask after and pico's nothing to wait for blocked. CONTROL: zenoh's
 /// profile behind a read step asks the link.
-#[cfg(feature = "tx-held-wait")]
+#[cfg(wz_held_waits)]
 #[test]
 fn a_session_held_by_a_read_working_out_its_wait_is_tried_again_without_asking() {
     use wz_session_core::session_init_params::HeldDrop;
@@ -284,7 +281,7 @@ fn a_session_held_by_a_read_working_out_its_wait_is_tried_again_without_asking()
 /// tries the session again behind a send on another. CONTROL: a publish that holds no face asks
 /// every face. Turned red by a leg that asks every face's room, where a full face it is not sent
 /// on drops it, or by one dropped behind another face's send.
-#[cfg(feature = "tx-held-wait")]
+#[cfg(wz_held_waits)]
 #[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn a_leg_held_alone_answers_for_its_own_face_behind_a_held_session() {
@@ -332,7 +329,7 @@ fn a_leg_held_alone_answers_for_its_own_face_behind_a_held_session() {
 /// a holder other than a send on its own face, or asking past the leg's face. A build whose faces
 /// share the session's lock as their one send place (`wz_one_send_place`) asks no held face place,
 /// nor does the one-lock form (`wz_one_lock`), whose sends are made under the session's lock.
-#[cfg(all(not(any(wz_one_send_place, wz_one_lock)), feature = "tx-held-wait"))]
+#[cfg(all(not(any(wz_one_send_place, wz_one_lock)), wz_held_waits))]
 #[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn a_held_face_place_answers_as_a_send_on_that_face() {
@@ -378,7 +375,7 @@ fn a_held_face_place_answers_as_a_send_on_that_face() {
 /// behind a step waits for the session, a leg held alone is dropped only behind a send on its own
 /// face, and no link is asked for room. Turned red by `for_held` asking a face's room in this
 /// build, or answering zenoh's profile otherwise than pico's.
-#[cfg(not(feature = "tx-held-wait"))]
+#[cfg(not(wz_held_waits))]
 #[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn without_the_held_wait_every_profile_answers_as_pico() {
@@ -435,10 +432,7 @@ fn without_the_held_wait_every_profile_answers_as_pico() {
 /// `LinkRooms::for_held_place` asking the face's room in this build, or answering otherwise than
 /// a drop on the held face. A build whose faces share the session's lock as their one send place
 /// (`wz_one_send_place`) asks no held face place, nor does the one-lock form (`wz_one_lock`).
-#[cfg(all(
-    not(any(wz_one_send_place, wz_one_lock)),
-    not(feature = "tx-held-wait")
-))]
+#[cfg(all(not(any(wz_one_send_place, wz_one_lock)), not(wz_held_waits)))]
 #[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn without_the_held_wait_a_held_face_place_drops_at_once() {
@@ -469,7 +463,7 @@ fn without_the_held_wait_a_held_face_place_drops_at_once() {
 /// A face whose link was lost is not asked: its handle is let go of with the link, and what is
 /// left is a session with no wait to ask; a face's link made again names its handle anew, in place
 /// of the one before. Turned red by a handle kept past its link, or held twice for one face.
-#[cfg(feature = "tx-held-wait")]
+#[cfg(wz_held_waits)]
 #[test]
 fn a_link_that_has_gone_is_not_asked() {
     let answers = Answers::default();
@@ -496,7 +490,7 @@ fn a_link_that_has_gone_is_not_asked() {
 /// A face's room lies at the face's own place, which its tables and its link keep, whatever
 /// places are free before it: a drop on it names that place. Turned red by a room put at the
 /// first free place of the table.
-#[cfg(feature = "tx-held-wait")]
+#[cfg(wz_held_waits)]
 #[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn a_faces_room_lies_at_its_own_place() {
@@ -562,7 +556,7 @@ fn an_on_use_rooms_place_is_made_as_its_link_is_placed() {
         (2, 4),
         "past the table nothing is made"
     );
-    #[cfg(feature = "tx-held-wait")]
+    #[cfg(wz_held_waits)]
     {
         assert_eq!(rooms.within(1_000), Room::Free);
         assert_eq!(answers.asked(21).len(), 1, "the place made is asked");
@@ -576,11 +570,7 @@ fn an_on_use_rooms_place_is_made_as_its_link_is_placed() {
 /// publish is not sent it. A face that holds no place is named as every face, which drops the
 /// publish on all. Turned red by a place reused without its mark, or a face with no place the set
 /// leaves out.
-#[cfg(all(
-    wz_one_lock,
-    feature = "tx-held-wait",
-    any(feature = "listen", feature = "group")
-))]
+#[cfg(all(wz_one_lock, wz_held_waits, any(feature = "listen", feature = "group")))]
 #[test]
 fn a_face_that_takes_a_place_after_a_drop_is_not_sent_it() {
     let answers = Answers::default();
@@ -699,8 +689,8 @@ fn a_send_passed_over_on_one_of_its_faces_is_not_passed_over_on_all() {
 /// one that comes while it waits counts in the next generation and is passed over there, and a
 /// send in no line (a droppable one, or a first pass) is passed over on a face any send waits on.
 /// The next generation is served once every send of the served one has gone, by its send (the
-/// face left out of the next pass's set) or its expiry (the wait's end), and a send of the next
-/// generation that gives up first leaves the served one served. The CONTROL is a face out of
+/// face left out of the next pass's set) or its expiry (the wait's end), and one of its own found
+/// no room; a send of the next generation that gives up first leaves the served one served. The CONTROL is a face out of
 /// every set, never waited on. Turned red by a generation served while the one before still
 /// counts a send, one never served once that one is empty, or a count left past its send's end.
 #[cfg(wz_behind_waiters)]
@@ -740,10 +730,15 @@ fn a_faces_line_serves_its_generations_in_turn() {
     first.stand(&only(1));
     assert_eq!(
         rooms.line_of(0),
-        (0, 1, true),
-        "the first send's send on the face serves the next generation"
+        (0, 1, false),
+        "the first send's send on the face leaves its line to the next generation"
     );
     assert!(!later.stand(&only(0)), "which is passed over no more");
+    assert_eq!(
+        rooms.line_of(0),
+        (0, 1, true),
+        "and is served once its send found no room"
+    );
     assert_eq!(
         rooms.line_of(1),
         (1, 0, false),
@@ -759,15 +754,64 @@ fn a_faces_line_serves_its_generations_in_turn() {
     );
     assert!(after.stand(&only(0)));
     drop(later);
+    assert!(!after.stand(&only(0)), "and is passed over no more");
     assert_eq!(
         rooms.line_of(0),
         (1, 0, false),
-        "and is served once it empties"
+        "served once that one is empty"
     );
-    assert!(!after.stand(&only(0)));
     drop(after);
     assert_eq!(counted(&rooms, 0), (0, 0), "no send is left counted");
     assert!(!rooms.behind(0, None), "and none is passed over there");
+}
+
+/// A generation whose turn came holds back no send that comes after it until one of its sends
+/// found no room: the sends it counts sleep then, passed over until that turn, on a link that may
+/// have room. A send that comes and finds no room meanwhile joins it, and it is served. Once one
+/// found none, a later send is held back behind it as behind any. CONTROL: the send ahead, which
+/// found no room as it joined, holds back a later one. Turned red by a generation served as the
+/// one before it empties (`FaceLine::leave`), or one never served (`RoomTable::stand`).
+#[cfg(wz_behind_waiters)]
+#[cfg(any(feature = "listen", feature = "group"))]
+#[test]
+fn a_generation_asleep_on_its_turn_holds_back_no_later_send() {
+    let answers = Answers::default();
+    let rooms = rooms(&answers);
+    rooms.hold(0, answers.face(10, false));
+    let ahead = waiting_on(&rooms, &only(0));
+    assert!(
+        rooms.behind(0, None),
+        "CONTROL: the send ahead holds back a later one"
+    );
+    let mut asleep = waiting_on(&rooms, &only(0));
+    drop(ahead);
+    assert_eq!(counted(&rooms, 0), (0, 1), "its generation is alone");
+    assert!(
+        !rooms.behind(0, None),
+        "and holds back no send until one of its own found no room"
+    );
+    let mut beside = waiting_on(&rooms, &only(0));
+    assert_eq!(
+        rooms.line_of(0),
+        (0, 2, true),
+        "a send that finds none meanwhile joins it"
+    );
+    assert!(!beside.stand(&only(0)) && !asleep.stand(&only(0)));
+    assert!(
+        rooms.behind(0, None),
+        "and a later one is held back from then on"
+    );
+    let after = waiting_on(&rooms, &only(0));
+    assert_eq!(rooms.line_of(0), (1, 2, true), "in the next generation");
+    drop(beside);
+    assert!(
+        rooms.behind(0, None),
+        "for as long as one that looked waits"
+    );
+    drop(asleep);
+    assert_eq!(counted(&rooms, 0), (1, 0), "the send after alone");
+    drop(after);
+    assert_eq!(counted(&rooms, 0), (0, 0), "no send is left counted");
 }
 
 /// A send asks the lines of the faces with no read of the table of rooms where no send stands in
@@ -1161,7 +1205,7 @@ fn a_droppable_publish_waits_out_the_sessions_own_hold_of_the_one_faces_place() 
 // task beside the program's calls runs them, each of whose blocking sends waits for its room with
 // nothing held: one that takes faces past the dial role's (each face's send place apart, or every
 // face under the session's one lock) and one that dials alone.
-#[cfg(all(feature = "threads", feature = "tx-held-wait"))]
+#[cfg(all(feature = "threads", wz_held_waits))]
 mod stalled_link {
     use std::cell::RefCell;
     #[cfg(feature = "listen")]
@@ -1406,8 +1450,8 @@ mod stalled_link {
 
         /// The retry the publishes state: three further passes, a millisecond apart.
         const RETRY: AdmissionRetry = AdmissionRetry {
-            attempts: 3,
-            delay_ms: 1,
+            attempts: core::num::NonZeroU32::new(3).unwrap(),
+            delay_us: 1_000,
         };
 
         /// A blocking publish that states [`RETRY`].
@@ -1520,8 +1564,8 @@ mod stalled_link {
 
         /// A retried publish on a link that takes nothing more pauses once for each further
         /// pass its retry allows, offers the frame again after each, and ends having reached no
-        /// face, with success and the session open, where a blocking publish without a retry
-        /// would wait out its bound and close it. The stream takes the first frame or owes it, so
+        /// face, told so (`FanoutError::RetrySpent`) and the session open, where a blocking
+        /// publish without a retry would wait out its bound and close it. The stream takes the first frame or owes it, so
         /// the publishes are made until one finds no room ([`FILL_AT_MOST`]) (CONTROL: one does).
         /// Turned red by a retry that waits for room (`Session::put_on_faces` not passing the
         /// faces by `Session::retry_on_faces`), one that stops before its passes are spent, or
@@ -1546,18 +1590,87 @@ mod stalled_link {
                     found_full.expect("CONTROL: a retried publish found the link full");
                 assert_eq!(
                     answer,
-                    Ok(0),
-                    "a retry that found no room succeeds, reaching none"
+                    Err(FanoutError::RetrySpent),
+                    "a retry that found no room on any pass reached none"
                 );
                 assert_eq!(
                     paused,
-                    usize::from(RETRY.attempts),
+                    RETRY.attempts.get() as usize,
                     "a pause for each further pass"
                 );
                 assert!(
                     !SessionDrive::is_closed(&*publisher),
                     "a retried publish closed the session"
                 );
+            });
+        }
+
+        /// A retried publish that no link had room for on any pass goes to the session's own
+        /// subscribers as one no link is up for does, and is answered as sent where one of them
+        /// took it: it was told unsent only where nothing took it, which the publishes that reach
+        /// the peers alone are (CONTROL). Turned red by a put that ends at its links' answer, which
+        /// hands the subscriber none, or one told unsent after a subscriber took it, which its
+        /// caller sends again.
+        #[cfg(feature = "local-subscriber")]
+        #[test]
+        fn a_retried_publish_no_link_took_is_sent_where_a_subscriber_of_the_session_took_it() {
+            use std::sync::atomic::AtomicUsize;
+            use std::sync::Arc;
+            use wz_capi_port::{EntityOrder, SubscriberSink};
+            use wz_session_core::policy::LocalSubscriber;
+            use wz_session_core::sink::SampleRef;
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+                let config = CoopConfig {
+                    zid: config_zid(0xb8),
+                    tx_queue: stalling(zenohs()),
+                    endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+                    ..sim.config()
+                };
+                let mut policy = crate::engine::resolve_policy(&config);
+                policy
+                    .select_publisher_admission_retry(PublisherAdmissionRetry::On)
+                    .expect("the test build's domain holds every value");
+                policy
+                    .select_local_subscriber(LocalSubscriber::On)
+                    .expect("the test build's domain holds every value");
+                let publisher = sim
+                    .open_ip_keyed(SESSION_HOST, config, policy, OpenKeyIds::none())
+                    .expect("the session opens");
+                sim.rest(&publisher);
+                let heard = Arc::new(AtomicUsize::new(0));
+                let count = Arc::clone(&heard);
+                publisher
+                    .declare_entity_on_wire(
+                        "demo/retry",
+                        WireKey::literal(),
+                        None,
+                        EntityOrder::subscriber(
+                            Locality::Any,
+                            SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                                count.fetch_add(1, Ordering::SeqCst);
+                            }),
+                        ),
+                    )
+                    .expect("the session declares the subscriber");
+                sim.rest(&publisher);
+                sim.withhold_room(STAND_IN_AT);
+                let full = (0..FILL_AT_MOST).any(|_| {
+                    let (answer, paused) = put(&publisher, b"fill");
+                    assert_eq!(
+                        answer.is_err(),
+                        paused > 0,
+                        "a put to the peers alone is told unsent where its retry was spent"
+                    );
+                    paused > 0
+                });
+                assert!(full, "CONTROL: a retried publish found the link full");
+                assert_eq!(heard.load(Ordering::SeqCst), 0, "CONTROL: none was its own");
+                let (answer, paused) =
+                    publish_retried(&publisher, &retried().with_locality(Locality::Any), b"own");
+                assert_eq!((answer, paused), (Ok(1), RETRY.attempts.get() as usize));
+                assert_eq!(heard.load(Ordering::SeqCst), 1, "handed over once");
             });
         }
 
@@ -1601,7 +1714,7 @@ mod stalled_link {
                 }
                 assert_eq!(
                     paused.last(),
-                    Some(&usize::from(RETRY.attempts)),
+                    Some(&(RETRY.attempts.get() as usize)),
                     "the full face is offered the put on each further pass: {paused:?}"
                 );
                 sim.turn();
@@ -1687,7 +1800,7 @@ mod stalled_link {
                 };
                 assert_eq!(
                     limited(b"first"),
-                    (Ok(0), usize::from(RETRY.attempts)),
+                    (Err(FanoutError::RetrySpent), RETRY.attempts.get() as usize),
                     "a pause for each further pass"
                 );
                 assert_eq!(
@@ -1749,7 +1862,7 @@ mod stalled_link {
         }
 
         /// A retried delete on a link that takes nothing more pauses for each further pass and
-        /// ends with success and the session open, as a retried put does. A build that counts its
+        /// ends told unsent and the session open, as a retried put does. A build that counts its
         /// publications (`transport-stats`) writes a delete only as the owned message, which is
         /// offered without waiting as the lent one is. Turned red by an owned message sent as the
         /// put's own send, which waits for room and closes the session
@@ -1776,10 +1889,14 @@ mod stalled_link {
                 }
                 let (answer, paused) =
                     found_full.expect("CONTROL: a retried delete found the link full");
-                assert_eq!(answer, Ok(0), "a retry that found no room succeeds");
+                assert_eq!(
+                    answer,
+                    Err(FanoutError::RetrySpent),
+                    "a retry that found no room on any pass reached none"
+                );
                 assert_eq!(
                     paused,
-                    usize::from(RETRY.attempts),
+                    RETRY.attempts.get() as usize,
                     "a pause for each further pass"
                 );
                 assert!(
@@ -1829,6 +1946,14 @@ mod stalled_link {
         /// `multi-route-atomic-tx` is on and whose blocking publish that finds no room closes the
         /// session (`stalling`).
         fn publisher(sim: &Sim) -> EngineHold<IpEngine> {
+            publisher_under(sim, |_| {})
+        }
+
+        /// [`publisher`] under a policy `select` chose more of.
+        fn publisher_under(
+            sim: &Sim,
+            select: impl FnOnce(&mut wz_session_core::policy::SessionPolicy),
+        ) -> EngineHold<IpEngine> {
             let config = CoopConfig {
                 zid: config_zid(0xb9),
                 tx_queue: stalling(zenohs()),
@@ -1839,6 +1964,7 @@ mod stalled_link {
             policy
                 .select_multi_route_atomic_tx(MultiRouteAtomicTx::On)
                 .expect("the test build's domain holds every value");
+            select(&mut policy);
             let publisher = sim
                 .open_ip_keyed(SESSION_HOST, config, policy, OpenKeyIds::none())
                 .expect("the session opens");
@@ -1890,6 +2016,48 @@ mod stalled_link {
                 sim.steps_until_closed(
                     &publisher,
                     "CONTROL: a blocking publish on the full link to close the session",
+                );
+            });
+        }
+
+        /// An all-or-none publish that states a retry too and whose one face is short of room on
+        /// every pass is told unsent, where the same publish stating none is answered as dropped
+        /// (CONTROL). Turned red by the form answering both alike (`atomic::unsent`).
+        #[cfg(feature = "admission-retry")]
+        #[test]
+        fn an_all_or_none_publish_is_told_its_retry_is_spent() {
+            use wz_capi_port::FanoutError;
+            use wz_session_core::admission_retry::AdmissionRetry;
+            use wz_session_core::policy::PublisherAdmissionRetry;
+
+            let atomic = publish(CongestionControl::Block).with_atomic_tx();
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+                let publisher = publisher_under(&sim, |policy| {
+                    policy
+                        .select_publisher_admission_retry(PublisherAdmissionRetry::On)
+                        .expect("the test build's domain holds every value");
+                });
+                sim.withhold_room(STAND_IN_AT);
+                let put = |options: &wz_session_core::publish_options::PublishOptions<'_>| {
+                    publisher.publish_on_wire_all(
+                        "demo/atomic",
+                        &WireKey::literal(),
+                        b"all-or-none",
+                        options,
+                    )
+                };
+                for _ in 0..=FILL_AT_MOST {
+                    assert_eq!(put(&atomic), Ok(0), "CONTROL: dropped, as a put is");
+                }
+                let retried = atomic
+                    .clone()
+                    .with_admission_retry(AdmissionRetry::new(2, 0).expect("a further pass"));
+                assert_eq!(put(&retried), Err(FanoutError::RetrySpent));
+                assert!(
+                    !SessionDrive::is_closed(&*publisher),
+                    "a spent retry closed the session"
                 );
             });
         }
@@ -2355,7 +2523,7 @@ mod stalled_link {
     /// CONTROL: the second get waited, and was given room inside its wait. Turned red by a get
     /// with room sent through the wait (`Session::own_after_take` calling `Session::until_room`
     /// before its first pass), by a walk of the faces owed nothing (`Session::tell_faces_owed`),
-    /// by a second walk of the faces for one past the only one (`FaceWires::next_face_on`),
+    /// by a second walk of the faces to find whom it is asked of (`Session::faces_reached`),
     /// and by passes after the first that answer or write the request otherwise than it does.
     #[cfg(all(feature = "query", wz_send_lock))]
     #[test]
@@ -2471,8 +2639,10 @@ mod stalled_link {
 
     /// A get sent while no face is owed a declaration walks no face for what it is owed, before it
     /// or after it. CONTROL: the peer reads the query, and one sent while its link owes the peer a
-    /// declaration it had no room for walks the faces. Turned red by a send that walks the faces
-    /// where none is owed anything (`Session::tell_faces_owed`).
+    /// declaration it had no room for walks the faces, but where the request is written after the
+    /// take, each face written what it alone is owed before it. Turned red by a send that walks the
+    /// faces where none is owed anything (`Session::tell_faces_owed`), and there by a get decided
+    /// under the faces' send lock (`Session::ask_legs`).
     #[cfg(all(feature = "query", not(wz_plans), not(wz_told_at_once)))]
     #[test]
     fn a_get_sent_while_no_face_is_owed_walks_no_face() {
@@ -2502,9 +2672,48 @@ mod stalled_link {
             subscribe(&asker, "demo/stall/s").expect("the subscriber is declared");
             let before = walks();
             let _ = ask(&asker, "demo/q", &remote_get(), None);
+            #[cfg(not(wz_send_lock))]
             assert!(
                 walks() > before,
                 "CONTROL: a declaration is owed (seed {seed:#x})"
+            );
+            #[cfg(wz_send_lock)]
+            assert_eq!(
+                walks(),
+                before,
+                "the request's face is written what it is owed, no other looked at (seed {seed:#x})"
+            );
+        });
+    }
+
+    /// A get takes no slot of the session's plans, where its request is written after the take that
+    /// decided it under each face's own place: no slot another operation holds holds it up, and it
+    /// copies no entry. CONTROL: the peer reads the query, and a declaration takes a slot. Turned red
+    /// by a get decided through a plan (`Session::ask_legs`).
+    #[cfg(all(wz_request_after_take, wz_plans))]
+    #[test]
+    fn a_get_takes_no_slot_of_the_plans() {
+        use super::super::get::{ask, remote_get};
+        use std::sync::atomic::Ordering::SeqCst;
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let asker = opened_on_a_stalling_link(&sim, 0xc6);
+            let begun = || asker.takes.plans_begun.load(SeqCst);
+            let before = begun();
+            assert_eq!(ask(&asker, "demo/q", &remote_get(), None).0, Ok(1));
+            assert_eq!(begun(), before, "the get takes a slot (seed {seed:#x})");
+            subscribe(&asker, "demo/s").expect("the subscriber is declared");
+            assert!(
+                begun() > before,
+                "CONTROL: a declaration takes a slot (seed {seed:#x})"
+            );
+            sim.rest(&asker);
+            assert_eq!(
+                peer.seen(|seen| seen.queries),
+                1,
+                "CONTROL: the query is read"
             );
         });
     }
@@ -2806,6 +3015,56 @@ mod stalled_link {
             );
             assert!(seen.later_returned, "the later publish returned");
             assert_eq!(seen.line_left, (0, 0), "no send is left in the line");
+        });
+    }
+
+    /// A blocking publish made while the one send of its face's line sleeps on its turn, the link
+    /// with room, is sent at once, passed over for none. CONTROL: made while the send ahead waits
+    /// for room, it is passed over. Turned red by a generation served as the one before it empties
+    /// (`FaceLine::leave`): puts made one after another from several threads then each wait a tick
+    /// behind the others, on a link with room, for as long as they put.
+    #[test]
+    fn a_blocking_publish_is_not_passed_over_for_a_send_asleep_on_its_turn() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let publisher = sim.open_ip(CoopConfig {
+                zid: config_zid(0xbe),
+                tx_queue: keeping(zenohs()),
+                endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+                ..sim.config()
+            });
+            sim.rest(&publisher);
+            let passes = || {
+                publisher
+                    .takes
+                    .passed_behind
+                    .load(std::sync::atomic::Ordering::SeqCst)
+            };
+            let bound = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            let put = || {
+                let held = EngineHold::clone(&publisher);
+                std::thread::spawn(move || blocking_on_stall(&held, b"later"))
+            };
+            let ahead = publisher.waits_in_line(0);
+            let (from, held_back) = (passes(), put());
+            next_pass_or_end(&publisher, &held_back, from, bound);
+            let passed_over = passes() > from;
+            let asleep = publisher.waits_in_line(0);
+            drop(ahead);
+            assert_eq!(held_back.join().expect("it ends"), Ok(0));
+            assert!(passed_over, "CONTROL: passed over for the send ahead");
+            let (from, later) = (passes(), put());
+            next_pass_or_end(&publisher, &later, from, bound);
+            let passed_over = passes() > from;
+            drop(asleep);
+            assert_eq!(later.join().expect("it ends"), Ok(0));
+            assert!(!passed_over, "the send asleep on its turn holds it back");
+            assert_eq!(
+                counted_line(&publisher),
+                (0, 0),
+                "no send is left in the line"
+            );
         });
     }
 

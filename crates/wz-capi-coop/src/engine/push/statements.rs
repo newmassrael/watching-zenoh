@@ -253,8 +253,8 @@ mod publish_refusals {
     /// A bounded retry, as a publish states one.
     const RETRY: wz_session_core::admission_retry::AdmissionRetry =
         wz_session_core::admission_retry::AdmissionRetry {
-            attempts: 2,
-            delay_ms: 5,
+            attempts: core::num::NonZeroU32::new(2).unwrap(),
+            delay_us: 5_000,
         };
 }
 
@@ -348,13 +348,10 @@ mod fallback_tests {
         } else {
             assert_eq!(answer, Err(StatementNotHonoured::LinkReport));
         }
-        let retried =
-            stated
-                .clone()
-                .with_admission_retry(wz_session_core::admission_retry::AdmissionRetry {
-                    attempts: 2,
-                    delay_ms: 5,
-                });
+        let retried = stated.clone().with_admission_retry(
+            wz_session_core::admission_retry::AdmissionRetry::new(2, 5_000)
+                .expect("a further pass"),
+        );
         assert_eq!(
             refused_of_publish(&retried, || false, || false, || false),
             Err(StatementNotHonoured::LinkReport),

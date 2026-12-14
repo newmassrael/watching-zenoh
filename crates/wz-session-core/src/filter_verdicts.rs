@@ -24,7 +24,8 @@
 //! by. And where a put is sent with nothing of the session taken once its plan stands, the put
 //! each row's plan prepared (`PreparedPuts`, with a heap and the Push codec), written by the take
 //! that found the plan standing and forgotten by every hold that writes the words; a session whose
-//! puts go to its groups alone keeps there the put its take named for them.
+//! puts go to its groups alone keeps there the put its take named for them. Where every send of the
+//! session is made under one lock, they are kept as plain values under it ([`HeldPuts`]).
 
 use crate::atomic::{AtomicU32, Ordering};
 
@@ -141,6 +142,13 @@ impl Places {
         if let Some(word) = self.0.get(word) {
             let was = word.load(Ordering::Relaxed);
             word.store(if member { was | bit } else { was & !bit }, order);
+        }
+    }
+
+    /// No place left in the set. By the set's one writer.
+    fn clear(&self) {
+        for word in &self.0 {
+            word.store(0, Ordering::Relaxed);
         }
     }
 
@@ -496,6 +504,10 @@ mod ways {
 }
 
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
+mod held;
+#[cfg(all(feature = "alloc", feature = "codec-push"))]
+pub use held::HeldPuts;
+#[cfg(all(feature = "alloc", feature = "codec-push"))]
 pub use prepared::{PreparedGroupPut, PreparedPut, PreparedPuts};
 
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
@@ -595,6 +607,23 @@ mod prepared {
     }
 
     impl<'k, const WORDS: usize> PreparedPut<'k, WORDS> {
+        /// The put of the filter's key `text`, named by the declaration `head` was written for:
+        /// `None` for a head that names no declaration.
+        #[inline(always)]
+        pub(super) fn of(
+            text: &'k str,
+            head: PutHead,
+            params: PlainPutParams,
+            reached: FaceSlots<WORDS>,
+        ) -> Option<Self> {
+            Some(Self {
+                key: NamedKey::by_head(text, &head)?,
+                head,
+                params,
+                reached,
+            })
+        }
+
         /// The filter's key, named by the declaration the head was written for.
         pub fn key(&self) -> NamedKey<'k> {
             self.key
@@ -830,12 +859,7 @@ mod prepared {
             let text: &'k str = unsafe {
                 core::str::from_utf8_unchecked(core::slice::from_raw_parts(key, key_len))
             };
-            Some(PreparedPut {
-                key: NamedKey::by_head(text, &head)?,
-                head,
-                params,
-                reached: FaceSlots::of_words(as_of, every, faces),
-            })
+            PreparedPut::of(text, head, params, FaceSlots::of_words(as_of, every, faces))
         }
 
         /// The put of the groups kept for the row `filter` names ([`Self::keep_group`]), read
@@ -870,11 +894,11 @@ mod prepared {
             let key: &'k str = unsafe {
                 core::str::from_utf8_unchecked(core::slice::from_raw_parts(key, key_len))
             };
-            Some(PreparedGroupPut {
+            Some(PreparedGroupPut::of(
                 key,
-                mapping_id: (group & !GROUP_KEPT) as crate::wire_id::ExprId,
+                (group & !GROUP_KEPT) as crate::wire_id::ExprId,
                 params,
-            })
+            ))
         }
     }
 
@@ -889,6 +913,19 @@ mod prepared {
     }
 
     impl<'k> PreparedGroupPut<'k> {
+        /// The put of the filter's key `key`, named by `mapping_id` and sent from `params`.
+        pub(super) fn of(
+            key: &'k str,
+            mapping_id: crate::wire_id::ExprId,
+            params: PlainPutParams,
+        ) -> Self {
+            Self {
+                key,
+                mapping_id,
+                params,
+            }
+        }
+
         /// The text of the filter's key.
         pub fn key(&self) -> &'k str {
             self.key

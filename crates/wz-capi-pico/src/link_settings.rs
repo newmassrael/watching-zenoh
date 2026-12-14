@@ -668,36 +668,37 @@ pub(crate) enum SessionStacks {
 }
 
 /// The stacks a session opened from `cfg` opens over: those its links ride, or, when it names
-/// no link, the program's transport if the config is handed one.
+/// no link, the program's transport if the config is handed one. Its links are the group its keys
+/// join alone, which is their one transport (`crate::session::opened_group`), and otherwise every
+/// connect locator and the listen locator; and beside them the groups the config's rows join, which
+/// ride a stack as the keys' links do.
 #[cfg(feature = "app-transport")]
 pub(crate) fn session_stacks(cfg: &ConfigState, open: &OpenConfig<'_>) -> SessionStacks {
-    // The groups the config's rows join ride a stack as the keys' links do.
-    #[cfg(feature = "session-groups")]
-    let rows = crate::session_groups::row_endpoints(cfg);
-    #[cfg(not(feature = "session-groups"))]
-    let rows = core::iter::empty();
-    let mut rides = session_links(open)
-        .chain(rows)
-        .map(|link| rides_program(cfg, link));
-    let program = rides.next().unwrap_or(cfg.transport.is_some());
-    match (program, rides.any(|other| other != program)) {
-        (_, true) => SessionStacks::Both,
-        (true, false) => SessionStacks::Program,
-        (false, false) => SessionStacks::System,
+    let mut stacks = None;
+    // Every link is read, as two links of one stack say nothing of the third.
+    let mut read = |link: &str| {
+        let on = if rides_program(cfg, link) {
+            SessionStacks::Program
+        } else {
+            SessionStacks::System
+        };
+        stacks = match stacks {
+            Some(so_far) if so_far != on => Some(SessionStacks::Both),
+            _ => Some(on),
+        };
+    };
+    if let Some(group) = crate::session::opened_group(open.listen, open.connect) {
+        read(group);
+    } else {
+        open.connect.iter().chain(open.listen).for_each(&mut read);
     }
-}
-
-/// The links of `open` the session reads its links of: the group alone when the listen locator, or
-/// else the connect locator pico's open tries first, names a group, which is the session's one
-/// transport, and otherwise every connect locator and the listen locator.
-#[cfg(feature = "app-transport")]
-fn session_links<'c>(open: &OpenConfig<'c>) -> impl Iterator<Item = &'c str> + 'c {
-    let group = crate::session::group_endpoint(open.listen, open.connect.first());
-    let unicast = group.is_none();
-    group
-        .into_iter()
-        .chain(open.connect.iter().filter(move |_| unicast))
-        .chain(open.listen.filter(|_| unicast))
+    #[cfg(feature = "session-groups")]
+    crate::session_groups::row_endpoints(cfg).for_each(&mut read);
+    stacks.unwrap_or(if cfg.transport.is_some() {
+        SessionStacks::Program
+    } else {
+        SessionStacks::System
+    })
 }
 
 /// The statements a session opened from `cfg` holds, or the code `z_open` answers, judged against
@@ -1919,6 +1920,19 @@ mod tests {
         assert_eq!(state(&mut cfg, DIAL, &system), Z_OK);
         assert!(admitted(&cfg).is_ok(), "both links on the sockets");
         let open = open_config(&cfg).unwrap();
+        assert_eq!(session_stacks(&cfg, &open), SessionStacks::System);
+
+        // A group past a locator the open passes over is the one transport, so the stack stated for
+        // the locator it passes over is none of the session's.
+        let mut cfg = ConfigState::default();
+        let group = c"udp/224.0.0.224:7447#iface=lo";
+        for locator in [group.to_str().unwrap(), unknown] {
+            assert_eq!(cfg.insert(Z_CONFIG_CONNECT_KEY, locator), Z_OK);
+        }
+        handed(&mut cfg);
+        assert_eq!(state(&mut cfg, group, &system), Z_OK);
+        let open = open_config(&cfg).unwrap();
+        assert_eq!(open.connect.first(), Some(unknown), "CONTROL: tried first");
         assert_eq!(session_stacks(&cfg, &open), SessionStacks::System);
     }
 }

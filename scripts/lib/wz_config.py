@@ -101,11 +101,10 @@ itself (their Kconfig symbol, default and help). This tool is everything that de
                                   arguments of ABI, on the ABI's engine
     --drop-in-features c HEADER   the cargo arguments of the wz-capi-c build a program compiled
                                   against an installed zenoh-c's zenoh_configure.h links
-    --drop-in-forms c             every build of the zenoh-c drop-in a header can select, on each
+    --drop-in-forms c             every build of the zenoh-c drop-in a header can select, on its
                                   engine, one a line: a name, a tab, its cargo arguments
-    --default-on-engine c ENGINE  the cargo arguments of wz-capi-c's default build on ENGINE (tokio,
-                                  the manifest's default, or coop, its features that do not turn
-                                  the tokio engine on, on os-host); with the words of
+    --default-on-engine c ENGINE  the cargo arguments of wz-capi-c's default build on ENGINE (coop,
+                                  its one engine, os-host first); with the words of
                                   --drop-in-features, the drop-in on that engine
     --env pico CONFIG             the WZ_LIMIT_<NAME>=<n> environment of the wz-capi-pico build
                                   that states the numbers a pico config.h states for its value
@@ -185,16 +184,9 @@ limit and binds the name the code uses to the generated value.
   1. Each generated file equals what `--emit` prints now.
   2. For each ABI crate (pico, c): every capability the declaration gives it is a feature, and
      the capability-to-capability edges of that feature are EXACTLY the declared `implies`
-     restricted to the capabilities the crate has; it forwards `wz-capi-core/<id>` unless the
-     core carries only the capability's name, or that and the session core's carrier the ABI's
-     feature forwards itself (`core_names_only`): such a forward hands the tokio engine nothing,
-     and a new line naming that engine is what `tokio_exit_ratchet.py` refuses. So an ABI's
-     feature of a capability whose core feature implies nothing with code, however far down
-     (`core_hands_nothing`), does not forward to the core at all. Nor does the feature of a
-     capability an ABI carries on its cooperative engine alone (`coop_only_abis`, the zenoh-c ABI's
-     doors the tokio engine is not given, docs/design/tokio-engine-exit.md A8): a forward would hand
-     the tokio engine a capability its build refuses, and is a finding; the crate's root refuses a
-     build of it on the tokio engine by name (`coop_only_findings`).
+     restricted to the capabilities the crate has; it forwards nothing to `wz-capi-core`: each
+     ABI's sessions run on the cooperative engine, which takes nothing from the core, and a line
+     naming the core's engine is what `tokio_exit_ratchet.py` refuses.
   3. For the core: the same capabilities are features, their edges are a SUBSET of the declared
      `implies` (the core is the model; it does not repeat an ABI's rule), and the default set
      is the base plus every capability that is on by default.
@@ -698,7 +690,6 @@ def decl_shape(data: dict) -> dict:
         "assessed_packages": list(data.get("assessed_package", [])),
         "package_features": list(data.get("package_feature", [])),
         "parity": list(data.get("parity", [])),
-        "engine": dict(data.get("engine", {})),
     }
 
 
@@ -720,7 +711,6 @@ def validate_decl(data: dict, sources: dict[str, str] | None = None) -> list[str
     out += validate_assessed_packages(data)
     out += validate_package_features(data)
     out += validate_parity(data)
-    out += validate_engines(data)
     out += validate_caps(data, sources)
     out += upstream_default_findings(data)
     out += validate_platforms(data)
@@ -1026,85 +1016,6 @@ RIDER_CFG_RE = re.compile(r'#\[cfg\(all\(\s*feature\s*=\s*"([a-z0-9-]+)"\s*,\s*a
 FEATURE_NAME_RE = re.compile(r'feature\s*=\s*"([a-z0-9-]+)"')
 
 
-def core_sources() -> dict[str, str]:
-    """The Rust sources of the core crate's library and build script, by path from the root, as the
-    tree holds them."""
-    crate = MANIFESTS["core"].parent
-    paths = sorted((crate / "src").rglob("*.rs")) + [p for p in [crate / "build.rs"] if p.is_file()]
-    return {str(p.relative_to(ROOT)): p.read_text(encoding="utf-8") for p in paths}
-
-
-def core_names_only(decl: dict, core_feats: dict, sources: dict[str, str]) -> set[str]:
-    """The capabilities the core (`wz-capi-core`, the tokio engine) carries only the name of: its
-    feature of the capability names nothing but other capabilities and the session core's carrier
-    of a policy that capability turns on, and none of its `sources` reads that feature. An ABI
-    crate's feature of such a capability need not forward to the core: the forward would hand the
-    tokio engine nothing (docs/design/tokio-engine-exit.md, A6), since the ABI's own feature
-    forwards that carrier to the session core itself (rule 11). A capability the core implies one
-    with code forwards that one through the ABI's own edge."""
-    caps = decl["caps"]
-    read = {name for text in sources.values() for name in FEATURE_NAME_RE.findall(text)}
-    carriers: dict[str, set[str]] = {}
-    for pol in decl.get("policies", []):
-        feature = carrier_feature(pol)
-        if feature is not None:
-            carriers.setdefault(pol["capability"], set()).add(f"{SESSION_CORE}/{feature}")
-    return {cid for cid in caps
-            if cid in core_feats and cid not in read
-            and all(edge in caps or edge in carriers.get(cid, set()) for edge in core_feats[cid])}
-
-
-def core_hands_nothing(names_only: set[str], core_feats: dict) -> set[str]:
-    """What of `names_only` a forward to the core hands nothing at all: its feature implies no
-    capability the core carries more than the name of, however far down. A capability that implies
-    one with code hands that code on through the core's edge, which the ABI's own edge may not
-    reach, so a forward of it is kept."""
-    out = set(names_only)
-    while True:
-        handing = {cid for cid in out if any(edge in core_feats and edge not in out
-                                             for edge in core_feats[cid] if "/" not in edge)}
-        if not handing:
-            return out
-        out -= handing
-
-
-#: The ABIs whose library is built on one of two engines, the cooperative one or the tokio one
-#: (`C_ENGINE_FEATURES`): the ones a capability can be carried by on the cooperative engine alone.
-COOP_ONLY_ABIS = ("c",)
-
-#: A `compile_error!` of a crate's root and the `cfg` it stands under.
-REFUSAL_CFG_RE = re.compile(r"#\[cfg\(([^#]*?)\)\]\s*compile_error!")
-
-
-def tokio_build_refused(source: str, cid: str) -> bool:
-    """Whether the crate root `source` refuses, by a `compile_error!`, a build that names the
-    feature `cid` and the tokio engine's feature together."""
-    tokio = f'feature = "{C_ENGINE_FEATURES["tokio"]}"'
-    for match in REFUSAL_CFG_RE.finditer(source):
-        cond = match.group(1)
-        if (cond.startswith("all(") and f'feature = "{cid}"' in cond and tokio in cond
-                and f"not({tokio})" not in cond):
-            return True
-    return False
-
-
-def coop_only_findings(cap: dict, sources: dict[str, str]) -> list[str]:
-    """What is wrong with a capability's `coop_only_abis`: an ABI named that is not one of two
-    engines (`COOP_ONLY_ABIS`) or does not export the capability, and an ABI whose crate root
-    (`sources`, by ABI) does not refuse by name a build of the capability on the tokio engine,
-    which would otherwise build the doors over an engine that carries none of them."""
-    out: list[str] = []
-    for abi in cap.get("coop_only_abis", []):
-        if abi not in COOP_ONLY_ABIS or abi not in cap["abis"]:
-            out.append(f"{cap['id']}: coop_only_abis names `{abi}`, which is not an ABI of two "
-                       "engines that exports the capability")
-        elif not tokio_build_refused(sources.get(abi, ""), cap["id"]):
-            out.append(f"{cap['id']}: coop_only_abis names `{abi}`, and its crate's root refuses no "
-                       f"build of `{cap['id']}` on the tokio engine "
-                       f"(`{C_ENGINE_FEATURES['tokio']}`) by name")
-    return out
-
-
 def abi_lib_sources(abis: list[str]) -> dict[str, str]:
     """The lib.rs of each ABI crate of `abis`, by ABI, as the tree holds it."""
     out = {}
@@ -1184,8 +1095,6 @@ def validate_caps(data: dict, sources: dict[str, str] | None = None) -> list[str
             out += provider_findings(c, caps)
         if "rides_on_any" in c:
             out += rider_findings(c, caps, abi_lib_sources(c["abis"]) if sources is None else sources)
-        if "coop_only_abis" in c:
-            out += coop_only_findings(c, abi_lib_sources(c["abis"]) if sources is None else sources)
         if c.get("default_off_abis") and c.get("default", "on") == "off":
             out.append(f"{c['id']}: default_off_abis is stated for a capability that is off by "
                        "default everywhere")
@@ -1617,40 +1526,6 @@ def validate_package_features(data: dict) -> list[str]:
     return out
 
 
-def validate_engines(data: dict) -> list[str]:
-    """What is wrong with `[engine]`: an ABI not of two engines (`COOP_ONLY_ABIS`), a rule that is
-    not `by`, `with` and `without`, a `by` that is no capability of the ABI, a `with` or a
-    `without` that is not one of its engines' features (`C_ENGINE_FEATURES`) or the two the same,
-    and a base that names an engine itself, which would put two in one build."""
-    out: list[str] = []
-    engines = set(C_ENGINE_FEATURES.values())
-    caps = {c["id"]: c for c in data["capability"]}
-    for abi, rule in data.get("engine", {}).items():
-        if abi not in COOP_ONLY_ABIS:
-            out.append(f"[engine]: `{abi}` is not an ABI of two engines")
-            continue
-        if not isinstance(rule, dict) or set(rule) != {"by", "with", "without"}:
-            out.append(f"[engine]: `{abi}` states `by`, `with` and `without`, and nothing else")
-            continue
-        if rule["by"] not in caps or abi not in caps[rule["by"]]["abis"]:
-            out.append(f"[engine]: `{abi}` chooses by `{rule['by']}`, which is no capability of it")
-        if rule["with"] not in engines or rule["without"] not in engines or rule["with"] == rule["without"]:
-            out.append(f"[engine]: `{abi}` chooses between {rule['with']!r} and {rule['without']!r}, "
-                       f"which are not its two engines ({', '.join(sorted(engines))})")
-        if engines & set(data["base"].get(abi, [])):
-            out.append(f"[base]: `{abi}` names an engine, which `[engine]` chooses")
-    return out
-
-
-def engine_of(decl: dict, abi: str, have: set[str]) -> list[str]:
-    """The engine feature a build of `abi` with the capabilities `have` runs on, as `[engine]`
-    chooses it; none for an ABI whose base names its one engine."""
-    rule = decl.get("engine", {}).get(abi)
-    if rule is None:
-        return []
-    return [rule["with"] if rule["by"] in have else rule["without"]]
-
-
 def validate_parity(data: dict) -> list[str]:
     out: list[str] = []
     caps = {c["id"] for c in data["capability"]}
@@ -1972,9 +1847,10 @@ def pico_limit_values(decl: dict, text: str,
                       macros: dict[str, str]) -> tuple[dict[str, int], list[str]]:
     """The value of every declared limit in the build a zenoh-pico `config.h` states, and the
     problems. A limit one of the header's value switches maps to takes the header's number; every
-    other limit, and one whose macro the header does not define, keeps its default, which is
-    pico's own. A macro defined to something that is not a number is a problem, never a default."""
-    values = {lim["id"]: lim["default"] for lim in decl["limits"]}
+    other limit, and one whose macro the header does not define, is at pico's own, as the drop-in
+    built in no environment has it (`built_limit_values`). A macro defined to something that is not
+    a number is a problem, never a default."""
+    values: dict[str, int] = {}
     stated: dict[str, str] = {}
     for line in text.splitlines():
         if m := VALUE_DEFINE_RE.match(line):
@@ -1993,7 +1869,7 @@ def pico_limit_values(decl: dict, text: str,
                 problems.append(f"{macro} is defined to something that is not a number")
             continue
         values[lid] = int(stated[macro], 0)
-    return values, problems
+    return built_limit_values(decl["limits"], values, pico=True), problems
 
 
 def pico_value_env(decl: dict, text: str, macros: dict[str, str]) -> tuple[list[str], list[str]]:
@@ -2232,7 +2108,7 @@ LIMIT_KEYS = {"id", "kconfig", "default", "help",
               "storage", "scope", "binding_heap", "binding_fixed", "read", "read_by",
               "read_by_feature", "wire",
               "kind", "driven", "range", "most", "on_heap", "zero_unbounded", "upstream",
-              "pico_preset", "zenoh_preset", "crate", "open_count", "process_open_count",
+              "pico", "pico_preset", "zenoh_preset", "crate", "open_count", "process_open_count",
               "derived", "opening", "no_os", "default_from"}
 # Where the machines of a limit's scope read it (deploy/wz-config.toml, "Limits"): from the
 # snapshot their creator hands them, or still from the build's value. A statement of a limit read
@@ -2268,6 +2144,11 @@ LIMIT_ZENOH_BUILD = "default"
 SESSION_CORE = "wz-session-core"
 ZENOH_LIMITS_FEATURE = "limits-zenoh"
 ZENOH_LIMITS_STATED_BY = "DEP_WZ_SESSION_CORE_LIMITS_ZENOH"
+# The same for the pico presets (`[limit.pico_preset]`): the `cfg` the session core's build script
+# sets where the core serves the pico ABI alone (`original-zenoh-pico` on, no other original's),
+# under which each limit with one defaults to it, and the name it states that by.
+PICO_LIMITS_CFG = "wz_limits_pico"
+PICO_LIMITS_STATED_BY = "DEP_WZ_SESSION_CORE_LIMITS_PICO"
 LIMIT_UPSTREAM_NONE = "none"
 # The pico preset (`[limit.pico_preset]`) states only a bound zenoh-pico itself has, a constant or a
 # structure of its build that no value switch of its own sets: `value`, under the default, and
@@ -2275,11 +2156,20 @@ LIMIT_UPSTREAM_NONE = "none"
 # (`vendor/zenoh-pico/<path>` @ `<needle>`, `validate_limit_presets`). A limit zenoh-pico bounds
 # by no count (a list on its heap, what its examples or tests happen to hold) has no preset and
 # keeps the build's value: the owner's decision of 2026-12-01, superseding decision Q3 of
-# docs/c-abi-engine-and-memory.md. One switch of the generated Kconfig makes every preset the
-# limit's default. It is on by default, as every default of the Kconfig is zenoh-pico's own build
-# (`limit_presets_by_default`), and the defconfig of every other original turns it off, so a build
-# of the pico preset holds them and a build of another preset keeps the declared defaults.
+# docs/c-abi-engine-and-memory.md. A build that states no value of the limit takes it on either
+# route: a session core that serves the pico ABI alone compiles it (`PICO_LIMITS_CFG`), and one
+# switch of the generated Kconfig makes every preset the limit's default. The switch is on by
+# default, as every default of the Kconfig is zenoh-pico's own build (`limit_presets_by_default`),
+# and the defconfig of every other original turns it off, so a build of another preset keeps the
+# declared defaults.
 LIMIT_PRESET_KEYS = {"value", "derived", "reason"}
+# What zenoh-pico bounds a limit by where neither a value switch of its own anchors to it nor a
+# preset states another bound (`[limit.pico]`): `bound` is `same` where a constant of its source is
+# the limit's default, which `reason` cites, or `none` where it has no such bound, `reason` saying
+# what it does instead. A limit that states none of the three is one nobody held to zenoh-pico
+# (`pico_statement_findings`).
+LIMIT_PICO_KEYS = {"bound", "reason"}
+LIMIT_PICO_BOUNDS = ("none", "same")
 LIMIT_PRESET_SWITCH = "WZ_LIMITS_ZENOH_PICO"
 # The zenoh preset (`[limit.zenoh_preset]`) raises a bound upstream zenoh has none of, where the
 # declared default would bind a zenoh preset's program before upstream's does: `value`, over the
@@ -2302,13 +2192,9 @@ LIMIT_NO_OS_SWITCH = "WZ_LIMITS_NO_OS"
 # this one (the threads of a process, so many for each session it holds); then `plus`, what it
 # holds beyond that, and `reason`. The floor is no number a build states: the one resolver
 # computes it from the configuration's own values of what it is derived from (`derive_limits`),
-# raises an unstated value to it and refuses a stated value under it, and the generated Rust
-# refuses a build whose environment no resolver wrote that states it under the floor
-# (`rust_floor_asserts`). A pico preset of such a limit is its floor at the presets of its sources
-# (`derived = true` in place of a `value`), so no preset number is written by hand either. A
-# `per` source may be a bound with no most: the limit's default holds the floor at the source's
-# default, and a build that states the source past it states this limit too, as the resolver does
-# for a configuration of Kconfig.
+# raises an unstated value to it and refuses a stated value under it, and so does the generated Rust
+# for a build whose environment no resolver wrote (`rust_raised`, `rust_floor_asserts`). A pico preset of such a limit is its floor at the presets of its sources
+# (`derived = true` in place of a `value`), so no preset number is written by hand either.
 LIMIT_DERIVED_KEYS = {"max_of", "per", "each", "plus", "reason"}
 # A limit whose default is the value another limit takes (`default_from = "<id>"`): its Kconfig
 # symbol defaults to the other's, so a configuration that states the other and not this one gets
@@ -2640,6 +2526,8 @@ def validate_limit_presets(data: dict) -> list[str]:
             continue
         for key in sorted(set(preset) - LIMIT_PRESET_KEYS):
             out.append(f"{where}: `pico_preset.{key}` is not a key a pico preset has")
+        for key in limit_pico_preset_beside(lim):
+            out.append(f"{where}: it states a pico preset beside `{key}`, which would not take it")
         value = preset.get("value")
         default = lim.get("default")
         if "derived" in preset:
@@ -2668,6 +2556,62 @@ def validate_limit_presets(data: dict) -> list[str]:
             out.append(f"{where}: a zenoh-pico value switch anchors to it, so its default is "
                        f"pico's own constant and it has no preset")
     return out
+
+
+def limit_pico_problems(lid: str, lim: dict) -> list[str]:
+    """What is wrong with a limit's `[limit.pico]` (`LIMIT_PICO_KEYS`): its form, and a `same` that
+    cites no line of zenoh-pico. Whether a limit states one is `pico_statement_findings`'."""
+    import upstream_citation_anchor_gate as anchors
+
+    if "pico" not in lim:
+        return []
+    where, stated = f"limit `{lid}`", lim["pico"]
+    if not isinstance(stated, dict) or set(stated) != LIMIT_PICO_KEYS:
+        return [f"{where}: `pico` is a table of `bound` and `reason`"]
+    out: list[str] = []
+    if stated["bound"] not in LIMIT_PICO_BOUNDS:
+        out.append(f"{where}: `pico.bound` is one of {', '.join(LIMIT_PICO_BOUNDS)}")
+    reason = stated["reason"]
+    if not isinstance(reason, str) or not reason.strip():
+        out.append(f"{where}: its `pico` states no reason")
+    elif stated["bound"] == "same" and not anchors.PICO_ANCHOR_CITE.search(reason):
+        out.append(f"{where}: its `pico` says zenoh-pico has its default as a bound and cites no line of "
+                   f"it (`{anchors.PICO_ROOT}/<path>` @ `<needle>`)")
+    return out
+
+
+def pico_statement_findings(decl: dict) -> list[str]:
+    """Each default of the declaration that says nothing of zenoh-pico's, which wz's defaults are
+    held to (owner, 2026-12-14): a policy with no value of zenoh-pico's in its `original_default`,
+    and a limit that has not exactly one of a zenoh-pico value switch that anchors to it, a
+    `pico_preset` and a `pico`. A capability's is `validate_upstream_defaults`', and that zenoh-pico
+    has no switch of a capability declared to have none is `upstream_switch_map.py`'s."""
+    out = [f"policy `{pol['id']}`: it does not say what zenoh-pico does; state `zenoh-pico` in its "
+           f"`[policy.{ORIGINAL_DEFAULT_KEY}]`, the `default` where that is its value"
+           for pol in decl["policies"] if "zenoh-pico" not in (pol.get(ORIGINAL_DEFAULT_KEY) or {})]
+    anchored = {lid for _, lid in limit_rows(decl)}
+    for lim in decl["limits"]:
+        stated = [what for what, there in (("a value switch that anchors to it", lim["id"] in anchored),
+                                           ("a `pico_preset`", "pico_preset" in lim),
+                                           ("a `pico`", "pico" in lim)) if there]
+        if not stated:
+            out.append(f"limit `{lim['id']}`: it does not say what zenoh-pico bounds it by; state "
+                       "`[limit.pico]`, with `none` where zenoh-pico has no such bound")
+        elif len(stated) > 1:
+            out.append(f"limit `{lim['id']}`: {' and '.join(stated)} each say what zenoh-pico bounds it "
+                       "by; state it once")
+    return out
+
+
+def limit_pico_preset_beside(lim: dict) -> list[str]:
+    """What `lim` states that gives it another default than the declared one, or leaves it without a
+    value in some build, so that a pico preset beside it would have no one place: a build takes
+    one value of a limit it states nothing of (`built_limit_values`)."""
+    beside = [key for key in ("crate", "zenoh_preset", "no_os", "default_from", "read_by", "read_by_feature")
+              if key in lim]
+    if isinstance(lim.get("upstream"), dict) and "zenoh_build" in lim["upstream"]:
+        beside.append("upstream.zenoh_build")
+    return beside
 
 
 def validate_limit_zenoh_presets(data: dict) -> list[str]:
@@ -2754,6 +2698,27 @@ def no_os_defaults(limits: list[dict]) -> dict[str, int]:
     value, in the order the limits are declared."""
     return {lim["id"]: lim["no_os"]["value"] for lim in limits
             if isinstance(lim.get("no_os"), dict) and "value" in lim["no_os"]}
+
+
+def built_limit_values(limits: list[dict], stated: dict[str, int], *, pico: bool = False,
+                       zenoh: bool = False, no_os: bool = False) -> dict[str, int]:
+    """Each limit's value in a build that states `stated` (limit id to value): that value, else the
+    one `caps_generated.rs` compiles where the environment states none. That is zenoh's own in a
+    core built for a zenoh preset (`zenoh`), the pico preset's in one that serves the pico ABI
+    alone (`pico`), the one for no operating system on such a target (`no_os`), and otherwise the
+    declared default, a derived limit's raised to the floor the build's own values make."""
+    own: dict[str, int] = {}
+    if no_os:
+        own |= no_os_defaults(limits)
+    if pico:
+        own |= limit_presets(limits)
+    if zenoh:
+        own |= zenoh_build_defaults(limits)
+    values = {lim["id"]: stated.get(lim["id"], own.get(lim["id"], lim["default"])) for lim in limits}
+    for lim in limits:
+        if "derived" in lim and lim["id"] not in stated:
+            values[lim["id"]] = max(values[lim["id"]], derived_floor(lim, values.__getitem__))
+    return values
 
 
 def validate_limit_crates(data: dict) -> list[str]:
@@ -3260,6 +3225,7 @@ def validate_limits(limits: list[dict]) -> list[str]:
         out += limit_read_problems(lid, lim)
         out += limit_kind_problems(lid, lim)
         out += limit_upstream_problems(lid, lim, config_paths)
+        out += limit_pico_problems(lid, lim)
         out += limit_zenoh_build_problems(lid, lim, members)
         if not re.fullmatch(r"[A-Z][A-Z0-9_]*", str(lid)):
             out.append(f"limit `{lid}`: an id is a Rust constant name, SCREAMING_SNAKE_CASE")
@@ -3359,8 +3325,8 @@ POLICY_RUN_TIME_SELECTION = "WZ_POLICY_RUN_TIME_SELECTION"
 # generated domain of the policy reads it, so a build without the code allows upstream's value
 # alone; a feature of its own, because the capability's code is the ABI's, not the session core's.
 CARRIER_FEATURE_PREFIX = "carries-"
-# The table of a policy that states an original's own value where it is not the policy's
-# `default`, keyed by the original (`BASE_ABI`): a policy read by more than one ABI is declared at
+# The table of a policy that states an original's own value, keyed by the original (`BASE_ABI`):
+# zenoh-pico's in every policy, and another's where it is not the policy's `default`. A policy read by more than one ABI is declared at
 # one original's behaviour, and each other original's own build (its defconfig, its statement, the
 # session an ABI that stands in for it opens, `SessionPolicy::of_original`) has its own.
 ORIGINAL_DEFAULT_KEY = "original_default"
@@ -3615,8 +3581,8 @@ def wire_code_problems(pid: str, pol: dict, choices: list) -> list[str]:
 
 def original_default_problems(pid: str, pol: dict, cap_abis: dict[str, list]) -> list[str]:
     """What is wrong with a policy's `original_default`: a table of an original (`BASE_ABI`) to
-    the value its own build gives the policy, one of the policy's values and not its `default`;
-    `on` of a carried policy only for an original whose ABI the capability reaches
+    the value its own build gives the policy, one of the policy's values, and zenoh's or zenoh-c's
+    not its `default` (zenoh-pico's is stated in every policy, `pico_statement_findings`); `on` of a carried policy only for an original whose ABI the capability reaches
     (`cap_abis`, each capability's `abis`)."""
     if ORIGINAL_DEFAULT_KEY not in pol:
         return []
@@ -3633,7 +3599,7 @@ def original_default_problems(pid: str, pol: dict, cap_abis: dict[str, list]) ->
                        f"original ({', '.join(BASE_ABI)})")
         elif value not in values:
             out.append(f"{where}: {original}'s value {value!r} is not one of its values")
-        elif value == pol.get("default"):
+        elif value == pol.get("default") and original != "zenoh-pico":
             out.append(f"{where}: {original}'s value is its `default`; state it only where "
                        f"{original}'s own build differs")
         elif ("capability" in pol and value == "on"
@@ -4006,9 +3972,9 @@ def drop_in_features(decl: dict, text: str) -> str:
 
 
 def drop_in_forms(decl: dict, table: dict) -> list[tuple[str, str]]:
-    """Every build of the zenoh-c drop-in a program's header can select, on each engine of the ABI:
-    for each set of the zenoh-c macros a row names, the features `drop_in_arm` and
-    `drop_in_capabilities` add for a header that states exactly that set, over that engine's
+    """Every build of the zenoh-c drop-in a program's header can select, on the ABI's engine: for
+    each set of the zenoh-c macros a row names, the features `drop_in_arm` and
+    `drop_in_capabilities` add for a header that states exactly that set, over the engine's
     default (`default_on_engine`, `table` the manifest's `[features]`). Each as its name, the
     engine and what the header added, and its cargo arguments, once per distinct build: what a lane
     compiles so no combination a header turns on first meets the compiler in an installed
@@ -4017,7 +3983,7 @@ def drop_in_forms(decl: dict, table: dict) -> list[tuple[str, str]]:
                      if row.get("original") == "zenoh-c" and "macro" in row})
     out: list[tuple[str, str]] = []
     seen: set[str] = set()
-    for engine in C_ENGINE_FEATURES:
+    for engine in C_ENGINES:
         base = default_on_engine(table, engine)
         for subset in range(1 << len(macros)):
             text = "".join(f"#define {m}\n" for i, m in enumerate(macros) if subset >> i & 1)
@@ -4142,7 +4108,7 @@ def features_for(decl: dict, abi: str, on: set[str]) -> list[str]:
                               f"on: its code is built only beside one of them, so alone it builds "
                               f"nothing; turn one on with it ({ways})")
     mine = [cid for cid in decl["order"] if abi in decl["caps"][cid]["abis"] and cid in have]
-    return list(decl["base"][abi]) + engine_of(decl, abi, have) + mine
+    return list(decl["base"][abi]) + mine
 
 
 def engine_provided(decl: dict, on: set[str]) -> set[str]:
@@ -4180,8 +4146,8 @@ def cargo_args_of(feats: list[str]) -> str:
     return "--no-default-features" + (f" --features {','.join(feats)}" if feats else "")
 
 
-#: The feature of the pico base that names its engine, the cooperative one on the host's own calls
-#: without `std` (docs/c-abi-engine-and-memory.md, E1), the pico ABI's one engine.
+#: The feature of the pico and the zenoh-c base that names their engine, the cooperative one on the
+#: host's own calls (docs/c-abi-engine-and-memory.md, E1), each ABI's one engine.
 BASE_ENGINE_FEATURE = "os-host"
 
 
@@ -4249,32 +4215,18 @@ def _with_axis_features(decl: dict, abi: str, kconf, feats: list[str]) -> list[s
     return feats
 
 
-#: The engines of the zenoh-c ABI and the feature of wz-capi-c that names each: a build names one,
-#: and the manifest's default names the tokio one.
-C_ENGINE_FEATURES = {"tokio": "engine-tokio", "coop": BASE_ENGINE_FEATURE}
-
-
-def tokio_only_features(table: dict) -> set[str]:
-    """The features of the zenoh-c ABI's manifest (`table`, its `[features]`) that turn the tokio
-    engine on, that engine's own feature among them: what only the tokio engine runs, which a build on
-    the cooperative engine cannot name (crates/wz-capi-c/src/lib.rs refuses both engines in one).
-    The manifest's `default` is not one: it is a build, not a capability."""
-    tokio = C_ENGINE_FEATURES["tokio"]
-    return {f for f in table if f != "default" and tokio in enabled_features(table, [f])}
+#: The engines of the zenoh-c ABI, by the names a lane and a statement use: the cooperative one
+#: alone, whose feature is the base's (`BASE_ENGINE_FEATURE`), as the pico ABI's is.
+C_ENGINES = ("coop",)
 
 
 def default_on_engine(table: dict, engine: str) -> list[str]:
     """The features of the zenoh-c ABI's default build on `engine`, `table` the manifest's
-    `[features]`: the default as the manifest states it on the tokio engine; on the cooperative
-    engine, its feature first and then every feature of the default that does not turn the tokio
-    engine on, in the manifest's order. Raises PresetError for an engine the ABI has not."""
-    if engine not in C_ENGINE_FEATURES:
-        raise PresetError(f"`{engine}` is no engine of the zenoh-c ABI; one of {', '.join(C_ENGINE_FEATURES)}")
-    default = list(table.get("default", []))
-    if engine == "tokio":
-        return default
-    tokio_only = tokio_only_features(table)
-    return [C_ENGINE_FEATURES["coop"]] + [f for f in default if f not in tokio_only]
+    `[features]`: the engine's feature first and then the rest of the default, in the manifest's
+    order (`coop_features`). Raises PresetError for an engine the ABI has not."""
+    if engine not in C_ENGINES:
+        raise PresetError(f"`{engine}` is no engine of the zenoh-c ABI; one of {', '.join(C_ENGINES)}")
+    return coop_features(list(table.get("default", [])))
 
 
 def coop_features(feats: list[str]) -> list[str]:
@@ -5320,15 +5272,9 @@ def lane_forms_derived(decl: dict, arms_text: str, source: pathlib.Path = PICO_S
     a set that would hold no form is not one."""
     import z8_upstream_suite
 
-    coop = sorted(cid for cid, cap in decl["caps"].items() if "c" in cap.get("coop_only_abis", []))
     bundles = sorted(feature for feature in manifest_features(WZ_MANIFEST) if feature.startswith("domain-"))
     arms = pico_header_arms(arms_text)
     sets = {
-        "capi-c-coop": (
-            ("# The capabilities the c ABI carries on its cooperative engine alone (`coop_only_abis` in",
-             "# deploy/wz-config.toml), which C1ch builds on `os-host`."),
-            "the c ABI's capabilities on its cooperative engine alone",
-            {"coop-only": ",".join(coop)} if coop else {}),
         "pico-header-arms": (
             ("# wz's pico C library of each header arm of zenoh-pico: the features the config.h",
              "# zenoh-pico's CMake renders from the arm's options (scripts/lib/pico_header_arms.toml)",
@@ -5449,8 +5395,9 @@ def with_wz_features(decl: dict, enabled: set[str], rendered: str, platform: str
 
 
 def limit_build_values(decl: dict, env: dict[str, str]) -> dict[str, int]:
-    """Each limit's value in a cargo build run in `env`, as the build reads it
-    (`caps_generated.rs`): the `WZ_LIMIT_<ID>` the environment states, else the declared default.
+    """Each limit's value in a cargo build of the pico ABI run in `env`, as the build reads it
+    (`caps_generated.rs`): the `WZ_LIMIT_<ID>` the environment states, else what that build takes
+    with none stated (`built_limit_values`).
     A stated value that is not decimal digits, or that 64 bits do not hold, is a `ValueError`, as
     the build refuses it when it compiles: a header states no number its library was not built
     with."""
@@ -5458,13 +5405,13 @@ def limit_build_values(decl: dict, env: dict[str, str]) -> dict[str, int]:
     for lim in decl["limits"]:
         text = env.get(lim["kconfig"])
         if text is None:
-            values[lim["id"]] = lim["default"]
-        elif text.isascii() and text.isdigit() and int(text) < 1 << 64:
+            continue
+        if text.isascii() and text.isdigit() and int(text) < 1 << 64:
             values[lim["id"]] = int(text)
         else:
             raise ValueError(f"a WZ_LIMIT_* value is not a 64-bit decimal number "
                              f"({lim['kconfig']}={text})")
-    return values
+    return built_limit_values(decl["limits"], values, pico=True)
 
 
 def with_wz_limits(decl: dict, env: dict[str, str], rendered: str) -> str:
@@ -5731,6 +5678,51 @@ def rust_floor_asserts(lim: dict) -> list[str]:
     return out
 
 
+def rust_raised_fn() -> list[str]:
+    """The step a derived limit's unstated value is raised by, once for each of its sources."""
+    return [
+        "/// `value`, raised to `each` of `of` and `plus` more: what a derived limit the build states no",
+        "/// value of holds at the least.",
+        "const fn raised(value: usize, of: usize, each: usize, plus: usize) -> usize {",
+        "    let least = of.saturating_mul(each).saturating_add(plus);",
+        "    if value < least {",
+        "        least",
+        "    } else {",
+        "        value",
+        "    }",
+        "}",
+        "",
+    ]
+
+
+def rust_raised(lim: dict, default: object) -> list[str]:
+    """`<ID>_UNSTATED`, the value of a derived limit the build states none of: `default`, raised to the
+    floor the build's values of its sources make, as the resolver raises it (`derive_limits`)."""
+    rule = lim["derived"]
+    steps = [f"raised(value, {source}, {rule.get('each', 1)}, {rule['plus']})"
+             for source in derivation_sources(lim)]
+    return ([f"const {lim['id']}_UNSTATED: usize = {{", f"    let value = {default};"]
+            + [f"    let value = {step};" for step in steps[:-1]]
+            + [f"    {steps[-1]}", "};"])
+
+
+def rust_pico_or() -> list[str]:
+    """The default a limit with a pico preset is compiled with: the preset's value where the session
+    core serves the pico ABI alone (`PICO_LIMITS_CFG`), else the declared default."""
+    return [
+        "/// The default of a limit zenoh-pico bounds itself (`pico_preset`): that bound in a session core",
+        "/// that serves the pico ABI alone, as its Kconfig defaults to it, else the declared `own`.",
+        "const fn pico_or(pico: usize, own: usize) -> usize {",
+        f"    if cfg!({PICO_LIMITS_CFG}) {{",
+        "        pico",
+        "    } else {",
+        "        own",
+        "    }",
+        "}",
+        "",
+    ]
+
+
 def rust_zenoh_or() -> list[str]:
     """The default a limit that states `zenoh_build` or a zenoh preset is compiled with: the zenoh
     preset's value where the session core is built with `ZENOH_LIMITS_FEATURE`, else the declared
@@ -5824,10 +5816,15 @@ def emit_rust_limits(decl: dict) -> str:
         "",
     ]
     bare = no_os_defaults(decl["limits"])
+    presets = limit_presets(decl["limits"])
     if zenoh:
         out += rust_zenoh_or()
+    if presets:
+        out += rust_pico_or()
     if bare:
         out += rust_no_os_or()
+    if any("derived" in lim for lim in decl["limits"]):
+        out += rust_raised_fn()
     for lim in decl["limits"]:
         default: object = lim["default"]
         if lim["id"] in zenoh:
@@ -5836,8 +5833,13 @@ def emit_rust_limits(decl: dict) -> str:
             default = f"zenoh_or({zenoh[lim['id']]}, {lim['default']})"
         elif lim["id"] in bare:
             default = f"no_os_or({bare[lim['id']]}, {lim['default']})"
+        elif lim["id"] in presets:
+            default = f"pico_or({presets[lim['id']]}, {lim['default']})"
         elif "default_from" in lim:
             default = lim["default_from"]
+        if "derived" in lim:
+            out += rust_raised(lim, default)
+            default = f"{lim['id']}_UNSTATED"
         out += rust_limit_const(lim["id"], lim["kconfig"], default)
         reader = limit_reader_feature(lim)
         if reader:
@@ -6684,6 +6686,27 @@ def emit_rust_conformance_items(decl: dict) -> str:
                             for lid, value in zenoh_build_defaults(decl["limits"]).items()])
     out += [
         "",
+        "/// The name the session core states by whether it serves the pico ABI alone (`1`) or not (`0`),",
+        "/// as a crate that depends on it directly reads it.",
+        f"pub const PICO_LIMITS_STATED_BY: &str = {rust_word(PICO_LIMITS_STATED_BY)};",
+        "/// Each limit zenoh-pico bounds itself, whose default is that bound in such a core: its",
+        "/// environment name and that value.",
+    ]
+    out += rust_const_rows("pub const PICO_LIMITS: &[(&str, u64)] =",
+                           [[rust_word(by_id[lid]["kconfig"]), str(value)]
+                            for lid, value in limit_presets(decl["limits"]).items()])
+    out += [
+        "",
+        "/// Each limit derived from others, the environment names of those, and the `each` and `plus` of",
+        "/// its floor: with none stated it is at least the widest of them times `each`, plus `plus`.",
+    ]
+    out += rust_const_rows("pub const LIMIT_FLOORS: &[(&str, &[&str], u64, u64)] =",
+                           [[rust_word(lim["kconfig"]),
+                             rust_word_list([by_id[lid]["kconfig"] for lid in derivation_sources(lim)]),
+                             str(lim["derived"].get("each", 1)), str(lim["derived"]["plus"])]
+                            for lim in decl["limits"] if "derived" in lim])
+    out += [
+        "",
         "/// Each limit whose default is its own in a build for a platform with no operating system,",
         "/// as the session core compiles it on such a target: its environment name and that value.",
     ]
@@ -6727,10 +6750,7 @@ def emit_rust_conformance_items(decl: dict) -> str:
                             for original, value in own_defaults(pol).items()])
     out += ["",
             "/// The variable that forces the rule an allowance the build does not state follows.",
-            f"pub const POLICY_DOMAINS_ENV: &str = {rust_word(POLICY_DOMAINS_ENV)};",
-            "/// The feature that puts a zenoh-c build on the cooperative engine; a build without it",
-            "/// runs on the tokio one.",
-            f"pub const C_COOP_ENGINE_FEATURE: &str = {rust_word(C_ENGINE_FEATURES['coop'])};"]
+            f"pub const POLICY_DOMAINS_ENV: &str = {rust_word(POLICY_DOMAINS_ENV)};"]
     return "\n".join(out) + "\n"
 
 
@@ -6796,9 +6816,11 @@ def statement_vectors(decl: dict) -> list[dict]:
 
     every = sorted({name for abi in ABIS for name in names(abi)})
     for abi in ABIS:
-        # The value each policy runs at in this build when nothing is stated
-        # (`unstated_policy_value`): its engine's, else its original's own, else upstream's.
-        defaults = {**{lim["kconfig"]: str(lim["default"]) for lim in decl["limits"]},
+        # The value each limit and policy has in this build when nothing is stated
+        # (`built_limit_values`, `unstated_policy_value`): a policy's is its engine's, else its
+        # original's own, else upstream's.
+        unstated = built_limit_values(decl["limits"], {}, pico=abi == "pico")
+        defaults = {**{lim["kconfig"]: str(unstated[lim["id"]]) for lim in decl["limits"]},
                     **{pol["kconfig"]: unstated_policy_value(pol, abi, [], {})
                        for pol in decl["policies"]}}
         add("nothing stated", abi, [], {})
@@ -6807,24 +6829,34 @@ def statement_vectors(decl: dict) -> list[dict]:
         add("every limit and policy stated at its default", abi, [], defaults)
         for name in names(abi):
             add(f"{name} alone", abi, [name], {})
-    # The engine and the platform, read from the crates' features by the same rule on both sides
-    # (`statement_engine`, `statement_platform`): the pico crate's platform, and the zenoh-c
-    # crate's engine, the cooperative one where it names its feature and the tokio one otherwise.
+    # The platform, read from the crates' features by the same rule on both sides
+    # (`statement_platform`): the pico crate's platform.
     add("the zephyr platform", "pico", ["os-zephyr"], {})
-    add("the cooperative engine", "c", [C_ENGINE_FEATURES["coop"]], {})
     # The session core's statement that it was built for a zenoh preset, which the ABI crate's
-    # build script reads beside its own features: the zenoh-c ABI's cooperative engine, and the
-    # pico ABI in a graph that holds both; each limit stated over it keeps what is stated.
-    add("a session core built for a zenoh preset", "c", [C_ENGINE_FEATURES["coop"]],
+    # build script reads beside its own features: the zenoh-c ABI, and the pico ABI in a graph
+    # that holds both; each limit stated over it keeps what is stated.
+    add("a session core built for a zenoh preset", "c", [BASE_ENGINE_FEATURE],
         {ZENOH_LIMITS_STATED_BY: "1"})
     add("a session core built for a zenoh preset, in a graph with the pico ABI", "pico",
         ["os-host"], {ZENOH_LIMITS_STATED_BY: "1"})
+    # The session core's statement that it does not serve the pico ABI alone, in a graph that holds
+    # another original's: no limit is at its pico preset there. A derived limit with none stated
+    # holds what its sources make it hold.
+    add("a session core that serves another original's ABI beside the pico one", "pico", ["os-host"],
+        {PICO_LIMITS_STATED_BY: "0"})
     by_id = {lim["id"]: lim for lim in decl["limits"]}
+    for lim in decl["limits"]:
+        if "derived" in lim:
+            source = by_id[derivation_sources(lim)[-1]]
+            add(f"{source['id']} stated at its most, under {lim['id']} unstated", "pico", ["os-host"],
+                {source["kconfig"]: str(source["range"][1])})
     for lid, zenoh_value in zenoh_build_defaults(decl["limits"]).items():
         add(f"{lid} stated under zenoh's in a zenoh preset's build", "c", [],
             {ZENOH_LIMITS_STATED_BY: "1", by_id[lid]["kconfig"]: str(zenoh_value - 1)})
     refuse("a session core's statement in no word of it", "c", [], {ZENOH_LIMITS_STATED_BY: "2"},
            "neither `0` nor `1`")
+    refuse("a session core's statement of whom it serves in no word of it", "pico", [],
+           {PICO_LIMITS_STATED_BY: "2"}, "neither `0` nor `1`")
     for i, lim in enumerate(decl["limits"]):
         if lim["kind"] == "parameter" and lim["default"] == lim["range"][1]:
             add(f"{lim['id']} one below its default", ABIS[i % len(ABIS)], [],
@@ -7326,13 +7358,17 @@ def served_alone_rust(pols: list[dict]) -> list[str]:
 def rust_const_rows(head: str, rows: list[list[str]]) -> list[str]:
     """`<head> &[<rows>];`, a slice of tuples, as rustfmt lays it out: on one line when it fits; else
     the slice alone on the next line when its rows fit rustfmt's array width; else one row a line
-    (`rust_tuple_rows`)."""
+    (`rust_tuple_rows`), a single row's tuple opened on the line of the slice."""
     inner = ", ".join(f"({', '.join(row)})" for row in rows)
     one = f"{head} &[{inner}];"
     if len(inner) <= RUST_ARRAY_WIDTH and len(one) <= RUST_MAX_WIDTH:
         return [one]
     if len(inner) <= RUST_ARRAY_WIDTH and len(f"    &[{inner}];") <= RUST_MAX_WIDTH:
         return [head, f"    &[{inner}];"]
+    if len(rows) == 1:
+        # One row past a line: rustfmt opens the tuple where the slice opens.
+        opened, *elements, _ = (line[4:] for line in rust_tuple_rows(rows))
+        return [f"{head} &[{opened}"] + elements + [")];"]
     return [f"{head} &["] + rust_tuple_rows(rows) + ["];"]
 
 
@@ -7361,7 +7397,8 @@ def own_defaults(pol: dict) -> dict[str, str]:
     """The originals whose own build gives `pol` a value other than its declared default, and that
     value (`ORIGINAL_DEFAULT_KEY`), in the order of `BASE_ABI`."""
     own = pol.get(ORIGINAL_DEFAULT_KEY) or {}
-    return {original: own[original] for original in BASE_ABI if original in own}
+    return {original: own[original] for original in BASE_ABI
+            if own.get(original, pol["default"]) != pol["default"]}
 
 
 def rust_of_original_init(field: str, name: str) -> list[str]:
@@ -8688,7 +8725,7 @@ def package_features(manifest: pathlib.Path) -> dict:
 # The C library's source, whose refusal of a build without an engine names the engines it has.
 C_LIB_RS = ROOT / "crates" / "wz-capi-c" / "src" / "lib.rs"
 C_ENGINE_REFUSAL_RE = re.compile(
-    r'#\[cfg\(not\(any\(([^()]*)\)\)\)\]\s*compile_error!\(\s*"wz-capi-c: a build needs an engine')
+    r'#\[cfg\(not\(([^()]*)\)\)\]\s*compile_error!\(\s*"wz-capi-c: a build needs the engine')
 # A manifest line that depends on the C library, under its own name or renamed to it.
 C_DEPENDENCY_RE = re.compile(r'^\s*wz-capi-c\s*=|package\s*=\s*"wz-capi-c"', re.M)
 
@@ -8748,12 +8785,8 @@ def c_consumers() -> dict[str, dict]:
     return out
 
 
-def check_manifest(decl: dict, abi: str, feats: dict,
-                   names_only: set[str] | frozenset[str] = frozenset(),
-                   hands_nothing: set[str] | frozenset[str] = frozenset()) -> list[str]:
-    """The capability features of `abi`'s manifest (`feats`) against the declaration, rules 2 to 5;
-    `names_only` is what the core carries only the name of (`core_names_only`), and
-    `hands_nothing` what of it a forward hands nothing at all (`core_hands_nothing`)."""
+def check_manifest(decl: dict, abi: str, feats: dict) -> list[str]:
+    """The capability features of `abi`'s manifest (`feats`) against the declaration, rules 2 to 5."""
     out: list[str] = []
     caps = decl["caps"]
     mine = {cid for cid, c in caps.items() if abi in c["abis"]}
@@ -8769,29 +8802,19 @@ def check_manifest(decl: dict, abi: str, feats: dict,
                            f"which the declaration does not")
         elif edges != declared:
             out.append(f"{abi}: `{cid}` implies {sorted(edges)}, declared {sorted(declared)}")
-        # An ABI whose sessions run on the core's engine, the tokio one, hands each capability on
-        # to the core, weakly (`wz-capi-core?/<cid>`) or not; the pico ABI's engine is its own and
-        # hands nothing to the core. One the core carries only the name of has nothing to hand on.
+        # An ABI's sessions run on the cooperative engine (`statement_engine`), which takes nothing
+        # from the core: a forward to it (`wz-capi-core?/<cid>`) names the tokio engine and hands
+        # a build of the ABI nothing it runs.
         forwards = {f"wz-capi-core/{cid}", f"wz-capi-core?/{cid}"} & set(feats[cid])
-        coop_only = abi in caps[cid].get("coop_only_abis", [])
-        if (abi != "core" and statement_engine(abi) == "tokio" and cid not in names_only
-                and not coop_only and not forwards):
-            out.append(f"{abi}: `{cid}` does not forward wz-capi-core/{cid}")
-        if coop_only and forwards:
-            out.append(f"{abi}: `{cid}` forwards {sorted(forwards)[0]}, and the capability is carried "
-                       "on the cooperative engine alone (coop_only_abis): the forward hands the tokio "
-                       "engine a capability its build refuses")
-        # The converse: a forward of what the core carries only the name of is a line that names
-        # the tokio engine and hands it nothing, which the engine's exit removes.
-        if abi != "core" and cid in hands_nothing and forwards:
-            out.append(f"{abi}: `{cid}` forwards {sorted(forwards)[0]}, which hands the tokio "
-                       "engine nothing: the core carries only the capability's name")
+        if abi != "core" and statement_engine(abi) == "coop" and forwards:
+            out.append(f"{abi}: `{cid}` forwards {sorted(forwards)[0]}, and the ABI's sessions run "
+                       "on the cooperative engine, which takes nothing from the core")
     others = set(caps) - mine
     for cid in sorted(others & set(feats)):
         out.append(f"{abi}: has a feature `{cid}` the declaration does not give this ABI")
     default = set(feats.get("default", []))
     defaults = {cid for cid in mine if default_on(caps[cid], abi)}
-    want = set(decl["base"][abi]) | set(engine_of(decl, abi, defaults)) | defaults
+    want = set(decl["base"][abi]) | defaults
     if abi == "pico":
         want |= set(default_axis_features(decl))
     if default != want:
@@ -9173,12 +9196,14 @@ def resolved_limit(kconf, lim: dict) -> int:
 
 
 def resolved_limit_env(decl: dict, kconf) -> list[str]:
-    """`WZ_LIMIT_<NAME>=<value>` for every limit the configuration sets off its default; a limit
-    whose symbol the configuration gives no value states nothing."""
+    """`WZ_LIMIT_<NAME>=<value>` for every limit the configuration sets off its default, and for
+    every limit with a pico preset, whose default is not one in every build the configuration
+    names (`built_limit_values`); a limit whose symbol the configuration gives no value states
+    nothing."""
     out: list[str] = []
     for lim in decl["limits"]:
         value = resolved_limit(kconf, lim)
-        if value != lim["default"]:
+        if value != lim["default"] or "pico_preset" in lim:
             out.append(f"{lim['kconfig']}={value}")
     return out
 
@@ -9513,12 +9538,10 @@ STATEMENT_PLATFORM_FEATURES = (("os-zephyr", "zephyr"),)
 
 
 def statement_engine(abi: str, have: set[str] | frozenset[str] = frozenset()) -> str:
-    """The engine a build of `abi` with the features `have` runs its sessions on: the pico ABI's
-    one engine, the cooperative one (docs/capi-pico-on-coop-engine.md), whatever its features; for
-    the zenoh-c ABI the cooperative one where the build names its feature (`C_ENGINE_FEATURES`,
-    T6 of docs/design/tokio-engine-exit.md) and the tokio one otherwise; the tokio one for the
-    core."""
-    if abi == "pico" or (abi == "c" and C_ENGINE_FEATURES["coop"] in have):
+    """The engine a build of `abi` runs its sessions on: each C ABI's one engine, the cooperative
+    one (docs/capi-pico-on-coop-engine.md, docs/design/tokio-engine-exit.md T5), whatever its
+    features `have`; the tokio one for the core."""
+    if abi in ("pico", "c"):
         return "coop"
     return "tokio"
 
@@ -9549,7 +9572,7 @@ def conformance_statement(decl: dict, abi: str, features: list[str], limits: dic
     """The conformance statement of a build of `abi` whose cargo features are `features`.
 
     A capability is supported when its feature is in the list, so a list that a later step has
-    changed (the cooperative engine's, which leaves out what selects the tokio engine) states
+    changed (the cooperative engine's, which leaves out what it does not carry) states
     what that build has, not what its configuration asked for. Every capability the ABI exports
     is listed, supported or not, every layout switch of the ABI (`arm_switches`) on or off,
     every limit with its value and every policy with its value: a statement that left out what
@@ -9631,15 +9654,15 @@ def env_statement(decl: dict, abi: str, features: list[str], env: dict[str, str]
     limits = {lim["kconfig"]: lim for lim in decl["limits"]}
     policies = {pol["kconfig"]: pol for pol in decl["policies"]}
     allowances = {policy_allows_symbol(pol, value) for pol in decl["policies"] for value in policy_values(pol)}
-    unknown = sorted(set(env) - limits.keys() - policies.keys() - allowances - {ZENOH_LIMITS_STATED_BY})
+    core = {ZENOH_LIMITS_STATED_BY: "0", PICO_LIMITS_STATED_BY: "1" if abi == "pico" else "0"}
+    unknown = sorted(set(env) - limits.keys() - policies.keys() - allowances - core.keys())
     if unknown:
         raise ValueError(f"{', '.join(unknown)}: not a limit or policy the declaration reads")
-    zenoh_core = env.get(ZENOH_LIMITS_STATED_BY, "0")
-    if zenoh_core not in ("0", "1"):
-        raise ValueError(f"{ZENOH_LIMITS_STATED_BY} is neither `0` nor `1` ({zenoh_core})")
-    zenoh = zenoh_build_defaults(decl["limits"]) if zenoh_core == "1" else {}
     for name, text in env.items():
-        if name == ZENOH_LIMITS_STATED_BY:
+        if name in core:
+            if text not in ("0", "1"):
+                raise ValueError(f"{name} is neither `0` nor `1` ({text})")
+            core[name] = text
             continue
         if name in allowances and text not in ("on", "off"):
             raise ValueError(f"a WZ_POLICY_*_ALLOWS_* value is neither `on` nor `off` ({name}={text})")
@@ -9653,12 +9676,14 @@ def env_statement(decl: dict, abi: str, features: list[str], env: dict[str, str]
             raise ValueError(f"{name}={text} turns on what capability {carried} carries, which the "
                              "build does not have")
     # A platform other than the host is a target with no operating system, as for a policy's domain.
-    bare = no_os_defaults(decl["limits"]) if statement_platform(abi, set(features)) != "host" else {}
-    unstated = {lim["id"]: zenoh.get(lim["id"], bare.get(lim["id"], lim["default"]))
-                for lim in decl["limits"]}
     return conformance_statement(
         decl, abi, features,
-        {lim["id"]: int(env.get(lim["kconfig"], unstated[lim["id"]])) for lim in decl["limits"]},
+        built_limit_values(decl["limits"],
+                           {lim["id"]: int(env[lim["kconfig"]]) for lim in decl["limits"]
+                            if lim["kconfig"] in env},
+                           pico=core[PICO_LIMITS_STATED_BY] == "1",
+                           zenoh=core[ZENOH_LIMITS_STATED_BY] == "1",
+                           no_os=statement_platform(abi, set(features)) != "host"),
         {pol["id"]: (env[pol["kconfig"]] if pol["kconfig"] in env
                      else unstated_policy_value(pol, abi, features, env))
          for pol in decl["policies"]},
@@ -9922,11 +9947,8 @@ def default_build_findings(decl: dict, tables: dict[str, dict] | None = None) ->
     from its manifest when not given) against its original's defconfig resolved on the Kconfig tree,
     and, for the Kconfig's ABI, that defconfig against the tree's defaults alone. Each is compared as
     the conformance statement of its build says it: the features both turn on in the crate, and every
-    policy the build runs. A limit differs only where the pico ABI's defconfig holds a pico preset
-    (`LIMIT_PRESET_SWITCH`): the limits are the build environment's, so a cargo build that states
-    none holds the declared values. Needs the pinned kconfiglib."""
+    policy and limit the build runs. Needs the pinned kconfiglib."""
     out: list[str] = []
-    presets = limit_presets(decl["limits"])
     for abi in UPSTREAM_DEFAULT_ABIS:
         original = ORIGINAL_OF_ABI[abi]
         table = (tables or {}).get(abi) or manifest_features(MANIFESTS[abi])
@@ -9947,14 +9969,10 @@ def default_build_findings(decl: dict, tables: dict[str, dict] | None = None) ->
             if mine["value"] != theirs["value"]:
                 out.append(f"{where}: policy {mine['id']} runs {mine['value']} in the cargo default "
                            f"and {theirs['value']} from the defconfig")
-        held = presets if abi == KCONFIG_ABI and original == LIMIT_PRESET_ORIGINAL else {}
         for mine, theirs in zip(cargo["limits"], kconfig["limits"]):
-            lid = mine["id"]
-            want = held.get(lid, mine["value"])
-            if theirs["value"] != want:
-                out.append(f"{where}: limit {lid} is {theirs['value']} from the defconfig, and "
-                           f"{'its pico preset is' if lid in held else 'the cargo default holds'} "
-                           f"{want}")
+            if mine["value"] != theirs["value"]:
+                out.append(f"{where}: limit {mine['id']} is {mine['value']} in the cargo default and "
+                           f"{theirs['value']} from the defconfig")
     plain = resolved_build(decl, KCONFIG_ABI, resolve([]))
     own = resolved_build(decl, KCONFIG_ABI, resolve([], original=kconfig_original()))
     if plain != own:
@@ -10049,6 +10067,7 @@ def cmd_check() -> int:
     if "kconfig-policies" not in files and KCONFIG_POLICIES.exists():
         findings.append(f"{KCONFIG_POLICIES.relative_to(ROOT)} exists, but the declaration has no "
                         "policy: remove it")
+    findings += pico_statement_findings(decl)
     findings += check_policy_reads(CRATES_ROOT)
     for image in decl["images"]:
         findings += image_route_findings(decl, image, image_policy_env(decl, image))
@@ -10073,19 +10092,13 @@ def cmd_check() -> int:
     findings += release_test_door_findings(
         decl, {name: path.read_text(encoding="utf-8")
                for name, path in release_profiles.items() if path.is_file()})
-    try:
-        names_only = core_names_only(decl, manifest_features(MANIFESTS["core"]), core_sources())
-    except (KeyError, OSError) as exc:
-        print(f"  wz-config FAIL: core: {exc}", file=sys.stderr)
-        return 1
     for abi, path in MANIFESTS.items():
         try:
             feats = manifest_features(path)
         except (KeyError, OSError) as exc:
             print(f"  wz-config FAIL: {abi}: {exc}", file=sys.stderr)
             return 1
-        findings += check_manifest(decl, abi, feats, names_only,
-                                   core_hands_nothing(names_only, manifest_features(MANIFESTS["core"])))
+        findings += check_manifest(decl, abi, feats)
     try:
         c_engine_set = c_engines(C_LIB_RS.read_text(encoding="utf-8"))
         c_table = manifest_features(MANIFESTS["c"])
@@ -10569,13 +10582,12 @@ def cmd_selftest() -> int:
          "anchor": ZENOH_C_DROP_IN + "no-u", "carries": ["x"]},
         {"original": "zenoh-c", "macro": "Z_FEATURE_S", "anchor": ZENOH_C_DROP_IN + "s"},
     ]}
-    forms_table = {"default": ["engine-tokio", "a"], "engine-tokio": [], "a": [], "os-host": [],
+    forms_table = {"default": ["os-host", "a"], "a": [], "os-host": [],
                    "no-u": [], "s": [], "x": []}
     forms = dict(drop_in_forms(forms_decl, forms_table))
-    expect("the drop-in's forms are every set of the macros' states on each engine, each the "
-           "arm and what the switches carry over that engine's default",
-           len(forms) == 8
-           and forms["tokio.no-u"] == "--no-default-features --features engine-tokio,a,no-u"
+    expect("the drop-in's forms are every set of the macros' states on the ABI's engine, each the "
+           "arm and what the switches carry over the engine's default",
+           len(forms) == 4
            and forms["coop.x"] == "--no-default-features --features os-host,a,x"
            and forms["coop.no-u.s"] == "--no-default-features --features os-host,a,no-u,s"
            and forms["coop.s.x"] == "--no-default-features --features os-host,a,s,x")
@@ -10728,13 +10740,14 @@ def cmd_selftest() -> int:
     lim0 = decl["limits"][0]
     with_limits = with_wz_limits(decl, {lim0["kconfig"]: str(lim0["default"] + 1)},
                                  "#ifndef G\n#define G\n#endif /* G */\n")
+    built = built_limit_values(decl["limits"], {}, pico=True)
     expect("every limit is stated inside the guard, at the value its build reads",
            f"#define ZEXT_LIMIT_{lim0['id']} {lim0['default'] + 1}\n" in with_limits
-           and all(f"#define ZEXT_LIMIT_{lim['id']} {lim['default']}" in with_limits
+           and all(f"#define ZEXT_LIMIT_{lim['id']} {built[lim['id']]}" in with_limits
                    for lim in decl["limits"][1:])
            and with_limits.endswith("#endif /* G */\n"))
     expect("a limit whose 0 is no bound says so beside its value",
-           all((f"#define ZEXT_LIMIT_{lim['id']} {lim['default']} /* 0: no bound */\n" in with_limits)
+           all((f"#define ZEXT_LIMIT_{lim['id']} {built[lim['id']]} /* 0: no bound */\n" in with_limits)
                == bool(lim.get("zero_unbounded")) for lim in decl["limits"][1:]))
     expect("a limit past long long is written with the suffix that gives it a type",
            f"#define ZEXT_LIMIT_{lim0['id']} {1 << 63}ULL\n"
@@ -10816,6 +10829,14 @@ def cmd_selftest() -> int:
             expect(f"the header with no platform states {switch} as the build and {cid} by it alone",
                    f"#define {switch} 1\n" in bare and wz_feature_macro(cid) not in wz_feature_states(bare)
                    and cid in read_config(decl, bare))
+    # What that 0 says is so: the memory of matched keys is the subscriber table's and registry's of
+    # wz-session-core, which the pico library and its engine hold none of.
+    holders = re.compile(r"\bSubscriber(Table|Registry)\b")
+    expect("no source of the pico library or its engine names a table that keeps matched keys",
+           not any(holders.search(path.read_text(encoding="utf-8"))
+                   for crate in ("wz-capi-pico", "wz-capi-coop")
+                   for path in (ROOT / "crates" / crate / "src").rglob("*.rs"))
+           and holders.search((ROOT / "crates/wz-session-core/src/pubsub.rs").read_text(encoding="utf-8")) is not None)
     # A switch no wz header states (`header_unstated`): 0 in the header of every platform and of
     # none, its capability stated by its own macro and read back, while the size reference keeps
     # the switch on wherever zenoh-pico's port has it. The tls/ link's is one: at 1 a program
@@ -10921,6 +10942,8 @@ def cmd_selftest() -> int:
                ("Z_FEATURE_MULTI_THREAD" in flags_on) == ("multi-thread" in enabled)
                and ("Z_FEATURE_UNSTABLE_API" in flags_on) == ("unstable-api" in enabled)
                and "Z_FEATURE_UNSTABLE_API" in flags_on | flags_off)
+        expect(f"the header of the {label} build states no receive cache, as zenoh-pico's default",
+               "Z_FEATURE_RX_CACHE" in flags_off)
         if engine == "default" and not asked:
             # The default build is zenoh-pico's own default arm, which has neither
             # (`vendor/zenoh-pico/cmake/feature_config.cmake` @
@@ -10933,39 +10956,12 @@ def cmd_selftest() -> int:
         expect("a feature the pico crate lacks is refused", False)
     except KeyError:
         pass
-    # A build of no capability names its ABI's base alone, and for the zenoh-c ABI the engine
-    # `[engine]` chooses: the cooperative one without the router node, the tokio one with it.
-    expect("cargo args of nothing name the ABI's base and the engine without the router node",
+    # A build of no capability names its ABI's base alone, the ABI's one engine among it.
+    expect("cargo args of nothing name the ABI's base, its engine",
            cargo_args(decl, "c", set()) == "--no-default-features --features os-host")
-    expect("a build with the router node stays on the tokio engine, named first",
-           features_for(decl, "c", {"router-node"})[0] == "engine-tokio"
-           and "os-host" not in features_for(decl, "c", {"router-node"}))
-    expect("a pico build's engine is its base's, and [engine] names none for it",
-           engine_of(decl, "pico", set()) == [] and features_for(decl, "pico", set()) == ["os-host"])
-    expect("a declaration with no [engine] chooses nothing",
-           engine_of({"caps": {}}, "c", {"router-node"}) == [])
-
-    def engine_findings(engine: dict, base_c: list[str] | None = None) -> list[str]:
-        data = {"capability": [{"id": "router-node", "abis": ["core", "c"]},
-                               {"id": "peer", "abis": ["pico"]}],
-                "base": {"c": base_c or [], "pico": ["os-host"]}, "engine": engine}
-        return validate_engines(data)
-
-    rule = {"by": "router-node", "with": "engine-tokio", "without": "os-host"}
-    expect("the shipped [engine] rule validates", engine_findings({"c": rule}) == [])
-    expect("an ABI of one engine is refused in [engine]",
-           any("not an ABI of two engines" in f for f in engine_findings({"pico": rule})))
-    expect("a rule with a key of its own is refused",
-           any("and nothing else" in f for f in engine_findings({"c": {**rule, "else": "x"}})))
-    expect("a rule that chooses by what is no capability of the ABI is refused",
-           any("no capability of it" in f for f in engine_findings({"c": {**rule, "by": "peer"}})))
-    expect("a rule whose two engines are one is refused",
-           any("not its two engines" in f
-               for f in engine_findings({"c": {**rule, "without": "engine-tokio"}})))
-    expect("a rule that names what is not an engine is refused",
-           any("not its two engines" in f for f in engine_findings({"c": {**rule, "with": "peer"}})))
-    expect("a base that names an engine beside [engine] is refused",
-           any("names an engine" in f for f in engine_findings({"c": rule}, ["engine-tokio"])))
+    expect("a build with the router node runs on the ABI's one engine, named first",
+           features_for(decl, "c", {"router-node"})[0] == "os-host"
+           and features_for(decl, "pico", set()) == ["os-host"])
     expect("cargo args name the base then the closure",
            cargo_args(decl, "pico", {"peer", "scout"}).endswith("os-host,link-udp,scout,peer")
            and cargo_args(decl, "pico", {"peer"}).endswith("os-host,peer"))
@@ -11008,29 +11004,7 @@ def cmd_selftest() -> int:
            all(f"config {c['kconfig']}\n" in kconfig for c in caps.values()))
     # The manifest check must be able to fail: a manifest that loses an edge, or gains a feature.
     good = manifest_features(MANIFESTS["pico"])
-    names_only = core_names_only(decl, manifest_features(MANIFESTS["core"]), core_sources())
-    expect("the shipped pico manifest passes", check_manifest(decl, "pico", good, names_only) == [])
-    # The core carries only a name when its feature names no more than capabilities and no source
-    # of it reads the feature: a dependency, or a cfg that reads it, is something to hand on.
-    expect("the core carries only the name of a capability with no code and no reader",
-           core_names_only({"caps": {"a": {}, "b": {}, "c": {}, "d": {}, "e": {}}},
-                           {"a": [], "b": ["dep:x"], "c": [], "d": ["a"], "e": ["runtime-x"],
-                            "not-a-capability": []},
-                           {"crates/k/src/x.rs": '#[cfg(feature = "c")]'}) == {"a", "d"})
-    expect("a core feature that turns on only its own policy's carrier carries no more than the "
-           "name, and one that turns on another capability's carrier carries more",
-           core_names_only({"caps": {"a": {}, "b": {}},
-                            "policies": [{"id": "p", "capability": "a", "kconfig": "P"},
-                                         {"id": "q", "capability": "b", "kconfig": "Q"}]},
-                           {"a": [f"{SESSION_CORE}/{carrier_feature({'id': 'p', 'capability': 'a'})}"],
-                            "b": [f"{SESSION_CORE}/{carrier_feature({'id': 'p', 'capability': 'a'})}"]},
-                           {}) == {"a"})
-    expect("the c ABI hands the tokio engine none of the policies that engine runs whatever is "
-           "named: their core features turn on the carrier alone",
-           {"listen-in-background", "accept-pending-close", "link-admission", "concurrent-reads",
-            "tls-material-at-link"} <= names_only)
-    expect("the core carries code of query and none of the formatted panic report",
-           "query" not in names_only and "panic-report-formatted" in names_only)
+    expect("the shipped pico manifest passes", check_manifest(decl, "pico", good) == [])
     # The cooperative list is the arm's with its engine named first, each feature once: the raw
     # Ethernet group and the multicast group it implies stay, and so does gossip.
     arm = features_for(decl, "pico", {"peer", "query", "raweth-transport", "gossip"})
@@ -11237,16 +11211,16 @@ def cmd_selftest() -> int:
                 bad_arms = str(exc)
             # Red if a declaration a lane would read wrong is taken.
             expect(f"{what} in the declaration of the arms is refused", bool(bad_arms))
-        no_coop = {**decl, "caps": {cid: {**cap, "coop_only_abis": []} for cid, cap in decl["caps"].items()}}
         # Red if a set with no form is written, which a lane would read as nothing to build.
-        expect("a derived set with no form is left out", "capi-c-coop" not in lane_forms_derived(no_coop, arms_text))
+        expect("a derived set with no form is left out",
+               "pico-header-arms" not in lane_forms_derived(decl, "\n"))
         import row_table
 
         emitted = row_table.parse(emit_lane_forms(decl))
         # Red if the derived file is not a table of lane forms that holds every derived set.
         expect("the derived forms are a table of lane forms with each set",
                set(row_table.grouped(emitted, "forms"))
-               == {"capi-c-coop", "pico-header-arms", "wz-domain-bundles", "zenoh-examples"})
+               == {"pico-header-arms", "wz-domain-bundles", "zenoh-examples"})
         # Red if the row C1cn builds names other features than the build its environment is
         # resolved and judged for (`stand_in_builds`).
         expect("the form of the family's zenoh on the cooperative engine is the stand-in build judged here",
@@ -11382,15 +11356,10 @@ def cmd_selftest() -> int:
            and conformance_statement(decl, "c", ["os-zephyr"], defaults,
                                      upstream, {})["platform"] == "host")
     c_coop = env_statement(decl, "c", ["os-host"], {}, {})
-    c_tokio = env_statement(decl, "c", [], {}, {})
-    c_router = env_statement(decl, "c", ["engine-tokio", "router-node"], {}, {})
-    expect("a zenoh-c build states the engine its features put it on: the cooperative one with "
-           "os-host, the tokio one without, a router's among them, and the engine alone moves "
-           "the digest and no policy",
-           c_coop["engine"] == "coop" and c_tokio["engine"] == "tokio"
-           and c_router["engine"] == "tokio"
-           and c_coop["digest"] != c_tokio["digest"]
-           and c_coop["policies"] == c_tokio["policies"])
+    c_router = env_statement(decl, "c", ["os-host", "router-node"], {}, {})
+    expect("a zenoh-c build states its one engine, the cooperative one, a router's among them",
+           c_coop["engine"] == "coop" and c_router["engine"] == "coop"
+           and env_statement(decl, "c", [], {}, {})["engine"] == "coop")
     # The zenoh-c drop-in (decision C15, step 15c): the arm its header selects is in the statement
     # and in the digest, and nothing else of the header is read.
     c_arm = arm_switches(decl, "c")
@@ -11519,8 +11488,6 @@ def cmd_selftest() -> int:
                    for abi, case, twin in twins + carried_twins))
     expect("the zephyr platform states a build of its own",
            by_case[("pico", "nothing stated")] != by_case[("pico", "the zephyr platform")])
-    expect("the zenoh-c ABI's cooperative engine states a build of its own",
-           by_case[("c", "nothing stated")] != by_case[("c", "the cooperative engine")])
     expect("a statement's digest does not count the catalogue's defaults beside the values",
            statement_digest({**stated, "limits": [{**x, "default": 0} for x in stated["limits"]]})
            == stated["digest"])
@@ -11589,99 +11556,47 @@ def cmd_selftest() -> int:
     lost = dict(good)
     lost["gossip"] = [x for x in good["gossip"] if x != "peer"]
     expect("a manifest that forgets gossip -> peer is a finding",
-           any("gossip" in f for f in check_manifest(decl, "pico", lost, names_only)))
+           any("gossip" in f for f in check_manifest(decl, "pico", lost)))
     coupled = dict(good)
     coupled["peer"] = [*good["peer"], "scout"]
     expect("a manifest whose peer brings the scout back is a finding",
-           any("peer" in f for f in check_manifest(decl, "pico", coupled, names_only)))
+           any("peer" in f for f in check_manifest(decl, "pico", coupled)))
     extra = dict(good)
     extra["group"] = ["wz-capi-core/group"]
     expect("a feature the ABI does not have is a finding",
-           any("group" in f for f in check_manifest(decl, "pico", extra, names_only)))
+           any("group" in f for f in check_manifest(decl, "pico", extra)))
     expect("the pico default names what the default option of each global axis names, and a "
            "default without it is a finding",
            default_axis_features(decl) == ["tables-on-use"]
            and "tables-on-use" in good["default"]
            and any("default is" in f for f in check_manifest(
-               decl, "pico", {**good, "default": [x for x in good["default"] if x != "tables-on-use"]},
-               names_only)))
+               decl, "pico", {**good, "default": [x for x in good["default"] if x != "tables-on-use"]})))
     c_good = manifest_features(MANIFESTS["c"])
-    nofwd = dict(c_good)
-    nofwd["query"] = [x for x in c_good["query"] if not x.startswith("wz-capi-core")]
-    expect("a missing forward to the core is a finding of an ABI on the core's engine",
-           check_manifest(decl, "c", c_good, names_only) == []
-           and check_manifest(decl, "c", nofwd, names_only)
-           == ["c: `query` does not forward wz-capi-core/query"])
-    # A capability the zenoh-c ABI carries on its cooperative engine alone (`coop_only_abis`).
-    lone = {"id": "lone", "abis": ["core", "c"], "implies": [], "default": "off",
-            "coop_only_abis": ["c"]}
-    lone_decl = {"caps": {"lone": lone}, "base": {"c": ["engine-tokio"]}}
-    lone_feats = {"default": ["engine-tokio"], "lone": ["wz-capi-coop?/lone"]}
-    expect("a capability carried on the cooperative engine alone needs no forward to the core, and "
-           "CONTROL: one that is not needs it",
-           check_manifest(lone_decl, "c", lone_feats) == []
-           and check_manifest({"caps": {"lone": {**lone, "coop_only_abis": []}},
-                               "base": {"c": ["engine-tokio"]}}, "c", lone_feats)
-           == ["c: `lone` does not forward wz-capi-core/lone"])
-    expect("a capability carried on the cooperative engine alone that forwards to the core is refused",
-           check_manifest(lone_decl, "c",
-                          {**lone_feats, "lone": ["wz-capi-coop?/lone", "wz-capi-core?/lone"]})
-           == ["c: `lone` forwards wz-capi-core?/lone, and the capability is carried on the "
-               "cooperative engine alone (coop_only_abis): the forward hands the tokio engine a "
-               "capability its build refuses"])
-    refusing = ('#[cfg(all(feature = "lone", feature = "engine-tokio"))]\n'
-                'compile_error!("wz-capi-c: `lone` is the cooperative engine\'s");\n')
-    expect("a capability carried on the cooperative engine alone whose crate refuses it on the tokio "
-           "engine by name passes",
-           coop_only_findings(lone, {"c": refusing}) == [])
-    expect("a capability carried on the cooperative engine alone whose crate does not refuse it on the "
-           "tokio engine by name is refused, and so is a refusal of the other engine",
-           coop_only_findings(lone, {"c": ""}) == [
-               "lone: coop_only_abis names `c`, and its crate's root refuses no build of `lone` on "
-               "the tokio engine (`engine-tokio`) by name"]
-           and coop_only_findings(lone, {"c": refusing.replace(
-               'feature = "engine-tokio"', 'not(feature = "engine-tokio")')}) != [])
-    expect("coop_only_abis naming an ABI of one engine, or one that does not export the capability, "
-           "is refused",
-           coop_only_findings({**lone, "coop_only_abis": ["pico"]}, {}) != []
-           and coop_only_findings({**lone, "abis": ["core", "pico"]}, {"c": refusing}) != [])
-    toy = {"default": ["engine-tokio", "a", "b", "c"], "engine-tokio": [], "os-host": [],
-           "a": [], "b": ["engine-tokio"], "c": ["b"], "d": ["dep:x", "x?/engine-tokio"]}
-    expect("a feature that turns the tokio engine on, itself or through another, is tokio's alone, and "
-           "one that names only a dependency's feature of that name is not",
-           tokio_only_features(toy) == {"engine-tokio", "b", "c"})
-    expect("the default on the cooperative engine is os-host and the default's features the tokio "
-           "engine does not hold, in order; on the tokio engine it is the default as stated",
-           default_on_engine(toy, "coop") == ["os-host", "a"]
-           and default_on_engine(toy, "tokio") == ["engine-tokio", "a", "b", "c"])
+    fwd = dict(c_good)
+    fwd["query"] = c_good["query"] + ["wz-capi-core?/query"]
+    expect("an ABI on the cooperative engine forwards nothing to the core: the shipped c manifest "
+           "names no forward, and one that forwards a capability is a finding",
+           check_manifest(decl, "c", c_good) == []
+           and check_manifest(decl, "c", fwd)
+           == ["c: `query` forwards wz-capi-core?/query, and the ABI's sessions run on the "
+               "cooperative engine, which takes nothing from the core"])
+    toy = {"default": ["a", "os-host", "b"], "os-host": [], "a": [], "b": []}
+    expect("the zenoh-c ABI's default on its engine names os-host first and the rest of the "
+           "default in order",
+           default_on_engine(toy, "coop") == ["os-host", "a", "b"])
     try:
-        default_on_engine(toy, "async-std")
+        default_on_engine(toy, "tokio")
         refused_engine = False
     except PresetError:
         refused_engine = True
-    expect("an engine the zenoh-c ABI has not is refused", refused_engine)
+    expect("an engine the zenoh-c ABI has not is refused, the tokio one among them", refused_engine)
     c_coop = default_on_engine(c_good, "coop")
-    expect("the zenoh-c ABI's default on the cooperative engine names os-host first, nothing that "
-           "turns the tokio engine on, and the default's roles beside it, the router among them",
-           c_coop[0] == "os-host" and not set(c_coop) & tokio_only_features(c_good)
-           and {"peer", "query", "queryable", "liveliness", "router-node"} <= set(c_coop)
-           and "engine-tokio" not in enabled_features(c_good, ["router-node"]))
-    hands_nothing = core_hands_nothing(names_only, manifest_features(MANIFESTS["core"]))
-    fwd = dict(c_good)
-    fwd["config-verdict"] = c_good["config-verdict"] + ["wz-capi-core?/config-verdict"]
-    expect("a forward to the core of a capability it carries only the name of is a finding, and the "
-           "shipped c manifest has none",
-           check_manifest(decl, "c", c_good, names_only, hands_nothing) == []
-           and check_manifest(decl, "c", fwd, names_only, hands_nothing)
-           == ["c: `config-verdict` forwards wz-capi-core?/config-verdict, which hands the tokio "
-               "engine nothing: the core carries only the capability's name"])
-    expect("a forward of a name that implies a capability with code, however far down, hands that "
-           "code on and is kept",
-           core_hands_nothing({"a", "b", "d"}, {"a": ["b"], "b": ["c"], "c": ["dep:x"], "d": ["e/f"]})
-           == {"d"}
-           and core_hands_nothing({"a", "b"}, {"a": ["b"], "b": []}) == {"a", "b"})
-    toy_c = {"default": ["x"], "x": [], "engine-tokio": [], "os-host": [], "bundle": ["os-host"]}
-    engines = {"engine-tokio", "os-host"}
+    expect("the zenoh-c ABI's default on its engine names os-host first and the default's roles "
+           "beside it, the router among them",
+           c_coop[0] == "os-host" and len(c_coop) == len(set(c_coop))
+           and {"peer", "query", "queryable", "liveliness", "router-node"} <= set(c_coop))
+    toy_c = {"default": ["x"], "x": [], "os-host": [], "bundle": ["os-host"]}
+    engines = {"os-host"}
 
     def consumer(dep: dict, features: dict) -> dict:
         return {"name": "user", "features": features, "dependencies": [
@@ -11691,33 +11606,29 @@ def cmd_selftest() -> int:
     expect("a consumer that builds the C library with no engine is found, by its line or by the "
            "feature that turns an optional dependency on",
            c_engine_consumer_findings("u/Cargo.toml", consumer({"features": ["x"]}, {}), toy_c, engines)
-           == ["u/Cargo.toml: user builds wz-capi-c by its default with no engine (engine-tokio or "
-               "os-host), which the library refuses"]
+           == ["u/Cargo.toml: user builds wz-capi-c by its default with no engine (os-host), "
+               "which the library refuses"]
            and c_engine_consumer_findings(
                "u/Cargo.toml", consumer({"optional": True}, {"c": ["dep:wz-capi-c", "wz-capi-c/x"]}),
                toy_c, engines)
-           == ["u/Cargo.toml: user builds wz-capi-c by feature `c` with no engine (engine-tokio or "
-               "os-host), which the library refuses"])
+           == ["u/Cargo.toml: user builds wz-capi-c by feature `c` with no engine (os-host), "
+               "which the library refuses"])
     expect("an engine named on the line, through a library feature that implies one, by the "
            "consumer's default, or by the feature that turns the dependency on is enough",
            not c_engine_consumer_findings("u", consumer({"features": ["os-host"]}, {}), toy_c, engines)
            and not c_engine_consumer_findings("u", consumer({"features": ["bundle"]}, {}), toy_c, engines)
            and not c_engine_consumer_findings(
-               "u", consumer({}, {"default": ["e"], "e": ["wz-capi-c/engine-tokio"]}), toy_c, engines)
+               "u", consumer({}, {"default": ["e"], "e": ["wz-capi-c/os-host"]}), toy_c, engines)
            and not c_engine_consumer_findings(
                "u", consumer({"optional": True, "rename": "capi"},
                              {"c": ["dep:capi", "d"], "d": ["capi?/os-host"]}), toy_c, engines))
     expect("the C library's engines are read from its refusal of a build without one, and every "
            "tracked consumer of it names one",
-           c_engines(C_LIB_RS.read_text(encoding="utf-8")) == {"engine-tokio", "os-host"}
+           c_engines(C_LIB_RS.read_text(encoding="utf-8")) == {"os-host"}
            and "crates/wz-fuzz/Cargo.toml" in c_consumers()
            and [f for rel, package in c_consumers().items()
                 for f in c_engine_consumer_findings(rel, package, c_good,
                                                     c_engines(C_LIB_RS.read_text(encoding="utf-8")))] == [])
-    expect("a missing forward to a core that carries only the name is none, and the pico ABI "
-           "hands nothing to the core",
-           check_manifest(decl, "c", nofwd, names_only | {"query"}) == []
-           and not any("wz-capi-core" in x for xs in good.values() for x in xs))
     # The Kconfig path reaches the very builds the size gate grades: a config whose only
     # capability is the pico ABI's tcp/ link derives the features of `pico-client`, one that
     # selects nothing those of `capic-client`, whose zenoh-c opens tcp/ in every build, and one
@@ -11849,6 +11760,27 @@ def cmd_selftest() -> int:
            "\tdefault 1000\n" in derived_kconfig
            and "At least the widest of BATCH_A and BATCH_B plus 2" in derived_kconfig)
     derived_rust = emit_rust_limits({"limits": derived_limits})
+    expect("a limit with a pico preset is compiled at it in a core that serves the pico ABI alone, "
+           "and a derived one is raised to the floor of each of its sources",
+           'limit(option_env!("WZ_LIMIT_BATCH_A"), pico_or(8, 20))' in derived_rust
+           and f"    if cfg!({PICO_LIMITS_CFG}) {{\n        pico\n" in derived_rust
+           and "const QUEUE_UNSTATED: usize = {\n    let value = pico_or(12, 1000);\n"
+           "    let value = raised(value, BATCH_A, 1, 2);\n    raised(value, BATCH_B, 1, 2)\n};\n"
+           in derived_rust
+           and "pico_or" not in emit_rust_limits(sdecl) and "raised" not in emit_rust_limits(sdecl))
+    expect("a build's values take the preset in the pico ABI's alone, keep what it states, and "
+           "raise a derived one with none stated",
+           built_limit_values(derived_limits, {}) == {"BATCH_A": 20, "BATCH_B": 10, "QUEUE": 1000}
+           and built_limit_values(derived_limits, {}, pico=True)
+           == {"BATCH_A": 8, "BATCH_B": 10, "QUEUE": 12}
+           and built_limit_values(derived_limits, {"BATCH_B": 90}, pico=True)["QUEUE"] == 92
+           and built_limit_values(derived_limits, {"BATCH_B": 90, "QUEUE": 40}, pico=True)["QUEUE"] == 40)
+    expect("a pico preset beside another default of the limit is refused",
+           all(any(f"beside `{key}`" in p for p in validate_limit_presets(
+               {"limit": [{**batch_a, **other}], "upstream_switch": []}))
+               for key, other in (("no_os", {"no_os": {"value": 2, "reason": "r"}}),
+                                  ("read_by", {"read_by": "query"}),
+                                  ("upstream.zenoh_build", {"upstream": {"zenoh_build": "default"}}))))
     expect("a derived limit under any of what it is derived from plus its plus does not compile",
            all(f"const _: () = assert!(\n    QUEUE >= {s}.saturating_add(2),\n" in derived_rust
                for s in ("BATCH_A", "BATCH_B"))
@@ -11909,10 +11841,11 @@ def cmd_selftest() -> int:
     per_rust = emit_rust_limits({"limits": per_limits})
     # Red if the assert is left out, or a build stating the source past its default is read alike.
     expect("a limit derived per another under that one times its each, plus its plus, does not "
-           "compile, and its default is the declared one",
+           "compile where stated, and its default is the declared one raised to that",
            "const _: () = assert!(\n    POOL >= HELD.saturating_mul(2).saturating_add(16),\n"
            in per_rust
-           and 'pub(super) const POOL: usize = limit(option_env!("WZ_LIMIT_POOL"), 24);' in per_rust)
+           and "const POOL_UNSTATED: usize = {\n    let value = 24;\n    raised(value, HELD, 2, 16)\n};\n"
+           'pub(super) const POOL: usize = limit(option_env!("WZ_LIMIT_POOL"), POOL_UNSTATED);' in per_rust)
     expect("a limit derived per another states its floor in its Kconfig help",
            "At least HELD times 2 plus 16" in emit_kconfig_limits({"limits": per_limits}))
     expect("its domain's least is the floor at the build's value of what it is derived per",
@@ -12180,6 +12113,48 @@ Close early.
            validate_decl(with_own(with_policy, "wire-mode", {"zenoh-pico": "off"})) == [])
     expect("an original's own value that is the policy's default is refused",
            own_refused("wire-mode", {"zenoh-c": "os-default"}, "zenoh-c's value is its `default`"))
+    expect("zenoh-pico's own value is stated where it is the default too, and gives no original a value "
+           "of its own",
+           validate_decl(with_own(with_policy, "wire-mode", {"zenoh-pico": "os-default"})) == []
+           and own_defaults({"default": "os-default", ORIGINAL_DEFAULT_KEY: {"zenoh-pico": "os-default"}}) == {}
+           and own_defaults({"default": "os-default", ORIGINAL_DEFAULT_KEY: {"zenoh-pico": "off"}})
+           == {"zenoh-pico": "off"})
+    # Every default says what zenoh-pico's is.
+    declared = load_decl()
+
+    def said_of_pico(**change: list) -> list[str]:
+        return pico_statement_findings({**declared, **change})
+
+    def without(rows: list[dict], key: str, at: int) -> list[dict]:
+        return [{k: v for k, v in row.items() if i != at or k != key} for i, row in enumerate(rows)]
+
+    pols, lims = declared["policies"], declared["limits"]
+    bounded = next(i for i, lim in enumerate(lims) if "pico" in lim)
+    preset_at = next(i for i, lim in enumerate(lims) if "pico_preset" in lim)
+    anchored_at = next(i for i, lim in enumerate(lims) if lim["id"] in {lid for _, lid in limit_rows(declared)})
+    none_said = {"bound": "none", "reason": "zenoh-pico has none."}
+    expect("every policy and limit of the declaration says what zenoh-pico's is", said_of_pico() == [])
+    expect("a new policy that says nothing of zenoh-pico is a finding",
+           any(f.startswith(f"policy `{pols[0]['id']}`") for f in
+               said_of_pico(policies=without(pols, ORIGINAL_DEFAULT_KEY, 0)))
+           and len(said_of_pico(policies=[{**pols[0], ORIGINAL_DEFAULT_KEY: {"zenoh": "on"}}])) == 1)
+    expect("a new limit that says nothing of zenoh-pico is a finding",
+           any(f.startswith(f"limit `{lims[bounded]['id']}`: it does not say") for f in
+               said_of_pico(limits=without(lims, "pico", bounded)))
+           and any(f.startswith(f"limit `{lims[preset_at]['id']}`: it does not say") for f in
+                   said_of_pico(limits=without(lims, "pico_preset", preset_at))))
+    expect("a limit that says it twice is a finding",
+           all(any(f.startswith(f"limit `{lims[at]['id']}`: ") and f.endswith("state it once") for f in
+                   said_of_pico(limits=[{**lim, "pico": none_said} if i == at else lim
+                                        for i, lim in enumerate(lims)]))
+               for at in (preset_at, anchored_at)))
+    expect("a limit's `pico` has its bound and a reason, and cites the line where it is zenoh-pico's",
+           limit_pico_problems("L", {"pico": none_said}) == []
+           and limit_pico_problems("L", {}) == []
+           and limit_pico_problems("L", {"pico": {"bound": "same", "reason": "`vendor/zenoh-pico/a.h` @ `#define A 1`"}}) == []
+           and all(limit_pico_problems("L", {"pico": stated}) != [] for stated in (
+               "none", {"bound": "none"}, {**none_said, "value": 1}, {**none_said, "bound": "most"},
+               {**none_said, "reason": " "}, {**none_said, "bound": "same"})))
     expect("an original's own value that is no value of the policy is refused",
            own_refused("wire-mode", {"zenoh-pico": "loud"},
                        "zenoh-pico's value 'loud' is not one of its values"))
@@ -14689,10 +14664,16 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                        f"catalog: {decl['catalog_version']}", "catalog: 0"))], "catalogue"))
             first = preset(d, "first.conf", "CONFIG_WZ_LIMIT_MAX_TASKS=4\n")
             later = preset(d, "later.conf", "CONFIG_WZ_LIMIT_MAX_TASKS=6\n")
+            # A limit with a pico preset is stated at its default too: the pico ABI's build
+            # would take the preset with nothing stated.
+            bounded = {lim["kconfig"]: str(lim["default"]) for lim in decl["limits"]
+                       if "pico_preset" in lim}
             expect("a limit set off its default reaches the environment",
-                   resolved_limit_env(decl, resolve([first])) == ["WZ_LIMIT_MAX_TASKS=4"])
+                   env_of_lines(resolved_limit_env(decl, resolve([first])))
+                   == {**bounded, "WZ_LIMIT_MAX_TASKS": "4"})
             expect("a later preset overrides an earlier one",
-                   resolved_limit_env(decl, resolve([first, later])) == ["WZ_LIMIT_MAX_TASKS=6"])
+                   env_of_lines(resolved_limit_env(decl, resolve([first, later])))
+                   == {**bounded, "WZ_LIMIT_MAX_TASKS": "6"})
             declared = {lim["id"]: lim for lim in decl["limits"]}
             expect("zenoh-pico's defconfig alone gives --original-env every pico preset value "
                    "that differs from its limit's default",
@@ -14923,7 +14904,8 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                            decl, abi, resolve([], original=original), {})["policies"]))
             expect("a preset that changes nothing resolves to its original's own default build",
                    original_differences(decl, "zenoh-c", resolve([preset(d, "empty.conf", "")])) == []
-                   and resolved_limit_env(decl, resolve([preset(d, "empty2.conf", "")])) == [])
+                   and env_of_lines(resolved_limit_env(decl, resolve([preset(d, "empty2.conf", "")])))
+                   == bounded)
             expect("a preset that turns on what its original leaves off differs from the original",
                    any("advanced" in x for x in original_differences(
                        decl, "zenoh-c", resolve([preset(d, "adv.conf", "CONFIG_WZ_CAP_ADVANCED=y\n")]))))

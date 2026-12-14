@@ -37,6 +37,9 @@ pub fn publish_refusal(why: wz_capi_port::FanoutError) -> ZResult {
         // profile, which drops a message behind a held conduit only after waiting for room and
         // reports no such drop, so this is the code the drop would be given if one were.
         wz_capi_port::FanoutError::HeldConduit => Z_OK,
+        // A retry spent with no link taking the message, the session kept: a congestion drop all
+        // the same, which `wz_capi_c.h` answers as zenoh-c does.
+        wz_capi_port::FanoutError::RetrySpent => Z_OK,
         // A blocking message its link took nothing of within the deadline, the session kept by
         // `tx-expiry-keeps-session`: a put that failed, which zenoh-c answers with its generic
         // error.
@@ -238,6 +241,11 @@ mod tests {
             publish_refusal(FanoutError::Expired),
             Z_EGENERIC,
             "a blocking message dropped past its deadline is a failed put, never a success"
+        );
+        assert_eq!(
+            publish_refusal(FanoutError::RetrySpent),
+            Z_OK,
+            "a retry no link had room for ends as a congestion drop"
         );
         assert_eq!(
             publish_refusal(FanoutError::RetriedChain),

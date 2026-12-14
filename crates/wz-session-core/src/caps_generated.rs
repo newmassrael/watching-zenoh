@@ -20,6 +20,16 @@ const fn zenoh_or(zenoh: usize, own: usize) -> usize {
     }
 }
 
+/// The default of a limit zenoh-pico bounds itself (`pico_preset`): that bound in a session core
+/// that serves the pico ABI alone, as its Kconfig defaults to it, else the declared `own`.
+const fn pico_or(pico: usize, own: usize) -> usize {
+    if cfg!(wz_limits_pico) {
+        pico
+    } else {
+        own
+    }
+}
+
 /// The default of a limit in a build for a target with no operating system (`no_os`): `no_os`
 /// on such a target, a microcontroller's image however it is built, else the declared `own`.
 const fn no_os_or(no_os: usize, own: usize) -> usize {
@@ -27,6 +37,17 @@ const fn no_os_or(no_os: usize, own: usize) -> usize {
         no_os
     } else {
         own
+    }
+}
+
+/// `value`, raised to `each` of `of` and `plus` more: what a derived limit the build states no
+/// value of holds at the least.
+const fn raised(value: usize, of: usize, each: usize, plus: usize) -> usize {
+    let least = of.saturating_mul(each).saturating_add(plus);
+    if value < least {
+        least
+    } else {
+        value
     }
 }
 
@@ -130,7 +151,7 @@ pub(super) const MAX_ADMIN_SESSION_LINKS: usize =
     limit(option_env!("WZ_LIMIT_MAX_ADMIN_SESSION_LINKS"), 2);
 pub(super) const MAX_MULTICAST_REPLIES: usize =
     limit(option_env!("WZ_LIMIT_MAX_MULTICAST_REPLIES"), 8);
-pub(super) const MAX_TASKS: usize = limit(option_env!("WZ_LIMIT_MAX_TASKS"), 16);
+pub(super) const MAX_TASKS: usize = limit(option_env!("WZ_LIMIT_MAX_TASKS"), pico_or(11, 16));
 pub(super) const MAX_TIMERS: usize = limit(option_env!("WZ_LIMIT_MAX_TIMERS"), 16);
 pub(super) const MAX_TICKERS: usize = limit(option_env!("WZ_LIMIT_MAX_TICKERS"), 16);
 pub(super) const MAX_GATED_PUBLISHERS: usize =
@@ -176,8 +197,9 @@ pub(super) const LINK_COMMON_NAME_BYTES: usize =
     limit(option_env!("WZ_LIMIT_LINK_COMMON_NAME_BYTES"), 256);
 pub(super) const MAX_FACE_LINKS: usize = limit(option_env!("WZ_LIMIT_MAX_FACE_LINKS"), 8);
 pub(super) const MAX_PEER_NODES: usize = limit(option_env!("WZ_LIMIT_MAX_PEER_NODES"), 0);
-pub(super) const MAX_FACES: usize = limit(option_env!("WZ_LIMIT_MAX_FACES"), 1000);
-pub(super) const MAX_ACCEPT_PENDING: usize = limit(option_env!("WZ_LIMIT_MAX_ACCEPT_PENDING"), 100);
+pub(super) const MAX_FACES: usize = limit(option_env!("WZ_LIMIT_MAX_FACES"), pico_or(10, 1000));
+pub(super) const MAX_ACCEPT_PENDING: usize =
+    limit(option_env!("WZ_LIMIT_MAX_ACCEPT_PENDING"), pico_or(1, 100));
 pub(super) const ROUTER_MAX_SUBSCRIBERS: usize =
     limit(option_env!("WZ_LIMIT_ROUTER_MAX_SUBSCRIBERS"), 64);
 pub(super) const ROUTER_MAX_QUERYABLES: usize =
@@ -185,7 +207,8 @@ pub(super) const ROUTER_MAX_QUERYABLES: usize =
 pub(super) const ROUTER_MAX_TOKENS: usize = limit(option_env!("WZ_LIMIT_ROUTER_MAX_TOKENS"), 64);
 pub(super) const ROUTER_MAX_INTERESTS: usize =
     limit(option_env!("WZ_LIMIT_ROUTER_MAX_INTERESTS"), 64);
-pub(super) const RX_POOL_BUFFERS: usize = limit(option_env!("WZ_LIMIT_RX_POOL_BUFFERS"), 4);
+pub(super) const RX_POOL_BUFFERS: usize =
+    limit(option_env!("WZ_LIMIT_RX_POOL_BUFFERS"), pico_or(2, 4));
 pub(super) const REASSEMBLY_CHAINS: usize = limit(option_env!("WZ_LIMIT_REASSEMBLY_CHAINS"), 3);
 pub(super) const SESSION_MAX_PEER_KEYEXPR_ALIASES: usize = limit(
     option_env!("WZ_LIMIT_SESSION_MAX_PEER_KEYEXPR_ALIASES"),
@@ -230,8 +253,15 @@ pub(super) const SUPERVISION_CHECKPOINTS: usize =
     limit(option_env!("WZ_LIMIT_SUPERVISION_CHECKPOINTS"), 4);
 pub(super) const E2E_SUPERVISED_STREAMS: usize =
     limit(option_env!("WZ_LIMIT_E2E_SUPERVISED_STREAMS"), 32);
-pub(super) const APP_LINK_QUEUE_BYTES: usize =
-    limit(option_env!("WZ_LIMIT_APP_LINK_QUEUE_BYTES"), 262144);
+const APP_LINK_QUEUE_BYTES_UNSTATED: usize = {
+    let value = pico_or(2050, 262144);
+    let value = raised(value, PICO_UNICAST_BATCH_BYTES, 1, 2);
+    raised(value, PICO_MULTICAST_BATCH_BYTES, 1, 2)
+};
+pub(super) const APP_LINK_QUEUE_BYTES: usize = limit(
+    option_env!("WZ_LIMIT_APP_LINK_QUEUE_BYTES"),
+    APP_LINK_QUEUE_BYTES_UNSTATED,
+);
 // At least the widest of PICO_UNICAST_BATCH_BYTES and PICO_MULTICAST_BATCH_BYTES, plus 2.
 const _: () = assert!(
     APP_LINK_QUEUE_BYTES >= PICO_UNICAST_BATCH_BYTES.saturating_add(2),
@@ -316,7 +346,8 @@ pub(super) const DECLARATION_SYNC_TX_NO_PROGRESS_MS: usize = limit(
     0,
 );
 pub(super) const HANDED_LEG_BYTES: usize = limit(option_env!("WZ_LIMIT_HANDED_LEG_BYTES"), 4096);
-pub(super) const UDP_PORT_SLOTS: usize = limit(option_env!("WZ_LIMIT_UDP_PORT_SLOTS"), 64);
+pub(super) const UDP_PORT_SLOTS: usize =
+    limit(option_env!("WZ_LIMIT_UDP_PORT_SLOTS"), pico_or(10, 64));
 // A session core built with `limits-zenoh` (the zenoh-c ABI's `os-host`) takes zenoh's own
 // `transport/link/tx/batch_size`. Cargo unifies the core's features over one graph: a graph that
 // holds the pico ABI beside the zenoh-c ABI's `os-host` builds the pico ABI at that value too.

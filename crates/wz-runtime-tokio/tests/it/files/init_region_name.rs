@@ -40,12 +40,13 @@ use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::session_fsm_unicast::{
     SessionFsmUnicastEvent as E, SessionFsmUnicastState as S,
 };
-use wz_runtime_tokio::session_glue::CloseReason;
 use wz_runtime_tokio::session_glue::{
     new_session_actions, new_session_engine, poll_and_dispatch_one, BoxedLinkDriver,
 };
+use wz_runtime_tokio::session_glue::{CloseReason, SessionInitParams};
 use wz_runtime_tokio::{LinkEvent, RxFrame};
 use wz_runtime_tokio_test_support::{
+    close_the_peer_reads, fixture_params_of_each_establishment_failure,
     fixture_session_init_params, LifecycleRecordingDriver, QueueDriver,
 };
 use wz_session_core::extregion::{peer_region, RegionName, MAX_REGION_NAME_LEN};
@@ -54,7 +55,7 @@ use wz_session_wire_fixtures::{
     craft_initsyn_wire, craft_initsyn_wire_with_region, craft_opensyn_wire,
 };
 
-/// Drive an acceptor through ONE InitSyn — and, when it answered with an
+/// Drive an acceptor of `params` through ONE InitSyn — and, when it answered with an
 /// InitAck, through the OpenSyn echoing that InitAck's cookie — and return
 /// `(the region name it wrote on the InitAck wire, the peer identity it
 /// recorded, the Close reason if it refused)`.
@@ -71,12 +72,12 @@ use wz_session_wire_fixtures::{
 /// InitAck would now pin the old hold, which is the state this round
 /// removed.
 async fn acceptor_answers(
+    mut params: SessionInitParams,
     local: Option<&str>,
     init_syn_wire: Vec<u8>,
 ) -> (Option<RegionName>, Option<RegionName>, Option<u8>) {
     let driver = Arc::new(LifecycleRecordingDriver::default());
     let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = driver.clone();
-    let mut params = fixture_session_init_params();
     params.region = local.map(|local| RegionName::new(local).expect("a valid fixture name"));
     let actions =
         new_session_actions(outbound, params, TokioTime::new()).expect("the heap has room");
@@ -87,7 +88,8 @@ async fn acceptor_answers(
     let mut queue = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(init_syn_wire))]);
     poll_and_dispatch_one(&mut queue, &actions, &mut engine).await;
 
-    // ⚠ A REFUSED InitSyn is not a silent one. The reject leaves through
+    // ⚠ Under `establishment-failure = close-with-reason` a REFUSED InitSyn is not a
+    // silent one. The reject leaves through
     // `establishment.ext_rejected` into Closing, whose onentry puts a Close on
     // the wire (R311y823) — so the answer to "was it refused" is a Close
     // frame, not an absent send. The first draft of this harness assumed
@@ -137,7 +139,12 @@ async fn acceptor_answers(
 /// @ `fn send_init_ack`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_node_with_a_region_announces_it_on_the_init_ack() {
-    let (announced, _peer, close) = acceptor_answers(Some("north"), craft_initsyn_wire()).await;
+    let (announced, _peer, close) = acceptor_answers(
+        fixture_session_init_params(),
+        Some("north"),
+        craft_initsyn_wire(),
+    )
+    .await;
     assert_eq!(
         announced.as_ref().map(RegionName::as_str),
         Some("north"),
@@ -151,7 +158,8 @@ async fn a_node_with_a_region_announces_it_on_the_init_ack() {
 /// region name, and `RegionName::validate` refuses one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_node_without_a_region_announces_nothing() {
-    let (announced, _peer, close) = acceptor_answers(None, craft_initsyn_wire()).await;
+    let (announced, _peer, close) =
+        acceptor_answers(fixture_session_init_params(), None, craft_initsyn_wire()).await;
     assert_eq!(announced, None);
     assert_eq!(close, None, "announcing nothing is not a refusal");
 }
@@ -161,8 +169,12 @@ async fn a_node_without_a_region_announces_nothing() {
 /// zenoh's `AcceptFsm::recv_init_syn` stores it as `other_region_name`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_peers_region_is_read_off_its_init_syn() {
-    let (_announced, peer, _close) =
-        acceptor_answers(None, craft_initsyn_wire_with_region(b"south-2")).await;
+    let (_announced, peer, _close) = acceptor_answers(
+        fixture_session_init_params(),
+        None,
+        craft_initsyn_wire_with_region(b"south-2"),
+    )
+    .await;
     assert_eq!(
         peer.as_ref().map(RegionName::as_str),
         Some("south-2"),
@@ -174,8 +186,12 @@ async fn the_peers_region_is_read_off_its_init_syn() {
 /// not echo the peer's. This is the arm that would catch a reflection.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_answer_is_this_nodes_identity_and_not_the_peers() {
-    let (announced, peer, _close) =
-        acceptor_answers(Some("north"), craft_initsyn_wire_with_region(b"south-2")).await;
+    let (announced, peer, _close) = acceptor_answers(
+        fixture_session_init_params(),
+        Some("north"),
+        craft_initsyn_wire_with_region(b"south-2"),
+    )
+    .await;
     assert_eq!(announced.as_ref().map(RegionName::as_str), Some("north"));
     assert_eq!(peer.as_ref().map(RegionName::as_str), Some("south-2"));
 }
@@ -186,22 +202,24 @@ async fn the_answer_is_this_nodes_identity_and_not_the_peers() {
 /// propagates an error out of the FSM rather than reading as "no region".
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_empty_region_value_is_refused_rather_than_read_as_absent() {
-    let (announced, peer, close) =
-        acceptor_answers(None, craft_initsyn_wire_with_region(b"")).await;
-    assert_eq!(
-        peer, None,
-        "a refused Init must not leave its value in the session",
-    );
-    assert_eq!(
-        announced, None,
-        "a refused InitSyn is not answered with an InitAck",
-    );
-    assert_eq!(
-        close,
-        Some(CloseReason::Generic as u8),
-        "an EXTENSION reject closes GENERIC, not the body's INVALID -- the \
-         split this atom established at R311y823",
-    );
+    for (failure, params) in fixture_params_of_each_establishment_failure() {
+        let (announced, peer, close) =
+            acceptor_answers(params, None, craft_initsyn_wire_with_region(b"")).await;
+        assert_eq!(
+            peer, None,
+            "a refused Init must not leave its value in the session",
+        );
+        assert_eq!(
+            announced, None,
+            "a refused InitSyn is not answered with an InitAck",
+        );
+        assert_eq!(
+            close,
+            close_the_peer_reads(failure, CloseReason::Generic),
+            "{failure:?}: an EXTENSION reject closes GENERIC, not the body's INVALID -- the \
+             split this atom established at R311y823",
+        );
+    }
 }
 
 /// The same refusal for a value over upstream's ceiling. Driven at
@@ -209,12 +227,18 @@ async fn an_empty_region_value_is_refused_rather_than_read_as_absent() {
 /// boundary graded from one side cannot tell "at the limit" from "over" it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_over_long_region_value_is_refused() {
-    let over = vec![b'x'; MAX_REGION_NAME_LEN + 1];
-    let (announced, peer, close) =
-        acceptor_answers(None, craft_initsyn_wire_with_region(&over)).await;
-    assert_eq!(peer, None);
-    assert_eq!(announced, None);
-    assert_eq!(close, Some(CloseReason::Generic as u8));
+    for (failure, params) in fixture_params_of_each_establishment_failure() {
+        let over = vec![b'x'; MAX_REGION_NAME_LEN + 1];
+        let (announced, peer, close) =
+            acceptor_answers(params, None, craft_initsyn_wire_with_region(&over)).await;
+        assert_eq!(peer, None);
+        assert_eq!(announced, None);
+        assert_eq!(
+            close,
+            close_the_peer_reads(failure, CloseReason::Generic),
+            "{failure:?}"
+        );
+    }
 }
 
 /// The other side of that boundary: exactly `MAX_LEN` is ACCEPTED, because
@@ -223,8 +247,12 @@ async fn an_over_long_region_value_is_refused() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_region_value_at_the_ceiling_is_accepted() {
     let at = vec![b'x'; MAX_REGION_NAME_LEN];
-    let (_announced, peer, _close) =
-        acceptor_answers(None, craft_initsyn_wire_with_region(&at)).await;
+    let (_announced, peer, _close) = acceptor_answers(
+        fixture_session_init_params(),
+        None,
+        craft_initsyn_wire_with_region(&at),
+    )
+    .await;
     assert_eq!(
         peer.as_ref().map(RegionName::as_str),
         Some(core::str::from_utf8(&at).expect("ascii")),
@@ -236,11 +264,17 @@ async fn a_region_value_at_the_ceiling_is_accepted() {
 /// through `String::from_utf8`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_non_utf8_region_value_is_refused() {
-    let (announced, peer, close) =
-        acceptor_answers(None, craft_initsyn_wire_with_region(&[0xff, 0xfe])).await;
-    assert_eq!(peer, None);
-    assert_eq!(announced, None);
-    assert_eq!(close, Some(CloseReason::Generic as u8));
+    for (failure, params) in fixture_params_of_each_establishment_failure() {
+        let (announced, peer, close) =
+            acceptor_answers(params, None, craft_initsyn_wire_with_region(&[0xff, 0xfe])).await;
+        assert_eq!(peer, None);
+        assert_eq!(announced, None);
+        assert_eq!(
+            close,
+            close_the_peer_reads(failure, CloseReason::Generic),
+            "{failure:?}"
+        );
+    }
 }
 
 /// THE NARROWING CONTROL: an InitSyn carrying NO region ext is admitted and
@@ -248,7 +282,12 @@ async fn a_non_utf8_region_value_is_refused() {
 /// acceptor that refused every InitSyn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_init_syn_with_no_region_ext_is_admitted_normally() {
-    let (announced, peer, close) = acceptor_answers(Some("north"), craft_initsyn_wire()).await;
+    let (announced, peer, close) = acceptor_answers(
+        fixture_session_init_params(),
+        Some("north"),
+        craft_initsyn_wire(),
+    )
+    .await;
     assert_eq!(peer, None, "the peer announced none");
     assert_eq!(close, None, "the narrowing control must NOT be refused");
     assert_eq!(

@@ -1814,6 +1814,15 @@ pub(crate) mod hooked {
         );
     }
 
+    /// [`sleep_us`] on a thread of a run, the host's finest sleep on any other.
+    pub(crate) fn sleep_fine_us(us: u32) {
+        if member().is_some() {
+            sleep_us(u64::from(us));
+        } else {
+            host::sleep_fine_us(us);
+        }
+    }
+
     /// A yield of the model's on a thread of a run (`super::yield_point`), the host's on any other.
     pub(crate) fn yield_now() {
         if member().is_some() {

@@ -15,15 +15,16 @@ overlap and do not add up.
 | cap-D | `shared-key-ids`: the dictionary of a document judged twice | 1,908 | 0 |
 | cap-A | the four write doors, `publication-options` and what it implies | 9,363 | 3,311 |
 | cap-B | `link-history-gate`: the gate beside each walk that picks faces | 4,622 | 1,164 |
-| cap-E | `publication-targets`: a put to a set of nodes, and the judging of it | 11,526 | 3,436 |
-| cap-C | `link-history-gate`: the publisher's own table of gates | 3,205 | 1,340 |
+| cap-E | `publication-targets`: a put to a set of nodes, and the judging of it | 11,526 | not read |
+| cap-C | `link-history-gate`: the publisher's own table of gates | 3,205 | 1,605 |
 | cap-F | `shared-key-ids`, `key-wire-forms`: the key's forms and the member's readers | 27,164 | 23,281 |
 
-Together 27,805 bytes less, the 768 bytes two steps both reach counted once. The aims are read off
+Two steps both reach 768 of the bytes, so the aims do not add up either. They are read off
 the symbols: the bytes of the bodies a step deletes or makes one of, less what the one body it
 leaves holds. They were read in the form where the session's faces share one send lock; the
-release has since turned `face-send-places` on, which replaces bodies cap-B and cap-E name, so
-those two are read again before they are built.
+release has since turned `face-send-places` on, which replaces bodies cap-B and cap-E name.
+cap-E was aimed for sending without the promises, which that form does not allow (section 2). It
+took 812 bytes of the release DLL's image on the tree it landed on.
 
 ## 2. The steps
 
@@ -44,13 +45,20 @@ put goes to. The bodies that judge or send the same put after it read that set, 
 asked in that one walk.
 
 **cap-E.** A put to a set of nodes asks every link for room, keeps what each promised and sends
-under the promises. The asking and the sending share the take they are made under, so the send can
-be the ordinary one over the set of faces already picked.
+under the promises. With one send lock for the session the asking and the sending share the take
+they are made under, and the send could be the ordinary one over the faces already picked. With a
+send place for each face they do not: another thread's put takes the places between the two, and a
+put sent without its promises then finds no room, which `tests::put_targets` holds by making such a
+put there. The promises stay, and the walk of the faces that asks and the one that sends are one
+body.
 
-**cap-C.** The gate of a publisher's link is a time, and it is kept on the face's record beside the
-node the link named rather than in a table of its own looked up by the node. What a program sees of
-a node with two links is held by tests written against the table first.
+**cap-C.** A publisher's gates and a subscriber's are rows of one kind of table, 8 of them in the one
+and 10 in the other, and the length was the type's, so the image held the rules of the table twice.
+The rules are written on the rows as a slice and both tables are judged by one body. What a program
+sees is unchanged, a node with two links among it, which `tests::history_gate` holds: its gate is
+the node's, closed anew by a link that joins another.
 
 **cap-F.** The readers of the document's members that are lists of rows (`zext/key-ids`, the groups
-and the links of entities) read a row by a table of its members in one body, and the doors that
-name a key on a link go by one.
+and the links of entities) read a row by a table of its members in one body
+(`wz_session_core::json5_rows`), and a get's key, a filter's Interest and a liveliness
+subscriber's are named on a link by one door.

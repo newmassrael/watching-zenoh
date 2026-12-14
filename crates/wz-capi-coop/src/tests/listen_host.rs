@@ -232,7 +232,6 @@ fn remote() -> PublishOptions<'static> {
 }
 
 /// Whether the read task of `session` waits in a quiet read now.
-#[cfg(not(wz_owners))]
 fn in_quiet_wait(session: &Engine) -> bool {
     // The begun ones read first: a wait counted in them and not yet in the ended ones read after
     // was still under way when those were read.
@@ -1749,6 +1748,217 @@ fn a_program_read_beside_the_read_task_reads_nothing_and_answers_at_once() {
         "never two readers inside a pass"
     );
     drop(peer);
+}
+
+/// A subscriber of `listener`'s that hands each sample's number, the first 0, to `then` before it is
+/// counted as heard.
+#[cfg(all(wz_leaders, any(wz_owners, not(feature = "read-team"))))]
+fn hearing_each(
+    listener: &Engine,
+    then: impl Fn(usize) + Send + Sync + 'static,
+) -> Arc<AtomicUsize> {
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = heard.clone();
+    listener
+        .declare_entity_on_wire(
+            QUIET,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                    then(count.load(Ordering::SeqCst));
+                    count.fetch_add(1, Ordering::SeqCst);
+                }),
+            ),
+        )
+        .expect("the listener declares the subscriber");
+    heard
+}
+
+/// The bounds of a listener whose read task ends no wait and sends no KeepAlive in a test's time.
+#[cfg(all(wz_leaders, any(wz_owners, not(feature = "read-team"))))]
+fn long_waits(config: &mut CoopConfig) {
+    config.idle_wait_ms = 5_000;
+    config.lease_ms = 60_000;
+}
+
+/// One put of `peer`'s at a time, each heard before the next, until `heard` counts `to`.
+#[cfg(all(wz_leaders, any(wz_owners, not(feature = "read-team"))))]
+fn put_one_by_one(peer: &Engine, heard: &AtomicUsize, to: usize) {
+    while heard.load(Ordering::SeqCst) < to {
+        let next = heard.load(Ordering::SeqCst) + 1;
+        put(peer);
+        until("the put heard", || heard.load(Ordering::SeqCst) == next);
+    }
+}
+
+/// The read task of a session with one reader (its `concurrent-reads` policy off) sits in the
+/// reader's seat across its messages: one that its kept set serves takes the session's lock for no
+/// seat, so the seat's takes are those of the passes turned whole, at most two sits and two
+/// stand-ups each. CONTROL: the session has one reader, and the kept set served passes. Turned red
+/// by a read that stands up for the read that could lead next (`Session::stays_seated`).
+#[cfg(all(wz_leaders, any(wz_owners, not(feature = "read-team"))))]
+#[test]
+fn the_one_reader_of_a_session_keeps_its_seat_between_its_messages() {
+    const WARM: usize = 8;
+    const PUTS: usize = 64;
+    let (listener, endpoint) = listening(long_waits);
+    assert!(listener.has_one_reader(), "CONTROL: the policy is off");
+    let heard = hearing_each(&listener, |_| {});
+    let peer = client(&endpoint, 0xc1);
+    until_known(&peer);
+    put_one_by_one(&peer, &heard, WARM);
+    let counts = || {
+        [
+            listener.seat_holds(),
+            listener.takes.pass_gathers.load(Ordering::SeqCst),
+            listener.takes.kept_waits.load(Ordering::SeqCst)
+                + listener.takes.held_input_reads.load(Ordering::SeqCst),
+            listener.takes.kept_turns.load(Ordering::SeqCst),
+        ]
+    };
+    let before = counts();
+    put_one_by_one(&peer, &heard, WARM + PUTS);
+    let after = counts();
+    let [seat, gathers, on_kept, kept]: [usize; 4] =
+        core::array::from_fn(|at| after[at] - before[at]);
+    assert!(kept > 0, "CONTROL: the kept set served passes");
+    // A pass on the kept set that it did not serve met a deadline, and was turned whole or ended
+    // its read. The pass under way at the first count may end past it.
+    let others = gathers + on_kept.saturating_sub(kept);
+    assert!(
+        seat <= 4 * (others + 1),
+        "{seat} takes for the seat over {PUTS} messages, {others} passes turned whole, {kept} \
+         served by the kept set"
+    );
+}
+
+/// Wait until the one reader of `listener` waits for input holding its seat and nothing else that
+/// another thread could want: neither the session's lock nor a face's send place. Both are tried
+/// well inside one wait: between two readings that find the reader in the same wait, the first a
+/// while before.
+#[cfg(all(wz_leaders, any(wz_owners, not(feature = "read-team"))))]
+fn until_its_seat_is_all_it_holds(listener: &Engine, what: &str) {
+    until_reporting(what, &[("listener", listener)], || {
+        let begun = || listener.takes.quiet_waits_begun.load(Ordering::SeqCst);
+        let wait = begun();
+        if !in_quiet_wait(listener) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+        listener.seat_is_taken_with_the_lock_free()
+            && listener.send_places_are_free()
+            && in_quiet_wait(listener)
+            && begun() == wait
+    });
+}
+
+/// What a turn of a session's one reader holds goes on no further than the records its link had
+/// brought: past the last of a burst put in one batch the reader waits holding neither the
+/// session's lock nor a send place. CONTROL: each burst heard whole. Turned red by a turn that
+/// holds either past its last record.
+#[cfg(all(wz_leaders, any(wz_owners, not(feature = "read-team"))))]
+#[test]
+fn the_one_reader_holds_no_lock_past_the_records_it_was_brought() {
+    const BURST: usize = 8;
+    let (listener, endpoint) = listening(long_waits);
+    let heard = hearing_each(&listener, |_| {});
+    let peer = client(&endpoint, 0xc1);
+    until_known(&peer);
+    for burst in 1..=4 {
+        peer.batch_all(BatchStep::Start);
+        for _ in 0..BURST {
+            put(&peer);
+        }
+        peer.batch_all(BatchStep::Stop);
+        until("the burst heard", || {
+            heard.load(Ordering::SeqCst) == burst * BURST
+        });
+        until_its_seat_is_all_it_holds(&listener, "nothing held past the burst");
+    }
+}
+
+/// Before each receive of its link a session's one reader holds neither the session's lock nor a
+/// send place, its seat kept: the session is another thread's to send through while the reader
+/// waits for the next message. CONTROL: each message heard. Turned red by a wait or a receive made
+/// with either held.
+#[cfg(all(wz_leaders, any(wz_owners, not(feature = "read-team"))))]
+#[test]
+fn the_one_reader_holds_no_lock_before_the_next_receive() {
+    const PUTS: usize = 16;
+    let (listener, endpoint) = listening(long_waits);
+    let heard = hearing_each(&listener, |_| {});
+    let peer = client(&endpoint, 0xc1);
+    until_known(&peer);
+    for next in 1..=PUTS {
+        put_one_by_one(&peer, &heard, next);
+        until_its_seat_is_all_it_holds(&listener, "nothing held before the next receive");
+    }
+}
+
+/// A read that comes to wait for the seat of a session with one reader sits in it by the end of
+/// the turn the reader is in or the next: the reader leaves the seat for it, where it keeps it for
+/// itself while nobody waits. The callback of the first put holds the turn until the read waits,
+/// that of the second until it sat. CONTROL: the kept set serves the passes by then, and both puts
+/// are heard. Turned red by a reader that stays in its seat whoever waits
+/// (`Session::stays_seated`).
+#[cfg(all(wz_leaders, any(wz_owners, not(feature = "read-team"))))]
+#[test]
+fn the_one_reader_leaves_its_seat_to_a_read_that_waits_for_it() {
+    const WARM: usize = 8;
+    const BOUND: Duration = Duration::from_secs(5);
+    fn bounded(done: impl Fn() -> bool) -> bool {
+        let bound = Instant::now() + BOUND;
+        while !done() && Instant::now() < bound {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        done()
+    }
+    let (listener, endpoint) = listening(long_waits);
+    let held = Arc::new(AtomicUsize::new(0));
+    let (waits, sat) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let heard = hearing_each(&listener, {
+        let (held, waits, sat) = (held.clone(), waits.clone(), sat.clone());
+        move |n| {
+            if n == WARM {
+                held.store(1, Ordering::SeqCst);
+                bounded(|| waits.load(Ordering::SeqCst) > 0);
+            } else if n == WARM + 1 && bounded(|| sat.load(Ordering::SeqCst) > 0) {
+                held.store(2, Ordering::SeqCst);
+            }
+        }
+    });
+    let peer = client(&endpoint, 0xc1);
+    until_known(&peer);
+    put_one_by_one(&peer, &heard, WARM);
+    assert!(
+        listener.takes.kept_turns.load(Ordering::SeqCst) > 0,
+        "CONTROL: the kept set served passes"
+    );
+    put(&peer);
+    until("the first put's callback", || {
+        held.load(Ordering::SeqCst) == 1
+    });
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            listener.sit_once_free();
+            sat.store(1, Ordering::SeqCst);
+        });
+        until("the read waiting for the seat", || {
+            listener.reads_waiting_for_the_seat() > 0
+        });
+        put(&peer);
+        waits.store(1, Ordering::SeqCst);
+        until("both puts heard", || {
+            heard.load(Ordering::SeqCst) == WARM + 2
+        });
+        assert_eq!(
+            held.load(Ordering::SeqCst),
+            2,
+            "the read that waited sat before the second put's turn was over"
+        );
+    });
 }
 
 /// Where reads lead and follow each other, a program's read made while the read task sits in the
@@ -4541,7 +4751,8 @@ fn a_link_taken_while_a_send_holds_its_rows_place_is_placed_once_the_send_lets_g
 /// place: the get counts the staying face's leg alone as issued, is answered by it, and ends once,
 /// at that face's Final, with no Final owed by the gone face's place. The CONTROL is the staying
 /// face's reply. Turned red by a written-faces report that counts a leg its link never took
-/// (`GetSend::told` from the plan's write), or by a gone face's place left owed in the get's row,
+/// (`GetSend::told` from the request's write), by a write that waits for the held place before it
+/// goes to the free one's peer (`Session::own_after_take`), or by a gone face's place left owed in the get's row,
 /// which keeps the get standing until its deadline.
 #[cfg(all(wz_plans, debug_assertions, feature = "std"))]
 #[test]
@@ -4610,7 +4821,7 @@ fn a_gets_leg_to_a_face_that_went_before_its_write_is_taken_back_by_place() {
     );
 }
 
-/// A peer's get whose one face went between the decision and the plan's write asks nobody: the
+/// A peer's get whose one face went between the decision and the request's write asks nobody: the
 /// session passes over a face whose link ended before the write, as over one whose link ended
 /// under its send, so the get is answered as one that reached nobody and ends before it returns,
 /// and is not refused for a link the face no longer holds. The CONTROL is the same get on that
@@ -4669,7 +4880,7 @@ fn a_peers_get_whose_one_face_went_before_its_write_asks_nobody() {
     );
 }
 
-/// A get's leg the plan's write finds refused while its face keeps its link is taken back by the
+/// A get's leg the request's write finds refused while its face keeps its link is taken back by the
 /// write's report alone, by the face's place: no loss of the face clears that place, so only the
 /// report (`GetSend::told`, then `SessionTables::unsent_leg`) lets the get end at the other
 /// face's Final, long before its deadline; the get counts the other face's leg alone, ends once,
@@ -5692,7 +5903,7 @@ fn path_task_reads_the_dialled_links_it_bundles_one_or_several() {
 /// the place held is the witness that the hold is let go of only after. CONTROL: a put with the
 /// place free is heard. Turned red by a droppable leg answered as behind a send whoever holds the
 /// place (`Session::behind_held_place` not reading the row's mark), or by a publish's leg that
-/// leaves the row unmarked (`Session::try_leg`, `Session::wait_leg`), behind which a put would
+/// leaves the row unmarked (`Session::face_leg`), behind which a put would
 /// wait.
 #[cfg(all(wz_face_places, debug_assertions, feature = "std"))]
 #[test]

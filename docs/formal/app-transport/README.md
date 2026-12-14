@@ -3,7 +3,7 @@
 A promise, a protocol that refines it, and their configurations, in the form of
 `docs/formal/README.md` (SCE ADR 0115: a promise module at level 1, a protocol at level 2, a
 configuration per part that must fail without it, progress with the fairness it stands on). The
-model is of the contract of `zext_transport_t` (`crates/wz-capi-core/include/zext.h`, section
+model is of the contract of `zext_transport_t` (`crates/wz-capi-core/include/zext/transport.h`,
 "the program's transport") as the table of a transport's links keeps it
 (`crates/wz-session-core/src/app_link_table.rs`, the machine `sources/session/app_link.scxml`, the
 host `crates/wz-session-core/src/app_transport.rs`), for every engine: both engines drive the same
@@ -25,8 +25,8 @@ TLC checks the same refinement at the holding sizes.
 
 | File | What it is |
 |---|---|
-| `AppTransportService.tla` | The promise: per link, the calls of the session's (open, send, close, drained) one at a time; a send offers the next bytes the program has not taken, and after a would-block none until a writable, unless one came during that send; a run handed in is taken whole or not at all and read in order; drained only after a refusal read down to half, and never once the close is called; a link the program said is gone is never closed on the program; no call after the link is released. A listener carries nothing; a link the program accepts on a listener that is up is up from the start and never opened by the session, and a listener let go lets go the accepted links the session never took. Its sentences: `TakenInOrder`, `ReadInOrder`, `NothingAfterRelease`, `CloseOnlyWhenLetGo`, `AcceptedNeverOpened`, `ListenersCarryNothing`. |
-| `AppTransport.tla` | The protocol: the table (machine, send gate, the calls it counts out on each link, the close and drained it owes, the free rule), the host taking one due item at a time (closes before drained), the session's writers and reader, listeners and the links accepted on them, the program as environment. Refines the promise (`Refines`) and states `OffsetIsTaken`, `HandedIsGiven`, `OneCall`, `BlockedOwed`, `CloseOnce`, `NothingOnFreed`, and the progress `Unblocks`, `DrainedTold`, `Forgotten`, `AcceptedLetGo` under `LiveSpec`. |
+| `AppTransportService.tla` | The promise: per link, the calls of the session's (open, send, close, drained) one at a time; a send offers the next bytes the program has not taken, and after a would-block none until a writable, unless one came during that send; a run handed in is taken whole or not at all and read in order; drained only after a refusal read down to half, and never once the close is called; a link the program said is gone is never closed on the program, and one the session let go first is closed once, also when the program says it is gone meanwhile; no call after the link is released. A listener carries nothing; a link the program accepts on a listener that is up is up from the start and never opened by the session, and a listener let go lets go the accepted links the session never took. Its sentences: `TakenInOrder`, `ReadInOrder`, `NothingAfterRelease`, `CloseOnlyWhenLetGo`, `AcceptedNeverOpened`, `ListenersCarryNothing`. |
+| `AppTransport.tla` | The protocol: the table (machine, send gate, the calls it counts out on each link, the close and drained it owes, the free rule), the host taking one due item at a time (closes before drained), the session's writers and reader, listeners and the links accepted on them, the program as environment. Refines the promise (`Refines`) and states `OffsetIsTaken`, `HandedIsGiven`, `OneCall`, `BlockedOwed`, `CloseOnce`, `NothingOnFreed`, the action properties `OpenAnswerKept`, `CloseOwedByLetGo` and `CloseOwedUntilClosed`, and the progress `Unblocks`, `DrainedTold`, `Forgotten`, `AcceptedLetGo` under `LiveSpec`. |
 | `AppTransport.cfg` | Holds: one stream link, two writers, 3 bytes each way, a bound of 2, two would-blocks, one writable not owed. |
 | `AppTransport_datagram.cfg` | Holds: the same on a datagram link, whose send taken in part fails it. |
 | `AppTransport_live.cfg` | Holds under `LiveSpec`: the three progress properties and `Refines`, at 2 bytes and one writer. |
@@ -51,7 +51,7 @@ TLC checks the same refinement at the holding sizes.
 | `OneCallPerLink` | the table lets one call of the program's through on a link at a time, and next_due passes over a link with a call out | a send let through while the open the program reported up from inside it is still out (`OneCall`) | broken |
 | `RefuseTakesNothing` | a run refused as full takes none of its bytes | bytes taken twice when the program hands the run in again (`HandedIsGiven`) | broken |
 | `DrainedAtHalf` | a link read down to half of its bound after a refusal owes the program drained | the drained the promise owes never told (`Refines`); under `LiveSpec`, the program waiting for it for good (`DrainedTold`, a run of its own) | broken |
-| `NoCloseOnGone` | a link the program said is gone is let go without a close | the program's close called on a link it ended (`Refines`) | broken |
+| `NoCloseOnGone` | a link the program said is gone is let go without a close | the program's close called on a link it ended (`Refines`); the link owing it from the step that lets it go (`CloseOwedByLetGo`, a run of its own) | broken |
 | `FreeWhenNoCallOut` | no row is freed while a call of the program's is out on it | a call out on a link whose handle is unknown (`NothingOnFreed`) | broken |
 | `ReleaseOwesNoDrained` | a link the session lets go owes no drained | drained told after the close (`Refines`) | broken |
 | `AcceptOnlyOnUpListener` | the program's accept is taken only on a listener that is up (one opening is refused as not open, one closing or closed as closed) | a link accepted on a listener the session already let go, after the listener's accepted links were let go with it, waits for a take that never comes (`AcceptedLetGo`) | broken (progress) |
@@ -85,6 +85,8 @@ of `proof/` and the inductive runs read none of them.
 | `CloseOnce` | `AppTransport_without_one_call_per_link_mutant_close_kept_due.cfg`, `AppTransportEndCause_without_one_call_per_link_mutant_close_kept_due.cfg` | `HostTakeCloseKeepsDue` for `HostTakeClose` (next_due leaves a close it handed out due), with `OneCallPerLink` out | broken |
 | `Forgotten` | `AppTransport_live_without_fairness.cfg` | nothing: `Spec`, without the fairness of `LiveSpec` | kept: the promise is of safety |
 | `OpenAnswerKept` | `AppTransport_mutant_end_forgets_up.cfg` | `ProgramClosedForgetsUp` for `ProgramClosed`: an end that forgets whether the link came up, as a table with one closed state | kept: the mapping reads an ended link alike whether it came up |
+| `CloseOwedByLetGo` | `AppTransport_without_no_close_on_gone_owed.cfg` | nothing: the part `NoCloseOnGone` out | broken |
+| `CloseOwedUntilClosed` | `AppTransport_mutant_end_takes_back_close.cfg` | `ProgramClosedTakesBackClose` for `ProgramClosed`: an end told while the session is letting the link go takes back the close the link owes | broken |
 
 `CloseOnce` is kept twice: next_due marks a close taken when it hands it out, and with
 `OneCallPerLink` it passes over a link with a call out. With either alone taken out TLC finds no
@@ -105,6 +107,36 @@ it read the link up and its end in the handshake: the answer depended on when th
 puts the one closed state back and fails it. The runs that hold check it beside `Refines`. The
 proofs of `proof/` name the new states in their case splits and definitions; they were not run
 again with them.
+
+## Who closes a link both sides end (2026-12-14)
+
+A link ends from either side, and the two ends can cross. `HANDLES` of `transport.h` says who
+closes it: the session calls no close for a link whose end it heard before it let the link go, and
+closes every other link exactly once, also one whose end the program tells while the session is
+already letting it go. `CloseOnce` says at most once and `NoCloseOnGone` is about the first case; two action
+properties say the rest, by the state the program's word meets:
+
+| State when the program tells the end | In the table | Close |
+|---|---|---|
+| held (Opening, Open, Blocked) | Refused or Closed, not released; owes nothing when let go | none |
+| being let go, its close due, taken by the host or out (Withdrawing, Closing) | Refused or Closed, released; `CloseOwed` as it was | once |
+| ended already | refused as closed, changes nothing | as settled before |
+
+`CloseOwedByLetGo` says a close comes to be owed in exactly one step, the one that lets go a link
+the table has not heard the end of. `CloseOwedUntilClosed` says it stays owed until the program's
+close returns. With `CloseOnce` and, under `LiveSpec`, `Forgotten`, a link let go before its end
+was heard is closed once and then forgotten.
+
+What draws the line is the table hearing the end. A program that answers a send closed has told the
+end, but until the session hears the answer (`SendAnswered`) the link can still be let go, and it is
+then closed. So a program that ends links by itself cannot tell from its own side that no close
+will come: its close has to be harmless on a link it already freed, which it can be, since a handle
+is never used again.
+
+The checks read variables the table already had, so no step, no variable and no conjunct of
+`IndInv` or `RefInv` changed, and the modules of `proof/` stand as they are. Each check has a run
+that fails it (the table above); the mutant differs from the protocol only at the crossing itself, a
+link let go, its close due, and the program's word taking it back.
 
 ## The defects the model found, fixed 2026-12-01
 

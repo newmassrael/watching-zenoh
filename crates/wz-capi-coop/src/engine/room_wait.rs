@@ -72,7 +72,7 @@ type Owing = wz_runtime_coop::faces::OwingWaits;
 /// upstream drops a droppable message only once that deadline passes, never at a link's first
 /// want of room. The wait is spent once over the faces it is made for, so the face whose chain
 /// went furthest names the extension. Where one thread runs one link, the link waits in place
-/// within the message's own deadline instead (`Session::on_dial_unheld`).
+/// within the message's own deadline instead (`Session::on_dial`).
 #[cfg(all(wz_send_waits, not(wz_one_link)))]
 pub(super) struct SendWait {
     #[cfg(feature = "push")]
@@ -241,7 +241,9 @@ impl SendWait {
     /// they came to: a drop on a face behind another sender that the queue profile tells
     /// (`FanoutError::HeldConduit`), or a group whose link was lost (`FanoutError::LinkLost`),
     /// is answered as sent where another face's link took the message, and told only where none
-    /// did, as zenoh-pico's put fails only where it wrote the message to no peer. A caller told of
+    /// did, as zenoh-pico's put fails only where it wrote the message to no peer. A retry spent
+    /// with no face's link taking the message (`FanoutError::RetrySpent`) is answered so too where
+    /// a group beside the faces took it. A caller told of
     /// a drop sends again, which would hand the faces that took the message a second copy.
     #[cfg(all(feature = "push", not(wz_dial_alone)))]
     pub(super) fn answer(&self, outcome: Result<usize, FanoutError>) -> Result<usize, FanoutError> {
@@ -249,10 +251,13 @@ impl SendWait {
         if self.took.get()
             && (outcome == Err(FanoutError::HeldConduit) || outcome == Err(FanoutError::LinkLost))
         {
-            Ok(0)
-        } else {
-            outcome
+            return Ok(0);
         }
+        #[cfg(all(feature = "admission-retry", feature = "listen"))]
+        if self.took.get() && outcome == Err(FanoutError::RetrySpent) {
+            return Ok(0);
+        }
+        outcome
     }
 
     /// What the message's legs on the groups beside its faces came to (`GroupsSent`), as the
@@ -306,7 +311,7 @@ impl SendWait {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct GroupsSent {
     outcome: Result<usize, FanoutError>,
-    took: bool,
+    pub(super) took: bool,
 }
 
 #[cfg(feature = "group")]
@@ -524,8 +529,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         mut pass: impl FnMut(bool, Option<&Again>, &mut DroppedOn) -> O,
         to_reader: impl FnOnce(O) -> O,
     ) -> O {
-        #[cfg(test)]
-        self.takes.room_waits.fetch_add(1, Ordering::Relaxed);
         let mut pass = SendPass::new(&mut pass);
         let (mut out, no_room) = match first {
             Some(made) => made,
@@ -537,6 +540,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if no_room.is_empty() {
             return out;
         }
+        #[cfg(test)]
+        self.takes.room_waits.fetch_add(1, Ordering::Relaxed);
         let ended = self.passes_until_room(
             mark,
             wait,
@@ -818,7 +823,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// [`Self::passes_over`] of a send standing in the faces' lines as `again` says, the face's
     /// link keeping a chain for it where `keeps_chain`, as a test of a stalled link asks it
     /// (`tests::congestion::stalled_link`, built with `tx-held-wait`).
-    #[cfg(all(test, feature = "std", wz_behind_waiters, feature = "tx-held-wait"))]
+    #[cfg(all(test, feature = "std", wz_behind_waiters, wz_held_waits))]
     pub(crate) fn passes_over_as(&self, at: usize, again: &Again, keeps_chain: bool) -> bool {
         self.passes_over(at, Some(again), || keeps_chain)
     }
@@ -993,7 +998,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.rooms.waits().wait(&owing, left_us);
             return;
         }
-        #[cfg(any(feature = "tx-held-wait", wz_behind_waiters))]
+        #[cfg(any(wz_held_waits, wz_behind_waiters))]
         if let Some(on) = self.rooms.wait_of_first(waited) {
             self.rooms.waits().wait(
                 &[wz_runtime_coop::session_drive::LinkWait::input(on)],
@@ -1001,7 +1006,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
             return;
         }
-        #[cfg(not(any(feature = "tx-held-wait", wz_behind_waiters)))]
+        #[cfg(not(any(wz_held_waits, wz_behind_waiters)))]
         let _ = waited;
         sleep_us(wz_runtime_coop::session_drive::LOOK_US);
     }

@@ -1087,7 +1087,8 @@ fn a_plain_put_on_a_group_session_is_one_write() {
 /// the session again. CONTROL: a put that brings its own facts takes the session at each put and
 /// is never sent as kept. Turned red by a kept put sent under a take
 /// (`Session::put_prepared_group`), by one kept past a hold that moved its way
-/// (`PreparedPuts::forget_all`), or by one never kept (`Session::put_on_faces`).
+/// (`PreparedPuts::forget_all`), by one never kept (`Session::put_on_faces`), or by one asked for
+/// after its filter's word is read where each face's place is apart (`Session::put_prepared`).
 #[cfg(all(wz_prepared_puts, feature = "prepared-group-puts"))]
 #[test]
 fn a_bare_put_on_a_group_session_is_sent_as_its_take_prepared_it() {
@@ -1141,7 +1142,9 @@ fn a_bare_put_on_a_group_session_is_sent_as_its_take_prepared_it() {
         }
     };
 
-    let (taken, ready, sent) = (takes(), prepared(), frames());
+    let ways = || member.takes.ways.load(Ordering::SeqCst);
+
+    let (taken, ready, sent, read) = (takes(), prepared(), frames(), ways());
     bare_puts(4);
     assert_eq!(
         takes() - taken,
@@ -1149,6 +1152,12 @@ fn a_bare_put_on_a_group_session_is_sent_as_its_take_prepared_it() {
         "the first bare put takes the session and keeps its put"
     );
     assert_eq!(prepared() - ready, 3, "each put after it is sent as kept");
+    let first = cfg!(wz_face_places);
+    assert_eq!(
+        ways() - read,
+        if first { 1 } else { 4 },
+        "a kept put is asked for before its filter's word where no send lock is taken for it"
+    );
     assert_eq!(
         frames(),
         sent + 4,
@@ -2697,7 +2706,7 @@ mod asked {
     /// standing: the call answers the legs issued (none), the get's callback is let go of before it
     /// returns, and the member is asked nothing. The CONTROL is a get of no token asked after it,
     /// which the member answers. Turned red by an issue that asks the group after the cancel (the
-    /// member counts a query), or that reads the ended row as a want of room (`LegHeld::Ended` in
+    /// member counts a query), or that reads the ended row as a want of room (`LegSettle::Whole` in
     /// `Session::ask_legs`'s groups; the call answers `TableFull`).
     #[cfg(all(feature = "std", feature = "local-queryable"))]
     #[test]
@@ -2816,11 +2825,12 @@ mod asked {
     }
 
     /// A get of the group alone, whose issue hands out what its holds ended between its first hold
-    /// and the group's (`Takes::hands_out_mid_issue`), stands through them: the group's leg is owed from the first hold, the member is
-    /// asked, and its reply and Final end the get. The CONTROL is the hand-out, which runs inside
-    /// the issue. Turned red by an issue whose first hold ends the row before the group's leg is
-    /// owed (`Session::ask_legs`): the hand-out retires the get, the group is asked of no row,
-    /// and the get ends with no reply.
+    /// and the group's (`Takes::hands_out_mid_issue`), stands through them: the issue owes the get a leg of its own from the first hold until its
+    /// groups were asked (`registry::ISSUE_PLACE`), the member is asked, and its reply and Final
+    /// end the get. The CONTROL is the hand-out, which runs inside the issue. Turned red by an
+    /// issue whose first hold leaves the row owed nothing before its group is asked
+    /// (`Session::ask_legs`): the hand-out retires the get, the group is asked of no row, and the
+    /// get ends with no reply.
     #[cfg(feature = "std")]
     #[test]
     fn a_get_of_the_group_handed_out_between_its_issues_holds_is_answered_by_the_member() {
@@ -2862,12 +2872,12 @@ mod asked {
         SessionDrive::close(&*first);
     }
 
-    /// A get of the group whose member leaves between the issue's first hold, which owed the group
-    /// the Finals of its two members, and the group's write, is owed the Final of the member left
-    /// alone: the write counts the members again (`Session::ask_legs`), so the get ends with that
+    /// A get of the group whose member leaves between the issue's first hold, of a group of two
+    /// members, and the group's write, is owed the Final of the member left alone: the members are
+    /// counted in the hold that writes to them (`Session::ask_legs`), so the get ends with that
     /// member's answer and Final, long before its deadline. The CONTROL is the leave, which the
-    /// asker heard inside the issue. Turned red by a write that keeps the first hold's count: the
-    /// get waits for the gone member's Final until its deadline, past the test's wait.
+    /// asker heard inside the issue. Turned red by Finals counted in the first hold: the get waits
+    /// for the gone member's Final until its deadline, past the test's wait.
     #[cfg(feature = "std")]
     #[test]
     fn a_get_of_the_group_a_member_leaves_before_its_write_ends_with_the_members_left() {
@@ -2922,14 +2932,14 @@ mod asked {
         SessionDrive::close(&*first);
     }
 
-    /// A get of the group a member joins between the issue's first hold, which owed the group the
-    /// Final of its one member, and the group's write, is owed the Finals of both: the write counts
-    /// the members again (`Session::ask_legs`), so the get stands until the joined member's answer
-    /// and Final come. The joined member answers once the get ended or a second passed, so a get
+    /// A get of the group a member joins between the issue's first hold, of a group of one member,
+    /// and the group's write, is owed the Finals of both: the members are counted in the hold that
+    /// writes to them (`Session::ask_legs`), so the get stands until the joined member's answer and
+    /// Final come. The joined member answers once the get ended or a second passed, so a get
     /// owed the first count alone has ended at the other member's Final, and the answer comes to
     /// no get. The other member has no queryable for the key and owes its Final alone. The
-    /// CONTROL is the join, which the asker heard inside the issue. Turned red by a write that
-    /// keeps the first hold's count.
+    /// CONTROL is the join, which the asker heard inside the issue. Turned red by Finals counted in
+    /// the first hold.
     #[cfg(feature = "std")]
     #[test]
     fn a_get_of_the_group_a_member_joins_before_its_write_is_owed_the_joined_members_final() {

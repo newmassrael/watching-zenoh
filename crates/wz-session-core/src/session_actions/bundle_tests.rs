@@ -514,6 +514,58 @@ fn bundle_with_lease_expiry(
     (actions, link)
 }
 
+/// A link whose establishment failed is held in `Closing` for the time its peer is given to read
+/// the Close it was sent, and one that was sent none (`establishment-failure = fin`) for no time:
+/// its `Closing` is due at the reading that finds it. Neither value moves the bound of a step of the
+/// handshake, nor the hold of a link that reached a session, whose Close goes out under both.
+/// Turned red by a `fin` whose link waits its hold out (`HandshakeDeadlineTracker::poll_link`), and
+/// by one that drops the hold of an established session's link (`ends_establishment_silently`).
+#[test]
+fn a_silent_end_of_a_failed_establishment_is_held_for_no_time() {
+    use crate::policy::EstablishmentFailure;
+    use crate::session_fsm_unicast::{
+        SessionFsmUnicastEvent as Event, SessionFsmUnicastState as State,
+    };
+    use crate::session_timeouts::{HandshakeDeadlineTracker, SessionTimeouts};
+    const NOW_MS: u64 = 1_000;
+    for (value, failed_due_ms) in [
+        (EstablishmentFailure::CloseWithReason, 1_101),
+        (EstablishmentFailure::Fin, NOW_MS),
+    ] {
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(CountingLink::default());
+        let mut params = params();
+        params
+            .policy
+            .select_establishment_failure(value)
+            .expect("policy-selection keeps every value in the test build's domain");
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
+                .expect("the heap has room");
+        let due = |state| {
+            HandshakeDeadlineTracker::new(SessionTimeouts::spec_defaults())
+                .poll_link(state, NOW_MS, &actions)
+        };
+        assert_eq!(
+            due(State::Closing),
+            Some((failed_due_ms, Event::ClosingTimeout)),
+            "{value:?}: a link that reached no session"
+        );
+        assert_eq!(
+            due(State::SentInitSyn),
+            Some((11_001, Event::InitAckTimeout)),
+            "{value:?}: a step of the handshake"
+        );
+        actions
+            .link
+            .set_establish_phase(super::EstablishPhase::Established);
+        assert_eq!(
+            due(State::Closing),
+            Some((1_101, Event::ClosingTimeout)),
+            "{value:?}: a link that reached one"
+        );
+    }
+}
+
 /// [`bundle`] whose session tells the peer of each link's end with a Close where `tells` says so
 /// (`TxQueueConf::tells_its_end`): zenoh's with `true`, zenoh-pico's with `false`.
 #[cfg(feature = "codec-close")]
@@ -2868,6 +2920,47 @@ mod egress_gate {
             "a try is asked whole"
         );
         assert_eq!(written(&link), before, "and nothing of it is written");
+    }
+
+    /// A pass of a put whose Push is a chain of fragments asks its gate once and sends the chain in
+    /// the same call (`PushAsk::Pass`), under a gate that admits one message whole. The CONTROL is
+    /// the same Push offered, which no offer begins: nothing written, the gate asked whole all the
+    /// same. Turned red by a pass that leaves the chain to its caller, or that asks the gate whole
+    /// again for it (refused, nothing written).
+    #[cfg(feature = "transport-fragmentation")]
+    #[test]
+    fn a_pass_of_a_chain_asks_its_gate_once_and_sends_it() {
+        use crate::session_actions::{Probed, PushAsk, PushParts};
+        let (actions, link) = established_bundle();
+        let none = crate::metadata::PushMetadata::default();
+        let value = alloc::vec![7u8; 70_000];
+        let parts = PushParts {
+            kind: crate::sample::SampleKind::Put,
+            value: &value,
+            meta: &none,
+            head: None,
+        };
+        let key = NamedKey::literal("lab/a").expect("a key");
+
+        for (how, answer) in [
+            (PushAsk::Offer(EgressAsk::Admission), Probed::Chain),
+            (PushAsk::Pass, Probed::Sent),
+        ] {
+            let asked_whole = Arc::new(AtomicUsize::new(0));
+            actions.set_egress_gate(Some(one_message(&asked_whole)));
+            let before = written(&link);
+            assert_eq!(
+                actions.push_as(key, parts, SEND, how),
+                Some(Ok(answer)),
+                "{how:?}"
+            );
+            assert_eq!(asked_whole.load(Ordering::SeqCst), 1, "{how:?}: asked once");
+            assert_eq!(
+                written(&link) > before,
+                how == PushAsk::Pass,
+                "{how:?}: written by the pass alone"
+            );
+        }
     }
 
     /// A Push its sender asks the link's room for is judged as the gate answers it, asked as the
@@ -13513,13 +13606,15 @@ mod no_unicast_use {
             0x02,
             0x03,
         ];
-        let mut awaited = Vec::from([(&ESTABLISHED[..2], Vec::from(ack), S::GotInitAck)]);
-        #[cfg(feature = "session-unicast-accept")]
-        awaited.push((
-            &[E::InboundStart],
-            Vec::from([T_MID_INIT, 0x09, 0x10, 0xAA, 0xBB]),
-            S::SentInitAck,
-        ));
+        let awaited = [
+            (&ESTABLISHED[..2], Vec::from(ack), S::GotInitAck),
+            #[cfg(feature = "session-unicast-accept")]
+            (
+                &[E::InboundStart][..],
+                Vec::from([T_MID_INIT, 0x09, 0x10, 0xAA, 0xBB]),
+                S::SentInitAck,
+            ),
+        ];
         for (steps, init, next) in awaited {
             for (role, state) in [(0b00, next), (0b01, next), (0b10, next), (0b11, S::Closing)] {
                 let mut init = init.clone();

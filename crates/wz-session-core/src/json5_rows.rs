@@ -1,0 +1,386 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The walk a document's reader makes of the objects and lists it knows, over the grammar of
+//! [`crate::json5_lex`] and with no tree: into an object or a list, from one member or element to
+//! the next, and the one reader of a list of rows ([`read_rows`]), whose rows differ in nothing but
+//! the members they may state.
+//!
+//! The reader of a door that answers one code for every refusal is built on it, so a refusal
+//! carries no reason ([`Refused`]). A list of rows is read by one body from a table of the members
+//! ([`RowMember`]): what a member's value means is its row's taker's.
+
+use alloc::string::String;
+
+use crate::json5::number_as_u64;
+use crate::json5_lex::{Json5Error, Json5Str, Lexer};
+
+/// A value of the document the reader does not take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Refused;
+
+impl From<Json5Error> for Refused {
+    fn from(_: Json5Error) -> Self {
+        Self
+    }
+}
+
+/// The first reading of a member: a second one is refused.
+pub fn first(seen: &mut bool) -> Result<(), Refused> {
+    if core::mem::replace(seen, true) {
+        Err(Refused)
+    } else {
+        Ok(())
+    }
+}
+
+/// Into an object whose `{` is next, or [`Refused`] for a value that is not an object.
+pub fn open_object(lex: &mut Lexer<'_>) -> Result<(), Refused> {
+    if lex.peek() != Some(b'{') {
+        return Err(Refused);
+    }
+    lex.bump();
+    Ok(())
+}
+
+/// The name of the next member of an open object, past its `:`, or `None` past the object's `}`.
+pub fn next_member<'t>(lex: &mut Lexer<'t>) -> Result<Option<Json5Str<'t>>, Refused> {
+    lex.skip_trivia()?;
+    match lex.peek() {
+        Some(b'}') => {
+            lex.bump();
+            return Ok(None);
+        }
+        None => return Err(Refused),
+        _ => {}
+    }
+    let name = lex.member_name()?;
+    lex.skip_trivia()?;
+    lex.consume(b':', ": after a member name")?;
+    lex.skip_trivia()?;
+    Ok(Some(name))
+}
+
+/// Past a member's value: its `,`, or the object's `}`, which the next [`next_member`] reads.
+pub fn after_member(lex: &mut Lexer<'_>) -> Result<(), Refused> {
+    after(lex, b'}')
+}
+
+/// Into a list whose `[` is next, when `depth` admits one more level, or [`Refused`].
+pub fn open_list(lex: &mut Lexer<'_>, depth: usize) -> Result<(), Refused> {
+    if depth == 0 || lex.peek() != Some(b'[') {
+        return Err(Refused);
+    }
+    lex.bump();
+    Ok(())
+}
+
+/// Whether an open list has another element, `false` past its `]`.
+pub fn next_element(lex: &mut Lexer<'_>) -> Result<bool, Refused> {
+    lex.skip_trivia()?;
+    match lex.peek() {
+        Some(b']') => {
+            lex.bump();
+            Ok(false)
+        }
+        None => Err(Refused),
+        _ => Ok(true),
+    }
+}
+
+/// Past an element's value: its `,`, or the list's `]`, which the next [`next_element`] reads.
+pub fn after_element(lex: &mut Lexer<'_>) -> Result<(), Refused> {
+    after(lex, b']')
+}
+
+fn after(lex: &mut Lexer<'_>, close: u8) -> Result<(), Refused> {
+    lex.skip_trivia()?;
+    match lex.peek() {
+        Some(b',') => {
+            lex.bump();
+            Ok(())
+        }
+        Some(byte) if byte == close => Ok(()),
+        _ => Err(Refused),
+    }
+}
+
+/// The string next, its escapes resolved, or [`Refused`] for a value that is none.
+pub fn read_text(lex: &mut Lexer<'_>) -> Result<String, Refused> {
+    if !lex.at_string() {
+        return Err(Refused);
+    }
+    let mut text = String::new();
+    lex.string()?.decode_into(&mut text)?;
+    Ok(text)
+}
+
+/// The whole number next, or [`Refused`] for a value that is none.
+pub fn read_whole(lex: &mut Lexer<'_>) -> Result<u64, Refused> {
+    if !lex.at_number() {
+        return Err(Refused);
+    }
+    number_as_u64(lex.number()?).ok_or(Refused)
+}
+
+/// What a member of a row holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowValue {
+    /// A string ([`Row::text`]).
+    Text,
+    /// A whole number ([`Row::whole`]).
+    Whole,
+    /// A list of whole numbers below this one, which is 64 at most, each once: a bit for each
+    /// ([`Row::whole`]).
+    Set(u8),
+}
+
+/// A member a row may state, by its name and what it holds.
+#[derive(Debug, Clone, Copy)]
+pub struct RowMember {
+    /// The member's name.
+    pub name: &'static str,
+    /// What it holds.
+    pub value: RowValue,
+}
+
+/// The most members a row of any list has.
+pub const ROW_MEMBERS: usize = 5;
+
+/// A member's value as it was read.
+#[derive(Debug)]
+enum Read {
+    Text(String),
+    Whole(u64),
+}
+
+/// A row as it was read: the value of each member its list's table names, by the member's place
+/// in the table. Each read takes the value, so it answers once.
+#[derive(Debug, Default)]
+pub struct Row {
+    values: [Option<Read>; ROW_MEMBERS],
+}
+
+impl Row {
+    /// The string the member at `place` stated.
+    pub fn text(&mut self, place: usize) -> Option<String> {
+        match self.values.get_mut(place)?.take()? {
+            Read::Text(text) => Some(text),
+            Read::Whole(_) => None,
+        }
+    }
+
+    /// The whole number, or the set's bits, the member at `place` stated.
+    pub fn whole(&mut self, place: usize) -> Option<u64> {
+        match self.values.get_mut(place)?.take()? {
+            Read::Whole(whole) => Some(whole),
+            Read::Text(_) => None,
+        }
+    }
+}
+
+/// The list of rows next, each an object of the members `members` names ([`ROW_MEMBERS`] at most),
+/// handed to `take` in the list's order. A member the table does not name, one stated twice, a
+/// value that is not what the table says, a row `take` refuses and a list nested deeper than
+/// `depth` are refused; a member left out is `take`'s to judge.
+#[inline(never)]
+pub fn read_rows(
+    lex: &mut Lexer<'_>,
+    depth: usize,
+    members: &[RowMember],
+    take: &mut dyn FnMut(Row) -> Result<(), Refused>,
+) -> Result<(), Refused> {
+    open_list(lex, depth)?;
+    while next_element(lex)? {
+        // The list, each row and a row's set: three levels.
+        if depth < 2 {
+            return Err(Refused);
+        }
+        open_object(lex)?;
+        let mut row = Row::default();
+        while let Some(name) = next_member(lex)? {
+            let (member, stated) = members
+                .iter()
+                .zip(&mut row.values)
+                .find(|(member, _)| name.eq_str(member.name))
+                .filter(|(_, stated)| stated.is_none())
+                .ok_or(Refused)?;
+            *stated = Some(match member.value {
+                RowValue::Text => Read::Text(read_text(lex)?),
+                RowValue::Whole => Read::Whole(read_whole(lex)?),
+                RowValue::Set(below) => Read::Whole(read_set(lex, depth.saturating_sub(2), below)?),
+            });
+            after_member(lex)?;
+        }
+        take(row)?;
+        after_element(lex)?;
+    }
+    Ok(())
+}
+
+/// The list of whole numbers below `below` next, each once, as a bit for each.
+fn read_set(lex: &mut Lexer<'_>, depth: usize, below: u8) -> Result<u64, Refused> {
+    open_list(lex, depth)?;
+    let mut set = 0u64;
+    while next_element(lex)? {
+        let bit = u32::try_from(read_whole(lex)?)
+            .ok()
+            .filter(|number| *number < u32::from(below))
+            .and_then(|number| 1u64.checked_shl(number))
+            .ok_or(Refused)?;
+        if set & bit != 0 {
+            return Err(Refused);
+        }
+        set |= bit;
+        after_element(lex)?;
+    }
+    Ok(set)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec::Vec;
+
+    const NAME: usize = 0;
+    const COUNT: usize = 1;
+    const SLOTS: usize = 2;
+    const MEMBERS: [RowMember; 3] = [
+        RowMember {
+            name: "name",
+            value: RowValue::Text,
+        },
+        RowMember {
+            name: "count",
+            value: RowValue::Whole,
+        },
+        RowMember {
+            name: "slots",
+            value: RowValue::Set(8),
+        },
+    ];
+
+    type Taken = (Option<String>, Option<u64>, Option<u64>);
+
+    /// The rows of `text`, and what is left of it unread.
+    fn rows(text: &str, depth: usize) -> Result<(Vec<Taken>, &str), Refused> {
+        let mut lex = Lexer::new(text);
+        let mut taken = Vec::new();
+        read_rows(&mut lex, depth, &MEMBERS, &mut |mut row| {
+            taken.push((row.text(NAME), row.whole(COUNT), row.whole(SLOTS)));
+            Ok(())
+        })?;
+        Ok((taken, text.get(lex.pos()..).unwrap_or_default()))
+    }
+
+    /// Each member lands in its own place whatever order the row states it in, one left out is
+    /// told apart from one stated empty, and the reader is left past the list. Turned red by a
+    /// value put at another member's place, or a list whose end is not read.
+    #[test]
+    fn a_row_hands_each_member_by_its_place_in_the_table() {
+        let text =
+            r#"[{slots: [7, 0], "na\u006de": "a", count: 3,}, {name: '', slots: []}, {},] rest"#;
+        let (taken, rest) = rows(text, 3).expect("the rows");
+        assert_eq!(
+            taken,
+            [
+                (Some(String::from("a")), Some(3), Some(0b1000_0001)),
+                (Some(String::new()), None, Some(0)),
+                (None, None, None),
+            ]
+        );
+        assert_eq!(rest, " rest");
+        assert_eq!(rows("[]", 1), Ok((Vec::new(), "")));
+    }
+
+    /// Each fault of a list of rows is refused. The CONTROL is the same row without it. Turned
+    /// red by the check each text is named for.
+    #[test]
+    fn a_list_of_rows_refuses_each_fault() {
+        assert!(rows("[{name: 'a', count: 1, slots: [1]}]", 3).is_ok());
+        for (fault, text) in [
+            ("no list", "{name: 'a'}"),
+            ("no object", "['a']"),
+            ("an unknown member", "[{named: 'a'}]"),
+            ("a member stated twice", "[{name: 'a', name: 'a'}]"),
+            ("a number for a string", "[{name: 1}]"),
+            ("a string for a number", "[{count: '1'}]"),
+            ("a number that is not whole", "[{count: 1.5}]"),
+            ("a number below zero", "[{count: -1}]"),
+            ("a number for a set", "[{slots: 1}]"),
+            ("a string in a set", "[{slots: ['1']}]"),
+            ("a number past the set", "[{slots: [8]}]"),
+            ("a number twice in the set", "[{slots: [1, 1]}]"),
+            ("members with nothing between", "[{name: 'a' count: 1}]"),
+            ("rows with nothing between", "[{} {}]"),
+            ("a row with no end", "[{name: 'a'"),
+            ("a list with no end", "[{name: 'a'}"),
+        ] {
+            assert_eq!(rows(text, 3), Err(Refused), "{fault}");
+        }
+    }
+
+    /// A list nests as deep as it is let and no deeper: the list, a row, a row's set. Turned red
+    /// by a level let in uncounted.
+    #[test]
+    fn a_list_of_rows_is_held_to_its_depth() {
+        assert_eq!(rows("[]", 0), Err(Refused));
+        assert_eq!(rows("[{}]", 1), Err(Refused));
+        assert!(rows("[{name: 'a'}]", 2).is_ok());
+        assert_eq!(rows("[{slots: []}]", 2), Err(Refused));
+        assert!(rows("[{slots: []}]", 3).is_ok());
+    }
+
+    /// What the taker refuses ends the read, and the rows after it are not handed. Turned red by a
+    /// reader that drops the taker's answer.
+    #[test]
+    fn a_row_the_taker_refuses_ends_the_read() {
+        let mut handed = 0;
+        let read = read_rows(
+            &mut Lexer::new("[{count: 1}, {count: 2}, {count: 3}]"),
+            2,
+            &MEMBERS,
+            &mut |mut row| {
+                handed += 1;
+                match row.whole(COUNT) {
+                    Some(2) => Err(Refused),
+                    _ => Ok(()),
+                }
+            },
+        );
+        assert_eq!((read, handed), (Err(Refused), 2));
+    }
+
+    /// A member read as what it does not hold answers nothing, and one past the table's neither.
+    #[test]
+    fn a_member_answers_only_as_what_it_holds() {
+        let mut asked = Vec::new();
+        read_rows(
+            &mut Lexer::new("[{name: 'a', count: 1}]"),
+            2,
+            &MEMBERS,
+            &mut |mut row| {
+                asked.push((row.whole(NAME), row.text(COUNT), row.whole(ROW_MEMBERS)));
+                Ok(())
+            },
+        )
+        .expect("the row");
+        assert_eq!(asked, [(None, None, None)]);
+    }
+
+    /// The two reads beside the rows, and the mark of a member read: each takes its value and
+    /// refuses the other's.
+    #[test]
+    fn a_text_a_number_and_a_mark_are_read_as_what_they_are() {
+        assert_eq!(
+            read_text(&mut Lexer::new("'a\\u0062'")),
+            Ok(String::from("ab"))
+        );
+        assert_eq!(read_text(&mut Lexer::new("1")), Err(Refused));
+        assert_eq!(read_whole(&mut Lexer::new("65536")), Ok(65_536));
+        assert_eq!(read_whole(&mut Lexer::new("'1'")), Err(Refused));
+        let mut seen = false;
+        assert_eq!(first(&mut seen), Ok(()));
+        assert_eq!(first(&mut seen), Err(Refused));
+    }
+}
