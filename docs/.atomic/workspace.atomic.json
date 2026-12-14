@@ -11036,6 +11036,21 @@
       "carry_forward_bullets": [
         "No lane compiles each of these capabilities alone."
       ]
+    },
+    "Round 5863": {
+      "decision_summary": "Measure what a TCP link and keys written whole allocate after open, the last two capabilities of the release profile without a family.",
+      "changes_bullets": [
+        "test(capi-pico): Count what a TCP link and whole keys allocate."
+      ],
+      "verification_bullets": [
+        "Both families allocate nothing after open; 54 families of the form that takes its memory at open are all zero; clippy and 16 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The layer has not run in the release profile with these two."
+      ]
     }
   },
   "inventory_entries": {
