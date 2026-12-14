@@ -94,6 +94,7 @@ use crate::e2e_profile::{read_own_name, read_word};
 use crate::json_doc::{read_json, DocError, Entries, Members, Pointer, Refused};
 use crate::layout_table::Cell;
 use crate::message_layout::MessageLayout;
+use crate::named::Named;
 use crate::refusal;
 use crate::segment_profile::{read_bytes, MAX_TOTAL_BYTES};
 
@@ -106,10 +107,14 @@ pub const TRANSFER_KEY: &str = "transfer";
 pub const MAX_NAMED: usize = 32;
 
 /// One class of a channel's messages.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClassRow {
     class: Class,
-    when: Vec<(Cell, u64)>,
+    /// The channel that carries it, by its place.
+    channel: usize,
+    /// Where the values that make a message one of it stand in the protocol's list: from the
+    /// first, and how many.
+    when: (usize, usize),
     roles: Roles,
 }
 
@@ -118,12 +123,6 @@ impl ClassRow {
     #[inline]
     pub fn class(&self) -> Class {
         self.class
-    }
-
-    /// The values that make a message one of the row.
-    #[inline]
-    pub fn when(&self) -> &[(Cell, u64)] {
-        &self.when
     }
 
     /// Where the number that plays `role` stands.
@@ -137,124 +136,39 @@ impl ClassRow {
     pub fn roles(&self) -> &Roles {
         &self.roles
     }
-
-    /// Read what the class `value` at `path` says of its messages, which are of `layout`.
-    #[inline(never)]
-    fn read(
-        &mut self,
-        value: &Json5Value,
-        path: &Pointer<'_>,
-        layout: &MessageLayout,
-    ) -> Result<(), Refused> {
-        if self.class == Class::Piece && !layout.has_body() {
-            return Err(path.refuse("a piece's chunk follows a header: its layout is a `record`"));
-        }
-        let stated = path.members(value, "when, roles")?;
-        // `when` holds a field to a value, and `roles` gives the number a field holds a part to
-        // play.
-        for plays in [false, true] {
-            let key = if plays { "roles" } else { "when" };
-            let Some(value) = stated.get(key) else {
-                continue;
-            };
-            let at = stated.key(key);
-            for (word, value) in at.named(value)? {
-                let here = at.key(word);
-                if plays {
-                    let role = read_role(word, self.class, &here)?;
-                    let cell = self.claim(layout, here.read_string(value)?, &here)?;
-                    self.roles.place(role, cell);
-                    continue;
-                }
-                let cell = self.claim(layout, word, &here)?;
-                let wanted = here.read_uint(value)?;
-                if wanted > cell.max_value() {
-                    return Err(refusal![
-                        here,
-                        "`",
-                        word,
-                        "` holds at most ",
-                        cell.max_value(),
-                        ", never ",
-                        wanted
-                    ]);
-                }
-                self.when.push((cell, wanted));
-            }
-        }
-        Ok(())
-    }
-
-    /// The cell `field` names, for the one use at `path`: not of a field that holds a fixed
-    /// value, and sharing no bit with a cell the class already uses.
-    #[inline(never)]
-    fn claim(
-        &self,
-        layout: &MessageLayout,
-        field: &str,
-        path: &Pointer<'_>,
-    ) -> Result<Cell, Refused> {
-        let cell = layout.cell_called(field, path)?;
-        let is_held = self.when.iter().any(|(other, _)| other.overlaps(cell));
-        let why = if layout.is_fixed(cell) {
-            "` holds a fixed value (`equals`): it says nothing of a message"
-        } else if is_held || self.roles.placed().any(|(_, other)| other.overlaps(cell)) {
-            "` is already in use in this class: a field has one use"
-        } else {
-            return Ok(cell);
-        };
-        Err(path.refuse_named("the field `", field, why))
-    }
-
-    /// Whether no message is of both rows: they hold one cell to two values.
-    fn excludes(&self, other: &Self) -> bool {
-        self.when
-            .iter()
-            .any(|(cell, value)| other.when.iter().any(|(c, v)| c == cell && v != value))
-    }
 }
 
 /// One key a transfer uses.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Channel {
-    name: String,
     layout: usize,
     to: To,
-    classes: Vec<ClassRow>,
 }
 
 impl Channel {
-    /// What it is called.
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
     /// Whom its messages are sent to.
     pub fn to(&self) -> To {
         self.to
     }
-
-    /// The classes of message it carries.
-    #[inline]
-    pub fn classes(&self) -> &[ClassRow] {
-        &self.classes
-    }
 }
 
-/// The values of a role, by name.
-pub type Named = Vec<(String, u64)>;
+/// The row of each class the protocol has, by [`Class`].
+type Rows = [Option<ClassRow>; Class::ALL.len()];
 
 /// A validated transfer protocol.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransferProtocol {
     name: String,
-    layouts: Vec<(String, MessageLayout)>,
-    channels: Vec<Channel>,
+    layouts: Named<MessageLayout>,
+    channels: Named<Channel>,
+    rows: Rows,
+    /// The fields each class holds to values, one class after another.
+    when: Vec<(Cell, u64)>,
     piece_size: Option<PieceSize>,
     order: PieceOrder,
     id_count: Option<IdCount>,
-    results: Named,
-    reasons: Named,
+    results: Results,
+    reasons: Named<u64>,
     target_keys: Option<String>,
     version: Option<u64>,
     total_max: u64,
@@ -277,24 +191,33 @@ impl TransferProtocol {
 
     /// [`Self::parse`] of a document already read.
     pub fn from_tree(root: &Json5Value) -> Result<Self, DocError> {
-        let mut made = Self {
-            name: String::new(),
-            layouts: Vec::new(),
-            channels: Vec::new(),
-            piece_size: None,
-            order: PieceOrder::Any,
-            id_count: None,
-            results: Named::new(),
-            reasons: Named::new(),
-            target_keys: None,
-            version: None,
-            total_max: MAX_TOTAL_BYTES,
-        };
-        match made.read(root) {
-            Ok(()) => Ok(made),
-            Err(refused) => Err(*refused),
-        }
+        let mut made = Self::NOTHING;
+        made.read(root).map_err(|refused| *refused)?;
+        Ok(made)
     }
+
+    /// [`Self::parse`] into this protocol, which has nothing yet, where it stays.
+    #[cfg(feature = "transfer-endpoint")]
+    pub(crate) fn parse_in(&mut self, text: &str) -> Result<(), DocError> {
+        self.read(&read_json(text)?).map_err(|refused| *refused)
+    }
+
+    /// A protocol nothing was read into.
+    pub(crate) const NOTHING: Self = Self {
+        name: String::new(),
+        layouts: Named::NONE,
+        channels: Named::NONE,
+        rows: [None; Class::ALL.len()],
+        when: Vec::new(),
+        piece_size: None,
+        order: PieceOrder::Any,
+        id_count: None,
+        results: [None; OfferResult::ALL.len()],
+        reasons: Named::NONE,
+        target_keys: None,
+        version: None,
+        total_max: MAX_TOTAL_BYTES,
+    };
 
     /// Read `root` into this protocol, which has nothing yet.
     // Out of line, so the reader stays one body of this crate, which runs once and is built for
@@ -304,7 +227,7 @@ impl TransferProtocol {
     fn read(&mut self, root: &Json5Value) -> Result<(), Refused> {
         let doc = Pointer::text("");
         let members = doc.members(root, "name, transfer")?;
-        self.name = read_own_name(&members)?;
+        self.name.push_str(read_own_name(&members)?);
 
         let path = Pointer::text("/transfer");
         let body = path.members(
@@ -313,22 +236,21 @@ impl TransferProtocol {
         )?;
         read_layouts(&body, &mut self.layouts)?;
         self.read_channels(&body)?;
-        let rows = Rows(&self.channels);
-        rows.check(&path.key("channels"))?;
-        (self.piece_size, self.order) = read_pieces(&body, &rows)?;
-        self.id_count = read_id(&body, &rows)?;
-        read_named(&body, "results", &mut self.results)?;
-        read_results(&self.results, &path.key("results"))?;
-        let accepted = OfferResult::Accepted.word();
-        if rows.row(Class::Answer).is_some() && value_called(&self.results, accepted).is_none() {
+        let rows = &self.rows;
+        check(rows, &path.key("channels"))?;
+        (self.piece_size, self.order) = read_pieces(&body, rows)?;
+        self.id_count = read_id(&body, rows)?;
+        read_results(&body, &mut self.results)?;
+        let accepts = self.results[OfferResult::Accepted as usize].is_some();
+        if rows[Class::Answer as usize].is_some() && !accepts {
             return Err(path.refuse(
                 "an offer is answered, so `results` names the value of `accepted`, the answer \
                  that takes it",
             ));
         }
-        read_named(&body, "reasons", &mut self.reasons)?;
-        self.target_keys = read_target(&body, &rows)?;
-        self.version = read_version(&body, &rows)?;
+        read_reasons(&body, &mut self.reasons)?;
+        self.target_keys = read_target(&body, rows)?;
+        self.version = read_version(&body, rows)?;
         if body.get("total_max").is_some() {
             self.total_max = read_bytes(&body, "total_max", "`total_max` is")?;
         }
@@ -344,7 +266,7 @@ impl TransferProtocol {
             let name = read_word(&here, key)?;
             let channel = here.members(channel, "layout, to, classes")?;
             let wanted = channel.string("layout")?;
-            let Some(layout) = self.layouts.iter().position(|(n, _)| n == wanted) else {
+            let Some(layout) = self.layouts.position(wanted) else {
                 let at = channel.key("layout");
                 return Err(at.refuse_named("no layout is called `", wanted, "`"));
             };
@@ -353,52 +275,92 @@ impl TransferProtocol {
                 0 => To::Key,
                 _ => To::Node,
             };
-            self.channels.push(Channel {
-                name,
-                layout,
-                to,
-                classes: Vec::new(),
-            });
-            self.read_classes(&channel)?;
+            let carried_by = self.channels.values().len();
+            self.channels.push(&[name], Channel { layout, to });
+            let at = channel.key("classes");
+            let written = channel.required("classes")?;
+            for (word, class) in named_members(&at, written, Class::ALL.len(), "classes")? {
+                self.read_class(word, class, &at.key(word), (carried_by, layout))?;
+            }
         }
         Ok(())
     }
 
-    /// The classes the last of the channels, `channel`, carries, none of which an earlier one
-    /// does.
+    /// Read what the class `word` is, `value` at `path`, says of its messages, which the channel
+    /// `of` carries in the layout beside it. No earlier channel carries one, and no message is of
+    /// it and of another class of the channel.
     #[inline(never)]
-    fn read_classes(&mut self, channel: &Members<'_>) -> Result<(), Refused> {
-        let Some((of, earlier)) = self.channels.split_last_mut() else {
-            return Ok(());
+    fn read_class(
+        &mut self,
+        word: &str,
+        value: &Json5Value,
+        path: &Pointer<'_>,
+        of: (usize, usize),
+    ) -> Result<(), Refused> {
+        let Some(class) = Class::of_word(word) else {
+            return Err(path.refuse_named("`", word, "` is not a class of message"));
         };
-        let layout = &self.layouts[of.layout].1;
-        let at = channel.key("classes");
-        let written = channel.required("classes")?;
-        for (word, class) in named_members(&at, written, Class::ALL.len(), "classes")? {
-            let here = at.key(word);
-            let Some(is) = Class::ALL.into_iter().find(|c| c.word() == word) else {
-                return Err(here.refuse_named("`", word, "` is not a class of message"));
-            };
-            of.classes.push(ClassRow {
-                class: is,
-                when: Vec::new(),
-                roles: Roles::NONE,
-            });
-            let Some((row, others)) = of.classes.split_last_mut() else {
+        let (channel, layout) = of;
+        let layout = &self.layouts.values()[layout];
+        if class == Class::Piece && !layout.has_body() {
+            return Err(path.refuse("a piece's chunk follows a header: its layout is a `record`"));
+        }
+        let first = self.when.len();
+        let mut row = ClassRow {
+            class,
+            channel,
+            when: (first, 0),
+            roles: Roles::NONE,
+        };
+        let stated = path.members(value, "when, roles")?;
+        // `when` holds a field to a value, and `roles` gives the number a field holds a part to
+        // play.
+        for plays in [false, true] {
+            let key = if plays { "roles" } else { "when" };
+            let Some(value) = stated.get(key) else {
                 continue;
             };
-            row.read(class, &here, layout)?;
-            if Rows(earlier).row(is).is_some() {
-                return Err(here.refuse("another channel carries this class"));
-            }
-            if let Some(other) = others.iter().find(|other| !row.excludes(other)) {
-                return Err(here.refuse_named(
-                    "a message could be this and a `",
-                    other.class.word(),
-                    "`: the two `when`s hold no field to two values",
-                ));
+            let at = stated.key(key);
+            for (word, value) in at.named(value)? {
+                let here = at.key(word);
+                let held = self.when.get(first..).unwrap_or_default();
+                if plays {
+                    let role = read_role(word, class, &here)?;
+                    let field = here.read_string(value)?;
+                    let cell = claim(layout, field, held, &row.roles, &here)?;
+                    row.roles.place(role, cell);
+                    continue;
+                }
+                let cell = claim(layout, word, held, &row.roles, &here)?;
+                let wanted = here.read_uint(value)?;
+                if wanted > cell.max_value() {
+                    return Err(refusal![
+                        here,
+                        "`",
+                        word,
+                        "` holds at most ",
+                        cell.max_value(),
+                        ", never ",
+                        wanted
+                    ]);
+                }
+                self.when.push((cell, wanted));
             }
         }
+        row.when.1 = self.when.len() - first;
+        if self.rows[class as usize].is_some() {
+            return Err(path.refuse("another channel carries this class"));
+        }
+        let of_channel = |other: &&ClassRow| other.channel == channel;
+        let mut others = self.rows.iter().flatten().filter(of_channel);
+        if let Some(other) = others.find(|other| !excludes(self.when(&row), self.when(other))) {
+            return Err(path.refuse_named(
+                "a message could be this and a `",
+                other.class.word(),
+                "`: the two `when`s hold no field to two values",
+            ));
+        }
+        self.rows[class as usize] = Some(row);
         Ok(())
     }
 
@@ -410,52 +372,68 @@ impl TransferProtocol {
     /// The keys a transfer uses.
     #[inline]
     pub fn channels(&self) -> &[Channel] {
-        &self.channels
+        self.channels.values()
+    }
+
+    /// What the channel at `at` of [`Self::channels`] is called.
+    pub fn channel_name(&self, at: usize) -> &str {
+        self.channels.name(at)
+    }
+
+    /// The rows of the classes the channel at `at` of [`Self::channels`] carries.
+    #[inline]
+    pub fn classes(&self, at: usize) -> impl Iterator<Item = &ClassRow> {
+        let rows = self.rows.iter().flatten();
+        rows.filter(move |row| row.channel == at)
+    }
+
+    /// The values that make a message one of `row`, which is this protocol's.
+    #[inline]
+    pub fn when(&self, row: &ClassRow) -> &[(Cell, u64)] {
+        let (first, count) = row.when;
+        let from = self.when.get(first..).unwrap_or_default();
+        from.get(..count).unwrap_or_default()
     }
 
     /// Where the channel called `name` stands in [`Self::channels`].
     pub fn channel(&self, name: &str) -> Option<usize> {
-        self.channels.iter().position(|c| c.name == name)
+        self.channels.position(name)
     }
 
     /// The layout of `channel`'s messages, one of this protocol's.
     #[inline]
     pub fn layout(&self, channel: &Channel) -> &MessageLayout {
-        &self.layouts[channel.layout].1
+        &self.layouts.values()[channel.layout]
     }
 
-    /// The channel that carries the messages of `class`, and their row there.
-    pub fn class(&self, class: Class) -> Option<(&Channel, &ClassRow)> {
-        Rows(&self.channels).row(class)
+    /// The row of `class`, where a channel carries its messages.
+    pub fn class(&self, class: Class) -> Option<&ClassRow> {
+        self.rows[class as usize].as_ref()
     }
 
     /// The protocol as a node runs it.
     pub fn plan(&self) -> TransferPlan<'_> {
-        let mut classes = [None; Class::ALL.len()];
         let mut carried = [0; MAX_CHANNELS];
-        for (channel, at) in self.channels.iter().zip(0..) {
-            for row in &channel.classes {
-                classes[row.class as usize] = Some(ClassPlan {
-                    channel: at,
-                    to: channel.to,
-                    layout: self.layout(channel).table(),
-                    when: &row.when,
-                    roles: &row.roles,
-                });
-                if let Some(carried) = carried.get_mut(usize::from(at)) {
-                    *carried |= 1 << row.class as u32;
-                }
-            }
-        }
-        let results = OfferResult::ALL.map(|result| value_called(&self.results, result.word()));
+        let classes = self.rows.each_ref().map(|row| {
+            let row = row.as_ref()?;
+            let channel = self.channels().get(row.channel)?;
+            *carried.get_mut(row.channel)? |= 1 << row.class as u32;
+            Some(ClassPlan {
+                channel: row.channel as u8,
+                to: channel.to,
+                layout: self.layout(channel).table(),
+                when: self.when(row),
+                roles: &row.roles,
+            })
+        });
         TransferPlan {
             classes,
             carried,
             piece_size: self.piece_size,
             order: self.order,
             id_count: self.id_count,
-            results,
-            reasons: AbortReason::ALL.map(|reason| value_called(&self.reasons, reason.word())),
+            results: self.results,
+            reasons: AbortReason::ALL.map(|reason| self.reasons.get(reason.word()).copied()),
             version: self.version,
             total_max: self.total_max,
         }
@@ -484,18 +462,18 @@ impl TransferProtocol {
     /// message states an id.
     pub fn id_halves(&self, id: u64) -> Option<(u64, Option<u64>)> {
         let counted = self.id_count?;
-        let narrowest = Rows(&self.channels).narrowest(Role::Id);
+        let narrowest = narrowest(&self.rows, Role::Id);
         let whole = narrowest.is_some_and(|cell| cell.width == counted.width);
         Some((counted.count(id), (!whole).then(|| counted.own(id))))
     }
 
-    /// The results by name.
-    pub fn results(&self) -> &[(String, u64)] {
+    /// The value of each result the protocol names, by [`OfferResult`].
+    pub fn results(&self) -> &Results {
         &self.results
     }
 
     /// The reasons of an abort by name.
-    pub fn reasons(&self) -> &[(String, u64)] {
+    pub fn reasons(&self) -> &Named<u64> {
         &self.reasons
     }
 
@@ -517,96 +495,91 @@ impl TransferProtocol {
     }
 }
 
-/// The value called `name`.
-pub fn value_called(named: &[(String, u64)], name: &str) -> Option<u64> {
-    named.iter().find(|(n, _)| n == name).map(|(_, v)| *v)
+/// What the result of `value` is called.
+pub fn result_called(results: &Results, value: u64) -> Option<&'static str> {
+    let at = results.iter().position(|v| *v == Some(value))?;
+    OfferResult::ALL.get(at).map(|result| result.word())
 }
 
-/// What `value` is called.
-pub fn name_of(named: &[(String, u64)], value: u64) -> Option<&str> {
-    named
-        .iter()
-        .find(|(_, v)| *v == value)
-        .map(|(n, _)| n.as_str())
+/// The cell `field` of `layout` names, for the one use at `path`: not of a field that holds a fixed
+/// value, and sharing no bit with a cell the class already uses, to hold a value (`held`) or for
+/// one of its `roles`.
+#[inline(never)]
+fn claim(
+    layout: &MessageLayout,
+    field: &str,
+    held: &[(Cell, u64)],
+    roles: &Roles,
+    path: &Pointer<'_>,
+) -> Result<Cell, Refused> {
+    let cell = layout.cell_called(field, path)?;
+    let is_held = held.iter().any(|(other, _)| other.overlaps(cell));
+    let why = if layout.is_fixed(cell) {
+        "` holds a fixed value (`equals`): it says nothing of a message"
+    } else if is_held || roles.placed().any(|(_, other)| other.overlaps(cell)) {
+        "` is already in use in this class: a field has one use"
+    } else {
+        return Ok(cell);
+    };
+    Err(path.refuse_named("the field `", field, why))
 }
 
-/// The rows of every channel.
-struct Rows<'c>(&'c [Channel]);
+/// Whether no message holds both the values `one` and the values `other`: they hold one cell to
+/// two values.
+fn excludes(one: &[(Cell, u64)], other: &[(Cell, u64)]) -> bool {
+    let differs = |(cell, value): &(Cell, u64)| other.iter().any(|(c, v)| c == cell && v != value);
+    one.iter().any(differs)
+}
 
-impl<'c> Rows<'c> {
-    #[inline(never)]
-    fn row(&self, class: Class) -> Option<(&'c Channel, &'c ClassRow)> {
-        for channel in self.0 {
-            if let Some(row) = channel.classes.iter().find(|row| row.class == class) {
-                return Some((channel, row));
-            }
-        }
-        None
-    }
+/// The narrowest cell a message states the number that plays `role` in: every such number fits
+/// it. `None` when no message states one.
+#[inline(never)]
+fn narrowest(rows: &Rows, role: Role) -> Option<Cell> {
+    let cells = rows.iter().flatten().filter_map(|row| row.cell(role));
+    cells.min_by_key(|cell| cell.width)
+}
 
-    /// The narrowest cell a message states the number that plays `role` in: every such number fits
-    /// it. `None` when no message states one.
-    #[inline(never)]
-    fn narrowest(&self, role: Role) -> Option<Cell> {
-        let mut narrowest: Option<Cell> = None;
-        for channel in self.0 {
-            for cell in channel.classes.iter().filter_map(|row| row.cell(role)) {
-                if narrowest.is_none_or(|least| cell.width < least.width) {
-                    narrowest = Some(cell);
-                }
-            }
+/// The rules that look at more than one class.
+#[inline(never)]
+fn check(rows: &Rows, at: &Pointer<'_>) -> Result<(), Refused> {
+    let Some(piece) = &rows[Class::Piece as usize] else {
+        return Err(at.refuse("no channel carries a `piece`: there is nothing to join"));
+    };
+    let states = |role| narrowest(rows, role).is_some();
+    for row in rows.iter().flatten() {
+        let class = row.class;
+        if class
+            .answers()
+            .is_some_and(|asked| rows[asked as usize].is_none())
+        {
+            let why = "` answers a message no channel carries";
+            return Err(at.refuse_named("`", class.word(), why));
         }
-        narrowest
-    }
-
-    fn states(&self, role: Role) -> bool {
-        self.narrowest(role).is_some()
-    }
-
-    /// The rules that look at more than one class.
-    #[inline(never)]
-    fn check(&self, at: &Pointer<'_>) -> Result<(), Refused> {
-        let Some((_, piece)) = self.row(Class::Piece) else {
-            return Err(at.refuse("no channel carries a `piece`: there is nothing to join"));
-        };
-        for row in self.0.iter().flat_map(|channel| &channel.classes) {
-            let class = row.class;
-            if class
-                .answers()
-                .is_some_and(|asked| self.row(asked).is_none())
-            {
-                let why = "` answers a message no channel carries";
-                return Err(at.refuse_named("`", class.word(), why));
-            }
-            if self.states(Role::Id) && row.cell(Role::Id).is_none() {
-                let why = "` has no `id`, and another class has: nothing would say which \
-                           transfer it is of";
-                return Err(at.refuse_named("`", class.word(), why));
-            }
-            if class == Class::Answer && row.cell(Role::Result).is_none() {
-                return Err(at.refuse("`answer` has no `result`: it would say nothing"));
-            }
+        if states(Role::Id) && row.cell(Role::Id).is_none() {
+            let why = "` has no `id`, and another class has: nothing would say which \
+                       transfer it is of";
+            return Err(at.refuse_named("`", class.word(), why));
         }
-        if !self.states(Role::Total) && piece.cell(Role::Last).is_none() {
-            return Err(at.refuse(
-                "no message states the `total` and no `piece` the `last`: nothing would say \
-                 when the message is whole",
-            ));
+        if class == Class::Answer && row.cell(Role::Result).is_none() {
+            return Err(at.refuse("`answer` has no `result`: it would say nothing"));
         }
-        Ok(())
     }
+    if !states(Role::Total) && piece.cell(Role::Last).is_none() {
+        return Err(at.refuse(
+            "no message states the `total` and no `piece` the `last`: nothing would say \
+             when the message is whole",
+        ));
+    }
+    Ok(())
 }
 
 #[inline(never)]
-fn read_layouts(
-    body: &Members<'_>,
-    layouts: &mut Vec<(String, MessageLayout)>,
-) -> Result<(), Refused> {
+fn read_layouts(body: &Members<'_>, layouts: &mut Named<MessageLayout>) -> Result<(), Refused> {
     let at = body.key("layouts");
     for (key, layout) in named_members(&at, body.required("layouts")?, MAX_CHANNELS, "layouts")? {
         let here = at.key(key);
-        layouts.push((read_word(&here, key)?, MessageLayout::EMPTY));
-        if let Some((_, made)) = layouts.last_mut() {
+        layouts.push(&[read_word(&here, key)?], MessageLayout::EMPTY);
+        if let Some(made) = layouts.last_mut() {
             made.read_in(layout, &here)?;
         }
     }
@@ -627,7 +600,7 @@ fn named_members<'v>(
 
 /// The role `word` is, one a message of `class` plays.
 fn read_role(word: &str, class: Class, at: &Pointer<'_>) -> Result<Role, Refused> {
-    match Role::ALL.into_iter().find(|role| role.word() == word) {
+    match Role::of_word(word) {
         None => Err(at.refuse_named("`", word, "` is not a role")),
         Some(role) if class.plays(role) => Ok(role),
         Some(_) => Err(refusal![
@@ -644,7 +617,7 @@ fn read_role(word: &str, class: Class, at: &Pointer<'_>) -> Result<Role, Refused
 #[inline(never)]
 fn read_pieces(
     body: &Members<'_>,
-    rows: &Rows<'_>,
+    rows: &Rows,
 ) -> Result<(Option<PieceSize>, PieceOrder), Refused> {
     let at = body.key("pieces");
     let pieces = match body.get("pieces") {
@@ -658,7 +631,7 @@ fn read_pieces(
         _ => PieceOrder::Arrival,
     };
     let arrives = order == PieceOrder::Arrival;
-    let piece = rows.row(Class::Piece).map(|(_, row)| row);
+    let piece = &rows[Class::Piece as usize];
     let says = |role| piece.is_some_and(|row| row.cell(role).is_some());
     let (indexed, offset) = (says(Role::Index), says(Role::Offset));
     if arrives && (indexed || offset) {
@@ -704,12 +677,12 @@ fn read_pieces(
 /// plays `role`, and the narrowest cell that number has.
 fn read_of_role<'b>(
     body: &Members<'b>,
-    rows: &Rows<'_>,
+    rows: &Rows,
     key: &str,
     role: Role,
     what: &str,
 ) -> Result<(Option<&'b Json5Value>, Option<Cell>), Refused> {
-    let (value, cell) = (body.get(key), rows.narrowest(role));
+    let (value, cell) = (body.get(key), narrowest(rows, role));
     if value.is_some() && cell.is_none() {
         let at = body.key(key);
         return Err(at.refuse_named("no message of this protocol states ", what, ""));
@@ -718,7 +691,7 @@ fn read_of_role<'b>(
 }
 
 /// The counting bits of an id: the ones stated, which every id holds, or all the narrowest has.
-fn read_id(body: &Members<'_>, rows: &Rows<'_>) -> Result<Option<IdCount>, Refused> {
+fn read_id(body: &Members<'_>, rows: &Rows) -> Result<Option<IdCount>, Refused> {
     let (value, cell) = read_of_role(body, rows, "id", Role::Id, "an `id`")?;
     let Some(Cell { width: bits, .. }) = cell else {
         return Ok(None);
@@ -751,47 +724,67 @@ fn read_id(body: &Members<'_>, rows: &Rows<'_>) -> Result<Option<IdCount>, Refus
     }))
 }
 
+/// The values of the names `reasons` gives, its protocol's own.
 #[inline(never)]
-fn read_named(body: &Members<'_>, key: &str, named: &mut Named) -> Result<(), Refused> {
-    let Some(value) = body.get(key) else {
+fn read_reasons(body: &Members<'_>, reasons: &mut Named<u64>) -> Result<(), Refused> {
+    let Some(value) = body.get("reasons") else {
         return Ok(());
     };
-    let at = body.key(key);
-    for (name, value) in named_members(&at, value, MAX_NAMED, key)? {
+    let at = body.key("reasons");
+    for (name, value) in named_members(&at, value, MAX_NAMED, "reasons")? {
         let here = at.key(name);
         let word = read_word(&here, name)?;
-        let value = here.read_uint(value)?;
-        if let Some(other) = name_of(named, value) {
-            return Err(refusal![
-                here,
-                "the value ",
-                value,
-                " is already `",
-                other,
-                "`"
-            ]);
-        }
-        named.push((word, value));
+        let value = read_value(&here, value, &|value| reasons.called(value))?;
+        reasons.push(&[word], value);
     }
     Ok(())
 }
 
-/// Every word of `results` is one of [`OfferResult`]'s.
-fn read_results(results: &Named, at: &Pointer<'_>) -> Result<(), Refused> {
-    for (word, _) in results {
-        if OfferResult::of_word(word).is_none() {
-            return Err(at.key(word).refuse_named(
+/// The value `written` at `here`, which no earlier name has: `called` answers the one that has it.
+#[inline(never)]
+fn read_value<'n>(
+    here: &Pointer<'_>,
+    written: &Json5Value,
+    called: &dyn Fn(u64) -> Option<&'n str>,
+) -> Result<u64, Refused> {
+    let value = here.read_uint(written)?;
+    match called(value) {
+        None => Ok(value),
+        Some(other) => Err(refusal![
+            here,
+            "the value ",
+            value,
+            " is already `",
+            other,
+            "`"
+        ]),
+    }
+}
+
+/// The values of the words of `results`, each one of [`OfferResult`]'s.
+#[inline(never)]
+fn read_results(body: &Members<'_>, results: &mut Results) -> Result<(), Refused> {
+    let Some(value) = body.get("results") else {
+        return Ok(());
+    };
+    let at = body.key("results");
+    for (word, value) in named_members(&at, value, MAX_NAMED, "results")? {
+        let here = at.key(word);
+        let Some(result) = OfferResult::of_word(word) else {
+            return Err(here.refuse_named(
                 "`",
                 word,
                 "` is not a result of an answer: write \"accepted\", \"no_room\", \"busy\", \
                  \"unsupported\", \"invalid_size\", \"invalid_parameter\" or \"not_held\"",
             ));
-        }
+        };
+        let called = |value| result_called(results, value);
+        results[result as usize] = Some(read_value(&here, value, &called)?);
     }
     Ok(())
 }
 
-fn read_target(body: &Members<'_>, rows: &Rows<'_>) -> Result<Option<String>, Refused> {
+fn read_target(body: &Members<'_>, rows: &Rows) -> Result<Option<String>, Refused> {
     match read_of_role(body, rows, "target", Role::Target, "a `target`")? {
         (None, None) => Ok(None),
         (None, Some(_)) => Err(body.at().refuse(
@@ -800,12 +793,13 @@ fn read_target(body: &Members<'_>, rows: &Rows<'_>) -> Result<Option<String>, Re
         (Some(value), _) => {
             let at = body.key("target");
             let target = at.members(value, "keys")?;
-            read_word(&target.key("keys"), target.string("keys")?).map(Some)
+            let keys = read_word(&target.key("keys"), target.string("keys")?)?;
+            Ok(Some(String::from(keys)))
         }
     }
 }
 
-fn read_version(body: &Members<'_>, rows: &Rows<'_>) -> Result<Option<u64>, Refused> {
+fn read_version(body: &Members<'_>, rows: &Rows) -> Result<Option<u64>, Refused> {
     let (value, cell) = read_of_role(body, rows, "version", Role::Version, "a `version`")?;
     let Some(cell) = cell else {
         return Ok(None);

@@ -4852,7 +4852,7 @@ fn push_transfer<W: DocOut>(
     out.key("matched_rule");
     crate::payload_decode::write_matched_rule(&entry.judged.rule, out);
     out.key("channel");
-    out.text(protocol.channels()[binding.channel].name());
+    out.text(protocol.channel_name(binding.channel));
     out.key("class");
     out.opt_text(message.class.map(|class| class.word()));
     let halves = message

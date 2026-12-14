@@ -520,7 +520,17 @@ impl CacheStore {
         source_info: Option<&SourceInfo>,
         timestamp: &TimestampHint,
     ) {
-        let record = HeapRecord::of(&body, source_info, timestamp);
+        self.retain_lent(&body, source_info, timestamp);
+    }
+
+    /// [`Self::retain`] of a sample its put lends.
+    pub(crate) fn retain_lent(
+        &self,
+        body: &SampleBody<'_>,
+        source_info: Option<&SourceInfo>,
+        timestamp: &TimestampHint,
+    ) {
+        let record = HeapRecord::of(body, source_info, timestamp);
         let evicted = self.samples.lock_called().push(record);
         drop(evicted);
     }
@@ -675,13 +685,13 @@ impl CacheRows {
         &self,
         table: &mut CacheTable,
         room: CacheRoom,
-        body: SampleBody<'_>,
+        body: &SampleBody<'_>,
         source_info: Option<&SourceInfo>,
         timestamp: &TimestampHint,
     ) {
         let reserved = match room.0 {
             Some(reserved) => reserved,
-            None => match self.queue.admit(table, &body, self.overflow) {
+            None => match self.queue.admit(table, body, self.overflow) {
                 Ok(reserved) => reserved,
                 Err(_) => return,
             },

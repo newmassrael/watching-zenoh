@@ -16,8 +16,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
-use wz_session_core::put_pieces;
 use wz_session_core::text_out::{show, PieceOut, Pieces};
+use wz_session_core::{put_pieces, sentence};
 
 /// A place in a source file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -288,6 +288,30 @@ pub trait LinkedTypes: FileOptions {
     fn linked_messages(&self) -> &[Msg];
     /// Every enum, by index.
     fn linked_enums(&self) -> &[EnumInfo];
+}
+
+/// The index of the message whose full name, package included, is `full_name`.
+///
+/// # Errors
+///
+/// A sentence saying the name is an enum's, or that no file of the schema defines it.
+#[inline(never)]
+pub fn message_called(
+    messages: &[Msg],
+    enums: &[EnumInfo],
+    full_name: &str,
+) -> Result<usize, String> {
+    if let Some(at) = messages.iter().position(|m| m.full_name == full_name) {
+        return Ok(at);
+    }
+    if enums.iter().any(|e| e.full_name == full_name) {
+        return Err(sentence!["`", full_name, "` is an enum, not a message"]);
+    }
+    Err(sentence![
+        "no declared schema file defines the message `",
+        full_name,
+        "` (the name is the full name, package included)"
+    ])
 }
 
 /// A message as the expansion and the value door see it.

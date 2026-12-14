@@ -240,7 +240,7 @@ fn read<'p>(
     payload: &'p [u8],
 ) -> Option<Result<Message<'p>, NoMessage>> {
     let channel = &binding.protocol.channels()[binding.channel];
-    let read = transfer_protocol::read(&binding.protocol, channel, payload);
+    let read = transfer_protocol::read(&binding.protocol, binding.channel, payload);
     let other =
         matches!(read, Err(NoMessage::Unread(_))) && binding.protocol.layout(channel).is_marked();
     (!other).then_some(read)
