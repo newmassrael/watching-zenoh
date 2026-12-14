@@ -12214,6 +12214,21 @@
       "carry_forward_bullets": [
         "Whether hook_graded_surface_gate grades Check 16 as index-content is read on the landing."
       ]
+    },
+    "Round 5940": {
+      "decision_summary": "reliable-gap-reconnect until-declarations-synced now ends where its definition says: the coop engine reports the peer's initial declarations FINAL (the event the tokio engine already reported), so the value no longer acts as always; and only an accepted link or a link dialled to a peer waits for that FINAL, a link dialled to a router or a client is settled from its open. A client through zenohd 1.10.2, whose sender spends one SN after each fragmented message, no longer reads that jump as a gap and reopens. No rule for the jump itself was added. Residual stated: ship +248 B where the policy domain holds until or always.",
+      "changes_bullets": [
+        "wz-session-core session_actions.rs peer_declarations_settled and note_peer_final_in; wz-capi-coop engine/direct.rs on_record reads the initial interest FINAL; RecordsLent.answer kept in every build; Kconfig.policies and wz-config.toml help with generated files; tests: capi-pico zenohd_relays_fragments, capi-coop gap_after_sync and two listen_host drain tests; logic census row."
+      ],
+      "verification_bullets": [
+        "Red first: zenohd_relays_fragments under until FAIL 14/200 before the fix, 2 passed at 30a1ba0fc1; coop gap_after_sync: the after-FINAL and router-link cases FAILED with the tests alone, 3 passed at the tip, the before-FINAL control ok throughout; pc3-win windows-crate-test gap_after_sync 3 passed, both drain tests passed; tokio session_fsm_driver_loop 50 passed; clippy three forms. Size against f7af2b9434: nostd +0, pdef +0, api +0, ship +248."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The package profile cells under this policy (stream dial through zenohd at 70000 B) are read again by the package at the landed sha."
+      ]
     }
   },
   "inventory_entries": {
