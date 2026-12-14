@@ -3112,6 +3112,13 @@ def host_header(profile: str, target: str) -> tuple[dict, list[str], str]:
     return plan, features, pwp.arm_header(decl, features, plan["env"], platform)
 
 
+def windows_sanitizer_target(sanitizer: str, coverage: bool) -> str:
+    """The target directory of a Windows build under `sanitizer`, a fuzzer's (`coverage`) apart from it, by its
+    place in the tree. The name is kept short: a crate's CMake check writes its state far below it
+    (`pwp.deepest_build_path`), and Windows opens no path past `pwp.PATH_LIMIT`."""
+    return f"target/pico-{sanitizer}{'-cov' if coverage else ''}"
+
+
 def windows_host_library(profile: str, scratch: pathlib.Path, sanitizer: str, host: Windows,
                          coverage: tuple[str, ...] = ()) -> tuple[Library, list[str]]:
     """The DLL of a profile (`resolved_library`) built on a Windows host under `sanitizer` as the release builds
@@ -3147,7 +3154,7 @@ def windows_host_library(profile: str, scratch: pathlib.Path, sanitizer: str, ho
     refusal = build_std_refusal(nightly, toolchain_sysroot(env))
     if refusal:
         raise Refusal(refusal)
-    target_dir = artifact(f"target/pico-upstream-{sanitizer}{'-coverage' if coverage else ''}")
+    target_dir = artifact(windows_sanitizer_target(sanitizer, bool(coverage)))
     configs = windows_sanitizer_configs(sanitizer, target, linker, coverage)
     links = {where: (cmd, build_env) for where, cmd, build_env in pwp.release_link_commands(
         features, plan["env"], target, target_dir, configs)}
@@ -7222,6 +7229,14 @@ def selftest() -> int:
                                                        WINDOWS_ASAN_GLOBALS, "-Cpasses=sancov-module",
                                                        "-Clinker-flavor=msvc"]
            and covered[0] == windows_configs[0], covered)
+    checkouts = (pathlib.PureWindowsPath(pwp.HOSTED_CHECKOUT), pathlib.PureWindowsPath("C:\\" + "c" * 41))
+    deepest = [str(pwp.deepest_build_path(str(at / windows_sanitizer_target("address", coverage)),
+                                          "x86_64-pc-windows-msvc", [pwp.profile_dir(args) for _, args in pwp.NOSTD_BUILDS],
+                                          ["wz-tls-mbedtls"])) for at in checkouts for coverage in (False, True)]
+    expect("a sanitized build and a fuzzer's write in directories apart, with no path past Windows' limit in a hosted "
+           "runner's checkout or a build machine's, 44 characters long",
+           len(set(deepest)) == len(deepest) and all(len(path) <= pwp.PATH_LIMIT for path in deepest),
+           [(len(path), path) for path in deepest])
 
     def windows_args(**given) -> argparse.Namespace:
         return argparse.Namespace(**{"package": None, "host_library": None, "zenohd": "d", **given})
