@@ -16,7 +16,11 @@ use wz_session_core::tx_deadline::PushDeadline;
 
 /// The bit every name `Session::chain_sender` gives is marked by, which no plan's leg's name
 /// carries.
-#[cfg(all(wz_send_legs, wz_send_waits, not(wz_one_link)))]
+#[cfg(all(
+    any(wz_send_legs, all(wz_plans, feature = "queryable")),
+    wz_send_waits,
+    not(wz_one_link)
+))]
 const NAMED_SENDER: u64 = 1 << 63;
 
 /// The one name of every send of a session its program drives (`Session::program_sender`):
@@ -891,7 +895,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// below it (`Self::write_leg_on`). The session's reader, which waits for no room and does not
     /// come back, names none; a session its program drives names every send alike
     /// (`Self::program_sender`).
-    #[cfg(all(wz_send_legs, wz_send_waits, not(wz_one_link)))]
+    #[cfg(all(
+        any(wz_send_legs, all(wz_plans, feature = "queryable")),
+        wz_send_waits,
+        not(wz_one_link)
+    ))]
     pub(super) fn chain_sender(&self) -> u64 {
         if let Some(program) = self.program_sender() {
             return program;

@@ -2602,6 +2602,16 @@ impl PlanPass<'_> {
     }
 }
 
+/// The one leg of an answer to a query (`Session::write_at_query_place`): the row at place `at`
+/// it goes to, and the generation of that row's link the decision found, the bits a plan's leg
+/// keeps (`plan::Leg::is_on`).
+#[cfg(all(wz_plans, feature = "queryable"))]
+#[derive(Clone, Copy)]
+pub(super) struct AnswerLeg {
+    at: usize,
+    link: u16,
+}
+
 /// What a pass over a plan's faces left to write (`Session::write_pass`).
 #[cfg(wz_plans)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13101,8 +13111,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// whether it is sent or held, `false` where its link had no room and the store had no head
     /// or bytes left to hold it (`owed::OwedAnswers::hold`). A writer that waits for room is told
     /// to, its reply unsent, while a reply of its query is held, so the query's replies leave in
-    /// the order they were made. Where no plan's write named how the link is asked for room, a
-    /// cooperative link is asked once, as one that cannot wait (`SessionRuntime::LINKS_WAIT_FOR_ROOM`).
+    /// the order they were made. Where no write after the take named how the link is asked for
+    /// room, a cooperative link is asked once, as one that cannot wait
+    /// (`SessionRuntime::LINKS_WAIT_FOR_ROOM`).
     #[cfg(wz_owes_answers)]
     pub(super) fn reply_behind_owed(
         &self,
@@ -13143,8 +13154,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(sent) = actions.send_reply_or_err(parts) else {
             return true;
         };
-        // Read here, the refusal is the reply's own: a reader holds the reply and the plan's write
-        // finds none to write again; a writer that waits for room comes back with it.
+        // Read here, the refusal is the reply's own: a reader holds the reply and its write finds
+        // none to write again; a writer that waits for room comes back with it.
         !(reads && actions.take_room_refused()) || hold(sent)
     }
 
@@ -14407,6 +14418,134 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(feature = "queryable"))]
         let _ = own;
         face.legs.written(slot.at());
+    }
+
+    /// The leg of an answer to the row at place `at`, read under the take that decides it, as a
+    /// plan's decision reads a face's (`plan::LegsOf`): `None` where the place holds no row,
+    /// which is written nothing.
+    #[cfg(all(wz_plans, feature = "queryable"))]
+    pub(super) fn answer_leg(&self, at: usize) -> Option<AnswerLeg> {
+        self.direct.get(at).map(|face| AnswerLeg {
+            at,
+            link: face.gate.link(),
+        })
+    }
+
+    /// Write `own`, the answer `leg` was decided for, once the take that decided it is let go of:
+    /// under its row's send place, tried, and waited for only while another send holds it, as a
+    /// plan's leg is written (`Self::write_leg`), by passes (`Self::until_room`) within a
+    /// blocking message's wait. A pass whose link had no room lets the place go and waits with
+    /// nothing held, and the next pass writes the answer again; a writer that waits for no room
+    /// (`Self::waits_for_no_room`) gives it up there instead, as it gives up a plan's leg
+    /// (`Self::answer_on`).
+    #[cfg(all(wz_plans, feature = "queryable"))]
+    #[inline(never)]
+    pub(super) fn answer_after_take(&self, leg: AnswerLeg, own: &dyn SendTo<C, SinkOf<L>>) {
+        let Some(face) = self.direct.get(leg.at) else {
+            return;
+        };
+        let sender = self.chain_sender();
+        self.until_room(
+            0,
+            &SendWait::of(false),
+            None,
+            |spent, again, no_room| {
+                #[cfg(feature = "link-times")]
+                if again.is_some_and(|again| again.leaves(leg.at)) {
+                    return;
+                }
+                // SAFETY: as in `Self::write_leg`: the answer reaches the send part only as the
+                // link's actions or the group's send part, a borrow of the hold that ends before
+                // it, and what it sends is the caller's.
+                let held = match unsafe { face.site.try_hold_send() } {
+                    Lend::Held => {
+                        #[cfg(test)]
+                        self.takes.plan_place_waits.fetch_add(1, Ordering::Relaxed);
+                        // SAFETY: as above.
+                        unsafe { face.site.hold_send() }.map_or(Lend::Empty, Lend::Lent)
+                    }
+                    held => held,
+                };
+                let mut send = match held {
+                    Lend::Lent(send) => Some(send),
+                    Lend::Held | Lend::Empty => None,
+                };
+                let tx = send.as_mut().and_then(|send| send.tx());
+                let pass = PlanPass { spent, again };
+                if self.answer_on(face, leg, tx.as_deref(), own, pass, sender) {
+                    no_room.insert(leg.at);
+                }
+            },
+            |()| (),
+        );
+    }
+
+    /// Write `own` to `face`, the row of `leg`, through `tx`, what its send place holds, which
+    /// the caller holds, by the pass `pass`, its sends named `sender`, as a plan's leg is written
+    /// (`Self::write_leg_on`): a group's row through the group's answer sink, any other through
+    /// its wire while that wire is the link the answer was decided on. An answer decided on a
+    /// link the gate has since retired is written nothing: its query came on the link that went.
+    /// Whether the link had no room for it, which the caller waits for with the place let go of.
+    #[cfg(all(wz_plans, feature = "queryable"))]
+    fn answer_on(
+        &self,
+        face: &DirectFace<L, C, Abi>,
+        leg: AnswerLeg,
+        tx: Option<&RowSend<L, C>>,
+        own: &dyn SendTo<C, SinkOf<L>>,
+        pass: PlanPass<'_>,
+        sender: u64,
+    ) -> bool {
+        #[cfg(feature = "group")]
+        if let Some(group) = tx.and_then(RowSend::group) {
+            #[cfg(all(test, feature = "app-transport", feature = "threads"))]
+            group.count_told();
+            own.answer_group(group);
+            group.left();
+            return false;
+        }
+        let at = leg.at;
+        let Some(wire) = tx
+            .and_then(RowSend::wire)
+            .filter(|_| face.gate.link() == leg.link)
+        else {
+            self.wrote_off_link();
+            own.told_no_link(at);
+            return false;
+        };
+        let actions = &wire.actions;
+        let before = actions.set_room_ask(pass.room_ask());
+        let named = actions.set_chain_sender(sender);
+        // A face another send's wait stands ahead on, or one still owed changes of the
+        // declarations, which the answer may name, has no room for it, as for a plan's leg.
+        let sent = if self.passes_over(at, pass.again, || actions.keeps_chain_for(sender))
+            || (face.owes_told() && self.tell_owed_for(None, at, actions))
+        {
+            None
+        } else {
+            // A refusal before this write was another send's.
+            let _ = actions.take_room_refused();
+            let took = own.send_to(actions);
+            (!actions.take_room_refused()).then_some(took)
+        };
+        actions.set_chain_sender(named);
+        actions.set_room_ask(before);
+        match sent {
+            Some(took) => {
+                own.told(at, took);
+                // A stream whose sends ended under the write is ended by its receive, as at a
+                // plan's leg.
+                if !took && !super::replay::ended_stream(actions) {
+                    self.leg_refused(face, at);
+                }
+                false
+            }
+            None if self.waits_for_no_room() => {
+                own.told(at, false);
+                false
+            }
+            None => true,
+        }
     }
 
     /// The link of `face`, the face at place `at`, refused the operation's own message at its leg,
