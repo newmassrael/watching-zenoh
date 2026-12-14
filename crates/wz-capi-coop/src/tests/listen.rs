@@ -637,8 +637,8 @@ fn declare_token(session: &IpEngine, keyexpr: &str) {
 /// before the held link's lease could end it; with the link admission on as well. Under `off`, the
 /// CONTROL, the listener keeps both links as zenoh-pico's peer keeps each link it takes
 /// (`vendor/zenoh-pico/src/transport/peer.c` @ `z_result_t _z_transport_peer_unicast_add(`): two
-/// faces and the held token, at rest. Turned red by a listener that judges a link taken off its
-/// port by no other it took from the same node (`LinkSupervisor::read_node`), or an admission
+/// faces and the held token, at rest. The node dials as a client and as a peer alike. Turned red
+/// by a listener that judges a link taken off its port by no other it took from the same node (`LinkSupervisor::read_node`), or an admission
 /// that refuses such a link (`LinkBook::reserve`). Run under each seed of `SEEDS`.
 #[cfg(feature = "liveliness")]
 #[test]
@@ -651,11 +651,12 @@ fn a_node_that_opens_again_takes_its_silent_sessions_place_under_link_takeover()
         (LinkTakeover::On, false),
         (LinkTakeover::On, true),
     ];
+    let runs = cases
+        .iter()
+        .filter(|(_, admits)| !admits || cfg!(feature = "link-admission"))
+        .flat_map(|&case| [(case, WhatAmI::Client), (case, WhatAmI::Peer)]);
     each_seed(|seed| {
-        for &(value, admits) in cases
-            .iter()
-            .filter(|(_, admits)| !admits || cfg!(feature = "link-admission"))
-        {
+        for ((value, admits), whatami) in runs.clone() {
             let sim = Sim::new(seed);
             let (listener, endpoint) = world_listener_under(
                 &sim,
@@ -674,14 +675,13 @@ fn a_node_that_opens_again_takes_its_silent_sessions_place_under_link_takeover()
             );
             let listener = sim.hand(listener);
             let tokens = tokens_heard(&listener, "demo/takeover/**");
-            let held = sim.open_ip_on(
-                host(3),
-                CoopConfig {
-                    endpoints: vec![endpoint.clone()],
-                    zid: config_zid(0xc1),
-                    ..client_config()
-                },
-            );
+            let node = || CoopConfig {
+                whatami,
+                endpoints: vec![endpoint.clone()],
+                zid: config_zid(0xc1),
+                ..client_config()
+            };
+            let held = sim.open_ip_on(host(3), node());
             let held_turned = sim.beside(&held);
             declare_token(&held, "demo/takeover/node");
             sim.turns_until("the held session's token", || {
@@ -690,7 +690,7 @@ fn a_node_that_opens_again_takes_its_silent_sessions_place_under_link_takeover()
             // The node's end of the held session goes with no word that reaches the listener:
             // the link stays open, and nothing of that session is stepped from here on.
             drop(held_turned);
-            let again = world_client(&sim, &endpoint, 4, 0xc1);
+            let again = sim.open_handed(host(4), node());
             let heard = hearing(&again, "demo/takeover/data");
             if value == LinkTakeover::Off {
                 sim.turns_until(
@@ -701,7 +701,7 @@ fn a_node_that_opens_again_takes_its_silent_sessions_place_under_link_takeover()
                 assert_eq!(
                     (listener.faces_up(), tokens.lock().unwrap().clone()),
                     (2, vec![token(Put)]),
-                    "CONTROL: the held link and its token stand until its lease"
+                    "CONTROL, a {whatami:?} again: the held link and its token stand until its lease"
                 );
                 continue;
             }
@@ -728,7 +728,7 @@ fn a_node_that_opens_again_takes_its_silent_sessions_place_under_link_takeover()
                     vec![token(Put), token(Delete), token(Put)],
                     vec![b"after".to_vec()]
                 ),
-                "admission {admits}: the held link ended, the new one carries"
+                "a {whatami:?} again, admission {admits}: the held link ended, the new one carries"
             );
         }
     });
@@ -783,6 +783,109 @@ fn a_listener_tells_a_peer_whose_establishment_fails_why_where_the_policy_says()
             assert_eq!(read, told, "{value:?}: what the refused peer reads");
             let _next = world_client(&sim, &endpoint, 4, 0xc1);
             sim.turns_until("the next peer's face to be up", || listener.faces_up() == 1);
+        }
+    });
+}
+
+/// A listener whose dialler's stream takes each fault (`StreamFault`) carries both ways again
+/// once the dialler has dialled again, and lets go of the old stream at both ends: the dialler
+/// dials once more and no more, and at rest each end holds the new stream alone. The faults are
+/// the stream's end at both ends; its end at the dialler alone, read as an end or failing as a
+/// reset, the listener told nothing until its lease of the dialler ends the old link; and the
+/// dialler's sends lost with nothing told to either end, until that lease ends it. The dialler is
+/// a client and a peer, and the listener's `link-takeover` each of its values: on, the old link
+/// goes when the dialler's new one is up; off, at the lease. The CONTROL is the same carry before
+/// the fault. Run under each seed of `SEEDS`, the clock moved 10 ms a turn while the old link
+/// goes, every session handed to the world.
+#[test]
+fn a_listener_carries_both_ways_again_after_each_fault_on_its_diallers_stream() {
+    use super::sim::StreamFault;
+    use wz_session_core::policy::LinkTakeover;
+    let faults = [
+        StreamFault::BothEnds,
+        StreamFault::DiallerEnd,
+        StreamFault::DiallerReset,
+        StreamFault::DiallerSendsLost,
+    ];
+    let quiet = |session: &IpEngine, key: &str, payload: &[u8]| {
+        // A put while no link carries it is no failure of the test: it is put again.
+        let _ = session.publish_on_wire_all(
+            key,
+            &WireKey::literal(),
+            payload,
+            &PublishOptions::put().with_locality(Locality::Remote),
+        );
+    };
+    each_seed(|seed| {
+        for fault in faults {
+            for whatami in [WhatAmI::Client, WhatAmI::Peer] {
+                for takeover in [LinkTakeover::Off, LinkTakeover::On] {
+                    let run = format!("seed {seed:#x}, {fault:?}, a {whatami:?}, {takeover:?}");
+                    let sim = Sim::new(seed);
+                    let (listener, endpoint) = world_listener_under(
+                        &sim,
+                        SESSION_HOST,
+                        |config| config.lease_ms = 600,
+                        |config| {
+                            let mut policy = crate::engine::resolve_policy(config);
+                            policy
+                                .select_link_takeover(takeover)
+                                .expect("a host build allows every value");
+                            policy
+                        },
+                    );
+                    let listener = sim.hand(listener);
+                    let to: SocketAddr = endpoint
+                        .trim_start_matches("tcp/")
+                        .parse()
+                        .expect("a stream endpoint");
+                    let dialler = sim.open_handed(
+                        host(3),
+                        CoopConfig {
+                            whatami,
+                            endpoints: vec![endpoint.clone()],
+                            zid: config_zid(0xc1),
+                            lease_ms: 600,
+                            redial_ms: core::num::NonZeroU64::new(50),
+                            ..client_config()
+                        },
+                    );
+                    let up = hearing(&listener, "demo/fault/up");
+                    let down = hearing(&dialler, "demo/fault/down");
+                    let carry = |what: &str, payload: &'static [u8]| {
+                        sim.turns_until(what, || {
+                            quiet(&dialler, "demo/fault/up", payload);
+                            quiet(&listener, "demo/fault/down", payload);
+                            let has = |heard: &Mutex<Vec<Vec<u8>>>| {
+                                heard.lock().unwrap().iter().any(|got| got == payload)
+                            };
+                            has(&up) && has(&down)
+                        });
+                    };
+                    carry("CONTROL: both ways before the fault", b"before");
+                    sim.fault_stream_from(host(3), to, fault);
+                    sim.turns_with_time(
+                        10,
+                        "the dialler to dial again and the old stream to go at both ends",
+                        || {
+                            sim.dialled(host(3), to).made >= 2
+                                && sim.open_stream_ends(host(3), to) == (1, 1)
+                        },
+                    );
+                    carry("both ways over the new stream", b"after");
+                    sim.turns_to_rest();
+                    assert_eq!(
+                        (
+                            listener.faces_up(),
+                            dialler.faces_up(),
+                            sim.open_stream_ends(host(3), to),
+                            sim.dialled(host(3), to).made
+                        ),
+                        (1, 1, (1, 1), 2),
+                        "{run}: one face each over the one stream dialled again"
+                    );
+                }
+            }
         }
     });
 }
