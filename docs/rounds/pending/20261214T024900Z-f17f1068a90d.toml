@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Read a link's own wait only in a build whose sends wait, so link-times compiles alone.
+'''
+changes = '''
+- fix(link-times): Read a link's own wait only where a send waits.
+'''
+verification = '''
+- The build of the pico crate with link-times alone ended in E0609 on main and compiles with this; 13 link-settings tests pass on the branch above it.
+'''
+carry = '''
+- No lane compiles each of these capabilities alone.
+'''
