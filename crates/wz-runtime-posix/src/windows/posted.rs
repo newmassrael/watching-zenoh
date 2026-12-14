@@ -1025,17 +1025,30 @@ impl Posted {
         mut read: impl FnMut() -> Result<Option<T>, E>,
     ) -> Result<Option<T>, E> {
         let got = read();
-        let Some(slot) = self.slot() else {
+        let Some((port, slot)) = self.holds_input_after_a_read() else {
             return got;
         };
-        let Some(port) = slot.port() else {
-            return got;
+        let got = match got {
+            Ok(None) => read(),
+            other => other,
         };
+        port.mark(slot);
+        got
+    }
+
+    /// What a read in the call leaves: a receive of no bytes standing, or one that tells as much,
+    /// on a socket a session's waits hold; the socket's port and slot where the post found input
+    /// queued or the socket failed, for the caller to read again and mark.
+    // Out of line: what each reader reads with is its own, and this is the same for all.
+    #[inline(never)]
+    fn holds_input_after_a_read(&self) -> Option<(&Port, &'static Slot)> {
+        let slot = self.slot()?;
+        let port = slot.port()?;
         port.forget(slot);
         match slot.standing.load(Ordering::Relaxed) {
-            ARM if !slot.done() => return got,
+            ARM if !slot.done() => return None,
             // A receive or an accept standing tells of input as an armed one does.
-            READ | ACCEPT => return got,
+            READ | ACCEPT => return None,
             _ => {}
         }
         slot.standing.store(IDLE, Ordering::Relaxed);
@@ -1048,18 +1061,11 @@ impl Posted {
         match unsafe { slot.post_read(&mut [], peek) } {
             Posting::Pending => {
                 slot.standing.store(ARM, Ordering::Relaxed);
-                got
+                None
             }
             // Input is queued (a datagram longer than the no bytes asked for, on a datagram
             // socket), or the socket failed, which the read reports.
-            Posting::InPlace(_) | Posting::Failed(_) => {
-                let got = match got {
-                    Ok(None) => read(),
-                    other => other,
-                };
-                port.mark(slot);
-                got
-            }
+            Posting::InPlace(_) | Posting::Failed(_) => Some((port, slot)),
         }
     }
 
