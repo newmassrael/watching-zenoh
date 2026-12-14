@@ -159,6 +159,7 @@ capabilities! {
     154 "push-runs"
     155 "window-joins"
     156 "reader-never-waits"
+    157 "link-times"
 }
 
 retired_capabilities! {

@@ -10894,6 +10894,49 @@
       "carry_forward_bullets": [
         "The first fuzz and split runs there are under way; their results come as their own items."
       ]
+    },
+    "Round 5856": {
+      "decision_summary": "Let a link state its own keep-alive, lease and send wait, and tell each of its peers of a close in every lock form.",
+      "changes_bullets": [
+        "fix(coop): Read a link's stated wait only where answers are owed.",
+        "test(capi-coop): Tell both peers a close in each form of the locks.",
+        "test(capi-coop): Dial one link where a build takes no second.",
+        "chore(features): Write what the merged link times derive.",
+        "refactor(link-times): State a link's times behind their own switch.",
+        "docs(link-settings): Say the times the capability states a link.",
+        "refactor(link-settings): Judge a wait by link in one expression.",
+        "docs(link-settings): Name the members a link's times are stated by.",
+        "feat(link-settings): Bound a link's exchanges and its first open.",
+        "feat(link-settings): State a link the waits between its tries.",
+        "feat(link-settings): State a link its wait for room."
+      ],
+      "verification_bullets": [
+        "Link-setting, short-write and owed-answer tests green, clippy of every feature of the engine and of the C ABI with link settings; off it costs -148 B in the release DLL."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Three dozen stalled-link tests are red on main itself in the all-features form and are being repaid; on, the feature costs 4,064 B of text in the DLL."
+      ]
+    },
+    "Round 5857": {
+      "decision_summary": "Walk a group member's datagram once, whichever chains hold it.",
+      "changes_bullets": [
+        "docs(design): File what the one walk of a chosen place saved.",
+        "test(session-core): Hold a chosen Router's chains to their deadline.",
+        "refactor(group): Walk a member's datagram once whichever chains hold it.",
+        "docs(size): Close the group's turn at what it came to."
+      ],
+      "verification_bullets": [
+        "nostd, pdef and api 0 before the merge; 148 session-core, 183 and 148 coop, 30 MCU and 88 multicast tests green on the merged tip, six mutations red, 14 static gates and the size register green."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "1,130 B of the turn that was not made stay on file as the first entry of its design."
+      ]
     }
   },
   "inventory_entries": {

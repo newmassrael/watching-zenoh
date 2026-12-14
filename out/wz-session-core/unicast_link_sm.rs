@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: bdddb33433140856e83b0439bbb58ca7068698ab8946ea2dc6962dfcc3ce8dbd
+// source-hash: d0bbdf4caaa112a798fa8f36de615ac7b4742820af91afeef7220dd60425a698
 // source: unicast_link.scxml
 
 
@@ -3187,6 +3187,8 @@ compile_error!("feature `link-pipeline` requires `alloc`, which this build leave
 compile_error!("feature `link-settings` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "link-settings", not(feature = "codec-open-body")))]
 compile_error!("feature `link-settings` requires `codec-open-body`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "link-times", not(feature = "link-settings")))]
+compile_error!("feature `link-times` requires `link-settings`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "listener-sets", not(feature = "alloc")))]
 compile_error!("feature `listener-sets` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "liveliness-get", not(feature = "codec-declare")))]
