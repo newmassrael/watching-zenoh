@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The reference export reads a comment for every shipped type: zext_path_tasks_t, zext_link_outcome_t and zext_task_attributes_t had their long comments above the enum typedef before each, so the struct blocks had none and capi_manual found no facts for them. Each long comment moves to its struct and each enum gets its own short one.
+'''
+changes = '''
+crates/wz-capi-core/include/zext/links.h, publication.h, session.h comments.
+'''
+verification = '''
+capi_manual check on the commit's tree: 3 findings at efac726c5d (links.h zext_path_tasks_t, publication.h zext_link_outcome_t, session.h zext_task_attributes_t), the reference holds at 69a40ffd97 (21 headers, 846 units, 103 revisions); pico_windows_package check OK. Comments only.
+'''
+carry = '''
+none
+'''
