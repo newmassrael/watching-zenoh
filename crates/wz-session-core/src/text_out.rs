@@ -1552,7 +1552,7 @@ mod tests {
         let (one, two) = ("\0", 2u8);
         assert_eq!(
             crate::sentence![one, two],
-            "\02",
+            "\x002",
             "a value's NUL is its own"
         );
         assert_eq!(
