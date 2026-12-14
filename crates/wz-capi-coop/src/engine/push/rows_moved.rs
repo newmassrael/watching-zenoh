@@ -278,6 +278,16 @@ mod tests {
             "CONTROL: a reader not counted in meets a slot let go"
         );
     }
+}
+
+/// The withdrawal's wait across host threads: a reader counted in on one thread, the withdrawal
+/// spinning and pausing on another until it counts out. Every order of the two sides' steps runs
+/// on one thread in `tests`.
+#[cfg(test)]
+mod host_tests {
+    extern crate std;
+
+    use super::*;
 
     /// A row told gone waits for a reader counted in on another thread, and goes on once it left;
     /// written and gated rows wait for none. Turned red by a withdrawal that returns with a reader
