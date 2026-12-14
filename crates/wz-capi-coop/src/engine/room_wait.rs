@@ -443,62 +443,6 @@ impl Spending {
     }
 }
 
-/// The faces a send that waits for room stands on, as each one's link bounds the wait: a link
-/// whose statement names a wait of its own (`LinkSettings::send_ms`) is waited on for that, and
-/// any other for the message's.
-#[cfg(all(wz_send_waits, not(wz_one_link), feature = "link-times"))]
-struct ByLink<'n> {
-    /// The faces the last pass found no room on.
-    waited: &'n DroppedOn,
-    /// Those of them whose wait is spent, as the wait was last read.
-    spent: DroppedOn,
-}
-
-#[cfg(all(wz_send_waits, not(wz_one_link), feature = "link-times"))]
-impl<'n> ByLink<'n> {
-    fn on(waited: &'n DroppedOn) -> Self {
-        Self {
-            waited,
-            spent: DroppedOn::none(waited.as_of()),
-        }
-    }
-
-    /// How long the send may still wait on the first of its faces to end its wait, `left_at`
-    /// answering what is left on the face at a place: the faces it is nothing on are `spent`.
-    fn least_left(&mut self, left_at: impl Fn(usize) -> u64) -> u64 {
-        self.spent = DroppedOn::none(self.waited.as_of());
-        let mut least = u64::MAX;
-        let mut from = 0;
-        while let Some(at) = self.waited.next_from(from) {
-            from = at.saturating_add(1);
-            let left = left_at(at);
-            if left == 0 {
-                self.spent.insert(at);
-            }
-            least = least.min(left);
-        }
-        least
-    }
-
-    /// The faces whose wait is not spent, for the send to go on waiting on: `None` where none is
-    /// spent apart from the rest, every wait being spent or the message's one wait being all
-    /// that was read.
-    fn still_waited(&self) -> Option<DroppedOn> {
-        if self.spent.is_empty() {
-            return None;
-        }
-        let mut still = DroppedOn::none(self.waited.as_of());
-        let mut from = 0;
-        while let Some(at) = self.waited.next_from(from) {
-            from = at.saturating_add(1);
-            if !self.spent.contains(at) {
-                still.insert(at);
-            }
-        }
-        (!still.is_empty()).then_some(still)
-    }
-}
-
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
@@ -600,14 +544,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         loop {
             let passed_over = waiting.stand(&no_room);
             let mut owing = Owing::default();
+            // The links whose own wait is spent before another's, for a pass of their own.
             #[cfg(feature = "link-times")]
-            let mut by_link = ByLink::on(&no_room);
+            let mut ended = Again::outside_the_lines(DroppedOn::none(mark));
             let Some(left_us) = self.spend_at_links(
                 wait,
                 &mut spending,
                 Some(&mut owing),
                 #[cfg(feature = "link-times")]
-                &mut by_link,
+                (&mut no_room, &mut ended.faces),
             ) else {
                 return PassesEnded::Done;
             };
@@ -623,7 +568,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 &mut spending,
                 None,
                 #[cfg(feature = "link-times")]
-                &mut by_link,
+                (&mut no_room, &mut ended.faces),
             ) else {
                 return PassesEnded::Done;
             };
@@ -631,28 +576,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A link whose own wait is spent before the others' is settled by a pass of its own,
             // as the last pass settles every link, and the send goes on waiting on the rest.
             #[cfg(feature = "link-times")]
-            let spent = match by_link
-                .still_waited()
-                .filter(|_| spent && !wait.ends_whole())
-            {
-                Some(still) => {
-                    let alone = Again::outside_the_lines(by_link.spent);
-                    pass.call(true, &alone, &mut DroppedOn::none(mark));
-                    no_room = still;
-                    let _ = waiting.stand(&no_room);
-                    false
-                }
-                None => spent,
-            };
+            let apart = !ended.faces.is_empty() && !no_room.is_empty() && !wait.ends_whole();
+            #[cfg(not(feature = "link-times"))]
+            let apart = false;
             // A send whose wait is spent is owed no room any more, and holds no send behind it.
-            if spent {
+            if spent && !apart {
                 waiting.leave_every_line();
             }
-            let Some(again) = waiting.again() else {
+            let again = waiting.again();
+            #[cfg(feature = "link-times")]
+            let again = if apart { Some(&ended) } else { again };
+            let Some(again) = again else {
                 return PassesEnded::Done;
             };
-            no_room = DroppedOn::none(mark);
-            pass.call(spent, again, &mut no_room);
+            let mut found = DroppedOn::none(mark);
+            pass.call(spent, again, &mut found);
+            if apart {
+                continue;
+            }
+            no_room = found;
             if no_room.is_empty() || (spent && !wait.turned_to_the_end()) {
                 return PassesEnded::Done;
             }
@@ -663,7 +605,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the wait to come (`owing`), or, the wait made (`None`), made to write it, and the wait
     /// spent up to the session's clock then (`Spending::after_pass`; `spending` is made by the
     /// first hold, at that clock). How long the send may still wait, or `None` once the session
-    /// is closed.
+    /// is closed. Under `link-times` each of the faces waited on, the first of `faces`, is waited
+    /// on for the wait its link's statement names (`LinkSettings::send_ms`), or else for the
+    /// message's, and the send for the least left of them: the wait made, a face it is spent on
+    /// goes to the second.
     // Out of line: a wait takes the session before it and after it.
     #[cfg(all(wz_send_waits, not(wz_one_link)))]
     #[inline(never)]
@@ -672,8 +617,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait: &SendWait,
         spending: &mut Option<Spending>,
         owing: Option<&mut Owing>,
-        #[cfg(feature = "link-times")] by_link: &mut ByLink<'_>,
+        #[cfg(feature = "link-times")] faces: (&mut DroppedOn, &mut DroppedOn),
     ) -> Option<u64> {
+        #[cfg(feature = "link-times")]
+        let waited_out = owing.is_none();
         let core = self.live()?;
         let links = &core.0.engine.transport.links;
         match owing {
@@ -694,13 +641,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         spending.after_pass(now_us, wait);
         // A set that names every face names no place to read a link's own wait at.
         #[cfg(feature = "link-times")]
-        if wait.waits_by_link() && !by_link.waited.is_every() {
-            return Some(by_link.least_left(|at| {
-                self.direct
+        if wait.waits_by_link() && !faces.0.is_every() {
+            let (waited, ended) = faces;
+            let (mut least_us, mut from) = (u64::MAX, 0);
+            while let Some(at) = waited.next_from(from) {
+                from = at.saturating_add(1);
+                let own_us = self
+                    .direct
                     .get(at)
-                    .and_then(|face| face.stated_send_wait_us())
-                    .map_or_else(|| spending.left_us(), |own_us| spending.left_on(own_us))
-            }));
+                    .and_then(|face| face.stated_send_wait_us());
+                let left_us = own_us.map_or(spending.left_us(), |own_us| spending.left_on(own_us));
+                if left_us == 0 && waited_out {
+                    ended.insert(at);
+                    waited.set(at, false);
+                }
+                least_us = least_us.min(left_us);
+            }
+            return Some(least_us);
         }
         Some(spending.left_us())
     }

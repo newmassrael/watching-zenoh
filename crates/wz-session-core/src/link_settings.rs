@@ -75,64 +75,36 @@ impl LinkCarrier {
 /// What one link is opened with apart from the session's. Every member's default is the session's
 /// own (its width, its derived origin, the configuration's carrier, its batch, lease and pace), so
 /// a statement that sets none opens the link as no statement does.
+///
+/// Every member is one value of one table, in the order of [`LinkMember`], so what reads, judges
+/// or merges a statement goes over the table once, and a member more is a row and no code.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LinkSettings {
-    /// The width of the sequence numbers the link offers; `None` for the session's.
-    pub sn_resolution: Option<SnResolution>,
-    /// The link's first sequence number; `None` for the one the session derives.
-    pub initial_sn: Option<u64>,
-    /// The stack the link rides.
-    pub carrier: LinkCarrier,
-    /// The batch the link offers, at most the outer layer's; `None` for the session's, or the
-    /// group's.
-    pub batch_size: Option<u16>,
-    /// The lease the link or the group advertises, in milliseconds; `None` for the session's.
-    pub lease_ms: Option<u64>,
-    /// The keepalives a link sends in one lease; `None` for the session's. A link's alone.
-    pub keep_alive: Option<u32>,
-    /// How often the session beacons on a group, in milliseconds; `None` for the group's. A
-    /// group's alone.
-    pub join_interval_ms: Option<u64>,
-    /// How many members the session holds on a group, at most the group's own cap; `None` for
-    /// the group's. A group's alone.
-    pub max_members: Option<usize>,
-    /// How long the link's handshake may take, in milliseconds: a dialled link's dial and
-    /// handshake, a link taken on a listener its handshake; `None` for the session's. A link's
-    /// alone.
-    pub handshake_ms: Option<u64>,
-    /// How long the link's Init exchange may take within `handshake_ms`, in milliseconds: from its
-    /// InitSyn to the InitAck, or on a link taken on a listener to the InitSyn; `None` leaves it
-    /// to the whole handshake's bound. A link's alone.
-    #[cfg(feature = "link-times")]
-    pub init_phase_ms: Option<u64>,
-    /// How long the link's Open exchange may take within `handshake_ms`, in milliseconds: from
-    /// its OpenSyn to the OpenAck, or on a link taken on a listener from its InitAck to the
-    /// OpenSyn; `None` leaves it to the whole handshake's bound. A link's alone.
-    #[cfg(feature = "link-times")]
-    pub open_phase_ms: Option<u64>,
-    /// What is made of a link to the node this link reaches that went the other way, the two
-    /// nodes having dialled each other at once; `None` for the session's `crossing-links`. A
-    /// link's alone.
-    pub crossing: Option<CrossingLinks>,
-    /// How long a message that may not be dropped waits for room on the link or the group, in
-    /// milliseconds; `None` for the session's `wait_before_close`. On a link it ends no later
-    /// than the lease the link advertises, as the session's does at the session's.
-    #[cfg(feature = "link-times")]
-    pub send_ms: Option<u64>,
-    /// How long the session waits between its tries of the endpoint; `None` for the session's
-    /// own pace. Whether it tries again, and until when, stays the session's.
-    #[cfg(feature = "link-times")]
-    pub retry: Option<LinkRetry>,
-    /// How long the session's open waits for its first link where it dials the endpoint, in
-    /// milliseconds, the longest of the endpoints it dials: 0 waits for none, the open returning
-    /// once its first dial is begun and the session dialling on behind it; `None` for the
-    /// session's. A dialled link's alone, read before any link names its node.
-    #[cfg(feature = "link-times")]
-    pub first_open_ms: Option<u64>,
-    /// The keepalives a group sends in one lease, whatever its preset; `None` for the group's
-    /// preset's. A group's alone.
-    #[cfg(feature = "link-times")]
-    pub group_keep_alive: Option<u32>,
+    /// The members stated, a bit each ([`LinkMember::bit`]).
+    stated: u32,
+    /// The value of each member, 0 for one not stated.
+    values: [u64; MEMBERS],
+}
+
+/// The members of a statement that are numbers, each read and stated by its name.
+macro_rules! numbers {
+    ($($(#[doc = $doc:literal])* $(#[cfg($on:meta)])? $read:ident, $state:ident: $kind:ty = $member:ident;)*) => {
+        $(
+            $(#[doc = $doc])*
+            $(#[cfg($on)])?
+            pub fn $read(&self) -> Option<$kind> {
+                self.get(LinkMember::$member)
+                    .map(|value| <$kind>::try_from(value).unwrap_or(<$kind>::MAX))
+            }
+
+            #[doc = concat!("This statement with [`Self::", stringify!($read), "`] as `stated`.")]
+            $(#[cfg($on)])?
+            pub fn $state(mut self, stated: Option<$kind>) -> Self {
+                self.put(LinkMember::$member, stated.map(|value| value as u64));
+                self
+            }
+        )*
+    };
 }
 
 /// The waits between the tries of one endpoint ([`LinkSettings::retry`]): the first, each next
@@ -179,8 +151,10 @@ pub struct LifeTimes {
     pub retry: Option<LinkRetry>,
 }
 
-/// A member of a statement, as a refusal names it.
+/// A member of a statement: its place in the statement's table, and how a refusal names it. The
+/// first [`LinkSettings::COUNTS`] are those a value of 0 leaves to the layer around.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
 pub enum LinkMember {
     /// [`LinkSettings::batch_size`].
     Batch,
@@ -194,29 +168,138 @@ pub enum LinkMember {
     Members,
     /// [`LinkSettings::handshake_ms`].
     Handshake,
-    /// [`LinkSettings::init_phase_ms`].
-    #[cfg(feature = "link-times")]
-    InitPhase,
-    /// [`LinkSettings::open_phase_ms`].
-    #[cfg(feature = "link-times")]
-    OpenPhase,
-    /// [`LinkSettings::crossing`].
-    Crossing,
-    /// [`LinkSettings::carrier`].
-    Carrier,
     /// [`LinkSettings::send_ms`].
     #[cfg(feature = "link-times")]
     Send,
     /// [`LinkSettings::retry`], its first wait.
     #[cfg(feature = "link-times")]
     Retry,
-    /// [`LinkSettings::first_open_ms`].
+    /// [`LinkSettings::retry`], its longest wait.
     #[cfg(feature = "link-times")]
-    FirstOpen,
+    RetryMost,
+    /// [`LinkSettings::init_phase_ms`].
+    #[cfg(feature = "link-times")]
+    InitPhase,
+    /// [`LinkSettings::open_phase_ms`].
+    #[cfg(feature = "link-times")]
+    OpenPhase,
     /// [`LinkSettings::group_keep_alive`].
     #[cfg(feature = "link-times")]
     GroupKeepAlive,
+    /// [`LinkSettings::sn_resolution`].
+    Width,
+    /// [`LinkSettings::initial_sn`].
+    Origin,
+    /// [`LinkSettings::carrier`].
+    Carrier,
+    /// [`LinkSettings::crossing`].
+    Crossing,
+    /// [`LinkSettings::first_open_ms`].
+    #[cfg(feature = "link-times")]
+    FirstOpen,
 }
+
+/// How many members a statement has.
+const MEMBERS: usize = LinkMember::ALL.len();
+
+impl LinkMember {
+    /// Every member, in the order of the table.
+    const ALL: &'static [Self] = &[
+        Self::Batch,
+        Self::Lease,
+        Self::KeepAlive,
+        Self::JoinInterval,
+        Self::Members,
+        Self::Handshake,
+        #[cfg(feature = "link-times")]
+        Self::Send,
+        #[cfg(feature = "link-times")]
+        Self::Retry,
+        #[cfg(feature = "link-times")]
+        Self::RetryMost,
+        #[cfg(feature = "link-times")]
+        Self::InitPhase,
+        #[cfg(feature = "link-times")]
+        Self::OpenPhase,
+        #[cfg(feature = "link-times")]
+        Self::GroupKeepAlive,
+        Self::Width,
+        Self::Origin,
+        Self::Carrier,
+        Self::Crossing,
+        #[cfg(feature = "link-times")]
+        Self::FirstOpen,
+    ];
+
+    /// The members of a link's kind, which no group states.
+    const OF_A_LINK: u32 = Self::bits(&[
+        Self::KeepAlive,
+        Self::Handshake,
+        Self::Crossing,
+        #[cfg(feature = "link-times")]
+        Self::InitPhase,
+        #[cfg(feature = "link-times")]
+        Self::OpenPhase,
+        #[cfg(feature = "link-times")]
+        Self::FirstOpen,
+    ]);
+
+    /// The members of a group's kind, which no link states.
+    const OF_A_GROUP: u32 = Self::bits(&[
+        Self::JoinInterval,
+        Self::Members,
+        #[cfg(feature = "link-times")]
+        Self::GroupKeepAlive,
+    ]);
+
+    /// The members no node's statement states: a group's, and those read before a link names its
+    /// node.
+    const OF_NO_NODE: u32 = Self::OF_A_GROUP
+        | Self::bits(&[
+            Self::Carrier,
+            #[cfg(feature = "link-times")]
+            Self::FirstOpen,
+        ]);
+
+    /// The members a value of 0 states none of ([`LinkSettings::COUNTS`]).
+    const COUNTED: u32 = Self::Width.bit() - 1;
+
+    /// The member's bit of [`LinkSettings`]'s stated members.
+    const fn bit(self) -> u32 {
+        1 << self as u32
+    }
+
+    /// The members whose bits `bits` holds, in the order of the table. What goes over a statement
+    /// goes over the bits it is about and not over the table, whose fixed length a compiler
+    /// unrolls into a copy of the loop for each member.
+    fn of_bits(mut bits: u32) -> impl Iterator<Item = Self> {
+        core::iter::from_fn(move || {
+            let member = Self::ALL.get(bits.trailing_zeros() as usize).copied()?;
+            bits &= bits.wrapping_sub(1);
+            Some(member)
+        })
+    }
+
+    /// The bits of `members`.
+    const fn bits(mut members: &[Self]) -> u32 {
+        let mut bits = 0;
+        while let [member, rest @ ..] = members {
+            bits |= member.bit();
+            members = rest;
+        }
+        bits
+    }
+}
+
+// A member's place in the table is its place among the members.
+const _: () = {
+    let (mut members, mut at) = (LinkMember::ALL, 0u32);
+    while let [member, rest @ ..] = members {
+        assert!(*member as u32 == at);
+        members = rest;
+        at = at.wrapping_add(1);
+    }
+};
 
 /// What an endpoint's statement is judged against at the open: the layer outside it, a session's
 /// link or one of its groups.
@@ -280,141 +363,280 @@ pub const fn ring_of(width: SnResolution) -> u64 {
 }
 
 impl LinkSettings {
-    /// The width the link offers in a session of width `session`.
-    pub const fn width(&self, session: SnResolution) -> SnResolution {
-        match self.sn_resolution {
-            Some(width) => width,
-            None => session,
+    /// How many members are counts, spans and waits, of which a program that states a value of 0
+    /// states none: the first of the table ([`LinkMember`]).
+    pub const COUNTS: usize = LinkMember::Width as usize;
+
+    /// The statement of `counts`, the value of each of the first members in the order of
+    /// [`LinkMember`], 0 for one that is the session's or the group's.
+    pub fn of_counts(counts: [u64; Self::COUNTS]) -> Self {
+        let mut settings = Self::default();
+        for ((member, held), count) in LinkMember::ALL.iter().zip(&mut settings.values).zip(counts)
+        {
+            if count != 0 {
+                settings.stated |= member.bit();
+                *held = count;
+            }
+        }
+        settings
+    }
+
+    /// The value the table holds for `member`: 0 where it is not stated.
+    fn value(&self, member: LinkMember) -> u64 {
+        self.values.get(member as usize).copied().unwrap_or(0)
+    }
+
+    /// The value of `member`, where it is stated.
+    fn get(&self, member: LinkMember) -> Option<u64> {
+        (self.stated & member.bit() != 0).then(|| self.value(member))
+    }
+
+    /// State `value` for `member`, or nothing for `None`.
+    fn put(&mut self, member: LinkMember, value: Option<u64>) {
+        match value {
+            Some(_) => self.stated |= member.bit(),
+            None => self.stated &= !member.bit(),
+        }
+        if let Some(held) = self.values.get_mut(member as usize) {
+            *held = value.unwrap_or(0);
         }
     }
 
-    /// The statement, judged on its own: no member stated as zero, a width and a crossing the
-    /// build's domains hold, and an origin on the ring of the width it states. What it is judged
-    /// by against the layer outside it is judged at the open ([`Self::admit_under`]).
+    numbers! {
+        /// The batch the link offers, at most the outer layer's; `None` for the session's, or the
+        /// group's.
+        batch_size, with_batch_size: u16 = Batch;
+        /// The lease the link or the group advertises, in milliseconds; `None` for the session's.
+        lease_ms, with_lease_ms: u64 = Lease;
+        /// The keepalives a link sends in one lease; `None` for the session's. A link's alone.
+        keep_alive, with_keep_alive: u32 = KeepAlive;
+        /// How often the session beacons on a group, in milliseconds; `None` for the group's. A
+        /// group's alone.
+        join_interval_ms, with_join_interval_ms: u64 = JoinInterval;
+        /// How many members the session holds on a group, at most the group's own cap; `None` for
+        /// the group's. A group's alone.
+        max_members, with_max_members: usize = Members;
+        /// How long the link's handshake may take, in milliseconds: a dialled link's dial and
+        /// handshake, a link taken on a listener its handshake; `None` for the session's. A link's
+        /// alone.
+        handshake_ms, with_handshake_ms: u64 = Handshake;
+        /// How long a message that may not be dropped waits for room on the link or the group, in
+        /// milliseconds; `None` for the session's `wait_before_close`. On a link it ends no later
+        /// than the lease the link advertises, as the session's does at the session's.
+        #[cfg(feature = "link-times")]
+        send_ms, with_send_ms: u64 = Send;
+        /// How long the link's Init exchange may take within `handshake_ms`, in milliseconds: from
+        /// its InitSyn to the InitAck, or on a link taken on a listener to the InitSyn; `None`
+        /// leaves it to the whole handshake's bound. A link's alone.
+        #[cfg(feature = "link-times")]
+        init_phase_ms, with_init_phase_ms: u64 = InitPhase;
+        /// How long the link's Open exchange may take within `handshake_ms`, in milliseconds: from
+        /// its OpenSyn to the OpenAck, or on a link taken on a listener from its InitAck to the
+        /// OpenSyn; `None` leaves it to the whole handshake's bound. A link's alone.
+        #[cfg(feature = "link-times")]
+        open_phase_ms, with_open_phase_ms: u64 = OpenPhase;
+        /// The keepalives a group sends in one lease, whatever its preset; `None` for the group's
+        /// preset's. A group's alone.
+        #[cfg(feature = "link-times")]
+        group_keep_alive, with_group_keep_alive: u32 = GroupKeepAlive;
+        /// The link's first sequence number; `None` for the one the session derives.
+        initial_sn, with_initial_sn: u64 = Origin;
+        /// How long the session's open waits for its first link where it dials the endpoint, in
+        /// milliseconds, the longest of the endpoints it dials: 0 waits for none, the open
+        /// returning once its first dial is begun and the session dialling on behind it; `None` for
+        /// the session's. A dialled link's alone, read before any link names its node.
+        #[cfg(feature = "link-times")]
+        first_open_ms, with_first_open_ms: u64 = FirstOpen;
+    }
+
+    /// The width of the sequence numbers the link offers; `None` for the session's.
+    pub fn sn_resolution(&self) -> Option<SnResolution> {
+        self.get(LinkMember::Width)
+            .map(|code| SnResolution::from_wire_code(code as u8))
+    }
+
+    /// This statement with [`Self::sn_resolution`] as `stated`.
+    pub fn with_sn_resolution(mut self, stated: Option<SnResolution>) -> Self {
+        self.put(
+            LinkMember::Width,
+            stated.map(|width| u64::from(width.wire_code())),
+        );
+        self
+    }
+
+    /// The stack the link rides, stated when it is not [`LinkCarrier::Config`].
+    pub fn carrier(&self) -> LinkCarrier {
+        match self.get(LinkMember::Carrier) {
+            None => LinkCarrier::Config,
+            Some(code) if code == LinkCarrier::Program as u64 => LinkCarrier::Program,
+            Some(_) => LinkCarrier::System,
+        }
+    }
+
+    /// This statement with [`Self::carrier`] as `carrier`.
+    pub fn with_carrier(mut self, carrier: LinkCarrier) -> Self {
+        let stated = (carrier != LinkCarrier::Config).then_some(carrier as u64);
+        self.put(LinkMember::Carrier, stated);
+        self
+    }
+
+    /// What is made of a link to the node this link reaches that went the other way, the two
+    /// nodes having dialled each other at once; `None` for the session's `crossing-links`. A
+    /// link's alone.
+    pub fn crossing(&self) -> Option<CrossingLinks> {
+        self.get(LinkMember::Crossing).map(|code| {
+            if code == CrossingLinks::TieByZid as u64 {
+                CrossingLinks::TieByZid
+            } else {
+                CrossingLinks::KeepEach
+            }
+        })
+    }
+
+    /// This statement with [`Self::crossing`] as `stated`.
+    pub fn with_crossing(mut self, stated: Option<CrossingLinks>) -> Self {
+        self.put(LinkMember::Crossing, stated.map(|rule| rule as u64));
+        self
+    }
+
+    /// How long the session waits between its tries of the endpoint; `None` for the session's
+    /// own pace. Whether it tries again, and until when, stays the session's.
+    #[cfg(feature = "link-times")]
+    pub fn retry(&self) -> Option<LinkRetry> {
+        let first_ms = self.get(LinkMember::Retry)?;
+        Some(LinkRetry {
+            first_ms,
+            most_ms: self.get(LinkMember::RetryMost).unwrap_or(first_ms),
+        })
+    }
+
+    /// This statement with [`Self::retry`] as `stated`, both its waits or neither: a longest below
+    /// the first is kept as the first, which holds every wait there.
+    #[cfg(feature = "link-times")]
+    pub fn with_retry(mut self, stated: Option<LinkRetry>) -> Self {
+        self.put(LinkMember::Retry, stated.map(|retry| retry.first_ms));
+        self.put(
+            LinkMember::RetryMost,
+            stated.map(|retry| retry.most_ms.max(retry.first_ms)),
+        );
+        self
+    }
+
+    /// The width the link offers in a session of width `session`.
+    pub fn width(&self, session: SnResolution) -> SnResolution {
+        self.sn_resolution().unwrap_or(session)
+    }
+
+    /// The statement, judged on its own ([`Self::judge`]).
     pub fn judged(self) -> Result<Self, LinkSettingsRefused> {
-        let zero = [
-            (LinkMember::Batch, self.batch_size.map(u64::from)),
-            (LinkMember::Lease, self.lease_ms),
-            (LinkMember::KeepAlive, self.keep_alive.map(u64::from)),
-            (LinkMember::JoinInterval, self.join_interval_ms),
-            (
-                LinkMember::Members,
-                self.max_members.map(|members| members as u64),
-            ),
-            (LinkMember::Handshake, self.handshake_ms),
-            #[cfg(feature = "link-times")]
-            (LinkMember::InitPhase, self.init_phase_ms),
-            #[cfg(feature = "link-times")]
-            (LinkMember::OpenPhase, self.open_phase_ms),
-            #[cfg(feature = "link-times")]
-            (LinkMember::Send, self.send_ms),
-            #[cfg(feature = "link-times")]
-            (LinkMember::Retry, self.retry.map(|retry| retry.first_ms)),
-            #[cfg(feature = "link-times")]
-            (
-                LinkMember::GroupKeepAlive,
-                self.group_keep_alive.map(u64::from),
-            ),
-        ]
-        .into_iter()
-        .find(|(_, value)| *value == Some(0));
-        if let Some((member, _)) = zero {
+        self.judge().map(|()| self)
+    }
+
+    /// Whether the statement may be kept, on its own: no member stated as zero, no longest wait
+    /// between tries with no first, a width and a crossing the build's domains hold, and an origin
+    /// on the ring of the width it states. What it is judged by against the layer outside it is
+    /// judged at the open ([`Self::admit_under`]).
+    fn judge(&self) -> Result<(), LinkSettingsRefused> {
+        if let Some(member) = LinkMember::of_bits(self.stated & LinkMember::COUNTED)
+            .find(|member| self.value(*member) == 0)
+        {
             return Err(LinkSettingsRefused::Zero(member));
         }
+        #[cfg(feature = "link-times")]
+        if self.stated & (LinkMember::Retry.bit() | LinkMember::RetryMost.bit())
+            == LinkMember::RetryMost.bit()
+        {
+            return Err(LinkSettingsRefused::Zero(LinkMember::Retry));
+        }
         if let Some(crossing) = self
-            .crossing
+            .crossing()
             .filter(|crossing| !CrossingLinks::DOMAIN.contains(*crossing))
         {
             return Err(LinkSettingsRefused::CrossingOutsideDomain { crossing });
         }
-        if let Some(width) = self.sn_resolution {
+        if let Some(width) = self.sn_resolution() {
             if crate::sn::sn_resolution_admitted(width).is_err() {
                 return Err(LinkSettingsRefused::WidthOutsideDomain { width });
             }
-            if let Some(origin) = self.initial_sn {
-                let ring = ring_of(width);
-                if origin > ring {
-                    return Err(LinkSettingsRefused::OriginPastRing { origin, ring });
-                }
-            }
+            self.judge_origin(width)?;
         }
-        Ok(self)
+        Ok(())
+    }
+
+    /// Whether the origin stated lies on the ring of `width`.
+    fn judge_origin(&self, width: SnResolution) -> Result<(), LinkSettingsRefused> {
+        let ring = ring_of(width);
+        match self.initial_sn() {
+            Some(origin) if origin > ring => {
+                Err(LinkSettingsRefused::OriginPastRing { origin, ring })
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether the statement states none of the members `foreign`, the bits of those of another
+    /// kind.
+    fn states_none_of(&self, foreign: u32) -> Result<(), LinkSettingsRefused> {
+        match LinkMember::of_bits(self.stated & foreign).next() {
+            Some(member) => Err(LinkSettingsRefused::NotOfItsKind(member)),
+            None => Ok(()),
+        }
     }
 
     /// Whether the statement may open the link or the group `outer` describes: each member of
     /// its endpoint's kind, its origin on the ring of the width the link offers, and its batch and
     /// member cap within the outer layer's.
     pub fn admit_under(&self, outer: OuterLayer) -> Result<(), LinkSettingsRefused> {
-        let group = [
-            (LinkMember::KeepAlive, self.keep_alive.is_some()),
-            (LinkMember::Handshake, self.handshake_ms.is_some()),
-            #[cfg(feature = "link-times")]
-            (LinkMember::InitPhase, self.init_phase_ms.is_some()),
-            #[cfg(feature = "link-times")]
-            (LinkMember::OpenPhase, self.open_phase_ms.is_some()),
-            (LinkMember::Crossing, self.crossing.is_some()),
-            #[cfg(feature = "link-times")]
-            (LinkMember::FirstOpen, self.first_open_ms.is_some()),
-        ];
-        let link = [
-            (LinkMember::JoinInterval, self.join_interval_ms.is_some()),
-            (LinkMember::Members, self.max_members.is_some()),
-            #[cfg(feature = "link-times")]
-            (LinkMember::GroupKeepAlive, self.group_keep_alive.is_some()),
-        ];
-        let foreign = if outer.group { &group[..] } else { &link[..] }
-            .iter()
-            .find_map(|&(member, stated)| stated.then_some(member));
-        if let Some(member) = foreign {
-            return Err(LinkSettingsRefused::NotOfItsKind(member));
-        }
-        let ring = ring_of(self.width(outer.sn_resolution));
-        if let Some(origin) = self.initial_sn.filter(|origin| *origin > ring) {
-            return Err(LinkSettingsRefused::OriginPastRing { origin, ring });
-        }
-        if let Some(batch) = self.batch_size.filter(|batch| *batch > outer.batch_size) {
-            return Err(LinkSettingsRefused::PastOuter {
-                member: LinkMember::Batch,
-                stated: u64::from(batch),
-                outer: u64::from(outer.batch_size),
-            });
-        }
-        if let Some((members, cap)) = self
-            .max_members
-            .zip(outer.max_members)
-            .filter(|(members, cap)| members > cap)
-        {
-            return Err(LinkSettingsRefused::PastOuter {
-                member: LinkMember::Members,
-                stated: members as u64,
-                outer: cap as u64,
-            });
+        self.states_none_of(if outer.group {
+            LinkMember::OF_A_LINK
+        } else {
+            LinkMember::OF_A_GROUP
+        })?;
+        self.judge_origin(self.width(outer.sn_resolution))?;
+        for (member, most) in [
+            (LinkMember::Batch, Some(u64::from(outer.batch_size))),
+            (
+                LinkMember::Members,
+                outer.max_members.map(|members| members as u64),
+            ),
+        ] {
+            if let Some((stated, outer)) = self
+                .get(member)
+                .zip(most)
+                .filter(|(stated, most)| stated > most)
+            {
+                return Err(LinkSettingsRefused::PastOuter {
+                    member,
+                    stated,
+                    outer,
+                });
+            }
         }
         Ok(())
     }
 
     /// The batch the link offers under an outer layer that offers `outer`.
     pub fn batch(&self, outer: u16) -> u16 {
-        self.batch_size.unwrap_or(outer)
+        self.batch_size().unwrap_or(outer)
     }
 
     /// The lease the link or the group advertises under an outer layer that advertises `outer`.
     pub fn lease(&self, outer: u64) -> u64 {
-        self.lease_ms.unwrap_or(outer)
+        self.lease_ms().unwrap_or(outer)
     }
 
     /// How long the link's handshake may take under an outer layer that gives it `outer`
     /// milliseconds.
     pub fn handshake(&self, outer: u64) -> u64 {
-        self.handshake_ms.unwrap_or(outer)
+        self.handshake_ms().unwrap_or(outer)
     }
 
     /// What the life of the link reads of the statement.
     pub fn life_times(&self) -> LifeTimes {
         LifeTimes {
-            handshake_ms: self.handshake_ms,
+            handshake_ms: self.handshake_ms(),
             #[cfg(feature = "link-times")]
-            retry: self.retry,
+            retry: self.retry(),
         }
     }
 
@@ -423,40 +645,21 @@ impl LinkSettings {
     /// past that lease, by the end of which a link whose peer reads nothing is ended anyway.
     #[cfg(feature = "link-times")]
     pub fn send_wait_us(&self, lease_ms: u64) -> Option<u64> {
-        self.send_ms
+        self.send_ms()
             .map(|send_ms| send_ms.min(lease_ms).saturating_mul(1_000))
     }
 
     /// This statement read inside `outer`, the layer around it: each member this one states, and
-    /// `outer`'s where this one leaves it to the layer around. A carrier is stated when it is not
-    /// [`LinkCarrier::Config`].
-    pub fn within(self, outer: Self) -> Self {
-        Self {
-            sn_resolution: self.sn_resolution.or(outer.sn_resolution),
-            initial_sn: self.initial_sn.or(outer.initial_sn),
-            carrier: match self.carrier {
-                LinkCarrier::Config => outer.carrier,
-                stated => stated,
-            },
-            batch_size: self.batch_size.or(outer.batch_size),
-            lease_ms: self.lease_ms.or(outer.lease_ms),
-            keep_alive: self.keep_alive.or(outer.keep_alive),
-            join_interval_ms: self.join_interval_ms.or(outer.join_interval_ms),
-            max_members: self.max_members.or(outer.max_members),
-            handshake_ms: self.handshake_ms.or(outer.handshake_ms),
-            #[cfg(feature = "link-times")]
-            init_phase_ms: self.init_phase_ms.or(outer.init_phase_ms),
-            #[cfg(feature = "link-times")]
-            open_phase_ms: self.open_phase_ms.or(outer.open_phase_ms),
-            crossing: self.crossing.or(outer.crossing),
-            #[cfg(feature = "link-times")]
-            send_ms: self.send_ms.or(outer.send_ms),
-            #[cfg(feature = "link-times")]
-            retry: self.retry.or(outer.retry),
-            #[cfg(feature = "link-times")]
-            first_open_ms: self.first_open_ms.or(outer.first_open_ms),
-            #[cfg(feature = "link-times")]
-            group_keep_alive: self.group_keep_alive.or(outer.group_keep_alive),
+    /// `outer`'s where this one leaves it to the layer around.
+    pub fn within(mut self, outer: Self) -> Self {
+        self.read_within(&outer);
+        self
+    }
+
+    /// Take each member this statement leaves to the layer around it from `outer`, that layer.
+    fn read_within(&mut self, outer: &Self) {
+        for member in LinkMember::of_bits(outer.stated & !self.stated) {
+            self.put(member, outer.get(member));
         }
     }
 
@@ -464,47 +667,18 @@ impl LinkSettings {
     /// of the two where both state one: a node's statement is judged against the session's layer
     /// alone, a node being reached through any endpoint, so read inside an endpoint's it offers no
     /// more than the endpoint's layer sized.
-    fn narrowed_within(self, outer: Self) -> Self {
-        let sn_resolution = match (self.sn_resolution, outer.sn_resolution) {
-            (Some(own), Some(outer)) if outer.wire_code() < own.wire_code() => Some(outer),
-            (own, outer) => own.or(outer),
-        };
-        let batch_size = match (self.batch_size, outer.batch_size) {
-            (Some(own), Some(outer)) => Some(own.min(outer)),
-            (own, outer) => own.or(outer),
-        };
-        Self {
-            sn_resolution,
-            batch_size,
-            ..self.within(outer)
+    fn narrowed_within(mut self, outer: &Self) -> Self {
+        for member in [LinkMember::Width, LinkMember::Batch] {
+            let most = outer.get(member);
+            if most
+                .zip(self.get(member))
+                .is_some_and(|(most, own)| most < own)
+            {
+                self.put(member, most);
+            }
         }
-    }
-
-    /// The statement judged as a node's: a link's, with no carrier and no wait of the open for its
-    /// first link, since both are read before the link names its node.
-    fn judged_for_node(self) -> Result<Self, LinkSettingsRefused> {
-        let settings = self.judged()?;
-        let foreign = [
-            (LinkMember::Carrier, settings.carrier != LinkCarrier::Config),
-            (
-                LinkMember::JoinInterval,
-                settings.join_interval_ms.is_some(),
-            ),
-            (LinkMember::Members, settings.max_members.is_some()),
-            #[cfg(feature = "link-times")]
-            (LinkMember::FirstOpen, settings.first_open_ms.is_some()),
-            #[cfg(feature = "link-times")]
-            (
-                LinkMember::GroupKeepAlive,
-                settings.group_keep_alive.is_some(),
-            ),
-        ]
-        .into_iter()
-        .find_map(|(member, stated)| stated.then_some(member));
-        match foreign {
-            Some(member) => Err(LinkSettingsRefused::NotOfItsKind(member)),
-            None => Ok(settings),
-        }
+        self.read_within(outer);
+        self
     }
 }
 
@@ -697,7 +871,7 @@ impl LinkStatements {
         locator: &str,
         settings: LinkSettings,
     ) -> Result<(), LinkSettingsRefused> {
-        let settings = settings.judged()?;
+        settings.judge()?;
         if let Some((_, held)) = self.links.iter_mut().find(|(stated, _)| stated == locator) {
             *held = settings;
             return Ok(());
@@ -722,7 +896,8 @@ impl LinkStatements {
         settings: LinkSettings,
     ) -> Result<(), LinkSettingsRefused> {
         let node = zid_from_wire(zid).ok_or(LinkSettingsRefused::NoNode)?;
-        let settings = settings.judged_for_node()?;
+        settings.judge()?;
+        settings.states_none_of(LinkMember::OF_NO_NODE)?;
         if let Some((_, held)) = self.nodes.iter_mut().find(|(stated, _)| *stated == node) {
             *held = settings;
             return Ok(());
@@ -770,7 +945,7 @@ impl LinkStatements {
                 return Err(PathRefused::MemberOfAnother);
             }
         }
-        let settings = settings.judged().map_err(PathRefused::Settings)?;
+        settings.judge().map_err(PathRefused::Settings)?;
         let mut held = Vec::new();
         held.try_reserve_exact(members.len())
             .map_err(|_| PathRefused::NoRoom)?;
@@ -819,29 +994,30 @@ impl LinkStatements {
     }
 
     /// The statement the link to `locator` opens with: its endpoint's, read inside the path's that
-    /// bundles the endpoint; `None` when neither states anything for it.
-    pub fn of(&self, locator: Option<&str>) -> Option<LinkSettings> {
-        let locator = locator?;
-        let endpoint = self
-            .links
-            .iter()
-            .find(|(stated, _)| stated == locator)
-            .map(|(_, settings)| *settings);
-        let path = self.path_of(locator).map(LinkPath::settings);
-        match (endpoint, path) {
-            (Some(endpoint), Some(path)) => Some(endpoint.within(path)),
-            (endpoint, path) => endpoint.or(path),
-        }
+    /// bundles the endpoint, and one that states nothing where neither does.
+    pub fn of(&self, locator: Option<&str>) -> LinkSettings {
+        self.of_node(locator, &[])
     }
 
     /// The statement a link to `locator` reads once it names its node `node` (its zid on the
-    /// wire): the node's, read inside the endpoint's ([`Self::of`]), its width and its batch no
-    /// wider than the endpoint's; `None` when no layer states anything for it.
-    pub fn of_node(&self, locator: Option<&str>, node: &[u8]) -> Option<LinkSettings> {
-        let outer = self.of(locator);
-        match (self.node(node), outer) {
-            (Some(node), Some(outer)) => Some(node.narrowed_within(outer)),
-            (node, outer) => node.or(outer),
+    /// wire, or no byte before it names one): the node's, read inside the endpoint's
+    /// ([`Self::of`]), its width and its batch no wider than the endpoint's; one that states
+    /// nothing where no layer does.
+    // Out of line: every reader of a link's statement reads its layers through this one body.
+    #[inline(never)]
+    pub fn of_node(&self, locator: Option<&str>, node: &[u8]) -> LinkSettings {
+        let mut read = LinkSettings::default();
+        if let Some(locator) = locator {
+            if let Some((_, endpoint)) = self.links.iter().find(|(stated, _)| stated == locator) {
+                read = *endpoint;
+            }
+            if let Some(path) = self.path_of(locator) {
+                read.read_within(&path.settings);
+            }
+        }
+        match self.node(node) {
+            Some(own) => own.narrowed_within(&read),
+            None => read,
         }
     }
 
@@ -922,7 +1098,6 @@ impl LinkStatements {
     ) -> Result<(), (StatedFor<'_>, LinkSettingsRefused)> {
         self.endpoints().try_for_each(|locator| {
             self.of(Some(locator))
-                .unwrap_or_default()
                 .admit_under(outer_of(Some(locator)))
                 .map_err(|refused| (StatedFor::Endpoint(locator), refused))
         })?;
@@ -970,10 +1145,7 @@ mod tests {
     }
 
     fn width_of(width: SnResolution) -> LinkSettings {
-        LinkSettings {
-            sn_resolution: Some(width),
-            ..LinkSettings::default()
-        }
+        LinkSettings::default().with_sn_resolution(Some(width))
     }
 
     /// The rings are zenoh's. Turned red by a ring read off another width's code.
@@ -990,9 +1162,9 @@ mod tests {
     fn a_statement_of_nothing_opens_the_link_as_the_session_does() {
         let settings = LinkSettings::default();
         assert_eq!(settings.width(SnResolution::Bits16), SnResolution::Bits16);
-        assert_eq!(settings.initial_sn, None);
-        assert!(settings.carrier.rides_program(true));
-        assert!(!settings.carrier.rides_program(false));
+        assert_eq!(settings.initial_sn(), None);
+        assert!(settings.carrier().rides_program(true));
+        assert!(!settings.carrier().rides_program(false));
         assert!(!LinkCarrier::System.rides_program(true));
         assert!(LinkCarrier::Program.rides_program(false));
     }
@@ -1002,15 +1174,9 @@ mod tests {
     /// ring, or by `>=` where the ring's last number is a valid origin.
     #[test]
     fn an_origin_past_the_stated_ring_is_refused() {
-        let at_end = LinkSettings {
-            initial_sn: Some(0x3FFF),
-            ..width_of(SnResolution::Bits16)
-        };
+        let at_end = width_of(SnResolution::Bits16).with_initial_sn(Some(0x3FFF));
         assert_eq!(at_end.judged(), Ok(at_end));
-        let past = LinkSettings {
-            initial_sn: Some(0x4000),
-            ..width_of(SnResolution::Bits16)
-        };
+        let past = width_of(SnResolution::Bits16).with_initial_sn(Some(0x4000));
         assert_eq!(
             past.judged(),
             Err(LinkSettingsRefused::OriginPastRing {
@@ -1019,10 +1185,7 @@ mod tests {
             })
         );
         // With no width of its own, the origin waits for the session's.
-        let session_width = LinkSettings {
-            initial_sn: Some(0x4000),
-            ..LinkSettings::default()
-        };
+        let session_width = LinkSettings::default().with_initial_sn(Some(0x4000));
         assert_eq!(session_width.judged(), Ok(session_width));
         assert_eq!(
             session_width.admit_under(link_under(SnResolution::Bits32)),
@@ -1071,27 +1234,18 @@ mod tests {
     #[test]
     fn a_statement_replaces_the_earlier_whole_and_a_refused_one_nothing() {
         let mut statements = LinkStatements::new();
-        let first = LinkSettings {
-            initial_sn: Some(9),
-            carrier: LinkCarrier::System,
-            ..width_of(SnResolution::Bits16)
-        };
+        let first = width_of(SnResolution::Bits16)
+            .with_initial_sn(Some(9))
+            .with_carrier(LinkCarrier::System);
         assert_eq!(statements.state(DIAL, first), Ok(()));
-        let refused = LinkSettings {
-            initial_sn: Some(0x80),
-            ..width_of(SnResolution::Bits8)
-        };
+        let refused = width_of(SnResolution::Bits8).with_initial_sn(Some(0x80));
         assert!(statements.state(DIAL, refused).is_err());
-        assert_eq!(
-            statements.of(Some(DIAL)),
-            Some(first),
-            "the refused left none"
-        );
+        assert_eq!(statements.of(Some(DIAL)), first, "the refused left none");
         let second = width_of(SnResolution::Bits8);
         assert_eq!(statements.state(DIAL, second), Ok(()));
         assert_eq!(
             statements.of(Some(DIAL)),
-            Some(second),
+            second,
             "neither the origin nor the carrier of the first survives"
         );
         assert_eq!(statements.iter().count(), 1);
@@ -1100,8 +1254,8 @@ mod tests {
             Ok(statements.clone()),
             "a copy holds the same"
         );
-        assert_eq!(statements.of(Some(LISTEN)), None);
-        assert_eq!(statements.of(None), None);
+        assert_eq!(statements.of(Some(LISTEN)), LinkSettings::default());
+        assert_eq!(statements.of(None), LinkSettings::default());
     }
 
     /// The open's two checks: the origin of each statement on its link's ring, and an endpoint no
@@ -1110,10 +1264,7 @@ mod tests {
     fn the_open_names_the_endpoint_it_refuses() {
         let mut statements = LinkStatements::new();
         assert!(statements.is_empty());
-        let origin = LinkSettings {
-            initial_sn: Some(0x200),
-            ..LinkSettings::default()
-        };
+        let origin = LinkSettings::default().with_initial_sn(Some(0x200));
         assert_eq!(statements.state(DIAL, LinkSettings::default()), Ok(()));
         assert_eq!(statements.state(LISTEN, origin), Ok(()));
         assert_eq!(
@@ -1147,57 +1298,46 @@ mod tests {
     #[test]
     fn a_member_stated_as_zero_is_refused() {
         let cases: &[(LinkMember, StatedAs)] = &[
-            (LinkMember::Batch, |n| LinkSettings {
-                batch_size: Some(u16::from(n)),
-                ..LinkSettings::default()
+            (LinkMember::Batch, |n| {
+                LinkSettings::default().with_batch_size(Some(u16::from(n)))
             }),
-            (LinkMember::Lease, |n| LinkSettings {
-                lease_ms: Some(u64::from(n)),
-                ..LinkSettings::default()
+            (LinkMember::Lease, |n| {
+                LinkSettings::default().with_lease_ms(Some(u64::from(n)))
             }),
-            (LinkMember::KeepAlive, |n| LinkSettings {
-                keep_alive: Some(u32::from(n)),
-                ..LinkSettings::default()
+            (LinkMember::KeepAlive, |n| {
+                LinkSettings::default().with_keep_alive(Some(u32::from(n)))
             }),
-            (LinkMember::JoinInterval, |n| LinkSettings {
-                join_interval_ms: Some(u64::from(n)),
-                ..LinkSettings::default()
+            (LinkMember::JoinInterval, |n| {
+                LinkSettings::default().with_join_interval_ms(Some(u64::from(n)))
             }),
-            (LinkMember::Members, |n| LinkSettings {
-                max_members: Some(usize::from(n)),
-                ..LinkSettings::default()
+            (LinkMember::Members, |n| {
+                LinkSettings::default().with_max_members(Some(usize::from(n)))
             }),
-            (LinkMember::Handshake, |n| LinkSettings {
-                handshake_ms: Some(u64::from(n)),
-                ..LinkSettings::default()
+            (LinkMember::Handshake, |n| {
+                LinkSettings::default().with_handshake_ms(Some(u64::from(n)))
             }),
             #[cfg(feature = "link-times")]
-            (LinkMember::Send, |n| LinkSettings {
-                send_ms: Some(u64::from(n)),
-                ..LinkSettings::default()
+            (LinkMember::Send, |n| {
+                LinkSettings::default().with_send_ms(Some(u64::from(n)))
             }),
             #[cfg(feature = "link-times")]
-            (LinkMember::Retry, |n| LinkSettings {
-                retry: Some(LinkRetry {
+            (LinkMember::Retry, |n| {
+                LinkSettings::default().with_retry(Some(LinkRetry {
                     first_ms: u64::from(n),
                     most_ms: 0,
-                }),
-                ..LinkSettings::default()
+                }))
             }),
             #[cfg(feature = "link-times")]
-            (LinkMember::InitPhase, |n| LinkSettings {
-                init_phase_ms: Some(u64::from(n)),
-                ..LinkSettings::default()
+            (LinkMember::InitPhase, |n| {
+                LinkSettings::default().with_init_phase_ms(Some(u64::from(n)))
             }),
             #[cfg(feature = "link-times")]
-            (LinkMember::OpenPhase, |n| LinkSettings {
-                open_phase_ms: Some(u64::from(n)),
-                ..LinkSettings::default()
+            (LinkMember::OpenPhase, |n| {
+                LinkSettings::default().with_open_phase_ms(Some(u64::from(n)))
             }),
             #[cfg(feature = "link-times")]
-            (LinkMember::GroupKeepAlive, |n| LinkSettings {
-                group_keep_alive: Some(u32::from(n)),
-                ..LinkSettings::default()
+            (LinkMember::GroupKeepAlive, |n| {
+                LinkSettings::default().with_group_keep_alive(Some(u32::from(n)))
             }),
         ];
         for &(member, stated) in cases {
@@ -1222,10 +1362,7 @@ mod tests {
     /// judged where the group states none of its own.
     #[test]
     fn a_batch_or_a_member_cap_past_the_outer_layer_is_refused() {
-        let batch = |batch| LinkSettings {
-            batch_size: Some(batch),
-            ..LinkSettings::default()
-        };
+        let batch = |batch| LinkSettings::default().with_batch_size(Some(batch));
         let under = link_under(SnResolution::Bits32);
         assert_eq!(batch(BATCH).admit_under(under), Ok(()));
         assert_eq!(batch(BATCH).admit_under(group_under(None)), Ok(()));
@@ -1237,10 +1374,7 @@ mod tests {
                 outer: u64::from(BATCH),
             })
         );
-        let members = |members| LinkSettings {
-            max_members: Some(members),
-            ..LinkSettings::default()
-        };
+        let members = |members| LinkSettings::default().with_max_members(Some(members));
         assert_eq!(members(8).admit_under(group_under(Some(8))), Ok(()));
         assert_eq!(
             members(9).admit_under(group_under(Some(8))),
@@ -1262,18 +1396,9 @@ mod tests {
     /// through.
     #[test]
     fn a_member_of_the_other_kind_is_refused() {
-        let keep_alive = LinkSettings {
-            keep_alive: Some(3),
-            ..LinkSettings::default()
-        };
-        let join = LinkSettings {
-            join_interval_ms: Some(500),
-            ..LinkSettings::default()
-        };
-        let members = LinkSettings {
-            max_members: Some(4),
-            ..LinkSettings::default()
-        };
+        let keep_alive = LinkSettings::default().with_keep_alive(Some(3));
+        let join = LinkSettings::default().with_join_interval_ms(Some(500));
+        let members = LinkSettings::default().with_max_members(Some(4));
         let link = link_under(SnResolution::Bits32);
         let group = group_under(None);
         assert_eq!(keep_alive.admit_under(link), Ok(()));
@@ -1291,11 +1416,9 @@ mod tests {
             members.admit_under(link),
             Err(LinkSettingsRefused::NotOfItsKind(LinkMember::Members))
         );
-        let both = LinkSettings {
-            lease_ms: Some(30_000),
-            batch_size: Some(512),
-            ..LinkSettings::default()
-        };
+        let both = LinkSettings::default()
+            .with_lease_ms(Some(30_000))
+            .with_batch_size(Some(512));
         assert_eq!(both.admit_under(link), Ok(()));
         assert_eq!(both.admit_under(group), Ok(()));
     }
@@ -1307,11 +1430,9 @@ mod tests {
         let unstated = LinkSettings::default();
         assert_eq!(unstated.batch(BATCH), BATCH);
         assert_eq!(unstated.lease(10_000), 10_000);
-        let stated = LinkSettings {
-            batch_size: Some(256),
-            lease_ms: Some(1_500),
-            ..LinkSettings::default()
-        };
+        let stated = LinkSettings::default()
+            .with_batch_size(Some(256))
+            .with_lease_ms(Some(1_500));
         assert_eq!(stated.batch(BATCH), 256);
         assert_eq!(stated.lease(10_000), 1_500);
     }
@@ -1321,10 +1442,7 @@ mod tests {
     #[test]
     fn the_open_judges_each_endpoint_against_its_own_layer() {
         let mut statements = LinkStatements::new();
-        let join = LinkSettings {
-            join_interval_ms: Some(500),
-            ..LinkSettings::default()
-        };
+        let join = LinkSettings::default().with_join_interval_ms(Some(500));
         assert_eq!(statements.state(LISTEN, join), Ok(()));
         let outer_of = |locator: Option<&str>| {
             if locator == Some(LISTEN) {
@@ -1346,14 +1464,8 @@ mod tests {
     /// that leaves either out of the group's list.
     #[test]
     fn a_handshake_and_a_crossing_are_a_links_alone() {
-        let handshake = LinkSettings {
-            handshake_ms: Some(2_000),
-            ..LinkSettings::default()
-        };
-        let crossing = LinkSettings {
-            crossing: Some(CrossingLinks::DEFAULT),
-            ..LinkSettings::default()
-        };
+        let handshake = LinkSettings::default().with_handshake_ms(Some(2_000));
+        let crossing = LinkSettings::default().with_crossing(Some(CrossingLinks::DEFAULT));
         let link = link_under(SnResolution::Bits32);
         let group = group_under(None);
         assert_eq!(handshake.admit_under(link), Ok(()));
@@ -1370,6 +1482,51 @@ mod tests {
         assert_eq!(LinkSettings::default().handshake(10_000), 10_000);
     }
 
+    /// The counts a program hands in one table are each read back as its own member, 0 as none
+    /// stated. Turned red by a member out of its place in the table, or by a 0 kept as stated.
+    #[test]
+    fn counts_are_read_in_the_order_of_the_members_and_zero_states_none() {
+        let mut counts = [0; LinkSettings::COUNTS];
+        for (at, count) in (1..).zip(&mut counts) {
+            *count = at;
+        }
+        let stated = LinkSettings::default()
+            .with_batch_size(Some(1))
+            .with_lease_ms(Some(2))
+            .with_keep_alive(Some(3))
+            .with_join_interval_ms(Some(4))
+            .with_max_members(Some(5))
+            .with_handshake_ms(Some(6));
+        #[cfg(feature = "link-times")]
+        let stated = stated
+            .with_send_ms(Some(7))
+            .with_retry(Some(LinkRetry {
+                first_ms: 8,
+                most_ms: 9,
+            }))
+            .with_init_phase_ms(Some(10))
+            .with_open_phase_ms(Some(11))
+            .with_group_keep_alive(Some(12));
+        assert_eq!(LinkSettings::of_counts(counts), stated);
+        assert_eq!(
+            LinkSettings::of_counts([0; LinkSettings::COUNTS]),
+            LinkSettings::default()
+        );
+    }
+
+    /// A longest wait between tries with no first one to grow from states no waits. Turned red by
+    /// a statement that keeps it, which the layer around it would be read over.
+    #[cfg(feature = "link-times")]
+    #[test]
+    fn a_longest_wait_with_no_first_is_refused() {
+        let mut counts = [0; LinkSettings::COUNTS];
+        counts[LinkMember::RetryMost as usize] = 320;
+        assert_eq!(
+            LinkSettings::of_counts(counts).judged(),
+            Err(LinkSettingsRefused::Zero(LinkMember::Retry))
+        );
+    }
+
     /// The exchanges of a handshake and the open's wait for its first link are a link's, a group's
     /// count of keepalives a group's, and the open's wait is neither a node's nor refused at 0,
     /// which is a wait for none. Turned red by a kind check that leaves one out of its list, or by
@@ -1377,17 +1534,21 @@ mod tests {
     #[cfg(feature = "link-times")]
     #[test]
     fn the_exchanges_and_the_first_open_are_a_links_and_the_groups_count_a_groups() {
-        let of = |stated: fn(&mut LinkSettings)| {
-            let mut settings = LinkSettings::default();
-            stated(&mut settings);
-            settings
-        };
         let link = link_under(SnResolution::Bits32);
         let group = group_under(None);
         for (member, settings) in [
-            (LinkMember::InitPhase, of(|s| s.init_phase_ms = Some(5))),
-            (LinkMember::OpenPhase, of(|s| s.open_phase_ms = Some(5))),
-            (LinkMember::FirstOpen, of(|s| s.first_open_ms = Some(0))),
+            (
+                LinkMember::InitPhase,
+                LinkSettings::default().with_init_phase_ms(Some(5)),
+            ),
+            (
+                LinkMember::OpenPhase,
+                LinkSettings::default().with_open_phase_ms(Some(5)),
+            ),
+            (
+                LinkMember::FirstOpen,
+                LinkSettings::default().with_first_open_ms(Some(0)),
+            ),
         ] {
             assert_eq!(settings.judged(), Ok(settings), "{member:?}");
             assert_eq!(settings.admit_under(link), Ok(()));
@@ -1396,7 +1557,7 @@ mod tests {
                 Err(LinkSettingsRefused::NotOfItsKind(member))
             );
         }
-        let count = of(|s| s.group_keep_alive = Some(5));
+        let count = LinkSettings::default().with_group_keep_alive(Some(5));
         assert_eq!(count.admit_under(group), Ok(()));
         assert_eq!(
             count.admit_under(link),
@@ -1405,7 +1566,10 @@ mod tests {
             ))
         );
         for (member, settings) in [
-            (LinkMember::FirstOpen, of(|s| s.first_open_ms = Some(0))),
+            (
+                LinkMember::FirstOpen,
+                LinkSettings::default().with_first_open_ms(Some(0)),
+            ),
             (LinkMember::GroupKeepAlive, count),
         ] {
             assert_eq!(
@@ -1413,7 +1577,7 @@ mod tests {
                 Err(LinkSettingsRefused::NotOfItsKind(member))
             );
         }
-        let phase = of(|s| s.init_phase_ms = Some(5));
+        let phase = LinkSettings::default().with_init_phase_ms(Some(5));
         assert_eq!(LinkStatements::new().state_node(&[7], phase), Ok(()));
     }
 
@@ -1423,10 +1587,7 @@ mod tests {
     #[cfg(feature = "link-times")]
     #[test]
     fn a_sends_wait_is_either_kinds_and_ends_within_the_lease() {
-        let send = LinkSettings {
-            send_ms: Some(400),
-            ..LinkSettings::default()
-        };
+        let send = LinkSettings::default().with_send_ms(Some(400));
         assert_eq!(send.admit_under(link_under(SnResolution::Bits32)), Ok(()));
         assert_eq!(send.admit_under(group_under(None)), Ok(()));
         assert_eq!(send.send_wait_us(10_000), Some(400_000));
@@ -1454,10 +1615,7 @@ mod tests {
             most_ms: 0,
         };
         assert_eq!([0, 1, 64].map(|round| held.wait_ms(round)), [250; 3]);
-        let stated = LinkSettings {
-            retry: Some(grown),
-            ..LinkSettings::default()
-        };
+        let stated = LinkSettings::default().with_retry(Some(grown));
         assert_eq!(stated.admit_under(link_under(SnResolution::Bits32)), Ok(()));
         assert_eq!(stated.admit_under(group_under(None)), Ok(()));
         assert_eq!(stated.life_times().retry, Some(grown));
@@ -1468,10 +1626,7 @@ mod tests {
     #[test]
     fn a_crossing_the_domain_leaves_out_is_refused() {
         for crossing in [CrossingLinks::TieByZid, CrossingLinks::KeepEach] {
-            let stated = LinkSettings {
-                crossing: Some(crossing),
-                ..LinkSettings::default()
-            };
+            let stated = LinkSettings::default().with_crossing(Some(crossing));
             if CrossingLinks::DOMAIN.contains(crossing) {
                 assert_eq!(stated.judged(), Ok(stated));
             } else {
@@ -1488,77 +1643,61 @@ mod tests {
     /// read from the wrong side.
     #[test]
     fn an_inner_layer_states_its_members_and_leaves_the_rest_to_the_outer() {
-        let outer = LinkSettings {
-            sn_resolution: Some(SnResolution::Bits16),
-            initial_sn: Some(5),
-            carrier: LinkCarrier::System,
-            batch_size: Some(512),
-            lease_ms: Some(3_000),
-            keep_alive: Some(3),
-            join_interval_ms: Some(700),
-            max_members: Some(4),
-            handshake_ms: Some(1_000),
-            crossing: Some(CrossingLinks::TieByZid),
-            #[cfg(feature = "link-times")]
-            send_ms: Some(900),
-            #[cfg(feature = "link-times")]
-            retry: Some(LinkRetry {
+        let outer = LinkSettings::default()
+            .with_sn_resolution(Some(SnResolution::Bits16))
+            .with_initial_sn(Some(5))
+            .with_carrier(LinkCarrier::System)
+            .with_batch_size(Some(512))
+            .with_lease_ms(Some(3_000))
+            .with_keep_alive(Some(3))
+            .with_join_interval_ms(Some(700))
+            .with_max_members(Some(4))
+            .with_handshake_ms(Some(1_000))
+            .with_crossing(Some(CrossingLinks::TieByZid));
+        #[cfg(feature = "link-times")]
+        let outer = outer
+            .with_send_ms(Some(900))
+            .with_retry(Some(LinkRetry {
                 first_ms: 100,
                 most_ms: 800,
-            }),
-            #[cfg(feature = "link-times")]
-            init_phase_ms: Some(400),
-            #[cfg(feature = "link-times")]
-            open_phase_ms: Some(600),
-            #[cfg(feature = "link-times")]
-            first_open_ms: Some(2_000),
-            #[cfg(feature = "link-times")]
-            group_keep_alive: Some(6),
-        };
+            }))
+            .with_init_phase_ms(Some(400))
+            .with_open_phase_ms(Some(600))
+            .with_first_open_ms(Some(2_000))
+            .with_group_keep_alive(Some(6));
         assert_eq!(LinkSettings::default().within(outer), outer);
         assert_eq!(outer.within(LinkSettings::default()), outer);
-        let inner = LinkSettings {
-            sn_resolution: Some(SnResolution::Bits8),
-            initial_sn: Some(9),
-            carrier: LinkCarrier::Program,
-            batch_size: Some(256),
-            lease_ms: Some(1_500),
-            keep_alive: Some(5),
-            join_interval_ms: Some(300),
-            max_members: Some(2),
-            handshake_ms: Some(400),
-            crossing: Some(CrossingLinks::KeepEach),
-            #[cfg(feature = "link-times")]
-            send_ms: Some(200),
-            #[cfg(feature = "link-times")]
-            retry: Some(LinkRetry {
+        let inner = LinkSettings::default()
+            .with_sn_resolution(Some(SnResolution::Bits8))
+            .with_initial_sn(Some(9))
+            .with_carrier(LinkCarrier::Program)
+            .with_batch_size(Some(256))
+            .with_lease_ms(Some(1_500))
+            .with_keep_alive(Some(5))
+            .with_join_interval_ms(Some(300))
+            .with_max_members(Some(2))
+            .with_handshake_ms(Some(400))
+            .with_crossing(Some(CrossingLinks::KeepEach));
+        #[cfg(feature = "link-times")]
+        let inner = inner
+            .with_send_ms(Some(200))
+            .with_retry(Some(LinkRetry {
                 first_ms: 50,
                 most_ms: 50,
-            }),
-            #[cfg(feature = "link-times")]
-            init_phase_ms: Some(100),
-            #[cfg(feature = "link-times")]
-            open_phase_ms: Some(300),
-            #[cfg(feature = "link-times")]
-            first_open_ms: Some(0),
-            #[cfg(feature = "link-times")]
-            group_keep_alive: Some(2),
-        };
+            }))
+            .with_init_phase_ms(Some(100))
+            .with_open_phase_ms(Some(300))
+            .with_first_open_ms(Some(0))
+            .with_group_keep_alive(Some(2));
         assert_eq!(
             inner.within(outer),
             inner,
             "every member the inner states wins"
         );
-        let config_carrier = LinkSettings {
-            lease_ms: Some(1_500),
-            ..LinkSettings::default()
-        };
+        let config_carrier = LinkSettings::default().with_lease_ms(Some(1_500));
         assert_eq!(
             config_carrier.within(outer),
-            LinkSettings {
-                lease_ms: Some(1_500),
-                ..outer
-            }
+            outer.with_lease_ms(Some(1_500))
         );
     }
 
@@ -1566,10 +1705,7 @@ mod tests {
     const OTHER: &str = "tcp/192.0.2.9:7447";
 
     fn lease_of(ms: u64) -> LinkSettings {
-        LinkSettings {
-            lease_ms: Some(ms),
-            ..LinkSettings::default()
-        }
+        LinkSettings::default().with_lease_ms(Some(ms))
     }
 
     /// A path is the layer between the session's and its endpoints': a member with no statement of
@@ -1579,10 +1715,7 @@ mod tests {
     #[test]
     fn a_path_is_the_layer_between_the_session_and_its_endpoints() {
         let mut statements = LinkStatements::new();
-        let path = LinkSettings {
-            batch_size: Some(1024),
-            ..lease_of(2_000)
-        };
+        let path = lease_of(2_000).with_batch_size(Some(1024));
         assert_eq!(
             statements.state_path(PATH, &[DIAL, LISTEN], path, PathTasks::default()),
             Ok(())
@@ -1590,16 +1723,16 @@ mod tests {
         assert!(!statements.is_empty());
         assert_eq!(statements.state(LISTEN, lease_of(900)), Ok(()));
         assert_eq!(statements.state(OTHER, lease_of(800)), Ok(()));
-        assert_eq!(statements.of(Some(DIAL)), Some(path));
+        assert_eq!(statements.of(Some(DIAL)), path);
         assert_eq!(
             statements.of(Some(LISTEN)),
-            Some(LinkSettings {
-                batch_size: Some(1024),
-                ..lease_of(900)
-            })
+            lease_of(900).with_batch_size(Some(1024))
         );
-        assert_eq!(statements.of(Some(OTHER)), Some(lease_of(800)));
-        assert_eq!(statements.of(Some("udp/192.0.2.3:1")), None);
+        assert_eq!(statements.of(Some(OTHER)), lease_of(800));
+        assert_eq!(
+            statements.of(Some("udp/192.0.2.3:1")),
+            LinkSettings::default()
+        );
         assert_eq!(statements.path_of(DIAL).map(LinkPath::name), Some(PATH));
         assert_eq!(statements.path_of(OTHER), None);
         let held = statements.path(PATH).expect("the path stated");
@@ -1766,56 +1899,35 @@ mod tests {
     /// batch read past its endpoint's, or a narrower node's read as the endpoint's.
     #[test]
     fn a_nodes_width_and_batch_are_no_wider_than_its_endpoints() {
-        let node = LinkSettings {
-            batch_size: Some(1024),
-            lease_ms: Some(700),
-            ..width_of(SnResolution::Bits32)
-        };
-        let narrow = LinkSettings {
-            batch_size: Some(512),
-            lease_ms: Some(5_000),
-            ..width_of(SnResolution::Bits16)
-        };
+        let node = width_of(SnResolution::Bits32)
+            .with_batch_size(Some(1024))
+            .with_lease_ms(Some(700));
+        let narrow = width_of(SnResolution::Bits16)
+            .with_batch_size(Some(512))
+            .with_lease_ms(Some(5_000));
         assert_eq!(
-            node.narrowed_within(narrow),
-            LinkSettings {
-                batch_size: Some(512),
-                lease_ms: Some(700),
-                ..width_of(SnResolution::Bits16)
-            }
+            node.narrowed_within(&narrow),
+            width_of(SnResolution::Bits16)
+                .with_batch_size(Some(512))
+                .with_lease_ms(Some(700))
         );
-        let wide = LinkSettings {
-            batch_size: Some(2048),
-            ..width_of(SnResolution::Bits64)
-        };
-        assert_eq!(node.narrowed_within(wide), node, "the narrower node's");
+        let wide = width_of(SnResolution::Bits64).with_batch_size(Some(2048));
+        assert_eq!(node.narrowed_within(&wide), node, "the narrower node's");
         assert_eq!(
-            node.narrowed_within(LinkSettings::default()),
+            node.narrowed_within(&LinkSettings::default()),
             node,
             "an endpoint that states neither"
         );
         let mut statements = LinkStatements::new();
-        let paced = LinkSettings {
-            batch_size: Some(1024),
-            ..lease_of(700)
-        };
+        let paced = lease_of(700).with_batch_size(Some(1024));
         assert_eq!(statements.state_node(&NODE, paced), Ok(()));
         assert_eq!(
-            statements.state(
-                DIAL,
-                LinkSettings {
-                    batch_size: Some(256),
-                    ..LinkSettings::default()
-                }
-            ),
+            statements.state(DIAL, LinkSettings::default().with_batch_size(Some(256))),
             Ok(())
         );
         assert_eq!(
             statements.of_node(Some(DIAL), &NODE),
-            Some(LinkSettings {
-                batch_size: Some(256),
-                ..lease_of(700)
-            })
+            lease_of(700).with_batch_size(Some(256))
         );
         let answers = statements.node_answers().expect("the heap has room");
         assert!(!answers.is_empty());
@@ -1845,24 +1957,15 @@ mod tests {
         assert!(!statements.states_nodes());
         for (settings, member) in [
             (
-                LinkSettings {
-                    carrier: LinkCarrier::System,
-                    ..LinkSettings::default()
-                },
+                LinkSettings::default().with_carrier(LinkCarrier::System),
                 LinkMember::Carrier,
             ),
             (
-                LinkSettings {
-                    join_interval_ms: Some(500),
-                    ..LinkSettings::default()
-                },
+                LinkSettings::default().with_join_interval_ms(Some(500)),
                 LinkMember::JoinInterval,
             ),
             (
-                LinkSettings {
-                    max_members: Some(3),
-                    ..LinkSettings::default()
-                },
+                LinkSettings::default().with_max_members(Some(3)),
                 LinkMember::Members,
             ),
         ] {
@@ -1879,10 +1982,7 @@ mod tests {
             );
         }
         assert!(statements.is_empty(), "every refusal left nothing");
-        let node = LinkSettings {
-            keep_alive: Some(2),
-            ..lease_of(1_200)
-        };
+        let node = lease_of(1_200).with_keep_alive(Some(2));
         assert_eq!(statements.state_node(&NODE, node), Ok(()));
         assert!(statements.states_nodes());
         assert_eq!(
@@ -1893,28 +1993,19 @@ mod tests {
         assert_eq!(statements.node(&[0xa2]), None);
         assert_eq!(statements.state(DIAL, lease_of(5_000)), Ok(()));
         assert_eq!(
-            statements.state(
-                DIAL,
-                LinkSettings {
-                    handshake_ms: Some(700),
-                    ..lease_of(5_000)
-                }
-            ),
+            statements.state(DIAL, lease_of(5_000).with_handshake_ms(Some(700))),
             Ok(())
         );
         assert_eq!(
             statements.of_node(Some(DIAL), &NODE),
-            Some(LinkSettings {
-                handshake_ms: Some(700),
-                ..node
-            })
+            node.with_handshake_ms(Some(700))
         );
-        assert_eq!(statements.of_node(Some(LISTEN), &NODE), Some(node));
+        assert_eq!(statements.of_node(Some(LISTEN), &NODE), node);
         assert_eq!(
             statements.of_node(Some(DIAL), &[0xa2]),
             statements.of(Some(DIAL))
         );
-        assert_eq!(statements.of_node(None, &[0xa2]), None);
+        assert_eq!(statements.of_node(None, &[0xa2]), LinkSettings::default());
         // Stated again, the node's statement is replaced whole.
         assert_eq!(statements.state_node(&NODE_PADDED, lease_of(900)), Ok(()));
         assert_eq!(statements.node(&NODE), Some(lease_of(900)));
@@ -1926,10 +2017,7 @@ mod tests {
     #[test]
     fn the_open_judges_a_nodes_statement_against_the_sessions_links() {
         let mut statements = LinkStatements::new();
-        let wide = LinkSettings {
-            batch_size: Some(BATCH + 1),
-            ..LinkSettings::default()
-        };
+        let wide = LinkSettings::default().with_batch_size(Some(BATCH + 1));
         assert_eq!(statements.state_node(&NODE, wide), Ok(()));
         assert_eq!(
             statements.admit_under(|_| link_under(SnResolution::Bits32)),
