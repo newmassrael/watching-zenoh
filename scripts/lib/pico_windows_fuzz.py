@@ -19,8 +19,9 @@ DLL's global read past its end passed first. It compiles `HARNESS` with MSVC's
 `/fsanitize=address /fsanitize=fuzzer` against that DLL and zenoh-pico's headers carrying the config.h of that
 build, seeds the corpus with the seeds the Rust target of the same input reads
 (`fuzz_seeds.py pico_transport`), and fuzzes for N seconds. The run passes when the fuzzer ended 0,
-ran inputs, and loaded the coverage of two modules at least, the program's and the DLL's: a DLL
-whose counters never reached the fuzzer was fuzzed blind. It writes `DIR/record.json`, the digest of
+ran inputs, and loaded the coverage of two modules at least, the program's and the DLL's, which the
+harness hands over by the bounds the DLL exports (`BOUNDS`): a DLL whose counters never reached the
+fuzzer was fuzzed blind. It writes `DIR/record.json`, the digest of
 the build it fuzzed (`pico_windows_package.build_digest`) and the instrumentation beside it, and
 `DIR/fuzz.log`; a crash is written under `DIR/crashes/`.
 
@@ -70,6 +71,15 @@ FUZZ_SH = ROOT / "scripts" / "fuzz.sh"
 COVERAGE = ("-Cpasses=sancov-module", "-Cllvm-args=-sanitizer-coverage-level=4",
             "-Cllvm-args=-sanitizer-coverage-inline-8bit-counters", "-Cllvm-args=-sanitizer-coverage-pc-table",
             "-Cllvm-args=-sanitizer-coverage-trace-compares", "-Cllvm-args=-simplifycfg-branch-fold-threshold=0")
+# The bounds of the DLL's counters and of the table of their addresses, as the compiler's runtime
+# marks them in an image (each `start` a 64-bit word before the first entry), exported from the DLL
+# under names of the harness's own: the harness hands them to the fuzzer (`LLVMFuzzerInitialize`).
+# The DLL's own constructor cannot. It calls the sanitizer's runtime, whose functions of these names do
+# nothing until the program's start puts the fuzzer's in their place, and Windows runs a DLL's
+# constructors before the program's start. The link fails where the instrumentation made none.
+BOUNDS = {f"wz_fuzz_{what}_{end}": f"__{end}___sancov_{section}"
+          for what, section in (("counters", "cntrs"), ("pcs", "pcs")) for end in ("start", "stop")}
+BOUND_EXPORTS = tuple(f"-Clink-arg=/EXPORT:{name}={symbol},DATA" for name, symbol in BOUNDS.items())
 SANITIZER = "address"
 # libFuzzer, whose `main` drives the harness, given to cl as an option of its own beside the
 # sanitizer's: cl 14.52 takes one name a `/fsanitize`, and ignores a comma list as an unknown
@@ -157,7 +167,7 @@ def run_record(profile: str, digest: str, arch: str, seconds: int, runs: int, fi
     instrumentation beside that build, and its verdict."""
     return {"schema": RUN_SCHEMA, "lane": LANE, "target": TARGET, "profile": profile, "digest": digest,
             "build": "instrumented", "arch": arch,
-            "instrumentation": [f"-Zsanitizer={SANITIZER}", pup.WINDOWS_ASAN_GLOBALS, *COVERAGE],
+            "instrumentation": [f"-Zsanitizer={SANITIZER}", pup.WINDOWS_ASAN_GLOBALS, *COVERAGE, *BOUND_EXPORTS],
             "seconds": seconds, "runs": runs, "commit": commit, "verdict": "fail" if findings else "pass",
             "findings": findings}
 
@@ -225,7 +235,7 @@ def cmd_run(profile: str, seconds: int, out: pathlib.Path, corpus: pathlib.Path 
         missing = host.compiler_missing(scratch, False)
         if missing:
             raise Refusal(missing)
-        lib, _ = pup.windows_host_library(profile, scratch, SANITIZER, host, COVERAGE)
+        lib, _ = pup.windows_host_library(profile, scratch, SANITIZER, host, COVERAGE + BOUND_EXPORTS)
         work = scratch / "harness"
         work.mkdir()
         exe = work / f"{TARGET}.exe"
@@ -289,6 +299,13 @@ def selftest() -> int:
     expect("the longest input is scripts/fuzz.sh's", max_len_of_fuzz_sh(fuzz_sh) == MAX_LEN,
            max_len_of_fuzz_sh(fuzz_sh))
     expect("the harness is in the tree", HARNESS.is_file(), HARNESS)
+    declared = set(re.findall(r"^__declspec\(dllimport\) extern const uint64_t (\w+);$",
+                              HARNESS.read_text(encoding="utf-8"), re.M))
+    expect("the harness takes from the DLL the bounds the link exports, and no other",
+           declared == set(BOUNDS) and sorted(BOUNDS.values()) == [
+               "__start___sancov_cntrs", "__start___sancov_pcs", "__stop___sancov_cntrs", "__stop___sancov_pcs"]
+           and "-Clink-arg=/EXPORT:wz_fuzz_counters_start=__start___sancov_cntrs,DATA" in BOUND_EXPORTS,
+           (sorted(declared), BOUND_EXPORTS))
     work = pathlib.Path("w")
     args = harness_args([pathlib.Path("inc")], ["lib.lib"], work / "t.exe", work)
     expect("the harness compiles under the sanitizer and libFuzzer, against the DLL's import library and wz's "

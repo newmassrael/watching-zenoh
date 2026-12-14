@@ -235,7 +235,15 @@ pub mod ext_interface {
             pub fn zext_interface_version(out: *mut zext_interface_version_t)
                 -> crate::result::ZResult;
             pub fn zext_interface_major_1() -> u16;
-            #[cfg(feature = "query")]
+            #[cfg(any(
+                feature = "query",
+                all(
+                    feature = "transfer-endpoint",
+                    feature = "publication-options",
+                    feature = "link-peer",
+                    feature = "connectivity"
+                )
+            ))]
             pub fn zext_interface_session_facts(
                 session: *const super::session::z_loaned_session_t,
                 out: *mut zext_session_facts_t,
@@ -320,10 +328,30 @@ pub mod zid {
     }
 }
 
-/// The publisher and the subscriber the replay doors drive, and the publisher the transfer sender
-/// puts on (`crate::pubsub`).
-#[cfg(any(feature = "replay-cache", feature = "transfer-sender"))]
+/// The publisher and the subscriber the replay doors drive, the publisher the transfer sender puts
+/// on, and the subscribers a transfer endpoint's binding receives by (`crate::pubsub`).
+#[cfg(any(
+    feature = "replay-cache",
+    feature = "transfer-sender",
+    all(
+        feature = "transfer-endpoint",
+        feature = "publication-options",
+        feature = "link-peer",
+        feature = "connectivity"
+    )
+))]
 pub mod pubsub {
+    /// What a sample says of its key (pico `z_sample_kind_t`).
+    pub type z_sample_kind_t = core::ffi::c_int;
+    /// A sample that deletes its key; of a transport event, a transport that closed.
+    pub const Z_SAMPLE_KIND_DELETE: z_sample_kind_t = 1;
+
+    /// A put's options (pico `z_put_options_t`), only pointed at.
+    #[repr(C)]
+    pub struct z_put_options_t {
+        _opaque: [u8; 0],
+    }
+
     /// A loaned publisher (pico `z_loaned_publisher_t`), four words of the core's: the replay
     /// publisher keeps a copy of the loan it is handed.
     #[repr(C)]
@@ -403,6 +431,215 @@ pub mod pubsub {
             ) -> *mut z_moved_subscriber_t;
             pub fn z_undeclare_subscriber(
                 subscriber: *mut z_moved_subscriber_t,
+            ) -> crate::result::ZResult;
+        }
+    }
+}
+
+/// The transports of a session, whose closing a transfer endpoint's binding listens for
+/// (`crate::connectivity`).
+#[cfg(all(
+    feature = "transfer-endpoint",
+    feature = "publication-options",
+    feature = "link-peer",
+    feature = "connectivity"
+))]
+pub mod connectivity {
+    use core::ffi::c_void;
+
+    /// A loaned transport (pico `z_loaned_transport_t`), only pointed at.
+    #[repr(C)]
+    pub struct z_loaned_transport_t {
+        _opaque: [u8; 0],
+    }
+
+    /// A loaned transport event (pico `z_loaned_transport_event_t`), only pointed at.
+    #[repr(C)]
+    pub struct z_loaned_transport_event_t {
+        _opaque: [u8; 0],
+    }
+
+    /// An owned transport event closure (pico `z_owned_closure_transport_event_t`), three words
+    /// of the core's.
+    #[repr(C)]
+    pub struct z_owned_closure_transport_event_t {
+        _opaque: [*mut c_void; 3],
+    }
+
+    /// A moved transport event closure, only pointed at.
+    #[repr(C)]
+    pub struct z_moved_closure_transport_event_t {
+        _opaque: [u8; 0],
+    }
+
+    /// An owned transport events listener (pico `z_owned_transport_events_listener_t`), five
+    /// words of the core's: the binding keeps one.
+    #[repr(C)]
+    pub struct z_owned_transport_events_listener_t {
+        _opaque: [*mut c_void; 5],
+    }
+
+    /// A moved transport events listener, only pointed at.
+    #[repr(C)]
+    pub struct z_moved_transport_events_listener_t {
+        _opaque: [u8; 0],
+    }
+
+    /// A transport events listener's options (pico `z_transport_events_listener_options_t`),
+    /// only pointed at.
+    #[repr(C)]
+    pub struct z_transport_events_listener_options_t {
+        _opaque: [u8; 0],
+    }
+
+    core_imports! {
+        extern "C" {
+            pub fn z_closure_transport_event(
+                closure: *mut z_owned_closure_transport_event_t,
+                call: Option<
+                    unsafe extern "C" fn(event: *mut z_loaned_transport_event_t, context: *mut c_void),
+                >,
+                drop: Option<unsafe extern "C" fn(context: *mut c_void)>,
+                context: *mut c_void,
+            ) -> crate::result::ZResult;
+            pub fn z_closure_transport_event_move(
+                closure: *mut z_owned_closure_transport_event_t,
+            ) -> *mut z_moved_closure_transport_event_t;
+            pub fn z_declare_transport_events_listener(
+                session: *const super::session::z_loaned_session_t,
+                listener: *mut z_owned_transport_events_listener_t,
+                callback: *mut z_moved_closure_transport_event_t,
+                options: *const z_transport_events_listener_options_t,
+            ) -> crate::result::ZResult;
+            pub fn z_transport_event_kind(
+                event: *const z_loaned_transport_event_t,
+            ) -> super::pubsub::z_sample_kind_t;
+            pub fn z_transport_event_transport(
+                event: *const z_loaned_transport_event_t,
+            ) -> *const z_loaned_transport_t;
+            pub fn z_transport_events_listener_move(
+                listener: *mut z_owned_transport_events_listener_t,
+            ) -> *mut z_moved_transport_events_listener_t;
+            pub fn z_transport_zid(transport: *const z_loaned_transport_t) -> super::zid::z_id_t;
+            pub fn z_undeclare_transport_events_listener(
+                listener: *mut z_moved_transport_events_listener_t,
+            ) -> crate::result::ZResult;
+        }
+    }
+}
+
+/// The node at the far end of the link a sample came over, which a transfer endpoint's binding
+/// receives from (`crate::link_peer`).
+#[cfg(all(
+    feature = "transfer-endpoint",
+    feature = "publication-options",
+    feature = "link-peer",
+    feature = "connectivity"
+))]
+pub mod link_peer {
+    core_imports! {
+        extern "C" {
+            pub fn zext_sample_get_link_peer(
+                sample: *const super::pubsub::z_loaned_sample_t,
+                out: *mut super::zid::z_id_t,
+            ) -> crate::result::ZResult;
+        }
+    }
+}
+
+/// The put a transfer endpoint's binding sends each sample by, to one node where the protocol
+/// says so (`crate::publication`).
+#[cfg(all(
+    feature = "transfer-endpoint",
+    feature = "publication-options",
+    feature = "link-peer",
+    feature = "connectivity"
+))]
+pub mod publication {
+    /// What became of one write (`zext_send_outcome_t`).
+    pub type zext_send_outcome_t = u8;
+    /// Addressed to a node no established link reached: nothing was sent.
+    pub const ZEXT_SEND_NO_ROUTE: zext_send_outcome_t = 2;
+    /// Dropped for congestion.
+    pub const ZEXT_SEND_DROPPED: zext_send_outcome_t = 3;
+
+    /// What became of one write (`zext_send_report_t`), which the core writes before the put
+    /// returns.
+    #[repr(C)]
+    pub struct zext_send_report_t {
+        pub struct_size: usize,
+        pub outcome: zext_send_outcome_t,
+        pub reserved: [u8; 7],
+    }
+
+    /// The QoS one write states (`zext_qos_t`): all zero states nothing.
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct zext_qos_t {
+        pub stated: u32,
+        pub congestion_control: u8,
+        pub priority: u8,
+        pub reliability: u8,
+        pub is_express: u8,
+    }
+
+    /// A set of the session's links (`zext_link_set_t`): no slot for every link.
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct zext_link_set_t {
+        pub slots: u64,
+    }
+
+    /// A bounded retry of a write (`zext_retry_t`): all zero for none.
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct zext_retry_t {
+        pub attempts: u32,
+        pub delay_us: u32,
+    }
+
+    /// What a put states beside its upstream options (`zext_put_options_t`): the members every
+    /// build of the core reads, which end where the members of its optional capabilities begin.
+    /// The core reads a struct this long whatever capabilities it was built with, the members past
+    /// it as zero (the sized-struct rule), so the view states none of theirs.
+    #[repr(C)]
+    pub struct zext_put_options_t {
+        pub struct_size: usize,
+        pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
+        pub qos: zext_qos_t,
+        pub links: zext_link_set_t,
+        pub retry: zext_retry_t,
+        pub destination: *const super::zid::z_id_t,
+        pub attachment: *mut super::abi::z_moved_bytes_t,
+        pub report: *mut zext_send_report_t,
+        pub reserved_tail: [u8; 8 - core::mem::size_of::<usize>()],
+    }
+
+    impl Default for zext_put_options_t {
+        /// Nothing stated, in a struct of the members every core reads.
+        fn default() -> Self {
+            Self {
+                struct_size: core::mem::size_of::<Self>(),
+                reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+                qos: zext_qos_t::default(),
+                links: zext_link_set_t::default(),
+                retry: zext_retry_t::default(),
+                destination: core::ptr::null(),
+                attachment: core::ptr::null_mut(),
+                report: core::ptr::null_mut(),
+                reserved_tail: [0; 8 - core::mem::size_of::<usize>()],
+            }
+        }
+    }
+
+    core_imports! {
+        extern "C" {
+            pub fn zext_put(
+                session: *const super::session::z_loaned_session_t,
+                keyexpr: *const super::abi::z_loaned_keyexpr_t,
+                payload: *mut super::abi::z_moved_bytes_t,
+                options: *const super::pubsub::z_put_options_t,
+                ext: *const zext_put_options_t,
             ) -> crate::result::ZResult;
         }
     }

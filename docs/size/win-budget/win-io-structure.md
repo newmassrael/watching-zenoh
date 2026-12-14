@@ -280,11 +280,22 @@ poll before the read.
 
 - **Locks.** `RawLock` stays. After W1, W3 and W7 the session's lock is taken by the read task once a
   record it hands out and by a put once to decide: no path takes it once a datagram or once a wake.
-- **Timers.** No change: the dequeue's timeout is the rows' earliest due time in milliseconds,
-  rounded up as the wait rounds it now. The wait reads its time on the performance counter, as the
-  rows' due times are read; a dequeue the system's timer ends before that time, by part of a tick,
-  is followed by one for what is left, so a wait that ran out has lasted the time it was asked for
-  on that counter.
+- **Timers.** The dequeue ends at the rows' earliest due time on the port's own timer of high
+  resolution (`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`), which the I/O manager queues a packet to
+  the port for when it rings (`NtCreateWaitCompletionPacket`, `NtAssociateWaitCompletionPacket`,
+  `NtCancelWaitCompletionPacket`, imported from `ntdll` by name, which every Windows since 8 exports;
+  no lookup at run time, whose resolver the package refuses). The system's own wait ends
+  at a tick of its timer, 15.625 ms where no process asks for less, so a due of a millisecond or
+  under (a look, a batch's limit) would wait a tick; the timer rings within about half a
+  millisecond of its due. The timer is armed again only for a due more than that from the one it is
+  armed for, so a reader woken by input arms nothing for the same due. The wait reads its time on
+  the performance counter, as the rows' due times are read; a dequeue that ends before that time
+  is followed by one for what is left. No process-wide timer resolution is asked for
+  (`timeBeginPeriod`).
+- **The Windows this needs.** Windows 10 version 1803 or later (Windows Server 2019 or later): the
+  first to make a timer of high resolution. A system without the timer makes no port, and the session's open is refused with the system's code (`LinksRefused::NoWait`,
+  `Z_ERR_SYSTEM_GENERIC` at the pico ABI, `Z_ENETWORK` at the zenoh-c ABI); no wait falls back to
+  the system's tick.
 
 ### 4.4 Per message after the structure (estimates, R for the calls, M for the time)
 

@@ -4,27 +4,21 @@
   "owed": {
     "WR-1": {
       "landing": "4280b1c118 (merge 1d5fa36a80): interfaces",
-      "x64": 16656,
-      "x86": 14358,
-      "lane": "the interface rows read by one reader in place of three, the address and the error written as numbers where only a log reads them"
-    },
-    "WR-2": {
-      "landing": "dd482188e4 (merge 0b883272ad): refusals",
-      "x64": 2000,
-      "x86": 1618,
-      "lane": "a refusal as a cause and one text writer at the door (docs/c-abi-migration/arch-win-ext.md D3)"
+      "x64": 7939,
+      "x86": 7971,
+      "lane": "the interface rows read by one reader in place of three"
     },
     "WR-3": {
       "landing": "ceb534f30a, edda12d00a, ddb5c7d86d, bc24e9935b: the engine moved into its modules",
-      "x64": 6428,
-      "x86": 7014,
+      "x64": 4327,
+      "x86": 4906,
       "lane": "the open plan read in place (docs/design/control-plane-one-body.md CP-7)"
     },
     "WR-4": {
       "landing": "the rest of the 43 landings between e940ec1b2a and 04501dcc43",
-      "x64": 16098,
-      "x86": 9803,
-      "lane": "read again on the next run, each body over 500 B named to its landing"
+      "x64": 13806,
+      "x86": 8524,
+      "lane": "each body over 500 B taken back by the lane of the landing docs/size/steps/size-steps.md section 7.5 names it to"
     }
   },
   "cases": {
@@ -232,7 +226,6 @@
       },
       "owes": [
         "WR-1",
-        "WR-2",
         "WR-3",
         "WR-4"
       ]
@@ -254,18 +247,51 @@
       },
       "owes": [
         "WR-1",
-        "WR-2",
         "WR-3",
         "WR-4"
       ]
     },
     "pico-release-st-windows-x64": {
       "target": "ratchet",
-      "ratio_at_most": null
+      "ratio_at_most": 5.2234,
+      "reading": {
+        "date": "2026-12-13",
+        "wz_text": 2123105,
+        "pico_text": 406462,
+        "pico_pin": "6a881c21dad1",
+        "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37029 for x64; cmake version 4.5.1; generator Visual Studio 18 2026 x64; linker LLD 23.1.5 (https://github.com/rust-lang/llvm-project.git 0a5579eb649d3634a9c30ac873300cc2944fa070)",
+        "build_digest": "sha256:018fd60c757c13e2db8c3d13c6fe1cacf0ac88365036813fbccea116d1bbba6d"
+      },
+      "landing": {
+        "commit": "e79d4bd392",
+        "why": "the single-threaded library's first reading on Windows, its row unfilled until then: Platform run 49127693343 at e79d4bd392, wz text 2123105 against zenoh-pico 406462 built in that arm; its symbols carry the bodies its owes name, at the multi-threaded library's sizes within the arm's difference"
+      },
+      "owes": [
+        "WR-1",
+        "WR-3",
+        "WR-4"
+      ]
     },
     "pico-release-st-windows-x86": {
       "target": "ratchet",
-      "ratio_at_most": null
+      "ratio_at_most": 6.1804,
+      "reading": {
+        "date": "2026-12-13",
+        "wz_text": 1951880,
+        "pico_text": 315819,
+        "pico_pin": "6a881c21dad1",
+        "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37029 for x86; cmake version 4.5.1; generator Visual Studio 18 2026 Win32; linker LLD 23.1.5 (https://github.com/rust-lang/llvm-project.git 0a5579eb649d3634a9c30ac873300cc2944fa070)",
+        "build_digest": "sha256:018fd60c757c13e2db8c3d13c6fe1cacf0ac88365036813fbccea116d1bbba6d"
+      },
+      "landing": {
+        "commit": "e79d4bd392",
+        "why": "the single-threaded library's first reading on Windows, its row unfilled until then: Platform run 49127693343 at e79d4bd392, wz text 1951880 against zenoh-pico 315819 built in that arm; the same build as its x64 row, whose symbols carry the bodies its owes name"
+      },
+      "owes": [
+        "WR-1",
+        "WR-3",
+        "WR-4"
+      ]
     },
     "pico-api-windows-x64": {
       "ratio_at_most": 1.5808,

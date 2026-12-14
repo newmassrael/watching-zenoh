@@ -191,7 +191,8 @@ impl Shared {
         // view of this binding's and the bytes of the call, all live for it.
         let code = unsafe {
             let mut payload: z_owned_bytes_t = core::mem::zeroed();
-            let copied = crate::z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len());
+            let copied =
+                crate::bytes::z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len());
             if copied != Z_OK {
                 return Outcome::Unreachable;
             }
@@ -203,7 +204,7 @@ impl Shared {
             zext_put(
                 &self.session,
                 z_view_keyexpr_loan(key),
-                crate::z_bytes_move(&mut payload),
+                crate::bytes::z_bytes_move(&mut payload),
                 core::ptr::null(),
                 &ext,
             )
@@ -945,7 +946,7 @@ mod tests {
             z_put(
                 z_session_loan(from.session),
                 z_view_keyexpr_loan(&view),
-                crate::z_bytes_move(&mut payload),
+                crate::bytes::z_bytes_move(&mut payload),
                 core::ptr::null(),
             );
             count.load(Ordering::SeqCst) > 0

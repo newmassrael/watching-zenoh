@@ -2819,6 +2819,32 @@ impl Sim {
         engine
     }
 
+    /// The session `config` makes on the simulated network with none of its links opened, as the
+    /// ABI makes one it holds back to the program's start (`Session::hold_links_to_start`).
+    pub(super) fn assembled(&self, config: CoopConfig) -> EngineHold<SimEngine> {
+        use crate::open_source::OpenSource;
+        let policy = crate::engine::resolve_policy(&config);
+        let storage = crate::arena::OpenStorage {
+            memory: &crate::arena::AllocatorMemory,
+            plan: crate::arena::PlanFrom::config(),
+        };
+        let engine = (move || config)
+            .open_with(|input| {
+                Session::assemble(
+                    self.links(),
+                    self.clock(),
+                    self.entropy(),
+                    input,
+                    policy,
+                    crate::OpenKeyIds::none(),
+                    storage,
+                )
+            })
+            .expect("the session is made");
+        opened_on(&engine, SESSION_HOST);
+        engine
+    }
+
     /// [`Self::open`] over links whose dials meet what `dials` plans, on the simulation's clock:
     /// the open's own dial meets the plan as it stands when the open is made.
     pub(super) fn open_dialling(

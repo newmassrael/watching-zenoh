@@ -162,3 +162,40 @@ fn a_close_on_a_stream_that_takes_nothing_ends_within_its_window() {
         }
     });
 }
+
+/// A put whose door read the session open, the program's close beginning only after that reading,
+/// as it would on another thread, is taken as any put made before the close: the engine sends it
+/// on the link the close has not ended yet, so its answer is the send's and nothing of the session
+/// stalls. The door's one reading (`Session::life`) is where a write and a close are ordered, as
+/// zenoh-pico's session check is read once at its door (`vendor/zenoh-pico/src/api/api.c` @
+/// `_z_session_weak_upgrade_if_open(&pub->_zn);`). The CONTROL is the door's reading once the
+/// close began, closed. Turned red by a put body that reads the close's mark again and refuses a
+/// put its door took.
+#[test]
+fn a_put_its_door_took_before_the_close_began_is_sent() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim, WireDialect::Pico, WhatAmI::Peer);
+        assert!(
+            !engine.life().is_closed(),
+            "seed {seed:#x}: the door reads the session open"
+        );
+        engine.mark_closing();
+        assert!(
+            engine.life().is_closed(),
+            "CONTROL: seed {seed:#x}: a door once the close began"
+        );
+        let sent = put(&engine, 0);
+        assert!(
+            sent.is_ok(),
+            "seed {seed:#x}: the put its door took: {sent:?}"
+        );
+        sim.turns_to_rest();
+        assert_eq!(
+            heard(&router),
+            1,
+            "seed {seed:#x}: the peer read the put on the link the close has not ended"
+        );
+        SessionDrive::close(&*engine);
+    });
+}
