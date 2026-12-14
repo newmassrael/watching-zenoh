@@ -10876,6 +10876,24 @@
       "carry_forward_bullets": [
         "Writing a payload costs 0.5 % more and reading one 0.2 % more instructions than before the series; both stay with its next step."
       ]
+    },
+    "Round 5855": {
+      "decision_summary": "Fuzz the release DLL and build its split package on a fleet Windows machine, by two declared commands.",
+      "changes_bullets": [
+        "feat(pico): Build and test the split package on a fleet Windows host.",
+        "feat(fuzz): Fuzz the release DLL on a fleet Windows machine.",
+        "fix(fuzz): Build a sanitized DLL in a directory a checkout can hold.",
+        "fix(fuzz): Key no COMDAT by a sanitized DLL's global."
+      ],
+      "verification_bullets": [
+        "The modules' selftests pass (412, 64 and 12), 16 static gates green; the fuzz nightly the commands need is installed on the Windows machine and its tool environment recorded."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The first fuzz and split runs there are under way; their results come as their own items."
+      ]
     }
   },
   "inventory_entries": {
