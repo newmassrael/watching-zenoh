@@ -123,10 +123,10 @@ pub struct zext_session_facts_t {
 
 /// Whether the session facts are read by a transfer endpoint's binding, the door that asks
 /// `targeted_publication` and `link_peer_carried`: a build without it writes both off, and keeps
-/// no read of either.
+/// no read of either. The core alone writes them as the one library does, since the binding of
+/// the two is the doors' library's, which reads them here.
 #[cfg(wz_session_facts)]
 const BINDING_READS: bool = cfg!(all(
-    not(wz_additional_apart),
     feature = "transfer-endpoint",
     feature = "publication-options",
     feature = "link-peer",

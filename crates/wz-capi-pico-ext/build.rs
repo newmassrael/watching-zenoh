@@ -22,14 +22,13 @@
 //! Apple one is told to (`-undefined dynamic_lookup`).
 
 fn main() {
-    // The core's features the transfer endpoint's binding to a session is compiled under
-    // (`crates/wz-capi-pico/src/transfer_endpoint.rs`), which this library does not offer: the
-    // binding calls doors of the core this library's view does not import and keeps the core's
-    // time base by its Rust type, so its doors are the core library's alone. Named here so the
-    // shared file's `cfg` reads as off, not as a name nothing declares.
-    println!(
-        "cargo:rustc-check-cfg=cfg(feature, values(\"publication-options\", \"link-peer\", \"connectivity\"))"
-    );
+    // This crate is the library of the additional doors, which the split form compiles with
+    // `wz_additional_apart` as it compiles every crate of the target: what of a shared file only a
+    // library that carries those doors uses (the 64-bit clock a transfer endpoint's binding keeps,
+    // `door_reads.rs`) is stated present here by this `cfg`, and by `not(wz_additional_apart)` in
+    // the one library.
+    println!("cargo:rustc-check-cfg=cfg(wz_additional_library)");
+    println!("cargo:rustc-cfg=wz_additional_library");
     // The `cfg` of a core whose additional doors are this library: `door_reads.rs`, which both
     // compile, leaves out under it what only a door of the core's own calls.
     println!("cargo:rustc-check-cfg=cfg(wz_additional_apart)");
