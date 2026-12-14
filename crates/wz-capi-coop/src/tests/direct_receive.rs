@@ -2411,7 +2411,7 @@ fn a_read_turns_every_face_once() {
 /// agree are not two that answer nothing. Turned red by a read off the face that asks another mark
 /// than the look by its place (`Session::owes_of`, `DirectFace::owes_told`), or one that misses
 /// the Finals the queries' rows keep.
-#[cfg(any(feature = "queryable", not(wz_told_at_once)))]
+#[cfg(any(wz_owes_answers, not(wz_told_at_once)))]
 #[test]
 fn the_walk_reads_what_a_face_owes_as_a_look_by_its_place_does() {
     each_seed(|seed| {

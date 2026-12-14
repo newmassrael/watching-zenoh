@@ -368,6 +368,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/driven.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/driven_host.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/ended_session.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/ends_in_the_call.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/entity_tables.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/face_order.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/face_rejoin.rs` | excluded: test | Test-only file by its name. |

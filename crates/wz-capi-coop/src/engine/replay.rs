@@ -327,7 +327,15 @@ impl Replay {
     /// Whether a change reaches the destination: not once it refused one, where a refusal excludes
     /// (`declaration-refusal-excludes`), until its link is gone; always where a refusal is the
     /// refusing destination's miss alone, as zenoh-pico's peer reads no peer's refusal.
-    #[cfg(not(wz_told_at_once))]
+    #[cfg(any(
+        not(wz_told_at_once),
+        all(
+            test,
+            feature = "std",
+            feature = "declaration-refusal-excludes",
+            feature = "query"
+        )
+    ))]
     pub(super) fn admits_changes(&self) -> bool {
         #[cfg(feature = "declaration-refusal-excludes")]
         {
@@ -348,7 +356,7 @@ impl Replay {
 
     /// The end of the transfer, taken once by the write that leaves nothing owed
     /// ([`Replays::tell_owed`]): the `DeclareFinal` of the initial interest when the link owes it.
-    #[cfg(not(wz_told_at_once))]
+    #[cfg(any(not(wz_told_at_once), wz_initial_final))]
     fn take_end(&mut self) -> Option<Delta<'static>> {
         #[cfg(wz_initial_final)]
         if core::mem::take(&mut self.initial_final) {
@@ -842,8 +850,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     fn tell_faces_whole(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) -> bool {
         #[cfg(wz_told_at_once)]
-        if at_once::declared(self, declared, legs.tx)
-            && fails_whole(true, self.engine.config.whatami)
+        if at_once::declared(self, declared, legs) && fails_whole(true, self.engine.config.whatami)
         {
             return true;
         }
@@ -890,7 +897,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) {
         // A refusal is the refusing face's miss alone.
         #[cfg(wz_told_at_once)]
-        let _ = at_once::declared(self, declared, legs.tx);
+        let _ = at_once::declared(self, declared, legs);
         #[cfg(not(wz_told_at_once))]
         self.owe_declared(declared);
         self.tell_groups_declared(declared, ask, legs);
@@ -940,7 +947,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(wz_told_at_once))]
         let _ = legs;
         #[cfg(wz_told_at_once)]
-        let _ = at_once::declared(self, declared, legs.tx);
+        let _ = at_once::declared(self, declared, legs);
         #[cfg(feature = "router")]
         if !self.engine.speaks_on_faces() {
             return 0;
@@ -995,9 +1002,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(gone) = &gone {
             self.tell_groups(gone, links, legs);
         }
+        #[cfg(all(wz_told_at_once, feature = "group"))]
+        let gone = gone.filter(Delta::tells_links);
         #[cfg(wz_told_at_once)]
         if let Some(gone) = &gone {
-            at_once::retracted(self, row, links, gone, legs.tx);
+            at_once::retracted(self, row, links, gone, legs);
         }
         #[cfg(not(any(feature = "group", wz_told_at_once)))]
         let _ = (&gone, links, &legs);
@@ -1102,6 +1111,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_initial_final)]
     fn start_link_replay(&mut self, at: usize, now_ms: u64, peer_hat: Option<bool>) {
         let owed = self.engine.config.initial_final.owes(at) && peer_hat == Some(true);
+        #[cfg(not(wz_told_at_once))]
         if owed {
             super::tables_mut(&mut self.app).owe_face(at);
         }
@@ -1408,7 +1418,7 @@ pub(super) type Delta<'t> = Change<&'t str, NamedKey<'t>>;
 /// sent as a message of an operation's own is, waiting for its link's room.
 struct OwedSend<'d, 't> {
     delta: &'d Delta<'t>,
-    #[cfg(not(any(wz_plans, wz_told_at_once)))]
+    #[cfg(any(wz_in_place, not(any(wz_plans, wz_told_at_once))))]
     waits: bool,
     no_room: core::cell::Cell<bool>,
     ended: core::cell::Cell<bool>,
@@ -1416,10 +1426,11 @@ struct OwedSend<'d, 't> {
 
 impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for OwedSend<'_, '_> {
     fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
-        #[cfg(not(any(wz_plans, wz_told_at_once)))]
+        #[cfg(any(wz_in_place, not(any(wz_plans, wz_told_at_once))))]
         let waits = self.waits;
-        // A change sent as it is made asks once and waits for room itself (`at_once::send`).
-        #[cfg(any(wz_plans, wz_told_at_once))]
+        // A change sent as it is made where the reader waits for no room asks once and waits for
+        // it itself (`at_once::send`).
+        #[cfg(not(any(wz_in_place, not(any(wz_plans, wz_told_at_once)))))]
         let waits = false;
         let before = actions.room_ask();
         if !waits {
@@ -1428,7 +1439,10 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for OwedSend<'_
         // A refusal before this send was another send's.
         let _ = actions.take_room_refused();
         let took = ControlMsg::Change(self.delta).send_to(actions);
-        let no_room = actions.take_room_refused();
+        // A wait spent in the send is told as no room too, and where the session's expiry ends the
+        // link for it, by that end's order.
+        let no_room = actions.take_room_refused()
+            || (cfg!(wz_in_place) && actions.congestion_close_ordered());
         actions.set_room_ask(before);
         self.no_room.set(no_room);
         self.ended.set(!took && !no_room && ended_stream(actions));
@@ -2473,6 +2487,10 @@ pub(super) struct Legs<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi
     /// The declaration the operation fails whole where a face's link refuses it.
     #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
     whole: Option<DeclaredRow>,
+    /// The faces whose links made no room within the wait the operation made before its take
+    /// (`Session::wait_links_room`): a change waits for none of them again.
+    #[cfg(all(wz_send_lock, wz_in_place, feature = "push"))]
+    spent: super::FacesSpent,
 }
 
 impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
@@ -2497,7 +2515,16 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             held_own: super::ToldFaces::NONE,
             #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
             whole: None,
+            #[cfg(all(wz_send_lock, wz_in_place, feature = "push"))]
+            spent: super::FacesSpent::NONE,
         }
+    }
+
+    /// These legs, the wait for the room of the links of `spent` made and spent before the take.
+    #[cfg(all(wz_send_lock, wz_in_place, feature = "push"))]
+    pub(super) fn after_waits(mut self, spent: super::FacesSpent) -> Self {
+        self.spent = spent;
+        self
     }
 
     /// Legs that tell no face and no group: what the program's undeclaration on a session a step
@@ -2521,6 +2548,8 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             held_own: super::ToldFaces::NONE,
             #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
             whole: None,
+            #[cfg(all(wz_send_lock, wz_in_place, feature = "push"))]
+            spent: super::FacesSpent::NONE,
         }
     }
 
@@ -4405,11 +4434,17 @@ mod tests {
         assert!(!takes_final(&mut replay), "CONTROL: none was owed");
         replay.owe_initial_final(true);
         replay.start(0, &mut under_way);
+        #[cfg(not(wz_told_at_once))]
         assert!(replay.owes_end(), "a replay begun anew keeps it");
-        assert!(takes_final(&mut replay) && !replay.owes_end());
+        assert!(takes_final(&mut replay), "a replay begun anew keeps it");
         assert!(!takes_final(&mut replay), "and only once");
-        replay.owe_end_again();
-        assert!(takes_final(&mut replay), "one not sent is owed again");
+        // A build that keeps what each face was told keeps an end not sent too.
+        #[cfg(not(wz_told_at_once))]
+        {
+            assert!(!replay.owes_end());
+            replay.owe_end_again();
+            assert!(takes_final(&mut replay), "one not sent is owed again");
+        }
         replay.owe_initial_final(true);
         assert_eq!(
             replay.refused(false, 0, None, &mut under_way),

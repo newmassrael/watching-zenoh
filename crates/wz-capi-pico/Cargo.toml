@@ -783,6 +783,7 @@ proto-text = ["unstable-api", "wz-app-frame?/proto-text"]
 # target), so it selects no `std`.
 app-transport = [
     "unstable-api",
+    "reader-never-waits",
     "wz-session-core/app-link",
     "wz-capi-coop?/app-transport",
 ]
@@ -1245,6 +1246,7 @@ udp-listen = ["peer", "wz-capi-coop?/udp-listen"]
 interest-answer = [
     "peer",
     "interest-future",
+    "reader-never-waits",
     "wz-capi-coop?/interest-answer",
     "wz-session-core/carries-interest-answer",
 ]
@@ -1315,7 +1317,19 @@ transport-qos = ["wz-capi-coop?/transport-qos"]
 # zenoh-pico's take their transport's transmit lock, and the read task steps each link under its
 # read slot alone (docs/design/session-pico-preset.md, stage 1); with the switch each face keeps
 # its own place and the plans its sends are written from.
-face-send-places = ["peer", "wz-capi-coop?/face-send-places"]
+face-send-places = [
+    "peer",
+    "reader-never-waits",
+    "wz-capi-coop?/face-send-places",
+]
+# `reader-never-waits`: the session's read waits for no link's room (`wz-capi-coop`'s
+# `reader-never-waits`): an answer it makes whose link has none is held, the Requests read after it
+# are kept, and what a link is owed of the declarations is written once it has room. Off, as
+# zenoh-pico writes each message in the call that makes it
+# (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_tx_send_n_msg(`), every send ends
+# in its call and waits there up to the session's wait before close, the read task's answers among
+# them, and the library links none of those bodies (docs/design/reader-stops-for-room.md, section 7).
+reader-never-waits = ["wz-capi-coop?/reader-never-waits"]
 # `window-joins`: a put sent while the program's batch window (`zp_batch_start`) is open appended
 # to the frame its peer's link holds open, with nothing asked of the link (`wz-capi-coop`'s
 # `window-joins`); what reaches the peer is the same either way. Off, as zenoh-pico writes each put
@@ -1554,6 +1568,7 @@ publication-options = [
 # cooperative engine judges and sends with its `publish-targets`, selected here.
 publication-targets = [
     "publication-options",
+    "reader-never-waits",
     "wz-capi-port/publish-targets",
     "wz-capi-coop?/publish-targets",
 ]
@@ -1804,6 +1819,7 @@ pinning-lock = [
     "interface-list-no-heap",
     "transport-qos",
     "face-send-places",
+    "reader-never-waits",
     "window-joins",
     "prepared-group-puts",
     "rx-key-plans",

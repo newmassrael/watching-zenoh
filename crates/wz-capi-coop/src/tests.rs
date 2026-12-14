@@ -401,7 +401,7 @@ enum Command {
     /// Ask a query of request id `.0` on the key `.1` whose parameters take `.2` bytes: past a
     /// batch, the Request crosses as a chain of fragments. Sent only in the forms that read a
     /// datagram with no lock of the session's held, and compiled where they are.
-    #[cfg(all(feature = "queryable", not(wz_one_lock)))]
+    #[cfg(all(wz_owes_answers, not(wz_one_lock)))]
     QueryLong(wz_session_core::wire_id::RequestId, &'static str, usize),
     /// Ask `.1` queries on the key in one batch window, so that one frame carries them all; their
     /// request ids count up from `.0`.
@@ -1892,7 +1892,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         });
                 }
             }
-            #[cfg(all(feature = "queryable", not(wz_one_lock)))]
+            #[cfg(all(wz_owes_answers, not(wz_one_lock)))]
             Command::QueryLong(rid, key, bytes) => {
                 if let Some(key) = wz_session_core::wire_key::WireKey::from_parts(0, Some(key)) {
                     let parameters = vec![b'a'; bytes];
@@ -6954,7 +6954,7 @@ mod entity_tables;
 // A standing entity's origin and completeness changed in place, as the router is told them.
 #[cfg(feature = "entity-change")]
 mod entity_change;
-// What a session of one face and one thread tells its peer, which keeps nothing of it.
+// What a session that keeps nothing of what its peers were told tells them.
 #[cfg(all(feature = "push", wz_told_at_once))]
 mod told_at_once;
 // The mark the session's lock makes against a wait on a face is kept only in a debug build on
@@ -7339,6 +7339,9 @@ mod one_lock;
 // The sends of a read task's session whose faces share the session's send lock.
 #[cfg(wz_send_lock)]
 mod send_lock;
+// The sends of a build whose reader waits, each ended in the call that makes it.
+#[cfg(all(feature = "queryable", feature = "push", wz_in_place))]
+mod ends_in_the_call;
 // A link placed while a send holds the dial role's send place: the place is
 // held by the test's thread, which only the face locks' form keeps apart from the session's lock
 // (not the one-lock form's); a lost link dialled again at once needs no departure told
@@ -7433,7 +7436,7 @@ mod short_writes;
 mod udp_loss;
 // A send of the session's reader that waits for no room, where a blocking one waits for it with
 // nothing held.
-#[cfg(feature = "push")]
+#[cfg(all(feature = "push", not(wz_in_place)))]
 mod reader_room;
 // A client's rounds of a put and its answer through a router, its read task beside its thread.
 #[cfg(all(feature = "push", feature = "threads"))]

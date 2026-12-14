@@ -63,7 +63,7 @@ use wz_capi_port::SessionDrive;
 #[cfg(any(
     feature = "push",
     feature = "listen",
-    feature = "queryable",
+    wz_owes_answers,
     wz_initial_final
 ))]
 use wz_capi_port::StepRefused;
@@ -1327,6 +1327,31 @@ pub(super) fn addressed_beside(at: SocketAddr) -> usize {
     WORLD.with(World::net).addressed_to(at)
 }
 
+/// The causes the session tells of the departures of its faces, as a watcher of its rows reads
+/// them.
+#[cfg(all(
+    feature = "push",
+    feature = "connectivity",
+    any(all(wz_told_at_once, not(wz_in_place)), feature = "listen")
+))]
+pub(super) fn departure_causes(
+    engine: &EngineHold<IpEngine>,
+) -> Arc<Mutex<Vec<wz_session_core::link::LinkCause>>> {
+    use wz_session_core::face::{FaceEventKind, FaceRowSink, NumberedRow};
+    let causes: Arc<Mutex<Vec<wz_session_core::link::LinkCause>>> = Arc::default();
+    let into = causes.clone();
+    let sink = FaceRowSink::of_arc(Arc::new(move |kind: FaceEventKind, row: &NumberedRow| {
+        if kind == FaceEventKind::Down {
+            into.lock().unwrap().push(row.row.cause);
+        }
+    }));
+    assert!(
+        wz_capi_port::SessionApi::watch_face_rows(&**engine, sink).is_ok(),
+        "an open session watches its faces' rows"
+    );
+    causes
+}
+
 /// Give the streams to `peer`, whose room is withheld (`Sim::withhold_room`), room for one write
 /// on this thread's world, where no borrow of the simulation reaches: inside what a test set beside
 /// a wait (`Sim::beside_withheld_room`). The write takes all its bytes and the room is withheld
@@ -2200,8 +2225,12 @@ impl StreamSocket for SimStream {
         if timeout_us > 0 {
             run_beside_withheld_room();
         }
-        self.net.spend_us(timeout_us);
-        (false, timeout_us)
+        let clock = self.net.state().clock.clone();
+        let from = clock.now_us();
+        let room = self
+            .net
+            .spend_waiting(&[WaitOn::Socket(self.id)], timeout_us);
+        (room, clock.now_us().saturating_sub(from))
     }
 
     fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, StreamReset> {
@@ -3373,7 +3402,15 @@ impl Sim {
 
     /// Where the newest stream `host` dialled to `to` is bound on `host`: the peer the streams
     /// of the session it dialled to are read at, which [`Self::withhold_room`] names.
-    #[cfg(all(feature = "push", feature = "listen"))]
+    #[cfg(all(
+        feature = "push",
+        feature = "listen",
+        any(
+            wz_face_joins,
+            not(wz_in_place),
+            all(feature = "query", feature = "queryable", feature = "threads")
+        )
+    ))]
     pub(super) fn dialled_from(&self, host: IpAddr, to: SocketAddr) -> Option<SocketAddr> {
         self.net.state().dialled_from(host, to)
     }
@@ -3458,7 +3495,12 @@ impl Sim {
     /// takes no more past them and more again as its reader reads, as a host's socket buffers do.
     /// Two sessions that each stop reading the other fill each other's window and are left with no
     /// room either way.
-    #[cfg(all(feature = "queryable", feature = "listen", feature = "query"))]
+    #[cfg(all(
+        feature = "queryable",
+        feature = "listen",
+        feature = "query",
+        any(wz_owes_answers, feature = "push")
+    ))]
     pub(super) fn bound_streams(&self, bytes: usize) {
         self.net.state().window = Some(bytes);
     }
@@ -3501,13 +3543,13 @@ impl Sim {
     /// From now on a datagram end has no room to send to `peer`, as a host's link whose transmit
     /// slots are all taken: a wait for its room spends its whole bound of the clock and finds none.
     /// What the peer sends is still carried.
-    #[cfg(feature = "queryable")]
+    #[cfg(wz_owes_answers)]
     pub(super) fn withhold_datagram_room(&self, peer: SocketAddr) {
         self.net.state().withheld_datagrams.insert(peer);
     }
 
     /// Give back the room [`Self::withhold_datagram_room`] withheld.
-    #[cfg(feature = "queryable")]
+    #[cfg(wz_owes_answers)]
     pub(super) fn give_datagram_room(&self, peer: SocketAddr) {
         self.net.state().withheld_datagrams.remove(&peer);
     }
@@ -3516,7 +3558,7 @@ impl Sim {
     /// no other datagram waiting, before the datagram is lent: what another thread does between a
     /// read's questions and the record it was waiting for, the one interleaving a second thread
     /// would reach only by its schedule. Only in a form whose reads hold no lock of the session's.
-    #[cfg(all(feature = "queryable", not(wz_one_lock)))]
+    #[cfg(all(wz_owes_answers, not(wz_one_lock)))]
     pub(super) fn beside_the_last_receive(&self, beside: impl FnOnce() + 'static) {
         WORLD.with(|world| *world.beside_receive.borrow_mut() = Some(Box::new(beside)));
     }
@@ -3676,7 +3718,12 @@ impl Sim {
 
     /// [`Self::turns_until`], the clock moved on by `step_ms` after each turn.
     #[cfg(any(
-        all(feature = "listen", feature = "query", feature = "queryable"),
+        all(
+            feature = "listen",
+            feature = "query",
+            feature = "queryable",
+            any(feature = "threads", wz_owes_answers)
+        ),
         feature = "push"
     ))]
     pub(super) fn turns_with_time(&self, step_ms: u64, what: &str, done: impl FnMut() -> bool) {
@@ -3771,7 +3818,7 @@ impl Sim {
     }
 
     /// What waits at the session's host, read by none of its steps yet (`Net::waiting_on`).
-    #[cfg(any(feature = "queryable", feature = "push"))]
+    #[cfg(any(wz_owes_answers, feature = "push"))]
     pub(super) fn waiting_for_the_session(&self) -> usize {
         self.net.waiting_on(SESSION_HOST)
     }
@@ -3851,7 +3898,7 @@ impl Sim {
     /// Step `engine` bounded at nothing and turn the world until its session has ended, the clock
     /// standing still. The step in which the session ends may be refused as closed: that refusal
     /// is the end the test waits for, and any other fails it.
-    #[cfg(any(feature = "queryable", feature = "push"))]
+    #[cfg(any(wz_owes_answers, feature = "push"))]
     pub(super) fn steps_until_closed<L: CoopLinks + 'static>(
         &self,
         engine: &Session<L, SetClock>,

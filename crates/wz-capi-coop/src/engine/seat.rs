@@ -80,7 +80,7 @@ impl SeatMark {
 
     /// Whether a reader sits in the seat.
     #[cfg(any(
-        wz_told_at_once,
+        all(wz_told_at_once, not(wz_in_place)),
         all(
             test,
             feature = "std",
