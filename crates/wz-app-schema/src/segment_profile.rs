@@ -348,8 +348,7 @@ impl SegmentProfile {
         let root = read_json(values_text)?;
         let doc = Pointer::text("");
         let entries = doc.named(&root)?;
-        let mut header = Vec::new();
-        header.resize(self.header_bytes, 0);
+        let mut header = alloc::vec![0; self.header_bytes];
         for field in &self.fields {
             if let Some(value) = field.equals {
                 field.write(&mut header, value);

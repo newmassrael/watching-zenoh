@@ -269,19 +269,21 @@ fn refuse_named(
     refused![kind, at, before, name, after]
 }
 
-/// What the readers every document shares refuse a value for: it is of another type than its
-/// member's.
-#[inline(never)]
-fn wrong_type(refused: Box<DocError>) -> Refused {
-    let (path, reason) = match *refused {
-        DocError::Invalid { path, reason } => (path, reason),
-        syntax => (String::new(), sentence![syntax]),
-    };
-    Box::new(Refusal {
-        kind: RefusalKind::WrongType,
-        path,
-        reason,
-    })
+impl From<Box<DocError>> for Refused {
+    /// What the readers every document shares refuse a value for: it is of another type than its
+    /// member's.
+    #[inline(never)]
+    fn from(refused: Box<DocError>) -> Self {
+        let (path, reason) = match *refused {
+            DocError::Invalid { path, reason } => (path, reason),
+            syntax => (String::new(), sentence![syntax]),
+        };
+        Self::new(Refusal {
+            kind: RefusalKind::WrongType,
+            path,
+            reason,
+        })
+    }
 }
 
 /// Refuse a member twice: a repeat that resolved silently would make a typo read as a choice.
@@ -330,7 +332,7 @@ impl<'a> Body<'a> {
     /// a repeated one and a missing required one are refused, in that order.
     #[inline(never)]
     fn read(value: &'a Json5Value, at: &'a Pointer<'a>, shape: Shape) -> Result<Self, Refused> {
-        let entries = at.object(value).map_err(wrong_type)?;
+        let entries = at.object(value)?;
         let allowed = shape.members();
         for (key, _) in entries {
             if !key_names(allowed).any(|name| name == key) {
@@ -379,7 +381,7 @@ impl<'a> Body<'a> {
     #[inline(never)]
     fn string(&self, key: &str) -> Result<&'a str, Refused> {
         let at = self.key(key);
-        at.read_string(self.present(key)).map_err(wrong_type)
+        Ok(at.read_string(self.present(key))?)
     }
 
     /// The number from `min` to `max` the member `key` is; 0 for one left out.
@@ -418,7 +420,7 @@ fn items<'v>(
     at: &Pointer<'_>,
     none: &str,
 ) -> Result<&'v [Json5Value], Refused> {
-    let items = at.array(value).map_err(wrong_type)?;
+    let items = at.array(value)?;
     match items.is_empty() {
         true => Err(refused![RefusalKind::Empty, at, none]),
         false => Ok(items),
@@ -779,7 +781,7 @@ fn read_documents(
         return Ok(());
     };
     let at = body.key(key);
-    let entries = at.object(value).map_err(wrong_type)?;
+    let entries = at.object(value)?;
     check_distinct(entries, &at)?;
     if entries.len() > MAX_NUMBERED {
         return Err(refused![
@@ -793,7 +795,7 @@ fn read_documents(
     for (key, tree) in entries {
         let here = at.key(key);
         check_name(key, &here)?;
-        here.object(tree).map_err(wrong_type)?;
+        here.object(tree)?;
         judge(tree).map_err(|reason| refuse_for(invalid, &here, reason))?;
         out.push(Document {
             name: key.clone(),
@@ -855,7 +857,7 @@ fn read_node_list(
     for named in [false, true] {
         for (j, item) in items.iter().enumerate() {
             let here = at.index(j);
-            let wanted = here.read_string(item).map_err(wrong_type)?;
+            let wanted = here.read_string(item)?;
             if !named {
                 continue;
             }
@@ -1080,7 +1082,7 @@ fn read_protection(
     // Both members are judged for their type before the profile is looked up.
     body.string("profile")?;
     let values = body.present("values");
-    body.key("values").object(values).map_err(wrong_type)?;
+    body.key("values").object(values)?;
     let none = (RefusalKind::UnknownE2eProfile, "no e2e profile is named `");
     Ok(Protection {
         profile: document_called(profiles, &body, "profile", none)?,
@@ -1160,7 +1162,7 @@ impl CatalogPlan {
             self.start_delay_ms = delay as u32;
         }
         let at = body.key("messages");
-        let items = at.array(body.present("messages")).map_err(wrong_type)?;
+        let items = at.array(body.present("messages"))?;
         check_under(
             RefusalKind::TooManyMessages,
             &at,
@@ -1208,7 +1210,7 @@ impl CatalogPlan {
         let named = items(body.present("publishers"), &at, "the list names no node")?;
         read_node_list(named, &at, nodes, &mut message.publishers)?;
         let at = body.key("subscribers");
-        let named = at.array(body.present("subscribers")).map_err(wrong_type)?;
+        let named = at.array(body.present("subscribers"))?;
         read_node_list(named, &at, nodes, &mut message.subscribers)?;
         let ends = Ends {
             below: RefusalKind::PeriodZero,
@@ -1231,7 +1233,7 @@ impl CatalogPlan {
             let body = Body::read(value, &at, Shape::MessageSupervision)?;
             let factor = body.bounded("factor", 1, u16::MAX.into(), PLAIN)? as u16;
             let awaited = match body.get("awaited") {
-                Some(value) => body.key("awaited").read_bool(value).map_err(wrong_type)?,
+                Some(value) => body.key("awaited").read_bool(value)?,
                 None => true,
             };
             message.supervision = Some(Supervision { factor, awaited });
