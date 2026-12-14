@@ -4805,11 +4805,13 @@ mod lent_frame_refusal {
         let head = crate::lent_push::PutHead::new(7, crate::sample::QosLevel::DEFAULT);
         assert!(head.is_some(), "a declared id");
         type Actions = SessionLinkActions<PlainRuntime, StillClock>;
-        const LONG: &[u8] = &[0x5a; 3000];
-        let puts: [(bool, &[u8]); 5] = [
+        // Within a batch alone, and past what a frame holding another of it has left.
+        const LONG: &[u8] = &[0x5a; 900];
+        let puts: [(bool, &[u8]); 6] = [
             (true, b"a"),
             (true, b"b"),
             (false, b"c"),
+            (true, LONG),
             (true, LONG),
             (true, b""),
         ];
