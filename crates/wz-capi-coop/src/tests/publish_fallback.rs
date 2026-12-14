@@ -471,7 +471,9 @@ fn a_publish_to_a_node_takes_its_face_else_one_group_and_reaches_it_once_in_orde
 
 /// A report of a publish's sends, each entry's slot, node and outcome, in the order the engine
 /// noted them, whether it notes a group once for each member, and each reason told, by entry.
-#[cfg(feature = "link-report")]
+/// Built where a write's report is filled (`wz_write_reports`): a build whose one leg holds the
+/// session refuses a publish that states one (`refused_of_fallback_or_report`).
+#[cfg(wz_write_reports)]
 #[derive(Debug, Default)]
 struct Noted(
     Mutex<Vec<NotedSend>>,
@@ -480,14 +482,14 @@ struct Noted(
 );
 
 /// One entry of a [`Noted`] report: the link's slot, the node at its far end and the outcome.
-#[cfg(feature = "link-report")]
+#[cfg(wz_write_reports)]
 type NotedSend = (
     Option<LinkSlot>,
     Option<SessionZid>,
     wz_session_core::link_report::LinkOutcome,
 );
 
-#[cfg(feature = "link-report")]
+#[cfg(wz_write_reports)]
 impl wz_session_core::link_report::LinkReport for Noted {
     fn note(
         &self,
@@ -520,7 +522,7 @@ impl wz_session_core::link_report::LinkReport for Noted {
 /// no face reaches the node, the one group it was sent on, by no node, sent. Turned red by a write
 /// whose take notes no face (`note_reached`), by a face's leg that never settles the entry it was
 /// noted under (left dropped), or by a group's leg that notes nothing (`note_group`).
-#[cfg(feature = "link-report")]
+#[cfg(wz_write_reports)]
 #[test]
 fn a_publish_to_a_node_reports_its_face_else_its_one_group() {
     use wz_session_core::link_report::LinkOutcome;
@@ -566,7 +568,7 @@ fn a_publish_to_a_node_reports_its_face_else_its_one_group() {
 /// group's member. The CONTROL is the node hearing it on the group. Turned red by a take that keeps
 /// no entry for the members (`note_group_members`), a leg that notes the group again over them
 /// (`note_group`), or members read off a group the publish was not sent on.
-#[cfg(feature = "link-report")]
+#[cfg(wz_write_reports)]
 #[test]
 fn a_publish_that_falls_back_reports_each_member_of_its_group_where_asked() {
     use wz_session_core::link_report::LinkOutcome;
@@ -618,7 +620,7 @@ fn a_publish_that_falls_back_reports_each_member_of_its_group_where_asked() {
 /// send is told so as well. The CONTROL is the member hearing the put.
 /// Turned red by a take that marks no group empty (`note_group_members`, `keep_no_member`) or
 /// a group's leg that tells no reason (`note_group`).
-#[cfg(feature = "link-report")]
+#[cfg(wz_write_reports)]
 #[test]
 fn a_put_on_a_group_with_no_member_is_reported_no_peer() {
     use wz_session_core::link_report::{LinkOutcome, LinkReason};
