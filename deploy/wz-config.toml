@@ -11248,6 +11248,9 @@ behaviour of the cooperative engine, which the pico ABI runs on: the tokio
 engine keeps the held link whatever is named.
 '''
 
+[policy.original_default]
+zenoh-pico = "off"
+
 [[policy]]
 id = "handshake-regions"
 kind = "bool"
