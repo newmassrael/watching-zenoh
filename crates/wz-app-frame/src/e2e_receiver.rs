@@ -916,11 +916,20 @@ impl Receiver {
             entry: entry.unwrap_or(Expecting::MADE.entry),
             ..Expecting::MADE
         };
-        for ((part, value), at) in CELL_PARTS.into_iter().zip(given).zip(named) {
-            let Some(value) = value else {
+        // The stated parts as bits, walked by a loop as long as the data: a walk of a length the
+        // compiler sees would be unrolled into one copy of its body for each part.
+        let mut stating = given.iter().enumerate().fold(0u8, |bits, (at, value)| {
+            bits | (u8::from(value.is_some()) << at)
+        });
+        while stating != 0 {
+            let at = stating.trailing_zeros() as usize;
+            stating &= stating - 1;
+            let (Some(&part), Some(&Some(value)), Some(&named)) =
+                (CELL_PARTS.get(at), given.get(at), named.get(at))
+            else {
                 continue;
             };
-            let place = field.map_or(CellPlace::UNNAMED, |field| cell_place(field, mask, at));
+            let place = field.map_or(CellPlace::UNNAMED, |field| cell_place(field, mask, named));
             match place.refused {
                 Some(NoPlace::Unnamed) => return Err(CellRefused::NoPart { part }),
                 Some(NoPlace::Derived) => return Err(CellRefused::Derived { part }),
