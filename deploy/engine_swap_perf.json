@@ -117,10 +117,6 @@
           "case": "capic-router-node"
         },
         {
-          "case": "capic-router-node-coop",
-          "beside": "capic-router-node"
-        },
-        {
           "case": "capic-default"
         },
         {

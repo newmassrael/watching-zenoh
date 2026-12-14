@@ -6,8 +6,9 @@
 //!
 //! [`crate::segment_profile`] reads one payload as a piece and
 //! [`crate::segment_sender`] writes them. Which pieces make one message is
-//! decided here, from what a receiver of such a sender keeps; a capture's
-//! reader and a node's receiver join with the same state:
+//! decided here, for a reader that tells every piece apart: a capture's. A
+//! subscriber, which needs only the messages, joins them in
+//! `replay_pieces`:
 //!
 //! * a STREAM is the sender (the list the sample travelled and its direction
 //!   there), the key it was published on (the resolved key expression, or the

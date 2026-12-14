@@ -23,7 +23,9 @@
 //! - a limit is the decimal `WZ_LIMIT_<NAME>` the build's environment states, else its default,
 //!   read by the rule `wz-session-core`'s `limit` reads it with: zenoh's own value of a limit a
 //!   zenoh preset takes it of, where the session core states it was built for one
-//!   (`items::ZENOH_LIMITS_STATED_BY`), and the declared default otherwise;
+//!   (`items::ZENOH_LIMITS_STATED_BY`), zenoh-pico's own bound of a limit it bounds itself, where
+//!   the core serves the pico ABI alone (`items::PICO_LIMITS_STATED_BY`), and the declared
+//!   default otherwise, a derived limit's raised to the floor of what it is derived from;
 //! - a policy is the `WZ_POLICY_<NAME>` value the environment states, else upstream's, read by
 //!   the rule of `policy_choice` and `policy_bool`.
 //!
@@ -224,10 +226,13 @@ pub fn of_build(
             .any(|(_, abis)| abis.contains(&abi)),
         "{abi:?} is not an ABI of the declaration"
     );
-    // The pico ABI has one engine, the cooperative one; the zenoh-c ABI runs on it where the build
-    // names its feature and on the tokio engine otherwise, as the core does.
-    let coop = abi == "pico" || (abi == "c" && has_feature(items::C_COOP_ENGINE_FEATURE));
-    let engine = if coop { "coop" } else { "tokio" };
+    // Each C ABI has one engine, the cooperative one, whatever its build names; the core runs on
+    // the tokio engine.
+    let engine = if abi == "pico" || abi == "c" {
+        "coop"
+    } else {
+        "tokio"
+    };
     let platform = if abi == "pico" {
         items::PLATFORM_FEATURES
             .iter()
@@ -236,7 +241,16 @@ pub fn of_build(
     } else {
         "host"
     };
-    let zenoh = zenoh_preset(stated(items::ZENOH_LIMITS_STATED_BY).as_deref());
+    let zenoh = core_word(items::ZENOH_LIMITS_STATED_BY, &stated).unwrap_or(false);
+    let pico = core_word(items::PICO_LIMITS_STATED_BY, &stated).unwrap_or(abi == "pico");
+    let unstated = |env_name: &str, default: u64| {
+        own_default(items::ZENOH_LIMITS, env_name, zenoh)
+            .or_else(|| own_default(items::PICO_LIMITS, env_name, pico))
+            // A platform other than the host is a target with no operating system, as for a
+            // policy's domain.
+            .or_else(|| own_default(items::NO_OS_LIMITS, env_name, platform != "host"))
+            .unwrap_or(default)
+    };
     policy_domains(stated(items::POLICY_DOMAINS_ENV).as_deref());
     Statement {
         format: items::FORMAT,
@@ -257,15 +271,7 @@ pub fn of_build(
             .collect(),
         limits: items::LIMITS
             .iter()
-            .map(|(id, env_name, default)| {
-                let unstated = zenoh_default(env_name, zenoh)
-                    .or_else(|| no_os_default(env_name, platform))
-                    .unwrap_or(*default);
-                (
-                    *id,
-                    limit_value(env_name, stated(env_name).as_deref(), unstated),
-                )
-            })
+            .map(|(id, env_name, _)| (*id, built_limit(env_name, &unstated, &stated)))
             .collect(),
         policies: items::POLICIES
             .iter()
@@ -280,18 +286,43 @@ pub fn of_build(
     }
 }
 
-/// Whether the session core states it was built for a zenoh preset (`limits-zenoh`): `1` it
-/// was, `0` or nothing it was not. Any other word is refused, as a statement the core never
-/// makes would describe a build that cannot exist.
-fn zenoh_preset(stated: Option<&str>) -> bool {
-    match stated {
-        None | Some("0") => false,
-        Some("1") => true,
-        Some(other) => panic!(
-            "{} is neither `0` nor `1` ({other})",
-            items::ZENOH_LIMITS_STATED_BY
-        ),
+/// What the session core states under `name` (`items::ZENOH_LIMITS_STATED_BY`,
+/// `items::PICO_LIMITS_STATED_BY`): `1` it is so, `0` it is not, nothing where it states none. Any
+/// other word is refused, as a statement the core never makes would describe a build that
+/// cannot exist.
+fn core_word(name: &str, stated: &impl Fn(&str) -> Option<String>) -> Option<bool> {
+    match stated(name).as_deref() {
+        None => None,
+        Some("0") => Some(false),
+        Some("1") => Some(true),
+        Some(other) => panic!("{name} is neither `0` nor `1` ({other})"),
     }
+}
+
+/// The value of the limit stated by `env_name` in the build: what the environment states, else
+/// `unstated` of its declared default, raised to the floor the build's values of its sources make
+/// where it is derived from others (`items::LIMIT_FLOORS`).
+fn built_limit(
+    env_name: &str,
+    unstated: &impl Fn(&str, u64) -> u64,
+    stated: &impl Fn(&str) -> Option<String>,
+) -> u64 {
+    let &(_, _, default) = items::LIMITS
+        .iter()
+        .find(|&&(_, name, _)| name == env_name)
+        .expect("a limit of the declaration");
+    let text = stated(env_name);
+    let value = limit_value(env_name, text.as_deref(), unstated(env_name, default));
+    let floor = items::LIMIT_FLOORS
+        .iter()
+        .find(|&&(name, ..)| text.is_none() && name == env_name);
+    let Some(&(_, sources, each, plus)) = floor else {
+        return value;
+    };
+    sources.iter().fold(value, |value, source| {
+        let of = built_limit(source, unstated, stated);
+        value.max(of.saturating_mul(each).saturating_add(plus))
+    })
 }
 
 /// The rule the session core reads for the allowances a build does not state
@@ -308,23 +339,12 @@ fn policy_domains(stated: Option<&str>) {
     }
 }
 
-/// zenoh's own value of the limit stated by `env_name` in a core built for a zenoh preset
-/// (`items::ZENOH_LIMITS`); `None` where the core was not, or zenoh's preset keeps the default.
-fn zenoh_default(env_name: &str, zenoh: bool) -> Option<u64> {
-    items::ZENOH_LIMITS
-        .iter()
-        .find(|&&(name, _)| zenoh && name == env_name)
-        .map(|&(_, value)| value)
-}
-
-/// The default of the limit stated by `env_name` in a build for a platform other than the host,
-/// which is a target with no operating system, as for a policy's domain (`items::NO_OS_LIMITS`):
-/// the session core compiles it there with none stated. `None` on the host, or where the limit
-/// has no default of its own for such a target.
-fn no_os_default(env_name: &str, platform: &str) -> Option<u64> {
-    items::NO_OS_LIMITS
-        .iter()
-        .find(|&&(name, _)| platform != "host" && name == env_name)
+/// The default `rows` (`items::ZENOH_LIMITS` and its two siblings) give the limit stated by
+/// `env_name`, in the builds they are the defaults of (`reached`); `None` elsewhere, or where they
+/// hold none of it.
+fn own_default(rows: &[(&str, u64)], env_name: &str, reached: bool) -> Option<u64> {
+    rows.iter()
+        .find(|&&(name, _)| reached && name == env_name)
         .map(|&(_, value)| value)
 }
 
@@ -428,6 +448,10 @@ pub fn emit(abi: &'static str) {
     println!(
         "cargo:rerun-if-env-changed={}",
         items::ZENOH_LIMITS_STATED_BY
+    );
+    println!(
+        "cargo:rerun-if-env-changed={}",
+        items::PICO_LIMITS_STATED_BY
     );
     for (env_name, _, own) in items::ORIGINAL_DEFAULTS {
         println!("cargo:rerun-if-env-changed={}", allows_name(env_name, own));
@@ -535,28 +559,18 @@ mod tests {
             "the platform alone moves the digest"
         );
         let c = of_build("c", |id| id == "os-zephyr", |_| None);
-        assert_eq!((c.engine, c.platform), ("tokio", "host"));
+        assert_eq!((c.engine, c.platform), ("coop", "host"));
     }
 
     #[test]
-    fn a_zenoh_c_build_states_the_engine_its_features_put_it_on() {
+    fn a_zenoh_c_build_states_its_one_engine_whatever_it_names() {
+        // The control: a build that names the engine's feature.
         let coop = of_build("c", |id| id == "os-host", |_| None);
-        let tokio = of_build("c", |_| false, |_| None);
-        let router = of_build(
-            "c",
-            |id| id == "engine-tokio" || id == "router-node",
-            |_| None,
-        );
+        let bare = of_build("c", |_| false, |_| None);
+        let router = of_build("c", |id| id == "os-host" || id == "router-node", |_| None);
         assert_eq!(coop.engine, "coop");
-        assert_eq!(tokio.engine, "tokio");
-        assert_eq!(router.engine, "tokio");
-        assert_ne!(
-            coop.digest(),
-            tokio.digest(),
-            "the engine alone moves the digest"
-        );
-        // Either engine opens its sessions from a zenoh document, so the policies stay.
-        assert_eq!(coop.policies, tokio.policies);
+        assert_eq!(bare.engine, "coop");
+        assert_eq!(router.engine, "coop");
     }
 
     /// Every build `wz_config.py --emit statement-vectors` states has, read the way a build script
@@ -655,19 +669,27 @@ mod tests {
         assert!(of_build("pico", |_| true, |_| None).arm.is_empty());
     }
 
+    /// The zenoh-c ABI's build, whose core holds the declared default of every limit; the pico
+    /// ABI's holds zenoh-pico's bounds where that has them
+    /// (`a_core_that_serves_the_pico_abi_alone_holds_zenoh_picos_own_bounds`). Each policy is at
+    /// its original's own value where that has one and the build carries its code, else upstream's.
     #[test]
-    fn a_build_that_states_nothing_has_every_default_and_upstreams_policies() {
-        let s = of_build("pico", |id| id == "os-host", |_| None);
+    fn a_build_that_states_nothing_has_every_default_and_its_originals_policies() {
+        let s = of_build("c", |_| false, |_| None);
         assert!(s
             .limits
             .iter()
             .zip(items::LIMITS)
             .all(|((_, v), (_, _, d))| v == d));
-        assert!(s
-            .policies
-            .iter()
-            .zip(items::POLICIES)
-            .all(|((_, v), (_, _, _, upstream))| v == upstream));
+        assert!(s.policies.iter().zip(items::POLICIES).all(
+            |((_, v), (_, env_name, _, upstream))| {
+                let carried = !items::CARRIED.iter().any(|(name, _)| name == env_name);
+                let own = items::ORIGINAL_DEFAULTS
+                    .iter()
+                    .find(|(name, of, _)| carried && name == env_name && *of == "zenoh-c");
+                v == own.map_or(upstream, |(_, _, own)| own)
+            }
+        ));
         assert!(s.capabilities.iter().all(|(_, on)| !on));
         assert!(s.arm.iter().all(|(_, on)| !on));
     }
@@ -851,6 +873,75 @@ mod tests {
         assert_eq!(value(&stated), Some(default));
     }
 
+    /// The pico ABI's build takes zenoh-pico's own bound of each limit it bounds itself, as the
+    /// Kconfig's defaults do, and keeps what it states; one whose core states it serves another
+    /// original's ABI too, and the zenoh-c ABI's, hold the declared default. Red on a reading that
+    /// leaves the presets to the Kconfig, or that ignores the core's word.
+    #[test]
+    fn a_core_that_serves_the_pico_abi_alone_holds_zenoh_picos_own_bounds() {
+        let value = |s: &Statement<'_>, id: &str| {
+            s.limits
+                .iter()
+                .find(|(of, _)| *of == id)
+                .map(|&(_, value)| value)
+        };
+        let core = |word: &'static str| {
+            move |name: &str| (name == items::PICO_LIMITS_STATED_BY).then(|| word.to_owned())
+        };
+        assert!(!items::PICO_LIMITS.is_empty());
+        for &(env_name, pico) in items::PICO_LIMITS {
+            let &(id, _, default) = items::LIMITS
+                .iter()
+                .find(|&&(_, name, _)| name == env_name)
+                .expect("a limit of the declaration");
+            assert!(pico < default, "{id}");
+            let unstated = of_build("pico", |_| false, |_| None);
+            assert_eq!(value(&unstated, id), Some(pico));
+            let alone = of_build("pico", |_| false, core("1"));
+            assert_eq!(value(&alone, id), Some(pico));
+            let beside = of_build("pico", |_| false, core("0"));
+            assert_eq!(value(&beside, id), Some(default));
+            let c = of_build("c", |_| false, |_| None);
+            assert_eq!(value(&c, id), Some(default));
+            let stated = of_build(
+                "pico",
+                |_| false,
+                |name| (name == env_name).then(|| default.to_string()),
+            );
+            assert_eq!(value(&stated, id), Some(default));
+        }
+    }
+
+    /// A derived limit nothing states holds what the build's value of its source makes it hold,
+    /// and one that is stated is read as stated. Red on a reading of its default alone.
+    #[test]
+    fn a_derived_limit_is_raised_to_the_floor_its_sources_make() {
+        let &(env_name, sources, each, plus) = items::LIMIT_FLOORS
+            .first()
+            .expect("the declaration has a derived limit");
+        let &(id, ..) = items::LIMITS
+            .iter()
+            .find(|&&(_, name, _)| name == env_name)
+            .expect("a limit of the declaration");
+        let wide = 60_000u64;
+        let source = sources.first().copied().expect("it has a source");
+        let value = |own: Option<u64>| {
+            let built = of_build(
+                "pico",
+                |_| false,
+                |name| {
+                    let own = own.filter(|_| name == env_name);
+                    let wide = (name == source).then_some(wide);
+                    own.or(wide).map(|value| value.to_string())
+                },
+            );
+            let (_, value) = *built.limits.iter().find(|(of, _)| *of == id).expect(id);
+            value
+        };
+        assert_eq!(value(None), wide * each + plus);
+        assert_eq!(value(Some(1)), 1);
+    }
+
     #[test]
     #[should_panic(expected = "is neither `full` nor `defaults`")]
     fn a_rule_of_the_domains_in_no_word_of_it_is_refused() {
@@ -864,7 +955,9 @@ mod tests {
     #[test]
     #[should_panic(expected = "is neither `0` nor `1`")]
     fn a_core_statement_in_no_word_of_it_is_refused() {
-        zenoh_preset(Some("2"));
+        core_word(items::ZENOH_LIMITS_STATED_BY, &|_: &str| {
+            Some("2".to_owned())
+        });
     }
 
     #[test]

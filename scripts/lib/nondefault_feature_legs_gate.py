@@ -125,16 +125,6 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
         "the host's interface list read from Linux's routing socket, the host runtime's feature of "
         "the same name; that crate's leg with it holds its walk to the `getifaddrs` table",
     ),
-    ("wz-session-mcu", "listen"): Exemption(
-        "lane",
-        "a node that takes the sessions its clients open is a process: Layer Z packages the "
-        "declared listening node (slot-server, built with it) and holds it against stock clients",
-        (
-            ("scripts/run-ci.sh", "_runci_guarded_test Zsrv"),
-            ("deploy/nodes/slot-server.toml", 'role = "listen"'),
-            ("deploy/host-slot-node/Cargo.toml", 'listen = ["wz-session-mcu/listen"]'),
-        ),
-    ),
     ("wz-capi-pico", "os-zephyr"): Exemption(
         "lane",
         "the library of a Zephyr image, which a host cannot link: Layer Qzp builds the image in "

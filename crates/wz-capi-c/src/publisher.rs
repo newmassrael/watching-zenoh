@@ -24,9 +24,8 @@
 //!
 //! ## What a publisher IS here
 //!
-//! wz's registry has no publisher entity: a publisher is a keyexpr plus publish
-//! options, and [`z_publisher_put`] fans out through the same
-//! `wz_capi_core::faces::SharedSession::publish_all` that
+//! A publisher is a keyexpr plus publish options, and [`z_publisher_put`] goes
+//! out through the same `crate::bytes::publish_outbound` that
 //! [`z_put`](crate::put::z_put) uses. That is deliberate rather than a shortcut —
 //! one publish path means a declared publisher and a session put cannot diverge
 //! on the wire, and the aliasing optimisation a real declaration would enable is
@@ -34,8 +33,6 @@
 //! records the same choice.
 
 use std::ffi::c_void;
-#[cfg(wz_tokio_node)]
-use std::sync::Arc;
 
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
@@ -48,15 +45,10 @@ use crate::abi::{
 use crate::bytes::take_payload;
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::{keyexpr_str, KeyexprState};
-#[cfg(wz_tokio_node)]
-use crate::result::Z_EUNAVAILABLE;
 use crate::result::{publish_refusal, ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_OK};
 use crate::session::session_handle;
-#[cfg(wz_tokio_node)]
-use crate::session::SessionHandle;
 use crate::statement::PublishStatement;
-// The cooperative engine is its own type and answers the port's calls by the traits; the tokio
-// engine is reached as the trait's object, whose calls need no import.
+// The engine is its own type and answers the port's calls by the traits.
 #[cfg(feature = "os-host")]
 use wz_capi_port::SessionApi;
 
@@ -489,9 +481,8 @@ impl PublisherState {
 /// It was `Locality::Remote` until the drive-task hand-off landed; see
 /// [`crate::put::put_options`] for why that pin was a soundness workaround
 /// rather than the fidelity choice its doc comment claimed, and what replaced
-/// it. The one-local-delivery-per-session fan split lives in
-/// `wz_capi_core::faces::SharedSession::publish_all`, so the per-face replica
-/// count is no longer this function's problem.
+/// it. The one-local-delivery-per-session fan split lives in the session's
+/// engine, so the per-face replica count is no longer this function's problem.
 pub(crate) fn publisher_put_options() -> PublishOptions<'static> {
     PublishOptions::put()
         .with_locality(Locality::Any)
@@ -631,126 +622,17 @@ impl PutOverrides {
     }
 }
 
-/// What the handle slot of a publisher holds: a publisher of the registry of faces, or, in a
-/// build with `router-node`, one declared on a node.
-pub(crate) enum PublisherHandle {
-    /// A publisher that fans out through the faces of the registry.
-    Registry(PublisherState),
-    /// A publisher that publishes as the session of a node.
-    #[cfg(wz_tokio_node)]
-    Node(NodePublisher),
-}
-
-impl PublisherHandle {
+impl PublisherState {
     /// What the publisher's matching is asked of: the engine of its session, the subscribers of
     /// its key, counted where it sends.
     pub(crate) fn match_subject(&self) -> crate::matching::MatchSubject<'_> {
-        match self {
-            Self::Registry(state) => crate::matching::MatchSubject {
-                engine: state.engine.clone(),
-                plane: wz_capi_port::FilterPlane::Subscribers,
-                key: &state.keyexpr.keyexpr,
-                locality: state.destination(),
-                #[cfg(feature = "os-host")]
-                filter: state.interest,
-            },
-            #[cfg(wz_tokio_node)]
-            Self::Node(node) => crate::matching::MatchSubject {
-                engine: node.node.as_engine(),
-                plane: wz_capi_port::FilterPlane::Subscribers,
-                key: node.key(),
-                locality: node.destination(),
-            },
-        }
-    }
-
-    /// Hold a background matching listener with the publisher, retiring any previous one.
-    pub(crate) fn attach_matching(&self, hold: crate::matching::MatchingHold) {
-        match self {
-            Self::Registry(state) => state.attach_matching(hold),
-            #[cfg(wz_tokio_node)]
-            Self::Node(node) => node.attach_matching(hold),
-        }
-    }
-}
-
-/// A publisher declared on a node: the key it publishes on and the options every put on it
-/// starts from, and the data plane it publishes through, held counted so that the publisher
-/// can be used and dropped after the session handle has been let go of.
-///
-/// A node names every key whole on the wire, so the publisher takes no declaration of its key.
-#[cfg(wz_tokio_node)]
-pub(crate) struct NodePublisher {
-    node: Arc<wz_capi_core::drive::RouterState>,
-    /// The identity of the session, which `z_publisher_id` answers.
-    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-    zid: [u8; 16],
-    keyexpr: KeyexprState,
-    loaned_keyexpr: z_loaned_keyexpr_t,
-    base: PublishOptions<'static>,
-    /// The id of the interest the publisher declared on the node's data plane, which tells the
-    /// publisher's node the subscribers beyond its router: what its matching reads.
-    interest: u64,
-    /// The background matching listener this publisher declared, if any: retired with it.
-    matching: wz_host_sync::Mutex<Option<crate::matching::MatchingHold>>,
-    /// What the node's session copies a large put into its provider by, as on the registry.
-    #[cfg(all(
-        feature = "zenoh-c-shared-memory",
-        not(feature = "zenoh-c-no-unstable-api")
-    ))]
-    promotion: Option<crate::shm::Promotion>,
-}
-
-#[cfg(wz_tokio_node)]
-impl NodePublisher {
-    /// Point the cached view at this state's own field, once it sits at its final address.
-    fn bind(&mut self) {
-        self.loaned_keyexpr =
-            z_loaned_keyexpr_t::from_handle(&self.keyexpr as *const KeyexprState as *mut c_void);
-    }
-
-    /// The key the publisher publishes on.
-    pub(crate) fn key(&self) -> &str {
-        &self.keyexpr.keyexpr
-    }
-
-    /// Where the publisher's puts go: its peers, its own session, or both.
-    pub(crate) fn destination(&self) -> Locality {
-        self.base.allowed_destination
-    }
-
-    /// Record a background matching listener, retiring any previous one.
-    pub(crate) fn attach_matching(&self, hold: crate::matching::MatchingHold) {
-        let previous = self.matching.lock().replace(hold);
-        drop(previous);
-    }
-}
-
-#[cfg(wz_tokio_node)]
-impl Drop for NodePublisher {
-    fn drop(&mut self) {
-        self.node
-            .forwarder()
-            .undeclare_local_interest(self.interest, false);
-    }
-}
-
-impl PublisherHandle {
-    /// The cached view of the key the publisher publishes on.
-    fn loaned_keyexpr(&self) -> *const z_loaned_keyexpr_t {
-        match self {
-            Self::Registry(state) => &state.loaned_keyexpr,
-            #[cfg(wz_tokio_node)]
-            Self::Node(node) => &node.loaned_keyexpr,
-        }
-    }
-
-    /// Point the cached view at the state's own field, once the handle sits at its final address.
-    fn bind(&mut self) {
-        match self {
-            Self::Registry(state) => state.bind(),
-            #[cfg(wz_tokio_node)]
-            Self::Node(node) => node.bind(),
+        crate::matching::MatchSubject {
+            engine: self.engine.clone(),
+            plane: wz_capi_port::FilterPlane::Subscribers,
+            key: &self.keyexpr.keyexpr,
+            locality: self.destination(),
+            #[cfg(feature = "os-host")]
+            filter: self.interest,
         }
     }
 }
@@ -759,10 +641,10 @@ impl PublisherHandle {
 ///
 /// # Safety
 /// `this_` must be null, or a valid loaned publisher whose handle slot holds a
-/// live `PublisherHandle` pointer.
+/// live `PublisherState` pointer.
 pub(crate) unsafe fn publisher_handle<'a>(
     this_: *const z_loaned_publisher_t,
-) -> Option<&'a PublisherHandle> {
+) -> Option<&'a PublisherState> {
     if this_.is_null() {
         return None;
     }
@@ -771,8 +653,8 @@ pub(crate) unsafe fn publisher_handle<'a>(
     if handle.is_null() {
         return None;
     }
-    // SAFETY: as above — a live `Box<PublisherHandle>` this crate leaked.
-    Some(unsafe { &*(handle as *const PublisherHandle) })
+    // SAFETY: as above — a live `Box<PublisherState>` this crate leaked.
+    Some(unsafe { &*(handle as *const PublisherState) })
 }
 
 /// Fill in the default publisher options (zenoh-c `z_publisher_options_default`).
@@ -894,51 +776,6 @@ pub(crate) unsafe fn declare_publisher_stated(
         if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&keyexpr).is_err() {
             return Z_EINVAL;
         }
-        // A node names every key whole on the wire: the publisher keeps the options its puts start
-        // from, and the data plane it puts through.
-        #[cfg(wz_tokio_node)]
-        if let SessionHandle::Node(node) = held {
-            // The QoS the configuration gives the key is the publisher's, over what the
-            // declaration states, as upstream's declaration takes it.
-            // SAFETY: the caller's contract for `options`.
-            let base =
-                held.publication_options(&keyexpr, unsafe { resolve_publisher_options(options) });
-            // The node writes to its faces by its own tables and reads none of what a
-            // statement asks of the links: it does not carry the call, and declares nothing.
-            if statement != PublishStatement::default() {
-                return Z_EUNAVAILABLE;
-            }
-            // The node holds the declarations of every face it serves, and its router tells
-            // a peer below it a declaration only for an interest it holds: so a publisher
-            // asks for the subscribers of its key, as the Rust API's node does.
-            let interest = crate::matching::next_interest_id();
-            node.forwarder()
-                .declare_local_interest(interest, &keyexpr, false);
-            let mut boxed = Box::new(PublisherHandle::Node(NodePublisher {
-                node: Arc::clone(node),
-                interest,
-                matching: wz_host_sync::Mutex::new(None),
-                #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-                zid: held.zid(),
-                // SAFETY: the caller's contract for `key_expr`.
-                keyexpr: crate::keyexpr::KeyexprState::aliased(keyexpr, unsafe {
-                    crate::keyexpr::keyexpr_mapping(key_expr)
-                }),
-                loaned_keyexpr: z_loaned_keyexpr_t::null_value(),
-                base,
-                #[cfg(all(
-                    feature = "zenoh-c-shared-memory",
-                    not(feature = "zenoh-c-no-unstable-api")
-                ))]
-                promotion: crate::shm::Promotion::of(held),
-            }));
-            boxed.bind();
-            // SAFETY: the caller's contract; the slot was gravestoned above.
-            unsafe {
-                *publisher = z_owned_publisher_t::from_handle(Box::into_raw(boxed) as Handle)
-            };
-            return Z_OK;
-        }
         // Every other publisher is declared through the session's engine, which it holds counted
         // so that the declarations it took can be let go of after the session handle has been.
         let engine = held.engine();
@@ -1017,7 +854,7 @@ pub(crate) unsafe fn declare_publisher_stated(
         let rides = interest
             .zip(plain.as_ref())
             .and_then(|(filter, params)| plain_way(&engine, filter, params, wire.declared()));
-        let mut boxed = Box::new(PublisherHandle::Registry(PublisherState {
+        let mut boxed = Box::new(PublisherState {
             engine,
             // The mapping travels with the keyexpr rather than with the session, which is
             // upstream's shape. Only a declaration the CALLER made rides in it: the view
@@ -1037,7 +874,7 @@ pub(crate) unsafe fn declare_publisher_stated(
                 not(feature = "zenoh-c-no-unstable-api")
             ))]
             promotion: crate::shm::Promotion::of(held),
-        }));
+        });
         // Bind AFTER the box, never before: the cached view must point at the
         // state's final address.
         boxed.bind();
@@ -1096,52 +933,7 @@ pub unsafe extern "C" fn z_publisher_put(
         let (Some(held), Some(payload)) = (unsafe { publisher_handle(this_) }, payload) else {
             return Z_ENULL;
         };
-        // A build without `router-node` holds the registry alone, and the match has the one arm.
-        #[cfg_attr(not(wz_tokio_node), allow(clippy::infallible_destructuring_match))]
-        let state = match held {
-            PublisherHandle::Registry(state) => state,
-            // The put starts from the options the publisher was declared with, as the
-            // publisher of the registry does.
-            #[cfg(wz_tokio_node)]
-            PublisherHandle::Node(node) => {
-                let publish = overrides.apply(node.base.clone());
-                let engine: &wz_capi_port::PortEngine = &*node.node;
-                // A large plain payload the session copies into its provider, as a put made
-                // on the session itself is.
-                #[cfg(all(
-                    feature = "zenoh-c-shared-memory",
-                    not(feature = "zenoh-c-no-unstable-api")
-                ))]
-                if let Some(handle) = node.promotion.as_ref().and_then(|promotion| {
-                    promotion.promote(
-                        wz_open_plan::session_defaults::PromotedMessage::Put,
-                        &payload,
-                    )
-                }) {
-                    return match crate::put::publish_promoted(
-                        engine,
-                        &node.keyexpr.keyexpr,
-                        None,
-                        handle,
-                        &publish,
-                    ) {
-                        Ok(_) => Z_OK,
-                        Err(why) => publish_refusal(why),
-                    };
-                }
-                // A node names every key whole on the wire, so the put states no declaration.
-                return match crate::bytes::publish_outbound(
-                    engine,
-                    &node.keyexpr.keyexpr,
-                    None,
-                    payload,
-                    &publish,
-                ) {
-                    Ok(_) => Z_OK,
-                    Err(why) => publish_refusal(why),
-                };
-            }
-        };
+        let state = held;
         // A large plain payload the session copies into its provider, as a put made on the
         // session itself is. Asked before the plain lane, which sends bytes.
         #[cfg(all(
@@ -1214,11 +1006,7 @@ pub unsafe extern "C" fn z_publisher_delete(
         let Some(held) = (unsafe { publisher_handle(this_) }) else {
             return Z_ENULL;
         };
-        let declared = match held {
-            PublisherHandle::Registry(state) => &state.base,
-            #[cfg(wz_tokio_node)]
-            PublisherHandle::Node(node) => &node.base,
-        };
+        let declared = &held.base;
         // R311y545 — the publisher's declare-time QoS applies to its Del as
         // well as its Put, which is upstream's shape (`z_publisher_delete`
         // resolves off the same `Publisher`). Only the kind differs; the
@@ -1246,19 +1034,12 @@ pub unsafe extern "C" fn z_publisher_delete(
                 }
             }
         };
-        let sent = match held {
-            PublisherHandle::Registry(state) => crate::bytes::delete_outbound(
-                state.engine.as_ref(),
-                &state.keyexpr.keyexpr,
-                state.wire_mapping(),
-                &options,
-            ),
-            // A node names every key whole on the wire, so the Del states no declaration.
-            #[cfg(wz_tokio_node)]
-            PublisherHandle::Node(node) => {
-                crate::bytes::delete_outbound(&*node.node, &node.keyexpr.keyexpr, None, &options)
-            }
-        };
+        let sent = crate::bytes::delete_outbound(
+            held.engine.as_ref(),
+            &held.keyexpr.keyexpr,
+            held.wire_mapping(),
+            &options,
+        );
         match sent {
             Ok(_) => Z_OK,
             Err(why) => publish_refusal(why),
@@ -1295,19 +1076,10 @@ pub unsafe extern "C" fn z_publisher_id(
     guard_val(crate::entity::z_entity_global_id_t::empty(), || {
         // SAFETY: the caller's contract.
         match unsafe { publisher_handle(publisher) } {
-            Some(PublisherHandle::Registry(state)) => {
-                crate::entity::z_entity_global_id_t::for_entity_of(
-                    state.engine.zid(),
-                    publisher as *const c_void,
-                )
-            }
-            #[cfg(wz_tokio_node)]
-            Some(PublisherHandle::Node(node)) => {
-                crate::entity::z_entity_global_id_t::for_entity_of(
-                    node.zid,
-                    publisher as *const c_void,
-                )
-            }
+            Some(state) => crate::entity::z_entity_global_id_t::for_entity_of(
+                state.engine.zid(),
+                publisher as *const c_void,
+            ),
             None => crate::entity::z_entity_global_id_t::empty(),
         }
     })
@@ -1327,7 +1099,7 @@ pub unsafe extern "C" fn z_publisher_keyexpr(
         match unsafe { publisher_handle(this_) } {
             // The cached view, bound at declaration time — no second allocation
             // whose lifetime would then need managing.
-            Some(held) => held.loaned_keyexpr(),
+            Some(held) => &held.loaned_keyexpr,
             None => std::ptr::null(),
         }
     })
@@ -1346,10 +1118,10 @@ pub unsafe extern "C" fn z_undeclare_publisher(this_: *mut z_moved_publisher_t) 
         // SAFETY: the caller's contract.
         let handle = unsafe { (*this_)._this.handle };
         if !handle.is_null() {
-            // SAFETY: a live `Box<PublisherHandle>` this crate leaked. Nothing goes
+            // SAFETY: a live `Box<PublisherState>` this crate leaked. Nothing goes
             // on the wire: wz declares no publisher entity, so there is no
             // UndeclPublisher to emit — see the module note.
-            drop(unsafe { Box::from_raw(handle as *mut PublisherHandle) });
+            drop(unsafe { Box::from_raw(handle as *mut PublisherState) });
             unsafe { (*this_)._this = z_owned_publisher_t::null_value() };
         }
         Z_OK
@@ -1583,7 +1355,7 @@ mod congestion_tests {
 /// `qos/publication` on this ABI: the session a configuration opens holds the rules, a put or a
 /// delete is published with what they give its key, and a publisher is declared with it. Each
 /// case is one the Rust API preset is held to as well
-/// (`wz_open_plan::session_defaults::PUBLICATION_QOS_CASES`), on the registry and on a node.
+/// (`wz_open_plan::session_defaults::PUBLICATION_QOS_CASES`), on a peer and on a router.
 // The tests open a peer that listens, which a build does with `peer`.
 #[cfg(all(test, feature = "peer"))]
 mod publication_qos_tests {
@@ -1676,13 +1448,10 @@ mod publication_qos_tests {
                     ),
                     Z_OK
                 );
-                let declared = match publisher_handle(z_publisher_loan(&publisher))
+                let declared = publisher_handle(z_publisher_loan(&publisher))
                     .expect("a declared publisher")
-                {
-                    PublisherHandle::Registry(state) => state.base.clone(),
-                    #[cfg(wz_tokio_node)]
-                    PublisherHandle::Node(node) => node.base.clone(),
-                };
+                    .base
+                    .clone();
                 holds(case, &stated, &declared, &format!("{mode} publisher"));
                 assert_eq!(
                     z_undeclare_publisher(
@@ -1704,9 +1473,10 @@ mod publication_qos_tests {
         every_case_on("peer");
     }
 
-    #[cfg(wz_tokio_node)]
+    /// The same of a router's session, which routes between its faces on the same engine.
+    #[cfg(feature = "router-node")]
     #[test]
-    fn a_node_gives_each_publication_what_its_key_is_configured_with() {
+    fn a_router_gives_each_publication_what_its_key_is_configured_with() {
         every_case_on("router");
     }
 }
@@ -1724,8 +1494,7 @@ mod engine_tests {
     use crate::session::quiet_peer::{close, engine_of, open, open_as};
     use crate::session::{z_close, z_session_loan, z_session_loan_mut};
     use wz_capi_port::HoldRefused;
-    // The cooperative engine answers a hold of a key by the trait; the tokio engine is reached as
-    // the trait's object, whose calls need no import.
+    // The engine answers a hold of a key by the trait.
     #[cfg(feature = "os-host")]
     use wz_capi_port::KeyHolds;
 
@@ -1761,28 +1530,22 @@ mod engine_tests {
             let held = session_handle(z_session_loan(&session)).expect("an open session");
             let mut publisher: z_owned_publisher_t = std::mem::zeroed();
             assert_eq!(declare(&session, &mut publisher, ZC_LOCALITY_ANY), Z_OK);
-            let (engine, row) = match publisher_handle(z_publisher_loan(&publisher))
-                .expect("a declared publisher")
-            {
-                PublisherHandle::Registry(state) => {
-                    assert!(
-                        std::ptr::eq::<crate::session::Engine>(&*state.engine, &*held.engine()),
-                        "the publisher holds the session's engine"
-                    );
-                    assert!(state.interest.is_some(), "a publisher to peers asks them");
-                    let hold = state
-                        .held_declaration
-                        .as_ref()
-                        .expect("an undeclared key is declared by its publisher");
-                    assert_eq!(state.wire_mapping(), Some(hold.mapping_id()));
-                    (
-                        state.engine.clone(),
-                        hold.row().expect("a hold of an open session names its row"),
-                    )
-                }
-                #[cfg(wz_tokio_node)]
-                PublisherHandle::Node(_) => unreachable!("a peer's session is the registry"),
-            };
+            let state =
+                publisher_handle(z_publisher_loan(&publisher)).expect("a declared publisher");
+            assert!(
+                std::ptr::eq::<crate::session::Engine>(&*state.engine, &*held.engine()),
+                "the publisher holds the session's engine"
+            );
+            assert!(state.interest.is_some(), "a publisher to peers asks them");
+            let hold = state
+                .held_declaration
+                .as_ref()
+                .expect("an undeclared key is declared by its publisher");
+            assert_eq!(state.wire_mapping(), Some(hold.mapping_id()));
+            let (engine, row) = (
+                state.engine.clone(),
+                hold.row().expect("a hold of an open session names its row"),
+            );
             assert_eq!(
                 engine.retain_keyexpr(row),
                 Ok(()),
@@ -1843,10 +1606,10 @@ mod engine_tests {
         matched_only_where_it_sends("peer");
     }
 
-    /// The same of a node's publisher.
-    #[cfg(wz_tokio_node)]
+    /// The same of a router's publisher.
+    #[cfg(feature = "router-node")]
     #[test]
-    fn a_node_publisher_is_matched_only_where_it_sends() {
+    fn a_router_publisher_is_matched_only_where_it_sends() {
         matched_only_where_it_sends("router");
     }
 
@@ -1911,10 +1674,10 @@ mod engine_tests {
         listener_hears_only_where_it_sends("peer");
     }
 
-    /// The same of a node's publisher.
-    #[cfg(wz_tokio_node)]
+    /// The same of a router's publisher.
+    #[cfg(feature = "router-node")]
     #[test]
-    fn a_node_publishers_listener_hears_its_own_session_only_where_it_sends() {
+    fn a_router_publishers_listener_hears_its_own_session_only_where_it_sends() {
         listener_hears_only_where_it_sends("router");
     }
 

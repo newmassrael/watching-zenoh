@@ -66,8 +66,11 @@ grades: the default run every capability zenoh-pico has a switch for against the
 first definition of that switch in the pinned pico CMake (on when every switch the
 capability names is on), `--zenoh-c` every capability a zenoh-c `maps` row reaches
 against zenoh-c's `default` features. A capability neither reaches (the query plane in
-zenoh-c, which has no switch for it) is judged in the declaration alone, and the run
-names the zenoh-pico ones.
+zenoh-c, which has no switch for it) is judged in the declaration alone. One declared to have no
+switch of zenoh-pico's is held to that pin's source too (`unswitched_arm`): every `Z_FEATURE_*`
+name its build and its C write has a row, and none with the capability's own name is left without a
+capability. The run names them. A capability zenoh-pico has under no switch at all is past what a
+name can show, and its `upstream_on` is the declaration's word.
 
 ## The limits' upstream counterparts
 
@@ -417,6 +420,36 @@ def pico_defaults(source: Path) -> dict[str, bool]:
         name = m.group(1) or m.group(3)
         out.setdefault(name, (m.group(2) or m.group(4)) in ("1", "ON"))
     return out
+
+
+PICO_NAMED = re.compile(r"\bZ_FEATURE_[A-Z0-9_]+\b")
+PICO_NAMED_IN = ("CMakeLists.txt", "cmake/**/*.cmake", "include/**/*.h", "include/**/*.in", "src/**/*.c", "src/**/*.h")
+
+
+def pico_named_switches(source: Path) -> set[str]:
+    """Every `Z_FEATURE_*` name the library's source and build of a zenoh-pico tree write: its CMake's
+    switches, and one its C reads that no CMake defines."""
+    return {name for pattern in PICO_NAMED_IN for path in source.glob(pattern)
+            for name in PICO_NAMED.findall(path.read_text(encoding="utf-8", errors="replace"))}
+
+
+def unswitched_arm(decl: dict, rows: tuple[tuple[str, str, str | None, str], ...],
+                   named: set[str]) -> tuple[list[str], list[str]]:
+    """The capabilities declared to have no switch of zenoh-pico's, against the names its source
+    writes (`pico_named_switches`): (those judged, failures). Each of those names has a row, so
+    none is zenoh-pico's and unheard of here, and one that carries a capability's own name
+    (`Z_FEATURE_<ID>`) is the switch of some capability: where it is not that one's, a `maps` row
+    says whose it is."""
+    classes = {switch: cls for switch, cls, _, _ in rows}
+    failures = [f"zenoh-pico's source names `{name}`, which has no row" for name in sorted(named - set(classes))]
+    judged = sorted(cid for cid, cap in decl["caps"].items()
+                    if "zenoh-pico" in wz_config.upstream_families(cap) and not wz_config.pico_switches(decl, cid)[0])
+    for cid in judged:
+        name = "Z_FEATURE_" + cid.upper().replace("-", "_")
+        if name in named and classes.get(name) != "maps":
+            failures.append(f"capability `{cid}` is declared to have no zenoh-pico switch, and zenoh-pico's "
+                            f"source names `{name}`, which no `maps` row gives to a capability")
+    return judged, failures
 
 
 def upstream_default_arm(original: str, decl: dict, expected: dict[str, bool]) -> list[str]:
@@ -806,6 +839,27 @@ def selftest() -> int:
             print(f"  selftest FAIL [the pico default reader, a FORCE inside a branch is not the "
                   f"default]: {defaults}", file=sys.stderr)
             return 1
+        # A capability declared to have no switch of zenoh-pico's, against the names its source writes.
+        (src / "src").mkdir()
+        (src / "src" / "a.c").write_text("#if Z_FEATURE_OWN_DOOR == 1\n#endif\n")
+        named = pico_named_switches(src)
+        wide = {"order": ["own-door"], "caps": {"own-door": {"id": "own-door", "abis": ["pico"]}}, "switches": []}
+        known = (("Z_FEATURE_QUERY", "n/a", None, "x"), ("Z_FEATURE_LINK_TCP", "always", "x", "x"),
+                 ("Z_FEATURE_RX_CACHE", "n/a", None, "x"), ("Z_FEATURE_COMMENTED", "n/a", None, "x"))
+        outcomes = {
+            "a switch its C names and no row has": (unswitched_arm(wide, known, named)[1], 2),
+            "a switch of the capability's name that maps to none": (
+                unswitched_arm(wide, (*known, ("Z_FEATURE_OWN_DOOR", "never", None, "x")), named)[1], 1),
+            "a switch of that name given to another capability": (
+                unswitched_arm(wide, (*known, ("Z_FEATURE_OWN_DOOR", "maps", "wz-capi-pico/other", "x")), named)[1], 0),
+            "no switch of that name": (unswitched_arm(wide, known, named - {"Z_FEATURE_OWN_DOOR"})[1], 0),
+        }
+        wrong = {label: found for label, (found, want) in outcomes.items() if len(found) != want}
+        if wrong or unswitched_arm(wide, known, named)[0] != ["own-door"]:
+            print(f"  selftest FAIL [a capability with no pico switch]: {wrong}", file=sys.stderr)
+            return 1
+        (src / "src" / "a.c").unlink()
+        (src / "src").rmdir()
         (src / "CMakeLists.txt").write_text("project(x)\n")
         try:
             pico_switches(src)
@@ -925,10 +979,12 @@ def main() -> int:
                   f"({', '.join(sorted(value_defaults))})")
             expected = pico_expected(decl, pico_defaults(PICO_SOURCE))
             failures += upstream_default_arm("zenoh-pico", decl, expected)
-            unswitched = sorted(cid for cid, cap in decl["caps"].items()
-                                if "zenoh-pico" in wz_config.upstream_families(cap) and cid not in expected)
+            named = pico_named_switches(PICO_SOURCE)
+            unswitched, unheard = unswitched_arm(decl, tables["zenoh-pico"], named)
+            failures += unheard
             print(f"    zenoh-pico defaults: {len(expected)} capability default(s) held to its "
-                  f"CMakeLists; judged with no pico switch: {', '.join(unswitched) or 'none'}")
+                  f"CMakeLists; {len(unswitched)} have no pico switch, held to the {len(named)} its source "
+                  f"names: {', '.join(unswitched) or 'none'}")
             print(
                 "    -- zenoh-c upstream arm DEFERRED: run with --zenoh-c where the pinned "
                 "zenoh-c checkout is provisioned. Without it, a switch zenoh-c GREW cannot be seen."

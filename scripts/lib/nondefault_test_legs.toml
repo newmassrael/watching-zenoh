@@ -313,14 +313,6 @@
 "wz-capi-c:files::session_roles::a_router_is_refused_by_a_build_without_the_router_node:105a79fa os-host" = ""
 "wz-capi-c:files::session_roles::a_router_is_refused_by_a_build_without_the_router_node:105a79fa peer" = ""
 
-# The router on the tokio engine with nothing but `router-node`, the form the router pair's
-# engine arm U is built in: a router document that states nothing of the clock opens, which it
-# does only while the node carries the clock a router stamps with by default.
-"wz-capi-c:files::session_roles::a_router_opened_through_the_c_abi_forwards_between_its_clients:4e6bc6fe" = "wz-capi-c|hook|files::session_roles::a_router_opened_through_the_c_abi_forwards_between_its_clients|"
-"wz-capi-c:files::session_roles::a_router_opened_through_the_c_abi_forwards_between_its_clients:4e6bc6fe -default" = ""
-"wz-capi-c:files::session_roles::a_router_opened_through_the_c_abi_forwards_between_its_clients:4e6bc6fe engine-tokio" = ""
-"wz-capi-c:files::session_roles::a_router_opened_through_the_c_abi_forwards_between_its_clients:4e6bc6fe router-node" = ""
-
 # The router on the cooperative engine (`router-node` on `os-host`): the session itself routes
 # between the clients that dial it.
 "wz-capi-c:files::session_roles::a_router_opened_through_the_c_abi_forwards_between_its_clients:d2f84202" = "wz-capi-c|hook|files::session_roles::a_router_opened_through_the_c_abi_forwards_between_its_clients|"
@@ -2980,6 +2972,14 @@
 "wz-capi-coop:tests::shared_memory::a_get_whose_value_is_a_buffer_goes_with_its_descriptor_where_the_peer_reads_it:58d13d28 queryable" = ""
 "wz-capi-coop:tests::shared_memory::a_get_whose_value_is_a_buffer_goes_with_its_descriptor_where_the_peer_reads_it:58d13d28 transport-shm" = ""
 
+# A session that closes while the stream holds part of a frame, in the C library's final form with
+# each peer told the end (`close-tells-peers`): the leg of the whole suite in that form holds the
+# build whose link has no place for the Close.
+"wz-capi-coop:tests::short_writes::a_close_finishes_the_frame_the_stream_took_in_part:65d3fe41" = "wz-capi-coop|hook|tests::short_writes::a_close_finishes_the_frame_the_stream_took_in_part|"
+"wz-capi-coop:tests::short_writes::a_close_finishes_the_frame_the_stream_took_in_part:65d3fe41 close-tells-peers" = ""
+"wz-capi-coop:tests::short_writes::a_close_finishes_the_frame_the_stream_took_in_part:65d3fe41 tx-lend-only" = ""
+"wz-capi-coop:tests::short_writes::a_close_finishes_the_frame_the_stream_took_in_part:65d3fe41 wz-session-core/rx-lent-only" = ""
+
 # A snapshot of a session opened from zenoh's document (`open-plan`), which the document's wait
 # for a current interest ends where no peer has.
 "wz-capi-coop:tests::snapshot::under_a_document:::51c766f8" = "wz-capi-coop|hook|tests::snapshot::under_a_document::|"
@@ -3099,6 +3099,16 @@
 "wz-capi-core:*:262a6fb0 e2e-sender" = ""
 "wz-capi-core:*:262a6fb0 group" = ""
 
+# What no ABI crate turns on by default and the drive reads: a serial drive on the thread it was
+# started on (`serial-drive-own-thread`) and a `reth/` endpoint as the raw Ethernet group it names
+# (`raweth-transport`), with the facts of a link and the event that says a watch holds what its peer
+# declared compiled beside them.
+"wz-capi-core:drive:::67d9b8f3" = "wz-capi-core|hook|drive::|"
+"wz-capi-core:drive:::67d9b8f3 declarations-synced-event" = ""
+"wz-capi-core:drive:::67d9b8f3 link-facts" = ""
+"wz-capi-core:drive:::67d9b8f3 raweth-transport" = ""
+"wz-capi-core:drive:::67d9b8f3 serial-drive-own-thread" = ""
+
 # The router node's own face (`drive::router_node::local_face`): what a program is told of the
 # liveliness tokens of the faces a router node holds, and where its own are counted. The module
 # is built only with `router-node`, which no leg named, so its six tests were compiled by
@@ -3116,6 +3126,16 @@
 # The same build as the leg of `two_groups_on_one_port_over_the_programs_transport_are_refused`, for its sibling test.
 "wz-capi-core:drive::tests::two_groups_over_the_programs_stack:50997a15" = "wz-capi-core|hook|drive::tests::two_groups_over_the_programs_stack|"
 "wz-capi-core:drive::tests::two_groups_over_the_programs_stack:50997a15 app-transport" = ""
+
+# The model with no capability of its defaults, the build a caller that names the ones it wants
+# starts from: no peer, no query, no liveliness and no group, each the refusal or the stand-in the
+# call sites meet there (`faces::no_queryable_table`, `faces::no_liveliness_tables`). The registry's
+# tests hold sessions of zenoh's policies, which deliver to their own subscribers and queryables, and
+# a build carries those two values by name.
+"wz-capi-core:faces:::1396b1d4" = "wz-capi-core|hook|faces::|"
+"wz-capi-core:faces:::1396b1d4 -default" = ""
+"wz-capi-core:faces:::1396b1d4 local-queryable" = ""
+"wz-capi-core:faces:::1396b1d4 local-subscriber" = ""
 
 # A declared key put to a face whose link lacks the declaration, over key ids (`shared-key-ids`)
 # and over shared memory (`transport-shm`, Linux).
@@ -4086,6 +4106,18 @@
 "wz-capi-pico:connectivity::told_tests::a_rows_link_is_its_peer_and_both_ends_and_a_full_heap_is_told:139005ba" = "wz-capi-pico|hook|connectivity::told_tests::a_rows_link_is_its_peer_and_both_ends_and_a_full_heap_is_told|"
 "wz-capi-pico:connectivity::told_tests::a_rows_link_is_its_peer_and_both_ends_and_a_full_heap_is_told:139005ba connectivity" = ""
 "wz-capi-pico:connectivity::told_tests::a_rows_link_is_its_peer_and_both_ends_and_a_full_heap_is_told:139005ba link-facts" = ""
+
+# A session that joins a group and does not scout, as a package that finds its peers from its
+# config builds: the host's group socket is named for either.
+"wz-capi-pico:coop_host::tests:::0c347e57" = "wz-capi-pico|hook|coop_host::tests::|"
+"wz-capi-pico:coop_host::tests:::0c347e57 -default" = ""
+"wz-capi-pico:coop_host::tests:::0c347e57 link-tcp" = ""
+"wz-capi-pico:coop_host::tests:::0c347e57 link-udp" = ""
+"wz-capi-pico:coop_host::tests:::0c347e57 multicast-transport" = ""
+"wz-capi-pico:coop_host::tests:::0c347e57 os-host" = ""
+"wz-capi-pico:coop_host::tests:::0c347e57 peer" = ""
+"wz-capi-pico:coop_host::tests:::0c347e57 query" = ""
+"wz-capi-pico:coop_host::tests:::0c347e57 queryable" = ""
 "wz-capi-pico:device_requires:::ee3ced12" = "wz-capi-pico|lane|device_requires::|"
 "wz-capi-pico:device_requires:::ee3ced12 -default" = ""
 "wz-capi-pico:device_requires:::ee3ced12 advanced" = ""
@@ -4513,6 +4545,15 @@
 "wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 session-step" = ""
 "wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 time-base" = ""
 "wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 unstable-api" = ""
+
+# What a peer sees of the library's defaults, over the program's transport on the program's time:
+# no default leg builds the four doors its world steps by.
+"wz-capi-pico:files::pico_defaults_on_the_wire:::5a1be054" = "wz-capi-pico|hook|files::pico_defaults_on_the_wire::|"
+"wz-capi-pico:files::pico_defaults_on_the_wire:::5a1be054 app-transport" = ""
+"wz-capi-pico:files::pico_defaults_on_the_wire:::5a1be054 config-drive" = ""
+"wz-capi-pico:files::pico_defaults_on_the_wire:::5a1be054 object-pool" = ""
+"wz-capi-pico:files::pico_defaults_on_the_wire:::5a1be054 session-step" = ""
+"wz-capi-pico:files::pico_defaults_on_the_wire:::5a1be054 time-base" = ""
 "wz-capi-pico:files::placed_channel_doors:::97b9ce0d" = "wz-capi-pico|hook|files::placed_channel_doors::|"
 "wz-capi-pico:files::placed_channel_doors:::97b9ce0d app-transport" = ""
 "wz-capi-pico:files::placed_channel_doors:::97b9ce0d config-drive" = ""
@@ -6201,6 +6242,14 @@
 "wz-runtime-coop:stream_link::tests:::c4578ed0 alloc" = ""
 "wz-runtime-coop:stream_link::tests:::c4578ed0 session-unicast" = ""
 "wz-runtime-coop:stream_link::tests:::c4578ed0 transport-lowlatency" = ""
+
+# A Close behind a frame the stream took part of, on a link whose ring holds one record in a build
+# whose sessions tell their end (`close-tells-peers`); the legs above hold the ring of several.
+"wz-runtime-coop:stream_link::tests::a_close_behind_a_frame_taken_in_part_is_written_once_the_frame_is:beed2781" = "wz-runtime-coop|hook|stream_link::tests::a_close_behind_a_frame_taken_in_part_is_written_once_the_frame_is|"
+"wz-runtime-coop:stream_link::tests::a_close_behind_a_frame_taken_in_part_is_written_once_the_frame_is:beed2781 alloc" = ""
+"wz-runtime-coop:stream_link::tests::a_close_behind_a_frame_taken_in_part_is_written_once_the_frame_is:beed2781 close-tells-peers" = ""
+"wz-runtime-coop:stream_link::tests::a_close_behind_a_frame_taken_in_part_is_written_once_the_frame_is:beed2781 session-unicast" = ""
+"wz-runtime-coop:stream_link::tests::a_close_behind_a_frame_taken_in_part_is_written_once_the_frame_is:beed2781 wz-session-core/tx-lend-only" = ""
 
 # A dial and a listener that size no socket (`stream-socket-buffers`) refuse an endpoint that
 # states a buffer before they connect or bind.
@@ -9033,6 +9082,11 @@
 "wz-session-mcu:group_drive::stage::tests::a_reply_its_codec_refuses_leaves_as_the_err_in_its_place:1e7749e4 codec-push" = ""
 "wz-session-mcu:group_drive::stage::tests::a_reply_its_codec_refuses_leaves_as_the_err_in_its_place:1e7749e4 transport-multicast" = ""
 
+# The listener's lanes in the build of a node that takes connections (`listen`), whose acceptor
+# and accept side of the handshake no other row compiles.
+"wz-session-mcu:slot_listener:::21519900" = "wz-session-mcu|hook|slot_listener::|"
+"wz-session-mcu:slot_listener:::21519900 listen" = ""
+
 # The listener's lanes with the pool mark kept (`pool-monitor`): the most lanes that belonged to
 # a session at once is noted as each is reserved, and stays when they are let go
 # (`slot_listener::tests::the_lanes_mark_the_most_held_at_once`). `session-slot` builds it.
@@ -9135,6 +9189,11 @@
 "wz-tls-mbedtls:tests::es256:::f2e1c77f host-lock" = ""
 "wz-tls-mbedtls:tests::es256:::f2e1c77f vendored" = ""
 
+# The wire format where there is no `std`, the build of a node with an allocator alone: its integers
+# at each length of their encoding, which every other field is written with.
+"zenoh-codec:*:43253f51" = "zenoh-codec|hook||"
+"zenoh-codec:*:43253f51 -default" = ""
+
 # ── zenoh-config, the configuration crate of the family ──
 #
 # `unstable` is the feature that reads a configuration file in TOML (`Config::from_file` refuses
@@ -9176,6 +9235,11 @@
 # panicking naming it. The default build runs the module's twin, the serializer with no quota.
 "zenoh-ext:serialization::tests:::7a87c73a" = "zenoh-ext|hook|serialization::tests::|"
 "zenoh-ext:serialization::tests:::7a87c73a serialize-quota" = ""
+
+# `zenoh-keyexpr`, and `zenoh-result` below it, where there is no `std`: the expressions, the
+# formats and the trees over `hashbrown`'s map, which the workspace's build never compiles.
+"zenoh-keyexpr:*:43253f51" = "zenoh-keyexpr|hook||"
+"zenoh-keyexpr:*:43253f51 -default" = ""
 
 # ── R3506 — zenoh-keyexpr, the family crate that carries upstream's feature names ──
 #

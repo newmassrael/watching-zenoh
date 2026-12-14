@@ -514,6 +514,58 @@ fn bundle_with_lease_expiry(
     (actions, link)
 }
 
+/// A link whose establishment failed is held in `Closing` for the time its peer is given to read
+/// the Close it was sent, and one that was sent none (`establishment-failure = fin`) for no time:
+/// its `Closing` is due at the reading that finds it. Neither value moves the bound of a step of the
+/// handshake, nor the hold of a link that reached a session, whose Close goes out under both.
+/// Turned red by a `fin` whose link waits its hold out (`HandshakeDeadlineTracker::poll_link`), and
+/// by one that drops the hold of an established session's link (`ends_establishment_silently`).
+#[test]
+fn a_silent_end_of_a_failed_establishment_is_held_for_no_time() {
+    use crate::policy::EstablishmentFailure;
+    use crate::session_fsm_unicast::{
+        SessionFsmUnicastEvent as Event, SessionFsmUnicastState as State,
+    };
+    use crate::session_timeouts::{HandshakeDeadlineTracker, SessionTimeouts};
+    const NOW_MS: u64 = 1_000;
+    for (value, failed_due_ms) in [
+        (EstablishmentFailure::CloseWithReason, 1_101),
+        (EstablishmentFailure::Fin, NOW_MS),
+    ] {
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(CountingLink::default());
+        let mut params = params();
+        params
+            .policy
+            .select_establishment_failure(value)
+            .expect("policy-selection keeps every value in the test build's domain");
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
+                .expect("the heap has room");
+        let due = |state| {
+            HandshakeDeadlineTracker::new(SessionTimeouts::spec_defaults())
+                .poll_link(state, NOW_MS, &actions)
+        };
+        assert_eq!(
+            due(State::Closing),
+            Some((failed_due_ms, Event::ClosingTimeout)),
+            "{value:?}: a link that reached no session"
+        );
+        assert_eq!(
+            due(State::SentInitSyn),
+            Some((11_001, Event::InitAckTimeout)),
+            "{value:?}: a step of the handshake"
+        );
+        actions
+            .link
+            .set_establish_phase(super::EstablishPhase::Established);
+        assert_eq!(
+            due(State::Closing),
+            Some((1_101, Event::ClosingTimeout)),
+            "{value:?}: a link that reached one"
+        );
+    }
+}
+
 /// [`bundle`] whose session tells the peer of each link's end with a Close where `tells` says so
 /// (`TxQueueConf::tells_its_end`): zenoh's with `true`, zenoh-pico's with `false`.
 #[cfg(feature = "codec-close")]

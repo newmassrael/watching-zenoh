@@ -21,6 +21,7 @@
 //! | `transfer_options` | how a node conducts its transfers, judged once against the protocol it runs | always |
 //! | `transfer_plan` | that description as plain data, for a node that runs it with no allocator | always |
 //! | `transfer_protocol` | how an application moves a message larger than a sample: its data model and its reader | `alloc` |
+//! | `piece_runs` | the runs of a message's bytes that have arrived, and a piece put where it stands in the message | always |
 //! | `segment_profile` | the profile of the header in front of each piece of a split message: its data model and its reader | `alloc` |
 //! | `judge_config` | what a receiver's judge of a stream of frames is configured with | always |
 //! | `json_doc` | a JSON document read under a bound on its nesting, the pointer a reader walks it with, and the refusal at that pointer | `alloc` |
@@ -39,7 +40,7 @@
 //! sample: the release profiles build this crate for size and the other for speed. A function here
 //! that every sample runs is `#[inline]`, so it is built in the crate that calls it, at that
 //! crate's level. Without `alloc` the crate is the static tables, the layouts of a message, the
-//! messages of a transfer, the CRC parameters and table and the judge's configuration, which an
+//! messages of a transfer, the runs of a message's bytes, the CRC parameters and table and the judge's configuration, which an
 //! image with no allocator links.
 //!
 //! A schema compiled when the program is built (`protoc`'s `FileDescriptorSet`) is read into
@@ -63,6 +64,7 @@ pub mod layout_table;
 pub mod message_catalog_table;
 #[cfg(feature = "alloc")]
 pub mod message_layout;
+pub mod piece_runs;
 #[cfg(feature = "alloc")]
 pub mod proto_descriptor;
 #[cfg(feature = "proto-text")]

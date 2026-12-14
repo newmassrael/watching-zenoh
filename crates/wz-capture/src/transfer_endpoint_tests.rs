@@ -13,8 +13,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use wz_app_frame::transfer_endpoint::{
-    Admission, End, Endpoint, Event, Failure, Node, Offer, Options, Outcome, Receiver, Refusal,
-    Storage,
+    Admission, End, Endpoint, Event, Failure, Node, Offer, Options, Outcome, PlaceSlot, Receiver,
+    Refusal, Storage,
 };
 
 use crate::payload::formats::{FormatMap, TransferBinding};
@@ -117,7 +117,10 @@ impl Loopback {
             let storage = Storage {
                 messages: (0..messages).map(|_| None).collect::<Vec<_>>().leak(),
                 receivers: (0..messages).map(|_| None).collect::<Vec<_>>().leak(),
-                places: (0..places).map(|_| None).collect::<Vec<_>>().leak(),
+                places: (0..places)
+                    .map(|_| PlaceSlot::default())
+                    .collect::<Vec<_>>()
+                    .leak(),
                 room: vec![0; places * 200].leak(),
             };
             // The program judges what is offered, as `admissions` says.
