@@ -6,7 +6,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::e2e_profile::{read_json, DocError, Pointer};
-use crate::message_layout::{read, write, written_max, Layout, MessageLayout, Unread, Values};
+use crate::message_layout::{self, write, written_max, Layout, MessageLayout, Unread, Values};
 
 fn layout(text: &str) -> Result<MessageLayout, DocError> {
     let root = read_json(text).expect("JSON");
@@ -37,6 +37,13 @@ fn numbered() -> MessageLayout {
             {"name":"stamp","number":18,"wire":"fixed64"}]}"#,
     )
     .expect("a layout")
+}
+
+/// The values of `payload` by `layout`, and what follows them.
+fn read<'p>(layout: Layout<'_>, payload: &'p [u8]) -> Result<(Values, &'p [u8]), Unread> {
+    let mut values = Values::default();
+    let body = message_layout::read(layout, payload, &mut values)?;
+    Ok((values, body))
 }
 
 fn value(layout: &MessageLayout, values: &Values, name: &str) -> u64 {

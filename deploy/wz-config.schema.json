@@ -972,6 +972,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
+            "establishment-failure": {
+              "description": "What a session tells its peer when the establishment of a unicast link fails: a message out of its step, sizes or extensions it refuses, or an answer that does not come in time.",
+              "enum": [
+                "close-with-reason",
+                "fin"
+              ],
+              "default": "close-with-reason",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
             "link-activation": {
               "description": "When a session whose read task does not start with its open opens its links: its listeners, its groups and its dials.",
               "enum": [

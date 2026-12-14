@@ -5692,7 +5692,7 @@ fn path_task_reads_the_dialled_links_it_bundles_one_or_several() {
 /// the place held is the witness that the hold is let go of only after. CONTROL: a put with the
 /// place free is heard. Turned red by a droppable leg answered as behind a send whoever holds the
 /// place (`Session::behind_held_place` not reading the row's mark), or by a publish's leg that
-/// leaves the row unmarked (`Session::try_leg`, `Session::wait_leg`), behind which a put would
+/// leaves the row unmarked (`Session::face_leg`), behind which a put would
 /// wait.
 #[cfg(all(wz_face_places, debug_assertions, feature = "std"))]
 #[test]

@@ -240,6 +240,15 @@ impl<W: WordCell> DueWord<W> {
         self.write(Some(DUE_READING), due_ms.min(NONE));
     }
 
+    /// Hold `due_ms` as the due whatever the word held, a re-arm since the last reading included:
+    /// for a session that writes its word from one place at a time and reads `due_ms` of every
+    /// deadline it keeps, what a re-arm of its own moved among them. [`DUE_READ_ANEW`] has the
+    /// due read anew; `u64::MAX` (or any instant past the word's) is no due.
+    #[inline]
+    pub fn state(&self, due_ms: u64) {
+        self.write(None, due_ms.min(NONE));
+    }
+
     /// Bring the due down to `due_ms` where that is earlier than the due held: a due to be read
     /// anew stays so, and a due being read is left to be read anew, as a re-arm leaves it.
     /// Out of line for the reason [`Self::write`] is; a lowering that takes lowers the lender's
@@ -686,5 +695,33 @@ mod tests {
             None,
             "and read anew after a lowering during a read"
         );
+    }
+
+    /// A due stated is the due held whatever the word held before: earlier or later, over a due
+    /// to be read anew and one being read, and one past the word's bits is none. CONTROL: a hold
+    /// with no read before it writes nothing over the due to be read anew. Turned red by a
+    /// statement that keeps the earlier due, one that waits for a read, or one that writes a word
+    /// no longer its link's.
+    #[test]
+    fn a_due_stated_is_held_whatever_the_word_held() {
+        let row = AtomicU64::new(NO_DUE);
+        // SAFETY: `row` outlives `link`, which alone writes it while lent.
+        let link = DueWord::of(Some(unsafe { DueLend::new(NonNull::from(&row), None) }));
+        link.hold(900);
+        assert_eq!(link.held(), None, "CONTROL: a hold with no read before it");
+        link.state(900);
+        assert_eq!(link.held(), Some(900), "over a due to be read anew");
+        link.state(1_500);
+        assert_eq!(link.held(), Some(1_500), "a later one");
+        link.begin_read();
+        link.state(700);
+        assert_eq!(wait_due_ms(&row), 700, "over a due being read");
+        link.state(u64::MAX);
+        assert_eq!(wait_due_ms(&row), NO_DUE, "past the word's bits is none");
+        link.state(DUE_READ_ANEW);
+        assert_eq!(link.held(), None, "to be read anew");
+        end_lend(&row);
+        link.state(100);
+        assert_eq!(wait_due_ms(&row), NO_DUE, "a lend ended takes nothing");
     }
 }

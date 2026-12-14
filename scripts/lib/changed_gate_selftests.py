@@ -69,7 +69,9 @@ each glob naming a tracked path, and each declared arm run under an audit of wha
 its import closure name is a finding, so a declaration that misses an input is refused
 where it is checked, not found by the next commit that changes that input. A program the
 arm starts (cargo, another python) is not seen into; it is named, and what it reads is the
-globs' to name. It prints how many of the modules with a `--selftest` declare what it
+globs' to name. `--range` runs each declared arm it selects under the same audit and refuses it by
+the same rule, so a module that comes to read a file its table leaves out is refused before it
+lands and not by Layer C0 after. It prints how many of the modules with a `--selftest` declare what it
 reads: the population the input rule does not reach yet.
 
     python3 scripts/lib/changed_gate_selftests.py --range A..B   the arms A..B selects, run
@@ -352,8 +354,9 @@ def run_one(arm: Arm) -> tuple[int, str, float]:
 
 
 def run(diff_range: str) -> int:
+    modules = lib_modules()
     try:
-        arms = selection(changed_paths(diff_range), read_tracked, lib_modules())
+        arms = selection(changed_paths(diff_range), read_tracked, modules)
     except ValueError as err:
         print(f"changed-gate-selftests: FAIL -- a declaration cannot be read: {err}", file=sys.stderr)
         return 1
@@ -362,7 +365,18 @@ def run(diff_range: str) -> int:
               "what it changes")
         return 0
     failed = []
-    for arm, status, output, secs in run_arms(arms, run_one):
+    tracked, gitlinks = tracked_paths()
+
+    def one(arm: Arm) -> tuple[int, str, float]:
+        globs = declared_reads(read_tracked(arm.module) or "").get(arm.arm)
+        if globs is None:
+            return run_one(arm)
+        began = time.monotonic()
+        status, reads, _, tail = audit_arm(arm.module, arm.arm, tracked, gitlinks)
+        missed = missed_reads(arm.module, arm.arm, reads, import_closure(arm.module, read_tracked, set(modules)), globs)
+        return (*audited_verdict(status, tail, missed), time.monotonic() - began)
+
+    for arm, status, output, secs in run_arms(arms, one):
         verdict = "ok" if status == 0 else f"FAIL rc={status}"
         print(f"  {verdict:10s} {arm.module} {arm.arm} ({secs:.1f} s; {arm.why})")
         if status != 0:
@@ -442,11 +456,35 @@ def undeclared(reads: set[str], closure: set[str], globs: tuple[str, ...]) -> li
     return sorted(p for p in reads if p not in closure and not matches(p, globs))
 
 
+def missed_reads(rel: str, arm: str, reads: set[str], closure: set[str], globs: tuple[str, ...],
+                 through: dict[str, tuple[str, ...]] = READ_THROUGH) -> tuple[int, str]:
+    """How many paths the arm read that its declaration leaves out, and the finding that names them
+    ('' where there is none)."""
+    missed = undeclared(reads, closure, globs + inherited_reads(closure, through))
+    if not missed:
+        return 0, ""
+    more = f" and {len(missed) - NAMED_READS} more" if len(missed) > NAMED_READS else ""
+    return len(missed), (f"{rel} {arm} reads what {ARM_READS_NAME} does not name: "
+                         f"{', '.join(missed[:NAMED_READS])}{more}")
+
+
+def audited_verdict(status: int, tail: str, missed: tuple[int, str]) -> tuple[int, str]:
+    """The status and the words of an arm run under the audit: its own where it failed, else a
+    failure where it read what it does not declare."""
+    count, finding = missed
+    return (1, finding) if status == 0 and count else (status, tail)
+
+
+def tracked_paths() -> tuple[set[str], set[str]]:
+    """The paths git tracks, and those of them that are a submodule."""
+    return (set(git_lines("ls-files")),
+            {line.split("\t", 1)[1] for line in git_lines("ls-files", "-s") if line.startswith("160000 ")})
+
+
 def check() -> int:
     modules = lib_modules()
     siblings = set(modules)
-    tracked = set(git_lines("ls-files"))
-    gitlinks = {line.split("\t", 1)[1] for line in git_lines("ls-files", "-s") if line.startswith("160000 ")}
+    tracked, gitlinks = tracked_paths()
     findings = read_through_findings(READ_THROUGH, siblings, tracked | gitlinks)
     with_selftest = 0
     declared: list[tuple[str, str, tuple[str, ...]]] = []
@@ -473,15 +511,11 @@ def check() -> int:
         if status != 0:
             findings.append(f"{rel} {arm} ended rc={status} under the audit, so what it reads was not all "
                             "seen:\n      " + tail.replace("\n", "\n      "))
-        closure = import_closure(rel, read_tracked, siblings)
-        inherited = inherited_reads(closure, READ_THROUGH)
-        missed = undeclared(reads, closure, globs + inherited)
+        missed, finding = missed_reads(rel, arm, reads, import_closure(rel, read_tracked, siblings), globs)
         if missed:
-            more = f" and {len(missed) - NAMED_READS} more" if len(missed) > NAMED_READS else ""
-            findings.append(f"{rel} {arm} reads what {ARM_READS_NAME} does not name: "
-                            f"{', '.join(missed[:NAMED_READS])}{more}")
+            findings.append(finding)
         started = f"; it started {', '.join(sorted(spawned))}, whose reads the globs name" if spawned else ""
-        print(f"  {rel} {arm}: {len(reads)} tracked path(s) read, {len(missed)} undeclared{started}")
+        print(f"  {rel} {arm}: {len(reads)} tracked path(s) read, {missed} undeclared{started}")
     if findings:
         print("changed-gate-selftests: FAIL", file=sys.stderr)
         for finding in findings:
@@ -672,6 +706,17 @@ def selftest() -> int:
     expect("a read neither the globs nor the closure name is undeclared, and only that",
            undeclared({"deploy/a.toml", "scripts/lib/helper.py", "configs/p.conf"}, {"scripts/lib/helper.py"},
                       ("deploy/*.toml",)) == ["configs/p.conf"])
+
+    # What a landing's run of a declared arm refuses it for. Red while an arm that passes and reads past
+    # its table is taken for good, or a failed arm's words are lost to what it read.
+    table = ("crates/**/Cargo.toml",)
+    root_manifest = missed_reads("scripts/lib/g.py", SELFTEST, {"Cargo.toml", "crates/a/Cargo.toml", "t.toml"},
+                                 {"scripts/lib/g.py", "scripts/lib/h.py"}, table, {"scripts/lib/h.py": ("t.toml",)})
+    expect("an arm that reads a file its table leaves out is refused by that file", audited_verdict(0, "ok", root_manifest)
+           == (1, f"scripts/lib/g.py --selftest reads what {ARM_READS_NAME} does not name: Cargo.toml"), root_manifest)
+    expect("an arm that failed is told by its own words", audited_verdict(3, "boom", root_manifest) == (3, "boom"))
+    expect("an arm that reads what it declares passes", audited_verdict(0, "ok", missed_reads(
+        "scripts/lib/g.py", SELFTEST, {"crates/a/Cargo.toml"}, set(), table, {})) == (0, "ok"))
 
     # The two changes of 2026-12-12, on this tree's own declarations. Red while the module that
     # judged each declares nothing of what it reads.

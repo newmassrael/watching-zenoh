@@ -108,6 +108,25 @@ impl<const WORDS: usize> FaceSlots<WORDS> {
         }
     }
 
+    /// Place `at` in the set where `named`, as [`Self::insert`] adds it, and out of it elsewhere. A
+    /// set that stands for every face keeps every one.
+    pub fn set(&mut self, at: usize, named: bool) {
+        if named {
+            self.insert(at);
+            return;
+        }
+        // SAFETY: the first `used` words were written by `insert_bit`, which keeps `used` at most
+        // the room, and the set is borrowed alone.
+        let held = unsafe {
+            core::slice::from_raw_parts_mut(self.words.as_mut_ptr().cast::<u64>(), self.used)
+        };
+        if let Some((word, bit)) = bit_of(at) {
+            if let Some(word) = held.get_mut(word) {
+                *word &= !bit;
+            }
+        }
+    }
+
     /// Whether place `at` is in the set.
     pub fn contains(&self, at: usize) -> bool {
         self.every || holds_bit(self.held(), at)
@@ -746,6 +765,35 @@ mod tests {
         assert!(every.is_every(), "CONTROL: a place past the words");
         let back = FaceSlots::of_words(every.as_of(), every.is_every(), every.to_words());
         assert!(back.is_every() && back.contains(1000));
+    }
+
+    /// A place taken out of a set is named no more and every other place of it still is; one the set
+    /// does not name, in its words or past them, leaves it as it was; and a set of every face keeps
+    /// naming a place taken out. Turned red by a bit cleared at another place, or a word past the
+    /// set's written ones read.
+    #[test]
+    fn a_place_taken_out_of_a_set_leaves_the_others() {
+        let mut set = FaceSlots::<WORDS>::none(0);
+        for at in [1, 3, 64] {
+            set.set(at, true);
+        }
+        set.set(3, false);
+        assert!(!set.contains(3));
+        assert!(set.contains(1) && set.contains(64), "the others stay");
+        set.set(2, false);
+        set.set(1000, false);
+        assert_eq!((set.len(), set.is_every()), (2, false), "nothing else goes");
+        set.set(64, false);
+        set.set(1, false);
+        assert!(set.is_empty());
+        let mut low = FaceSlots::<WORDS>::none(0);
+        low.set(1, true);
+        low.set(64, false);
+        assert_eq!(low.len(), 1, "a word not written is not read");
+        let mut every = FaceSlots::<WORDS>::none(0);
+        every.set(1000, true);
+        every.set(1, false);
+        assert!(every.is_every() && every.contains(1));
     }
 
     /// The highest place a set names is read from its words, across words and from a set read
