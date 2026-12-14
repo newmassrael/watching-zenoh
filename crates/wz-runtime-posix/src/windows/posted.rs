@@ -2068,6 +2068,47 @@ mod tests {
         close(socket);
     }
 
+    /// A receive posted on a datagram socket with a datagram queued completes in the call, and on a
+    /// socket the port skips a completion in place for it queues no packet: each packet the slot is
+    /// owed is paid once, so once the port is dequeued nothing is owed, and the slot is free once
+    /// its socket goes. CONTROL: the datagram is queued before the read. Turned red by a receive
+    /// that completes in the call and queues its packet all the same on a datagram socket given
+    /// the skip, paid at the call (`Slot::post_read`) and again at its dequeue, which wraps the
+    /// count below zero.
+    #[test]
+    fn a_datagram_receive_that_completes_in_the_call_is_paid_once() {
+        let (socket, at) = bound_datagram_socket();
+        let posted = Posted::datagram(socket);
+        let port = port_keeping(4);
+        assert!(port.hold(socket), "the port holds the socket");
+        let slot = posted.slot().expect("held");
+        let (sender, _) = bound_datagram_socket();
+        send_from(sender, at);
+        assert!(
+            super::super::poll_readable(socket, 1_000),
+            "CONTROL: the datagram is queued"
+        );
+        let mut buf = [0u8; 16];
+        // SAFETY: `buf` outlives the receive, which completes in the call or is ended below.
+        let got = unsafe { posted.read(&mut buf) };
+        // Takes every packet queued for the slot: the hold's mark and any of the receive.
+        port.wait_for(200, |_| false);
+        assert_eq!(
+            slot.owed.load(Ordering::SeqCst),
+            0,
+            "every packet the slot was owed was paid, once (skipped {}, read {got:?})",
+            slot.skips.load(Ordering::Relaxed)
+        );
+        assert!(posted.end(), "nothing is left standing");
+        assert_eq!(
+            slot.life.load(Ordering::SeqCst),
+            FREE,
+            "free once its socket went"
+        );
+        close(sender);
+        close(socket);
+    }
+
     /// A slot whose socket went with its receive still standing, as a socket whose cancel did not
     /// complete in time goes, is given to no other socket while the receive's packet is owed, and
     /// to the next socket, under another generation, once the handle's close completed the receive
