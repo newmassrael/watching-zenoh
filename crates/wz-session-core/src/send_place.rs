@@ -2617,12 +2617,11 @@ impl PlaceState {
         any(feature = "transport-tx-lend", feature = "alloc"),
         wz_data_send
     ))]
-    // Out of line: a chain is cut from each place that finds it no room, none of them a path a
-    // frame that leaves takes. In a build that does nothing here there is nothing to call.
-    #[cfg_attr(
-        any(feature = "tx-fragment-credit", feature = "link-loss-detail"),
-        inline(never)
-    )]
+    // Out of line where it tells the loss: a chain is cut from each place that finds it no room,
+    // none of them a path a frame that leaves takes. Without the detail it is the call of the stop
+    // alone, which stays out of line itself, and the loss it is told is read nowhere.
+    #[cfg_attr(feature = "link-loss-detail", inline(never))]
+    #[cfg_attr(not(feature = "link-loss-detail"), inline(always))]
     fn cut_chain<I: Io + ?Sized, S: TxNumbers + ?Sized>(
         &mut self,
         io: &mut I,
@@ -2658,6 +2657,8 @@ impl PlaceState {
         ),
         wz_data_send
     ))]
+    // Out of line in a build whose cut is inlined at each of its places (`Self::cut_chain`).
+    #[cfg_attr(not(feature = "link-loss-detail"), inline(never))]
     fn owe_stop<I: Io + ?Sized, S: TxNumbers + ?Sized>(
         &mut self,
         io: &mut I,
