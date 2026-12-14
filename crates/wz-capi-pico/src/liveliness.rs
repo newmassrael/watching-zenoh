@@ -574,7 +574,7 @@ pub(crate) unsafe fn get_tokens(
     // A liveliness reply's keyexpr is the TOKEN's, which intersects the interest by
     // construction from a peer that keeps the protocol; zenoh-pico judges each token all the
     // same, and so do the snapshot's rows, in the dialect the pico ABI opens its sessions in.
-    crate::get::session_get(on, crate::get::Asks::Tokens { timeout_ms }, closure, get)
+    crate::get::session_get(on, &crate::get::Asks::Tokens { timeout_ms }, closure, get)
 }
 
 /// The kind of the sample a wz liveliness event is handed as: a token appearing is a Put, one going

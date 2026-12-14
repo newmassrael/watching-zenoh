@@ -421,7 +421,7 @@ fn refused_time_and_numbers(order: NumberOrder, after_refusal: u32) {
             },
             None::<&CacheStore>,
             || time,
-            PublishOptions::put(),
+            &mut PublishOptions::put(),
             |options| sent.send(b"x", options.clone()),
         )
     };
@@ -513,7 +513,7 @@ fn a_lent_cache_that_refuses_new_refuses_past_its_depth_and_a_failed_put_gives_i
             },
             Some(&lent),
             || time,
-            PublishOptions::put(),
+            &mut PublishOptions::put(),
             |options| {
                 if send_ok {
                     sent.send(payload, options.clone())
@@ -573,7 +573,7 @@ impl SampleKeep for KeptStamps {
     fn keep(
         &self,
         room: CacheRoom,
-        _body: SampleBody<'_>,
+        _body: &SampleBody<'_>,
         source_info: Option<&SourceInfo>,
         timestamp: &TimestampHint,
     ) {
@@ -609,7 +609,7 @@ fn a_puts_kept_record_carries_the_stamps_the_wire_carried() {
             },
             Some(&keep),
             || Ok(42),
-            PublishOptions::put(),
+            &mut PublishOptions::put(),
             |options| {
                 if let (Some(time), Some(timestamp)) = (restamp, &mut options.timestamp) {
                     timestamp.time = time;
@@ -669,7 +669,7 @@ fn a_cache_in_chunks_refuses_a_sample_past_its_chunks_before_anything_is_sent() 
             },
             Some(&lent),
             || Ok(10),
-            PublishOptions::put(),
+            &mut PublishOptions::put(),
             |options| sent.send(payload, options.clone()),
         )
     };

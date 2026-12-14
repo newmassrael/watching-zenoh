@@ -15,7 +15,7 @@
 //! file each run is appended to (stdout only when unset), `WZ_LINK_POLICY_SCENARIOS` the scenarios
 //! (`S0,S1,S2,S3,S4,S5` when unset) and `WZ_LINK_POLICY_SEED` the group relay's first seed (1
 //! when unset; repeat `i` uses it plus `i`, the same for every row and library).
-//! `WZ_LINK_POLICY_RETRY` (`<attempts>,<delay_ms>`) names a library built with `publish-retry`: its
+//! `WZ_LINK_POLICY_RETRY` (`<attempts>,<delay_us>`) names a library built with `publish-retry`: its
 //! probe is compiled with the capability, and the `drop` and `drop64` puts of each of its stream runs
 //! state that bounded retry (`zext_publisher_put`). zenoh-pico has no such door, so the control's
 //! runs state none.
@@ -704,32 +704,32 @@ fn cut_and_watch(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Retry {
     attempts: u32,
-    delay_ms: u32,
+    delay_us: u32,
 }
 
 impl Retry {
-    /// `<attempts>,<delay_ms>`, each in the range `zext_retry_t` takes.
+    /// `<attempts>,<delay_us>`, of at least one attempt: a `zext_retry_t` of none states no retry.
     fn parse(text: &str) -> Result<Self, String> {
         let refused = || {
             format!(
-                "WZ_LINK_POLICY_RETRY is {text:?}, not <attempts>,<delay_ms> with attempts 1 to 255 \
-                 and delay_ms 1 to 65535"
+                "WZ_LINK_POLICY_RETRY is {text:?}, not <attempts>,<delay_us> with at least one \
+                 attempt"
             )
         };
-        let (attempts, delay_ms) = text.split_once(',').ok_or_else(refused)?;
+        let (attempts, delay_us) = text.split_once(',').ok_or_else(refused)?;
         let attempts: u32 = attempts.trim().parse().map_err(|_| refused())?;
-        let delay_ms: u32 = delay_ms.trim().parse().map_err(|_| refused())?;
-        if !(1..=255).contains(&attempts) || !(1..=65_535).contains(&delay_ms) {
+        let delay_us: u32 = delay_us.trim().parse().map_err(|_| refused())?;
+        if attempts == 0 {
             return Err(refused());
         }
-        Ok(Self { attempts, delay_ms })
+        Ok(Self { attempts, delay_us })
     }
 
     /// The publisher's drop streams state this retry from now on. A probe compiled without the
     /// door answers that it has none, which is the run's error.
     fn state(self, publisher: &mut Probe) -> Result<(), String> {
         let line = publisher.ask(
-            &format!("retry {} {}", self.attempts, self.delay_ms),
+            &format!("retry {} {}", self.attempts, self.delay_us),
             "retry ",
             Duration::from_secs(5),
         )?;
@@ -746,7 +746,7 @@ impl Retry {
 
 impl fmt::Display for Retry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{},{}", self.attempts, self.delay_ms)
+        write!(f, "{},{}", self.attempts, self.delay_us)
     }
 }
 
@@ -1187,31 +1187,38 @@ fn measure(plan: &Plan, exe: &Path, library: &str) -> Vec<Scenario> {
     completed
 }
 
-/// `WZ_LINK_POLICY_RETRY` is read as `zext_retry_t` bounds it, and anything else is refused
+/// `WZ_LINK_POLICY_RETRY` is read as a retry `zext_retry_t` states, and anything else is refused
 /// before a library is built against it.
 // wz-proves: none -- reads the measurement's own setting; no library is loaded
 #[test]
-fn a_link_policy_retry_is_read_within_the_bounds_of_zext_retry() {
+fn a_link_policy_retry_is_read_as_zext_retry_states_one() {
     assert_eq!(
         Retry::parse("10,1"),
         Ok(Retry {
             attempts: 10,
-            delay_ms: 1
+            delay_us: 1
         })
     );
     assert_eq!(
-        Retry::parse(" 255 , 65535 "),
+        Retry::parse(" 256 , 4294967295 "),
         Ok(Retry {
-            attempts: 255,
-            delay_ms: 65_535
+            attempts: 256,
+            delay_us: u32::MAX
         })
     );
     assert_eq!(
-        Retry::parse("10,1").map(|r| r.to_string()),
-        Ok("10,1".to_owned())
+        Retry::parse("10,0").map(|r| r.to_string()),
+        Ok("10,0".to_owned())
     );
     for refused in [
-        "", "10", "10;1", "0,1", "256,1", "10,0", "10,65536", "a,1", "10,-1",
+        "",
+        "10",
+        "10;1",
+        "0,1",
+        "4294967296,1",
+        "10,4294967296",
+        "a,1",
+        "10,-1",
     ] {
         assert!(
             Retry::parse(refused).is_err(),

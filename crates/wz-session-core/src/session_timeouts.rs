@@ -55,6 +55,41 @@ pub struct SessionTimeouts {
     pub accepting_inactivity_ms: u64,
     /// `Closing` -> `closing.timeout` window (§2.5: 100ms).
     pub closing_ms: u64,
+    /// The bounds of the handshake's two exchanges within its whole bound (`link-times`).
+    #[cfg(feature = "link-times")]
+    pub phases: PhaseBounds,
+}
+
+/// How long each exchange of a handshake may take, in either role, within the bound of the whole
+/// handshake, which still ends it where it comes first: each counted from the instant the
+/// exchange began. Neither upstream bounds an exchange apart ([`SessionTimeouts::opening_ms`]),
+/// so `None`, the default, leaves it to the whole handshake's bound.
+#[cfg(feature = "link-times")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PhaseBounds {
+    /// The Init exchange, in milliseconds: an initiator's from its InitSyn to the InitAck, an
+    /// acceptor's from the link taken to the InitSyn.
+    pub init_ms: Option<u64>,
+    /// The Open exchange, in milliseconds: an initiator's from its OpenSyn to the OpenAck, an
+    /// acceptor's from its InitAck to the OpenSyn.
+    pub open_ms: Option<u64>,
+}
+
+#[cfg(feature = "link-times")]
+impl PhaseBounds {
+    /// The bound of the exchange a session in `state` waits in.
+    const fn of(&self, state: SessionFsmUnicastState) -> Option<u64> {
+        use SessionFsmUnicastState as S;
+        match state {
+            S::SentInitSyn => self.init_ms,
+            S::GotInitAck => self.open_ms,
+            #[cfg(feature = "session-unicast-accept")]
+            S::AwaitingInitSyn => self.init_ms,
+            #[cfg(feature = "session-unicast-accept")]
+            S::SentInitAck => self.open_ms,
+            _ => None,
+        }
+    }
 }
 
 /// How long an initiator's handshake may take when its host states no bound, in milliseconds:
@@ -81,6 +116,11 @@ impl SessionTimeouts {
             opening_ms: OPEN_TIMEOUT_MS,
             accepting_inactivity_ms: 1_000,
             closing_ms: 100,
+            #[cfg(feature = "link-times")]
+            phases: PhaseBounds {
+                init_ms: None,
+                open_ms: None,
+            },
         }
     }
 
@@ -191,6 +231,10 @@ pub fn handshake_deadline_for(
 pub struct HandshakeDeadlineTracker {
     timeouts: SessionTimeouts,
     armed: Option<(SessionFsmUnicastState, u64)>,
+    /// The exchange under way that has a bound of its own ([`PhaseBounds`]), and when it is
+    /// given up.
+    #[cfg(feature = "link-times")]
+    phase: Option<(SessionFsmUnicastState, u64)>,
 }
 
 impl HandshakeDeadlineTracker {
@@ -199,6 +243,8 @@ impl HandshakeDeadlineTracker {
         Self {
             timeouts,
             armed: None,
+            #[cfg(feature = "link-times")]
+            phase: None,
         }
     }
 
@@ -255,13 +301,49 @@ impl HandshakeDeadlineTracker {
                         from
                     }
                 };
-                Some((armed_at.saturating_add(hd.deadline_ms), hd.event))
+                let deadline_ms = armed_at.saturating_add(hd.deadline_ms);
+                #[cfg(feature = "link-times")]
+                let deadline_ms = self.within_phase(state, now_ms, deadline_ms);
+                Some((deadline_ms, hd.event))
             }
             None => {
                 self.armed = None;
+                #[cfg(feature = "link-times")]
+                {
+                    self.phase = None;
+                }
                 None
             }
         }
+    }
+
+    /// `deadline_ms`, the whole handshake's, or the deadline of the exchange `state` waits in
+    /// where that has a bound of its own and comes first: armed as the whole's is, at the first
+    /// reading that finds the session in the exchange. An exchange given up at its bound gives its
+    /// link up there, as the whole handshake's bound does: its close waits for no answer of a peer
+    /// that answered nothing.
+    #[cfg(feature = "link-times")]
+    fn within_phase(
+        &mut self,
+        state: SessionFsmUnicastState,
+        now_ms: u64,
+        deadline_ms: u64,
+    ) -> u64 {
+        let Some(bound_ms) = self.timeouts.phases.of(state) else {
+            self.phase = self
+                .phase
+                .filter(|&(_, at_ms)| state == SessionFsmUnicastState::Closing && at_ms <= now_ms);
+            return self.phase.map_or(deadline_ms, |(_, at_ms)| at_ms);
+        };
+        let phase_ms = match self.phase {
+            Some((of, at_ms)) if of == state => at_ms,
+            _ => {
+                let at_ms = now_ms.saturating_add(1).saturating_add(bound_ms);
+                self.phase = Some((state, at_ms));
+                at_ms
+            }
+        };
+        deadline_ms.min(phase_ms)
     }
 }
 
@@ -432,6 +514,82 @@ mod tests {
         // Re-entering a handshake state re-arms from the new now, not the
         // pre-disarm stamp.
         assert_eq!(tr.poll(S::Closing, 5_000), Some((5_101, E::ClosingTimeout)));
+    }
+
+    /// Each exchange of a handshake has its own bound where one is stated, counted from the
+    /// exchange's start, and the whole handshake's bound where none is or where the whole's comes
+    /// first; the whole's is not counted anew by either. The close that follows an exchange given
+    /// up waits for nothing, and any other close its window. Turned red by an exchange's bound
+    /// counted from the handshake's start, one outliving its exchange, or one that puts the
+    /// whole's off.
+    #[cfg(feature = "link-times")]
+    #[test]
+    fn each_exchange_ends_at_its_own_bound_within_the_whole_handshakes() {
+        let timeouts = |init_ms, open_ms| SessionTimeouts {
+            phases: PhaseBounds { init_ms, open_ms },
+            ..SessionTimeouts::spec_defaults().with_open_timeout(core::time::Duration::from_secs(3))
+        };
+        for (init_ms, open_ms, deadlines) in [
+            (Some(400), Some(500), [1_401, 2_701]),
+            (Some(400), None, [1_401, 4_001]),
+            (None, Some(500), [4_001, 2_701]),
+            (Some(400), Some(2_500), [1_401, 4_001]),
+            (None, None, [4_001, 4_001]),
+        ] {
+            let mut tracker = HandshakeDeadlineTracker::new(timeouts(init_ms, open_ms));
+            let [init_at, open_at] = deadlines;
+            for now_ms in [1_000, 1_300] {
+                assert_eq!(
+                    tracker.poll(S::SentInitSyn, now_ms),
+                    Some((init_at, E::InitAckTimeout))
+                );
+            }
+            for now_ms in [2_200, 2_600] {
+                assert_eq!(
+                    tracker.poll(S::GotInitAck, now_ms),
+                    Some((open_at, E::OpenAckTimeout))
+                );
+            }
+            let closed_at = if open_at == 4_001 { 4_102 } else { open_at };
+            for now_ms in [open_at, open_at + 1] {
+                assert_eq!(
+                    tracker.poll(S::Closing, now_ms),
+                    Some((closed_at, E::ClosingTimeout))
+                );
+            }
+            assert_eq!(tracker.poll(S::Established, open_at + 2), None);
+            assert_eq!(
+                tracker.poll(S::Closing, open_at + 3),
+                Some((open_at + 104, E::ClosingTimeout)),
+                "a close of the link once up has its window"
+            );
+        }
+    }
+
+    /// An acceptor's exchanges are bounded as an initiator's are: the InitSyn it waits for by the
+    /// Init's bound, the OpenSyn by the Open's. Turned red by a bound read in one role alone.
+    #[cfg(all(feature = "link-times", feature = "session-unicast-accept"))]
+    #[test]
+    fn an_acceptors_exchanges_end_at_their_own_bounds() {
+        let mut tracker = HandshakeDeadlineTracker::new(SessionTimeouts {
+            phases: PhaseBounds {
+                init_ms: Some(200),
+                open_ms: Some(300),
+            },
+            ..SessionTimeouts::spec_defaults()
+        });
+        assert_eq!(
+            tracker.poll(S::AwaitingInitSyn, 1_000),
+            Some((1_201, E::AcceptingInactivityTimeout))
+        );
+        assert_eq!(
+            tracker.poll(S::SentInitAck, 1_100),
+            Some((1_401, E::AcceptingInactivityTimeout))
+        );
+        assert_eq!(
+            tracker.poll(S::SentInitAck, 1_350),
+            Some((1_401, E::AcceptingInactivityTimeout))
+        );
     }
 
     /// A state entered anywhere in the millisecond a reading names has a deadline its whole

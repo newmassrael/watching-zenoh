@@ -1202,10 +1202,11 @@ fn a_droppable_publish_waits_out_the_sessions_own_hold_of_the_one_faces_place() 
 // The link is a stream to a stand-in listening on TCP, as a link that fills is: a datagram socket
 // takes each datagram whole, and a stream link keeps what its stream did not take, so the session
 // waits for room within `wait_before_close` rather than inside a write. Every build with a read
-// task beside the program's calls runs them, each of whose blocking sends waits for its room with
-// nothing held: one that takes faces past the dial role's (each face's send place apart, or every
-// face under the session's one lock) and one that dials alone.
-#[cfg(all(feature = "threads", wz_held_waits))]
+// task beside the program's calls and a blocking send that waits for its room with nothing held
+// runs them: one that takes faces past the dial role's (each face's send place apart, or every
+// face under the session's one lock) and one that dials alone. A build whose every send ends in
+// its call waits for room under the send lock, which `tests::ends_in_the_call` holds.
+#[cfg(all(feature = "threads", wz_held_waits, not(wz_in_place)))]
 mod stalled_link {
     use std::cell::RefCell;
     #[cfg(feature = "listen")]
@@ -1450,8 +1451,8 @@ mod stalled_link {
 
         /// The retry the publishes state: three further passes, a millisecond apart.
         const RETRY: AdmissionRetry = AdmissionRetry {
-            attempts: 3,
-            delay_ms: 1,
+            attempts: core::num::NonZeroU32::new(3).unwrap(),
+            delay_us: 1_000,
         };
 
         /// A blocking publish that states [`RETRY`].
@@ -1564,8 +1565,8 @@ mod stalled_link {
 
         /// A retried publish on a link that takes nothing more pauses once for each further
         /// pass its retry allows, offers the frame again after each, and ends having reached no
-        /// face, with success and the session open, where a blocking publish without a retry
-        /// would wait out its bound and close it. The stream takes the first frame or owes it, so
+        /// face, told so (`FanoutError::RetrySpent`) and the session open, where a blocking
+        /// publish without a retry would wait out its bound and close it. The stream takes the first frame or owes it, so
         /// the publishes are made until one finds no room ([`FILL_AT_MOST`]) (CONTROL: one does).
         /// Turned red by a retry that waits for room (`Session::put_on_faces` not passing the
         /// faces by `Session::retry_on_faces`), one that stops before its passes are spent, or
@@ -1590,18 +1591,87 @@ mod stalled_link {
                     found_full.expect("CONTROL: a retried publish found the link full");
                 assert_eq!(
                     answer,
-                    Ok(0),
-                    "a retry that found no room succeeds, reaching none"
+                    Err(FanoutError::RetrySpent),
+                    "a retry that found no room on any pass reached none"
                 );
                 assert_eq!(
                     paused,
-                    usize::from(RETRY.attempts),
+                    RETRY.attempts.get() as usize,
                     "a pause for each further pass"
                 );
                 assert!(
                     !SessionDrive::is_closed(&*publisher),
                     "a retried publish closed the session"
                 );
+            });
+        }
+
+        /// A retried publish that no link had room for on any pass goes to the session's own
+        /// subscribers as one no link is up for does, and is answered as sent where one of them
+        /// took it: it was told unsent only where nothing took it, which the publishes that reach
+        /// the peers alone are (CONTROL). Turned red by a put that ends at its links' answer, which
+        /// hands the subscriber none, or one told unsent after a subscriber took it, which its
+        /// caller sends again.
+        #[cfg(feature = "local-subscriber")]
+        #[test]
+        fn a_retried_publish_no_link_took_is_sent_where_a_subscriber_of_the_session_took_it() {
+            use std::sync::atomic::AtomicUsize;
+            use std::sync::Arc;
+            use wz_capi_port::{EntityOrder, SubscriberSink};
+            use wz_session_core::policy::LocalSubscriber;
+            use wz_session_core::sink::SampleRef;
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+                let config = CoopConfig {
+                    zid: config_zid(0xb8),
+                    tx_queue: stalling(zenohs()),
+                    endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+                    ..sim.config()
+                };
+                let mut policy = crate::engine::resolve_policy(&config);
+                policy
+                    .select_publisher_admission_retry(PublisherAdmissionRetry::On)
+                    .expect("the test build's domain holds every value");
+                policy
+                    .select_local_subscriber(LocalSubscriber::On)
+                    .expect("the test build's domain holds every value");
+                let publisher = sim
+                    .open_ip_keyed(SESSION_HOST, config, policy, OpenKeyIds::none())
+                    .expect("the session opens");
+                sim.rest(&publisher);
+                let heard = Arc::new(AtomicUsize::new(0));
+                let count = Arc::clone(&heard);
+                publisher
+                    .declare_entity_on_wire(
+                        "demo/retry",
+                        WireKey::literal(),
+                        None,
+                        EntityOrder::subscriber(
+                            Locality::Any,
+                            SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                                count.fetch_add(1, Ordering::SeqCst);
+                            }),
+                        ),
+                    )
+                    .expect("the session declares the subscriber");
+                sim.rest(&publisher);
+                sim.withhold_room(STAND_IN_AT);
+                let full = (0..FILL_AT_MOST).any(|_| {
+                    let (answer, paused) = put(&publisher, b"fill");
+                    assert_eq!(
+                        answer.is_err(),
+                        paused > 0,
+                        "a put to the peers alone is told unsent where its retry was spent"
+                    );
+                    paused > 0
+                });
+                assert!(full, "CONTROL: a retried publish found the link full");
+                assert_eq!(heard.load(Ordering::SeqCst), 0, "CONTROL: none was its own");
+                let (answer, paused) =
+                    publish_retried(&publisher, &retried().with_locality(Locality::Any), b"own");
+                assert_eq!((answer, paused), (Ok(1), RETRY.attempts.get() as usize));
+                assert_eq!(heard.load(Ordering::SeqCst), 1, "handed over once");
             });
         }
 
@@ -1645,7 +1715,7 @@ mod stalled_link {
                 }
                 assert_eq!(
                     paused.last(),
-                    Some(&usize::from(RETRY.attempts)),
+                    Some(&(RETRY.attempts.get() as usize)),
                     "the full face is offered the put on each further pass: {paused:?}"
                 );
                 sim.turn();
@@ -1731,7 +1801,7 @@ mod stalled_link {
                 };
                 assert_eq!(
                     limited(b"first"),
-                    (Ok(0), usize::from(RETRY.attempts)),
+                    (Err(FanoutError::RetrySpent), RETRY.attempts.get() as usize),
                     "a pause for each further pass"
                 );
                 assert_eq!(
@@ -1793,7 +1863,7 @@ mod stalled_link {
         }
 
         /// A retried delete on a link that takes nothing more pauses for each further pass and
-        /// ends with success and the session open, as a retried put does. A build that counts its
+        /// ends told unsent and the session open, as a retried put does. A build that counts its
         /// publications (`transport-stats`) writes a delete only as the owned message, which is
         /// offered without waiting as the lent one is. Turned red by an owned message sent as the
         /// put's own send, which waits for room and closes the session
@@ -1820,10 +1890,14 @@ mod stalled_link {
                 }
                 let (answer, paused) =
                     found_full.expect("CONTROL: a retried delete found the link full");
-                assert_eq!(answer, Ok(0), "a retry that found no room succeeds");
+                assert_eq!(
+                    answer,
+                    Err(FanoutError::RetrySpent),
+                    "a retry that found no room on any pass reached none"
+                );
                 assert_eq!(
                     paused,
-                    usize::from(RETRY.attempts),
+                    RETRY.attempts.get() as usize,
                     "a pause for each further pass"
                 );
                 assert!(
@@ -1873,6 +1947,14 @@ mod stalled_link {
         /// `multi-route-atomic-tx` is on and whose blocking publish that finds no room closes the
         /// session (`stalling`).
         fn publisher(sim: &Sim) -> EngineHold<IpEngine> {
+            publisher_under(sim, |_| {})
+        }
+
+        /// [`publisher`] under a policy `select` chose more of.
+        fn publisher_under(
+            sim: &Sim,
+            select: impl FnOnce(&mut wz_session_core::policy::SessionPolicy),
+        ) -> EngineHold<IpEngine> {
             let config = CoopConfig {
                 zid: config_zid(0xb9),
                 tx_queue: stalling(zenohs()),
@@ -1883,6 +1965,7 @@ mod stalled_link {
             policy
                 .select_multi_route_atomic_tx(MultiRouteAtomicTx::On)
                 .expect("the test build's domain holds every value");
+            select(&mut policy);
             let publisher = sim
                 .open_ip_keyed(SESSION_HOST, config, policy, OpenKeyIds::none())
                 .expect("the session opens");
@@ -1934,6 +2017,48 @@ mod stalled_link {
                 sim.steps_until_closed(
                     &publisher,
                     "CONTROL: a blocking publish on the full link to close the session",
+                );
+            });
+        }
+
+        /// An all-or-none publish that states a retry too and whose one face is short of room on
+        /// every pass is told unsent, where the same publish stating none is answered as dropped
+        /// (CONTROL). Turned red by the form answering both alike (`atomic::unsent`).
+        #[cfg(feature = "admission-retry")]
+        #[test]
+        fn an_all_or_none_publish_is_told_its_retry_is_spent() {
+            use wz_capi_port::FanoutError;
+            use wz_session_core::admission_retry::AdmissionRetry;
+            use wz_session_core::policy::PublisherAdmissionRetry;
+
+            let atomic = publish(CongestionControl::Block).with_atomic_tx();
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+                let publisher = publisher_under(&sim, |policy| {
+                    policy
+                        .select_publisher_admission_retry(PublisherAdmissionRetry::On)
+                        .expect("the test build's domain holds every value");
+                });
+                sim.withhold_room(STAND_IN_AT);
+                let put = |options: &wz_session_core::publish_options::PublishOptions<'_>| {
+                    publisher.publish_on_wire_all(
+                        "demo/atomic",
+                        &WireKey::literal(),
+                        b"all-or-none",
+                        options,
+                    )
+                };
+                for _ in 0..=FILL_AT_MOST {
+                    assert_eq!(put(&atomic), Ok(0), "CONTROL: dropped, as a put is");
+                }
+                let retried = atomic
+                    .clone()
+                    .with_admission_retry(AdmissionRetry::new(2, 0).expect("a further pass"));
+                assert_eq!(put(&retried), Err(FanoutError::RetrySpent));
+                assert!(
+                    !SessionDrive::is_closed(&*publisher),
+                    "a spent retry closed the session"
                 );
             });
         }
@@ -2926,6 +3051,14 @@ mod stalled_link {
             let (from, held_back) = (passes(), put());
             next_pass_or_end(&publisher, &held_back, from, bound);
             let passed_over = passes() > from;
+            // Passed over, it has yet to stand in the line, and one that stands once the send
+            // ahead has gone serves its own generation, with the sleeper stood in it below.
+            while !held_back.is_finished()
+                && counted_line(&publisher) != (1, 1)
+                && std::time::Instant::now() < bound
+            {
+                std::thread::yield_now();
+            }
             let asleep = publisher.waits_in_line(0);
             drop(ahead);
             assert_eq!(held_back.join().expect("it ends"), Ok(0));

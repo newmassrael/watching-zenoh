@@ -226,7 +226,7 @@ impl CacheIn {
     pub fn keep(
         &self,
         room: CacheRoom,
-        body: SampleBody<'_>,
+        body: &SampleBody<'_>,
         source_info: Option<&SourceInfo>,
         timestamp: &TimestampHint,
     ) {
@@ -274,10 +274,9 @@ impl CacheIn {
             .with_table(|table| self.rows.retract(table));
     }
 
-    /// Retract a cache alone in its memory, and let the memory's chunks go
-    /// ([`CacheMemory::let_go`]): what its publisher does before its program takes the bytes back.
-    pub fn let_go(self) {
-        self.retract();
+    /// Let the chunks of the memory go ([`CacheMemory::let_go`]), the cache alone in it retracted
+    /// ([`Self::retract`]): what its publisher does before its program takes the bytes back.
+    pub fn let_memory_go(self) {
         self.memory.get().let_go();
     }
 }

@@ -61,10 +61,12 @@ use alloc::vec::Vec;
 use wz_session_core::text_out::{show, PieceOut, Pieces};
 use wz_session_core::{put_pieces, sentence};
 
+use wz_app_schema::e2e_values::no_field;
+
 use crate::e2e_crc::Digest;
 use crate::e2e_frame::{
-    build_template, check_template, crc_over, feed, frame_size, lead_fits, no_field, read_be,
-    window, window_mut, write_be, BuildError, Values,
+    build_template, check_template, crc_over, feed, frame_size, lead_fits, read_be, window,
+    window_mut, write_be, BuildError, Values,
 };
 use crate::e2e_profile::{Cover, Field, Profile};
 
@@ -304,6 +306,8 @@ pub struct Protected {
 /// What a sender refuses of its options and of the counter in its values before its header is
 /// judged, and what the header is written from: the counter's field, the counter's largest value,
 /// and the values with the counter at 0.
+// Out of line: a sender made and one only judged are read by one body.
+#[inline(never)]
 fn header_values(
     profile: &Profile,
     values: Values,
@@ -314,7 +318,7 @@ fn header_values(
     }
     let counter_field = profile.counter().field;
     let Some(field) = profile.fields().get(counter_field) else {
-        return Err(SendError::Build(no_field(counter_field)));
+        return Err(SendError::Build(no_field(counter_field).into()));
     };
     if values.states(&field.name) {
         return Err(SendError::CounterStated {

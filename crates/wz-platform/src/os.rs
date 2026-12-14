@@ -52,7 +52,7 @@
 //! int   wz_os_thread_spawn(void (*entry)(void *), void *arg, uintptr_t *id);  /* 0 on success */
 //! int   wz_os_thread_join(uintptr_t id);       /* waits for it to end, then frees it */
 //! int   wz_os_thread_is_finished(uintptr_t id); /* 1 once it has ended, without waiting */
-//! void  wz_os_sleep_ms(uint32_t ms);
+//! void  wz_os_sleep_ms(uint32_t ms);           /* 0 lets another ready thread run, as a yield */
 //! ```
 
 pub use system::*;
@@ -327,6 +327,14 @@ mod kernel {
     pub fn sleep_ms(ms: u64) {
         // SAFETY: the image's contract (module doc).
         unsafe { wz_os_sleep_ms(u32::try_from(ms).unwrap_or(u32::MAX)) }
+    }
+
+    /// Pause the calling thread `us` microseconds before it tries again what another may make room
+    /// for: zero lets another ready thread run, and a part of a millisecond is rounded up to one,
+    /// the finest an image's kernel is asked to sleep.
+    pub fn pause_us(us: u32) {
+        // SAFETY: the image's contract (module doc).
+        unsafe { wz_os_sleep_ms(us.div_ceil(1_000)) }
     }
 
     /// How many CPUs the calling thread may run on: `None`, as the image's functions tell none,
@@ -672,6 +680,10 @@ mod sys {
     pub fn sleep_ms(ms: u64) {
         wz_host_sync::sleep_ms(ms);
     }
+
+    /// Pause the calling thread `us` microseconds before it tries again what another may make room
+    /// for, zero letting another thread run (`wz_host_sync::pause_us`).
+    pub use wz_host_sync::pause_us;
 
     /// How many CPUs the calling thread may run on, which the threads it starts inherit
     /// (`wz_host_sync::cpus_allowed`): `None` where the host tells none.

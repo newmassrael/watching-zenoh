@@ -937,40 +937,12 @@ mod door_reads;
 // The structs the doors write into memory the program sized: each starts with its size. Every
 // build has one such door, `zext_version_info`.
 mod sized;
-// The structs the doors read from memory the program sized: each starts with its size.
+// The structs the doors read from memory the program sized: each starts with its size. Which
+// features have such a door is the build script's to say (`READS_SIZED`).
 #[cfg(any(
-    feature = "advanced",
-    feature = "app-transport",
-    feature = "publication-options",
-    feature = "publisher-settings",
-    feature = "entity-settings",
-    feature = "key-set-closed",
-    feature = "log-sink",
-    feature = "placed-channels",
-    feature = "link-settings",
-    feature = "session-groups",
-    feature = "time-base",
-    feature = "entropy-source",
-    feature = "segment-sender",
     feature = "publish-retry",
-    feature = "get-options",
-    feature = "get-to-peer",
-    feature = "switch-doors",
-    feature = "remote-declaration-watch",
-    feature = "declarations-synced-event",
-    feature = "open-declared",
-    all(
-        not(wz_additional_apart),
-        any(
-            feature = "e2e-sender",
-            feature = "e2e-receiver",
-            feature = "instance-key",
-            feature = "message-payload",
-            feature = "replay-cache",
-            feature = "transfer-endpoint"
-        )
-    ),
-    feature = "memory-provider"
+    wz_reads_sized,
+    all(not(wz_additional_apart), wz_additional_reads_sized)
 ))]
 mod sized_in;
 // The options structs of the doors: the defaults written into one the program sized.

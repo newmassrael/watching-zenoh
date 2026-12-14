@@ -3,19 +3,18 @@
 
 //! What the engine asks of a session's publishers gated by their history (`link-history-gate`): the
 //! gates and their rule are [`wz_session_core::link_gate::publishers`]'s, kept in its table beside
-//! the write filters', and here are the engine's answers of which faces reach a node, which entity
-//! a callback runs for and what a call of the port meets. A filter's row, the plan its bare puts
-//! are sent from and every face's record are the same with the feature as without it.
+//! the write filters', and here are the engine's answers of which entity a callback runs for and
+//! what a call of the port meets. A link is numbered by its generation, under which its queries are
+//! answered. A filter's row, the plan its bare puts are sent from and every face's record are the
+//! same with the feature as without it.
 
 use core::num::NonZeroU32;
 use core::sync::atomic::Ordering;
 
 use wz_capi_port::{EntityRow, FilterId, Refusal, StatementNotHonoured};
-use wz_runtime_coop::faces::FacePlaces;
 pub(super) use wz_session_core::link_gate::publishers::GatedBy;
 use wz_session_core::link_gate::publishers::{self, GateRefused, HistoryHold};
 use wz_session_core::session_tables::{DeclaredRow, DeclaredTable, WriteFilterHandle};
-use wz_session_core::session_zid::SessionZid;
 
 use super::query::QueryableCall;
 use super::{row_of, tables, ClockSource, CoopLinks, EngineCallbacks, EngineState, Session};
@@ -34,26 +33,6 @@ const CLOSED_LINKS: usize = if crate::arena::MAX_FACE_SETS < wz_session_core::ca
 /// and one publisher more is refused as a full table.
 pub(super) type PublisherGates =
     publishers::PublisherGates<{ wz_session_core::caps::MAX_GATED_PUBLISHERS }, CLOSED_LINKS>;
-
-/// Face place `at`, whose link reached `peer`, is losing it: where no other face's link reaches
-/// that node, its gates are let go of.
-pub(super) fn link_down<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
-    core: &mut EngineState<L, C, Abi>,
-    at: usize,
-    peer: &SessionZid,
-) {
-    let another = core.faces.placed().any(|(other, place)| {
-        other != at
-            && place
-                .face
-                .facts(place.row)
-                .and_then(|facts| facts.peer.as_ref())
-                == Some(peer)
-    });
-    if !another {
-        core.engine.history_gates.link_down(peer);
-    }
-}
 
 /// The entity `row` names is going: where it is a queryable that opens a publisher's gates,
 /// they open by the wait alone from here.
@@ -114,31 +93,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// A callback of the queryable `call` was begun on begins for a query that came over the link
-    /// of `generation` at face place `at`: where it is a gated publisher's history and that link's
-    /// gate is closed, the gate is held closed until it returns ([`Self::history_returned`]).
-    /// No lock is taken while no publisher of the session was ever gated.
+    /// of `generation`: where it is a gated publisher's history and that link's gate is closed, the
+    /// gate is held closed until it returns ([`Self::history_returned`]). No lock is taken while no
+    /// publisher of the session was ever gated.
     pub(super) fn history_began(
         &self,
         call: &QueryableCall<Abi>,
-        at: Option<usize>,
         generation: u64,
     ) -> Option<HistoryHold> {
         if !self.gated_once.load(Ordering::Acquire) {
             return None;
         }
-        let (cache, at) = (call.queryable_id()?, at?);
+        let cache = call.queryable_id()?;
         let mut core = self.live()?;
         let core = &mut core.0;
-        let peer = core
-            .faces
-            .place(at)
-            .and_then(|place| place.face.up.facts.get())
-            .filter(|facts| facts.generation == generation)
-            .and_then(|facts| facts.peer)?;
         let now_us = core.engine.now_us();
         core.engine
             .history_gates
-            .history_began(cache, &peer, now_us)
+            .history_began(cache, generation, now_us)
     }
 
     /// The callback `hold` was taken for returned: its link's gate opens.

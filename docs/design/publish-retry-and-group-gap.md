@@ -23,8 +23,8 @@ A retry is the `retry` member of each write's options (`docs/design/zext-convent
 /* A bounded retry of a write that no link has room for (policy
  * publisher-admission-retry): a bundle, with no struct_size of its own. */
 typedef struct zext_retry_t {
-  uint32_t attempts;  /* further passes after the first, 1..255 */
-  uint32_t delay_ms;  /* wait before each further pass, 1..65535 */
+  uint32_t attempts;  /* further passes after the first; 0 for no retry */
+  uint32_t delay_us;  /* the wait before each further pass, in microseconds */
 } zext_retry_t;
 
 /* in zext_put_options_t, zext_delete_options_t, zext_publisher_put_options_t
@@ -35,21 +35,48 @@ typedef struct zext_retry_t {
 - **The bundle** has no `struct_size`: the options struct that carries it is the sized one
   (`crates/wz-capi-pico/src/sized_in.rs`), and a member added later is a member of that struct.
   No padding: two `uint32_t` on every target.
-- **An all-zero `retry` states no retry**, and so do NULL options; the call is then its upstream
-  twin's (`z_put`, `z_delete`), as a set of no slot is for the links. A half-set retry (one
-  member zero) is `Z_EINVAL`.
+- **A `retry` of no attempts states no retry**, whatever its delay, and so do NULL options; the
+  call is then its upstream twin's (`z_put`, `z_delete`), as a set of no slot is for the links.
+- **Each member is taken whole**, so nothing of a stated retry is refused for its value. The wait
+  is the program's in microseconds (`wz_platform::os::pause_us`): a host sleeps at least that
+  long, on Windows below a millisecond by a high-resolution timer made for the sleep, since
+  `Sleep` counts milliseconds; a platform whose own sleep counts milliseconds rounds up. A delay
+  of none gives the processor up once and offers the frame again at once. No bound is made of the
+  count and the delay together: the program that states both states how long its put may take.
+- **A wait ends as late as the host's timer does.** Linux adds the calling thread's timer slack,
+  50 us unless the program set another (`prctl(2)` @ `PR_SET_TIMERSLACK`; none for a thread of a
+  real-time class), and the thread's wake. The thread is the program's, so the library leaves its
+  slack as it finds it: a program that wants a shorter wait sets it on the threads it publishes
+  from. 101 pauses each on one Linux host at the default slack
+  (`wz-host-sync`'s test `a_pause_is_as_long_as_it_asks`, which prints them):
+
+  | Asked | Shortest | Median |
+  |---|---|---|
+  | 0 us (a yield) | | 0.15 us |
+  | 1 us | 10.97 us | 52.5 us |
+  | 100 us | 109 us | 151 us |
+  | 999 us | 1,003 us | 1,051 us |
+  | 1,000 us | 1,005 us | 1,052 us |
+
+  Windows is not measured: that its wait below a millisecond is the timer's and not `Sleep`'s is
+  read from the code alone, and the same test prints the reading there once it runs on a host.
 - **The doors** are `zext_put`, `zext_delete`, `zext_publisher_put` and `zext_publisher_delete`,
   in a build with publish-retry or publication-options (and switch-doors for `zext_put`); a
   retry stated in a build without publish-retry is `ZEXT_ERR_UNSUPPORTED`, nothing sent.
 - **The order of the refusals** is the links' (`crates/wz-capi-pico/src/link_sets.rs`): the
-  value first, whatever the session (the options' size rule; `attempts` or `delay_ms` 0 or past
-  its range `Z_EINVAL`); then a NULL session `Z_ERR_NULL`; then the session's own
+  value first, whatever the session (the options' size rule); then a NULL session `Z_ERR_NULL`; then the session's own
   `publisher-admission-retry`, as its open resolved it, off `ZEXT_ERR_POLICY_OFF`; then an engine
   that cannot carry the retry out `ZEXT_ERR_UNSUPPORTED`. The payload and the options' moved
   values are consumed on every path, as `z_put` consumes them, and a refusal sends nothing.
-- **The answer** of a retry that found no room on any pass is `Z_OK`, as the tokio engine's
-  publish answers `Ok(0)` and as zenoh answers a congestion drop: the retry bounds the wait, it
-  does not turn a drop into an error.
+- **The answer** of a write that states a retry and that nothing took, no link having had room on
+  any pass, is `ZEXT_ERR_BUSY` (`FanoutError::RetrySpent` from either engine), the session and its
+  links as they were: the program asked for the frame to be offered again and is told it was not
+  taken. Where another link, a group or a subscriber of the session took it the answer is `Z_OK`,
+  as a drop on one link of several is, and a write that states no retry is told nothing of a
+  congestion drop, as zenoh-pico's is not. The doors whose contract is zenoh's answer as before:
+  `wz-zenoh`'s publish is `Ok`, and `wz_capi_c_publish` `Z_OK`.
+- **The write's congestion control does not limit it**: a retry stated on a droppable write is
+  carried out, the frame dropped on a link only after its last pass.
 - **A declared publisher** states a retry per put, as a session's put does, in the options of
   its own two doors: the publisher in the session's place in the order above (`Z_ERR_NULL` for a NULL
   publisher, `Z_ERR_SESSION_CLOSED` for one undeclared or dropped, as zenoh-pico's own put).
@@ -83,7 +110,7 @@ the decision kept in `wz_session_core::admission_retry` so both engines read one
   offered the owned message, again at the probe stage
   (`SessionLinkActions::try_send_network_message_qos`), built again on each pass. A chain of
   fragments longer than the link's queue is refused on that link (section 2).
-- Each face is retried on its own. When some face had no room, the publisher waits `delay_ms`
+- Each face is retried on its own. When some face had no room, the publisher waits `delay_us`
   with nothing of the session held and has every link write what it owes under a take of the
   session. It then offers the frame again to the faces that had no room and to no other.
   - A face that took the frame is not offered it again, so none gets it twice.
@@ -92,7 +119,8 @@ the decision kept in `wz_session_core::admission_retry` so both engines read one
     (`zenoh/src/net/routing/dispatcher/pubsub.rs` @
     `if dst_face.primitives.send_push(msg, reliability) {`).
   - After `attempts` further passes, a face that still had no room is not sent the frame. The
-    answer is `Ok` and the session stays open.
+    answer is `Ok` where something took it and `RetrySpent` where nothing did, and the session
+    stays open.
   - An earlier form of this rule ended the publish once any face took the frame, so that the
     frame would not go twice to that face. The pass after the first already reaches the faces
     that had no room alone, so that coupling only made one face's congestion decide another's.
@@ -155,7 +183,7 @@ cooperative engines. The dispatcher's SN gate already tells a forward jump from 
 
 ## 5. A gap on a unicast link
 
-`drive::refuse_by_sn` ends a link whose reliable channel jumped, under the same policy, and the
+`drive::refuse_frame` ends a link whose reliable channel jumped, under the same policy, and the
 cooperative engine redials a link it dialled. TCP does not jump, so the measured scenario on TCP
 (S3) is unchanged; a datagram link reaches the gate.
 

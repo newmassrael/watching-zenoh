@@ -54,7 +54,7 @@ use wz_session_core::wire_dialect::WireDialect;
 use wz_session_core::WhatAmI;
 
 #[cfg(all(feature = "listen", feature = "connectivity"))]
-use super::reader_room::departure_causes;
+use super::sim::departure_causes;
 use super::sim::{each_seed, room_again, IpEngine, Sim, StandIn, STAND_IN_AT};
 use super::{config_zid, CatchAll, ROUTER_ZID};
 use crate::{CoopConfig, EngineHold};
@@ -647,6 +647,57 @@ fn a_cut_stream_to_one_peer_tears_no_frame_on_it_and_holds_no_put_from_the_other
             "a peer's session ended"
         );
         assert_eq!(publisher.faces_up(), 2, "a face is down");
+    });
+}
+
+/// A session with two peer faces that closes while the stream of one holds part of a put's frame
+/// tells each peer its end: the cut face's peer hears the put whole and reads the Close behind it,
+/// and the other face's peer hears the same, whichever lock a send to a face is made under. CONTROL:
+/// one write was cut, longer than what the stream took. Turned red by a close of one face that
+/// waits for another's, or by a link of one record (`RING_RECORDS`) that keeps no Close for it
+/// (`StreamFlow::write_kept_close`).
+#[cfg(all(feature = "listen", feature = "close-tells-peers"))]
+#[test]
+fn a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame() {
+    each_seed(|seed| {
+        for cut in CUTS {
+            let sim = Sim::new(seed);
+            let cut_peer = stand_in(&sim, STAND_IN_AT, ROUTER_ZID);
+            let free_peer = stand_in(&sim, SECOND_AT, 0xc8);
+            let publisher = publisher_in(&sim, WireDialect::Zenoh);
+            publisher
+                .attach_face(&format!("tcp/{SECOND_AT}"))
+                .expect("the second peer is dialled");
+            sim.steps_until(&publisher, 0, "both faces to be up", || {
+                publisher.faces_up() == 2
+            });
+            sim.rest(&publisher);
+            sim.cut_the_next_write(STAND_IN_AT, cut);
+            let last = payload(9, 0, PAYLOAD);
+            publisher
+                .publish_on_wire_all(
+                    KEY,
+                    &WireKey::literal(),
+                    &last,
+                    &put(CongestionControl::Block),
+                )
+                .expect("the put before the close is sent");
+            sim.beside_withheld_room(|| room_again(STAND_IN_AT));
+            SessionDrive::close(&*publisher);
+            assert_one_write_cut(&sim, cut);
+            sim.turns_to_rest();
+            for (peer, which) in [(&cut_peer, "cut"), (&free_peer, "other")] {
+                assert_heard(
+                    &heard(peer),
+                    std::slice::from_ref(&last),
+                    &format!("(cut {cut}) the {which} face's peer hears the put whole"),
+                );
+                assert!(
+                    peer.read_a_close(),
+                    "(cut {cut}) the {which} face's peer read no Close"
+                );
+            }
+        }
     });
 }
 
