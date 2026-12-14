@@ -20834,30 +20834,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.release_routed(rid, release);
             return;
         }
-        // Let go of the hold under the session's lock, the place the query came by read before,
-        // as the last hold takes the row with it; or, with `keep`, leaves it owing its Final until
-        // the link took it, by the table's one body for a turn's end (`FinalHolds::let_go`). A turn
-        // of a kept query holds nothing of the table and lets go of nothing there.
-        let kept = match release {
-            #[cfg(any(feature = "local-queryable", feature = "router"))]
-            query::Release::Hold => Some(false),
-            query::Release::Kept => Some(true),
-            query::Release::Turn => None,
-        };
-        let due = |keep: bool| {
-            self.plane.with_holds(|holds| {
-                let at = holds.place_of(generation, rid);
-                let due = kept.and_then(|kept| holds.let_go(generation, rid, kept, keep));
-                (at, due)
-            })
-        };
         // The session's own get is answered to its pending entry, which is the registry's.
         #[cfg(feature = "local-queryable")]
         if generation == query::LOCAL_QUERY {
             // The Final may have ended its get, which this release hands out once the lock is
             // let go of.
             let Some(ended) = self.live_or_unreleased(|core| {
-                due(false).1?;
+                self.end_hold(generation, rid, release, false).1?;
                 core.hand().end_local_leg(rid);
                 self.ended_gets(core)
             }) else {
@@ -20867,26 +20850,54 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         }
         #[cfg(wz_owes_answers)]
-        self.end_answer(generation, replies, due);
+        self.end_answer(generation, rid, release, replies);
         #[cfg(not(wz_owes_answers))]
-        self.end_answer(generation, rid, replies, || due(false));
+        self.end_answer(generation, rid, replies, || {
+            self.end_hold(generation, rid, release, false)
+        });
         #[cfg(test)]
         if replies {
             self.takes.held_answers.fetch_add(1, Ordering::Relaxed);
         }
     }
 
-    /// The end of one turn of an answer on the place its query came by (`Self::answer`), `due`
-    /// letting go of the turn's hold and reading what the Final owes: the place the query came by
-    /// and, where this was the last hold, its Final, left in its row until the link took it where
-    /// it is asked to keep it.
+    /// Let go of the hold `release` names on the query `rid` of `generation`, under the session's
+    /// lock: the place the query came by, read before, as the last hold takes the row with it, and,
+    /// where this was the last hold, the QoS of its Final. With `keep` the row stays, owing its
+    /// Final until the link took it, by the table's one body for a turn's end
+    /// (`FinalHolds::end_turn`). A turn of a kept query holds nothing of the table and lets go of
+    /// nothing there.
+    #[cfg(feature = "queryable")]
+    #[inline(never)]
+    fn end_hold(
+        &self,
+        generation: u64,
+        rid: wz_session_core::wire_id::RequestId,
+        release: query::Release,
+        keep: bool,
+    ) -> (Option<usize>, Option<wz_session_core::sample::QosLevel>) {
+        let kept = match release {
+            #[cfg(any(feature = "local-queryable", feature = "router"))]
+            query::Release::Hold => Some(false),
+            query::Release::Kept => Some(true),
+            query::Release::Turn => None,
+        };
+        self.plane
+            .with_holds(|holds| holds.end_turn(generation, rid, kept, keep))
+    }
+
+    /// The end of one turn of an answer on the place its query came by (`Self::answer`): the turn's
+    /// hold is let go of (`Self::end_hold`), and a Final this leaves due stays in its row until the
+    /// link took it.
     #[cfg(wz_owes_answers)]
     fn end_answer(
         &self,
         generation: u64,
+        rid: wz_session_core::wire_id::RequestId,
+        release: query::Release,
         replies: bool,
-        due: impl Fn(bool) -> (Option<usize>, Option<wz_session_core::sample::QosLevel>),
     ) {
+        let due = |keep: bool| self.end_hold(generation, rid, release, keep);
         // The Final joins the frame the turn's replies were held in, and the hold the turn raised is
         // let go of after it, so the replies and the Final leave in one send: the operation's own
         // message, written to the query's face. Whether the Final is owed, and the place it goes
