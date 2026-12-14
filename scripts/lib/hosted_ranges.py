@@ -899,7 +899,7 @@ def digests_for(unit: str, tip: str) -> Callable[[str], str | None]:
     import postsubmit  # noqa: PLC0415
 
     try:
-        reader = postsubmit.Digests(ROOT, ledger.LaneDigest(ROOT), unit, tip)
+        reader = postsubmit.Digests(ROOT, postsubmit.LaneReader(ROOT), unit, tip)
     except (ledger.LedgerError, subprocess.CalledProcessError) as err:
         print(f"hosted-ranges: no digest of {unit} at {tip[:12]} ({err}); every commit is a candidate",
               file=sys.stderr)

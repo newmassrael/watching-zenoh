@@ -967,6 +967,12 @@ initial-sn-compact = []
 # in place of the derived one (`docs/design/zext-link-settings.md`). Without it no statement is
 # held and every link opens as the session's.
 link-settings = ["alloc", "codec-open-body"]
+# The times one link states apart from the session's, in the same statement
+# (`docs/design/link-paths.md`, section 3): how long a send waits for its room, the waits between
+# two tries of its endpoint, the bounds of its handshake's two exchanges, how long the open waits
+# for its first link, and the keep-alives a group sends in a lease. Without it a statement has none
+# of them and each is the session's.
+link-times = ["link-settings"]
 # SHA-256 compiled small: `sha2`'s rolled software compression (`force-soft-compact`) in place of
 # its unrolled one and of the SHA-NI form it picks at run time. What hashes here is the acceptor's
 # cookie MAC (`signing_key`), a few compressions a handshake and none on a frame after it, so the

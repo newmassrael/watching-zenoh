@@ -2029,7 +2029,7 @@ pub(crate) fn for_each_record<'f>(
 /// transport message of a batch (a second Frame header: the sender puts a message of the other
 /// reliability behind one) begins where the last record ends. The walk of a Frame stops there
 /// and leaves what follows to the reader of the batch.
-// Gated by its readers: the record walk (`walk_records`, a unicast session's or an allocator-free
+// Gated by its readers: the record walk (`pull::hand_records`, a unicast session's or an allocator-free
 // group's), and with an allocator the best-effort walk, which the heap profile's frame and the
 // dissector reach through it or beside it.
 #[cfg(all(
@@ -2071,20 +2071,20 @@ pub(crate) fn try_for_each_record<'f>(
     payload: &'f [u8],
     mut each: impl FnMut(WalkedRecord<'_, 'f>) -> Result<(), crate::parse_error::InboundParseError>,
 ) -> Result<usize, crate::parse_error::InboundParseError> {
-    try_for_each_record_while(
+    walk_each_record(
         rules,
         payload,
-        |one| each(one).map(|()| Handed::Next),
+        &mut each,
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
         &mut |_: &RecordClass<'_>| {},
         #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-        &mut (),
+        None,
     )
     .map(|(read, _)| read)
 }
 
-/// [`try_for_each_record`] whose consumer says of each record what becomes of it and whether it
-/// takes another ([`Handed`]). How far the walk read, and whether its consumer ended it, with
+/// [`try_for_each_record`] into a consumer that is also asked, before a record is read, whether it
+/// takes it ([`EachRecord::takes`]): how far the walk read, and whether its consumer ended it, with
 /// records of the payload still unread. What a receive path asks whose consumer may have no room
 /// for another record.
 ///
@@ -2093,6 +2093,9 @@ pub(crate) fn try_for_each_record<'f>(
 /// owned form, and so a lent record is counted as the same record walked owned is, and how a
 /// record is received does not depend on whether the build counts it. An owned record is not
 /// handed to `counted`: its consumer counts it from the owned message it is handed.
+///
+/// `ingress` is the session's namespace, asked of each record before it is lent: none for a walk
+/// whose every record is kept as it was sent.
 // Its test readers are the heap profile's (`record_walk_tests` and the chain tests), as
 // `try_for_each_record`'s are, so a test build with no allocator, or none of the kinds those tests
 // walk, has no reader of the walk, and every item the walk alone reads carries the same term.
@@ -2111,15 +2114,16 @@ pub(crate) fn try_for_each_record<'f>(
         wz_group_frames
     )
 ))]
-pub(crate) fn try_for_each_record_while<'f>(
+pub(crate) fn walk_each_record<'f>(
     rules: crate::ext_admit::ChainRules,
     payload: &'f [u8],
-    mut each: impl FnMut(WalkedRecord<'_, 'f>) -> Result<Handed, crate::parse_error::InboundParseError>,
+    each: &mut impl EachRecord<'f>,
     #[cfg(all(feature = "transport-stats", feature = "alloc"))] counted: &mut dyn FnMut(
         &RecordClass<'_>,
     ),
-    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-    ingress: &mut dyn crate::lent_ingress::LentIngress,
+    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))] ingress: Option<
+        &mut dyn crate::lent_ingress::LentIngress,
+    >,
 ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
     // The session's namespace is asked of each record before it is lent ([`Admitting`]), which
     // counts what the transport counted, the records the namespace drops among them. A build that
@@ -2136,12 +2140,12 @@ pub(crate) fn try_for_each_record_while<'f>(
     ))]
     {
         let mut admitting = Admitting {
-            each: &mut each,
+            each,
             ingress,
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
             counted,
         };
-        walk_records(rules, payload, &mut admitting)
+        pull::hand_records(rules, payload, &mut admitting)
     }
     // A record the walk lends is counted by its class, read off the record as it was decoded; an
     // owned record is counted by the consumer it is handed to.
@@ -2170,11 +2174,7 @@ pub(crate) fn try_for_each_record_while<'f>(
             )
         ))
     ))]
-    let mut each = |one: WalkedRecord<'_, 'f>| {
-        let handed = each(one);
-        count_handed(&handed, &one, counted);
-        handed
-    };
+    let each = &mut Counting { each, counted };
     #[cfg(not(all(
         any(feature = "routing-namespace", feature = "multicast-declarations"),
         any(
@@ -2185,7 +2185,95 @@ pub(crate) fn try_for_each_record_while<'f>(
             feature = "rx-control"
         )
     )))]
-    walk_records(rules, payload, &mut each)
+    pull::hand_records(rules, payload, each)
+}
+
+/// The consumer of a walk whose records the transport counts, in a build that asks no namespace of
+/// them ([`Admitting`] counts them in one that does).
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "transport-stats",
+    feature = "alloc",
+    any(
+        feature = "session-unicast",
+        wz_group_frames,
+        all(
+            test,
+            any(
+                all(feature = "codec-push", feature = "rx-push"),
+                feature = "rx-control"
+            )
+        )
+    ),
+    not(all(
+        any(feature = "routing-namespace", feature = "multicast-declarations"),
+        any(
+            all(feature = "codec-push", feature = "rx-push"),
+            feature = "codec-request",
+            all(feature = "codec-response", feature = "rx-response"),
+            all(feature = "codec-response-final", feature = "rx-response"),
+            feature = "rx-control"
+        )
+    ))
+))]
+struct Counting<'c, E> {
+    each: &'c mut E,
+    counted: &'c mut dyn FnMut(&RecordClass<'_>),
+}
+
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "transport-stats",
+    feature = "alloc",
+    any(
+        feature = "session-unicast",
+        wz_group_frames,
+        all(
+            test,
+            any(
+                all(feature = "codec-push", feature = "rx-push"),
+                feature = "rx-control"
+            )
+        )
+    ),
+    not(all(
+        any(feature = "routing-namespace", feature = "multicast-declarations"),
+        any(
+            all(feature = "codec-push", feature = "rx-push"),
+            feature = "codec-request",
+            all(feature = "codec-response", feature = "rx-response"),
+            all(feature = "codec-response-final", feature = "rx-response"),
+            feature = "rx-control"
+        )
+    ))
+))]
+impl<'f, E: EachRecord<'f>> EachRecord<'f> for Counting<'_, E> {
+    fn take_record(
+        &mut self,
+        one: WalkedRecord<'_, 'f>,
+    ) -> Result<(), crate::parse_error::InboundParseError> {
+        let handed = self.each.take_record(one);
+        count_handed(&one, self.counted);
+        handed
+    }
+
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    #[inline(always)]
+    fn sender(&self) -> Option<u64> {
+        self.each.sender()
+    }
+
+    fn takes(&mut self, follows: bool, request: bool) -> bool {
+        self.each.takes(follows, request)
+    }
 }
 
 /// The consumer of a walk on a session with a namespace: each record is offered to the namespace
@@ -2213,9 +2301,9 @@ pub(crate) fn try_for_each_record_while<'f>(
         feature = "rx-control"
     )
 ))]
-struct Admitting<'c, E> {
+struct Admitting<'c, 'i, E> {
     each: &'c mut E,
-    ingress: &'c mut dyn crate::lent_ingress::LentIngress,
+    ingress: Option<&'i mut dyn crate::lent_ingress::LentIngress>,
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]
     counted: &'c mut dyn FnMut(&RecordClass<'_>),
 }
@@ -2243,22 +2331,55 @@ struct Admitting<'c, E> {
         feature = "rx-control"
     )
 ))]
-impl<'f, E> EachRecord<'f> for Admitting<'_, E>
-where
-    E: FnMut(WalkedRecord<'_, 'f>) -> Result<Handed, crate::parse_error::InboundParseError>,
-{
+impl<'f, E: EachRecord<'f>> EachRecord<'f> for Admitting<'_, '_, E> {
     fn take_record(
         &mut self,
         one: WalkedRecord<'_, 'f>,
-    ) -> Result<Handed, crate::parse_error::InboundParseError> {
-        let handed = (self.each)(one);
+    ) -> Result<(), crate::parse_error::InboundParseError> {
+        let handed = self.each.take_record(one);
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
-        count_handed(&handed, &one, self.counted);
+        count_handed(&one, self.counted);
         handed
     }
 
-    fn ingress(&mut self) -> Option<&mut dyn crate::lent_ingress::LentIngress> {
-        Some(&mut *self.ingress)
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    #[inline(always)]
+    fn sender(&self) -> Option<u64> {
+        self.each.sender()
+    }
+
+    fn takes(&mut self, follows: bool, request: bool) -> bool {
+        self.each.takes(follows, request)
+    }
+
+    fn take_known(&mut self, rest: &[u8]) -> usize {
+        self.each.take_known(rest)
+    }
+
+    fn asks_known(&mut self) -> bool {
+        self.each.asks_known()
+    }
+
+    fn read_alone(&mut self, wire: &[u8]) {
+        self.each.read_alone(wire);
+    }
+
+    fn admit(
+        &mut self,
+        ask: impl FnOnce(&mut dyn crate::lent_ingress::LentIngress) -> bool,
+    ) -> bool {
+        match &mut self.ingress {
+            Some(ingress) => ask(&mut **ingress),
+            None => true,
+        }
     }
 
     fn refuse_record(&mut self, one: WalkedRecord<'_, 'f>) {
@@ -2271,78 +2392,7 @@ where
     }
 }
 
-/// What the consumer of a record walk made of the record it was handed ([`EachRecord`]).
-#[cfg(all(
-    feature = "codec-frame",
-    any(
-        all(
-            test,
-            feature = "alloc",
-            any(
-                all(feature = "codec-push", feature = "rx-push"),
-                feature = "rx-control"
-            )
-        ),
-        feature = "session-unicast",
-        wz_group_frames
-    )
-))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Handed {
-    /// Taken: the walk hands the next.
-    Next,
-    // The two that end a walk are made by the driver's consumer of a walk
-    // (`driver_loop::walk_lent_payload`), which a build that tests the walks alone has none of.
-    /// Taken: the walk ends before the next.
-    #[cfg_attr(
-        not(any(
-            all(
-                feature = "codec-frame",
-                feature = "session-multicast",
-                feature = "codec-join",
-                feature = "codec-close",
-                feature = "storage-profile",
-                any(
-                    all(feature = "session-slot", not(feature = "alloc")),
-                    feature = "alloc"
-                )
-            ),
-            all(
-                feature = "codec-frame",
-                feature = "session-unicast",
-                feature = "storage-profile"
-            )
-        )),
-        allow(dead_code)
-    )]
-    Last,
-    /// Left unread: the walk ends before it, to hand it again on a later walk of the same bytes.
-    #[cfg_attr(
-        not(any(
-            all(
-                feature = "codec-frame",
-                feature = "session-multicast",
-                feature = "codec-join",
-                feature = "codec-close",
-                feature = "storage-profile",
-                any(
-                    all(feature = "session-slot", not(feature = "alloc")),
-                    feature = "alloc"
-                )
-            ),
-            all(
-                feature = "codec-frame",
-                feature = "session-unicast",
-                feature = "storage-profile"
-            )
-        )),
-        allow(dead_code)
-    )]
-    Left,
-}
-
-/// Count `one` with `counted`, by its class, unless its consumer left it unread (`handed`): the
-/// walk that hands it again counts it.
+/// Count `one`, a record handed, with `counted`, by its class.
 #[cfg(all(
     feature = "codec-frame",
     feature = "transport-stats",
@@ -2359,24 +2409,14 @@ pub(crate) enum Handed {
         wz_group_frames
     )
 ))]
-fn count_handed(
-    handed: &Result<Handed, crate::parse_error::InboundParseError>,
-    one: &WalkedRecord<'_, '_>,
-    counted: &mut dyn FnMut(&RecordClass<'_>),
-) {
-    if matches!(handed, Ok(Handed::Left)) {
-        return;
-    }
+fn count_handed(one: &WalkedRecord<'_, '_>, counted: &mut dyn FnMut(&RecordClass<'_>)) {
     if let Some(class) = RecordClass::of_lent(one) {
         counted(&class);
     }
 }
 
-/// What a record walk hands each record to, and what ends the walk: an answer other than
-/// [`Handed::Next`], or `Err`, which is the walk's answer. A trait
-/// of its own rather than `dyn FnMut`: a closure made a `dyn FnMut` has a `call_once` shim in
-/// its vtable beside `call_mut`, and the shim is a second copy of the closure's body. This
-/// trait's vtable holds the one method, so the consumer's body is compiled once.
+/// What a record walk hands each record to, and what ends the walk: a record not taken
+/// ([`Self::takes`]), or `Err`, which is the walk's answer.
 #[cfg(all(
     feature = "codec-frame",
     any(
@@ -2392,17 +2432,73 @@ fn count_handed(
         wz_group_frames
     )
 ))]
-trait EachRecord<'f> {
-    /// Take `one` or leave it, and say whether the walk hands another; an `Err` ends the walk after
-    /// it and is the walk's answer.
+pub(crate) trait EachRecord<'f> {
+    /// Take `one`; an `Err` ends the walk after it and is the walk's answer.
     fn take_record(
         &mut self,
         one: WalkedRecord<'_, 'f>,
-    ) -> Result<Handed, crate::parse_error::InboundParseError>;
+    ) -> Result<(), crate::parse_error::InboundParseError>;
 
-    /// The session's namespace, asked of each record before it is lent, which strips the record's
-    /// key in place or drops it: none for a consumer with no namespace, which keeps every record.
-    /// Asked only by the read of a record of some kind (`pull::lend_body`).
+    /// [`Self::take_record`] in a body of its own, the one every kind of record whose read does not
+    /// hold it is handed through (`pull::LentView::HANDED_IN_PLACE`): what a consumer does of a
+    /// record is larger than the read of one, so a read that holds it is a copy of it.
+    #[cfg(any(
+        all(feature = "codec-push", feature = "rx-push"),
+        feature = "codec-request",
+        all(feature = "codec-response", feature = "rx-response"),
+        all(feature = "codec-response-final", feature = "rx-response"),
+        feature = "rx-control"
+    ))]
+    #[inline(never)]
+    fn take_record_apart(
+        &mut self,
+        one: WalkedRecord<'_, 'f>,
+    ) -> Result<(), crate::parse_error::InboundParseError> {
+        self.take_record(one)
+    }
+
+    /// The tag of the member of a group that sent the records, which a Declare's id is read under
+    /// (`multicast_member_scope::scope`); `None` for a link's.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    fn sender(&self) -> Option<u64> {
+        None
+    }
+
+    /// Whether the consumer takes the record at the walk's front, which follows one the walk read
+    /// before it or not (`follows`), a Request or not (`request`): one it does not take stays unread where it lies, for
+    /// a later walk of the same bytes. Asked before the record is read, of each that follows
+    /// another and of each Request: of the first of any other kind a walk asks nothing.
+    fn takes(&mut self, _follows: bool, _request: bool) -> bool {
+        true
+    }
+
+    /// How many bytes of `rest`, the records not read yet, a Push at their front, the consumer
+    /// knows by their bytes and handed itself: none unless it says otherwise.
+    fn take_known(&mut self, _rest: &[u8]) -> usize {
+        0
+    }
+
+    /// Whether the consumer is told where the next Push lies once it is read ([`Self::read_alone`])
+    /// and asked again of those after it ([`Self::take_known`]): one that answers `false` is asked
+    /// nothing more of the payload.
+    fn asks_known(&mut self) -> bool {
+        false
+    }
+
+    /// The Push just handed is `wire` ([`Self::asks_known`]).
+    fn read_alone(&mut self, _wire: &[u8]) {}
+
+    /// Whether the record is kept: what `ask` answers of the session's namespace, which strips the
+    /// record's key in place or drops it, and `true` for a consumer with none. Asked only by the
+    /// read of a record of some kind (`pull::lend_view`).
     #[cfg(all(
         any(feature = "routing-namespace", feature = "multicast-declarations"),
         any(
@@ -2413,11 +2509,14 @@ trait EachRecord<'f> {
             feature = "rx-control"
         )
     ))]
-    fn ingress(&mut self) -> Option<&mut dyn crate::lent_ingress::LentIngress> {
-        None
+    fn admit(
+        &mut self,
+        _ask: impl FnOnce(&mut dyn crate::lent_ingress::LentIngress) -> bool,
+    ) -> bool {
+        true
     }
 
-    /// `one`, which the namespace dropped ([`Self::ingress`]): read, and handed to no reader.
+    /// `one`, which the namespace dropped ([`Self::admit`]): read, and handed to no reader.
     #[cfg(all(
         any(feature = "routing-namespace", feature = "multicast-declarations"),
         any(
@@ -2448,45 +2547,14 @@ trait EachRecord<'f> {
 ))]
 impl<'f, F> EachRecord<'f> for F
 where
-    F: FnMut(WalkedRecord<'_, 'f>) -> Result<Handed, crate::parse_error::InboundParseError>,
+    F: FnMut(WalkedRecord<'_, 'f>) -> Result<(), crate::parse_error::InboundParseError>,
 {
     fn take_record(
         &mut self,
         one: WalkedRecord<'_, 'f>,
-    ) -> Result<Handed, crate::parse_error::InboundParseError> {
+    ) -> Result<(), crate::parse_error::InboundParseError> {
         self(one)
     }
-}
-
-/// The walk of [`try_for_each_record_while`], with the consumer behind a trait object: the pull of
-/// the payload's records (`pull::hand_records`) on the form that lends every kind, and the walk
-/// that owns or lends by kind on the others.
-// One body for every consumer: generic over it, the walk and each kind's reader (and the codec's
-// decode of that kind) were compiled again for each closure, and in the crate of each generic
-// caller as well, while what differs between consumers is only the call that hands a record over.
-// Out of line so that a caller's crate does not take a copy of it back.
-#[cfg(all(
-    feature = "codec-frame",
-    any(
-        all(
-            test,
-            feature = "alloc",
-            any(
-                all(feature = "codec-push", feature = "rx-push"),
-                feature = "rx-control"
-            )
-        ),
-        feature = "session-unicast",
-        wz_group_frames
-    )
-))]
-#[inline(never)]
-fn walk_records<'f>(
-    rules: crate::ext_admit::ChainRules,
-    payload: &'f [u8],
-    each: &mut dyn EachRecord<'f>,
-) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
-    pull::hand_records(rules, payload, each)
 }
 
 #[cfg(all(
@@ -2570,10 +2638,12 @@ mod request_read;
 ))]
 mod response_read;
 
-// Each kind is read by a function of its own, never inlined, into a binding its caller holds: a
-// decoded record is a wide value (inline extension chains), and kept out of line its decode
-// occupies the stack only while that one record is read. Each reader refuses what the owned
-// decode of its kind refuses, with the same error, and judges the record by the owned rule.
+// A Push, a Request and a Response are each read by a function of their own, never inlined, into a
+// binding its caller holds: the entries their delivery reads are kept beside the view as the read
+// shows them, and kept out of line the decode occupies the stack only while that one record is
+// read. Each reader refuses what the owned decode of its kind refuses, with the same error, and
+// judges the record by the owned rule. Every other kind is read where it is handed from
+// (`pull::lend_where_read`).
 
 #[cfg(all(
     feature = "codec-frame",
@@ -2738,151 +2808,6 @@ fn read_response<'f>(
     let admission = response_read::read_response_view(rules, cursor, response)
         .map_err(crate::parse_error::InboundParseError::Codec)?;
     admit_lent(admission)
-}
-
-#[cfg(all(
-    feature = "codec-frame",
-    feature = "codec-response-final",
-    feature = "rx-response",
-    any(
-        all(
-            test,
-            feature = "alloc",
-            any(
-                all(feature = "codec-push", feature = "rx-push"),
-                feature = "rx-control"
-            )
-        ),
-        feature = "session-unicast",
-        wz_group_frames
-    )
-))]
-#[inline(never)]
-fn read_response_final<'f>(
-    rules: crate::ext_admit::ChainRules,
-    cursor: &mut SceCursor<'f>,
-    response_final: &mut wz_codecs::response_final::ResponseFinalView<'f>,
-) -> Result<(), crate::parse_error::InboundParseError> {
-    // Read as its view, its chain judged in the read's one walk: the lent record held the chain
-    // at the node's capacity, filled for every final, and was walked a second time to be judged.
-    use crate::ext_admit::{ChainAdmission, ExtCarrier as C, NetworkEnvelope as N};
-    let mut hook = ChainAdmission::new(rules, C::Network(N::ResponseFinal));
-    wz_codecs::response_final::ResponseFinalView::decode_with(cursor, response_final, &mut hook)
-        .map_err(crate::parse_error::InboundParseError::Codec)?;
-    admit_lent(hook.verdict())
-}
-
-#[cfg(all(
-    feature = "codec-frame",
-    feature = "codec-declare",
-    feature = "rx-control",
-    any(
-        all(
-            test,
-            feature = "alloc",
-            any(
-                all(feature = "codec-push", feature = "rx-push"),
-                feature = "rx-control"
-            )
-        ),
-        feature = "session-unicast",
-        wz_group_frames
-    )
-))]
-#[inline(never)]
-fn read_declare<'f>(
-    rules: crate::ext_admit::ChainRules,
-    cursor: &mut SceCursor<'f>,
-    declare: &mut wz_codecs::declare::DeclareView<'f>,
-) -> Result<(), crate::parse_error::InboundParseError> {
-    // Read as its view, its own chain judged in the read's one walk and its declaration's screened
-    // there, as an Interest is: the lent record held both chains at the node's capacity, filled for
-    // every Declare, and walked both a second time to be judged.
-    use crate::ext_admit::{ChainAdmission, DeclarationKind as K};
-    use wz_codecs::declare::DeclareViewVariant as B;
-    let header = cursor
-        .peek_u8()
-        .map_err(crate::parse_error::InboundParseError::Codec)?;
-    let mut hook = ChainAdmission::declare(rules, header);
-    wz_codecs::declare::DeclareView::decode_with(cursor, declare, &mut hook)
-        .map_err(crate::parse_error::InboundParseError::Codec)?;
-    let (kind, chain) = match &declare.body {
-        B::CodecZenohDeclKexpr(d) => (K::KeyExpr, d.extensions.as_option()),
-        B::CodecZenohUndeclKexpr(d) => (K::UndeclKeyExpr, d.extensions.as_option()),
-        B::CodecZenohDeclSubscriber(d) => (K::Subscriber, d.extensions.as_option()),
-        B::CodecZenohUndeclSubscriber(d) => (K::UndeclSubscriber, d.extensions.as_option()),
-        B::CodecZenohDeclQueryable(d) => (K::Queryable, d.extensions.as_option()),
-        B::CodecZenohUndeclQueryable(d) => (K::UndeclQueryable, d.extensions.as_option()),
-        B::CodecZenohDeclToken(d) => (K::Token, d.extensions.as_option()),
-        B::CodecZenohUndeclToken(d) => (K::UndeclToken, d.extensions.as_option()),
-        B::CodecZenohDeclFinal(d) | B::Default { body: d, .. } => {
-            (K::Final, d.extensions.as_option())
-        }
-    };
-    admit_lent(hook.declaration_verdict(
-        kind,
-        chain.map(|chain| crate::ext_view::walked(Some(chain))),
-    ))
-}
-
-#[cfg(all(
-    feature = "codec-frame",
-    feature = "rx-control",
-    any(
-        all(
-            test,
-            feature = "alloc",
-            any(
-                all(feature = "codec-push", feature = "rx-push"),
-                feature = "rx-control"
-            )
-        ),
-        feature = "session-unicast",
-        wz_group_frames
-    )
-))]
-#[inline(never)]
-fn read_interest<'f>(
-    rules: crate::ext_admit::ChainRules,
-    cursor: &mut SceCursor<'f>,
-    interest: &mut wz_codecs::interest::InterestView<'f>,
-) -> Result<(), crate::parse_error::InboundParseError> {
-    // Read as its view, its chain judged in the read's one walk, as a ResponseFinal is.
-    use crate::ext_admit::{ChainAdmission, ExtCarrier as C, NetworkEnvelope as N};
-    let mut hook = ChainAdmission::new(rules, C::Network(N::Interest));
-    wz_codecs::interest::InterestView::decode_with(cursor, interest, &mut hook)
-        .map_err(crate::parse_error::InboundParseError::Codec)?;
-    admit_lent(hook.verdict())
-}
-
-#[cfg(all(
-    feature = "codec-frame",
-    feature = "rx-control",
-    any(
-        all(
-            test,
-            feature = "alloc",
-            any(
-                all(feature = "codec-push", feature = "rx-push"),
-                feature = "rx-control"
-            )
-        ),
-        feature = "session-unicast",
-        wz_group_frames
-    )
-))]
-#[inline(never)]
-fn read_oam<'f>(
-    rules: crate::ext_admit::ChainRules,
-    cursor: &mut SceCursor<'f>,
-    oam: &mut wz_codecs::oam::OamView<'f>,
-) -> Result<(), crate::parse_error::InboundParseError> {
-    // Read as its view, its chain judged in the read's one walk, as a ResponseFinal is.
-    use crate::ext_admit::{ChainAdmission, ExtCarrier as C, NetworkEnvelope as N};
-    let mut hook = ChainAdmission::new(rules, C::Network(N::Oam));
-    wz_codecs::oam::OamView::decode_with(cursor, oam, &mut hook)
-        .map_err(crate::parse_error::InboundParseError::Codec)?;
-    admit_lent(hook.verdict())
 }
 
 /// R311y578 — why a batch parse stopped short of the payload's end.
@@ -4386,7 +4311,7 @@ where
 /// [`network_message_priority`], [`stats_keyexpr`]) by the same rules, so a record counts the
 /// same whichever form the build received it in, and counting a lent record decodes nothing
 /// again and allocates nothing.
-// Built where the record walk is (`try_for_each_record_while`), its one reader: a test build reads
+// Built where the record walk is (`walk_each_record`), its one reader: a test build reads
 // the walk only where it walks Pushes off the wire or control records, so every item here carries
 // the walk's test term rather than a bare `test`.
 #[cfg(all(
@@ -5237,6 +5162,41 @@ mod record_walk_tests {
             .encode_to_vec()
     }
 
+    /// A consumer that hands each record it is handed to its closure and takes no other.
+    #[cfg(any(
+        all(feature = "codec-push", feature = "rx-push"),
+        all(
+            feature = "rx-response",
+            feature = "codec-declare",
+            feature = "declare-final",
+            feature = "codec-response-final"
+        )
+    ))]
+    struct TakesOne<F>(F);
+
+    #[cfg(any(
+        all(feature = "codec-push", feature = "rx-push"),
+        all(
+            feature = "rx-response",
+            feature = "codec-declare",
+            feature = "declare-final",
+            feature = "codec-response-final"
+        )
+    ))]
+    impl<'f, F: FnMut(WalkedRecord<'_, 'f>)> EachRecord<'f> for TakesOne<F> {
+        fn take_record(
+            &mut self,
+            one: WalkedRecord<'_, 'f>,
+        ) -> Result<(), crate::parse_error::InboundParseError> {
+            (self.0)(one);
+            Ok(())
+        }
+
+        fn takes(&mut self, follows: bool, _request: bool) -> bool {
+            !follows
+        }
+    }
+
     /// A consumer that takes no more ends the walk before the next record: the walk says it
     /// stopped with records unread and how far it read. The control takes another each time and
     /// reads the payload whole. Turned red by a walk that reads on past the record its consumer
@@ -5247,28 +5207,25 @@ mod record_walk_tests {
         let first = push_record("a/1");
         let payload = [first.clone(), push_record("a/2")].concat();
         let mut taken = 0usize;
-        let result = try_for_each_record_while(
+        let result = walk_each_record(
             crate::ext_admit::ChainRules::BUILD,
             &payload,
-            |_| {
-                taken += 1;
-                Ok(Handed::Last)
-            },
+            &mut TakesOne(|_: WalkedRecord<'_, '_>| taken += 1),
             #[cfg(feature = "transport-stats")]
             &mut |_: &RecordClass<'_>| {},
             #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-            &mut (),
+            None,
         );
         assert_eq!(result.ok(), Some((first.len(), true)));
         assert_eq!(taken, 1);
-        let result = try_for_each_record_while(
+        let result = walk_each_record(
             crate::ext_admit::ChainRules::BUILD,
             &payload,
-            |_| Ok(Handed::Next),
+            &mut |_: WalkedRecord<'_, '_>| Ok(()),
             #[cfg(feature = "transport-stats")]
             &mut |_: &RecordClass<'_>| {},
             #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-            &mut (),
+            None,
         );
         assert_eq!(result.ok(), Some((payload.len(), false)));
     }
@@ -5378,15 +5335,15 @@ mod record_walk_tests {
             })
             .collect();
         let mut lent: Vec<Counted> = Vec::new();
-        let result = try_for_each_record_while(
+        let result = walk_each_record(
             crate::ext_admit::ChainRules::BUILD,
             &payload,
-            |_| Ok(Handed::Next),
+            &mut |_: WalkedRecord<'_, '_>| Ok(()),
             &mut |class: &RecordClass<'_>| {
                 lent.push((class.class, class.priority, class.keyexpr()))
             },
             #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-            &mut (),
+            None,
         );
         assert!(result.is_ok());
         assert_eq!(
@@ -5526,9 +5483,9 @@ mod record_walk_tests {
             // A KeepAlive behind the records: a transport message, the batch's to read.
             let payload = [records.clone(), alloc::vec![wire_const::T_MID_KEEP_ALIVE]].concat();
             let mut seen = Vec::new();
-            let mut each = |walked: WalkedRecord<'_, '_>| -> Result<Handed, InboundParseError> {
+            let mut each = |walked: WalkedRecord<'_, '_>| -> Result<(), InboundParseError> {
                 seen.push(tag(walked));
-                Ok(Handed::Next)
+                Ok(())
             };
             let read = pull::hand_records(crate::ext_admit::ChainRules::BUILD, &payload, &mut each);
             assert_eq!(
@@ -5549,10 +5506,7 @@ mod record_walk_tests {
         fn a_consumer_that_takes_no_more_ends_the_pull_after_its_record() {
             let first = subscriber(7);
             let mut taken = Vec::new();
-            let mut once = |walked: WalkedRecord<'_, '_>| -> Result<Handed, InboundParseError> {
-                taken.push(tag(walked));
-                Ok(Handed::Last)
-            };
+            let mut once = TakesOne(|walked: WalkedRecord<'_, '_>| taken.push(tag(walked)));
             let two = [first.clone(), subscriber(8)].concat();
             assert_eq!(
                 pull::hand_records(crate::ext_admit::ChainRules::BUILD, &two, &mut once).ok(),
@@ -5568,6 +5522,49 @@ mod record_walk_tests {
             assert_eq!(taken, vec![('s', 7), ('s', 7)], "one record each time");
         }
 
+        /// A consumer is asked of each record that follows another and of each Request, the first
+        /// too, with nothing of it read: a Request it does not take is left though it does not
+        /// decode, and of the first record of any other kind nothing is asked. Turned red by a pull
+        /// that asks after the read, or of every record.
+        #[test]
+        fn a_consumer_is_asked_of_a_request_and_of_what_follows_before_either_is_read() {
+            #[derive(Default)]
+            struct Asked {
+                asked: Vec<(bool, bool)>,
+                refuses: bool,
+            }
+            impl<'f> EachRecord<'f> for Asked {
+                fn take_record(
+                    &mut self,
+                    _one: WalkedRecord<'_, 'f>,
+                ) -> Result<(), InboundParseError> {
+                    Ok(())
+                }
+                fn takes(&mut self, follows: bool, request: bool) -> bool {
+                    self.asked.push((follows, request));
+                    !self.refuses
+                }
+            }
+            let mut asked = Asked::default();
+            let two = [subscriber(7), subscriber(8)].concat();
+            let read = pull::hand_records(crate::ext_admit::ChainRules::BUILD, &two, &mut asked);
+            assert_eq!(read.ok(), Some((two.len(), false)));
+            assert_eq!(asked.asked, vec![(true, false)], "of the second alone");
+            asked.refuses = true;
+            asked.asked.clear();
+            let read = pull::hand_records(crate::ext_admit::ChainRules::BUILD, &two, &mut asked);
+            assert_eq!(read.ok(), Some((subscriber(7).len(), true)), "the second");
+            #[cfg(feature = "codec-request")]
+            {
+                asked.asked.clear();
+                let torn = [wire_const::N_MID_REQUEST];
+                let read =
+                    pull::hand_records(crate::ext_admit::ChainRules::BUILD, &torn, &mut asked);
+                assert_eq!(read.ok(), Some((0, true)), "left, unread");
+                assert_eq!(asked.asked, vec![(false, true)]);
+            }
+        }
+
         /// A record that does not decode ends the pull with its error, after the records before it
         /// were handed over. Turned red by a pull that reads on after it.
         #[test]
@@ -5575,9 +5572,9 @@ mod record_walk_tests {
             let mut broken = subscriber(7);
             broken.push(wire_const::N_MID_DECLARE);
             let mut seen = Vec::new();
-            let mut each = |walked: WalkedRecord<'_, '_>| -> Result<Handed, InboundParseError> {
+            let mut each = |walked: WalkedRecord<'_, '_>| -> Result<(), InboundParseError> {
                 seen.push(tag(walked));
-                Ok(Handed::Next)
+                Ok(())
             };
             let read = pull::hand_records(crate::ext_admit::ChainRules::BUILD, &broken, &mut each);
             assert!(
@@ -8501,16 +8498,16 @@ mod declared_ingress_tests {
         let payload = [declare, push].concat();
         let mut ingress = RefusesDeclares(0);
         let mut taken = 0usize;
-        let result = try_for_each_record_while(
+        let result = walk_each_record(
             crate::ext_admit::ChainRules::BUILD,
             &payload,
-            |_| {
+            &mut |_: WalkedRecord<'_, '_>| {
                 taken += 1;
-                Ok(Handed::Next)
+                Ok(())
             },
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
             &mut |_: &RecordClass<'_>| {},
-            &mut ingress,
+            Some(&mut ingress),
         );
         assert!(result.is_ok());
         assert_eq!(

@@ -178,3 +178,89 @@ Each step names its measurement point in its commit report: build
 `pico-client-coop-nostd` and `pico-api-coop-nostd` at the step's SHA, the receive Ir of one Push
 on the client, and the unit tests of the crates the step touched (`wz-session-core`, and
 `wz-capi-coop` from S2). No budget or ratchet is raised by any step.
+
+## 7. Instructions of a Declare: every stage, and its target
+
+Section 4 prices a Push; this section prices the record that still costs more than zenoh-pico's. One
+operation is one subscriber declared and undeclared by the peer, so two units, two records. The
+case is `declare-recv` of `scripts/pico-compare.sh opcount`, over tcp; a figure is
+(the count at 80 operations - the count at 16) / 64, read off the raw callgrind files with every
+function's own instructions in exactly one stage, so a column sums to the whole. Two trees are read
+and neither is the other's base: the preset at 03607b3626, before the relation's chart answers a
+pair that parts with no wildcard and before a declaration's chain is judged as it is read, and the
+package (`host-peer-ext-admin`) at 7902314bc0, after both. The preset's next count replaces its
+column. Targets are the design's, not a measure.
+
+Judgement: the same build against zenoh-pico, the preset and the package each, at or under
+zenoh-pico's whole (4,067 to 4,080 as the machines count it). A step that moves instructions from
+one build to the other, or that buys bytes with instructions, is no step.
+
+| stage | what it spans in wz | zenoh-pico | preset | target | package | target |
+|---|---|---:|---:|---:|---:|---:|
+| 1 link and unit | the stream's read, `unit_walk::read_head`, `UnicastRx::dispatch_datagram`, `reads_on`; the package's `frame_in_place`, `admit_head_in_place` and its clock | 670 | 783 | 560 | 1,150 | 690 |
+| 2 frame to record | `DirectSink::walk_lent`, `walk_records`, `lend_view`, `lend_slot`, `LentRecords::take_record`, `DirectSink::record` | 262 | 508 | 200 | 906 | 260 |
+| 3 decode | `read_declare` and what it calls: the generated reader, the chains, the key | 1,117 | 1,111 | 800 | 981 | 800 |
+| 4 entering and leaving | `take_session`, `DirectSink::declare`, `FaceTable::split_mut`, `end_held`, `CoreGuard`'s let-go | 258 | 408 | 130 | 573 | 150 |
+| 5 choosing the table | `dispatch_declare_record` (the session's and the observer's), `dispatch_record_with_local`, `lend_ref` | 91 | 441 | 160 | 568 | 200 |
+| 6 the peer's rows | `resolve_rows`, `bind`, `apply_undeclared`, the key's text taken and given back; the package's `RawRows`, `lent_raw_space`, `KeySpace::kept` | 1,181 | 572 | 450 | 1,261 | 800 |
+| 7 the write filters | `KeyMeets::call`, the walk of the session's own rows, `relate` | 488 | 942 | 420 | 498 | 420 |
+| **whole** | | **4,067** | **4,765** | **2,720** | **5,937** | **3,320** |
+
+The targets leave the preset 1,347 and the package 747 under zenoh-pico. A step that comes to less
+than its row is paid from that and named in its report; the whole is what is judged.
+
+Where zenoh-pico does the same with less, by line, and what wz does instead:
+
+- **2.** its frame walk is one loop that calls a decoder and a switch
+  (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `static z_result_t _z_unicast_handle_frame(`);
+  wz hands a record through six bodies, two of them by a table of functions, though a link's walk
+  has one consumer.
+- **4.** it takes a lock three times an operation, 86 each with its release
+  (`vendor/zenoh-pico/src/session/interest.c` @ `_z_interest_process_declares(`); wz takes its lock
+  once a unit and pays for each the take, the look at whether the session is live, the face's
+  parts, the gets that ended, the filters' memo compared and the release: 204 in the preset, 287 in
+  the package.
+- **5.** its switch on the tag is the choice; wz matches the kind in the sink, in the session's
+  dispatch, in the observer's and in the table's.
+- **6.** the package's rows live in spans lent to it, and every step over them resolves the span
+  again (`lent_raw_space`, eight times an operation, 201) and finds the id again.
+
+The steps. Each deletes the body it replaces in the commit that replaces it, is counted on both
+builds, and grows none of the three images (`nostd`, `pdef`, `api`).
+
+| step | the structure | what it deletes | stage | preset | package |
+|---|---|---|---|---:|---:|
+| I1 one hold for a run of quiet units | the sink keeps the hold a quiet Declare leaves (`DirectSink::held`, the place a step's own hold is in already) and the next record takes it over. It is let go of before any call of the program, before a record that takes a face's send place, before the link is read again or waited for, and at the end of the take, so another thread waits for what one read brought at most. The gets that ended and the filters' verdicts are looked at once, as it is let go of | the take, the live look, the ended gets and the memo's compare of every unit after the first | 4 | -280 | -420 |
+| I2 one body from a frame to a kind | one loop reads a record's id, and one body a kind reads the view and hands it to the sink's arm of that kind. A kind keeps a body of its own, so a Push's frame still holds no larger view | `lend_slot`, `LentRecords::take_record` and the function table (`dyn EachRecord`) of a walk; the group's walk and a rejoined message go through the same loop | 2 | -310 | -650 |
+| I3 the kind read once | the arm of I2 names the kind and the kind names its table: the view goes to `dispatch_declare_view_with_local` | the matches of `dispatch_declare_record` and `dispatch_record_with_local` on a record already matched, and the second resolve of the table (`lend_ref`) | 5 | -280 | -370 |
+| I4 the row found once | storage is resolved once a record and lent to each step; an undeclaration finds its row once, and the row says whether another names its entity | `apply_undeclared`'s further looks at the same rows (the find, the scan for a twin, the take, the alias) | 6 | -120 | -460 |
+| I5 the unit's head read in place | a `Frame`'s id, its head, its gates and the start of its records' walk are one body with the walk of the datagram; the stage of a link's fragments is reached for a fragment and for a dropped `Frame` alone, so one body serves either stage. The package's clock read once a take is the single reader's | `UnitStage` and the two bodies of a datagram's dispatch it had, `RxReassembly::dispatch_in_place`, the lend of the Router taken for every unit, the calls between a unit's bytes and its records | 1 | -220 | -460 |
+| I6 the declaration's reader | a chain is judged as it is read (done) and a body with none asks nothing of one | what the generated reader still asks of a body with no chain; the rest of it is the codec's | 3 | -310 | -180 |
+| I7 a filter read by its facts | a pair is answered where it parts (done); the keys of the session's own rows are walked with the storage resolved once; a peer's row keeps whether its key met a filter, under the count of the filters' moves, so its undeclaration reads no key while they stand | the resolve of each row's span (`SpanCols::place`) at each step, and the second read of a key against every filter | 7 | -520 | -280 |
+
+Verification. I1: a unit that calls the program lets go of the hold first; a close seen between two
+units of a run leaves the second undispatched; a writer on another thread gets the lock between two
+reads of the link; a verdict moved inside a run is published as the run ends. I2 and I3: the tests
+of the walk as they stand, each kind handed once. I4: a twin of an entity keeps it declared, an id
+the table does not hold changes nothing. No step changes what a callback is told or in which order.
+
+Finished: the bodies named as deleted are gone, and the count of both builds is at or under
+zenoh-pico's.
+
+The whole, counted as above at 9dc3894d29 on one machine, every step in:
+
+| build | zenoh-pico | wz | wz over zenoh-pico |
+|---|---:|---:|---:|
+| preset | 4,120 | 3,094 | 0.75 |
+| package | 4,097 | 4,001 | 0.98 |
+
+Both builds are under zenoh-pico, and neither reaches its target (2,720 and 3,320). The package's
+largest bodies are the one that reads a Declare and hands it on (540), the one a link hands its
+datagram to (512) and the session's and its peer's rows (365), over the spans those rows lie in. The images are smaller than the tree the steps started from, by
+the sections the size verdict reads: `api` 136 bytes, `pdef` 296, `nostd` 1,008, and the RAM of
+each unchanged. Two things hold that down where a record is read for links and for groups alike:
+
+- the head of a unit and the judgement of a chain are one body each, out of line, and the read a
+  link needs of a `Frame` with no chain is the one copy kept in line;
+- a Declare alone is handed on inside the body that reads it. The other kinds are handed through
+  one shared body, as a declaration is what a link carries in runs and they are not.

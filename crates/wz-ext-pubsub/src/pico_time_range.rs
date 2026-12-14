@@ -277,9 +277,6 @@ pub fn core_head(text: &str) -> f64 {
         .unwrap_or(0.0)
 }
 
-/// 2^64, as a `double`: what scales a fraction of one to 64 bits.
-const TWO_TO_64: f64 = 18_446_744_073_709_551_616.0;
-
 /// The places `%.17f` prints after the point.
 const PLACES: u32 = 17;
 
@@ -301,31 +298,21 @@ pub const AGE_SECONDS_BYTES: usize = 20 + 1 + PLACES as usize;
 pub fn age_seconds_text(ms: u64) -> FixedText<AGE_SECONDS_BYTES> {
     const SCALE: u64 = 10u64.pow(PLACES);
     // As C converts the `uint64_t`: to the nearest `double`.
-    let seconds = ms as f64 * MS_TO_SECS;
-    let whole = seconds as u64;
-    // The seconds are zero or 2^-10 and more, so their last bit is worth 2^-62 at least: the part
-    // past the whole is exact as a 64-bit fraction.
-    let part = ((seconds - whole as f64) * TWO_TO_64) as u64;
-    let scaled = u128::from(part) * u128::from(SCALE);
+    let seconds = (ms as f64 * MS_TO_SECS).to_bits();
+    // The `double` exactly, with 64 bits after the point: its significand moved by its exponent.
+    // The seconds are 2^-10 and more and below 2^55, so their last bit is worth 2^-62 at least and
+    // none is lost; a zero's exponent is below every one of these and moves nothing in.
+    let significand = u128::from(seconds & ((1 << 52) - 1) | 1 << 52);
+    let moved = ((seconds >> 52) as u32).wrapping_sub(1023 + 52 - 64);
+    let seconds = significand.checked_shl(moved).unwrap_or(0);
+    let scaled = u128::from(seconds as u64) * u128::from(SCALE);
     let (kept, dropped) = ((scaled >> 64) as u64, scaled as u64);
     // A half goes to the even one. Never up to the whole second: the last bit of a second less a
     // little is worth more than half a place.
-    let mut places = kept + u64::from((dropped | (kept & 1)) > 1 << 63);
+    let places = kept + u64::from((dropped | (kept & 1)) > 1 << 63);
     let mut text = FixedText::new();
-    text.push_u64(whole);
-    if places != 0 {
-        let mut unit = SCALE / 10;
-        while places.is_multiple_of(10) {
-            places /= 10;
-            unit /= 10;
-        }
-        text.push_str(".");
-        while places < unit {
-            text.push_str("0");
-            unit /= 10;
-        }
-        text.push_u64(places);
-    }
+    text.push_u64((seconds >> 64) as u64);
+    text.push_fraction(places, SCALE);
     text
 }
 
@@ -340,7 +327,8 @@ mod tests {
     #[test]
     fn an_age_is_written_as_zenoh_picos_printf_writes_it() {
         for (ms, seconds) in [
-            (1u64, "0.001"),
+            (0u64, "0"),
+            (1, "0.001"),
             (7, "0.007"),
             (100, "0.10000000000000001"),
             (123, "0.123"),
