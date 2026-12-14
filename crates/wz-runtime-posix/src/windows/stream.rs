@@ -1320,41 +1320,64 @@ mod tests {
             );
         }
 
-        /// A write of more than the stacks hold, to a stream the session's waits hold, takes what
-        /// Winsock has room for and leaves the rest standing; the waits for room end at its
-        /// completion as the far end reads, and every byte arrives in order, with no poll for room on
-        /// this thread. Turned red by a write that leaves nothing standing (`write_posted` answering
-        /// in the call alone), whose waits then poll for room.
+        /// A write to a stream the session's waits hold, once its stacks are full, stands for what
+        /// Winsock has no room for; the waits for room end at its completion as the far end reads,
+        /// and every byte arrives in order, with no poll for room on this thread. CONTROL: with no
+        /// reader, a write stands within the bytes the stacks can hold. Turned red by a write that
+        /// leaves nothing standing (`write_posted` answering in the call alone), which never stands,
+        /// or whose waits poll for room.
         #[test]
         fn a_write_larger_than_the_send_buffer_completes_whole_with_no_poll() {
             use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
+            // A whole count of the pattern's period, so the byte at each offset of the stream is
+            // that offset's place in the period, whichever part of the chunk a write starts at.
+            const PERIOD: usize = 251;
+            const CHUNK: usize = PERIOD * 4096;
             // Declared before the stream, so it outlives any write standing on it.
-            let big: std::vec::Vec<u8> = (0..8usize << 20).map(|at| at as u8).collect();
+            let chunk: std::vec::Vec<u8> = (0..CHUNK).map(|at| (at % PERIOD) as u8).collect();
             let (near, mut far) = pair();
             let waits = super::super::WindowsWaits::holding(8);
             waits.attach(WaitOn::Socket(near.socket));
-            let expect = big.clone();
-            let reader = std::thread::spawn(move || {
-                let mut got = std::vec![0u8; expect.len()];
-                far.read_exact(&mut got).expect("the bytes");
-                got == expect
-            });
             let polls = super::super::writable_polls();
+            // Winsock takes a whole send in the call while its stacks have room: with no reader,
+            // they fill, and the next write stands.
             let mut taken = 0usize;
-            let mut stood = 0u32;
-            while taken < big.len() {
-                // SAFETY: the rest of `big` is handed again until the write standing for it is
-                // taken, nothing else is written meanwhile, and `big` outlives the stream.
-                let wrote = unsafe { near.write_posted(&big[taken..]) }.expect("a sound stream");
-                match wrote {
+            loop {
+                // SAFETY: the rest of the chunk is handed again until the write standing for it
+                // is taken, nothing else is written meanwhile, and the chunk outlives the stream.
+                match unsafe { near.write_posted(&chunk[taken % CHUNK..]) }.expect("a sound stream")
+                {
                     Some(n) if n > 0 => taken += n,
-                    other => {
-                        stood += u32::from(other.is_none());
-                        waits.wait_ready(&mut [LinkWait::room(WaitOn::Socket(near.socket))], 5_000_000);
+                    Some(_) => panic!("a write to a full stream left nothing standing"),
+                    None => break,
+                }
+                assert!(
+                    taken < 256 << 20,
+                    "CONTROL: the stream took {taken} bytes and no write stood"
+                );
+            }
+            let total = taken + (CHUNK - taken % CHUNK) + 8 * CHUNK;
+            let reader = std::thread::spawn(move || {
+                let mut got = std::vec![0u8; total];
+                far.read_exact(&mut got).expect("the bytes");
+                got.iter()
+                    .enumerate()
+                    .all(|(at, byte)| usize::from(*byte) == at % PERIOD)
+            });
+            while taken < total {
+                // SAFETY: as above; `total` ends at the chunk's end, so each write's part of the
+                // chunk lies within it.
+                match unsafe { near.write_posted(&chunk[taken % CHUNK..]) }.expect("a sound stream")
+                {
+                    Some(n) if n > 0 => taken += n,
+                    _ => {
+                        waits.wait_ready(
+                            &mut [LinkWait::room(WaitOn::Socket(near.socket))],
+                            5_000_000,
+                        );
                     }
                 }
             }
-            assert!(stood > 0, "a write stood for what the stacks had no room for");
             assert!(reader.join().expect("the reader"), "every byte, in order");
             assert_eq!(super::super::writable_polls(), polls, "no poll for room");
         }
@@ -1397,10 +1420,12 @@ mod tests {
                 started.elapsed()
             );
             let total = sent + (chunk.len() - at);
+            // The far end is handed back, not closed: its close would end a receive of no bytes
+            // here, which is input.
             let reader = std::thread::spawn(move || {
                 let mut got = std::vec![0u8; total];
                 far.read_exact(&mut got).expect("the bytes");
-                got.len()
+                (got.len(), far)
             });
             let started = Instant::now();
             assert_eq!(room(5_000_000), 1, "the write's completion is the room");
@@ -1415,7 +1440,8 @@ mod tests {
             // SAFETY: the bytes the write stood for, handed again.
             let taken = unsafe { near.write_posted(&chunk[at..]) };
             assert_eq!(taken, Ok(Some(chunk.len() - at)), "the write took what it stood for");
-            assert_eq!(reader.join().expect("the reader"), total);
+            let (read, _far) = reader.join().expect("the reader");
+            assert_eq!(read, total);
         }
     }
 }
