@@ -336,8 +336,9 @@ typedef struct zext_send_report_t {
  *
  * reason: why the send came to outcome, where the library judged more than
  * outcome says: ZEXT_SEND_REASON_ABORTED, the link was up when the operation
- * was decided for it and ended before or as its send was written (outcome
- * _NO_ROUTE); ZEXT_SEND_REASON_NO_PEER, the group held no member when its
+ * was decided for it and ended within the call that sent it, or before, so
+ * whether the send reached the peer is not known (outcome _NO_ROUTE);
+ * ZEXT_SEND_REASON_NO_PEER, the group held no member when its
  * send was decided; ZEXT_SEND_REASON_NONE otherwise. Written zero by a
  * library before revision @abi-revision(link-outcome-reason), whose byte it
  * was reserved. */

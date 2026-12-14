@@ -49,8 +49,9 @@ pub enum LinkRefusal {
 /// engine judged nothing more of is told no reason.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkReason {
-    /// The link was up when the operation was decided for it and ended before or as its send was
-    /// written: the send was cut off by the link's end, not refused by a link already gone.
+    /// The link was up when the operation was decided for it and ended within the call that sent
+    /// it, or before: the send was cut off by the link's end, and whether it reached the peer is
+    /// not known.
     Aborted,
     /// The group held no member when its send was decided: no node was there to take it.
     NoPeer,

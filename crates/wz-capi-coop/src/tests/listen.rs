@@ -3367,11 +3367,15 @@ fn noted_for(
 
 /// A put on two faces whose first face's stream ended under it, before any read of the listener's
 /// found the end, is reported no route on that face and told that its link's end cut it off, and
-/// sent on the other, told no reason: both faces are up as the take decides the put, and the
-/// first one's stream, ended both ways (`Sim::end_stream_at`), takes nothing of the write the
-/// put's leg makes on it, which closes that link's sends. The CONTROL is the second client hearing
-/// the put. Turned red by a leg that settles a send its link took nothing of with its sends closed
-/// as any other (`LinkLeg::settle_on`), which tells no reason. Run under each seed of `SEEDS`,
+/// sent on the other, told no reason, while the put answers the program as it did with both links
+/// up. Three puts: the first with both streams whole (the CONTROL: both sent, no reason); the
+/// second once the first client's stream ended both ways (`Sim::end_stream_at`), whose leg's own
+/// write in its call finds the end and closes that link's sends, the leg answered as taken; the
+/// third, whose leg finds those sends already closed and is refused at the link's gate. Turned red
+/// by a leg settled as sent although its link ended within the call that sent it
+/// (`LinkLeg::settle_on` reading the link's sends only for a send it took nothing of), by one
+/// refused at the gate told no reason, or by a put whose answer changes once a link ended. The
+/// CONTROL past the puts is the second client hearing all three. Run under each seed of `SEEDS`,
 /// every session handed to the world.
 #[cfg(all(feature = "push", wz_write_reports))]
 #[test]
@@ -3383,15 +3387,113 @@ fn a_put_whose_faces_stream_ended_under_it_is_reported_aborted_on_that_face_alon
         let (listener, _clients, cut) = two_faces_written_as_sent(&sim, |client| {
             heard.lock().unwrap().push(counting(client, "demo/cut/**"));
         });
+        let put = |report: &super::get::Reported| {
+            listener.publish_on_wire_all(
+                "demo/cut/put",
+                &WireKey::literal(),
+                b"v",
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_link_report(report),
+            )
+        };
+        let whole = super::get::Reported::with_room(2);
+        let answered = put(&whole);
+        assert_eq!(
+            (noted_for(&whole, 0xc1), noted_for(&whole, 0xc2)),
+            (
+                Some((LinkOutcome::Sent, vec![])),
+                Some((LinkOutcome::Sent, vec![])),
+            ),
+            "CONTROL: seed {seed:#x}: both links up"
+        );
+        sim.end_stream_at(cut);
+        for put_of in ["ended within its call", "refused at the closed gate"] {
+            let report = super::get::Reported::with_room(2);
+            assert_eq!(
+                put(&report),
+                answered,
+                "seed {seed:#x}: the put {put_of} answers as with both links up"
+            );
+            assert_eq!(
+                (noted_for(&report, 0xc1), noted_for(&report, 0xc2)),
+                (
+                    Some((LinkOutcome::NoRoute, vec![LinkReason::Aborted])),
+                    Some((LinkOutcome::Sent, vec![])),
+                ),
+                "seed {seed:#x}: the put {put_of}: {:?}, {:?}",
+                report.entries(),
+                report.reasons()
+            );
+        }
+        let heard = heard.into_inner().unwrap();
+        sim.turns_until("CONTROL: the second client to hear the three puts", || {
+            heard[1].load(Ordering::SeqCst) == 3
+        });
+    });
+}
+
+/// A put the program's batch window holds is reported cut off on a face whose link ended within
+/// the call that sent it, though nothing of the put itself was written there: the put before it
+/// fills more than half of each face's batch, and the window holds it unwritten (the CONTROL: the
+/// second client hears nothing of it while the world rests); the first client's stream then ends
+/// both ways (`Sim::end_stream_at`), and the put after it, as long, does not fit beside it, so its
+/// call writes the held batch, which finds the end and closes that link's sends. The put is
+/// reported no route on that face and told that its link's end cut it off, as it will not leave
+/// by that link, and sent on the other, told no reason. Turned red by a leg settled as sent
+/// because its link took it into the place, although the link ended within the call
+/// (`LinkLeg::settle_on`). The CONTROL past the puts is the second client hearing both once the
+/// window stops. Run under each seed of `SEEDS`, every session handed to the world.
+#[cfg(all(feature = "push", wz_write_reports))]
+#[test]
+fn a_put_a_window_holds_is_reported_aborted_where_its_call_wrote_a_batch_into_the_links_end() {
+    use wz_session_core::link_report::{LinkOutcome, LinkReason};
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let heard = Mutex::new(Vec::new());
+        let (listener, _clients, cut) = two_faces_written_as_sent(&sim, |client| {
+            heard.lock().unwrap().push(counting(client, "demo/cut/**"));
+        });
+        let heard = heard.into_inner().unwrap();
+        let past_half =
+            vec![0x5a; usize::from(super::params(WhatAmI::Client, 0xc1).batch_size) / 2];
+        let put = |report: &super::get::Reported| {
+            listener.publish_on_wire_all(
+                "demo/cut/put",
+                &WireKey::literal(),
+                &past_half,
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_link_report(report),
+            )
+        };
+        assert_eq!(
+            listener.batch_all(BatchStep::Start),
+            2,
+            "each face's link opens a window"
+        );
+        let held = super::get::Reported::with_room(2);
+        let answered = put(&held);
+        assert_eq!(
+            (noted_for(&held, 0xc1), noted_for(&held, 0xc2)),
+            (
+                Some((LinkOutcome::Sent, vec![])),
+                Some((LinkOutcome::Sent, vec![])),
+            ),
+            "CONTROL: seed {seed:#x}: the held put, both links up"
+        );
+        sim.turns_to_rest();
+        assert_eq!(
+            heard[1].load(Ordering::SeqCst),
+            0,
+            "CONTROL: seed {seed:#x}: the window holds the first put unwritten"
+        );
         sim.end_stream_at(cut);
         let report = super::get::Reported::with_room(2);
-        let _ = listener.publish_on_wire_all(
-            "demo/cut/put",
-            &WireKey::literal(),
-            b"v",
-            &PublishOptions::put()
-                .with_locality(Locality::Remote)
-                .with_link_report(&report),
+        assert_eq!(
+            put(&report),
+            answered,
+            "seed {seed:#x}: the put answers as with both links up"
         );
         assert_eq!(
             (noted_for(&report, 0xc1), noted_for(&report, 0xc2)),
@@ -3403,23 +3505,26 @@ fn a_put_whose_faces_stream_ended_under_it_is_reported_aborted_on_that_face_alon
             report.entries(),
             report.reasons()
         );
-        let heard = heard.into_inner().unwrap();
-        sim.turns_until("CONTROL: the second client to hear the put", || {
-            heard[1].load(Ordering::SeqCst) == 1
+        let _ = listener.batch_all(BatchStep::Stop);
+        sim.turns_until("CONTROL: the second client to hear both puts", || {
+            heard[1].load(Ordering::SeqCst) == 2
         });
     });
 }
 
 /// A get on two faces whose first face's stream ended under it, before any read of the listener's
 /// found the end, is reported no route on that face and told that its link's end cut it off, and
-/// sent on the other, told no reason, in each form of the session's locks: written in the hold
-/// that decides it (the one-lock form, noted at once, `ReportedLegs::note_face_aborted`) as
-/// written after it (settled at its write, `ReportedLegs::settle_aborted`). Both faces are up as
-/// the get is decided, and the first one's stream, ended both ways (`Sim::end_stream_at`), takes
-/// nothing of the request written on it, which closes that link's sends. The CONTROL is the one
-/// leg issued, the live face's. Turned red by a leg whose cut-off send is noted or settled as any
-/// other (`GetSend::cut` unread or left unwritten), which tells no reason. Run under each seed of
-/// `SEEDS`, every session handed to the world.
+/// sent on the other, told no reason, in each form of the session's locks: noted in the hold that
+/// decides it (the one-lock form, `ReportedLegs::note_face_aborted`) as settled at its write after
+/// it (`ReportedLegs::settle_aborted`). Three gets: the first with both streams whole (the
+/// CONTROL: both legs issued and sent); the second once the first client's stream ended both ways
+/// (`Sim::end_stream_at`), whose request's own write in its call finds the end and closes that
+/// link's sends, its leg taken and issued as the program is answered with both links up; the third,
+/// whose leg finds those sends already closed, is refused at the link's gate and not issued.
+/// Turned red by a leg noted or settled as sent although its link ended within the call that sent
+/// it (`GetSend::send_to` reading the link's sends only for a request it took nothing of), or by
+/// one refused at the gate told no reason. Run under each seed of `SEEDS`, every session handed to
+/// the world.
 #[cfg(all(feature = "link-report", feature = "push"))]
 #[test]
 fn a_get_whose_faces_stream_ended_under_it_is_reported_aborted_on_that_face_alone() {
@@ -3447,29 +3552,43 @@ fn a_get_whose_faces_stream_ended_under_it_is_reported_aborted_on_that_face_alon
                 )
                 .expect("the client declares its queryable");
         });
-        sim.end_stream_at(cut);
-        let report = super::get::Reported::with_room(2);
-        let opts: QueryOptionsOf<'_> = remote_get().with_target(QueryTarget::All);
-        let (issued, _leg) = ask(
-            &listener,
-            "demo/cut/q",
-            &opts.with_link_report(&report),
-            None,
-        );
+        let get = |report: &super::get::Reported| {
+            let opts: QueryOptionsOf<'_> = remote_get().with_target(QueryTarget::All);
+            ask(
+                &listener,
+                "demo/cut/q",
+                &opts.with_link_report(report),
+                None,
+            )
+            .0
+        };
+        let whole = super::get::Reported::with_room(2);
+        assert_eq!(get(&whole), Ok(2), "CONTROL: seed {seed:#x}: a leg a face");
         assert_eq!(
-            issued,
-            Ok(1),
-            "CONTROL: seed {seed:#x}: the live face's leg alone"
-        );
-        assert_eq!(
-            (noted_for(&report, 0xc1), noted_for(&report, 0xc2)),
+            (noted_for(&whole, 0xc1), noted_for(&whole, 0xc2)),
             (
-                Some((LinkOutcome::NoRoute, vec![LinkReason::Aborted])),
+                Some((LinkOutcome::Sent, vec![])),
                 Some((LinkOutcome::Sent, vec![])),
             ),
-            "seed {seed:#x}: {:?}, {:?}",
-            report.entries(),
-            report.reasons()
+            "CONTROL: seed {seed:#x}: both links up"
         );
+        sim.end_stream_at(cut);
+        for (get_of, issued) in [
+            ("ended within its call", Ok(2)),
+            ("refused at the closed gate", Ok(1)),
+        ] {
+            let report = super::get::Reported::with_room(2);
+            assert_eq!(get(&report), issued, "seed {seed:#x}: the get {get_of}");
+            assert_eq!(
+                (noted_for(&report, 0xc1), noted_for(&report, 0xc2)),
+                (
+                    Some((LinkOutcome::NoRoute, vec![LinkReason::Aborted])),
+                    Some((LinkOutcome::Sent, vec![])),
+                ),
+                "seed {seed:#x}: the get {get_of}: {:?}, {:?}",
+                report.entries(),
+                report.reasons()
+            );
+        }
     });
 }

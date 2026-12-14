@@ -17,8 +17,8 @@ pub const ZEXT_LINK_SLOT_NONE: u8 = u8::MAX;
 pub type zext_send_reason_t = u8;
 /// `reason`: nothing judged beyond the outcome; what a library before the member writes.
 pub const ZEXT_SEND_REASON_NONE: zext_send_reason_t = 0;
-/// `reason`: the link was up when the operation was decided for it and ended before or as its
-/// send was written, the outcome no route.
+/// `reason`: the link was up when the operation was decided for it and ended within the call that
+/// sent it, or before, so whether the send reached the peer is not known; the outcome no route.
 pub const ZEXT_SEND_REASON_ABORTED: zext_send_reason_t = 1;
 /// `reason`: the group held no member when its send was decided, no node there to take it.
 pub const ZEXT_SEND_REASON_NO_PEER: zext_send_reason_t = 2;

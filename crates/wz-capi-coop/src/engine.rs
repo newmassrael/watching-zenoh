@@ -9426,8 +9426,10 @@ struct GetSend<'a> {
     /// descriptor of.
     #[cfg(feature = "transport-shm")]
     shm: InShm<'a>,
-    /// Whether the link of the face sent to last took nothing of the request with its sends
-    /// closed, or held no link by a plan's write: what that face's `Self::told` notes in `cut`.
+    /// Whether the link of the face sent to last had its sends closed once the send returned,
+    /// whether it took the request or not, or held no link by a plan's write: the link ended
+    /// within the call that sent the request, and its reaching the peer is not known. What that
+    /// face's `Self::told` notes in `cut`.
     #[cfg(feature = "link-report")]
     cut_now: core::cell::Cell<bool>,
     /// The places of the faces whose link's end cut their leg off, whatever the session makes of
@@ -9450,14 +9452,13 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
         self.left_now
             .set(took != FaceTook::Sent && replay::ended_stream(actions));
         #[cfg(feature = "link-report")]
-        self.cut_now
-            .set(took != FaceTook::Sent && !actions.sends_open());
+        self.cut_now.set(!actions.sends_open());
         took == FaceTook::Sent
     }
 
     fn told(&self, at: usize, took: bool) {
         #[cfg(feature = "link-report")]
-        if self.cut_now.replace(false) && !took {
+        if self.cut_now.replace(false) {
             note_owed(&self.cut, at);
         }
         let ended = self.ended_now.replace(false);
@@ -19991,14 +19992,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             #[cfg(feature = "link-report")]
                             if let (Some(reported), Some((link, node))) = (reported.as_ref(), named)
                             {
-                                let outcome = if gated {
-                                    link_report::LinkOutcome::Refused(
-                                        link_report::LinkRefusal::Gate,
-                                    )
+                                // Taken by a link that ended within the send, which is noted in
+                                // the hold; a leg written after the take owes nothing here yet.
+                                if !gated && send.cut.get().owes(at) {
+                                    reported.note_face_aborted(at, link, node.as_ref());
                                 } else {
-                                    link_report::LinkOutcome::Sent
-                                };
-                                reported.note_face(at, link, node.as_ref(), outcome);
+                                    let outcome = if gated {
+                                        link_report::LinkOutcome::Refused(
+                                            link_report::LinkRefusal::Gate,
+                                        )
+                                    } else {
+                                        link_report::LinkOutcome::Sent
+                                    };
+                                    reported.note_face(at, link, node.as_ref(), outcome);
+                                }
                             }
                         }
                         // Refused now, or no room in the plan: nothing goes out, and the leg is taken
@@ -20107,8 +20114,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let gated = send.answered.get().owes(at);
                 #[cfg(not(feature = "interceptors"))]
                 let gated = false;
-                // Decided on a link that ended before the plan's write reached it.
-                if !gated && !took.owes(at) && link_cut.owes(at) {
+                // Decided on a link that ended before the plan's write reached it, or within it.
+                if !gated && link_cut.owes(at) {
                     reported.settle_aborted(at);
                     continue;
                 }

@@ -205,15 +205,21 @@ zext_link_report_t  { size_t struct_size; [reserved_size]; zext_link_outcome_t *
   apart.
 - `reason` (the byte at offset 3, `zext_send_reason_t`) says why a send came
   to its outcome where the engine judged it, and is `NONE` everywhere else:
-  `ABORTED` for a face decided on a live link whose link ended before or as its
-  send was written: a get's or a write's face whose link took nothing of the
-  send with its sends closed (`GetSend::cut`, `LinkLeg::settle_on`), in a
-  client's session as in a peer's, or whose plan's or leg's write found no link
-  (`ReportedLegs::note_face_aborted`, `settle_aborted`); and `NO_PEER` for a
-  write's group whose table held no member as its take read it
-  (`keep_no_member`). No value is made for a send whose acceptance is
-  uncertain: no write of the engine learns that a stream took part of a send,
-  a frame a stream took in part being finished by its next write.
+  `ABORTED` for a face decided on a live link whose link ended within the call
+  that sent it, or before: its reaching the peer is not known. A get's or a
+  write's face whose link has its sends closed once the send returns
+  (`GetSend::cut`, `LinkLeg::settle_on`), in a client's session as in a peer's,
+  or whose plan's or leg's write found no link
+  (`ReportedLegs::note_face_aborted`, `settle_aborted`). Two cases are this
+  definition and not exceptions to it: a send the program's batch window holds
+  unwritten, whose call wrote the batch before it into the link's end, will not
+  leave by that link; and, where sends of the same face run on two threads, a
+  send whose bytes the link was handed just before another send found its end
+  is told so too, bytes a stream was handed not being bytes the peer read. A
+  send whose link ends after its call returned, its batch left to a later
+  write, stays sent. A send cut within its call leaves the program's answer of
+  the get or the write as it is with the link up. `NO_PEER` is for a write's group whose table held no
+  member as its take read it (`keep_no_member`).
 - Read from the column of each face's outcome the get's send already keeps
   (`GetSend::told`), and the put's per-face fan-out result.
 - A write's report (`link_report` past the fallback in the write's options,
