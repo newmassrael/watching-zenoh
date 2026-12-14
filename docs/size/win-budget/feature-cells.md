@@ -649,12 +649,12 @@ keeps the transport as what it is to a driver: a socket.
   the socket trait's few calls (`try_read`, `try_write`, `wait_readable`, `wait_writable`,
   `close`) one match. The stack (`IpLinks`) dials, listens and joins by the locator's owner
   (`kind_for_locator`, as the table reads it now), so `StreamDriver`, `UdpDriver`,
-  `GroupLinkDriver`, the dial and the faces are compiled once, and `EitherLinks`, `EitherWaits`,
+  `GroupLinkDriver`, the dial and the faces are compiled once, and `EitherLinks`, `JoinedWaits`,
   `EitherGroup`, `EitherDial` and their engine instance are gone. A build without the door names
   the host's socket types as today: its bodies do not change.
 - **R2, the program's waits are the stack's.** A program event (`zext_transport_received`,
   `_event`, `_accepted`) wakes the waker the stack's idle wait registered, as a socket's
-  readiness does (`BothWaits`, `wake_beside`). `app_link`'s own wait of one link (`wait_parked`)
+  readiness does (`JoinedWaits`, `wake_beside`). `app_link`'s own wait of one link (`wait_parked`)
   stays: it is the program's links' counterpart of the kernel's poll of one descriptor, and the
   session's wake has one consumer, so a sender waiting for room cannot park on it. Taking it away
   changes the ABI's contract (the program handing a blocking wait), outside this door's steps;
@@ -713,6 +713,12 @@ the formal model's traces (`docs/formal/app-transport`).
   kind inside `IpLinks` would make a session over the program's transport alone build the host's
   stack, and a session over both (`link-settings`) still dispatches its waits between the two.
   Next is R4.
+- **R2b, the waits' dispatch one body (`ef84dcb1e2`).** `EitherWaits`, `BothWaits` and
+  `EitherWake` are one `JoinedWaits`: the system's waits and, where the session holds the
+  program's transport, the program's side beside them. A session over the system's sockets alone
+  waits on them as they are after one look at a side it does not hold; one over the program's
+  transport alone parks on system waits that hold no socket and on their wake, not a look a
+  millisecond long.
 
 ## 4. Order
 
