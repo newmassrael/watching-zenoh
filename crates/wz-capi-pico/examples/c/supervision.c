@@ -22,6 +22,9 @@
  * Built against the library with the e2e-supervision and time-base capabilities, under the build's
  * e2e-supervision-notify policy at its default, status-only, so no value is kept per
  * stream and the loss carries none.
+ *
+ * requires: e2e-supervision
+ * requires: time-base
  */
 
 #define EXAMPLE_NAME "example-supervision"
