@@ -761,23 +761,23 @@ fn third_closes(policies: &'static [(&'static CStr, &'static CStr)]) -> [[usize;
 }
 
 /// A node that holds the two others over the links they dialled to it, its own dials of them
-/// answered, loses the third as it closes: it dials the third's endpoint again, a node it lost,
-/// and not the second's, whose session stands, as zenoh's runtime dials again only the endpoints
-/// of the session that closed (`zenoh/src/net/runtime/orchestrator.rs` @
-/// `peers.retain(|p| endpoints.contains(p));`). Turned red by a dial woken by the loss that walks
-/// on to the endpoint of a node the session holds.
+/// answered, loses the third as it closes: it does not dial the second's endpoint, whose session
+/// stands, under the build's policies and with its links admitted, as zenoh's runtime dials again
+/// only the endpoints of the session that closed (`zenoh/src/net/runtime/orchestrator.rs` @
+/// `peers.retain(|p| endpoints.contains(p));`) and zenoh-pico's peer dials no lost peer again
+/// (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `// Peer will be dropped thanks to the error`).
+/// Turned red by a dial woken by the loss that walks on to the endpoint of a node the session
+/// holds.
 #[test]
 fn a_peer_that_loses_one_peer_dials_no_node_it_holds() {
-    for policies in admissions() {
-        let [before, after] = third_closes(policies);
-        assert_eq!(
-            after[0], before[0],
-            "{policies:?}: the first node's connections to the second and the third when the \
-             third closed and after: {before:?}, {after:?}"
-        );
-        assert!(
-            after[1] > before[1],
-            "{policies:?}: the third, lost, is dialled again: {before:?}, {after:?}"
-        );
-    }
+    let read: Vec<_> = admissions()
+        .into_iter()
+        .map(|policies| (policies, third_closes(policies)))
+        .collect();
+    assert!(
+        read.iter()
+            .all(|(_, [before, after])| after[0] == before[0]),
+        "under each policy, the first node's connections to the second and the third when the \
+         third closed and after: {read:?}"
+    );
 }
