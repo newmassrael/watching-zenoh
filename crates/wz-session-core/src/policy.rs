@@ -163,10 +163,12 @@ impl LeaseExpiry {
 }
 
 impl LivelinessInterestKeyexprs {
-    /// Whether a session may open under this value, `every_link_shared` saying whether its
-    /// `key-wire-form` and the value stated for each of its endpoints are all `shared`: `ask`
-    /// always, and `omit` only then. A link that does not name keys by the dictionary every node
-    /// holds needs the declarations `omit` stops asking for to read its peer's answer short.
+    /// Whether the engine of the zenoh-c ABI opens a session under this value, `every_link_shared`
+    /// saying whether its `key-wire-form` and the value stated for each of its endpoints are all
+    /// `shared`: `ask` always, and `omit` only then, as its faces keep `omit` to links whose
+    /// peers name keys short by the dictionary every node holds. The cooperative engine opens
+    /// under either value whatever the forms: a link that names keys otherwise reads the peer's
+    /// answers named whole.
     pub const fn admitted(self, every_link_shared: bool) -> bool {
         match self {
             Self::Ask => true,

@@ -3377,6 +3377,14 @@ impl KeyIdPlan {
         listen: &[String],
     ) -> Result<Self, wz_session_core::shared_key_ids::KeyIdsRefused> {
         let forms = at_open.forms_under(policy)?;
+        // This engine's faces leave the key expressions out of a liveliness Interest only where
+        // every peer names keys short by the dictionary.
+        if !policy
+            .liveliness_interest_keyexprs()
+            .admitted(forms.every_link_shared())
+        {
+            return Err(wz_session_core::shared_key_ids::KeyIdsRefused::KeyexprsOmittedUnshared);
+        }
         // This engine tells every face each declaration as it is made.
         if forms.declares_on_use() {
             return Err(wz_session_core::shared_key_ids::KeyIdsRefused::OnUseNotCarried);
