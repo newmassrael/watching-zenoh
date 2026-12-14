@@ -193,7 +193,7 @@ fn describe_options(
                 match linker.extension_named(msg, &o.name) {
                     Some((name, ext)) => OptionOrigin::Extension {
                         name,
-                        package: ext.package.clone(),
+                        package: ext.package,
                         file: String::from(linker.name_of(ext.file)),
                     },
                     None => OptionOrigin::Unresolved,
