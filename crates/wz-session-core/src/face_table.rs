@@ -1105,7 +1105,15 @@ impl<
         after: Option<PeerId>,
     ) -> Option<(PeerId, &PeerFacts)> {
         let from = after.map_or(0, |id| id.arrival);
-        self.peers.chain(at).find(|(id, _)| id.arrival > from)
+        self.peer_from(at, from.checked_add(1)?)
+    }
+
+    /// The first peer of the face place `at` holds that stands and came at or after `from` in the
+    /// order of every face's peers ([`PeerId::arrival`]): the earliest of them, since a face's
+    /// peers are chained in the order they came, so a walk by arrival across faces reads one row of
+    /// each face for each step rather than every row.
+    pub fn peer_from(&self, at: usize, from: u64) -> Option<(PeerId, &PeerFacts)> {
+        self.peers.chain(at).find(|(id, _)| id.arrival >= from)
     }
 }
 
