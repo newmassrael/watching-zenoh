@@ -298,12 +298,12 @@ fn a_callback_that_stops_the_split_has_used_the_number() {
 /// The put door on a real publisher: a subscriber of the same session receives
 /// every piece, in order, each with the timestamp the options gave, and the
 /// reader joins them into the message.
-// One session that listens and hears its own pieces: a build with `peer`, whose cooperative engine
-// hears its own puts under `local-subscriber`.
+// One session that listens and hears its own pieces: a build with `peer`, whose engine hears its
+// own puts under `local-subscriber`.
 #[cfg(all(
     feature = "timestamping",
     feature = "peer",
-    any(feature = "engine-tokio", feature = "local-subscriber")
+    feature = "local-subscriber"
 ))]
 #[test]
 fn the_put_door_puts_every_piece_in_order_with_one_timestamp() {

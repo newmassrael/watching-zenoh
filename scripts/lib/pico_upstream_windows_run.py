@@ -4,12 +4,15 @@
 
 """R<landing> (no register item) -- zenoh-pico's own programs on the release DLL, and the release's
 Windows size rows, made on a Windows machine bx places the run on (bx.toml
-`[commands.pico-upstream-windows]` and `[commands.pico-upstream-windows-measure]` for the programs).
+`[commands.pico-upstream-windows]` and `[commands.pico-upstream-windows-measure]` for the programs,
+`[commands.pico-size-windows]`, `[commands.pico-size-windows-st]` and
+`[commands.pico-size-features-windows]` for the sizes).
 
     pico_upstream_windows_run.py --run OUT
     pico_upstream_windows_run.py --build-into OUT
     pico_upstream_windows_run.py --run-measure OUT
-    pico_upstream_windows_run.py --run-size OUT
+    pico_upstream_windows_run.py --run-size OUT [--profile PROFILE]
+    pico_upstream_windows_run.py --run-size-features OUT
     pico_upstream_windows_run.py --selftest
 
 `--run` makes in OUT what the Platform workflow's `package-windows` and `pico-upstream-windows` jobs
@@ -48,15 +51,19 @@ and no `.git` is told by `WZ_BUILD_SOURCE`, so the caller states it:
 
 and a run told nothing, or of a tree with a change where it reads sizes, is refused before it builds.
 
-`--run-size` reads every Windows row of `deploy/pico_host_ceiling.json` of one width, as the Platform
-workflow's `package-windows` and `package-windows-single-thread` jobs read them: for each threading
-arm a release ships (`SIZE_PROFILES`) it builds the package, plans the same build of zenoh-pico from
-it (`--size-plan`), builds that with MSVC (`scripts/host-bench/windows/size_ceiling.ps1`) and grades
-the DLL by its row (`--size-judge`), and on the multi-threaded arm's reading grades the like-for-like
-library and each door and behaviour over it (`--size-features`). A red row does not keep the rest from
-being read. Each unfilled row fails with the row to commit, so a run over a table that holds one exits
-1 and its report (`OUT/report/summary.md`) is what fills the table. It takes no router and no
-`WZ_PICO_PROGRAMS`: a size is no time, so any Windows machine reads it.
+`--run-size` reads the release DLL's row of `deploy/pico_host_ceiling.json` of one width, as the
+Platform workflow's `package-windows` and `package-windows-single-thread` jobs read it: it builds the
+package of one threading arm a release ships (`--profile`, one of `SIZE_PROFILES`, the multi-threaded
+one when not given), plans the same build of zenoh-pico from it (`--size-plan`), builds that with MSVC
+(`scripts/host-bench/windows/size_ceiling.ps1`) and grades the DLL by its row (`--size-judge`): two
+builds, and nothing else. `--run-size-features` makes the multi-threaded arm's reading the same way and
+grades the like-for-like library and each door and behaviour over it (`--size-features`), about a
+hundred libraries, as many at once as the run was given cores and memory for and each one built by an
+earlier run of the same sources taken from there. So the ratio is read in minutes whatever the table
+takes. A red row does not keep the rest of the table from being read. Each unfilled row fails with the
+row to commit, so a run over a table that holds one exits 1 and its report (`OUT/report/summary.md`)
+is what fills the table. Neither takes a router or `WZ_PICO_PROGRAMS`: a size is no time, so any
+Windows machine reads it.
 
 The router is the stock Windows release of zenoh at the version `scripts/build-zenohd.sh` pins, which
 bx installs as `[platform.windows.tools.zenohd]` (`ZENOHD_PLACE`, held to that table by the
@@ -83,7 +90,7 @@ LIB = ROOT / "scripts" / "lib"
 PROFILE = "host-peer-ext-admin"
 ARCHES = ("x64", "x86")
 #: The profiles whose DLLs `--run-size` reads, each a release's library, the multi-threaded arm's first:
-#: the like-for-like rows are read over its reading alone (`pico_windows_package.features_arm_refusal`).
+#: `--run-size-features` reads over its reading alone (`pico_windows_package.features_arm_refusal`).
 SIZE_PROFILES = (PROFILE, "host-peer-ext-admin-st")
 #: The arguments the run gives `pico_upstream_programs.py` itself.
 OWN_ARGUMENTS = ("--package", "--zenohd", "--host-library", "--build-into", "--width")
@@ -223,20 +230,19 @@ def report_into(out: pathlib.Path, env: dict) -> None:
 
 
 def size_steps(python: pathlib.Path, built: pathlib.Path, work: pathlib.Path, linker: pathlib.Path,
-               profile: str) -> tuple[list[list], list[list]]:
-    """The commands that read the sizes of the package `built` of `profile` under `work`: those that make
-    the reading, each needed by the next, and those that grade it, each a verdict of its own."""
+               features: bool) -> list[list]:
+    """The commands that read a size of the package `built` under `work`, each needed by the next: those
+    that make the reading, and the one that grades it, the release DLL's row or, with `features`, the rows
+    of the like-for-like library and of what stands over it."""
     packager = LIB / "pico_windows_package.py"
     plan, reading = work / "plan.json", work / "reading"
-    make = [[python, packager, "--size-plan", built, plan],
+    return [[python, packager, "--size-plan", built, plan],
             ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
              "-File", ROOT / "scripts" / "host-bench" / "windows" / "size_ceiling.ps1",
              "-Plan", plan, "-PicoSource", ROOT / "vendor" / "zenoh-pico", "-Linker", linker,
-             "-Work", work / "build", "-Out", reading]]
-    grade = [[python, packager, "--size-judge", built, reading]]
-    if profile == PROFILE:
-        grade.append([python, packager, "--size-features", reading])
-    return make, grade
+             "-Work", work / "build", "-Out", reading],
+            [python, packager, "--size-features", reading] if features else
+            [python, packager, "--size-judge", built, reading]]
 
 
 def toolchain_linker(sysroot: str, version: str) -> pathlib.Path:
@@ -248,7 +254,8 @@ def toolchain_linker(sysroot: str, version: str) -> pathlib.Path:
     return pathlib.Path(sysroot) / "lib" / "rustlib" / host.group(1) / "bin" / "gcc-ld" / "lld-link.exe"
 
 
-def run_size(out: pathlib.Path) -> int:
+def run_size(out: pathlib.Path, profile: str, features: bool) -> int:
+    """`--run-size` of the release profile `profile`, or with `features` `--run-size-features`."""
     arch = arch_of(os.environ)
     if os.environ.get("WZ_PICO_PROGRAMS"):
         raise Refusal("WZ_PICO_PROGRAMS names programs, and a reading of sizes runs none")
@@ -264,19 +271,18 @@ def run_size(out: pathlib.Path) -> int:
     if not linker.is_file():
         raise Refusal(f"the Rust toolchain ships no {linker}")
     report_into(out, env)
-    red = []
-    for profile in SIZE_PROFILES:
-        built = built_package(python, env, out / "package" / profile, profile, arch)
-        work = out / "size" / profile
-        work.mkdir(parents=True, exist_ok=True)
-        make, grade = size_steps(python, built, work, linker, profile)
-        if any(call(argv, env) != 0 for argv in make):
-            red.append(f"{profile}: no reading was made")
-            continue
-        red += [f"{profile}: {argv[2]}" for argv in grade if call(argv, env) != 0]
-    for said in red:
-        print(f"  pico-upstream-windows size on Windows {arch}: FAIL: {said}", flush=True)
-    return 1 if red else 0
+    built = built_package(python, env, out / "package", profile, arch)
+    work = out / "size"
+    work.mkdir(parents=True, exist_ok=True)
+    *make, grade = size_steps(python, built, work, linker, features)
+    if any(call(argv, env) != 0 for argv in make):
+        said = "no reading was made"
+    elif call(grade, env) != 0:
+        said = grade[2]
+    else:
+        return 0
+    print(f"  pico-upstream-windows size on Windows {arch}: FAIL: {profile}: {said}", flush=True)
+    return 1
 
 
 def tested_package(python: pathlib.Path, env: dict, out: pathlib.Path, arch: str) -> pathlib.Path:
@@ -327,8 +333,25 @@ def bx_tool_table(text: str, name: str) -> dict[str, str]:
     return {key: basic or literal for key, basic, literal in found}
 
 
+def bx_commands(text: str) -> dict[str, dict[str, str]]:
+    """The one-line keys of each `[commands.<name>]` of bx.toml, by the command's name: a basic string's
+    content, any other value as it is written."""
+    found: dict[str, dict[str, str]] = {}
+    here: dict[str, str] = {}
+    for line in text.splitlines():
+        header = re.fullmatch(r"\[(.*)\]", line)
+        if header is not None:
+            command = re.fullmatch(r"commands\.([\w-]+)", header.group(1))
+            here = {} if command is None else found.setdefault(command.group(1), {})
+        elif key := re.fullmatch(r"(\w+)\s*=\s*(.*?)\s*", line):
+            value = key.group(2)
+            here[key.group(1)] = value[1:-1] if re.fullmatch(r'"[^"]*"', value) else value
+    return found
+
+
 def selftest() -> int:
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+    import jobs as wz_jobs
     import pico_windows_package  # (the release's profiles, which only this check reads)
 
     ok = 0
@@ -421,22 +444,36 @@ def selftest() -> int:
             expect("two packages of one width are refused", False)
         except Refusal:
             expect("two packages of one width are refused", True)
-    sized = [size_steps(pathlib.Path("py"), pathlib.Path("p.zip"), pathlib.Path("w"), pathlib.Path("l.exe"), profile)
-             for profile in SIZE_PROFILES]
-    # Red when an arm a release ships has no size read, or the like-for-like rows are asked of the
-    # single-threaded reading, which the packager refuses.
-    expect("the sizes are read of every profile a release ships, the like-for-like rows of the first alone",
-           SIZE_PROFILES == pico_windows_package.RELEASE_PROFILES
-           and [[argv[2] for argv in grade] for _, grade in sized] == [["--size-judge", "--size-features"], ["--size-judge"]],
-           SIZE_PROFILES)
+    sized = [size_steps(pathlib.Path("py"), pathlib.Path("p.zip"), pathlib.Path("w"), pathlib.Path("l.exe"), features)
+             for features in (False, True)]
+    expect("the release DLL's row is read without a library built over it, and the table without that row",
+           [[str(argv[2]) for argv in steps if argv[0] == pathlib.Path("py")] for steps in sized]
+           == [["--size-plan", "--size-judge"], ["--size-plan", "--size-features"]], sized)
+    declared = bx_commands((ROOT / "bx.toml").read_text(encoding="utf-8"))
+    asked = [(name, shlex.split(command["run"])[3:]) for name, command in declared.items()
+             if "pico_upstream_windows_run.py --run-size" in command.get("run", "")]
+    read = [parsed(words) for _, words in asked]
+    # Red when an arm a release ships has no command that reads its size, or one command reads two things.
+    expect("bx.toml declares one command for each release profile's row and one for the table, each with "
+           "an output of its own it brings the report of back",
+           [args.profile for args in read if args.run_size is not None] == list(SIZE_PROFILES)
+           and SIZE_PROFILES == pico_windows_package.RELEASE_PROFILES
+           and [args.profile for args in read if args.run_size_features is not None] == [PROFILE]
+           and len(read) == len(SIZE_PROFILES) + 1
+           and all(declared[name]["artifacts"] == f'["{words[1]}/report"]' for name, words in asked)
+           and len({words[1] for _, words in asked}) == len(asked), asked)
+    reserved = re.search(r"want_mb = (\d+)", declared.get("pico-size-features-windows", {}).get("memory", ""))
+    expect("the table's command asks for the memory of a build on each core of the machine it was read on",
+           reserved is not None and pico_windows_package.build_width(200, {}, wz_jobs.Limits(
+               18, None, int(int(reserved.group(1)) * wz_jobs.GRANT_SHARE)))[0] == 18,
+           reserved and reserved.group(0))
     # Red when a step reads another directory than the one the step before it left.
-    for make, grade in sized:
-        planned, reference = make
+    for planned, reference, grade in sized:
         expect("the reference is built from the plan and the pinned zenoh-pico, and graded where it was left",
                reference[reference.index("-Plan") + 1] == planned[-1]
                and (reference[reference.index("-PicoSource") + 1] / "CMakeLists.txt").parent.name == "zenoh-pico"
                and reference[reference.index("-File") + 1].is_file()
-               and all(argv[-1] == reference[reference.index("-Out") + 1] for argv in grade))
+               and grade[-1] == reference[reference.index("-Out") + 1])
     expect("the reference's linker is the toolchain's lld-link of the host rustc names",
            toolchain_linker("/s", "rustc 1.0\nhost: x86_64-pc-windows-msvc\nrelease: 1.0")
            == pathlib.Path("/s/lib/rustlib/x86_64-pc-windows-msvc/bin/gcc-ld/lld-link.exe"))
@@ -465,20 +502,32 @@ def selftest() -> int:
     return 0 if bad == 0 else 1
 
 
-def main(argv: list[str]) -> int:
+def parsed(argv: list[str]) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description="zenoh-pico's programs on the release DLL on a Windows host (module doc).")
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--run", type=pathlib.Path, metavar="OUT")
     mode.add_argument("--build-into", type=pathlib.Path, metavar="OUT")
     mode.add_argument("--run-measure", type=pathlib.Path, metavar="OUT")
     mode.add_argument("--run-size", type=pathlib.Path, metavar="OUT")
+    mode.add_argument("--run-size-features", type=pathlib.Path, metavar="OUT")
     mode.add_argument("--selftest", action="store_true")
+    ap.add_argument("--profile", choices=SIZE_PROFILES, help="the release profile --run-size reads")
     args = ap.parse_args(argv)
+    if args.profile is not None and args.run_size is None:
+        ap.error("--profile is --run-size's: every other mode reads the first release profile")
+    args.profile = args.profile or PROFILE
+    return args
+
+
+def main(argv: list[str]) -> int:
+    args = parsed(argv)
     if args.selftest:
         return selftest()
     try:
         if args.run_size is not None:
-            return run_size(args.run_size.absolute())
+            return run_size(args.run_size.absolute(), args.profile, False)
+        if args.run_size_features is not None:
+            return run_size(args.run_size_features.absolute(), args.profile, True)
         if args.build_into is not None:
             return build_into(args.build_into.absolute())
         measure = args.run_measure is not None

@@ -622,8 +622,6 @@ BOARDS: dict[str, Board] = {board.name: board for board in (
           sampled=False, artifacts=("target/mcu-speed/runs", "target/mcu-speed/last-run"),
           goals="deploy/pico_perf_ceiling_mcu.json"),
     Board("ap", RATIO, "ap-matrix", read_ap, AP_INSTRUMENT, sampled=True, goals="deploy/ap_superiority.json"),
-    Board("router-engines", RATIO, "ap-router-engines", read_swap,
-          (*AP_INSTRUMENT, "scripts/lib/engine_swap_perf_gate.py"), sampled=True, goals=ENGINE_SWAP_GOALS),
     Board("c", RATIO, "pico-parity-c", read_parity,
           ("scripts/pico-compare.sh", "scripts/host-bench/parity.py", "scripts/host-bench/rtt_clock.c",
            "scripts/lib/kit_compare.py"), sampled=True, timeout="12h", artifacts=(PARITY_C_LAST,)),
