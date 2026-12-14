@@ -159,3 +159,18 @@ Size: `size_ledger_gate.py --explain` on both cases, before and after. Speed: th
 ## 7. Order
 
 D4c and D4d land, then D4r (this file), then D5.
+
+## 8. What is left, 2026-12-14
+
+The one walk is on main. These are the bytes it and the group's step still carry.
+
+1. The 1,130 B by which the group's step is over the 6,000 aimed at
+   (`docs/size/steps/group-face-kind.md`, `group-turn`): first `begin`, 863 of `Session::group_step`
+   (the carrier, the beacon and the tick, the sends held back), then the row's place, its check and
+   what the step came to, 840.
+2. The release DLL walks a member's datagram by two copies of the one walk. It carries both
+   places a member's fragments rejoin, the face's Router and the member's own buffers, and
+   `ChosenChains` chose between them outside the walk: `GroupStep::read_one` is 12,053 B there, read
+   at `9e87b15e86`, against 5,192 of the same reads in `pico-api-coop-nostd`, which carries one.
+   Chosen at each call of the chains instead, the walk is one body in that build too. Of the two
+   this is taken first: the DLL is the build that ships.
