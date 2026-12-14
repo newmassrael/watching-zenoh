@@ -1698,11 +1698,16 @@ pub struct TransportRows {
     program_queues: (usize, usize, Option<Quota>),
 }
 
-/// The flag of a cell of the links' tables: the session's lock kind's
-/// (`wz_runtime_coop::sync::LockKind::Flag`), which the handles placed in it are counted by. The
-/// one form every table a session's open lends is claimed by, so a build claims a cell by one
-/// body; a table of another form is not one a session's tables take.
-pub type LinkCellFlag = <SessionLock as wz_runtime_coop::sync::LockKind>::Flag;
+/// The flag of a cell of the links' tables: their count's ([`crate::LinkCount`]), which is the
+/// session's lock kind's (`wz_runtime_coop::sync::LockKind::Flag`), and which the handles placed
+/// in a cell are counted by. The one form every table a session's open lends is claimed by, so a
+/// build claims a cell by one body; a table of another form is not one a session's tables take.
+pub type LinkCellFlag = <crate::LinkCount as wz_runtime_coop::link_cells::CountKind>::Flag;
+
+// The links' count names the flag the session's lock kind does, in every build.
+const _: fn(
+    core::marker::PhantomData<<SessionLock as wz_runtime_coop::sync::LockKind>::Flag>,
+) -> core::marker::PhantomData<LinkCellFlag> = core::convert::identity;
 
 /// What the session's links take their parts through: the records the arena lends the transport;
 /// their pipelines' buffers and the cells it lends their drivers; or the heap where the tables
