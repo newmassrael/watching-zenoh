@@ -10385,6 +10385,38 @@
       "carry_forward_bullets": [
         "Seven rows read worse and are not filed: the release image +54,140 and six doors over their budgets; the linker moved between the two readings, so code and tool are to be told apart."
       ]
+    },
+    "Round 5828": {
+      "decision_summary": "Compile the pico library for a session that joins a group and does not scout.",
+      "changes_bullets": [
+        "fix(capi-pico): Name the group socket in a build that does not scout."
+      ],
+      "verification_bullets": [
+        "main fails with two E0425 in this form and the branch builds it; its two host tests run in a leg of the form."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5829": {
+      "decision_summary": "Let the Windows size commands run again in a checkout that a run used before.",
+      "changes_bullets": [
+        "fix(windows): Read a size run's own files in a checkout run before.",
+        "fix(windows): Count a link of the tree by what it says.",
+        "fix(windows): Ignore where the new size commands leave reports."
+      ],
+      "verification_bullets": [
+        "runner selftest 47/47 and packager selftest green, each repair red when taken back; 14 gates green; no image input."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The parallel x64 table has not ended yet on Windows; its disk for eighteen builds at once is not measured."
+      ]
     }
   },
   "inventory_entries": {
