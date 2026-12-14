@@ -13513,6 +13513,62 @@ fn a_retired_declaration_keeps_its_id_and_is_held_again_with_nothing_told() {
     assert_eq!((gone.id, gone.told), (told.id, true));
 }
 
+/// Under `at-undeclare`, once the close has begun undeclaring the session's entities, a told
+/// declaration's last holder retires it, an entity's going included, and nothing is answered to
+/// retract, while the entity's own retraction is answered as before; a close that stopped and
+/// left the session open retracts with the last holder again. The CONTROL is the same tables
+/// before the close began. Turned red by a release that reads no close
+/// (`release_keyexpr`), or a rule of the open that clears a close begun
+/// (`SessionTables::rule_keyexprs`).
+#[test]
+fn a_close_begun_retracts_no_key_whose_last_holder_goes() {
+    use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire};
+    let mut tables = ruled(
+        DeclaredKeyAnnounce::AtDeclare,
+        DeclaredKeyRetire::AtUndeclare,
+    );
+    let control = tables.declare_keyexpr("demo/close/control").unwrap();
+    let gone = tables
+        .let_go_of_keyexpr(control.handle)
+        .expect("CONTROL: retracted before the close");
+    assert_eq!((gone.id, gone.told), (control.id, true));
+
+    let declared = tables.declare_keyexpr("demo/close").unwrap();
+    let form = tables.key_form(declared.id, Retraction::AsAnnounced);
+    let sub = tables
+        .declare_subscriber("demo/close/x", Locality::Any, form, 1)
+        .unwrap();
+    assert_eq!(
+        tables.let_go_of_keyexpr(declared.handle),
+        None,
+        "the subscriber holds it"
+    );
+    tables.begin_close_undeclarations(true);
+    tables.rule_keyexprs(
+        DeclaredKeyAnnounce::AtDeclare,
+        DeclaredKeyRetire::AtUndeclare,
+        crate::policy::RedeclaredKeyAnnounce::Once,
+    );
+    let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
+    assert_eq!(undeclared.id, sub.id, "the entity's own retraction");
+    assert!(undeclared.retraction.is_some(), "read off its row");
+    assert_eq!(
+        (undeclared.keyexpr, undeclared.named),
+        (None, None),
+        "no key to retract"
+    );
+    assert_eq!(stage_of(&tables, &declared), KeyexprStage::Retired);
+    assert_eq!(tables.keyexpr_by_id(declared.id), Some(declared.handle));
+
+    tables.begin_close_undeclarations(false);
+    let again = tables.declare_keyexpr("demo/close").unwrap();
+    assert_eq!(again.id, declared.id, "still declared under its id");
+    let gone = tables
+        .let_go_of_keyexpr(again.handle)
+        .expect("a close that stopped retracts again");
+    assert_eq!((gone.id, gone.told), (declared.id, true));
+}
+
 /// A full table under `at-close` makes room of a retired declaration, answered to be retracted,
 /// and refuses while none is retired. Turned red by an eviction that takes a held row, or answers
 /// a retired one untold (`SessionTables::evict_retired_keyexpr`).

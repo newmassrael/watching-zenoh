@@ -41,7 +41,7 @@ use wz_capi_pico::{
     z_undeclare_publisher, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, Z_OK,
 };
 
-use crate::streams::Streams;
+use crate::streams::{Handed, Streams};
 use crate::world::{Node, World};
 
 unsafe extern "C" fn count_drop(context: *mut c_void) {
@@ -271,6 +271,228 @@ fn close_options(declarations: *mut zext_declaration_t, count: usize) -> zext_cl
 fn close_with(world: &World, node: &mut Node, ext: *const zext_close_options_t) -> i8 {
     // SAFETY: `ext` is null or options whose declarations are live for the call.
     unsafe { world.close_through(node, |session| zext_close(session, std::ptr::null(), ext)) }
+}
+
+/// A config of `streams` that dials [`Streams::LOCATOR`].
+fn dialling(streams: &Arc<Streams>) -> z_owned_config_t {
+    // SAFETY: `config` is a live value of this frame.
+    unsafe {
+        let mut config: z_owned_config_t = std::mem::zeroed();
+        assert_eq!(z_config_default(&mut config), Z_OK);
+        streams.carry(&mut config);
+        assert_eq!(
+            wz_capi_pico::zp_config_insert(
+                wz_capi_pico::z_config_loan_mut(&mut config),
+                wz_capi_pico::Z_CONFIG_CONNECT_KEY,
+                Streams::LOCATOR.as_ptr()
+            ),
+            Z_OK
+        );
+        config
+    }
+}
+
+/// Skip the zenoh int at the start of `bytes`: what follows it.
+fn after_zint(bytes: &[u8]) -> &[u8] {
+    let len = bytes
+        .iter()
+        .position(|byte| byte & 0x80 == 0)
+        .map_or(bytes.len(), |at| at + 1);
+    &bytes[len..]
+}
+
+/// Skip the chain of extensions at the start of `bytes`: what follows its last.
+fn after_extensions(mut bytes: &[u8]) -> &[u8] {
+    while let [header, rest @ ..] = bytes {
+        bytes = match (header >> 5) & 0x3 {
+            1 => after_zint(rest),
+            2 => {
+                let body = after_zint(rest);
+                let mut len = 0usize;
+                for (at, byte) in rest.iter().take(rest.len() - body.len()).enumerate() {
+                    len |= usize::from(byte & 0x7f) << (7 * at);
+                }
+                &body[len.min(body.len())..]
+            }
+            _ => rest,
+        };
+        if header & 0x80 == 0 {
+            break;
+        }
+    }
+    bytes
+}
+
+/// The kind of each key expression and subscriber declaration and retraction the bytes a stream's
+/// sender handed carry, in order: its batches
+/// one after the other, each behind its length in two bytes, little-endian, and each frame's
+/// network messages decoded by the session core. A batch of no frame (the handshake's, a
+/// keep-alive's, the close's) declares nothing.
+fn declarations_in(bytes: &[u8]) -> Vec<&'static str> {
+    use wz_codecs::declare::DeclareOwnedVariant as B;
+    use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
+    let mut kinds = Vec::new();
+    let mut rest = bytes;
+    while let [low, high, tail @ ..] = rest {
+        let length = usize::from(u16::from_le_bytes([*low, *high]));
+        let (batch, after) = tail.split_at(length.min(tail.len()));
+        rest = after;
+        let Some((&header, body)) = batch.split_first() else {
+            continue;
+        };
+        if header & 0x1f != wz_codecs::wire_const::T_MID_FRAME {
+            continue;
+        }
+        let mut payload = after_zint(body);
+        if header & 0x80 != 0 {
+            payload = after_extensions(payload);
+        }
+        let messages = parse_frame_payload(payload).expect("a frame the session wrote");
+        for message in messages {
+            let NetworkMessage::Declare(declare) = message else {
+                continue;
+            };
+            kinds.push(match &declare.body {
+                B::CodecZenohDeclKexpr(_) => "keyexpr",
+                B::CodecZenohUndeclKexpr(_) => "undeclare-keyexpr",
+                B::CodecZenohDeclSubscriber(_) => "subscriber",
+                B::CodecZenohUndeclSubscriber(_) => "undeclare-subscriber",
+                // A Final or another kind's: none the tests read.
+                _ => continue,
+            });
+        }
+    }
+    kinds
+}
+
+/// The kind of each declaration the recorded transport of `streams` was handed on its links, in
+/// order ([`declarations_in`]).
+fn declarations_handed(streams: &Streams) -> Vec<&'static str> {
+    let mut bytes = Vec::new();
+    for (_, handed) in streams.handed() {
+        if let Handed::Bytes(sent) = handed {
+            bytes.extend_from_slice(&sent);
+        }
+    }
+    declarations_in(&bytes)
+}
+
+/// A session that dials a listener with a subscriber `zext_open` declared, the subscriber's
+/// key told the listener: the dialler, the listener, the subscriber's handle and the
+/// declarations, whose closure counts its drops in `drops`.
+///
+/// # Safety
+/// `key` is a live loan, `closure` and `sub` live values that outlive the session.
+unsafe fn dialler_with_a_subscriber(
+    world: &World,
+    streams: &Arc<Streams>,
+    key: *const z_loaned_keyexpr_t,
+    closure: &mut z_owned_closure_sample_t,
+    sub: *mut z_owned_subscriber_t,
+) -> (Node, Node, [zext_declaration_t; 1]) {
+    // SAFETY: a fresh config, which the open consumes.
+    let listener = unsafe { streams.open_listening(world, &mut listening_config()) };
+    streams.record_next();
+    let mut declarations = [subscriber(ZEXT_DECLARE_SUBSCRIBER, key, closure, sub)];
+    // SAFETY: the element is live, of the kind it names.
+    let dialler = unsafe {
+        open_with(
+            world,
+            &mut dialling(streams),
+            declarations.as_mut_ptr(),
+            declarations.len(),
+        )
+    }
+    .expect("the dialler opens");
+    world.until("the listener to be told the subscriber", || {
+        declarations_handed(streams).contains(&"subscriber")
+    });
+    (dialler, listener, declarations)
+}
+
+/// A config at its defaults, for [`Streams::open_listening`], which gives it its transport and
+/// its locator.
+fn listening_config() -> z_owned_config_t {
+    // SAFETY: `config` is a live value of this frame.
+    unsafe {
+        let mut config: z_owned_config_t = std::mem::zeroed();
+        assert_eq!(z_config_default(&mut config), Z_OK);
+        config
+    }
+}
+
+/// `zext_close` of a session whose subscriber alone holds the key it declared for it tells the
+/// peer the subscriber's retraction and not the key's: the close that follows takes the key with
+/// the link, as upstream's close sends no key's retraction. The CONTROL is what the open told,
+/// the key's declaration before the subscriber's. Turned red by a close whose undeclarations
+/// retract the keys their entities held last (`begin_close_undeclarations` in `zext_close`,
+/// read by `release_keyexpr` in the session's tables).
+#[test]
+fn a_close_retracts_its_entities_and_leaves_their_keys_to_the_close() {
+    let _program = crate::programs::admit();
+    let (world, streams) = (World::new(), Streams::new());
+    let key = view(c"demo/od/keys");
+    let drops = AtomicUsize::new(0);
+    // SAFETY: every pointer is to a live value of this frame, of the kind its element names.
+    unsafe {
+        let key = z_view_keyexpr_loan(&key);
+        let mut closure = counted_closure(&drops);
+        let mut sub: z_owned_subscriber_t = std::mem::zeroed();
+        let (mut dialler, listener, mut declarations) =
+            dialler_with_a_subscriber(&world, &streams, key, &mut closure, &mut sub);
+        assert_eq!(
+            declarations_handed(&streams),
+            ["keyexpr", "subscriber"],
+            "CONTROL: the key told before the subscriber"
+        );
+        let ext = close_options(declarations.as_mut_ptr(), declarations.len());
+        assert_eq!(close_with(&world, &mut dialler, &ext), Z_OK);
+        assert_eq!(
+            declarations_handed(&streams),
+            ["keyexpr", "subscriber", "undeclare-subscriber"],
+            "the subscriber's retraction and no key's"
+        );
+        World::release(dialler);
+        world.close(listener);
+    }
+}
+
+/// A subscriber the program undeclares before `z_close` takes the key it held last with it: the
+/// key's retraction follows the subscriber's, as under `declared-key-retire` `at-undeclare`.
+/// Turned red by a close's mark that reaches an undeclaration no close made.
+#[test]
+fn an_undeclaration_before_the_close_retracts_the_key_its_entity_held_last() {
+    let _program = crate::programs::admit();
+    let (world, streams) = (World::new(), Streams::new());
+    let key = view(c"demo/od/keys");
+    let drops = AtomicUsize::new(0);
+    // SAFETY: every pointer is to a live value of this frame, of the kind its element names.
+    unsafe {
+        let key = z_view_keyexpr_loan(&key);
+        let mut closure = counted_closure(&drops);
+        let mut sub: z_owned_subscriber_t = std::mem::zeroed();
+        let (mut dialler, listener, _declarations) =
+            dialler_with_a_subscriber(&world, &streams, key, &mut closure, &mut sub);
+        assert_eq!(
+            wz_capi_pico::z_undeclare_subscriber(wz_capi_pico::z_subscriber_move(&mut sub)),
+            Z_OK
+        );
+        world.until("the listener to be told the key went", || {
+            declarations_handed(&streams).contains(&"undeclare-keyexpr")
+        });
+        assert_eq!(close_with(&world, &mut dialler, std::ptr::null()), Z_OK);
+        assert_eq!(
+            declarations_handed(&streams),
+            [
+                "keyexpr",
+                "subscriber",
+                "undeclare-subscriber",
+                "undeclare-keyexpr"
+            ]
+        );
+        World::release(dialler);
+        world.close(listener);
+    }
 }
 
 /// A subscriber and a publisher are declared into a session before its listener is bound,

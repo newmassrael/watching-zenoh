@@ -23348,6 +23348,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.closing.store(true, Ordering::Release);
     }
 
+    /// State that the program's undeclarations from here on are its close's, `begun`, or, with
+    /// `false`, that the close stopped and left the session open: while begun, an entity's
+    /// retraction goes as ever, and a key whose last holder goes is not retracted, the close that
+    /// follows taking it with the links (`SessionTables::begin_close_undeclarations`). Nothing for
+    /// a session closed already.
+    pub fn begin_close_undeclarations(&self, begun: bool) {
+        if let Some(mut held) = self.live() {
+            tables_mut(&mut held.0.app).begin_close_undeclarations(begun);
+        }
+    }
+
     /// The session's [`SessionApi::next_entity_id`].
     pub fn next_entity_id(&self) -> Option<EntityId> {
         // The session's tables number every entity, open or closed: an id is taken under the lock.
@@ -26315,6 +26326,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "session-state")]
     pub fn begin_closing(&self) {
         self.engine_ref().begin_closing()
+    }
+
+    /// [`Session::begin_close_undeclarations`].
+    pub fn begin_close_undeclarations(&self, begun: bool) {
+        self.engine_ref().begin_close_undeclarations(begun)
     }
 
     /// [`SessionDrive::start_read_task`].

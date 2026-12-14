@@ -1028,6 +1028,9 @@ pub unsafe extern "C" fn zext_close(
         if way.refuse_pending && !crate::session::is_settled(session) {
             return crate::result::ZEXT_ERR_CLOSE_PENDING;
         }
+        // The steps are the close's: each entity's retraction goes, and no key's, as upstream's
+        // close lets go of the keys with the session's links.
+        crate::session::begin_close_undeclarations(session, true);
         let mut first = Z_OK;
         for at in (0..elements.count).rev() {
             let Ok(element) = Parts::of(&*elements.at(at)) else {
@@ -1040,6 +1043,7 @@ pub unsafe extern "C" fn zext_close(
             }
             let code = undeclare_one(element.kind, element.entity);
             if code != Z_OK && way.on_failure.stops() {
+                close_stopped(session, way.on_failure);
                 return code;
             }
             if first == Z_OK {
@@ -1051,11 +1055,31 @@ pub unsafe extern "C" fn zext_close(
         } else {
             z_close(session, options.cast())
         };
+        // Only a close that refused what is owed leaves the session standing.
+        if way.refuse_pending && closed != Z_OK {
+            close_stopped(session, way.on_failure);
+        }
         if first == Z_OK {
             first = closed;
         }
         first
     })
+}
+
+/// A close of `session` stopped, the session left as `on_failure` says: its undeclarations are
+/// no close's again where it was left open, and stay the close's where it was left closing, whose
+/// next call closes it.
+///
+/// # Safety
+/// `session` is a live loan.
+unsafe fn close_stopped(session: *const z_loaned_session_t, on_failure: OnFailure) {
+    #[cfg(feature = "session-state")]
+    if on_failure == OnFailure::StayClosing {
+        return;
+    }
+    #[cfg(not(feature = "session-state"))]
+    let _ = on_failure;
+    crate::session::begin_close_undeclarations(session, false);
 }
 
 /// Start a session `zext_open` left prepared (`ZEXT_OPEN_START_LATER`): its links opened as
