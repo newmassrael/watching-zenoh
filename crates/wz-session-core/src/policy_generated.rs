@@ -1519,15 +1519,16 @@ impl Default for DeclaredKeyRetire {
 }
 
 /// `retraction-naming`: What a session's retraction of a subscriber, a queryable or a
-/// liveliness token names beside the entity's id. `none` is upstream's: the id alone.
-/// `declared`, as zenoh-pico, names the key as the declaring library names the entity's own
-/// key: the id of the key expression declared for it and the rest of the key, or the whole
-/// key where none was declared; an entity that library retracts by its id alone, as
-/// zenoh-pico does a client's subscribers and queryables, is retracted so. `whole` names
-/// the whole key as one text wherever `declared` names a key, so a peer reads it without
-/// the declaration. Every peer finds the entity by its id under each value, and a key that
-/// cannot be composed within the bound of a key goes by the id alone. The retraction of a
-/// key expression and the end of an Interest carry no key under any value.
+/// liveliness token names beside the entity's id. `none` is upstream's: no key, beside an
+/// empty key for a subscriber and a queryable and the id alone for a token. `declared`, as
+/// zenoh-pico, names the key as the declaring library names the entity's own key: the id of
+/// the key expression declared for it and the rest of the key, or the whole key where none
+/// was declared; an entity that library retracts by its id alone, as zenoh-pico does a
+/// client's subscribers and queryables, is retracted so. `whole` names the whole key as one
+/// text wherever `declared` names a key, so a peer reads it without the declaration. Every
+/// peer finds the entity by its id under each value, and a key that cannot be composed
+/// within the bound of a key goes by the id alone. The retraction of a key expression and
+/// the end of an Interest carry no key under any value.
 /// Upstream: Retracts a liveliness token by its id alone (`zenoh/src/api/session.rs` @
 /// `ext_wire_expr: WireExprType::null(),`), and a subscriber and a queryable by the id
 /// beside an empty key, which every peer reads as no key (`zenoh/src/api/session.rs` @

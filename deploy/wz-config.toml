@@ -11150,7 +11150,8 @@ wire = "visible"
 since = 2
 help = '''
 What a session's retraction of a subscriber, a queryable or a liveliness token
-names beside the entity's id. `none` is upstream's: the id alone. `declared`, as
+names beside the entity's id. `none` is upstream's: no key, beside an empty key
+for a subscriber and a queryable and the id alone for a token. `declared`, as
 zenoh-pico, names the key as the declaring library names the entity's own key:
 the id of the key expression declared for it and the rest of the key, or the
 whole key where none was declared; an entity that library retracts by its id

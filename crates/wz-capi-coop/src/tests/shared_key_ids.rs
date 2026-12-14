@@ -1113,17 +1113,18 @@ fn under_whole_a_subscribers_retraction_on_a_shared_link_names_its_key_whole() {
     });
 }
 
-/// A session under `retraction-naming` = `none`, upstream's, retracts a subscriber by its id
-/// alone, though the declaring ABI handed the key: the peer records no key for the retraction,
-/// which it was still told (`subscriber_named_by` waits for it). Turned red by a retraction that
-/// names the key it is handed whatever the session's value.
+/// A session under `retraction-naming` = `none`, upstream's, retracts a subscriber beside the
+/// empty key upstream's session writes, though the declaring ABI handed the key: the peer reads
+/// no key and no declaration in it. Turned red by a retraction that names the key it is handed
+/// whatever the session's value, or by one with no key extension, which upstream's session
+/// does not send for a subscriber.
 #[test]
 fn under_none_a_subscribers_retraction_names_no_key() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (declared, wire) =
             subscriber_named_by(&sim, None, KeyWireForm::Declared, RetractionNaming::None);
-        assert_eq!(wire, [(true, declared, None)]);
+        assert_eq!(wire, [(true, declared, None), (false, 0, None)]);
     });
 }
 

@@ -12024,8 +12024,8 @@ mod room_ask {
     }
 
     /// A retraction owed for want of room is rebuilt, once the link has room, in the form the
-    /// session's `retraction-naming` gives it, as its first send was: by the id alone under
-    /// `none`, naming the subscriber's key under `declared` and `whole`. Turned red by a
+    /// session's `retraction-naming` gives it, as its first send was: beside upstream's empty key
+    /// under `none`, naming the subscriber's key under `declared` and `whole`. Turned red by a
     /// rebuilt retraction that names the key whatever the session's value (`send_retraction_of`).
     #[cfg(all(
         feature = "session-reconnect",
@@ -12034,14 +12034,12 @@ mod room_ask {
     ))]
     #[test]
     fn a_retraction_owed_for_room_is_rebuilt_as_the_sessions_policy_says() {
-        use crate::declare_build::{
-            build_undeclare_subscriber, build_undeclare_subscriber_on_wire,
-        };
+        use crate::declare_build::build_undeclare_subscriber_on_wire;
         use crate::policy::RetractionNaming;
         for (value, named) in [
-            (RetractionNaming::None, false),
-            (RetractionNaming::Declared, true),
-            (RetractionNaming::Whole, true),
+            (RetractionNaming::None, ""),
+            (RetractionNaming::Declared, "home/room"),
+            (RetractionNaming::Whole, "home/room"),
         ] {
             let link = RoomLink::new(true);
             let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
@@ -12065,11 +12063,8 @@ mod room_ask {
             link.free();
             assert_eq!(actions.send_owed_retractions(), Ok(()));
             let form = actions.declare_form();
-            let expected = if named {
-                build_undeclare_subscriber_on_wire(form, 3, 0, "home/room").expect("a short key")
-            } else {
-                build_undeclare_subscriber(form, 3)
-            };
+            let expected =
+                build_undeclare_subscriber_on_wire(form, 3, 0, named).expect("a short key");
             let expected = expected
                 .try_as_borrowed()
                 .expect("a retraction carries its few extensions")
@@ -12084,7 +12079,7 @@ mod room_ask {
                 sent[1]
                     .windows(expected.len())
                     .any(|at| at == expected.as_slice()),
-                "{value:?}: the retraction names the key: {named}"
+                "{value:?}: the retraction names {named:?}"
             );
         }
     }
@@ -15228,9 +15223,10 @@ mod retraction_naming {
         (actions, link)
     }
 
-    /// Each kind's retraction, handed the key as the session's declaration 5 and `/x`, names
-    /// nothing under `none`, `(5, "/x")` under `declared` and `demo/x` whole under `whole`, and
-    /// is none of the other two values' bytes. Turned red by a send that names the key whatever
+    /// Each kind's retraction, handed the key as the session's declaration 5 and `/x`, names no
+    /// key under `none` (an empty one for a subscriber and a queryable, as upstream's session
+    /// writes them, none at all for a token), `(5, "/x")` under `declared` and `demo/x` whole
+    /// under `whole`, and is none of the other values' bytes. Turned red by a send that names the key whatever
     /// the session's value (`SessionLinkActions::retraction_names`), or by `whole` composed from
     /// another declaration's text.
     #[test]
@@ -15248,11 +15244,13 @@ mod retraction_naming {
                 assert_eq!(sent, Ok(()), "{kind:?} under {value:?}");
                 let wrote = written_since(&link, from);
                 let expected = match value {
-                    RetractionNaming::None => None,
+                    RetractionNaming::None => {
+                        kind.retracted_beside_an_empty_key().then_some((0, ""))
+                    }
                     RetractionNaming::Declared => Some((5, "/x")),
                     RetractionNaming::Whole => whole,
                 };
-                let forms = [None, Some((5, "/x")), Some((0, "demo/x"))];
+                let forms = [None, Some((0, "")), Some((5, "/x")), Some((0, "demo/x"))];
                 for each in forms {
                     let bytes = retraction(form, kind, id, each);
                     let found = wrote.windows(bytes.len()).any(|at| at == bytes.as_slice());
@@ -15266,23 +15264,63 @@ mod retraction_naming {
         }
     }
 
-    /// A retraction the declaring API hands no key goes by the id alone under every value, `whole`
-    /// among them: the session has no key to compose. Turned red by a `whole` that names a key it
-    /// was not handed.
+    /// A retraction the declaring API hands no key names none under every value, `whole` among
+    /// them: the session has no key to compose. Under `none` a subscriber's and a queryable's go
+    /// beside the empty key upstream's session writes, and a token's by the id alone. Turned red by
+    /// a `whole` that names a key it was not handed.
     #[test]
-    fn a_retraction_handed_no_key_goes_by_the_id_under_every_value() {
+    fn a_retraction_handed_no_key_names_none_under_every_value() {
         for kind in KINDS {
             for value in VALUES {
                 let (actions, link) = session(value);
                 let form = actions.declare_form();
                 let from = taken(&link);
                 assert_eq!(actions.send_undeclare_entity(kind, 9, None), Ok(()));
-                let bytes = retraction(form, kind, 9, None);
+                let expected = match value {
+                    RetractionNaming::None => {
+                        kind.retracted_beside_an_empty_key().then_some((0, ""))
+                    }
+                    _ => None,
+                };
+                let bytes = retraction(form, kind, 9, expected);
                 assert!(
                     written_since(&link, from)
                         .windows(bytes.len())
                         .any(|at| at == bytes.as_slice()),
-                    "{kind:?} under {value:?}: the id alone"
+                    "{kind:?} under {value:?}: {expected:?}"
+                );
+            }
+        }
+    }
+
+    /// Under `none` a subscriber's and a queryable's retraction carry the key extension upstream's
+    /// session writes for `WireExpr::empty()`, byte for byte: the mandatory ZBuf extension `0x0f`
+    /// (`0x5f`), two bytes long, holding the flags of a sender's mapping with no suffix (`0x02`)
+    /// and scope `0` (`commons/zenoh-codec/src/network/declare.rs` @
+    /// `if let Mapping::Sender = wire_expr.mapping {`). A token's carries no extension, as
+    /// upstream's `WireExprType::null()` is not written. Turned red by a `none` that writes the id
+    /// alone for every kind, or an empty key in another shape than upstream's.
+    #[test]
+    fn under_none_the_retractions_carry_upstreams_empty_key_byte_for_byte() {
+        const UPSTREAM_EMPTY_KEY: [u8; 4] = [0x5f, 0x02, 0x02, 0x00];
+        for kind in KINDS {
+            let (actions, link) = session(RetractionNaming::None);
+            let form = actions.declare_form();
+            let from = taken(&link);
+            assert_eq!(
+                actions.send_undeclare_entity(kind, 9, Some((5, "/x"))),
+                Ok(())
+            );
+            let wrote = written_since(&link, from);
+            let carries = wrote
+                .windows(UPSTREAM_EMPTY_KEY.len())
+                .any(|at| at == UPSTREAM_EMPTY_KEY);
+            assert_eq!(carries, kind.retracted_beside_an_empty_key(), "{kind:?}");
+            if !kind.retracted_beside_an_empty_key() {
+                let bytes = retraction(form, kind, 9, None);
+                assert!(
+                    wrote.windows(bytes.len()).any(|at| at == bytes.as_slice()),
+                    "{kind:?}: the id alone"
                 );
             }
         }
