@@ -308,7 +308,8 @@ pub struct AdvancedSubscriberOptions {
     pub contract: AdvancedContract,
     /// Gate each link the live samples come over on its history: a link that comes up after the
     /// declaration has the history of the node at its far end asked of that node alone, and every
-    /// live sample it carries is DROPPED until that get ends, by its Final or its timeout. `false`
+    /// live sample it carries is DROPPED until that get ends, by its Final or its timeout. A second
+    /// link to a node another reaches has the history asked again and stops no sample. `false`
     /// (default) gates nothing, as upstream, which holds a new source's live samples while a history
     /// get is out rather than drop them. Asks the history ([`Self::history`]) and an engine that
     /// tells its faces and the link each sample came over; a host refuses it otherwise.

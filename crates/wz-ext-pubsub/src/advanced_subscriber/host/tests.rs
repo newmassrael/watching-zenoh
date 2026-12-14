@@ -5366,6 +5366,114 @@ mod link_gates {
         assert_eq!(script.get_count(), 3, "the link is unknown again");
     }
 
+    /// A second link to a node whose history is in asks it once more and stops nothing: the first
+    /// link's samples pass while that get is out, so nothing the first link carries is lost for the
+    /// second's coming up, and a reply they passed already is handed on no second time. The gate
+    /// stands for as long as any link reaches the node, and goes with the last. Turned red by a
+    /// gate an arrival closes whatever stands (`links > 1` not read in `links::came`), one a
+    /// departure lets go of while another link stands, or a second link that asks nothing, whose
+    /// publisher then holds its puts back for the whole of its wait.
+    #[test]
+    fn a_second_link_to_a_node_asks_its_history_again_and_stops_nothing() {
+        let script = Script::new(1);
+        let (_subscriber, delivered, misses) = gating(&script);
+        let reached = |links: usize| *script.peers.lock().unwrap() = vec![node(0x0B); links];
+        let mut live = script.callback(0);
+        reached(1);
+        script.face(FaceEventKind::Up, node(0x0B), false);
+        script.reply(1, 0, &reply(4, 14));
+        script.end_leg(1, 0);
+        over(&mut live, &sample(5, 15), node(0x0B));
+        assert_eq!(*delivered.lock().unwrap(), [14, 15], "CONTROL: one link");
+
+        reached(2);
+        script.face(FaceEventKind::Up, node(0x0B), false);
+        assert_eq!(script.get_count(), 3, "the second link's history get");
+        assert_eq!(
+            script.addressed(2),
+            (Some(node(0x0B).to_padded()), Locality::Remote)
+        );
+        over(&mut live, &sample(6, 16), node(0x0B));
+        assert_eq!(
+            *delivered.lock().unwrap(),
+            [14, 15, 16],
+            "the first link's samples pass while the history is asked again"
+        );
+        script.reply(2, 0, &reply(6, 16));
+        script.reply(2, 0, &reply(7, 17));
+        assert_eq!(
+            *delivered.lock().unwrap(),
+            [14, 15, 16, 17],
+            "what was handed on is not again, and what a link that died unseen lost is"
+        );
+        script.end_leg(2, 0);
+
+        reached(1);
+        script.face(FaceEventKind::Down, node(0x0B), false);
+        over(&mut live, &sample(8, 18), node(0x0B));
+        assert_eq!(*delivered.lock().unwrap(), [14, 15, 16, 17, 18]);
+        assert_eq!(
+            script.get_count(),
+            3,
+            "a link of two that went asks nothing"
+        );
+        assert!(misses.lock().unwrap().is_empty(), "nothing was lost");
+
+        reached(0);
+        script.face(FaceEventKind::Down, node(0x0B), false);
+        over(&mut live, &sample(9, 19), node(0x0B));
+        assert_eq!(
+            *delivered.lock().unwrap(),
+            [14, 15, 16, 17, 18],
+            "the last link took the gate with it"
+        );
+        assert_eq!(script.get_count(), 4);
+    }
+
+    /// A second link that comes up while the first's history is out asks it again, and leaves the
+    /// gate closed until the first of the two gets ends. Turned red by a second link that opens
+    /// the gate, closes it anew so the first get's end opens nothing, or asks nothing.
+    #[test]
+    fn a_second_link_leaves_a_closed_gate_to_the_first_history_that_ends() {
+        for ends in [1, 2] {
+            let script = Script::new(1);
+            let (_subscriber, delivered, _misses) = gating(&script);
+            let mut live = script.callback(0);
+            for links in 1..=2 {
+                script.peers.lock().unwrap().push(node(0x0B));
+                script.face(FaceEventKind::Up, node(0x0B), false);
+                assert_eq!(script.get_count(), 1 + links);
+            }
+            over(&mut live, &sample(5, 15), node(0x0B));
+            assert!(delivered.lock().unwrap().is_empty(), "both gets are out");
+            script.end_leg(ends, 0);
+            over(&mut live, &sample(6, 16), node(0x0B));
+            assert_eq!(*delivered.lock().unwrap(), [16], "get {ends} ended first");
+        }
+    }
+
+    /// A link that takes the place of one that went, both changes told only once the new one is up:
+    /// the departure finds the node still reached and the arrival finds one link to it, the new
+    /// one, so its gate is closed and its history asked as after any departure. Turned red by an
+    /// arrival that reads the gate and not how many links reach the node.
+    #[test]
+    fn a_link_in_place_of_one_that_went_is_closed_however_late_both_are_told() {
+        let script = Script::new(1);
+        let (_subscriber, delivered, _misses) = gating(&script);
+        let mut live = script.callback(0);
+        script.peers.lock().unwrap().push(node(0x0B));
+        script.face(FaceEventKind::Up, node(0x0B), false);
+        script.end_leg(1, 0);
+        script.face(FaceEventKind::Down, node(0x0B), false);
+        script.face(FaceEventKind::Up, node(0x0B), false);
+        assert_eq!(script.get_count(), 3);
+        over(&mut live, &sample(5, 15), node(0x0B));
+        assert!(delivered.lock().unwrap().is_empty(), "the new link's gate");
+        script.end_leg(2, 0);
+        over(&mut live, &sample(6, 16), node(0x0B));
+        assert_eq!(*delivered.lock().unwrap(), [16]);
+    }
+
     /// Turned red by the watch stopped after the subscription, or not at all (`face_watch` not
     /// taken first in `Rows::retract`).
     #[test]
