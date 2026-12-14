@@ -317,6 +317,13 @@ typedef struct zext_send_report_t {
  * slots zext_link_set_t numbers, zext/links.h). */
 #define ZEXT_LINK_SLOT_NONE ((uint8_t)0xFF)
 
+/* Why a send came to its outcome: the reason member of zext_link_outcome_t,
+ * below. */
+typedef uint8_t zext_send_reason_t;
+#define ZEXT_SEND_REASON_NONE ((zext_send_reason_t)0)
+#define ZEXT_SEND_REASON_ABORTED ((zext_send_reason_t)1)
+#define ZEXT_SEND_REASON_NO_PEER ((zext_send_reason_t)2)
+
 /* What became of one send of a get on one link or group, an entry of a
  * zext_link_report_t. slot: the link's slot, as zext_link_set_t numbers it,
  * or ZEXT_LINK_SLOT_NONE. outcome: _SENT, the link took it; _NO_ROUTE, the
@@ -342,11 +349,6 @@ typedef struct zext_send_report_t {
  * send was decided; ZEXT_SEND_REASON_NONE otherwise. Written zero by a
  * library before revision @abi-revision(link-outcome-reason), whose byte it
  * was reserved. */
-typedef uint8_t zext_send_reason_t;
-#define ZEXT_SEND_REASON_NONE ((zext_send_reason_t)0)
-#define ZEXT_SEND_REASON_ABORTED ((zext_send_reason_t)1)
-#define ZEXT_SEND_REASON_NO_PEER ((zext_send_reason_t)2)
-
 typedef struct zext_link_outcome_t {
   uint8_t slot;
   zext_send_outcome_t outcome;

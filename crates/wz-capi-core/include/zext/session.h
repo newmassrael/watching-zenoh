@@ -284,6 +284,15 @@ ZEXT_API z_result_t ZEXT_CALL
 zext_session_task_cancel(const z_loaned_session_t *session, size_t index);
 #endif
 
+/* The scheduling policy of a task's threads, the policy member of
+ * zext_task_attributes_t below, and the bytes of a thread's name with its NUL,
+ * the length of its name member. */
+typedef uint8_t zext_task_policy_t;
+#define ZEXT_TASK_POLICY_SYSTEM ((zext_task_policy_t)0)
+#define ZEXT_TASK_POLICY_FIFO ((zext_task_policy_t)1)
+#define ZEXT_TASK_POLICY_ROUND_ROBIN ((zext_task_policy_t)2)
+#define ZEXT_TASK_NAME_BYTES ((size_t)16)
+
 /* Since revision @abi-revision(task-attributes): what a thread the library
  * starts for a task of a session is started with, keyed as the functions above
  * key the task. Sized by the program as zext_link_settings_t is; zero is the
@@ -313,12 +322,6 @@ zext_session_task_cancel(const z_loaned_session_t *session, size_t index);
  * hosts; Windows, as the thread's description) and left out elsewhere, never
  * refused. A program built before it sizes the struct short of it and states no
  * name. */
-typedef uint8_t zext_task_policy_t;
-#define ZEXT_TASK_POLICY_SYSTEM ((zext_task_policy_t)0)
-#define ZEXT_TASK_POLICY_FIFO ((zext_task_policy_t)1)
-#define ZEXT_TASK_POLICY_ROUND_ROBIN ((zext_task_policy_t)2)
-#define ZEXT_TASK_NAME_BYTES ((size_t)16)
-
 typedef struct zext_task_attributes_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu

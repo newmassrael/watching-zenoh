@@ -524,6 +524,13 @@ zext_config_set_node_settings(z_loaned_config_t *config, const z_id_t *zid,
                               const zext_link_settings_t *settings);
 #endif
 
+/* What a path's dispatch lane does with a sample it has no room for: the
+ * dispatch_overload member of zext_path_tasks_t, below. */
+typedef uint8_t zext_dispatch_overload_t;
+#define ZEXT_DISPATCH_OVERLOAD_BLOCK ((zext_dispatch_overload_t)0)
+#define ZEXT_DISPATCH_OVERLOAD_REJECT ((zext_dispatch_overload_t)1)
+#define ZEXT_DISPATCH_OVERLOAD_KEEP_LATEST ((zext_dispatch_overload_t)2)
+
 /* Since revision @abi-revision(link-paths): the tasks a path asks to run apart
  * from the session's read. Sized as zext_link_settings_t is, and zero is every
  * member's default: no task of the path's own. receive: the path's links are
@@ -548,11 +555,6 @@ zext_config_set_node_settings(z_loaned_config_t *config, const z_id_t *zid,
  * zext_link_facts_t and zext_session_links_t), and the path's links are
  * read on whatever the lane holds. A program compiled before these members
  * sized the struct to end at dispatch_bytes. */
-typedef uint8_t zext_dispatch_overload_t;
-#define ZEXT_DISPATCH_OVERLOAD_BLOCK ((zext_dispatch_overload_t)0)
-#define ZEXT_DISPATCH_OVERLOAD_REJECT ((zext_dispatch_overload_t)1)
-#define ZEXT_DISPATCH_OVERLOAD_KEEP_LATEST ((zext_dispatch_overload_t)2)
-
 typedef struct zext_path_tasks_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
