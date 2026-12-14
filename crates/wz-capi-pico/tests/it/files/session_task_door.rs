@@ -642,6 +642,12 @@ mod start_later {
     /// A peer dialling `locator` opened prepared, its read task asked to start with the open
     /// where `with_task` says.
     unsafe fn prepared_dialler(locator: &CStr, with_task: bool) -> z_owned_session_t {
+        prepared(Z_CONFIG_CONNECT_KEY, locator, with_task)
+    }
+
+    /// A peer of `locator` under `key` opened prepared, its read task asked to start with the
+    /// open where `with_task` says.
+    unsafe fn prepared(key: u8, locator: &CStr, with_task: bool) -> z_owned_session_t {
         let mut options: z_open_options_t = std::mem::zeroed();
         z_open_options_default(&mut options);
         options.auto_start_read_task = with_task;
@@ -653,7 +659,7 @@ mod start_later {
             reserved_start: 0,
         };
         let mut session: z_owned_session_t = std::mem::zeroed();
-        let cfg = &mut peer_config(Z_CONFIG_CONNECT_KEY, locator);
+        let cfg = &mut peer_config(key, locator);
         assert_eq!(
             zext_open(&mut session, z_config_move(cfg), &options, &ext),
             Z_OK,
@@ -824,6 +830,63 @@ mod start_later {
             wz_capi_pico::z_undeclare_subscriber(wz_capi_pico::z_subscriber_move(&mut subscriber));
             z_session_drop(z_session_move(&mut dialler));
             close_and_drop(&mut listener);
+        }
+    }
+
+    /// A prepared session that listens binds no port before its start, and its start binds it.
+    /// The CONTROL is the bind made after the start, refused while the session holds the port.
+    /// Turned red by an open that binds the ports of a prepared session (`core.open_ports` run
+    /// before `Session::start_held_links`).
+    #[test]
+    fn a_prepared_listener_binds_no_port_until_its_start() {
+        let _program = crate::programs::admit();
+        let port = free_port();
+        let locator = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+        // SAFETY: each call is handed what the C API asks of it, as a C program hands it.
+        unsafe {
+            let mut listener = prepared(Z_CONFIG_LISTEN_KEY, &locator, false);
+            let before = std::net::TcpListener::bind(("127.0.0.1", port));
+            assert!(
+                before.is_ok(),
+                "the prepared session bound its port before its start: {before:?}"
+            );
+            drop(before);
+            assert_eq!(zext_session_start(z_session_loan(&listener)), Z_OK);
+            assert!(
+                std::net::TcpListener::bind(("127.0.0.1", port)).is_err(),
+                "CONTROL: the start bound the session's port"
+            );
+            close_and_drop(&mut listener);
+        }
+    }
+
+    /// A prepared session in a multicast group joins nothing before its start: the group's port
+    /// is free until the start binds it. The group is on the loopback interface, which needs a
+    /// multicast route on the host, as every group test of the host's sockets does. The CONTROL
+    /// is the bind made after the start, refused while the session holds the group's port.
+    /// Turned red by an open that joins the groups of a prepared session.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_prepared_group_member_joins_no_group_until_its_start() {
+        use std::net::{Ipv4Addr, UdpSocket};
+        let _program = crate::programs::admit();
+        let port = free_port();
+        let locator = std::ffi::CString::new(format!("udp/224.0.0.123:{port}#iface=lo")).unwrap();
+        // SAFETY: as above.
+        unsafe {
+            let mut member = prepared(Z_CONFIG_LISTEN_KEY, &locator, false);
+            let before = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port));
+            assert!(
+                before.is_ok(),
+                "the prepared session took its group's port before its start: {before:?}"
+            );
+            drop(before);
+            assert_eq!(zext_session_start(z_session_loan(&member)), Z_OK);
+            assert!(
+                UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)).is_err(),
+                "CONTROL: the start joined the group on its port"
+            );
+            close_and_drop(&mut member);
         }
     }
 }
