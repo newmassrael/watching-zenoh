@@ -2179,6 +2179,317 @@ mod tests {
         .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)
     }
 
+    /// The documents the reading of a document is held to, each read as a config's and as a
+    /// runtime's: every member of `zext` and of `scouting/gossip`, taken and refused, stated
+    /// twice, `null`, unknown, escaped and nested to the bound, and text that is no document.
+    #[cfg(all(
+        feature = "config-document",
+        feature = "gossip",
+        feature = "session-groups",
+        feature = "key-wire-forms",
+        feature = "entity-link-table",
+        feature = "config-e2e"
+    ))]
+    fn reading_corpus() -> Vec<String> {
+        use crate::config_e2e::SYNTHETIC_CATALOG;
+        let e2e = format!("{{ node: 'dst', catalog: {SYNTHETIC_CATALOG} }}");
+        let nested = |levels: usize| format!("{}{}", "[".repeat(levels), "]".repeat(levels));
+        let mut corpus: Vec<String> = [
+            "{}",
+            "{ mode: \"peer\" }",
+            "\u{feff}{ mode: \"client\" }",
+            "{ \"mod\\u0065\": \"peer\" }",
+            "{ zext: null }",
+            "{ zext: {} }",
+            "{ zext: {}, zext: {} }",
+            "{ zext: { version: 1 }, zext: null }",
+            "{ zext: null, zext: { version: 1 } }",
+            "{ zext: null, zext: null }",
+            "{ zext: true }",
+            "{ zext: [] }",
+            "{ zext: 1 }",
+            "{ zext: \"x\" }",
+            "{ \"z\\u0065xt\": { profile: \"standard\" } }",
+            "{ zext: { version: 1, version: 1 } }",
+            "{ zext: { version: 2 } }",
+            "{ zext: { transport: \"system\" } }",
+            "{ zext: { transport: \"application\" } }",
+            "{ zext: { transport: \"carrier-pigeon\" } }",
+            "{ zext: { profile: \"standard\" } }",
+            "{ zext: { profile: \"fixed-keys\", \"owned-address\": \"192.0.2.7\" } }",
+            "{ zext: { profile: \"no-such-profile\" } }",
+            "{ zext: { profile: 1 } }",
+            "{ zext: { policies: { \"zid-derivation\": \"address-ports\" } } }",
+            "{ zext: { policies: [\"a\"] } }",
+            "{ zext: { policies: {}, policies: {} } }",
+            "{ zext: { limits: { MAX_SUBSCRIPTIONS: 1 } } }",
+            "{ zext: { limits: { MAX_SUBSCRIPTIONS: 1, MAX_SUBSCRIPTIONS: 1 } } }",
+            "{ zext: { limits: { NO_SUCH_LIMIT: 4 } } }",
+            "{ zext: { limits: { CATALOG_REPLAY_DEPTH_MAX: 1 } } }",
+            "{ zext: { \"limit\\u0073\": { MAX_SUBSCRIPTIONS: 1 } } }",
+            "{ zext: { colour: \"blue\" } }",
+            "{ zext: { \"key-ids\": {} } }",
+            "{ zext: { \"key-ids\": { dictionary: [ { id: 40, key: \"lab/rig\" } ] } } }",
+            "{ zext: { \"key-ids\": {}, \"key-ids\": {} } }",
+            "{ zext: { \"owned-address\": \"127.0.0.1\" } }",
+            "{ zext: { \"owned-address\": \"127.0.0\" } }",
+            "{ zext: { \"owned-address\": \"10.0.0.1\", \"owned-address\": \"10.0.0.2\" } }",
+            "{ zext: { \"entity-links\": [ { key: \"lab/**\", links: [0, 3] } ] } }",
+            "{ zext: { \"entity-links\": [ { key: \"lab/**\", links: [64] } ] } }",
+            "{ zext: { \"entity-links\": [], \"entity-links\": [] } }",
+            r#"{ mode: "peer",
+                listen: { endpoints: ["udp/239.10.0.1:7450#iface=lo", "tcp/192.0.2.1:7447"] },
+                zext: { groups: [
+                    { id: "cell", endpoint: "udp/239.10.0.3:7452#iface=lo", loopback: "off",
+                      members: 8, batch_bytes: 1024 },
+                    { loopback: "session", endpoint: 'udp/239.10.0.4:7453#iface=lo' } ] } }"#,
+            "{ zext: { groups: [ { endpoint: \"tcp/192.0.2.1:7447\" } ] } }",
+            "{ zext: { groups: [], groups: [] } }",
+            "{ zext: { e2e: { node: 'dst' } } }",
+            "{ scouting: { gossip: { enabled: false } } }",
+            "{ scouting: { gossip: null } }",
+            r#"{ scouting: { timeout: 1500, delay: 500, multicast: { enabled: false },
+                gossip: { enabled: true, multihop: false,
+                          target: { peer: ["peer", "client"] } } } }"#,
+            "{ scouting: { gossip: { enable: true } } }",
+            "{ scouting: { gossip: { target: { peer: [\"peer\"], peer: [] } } } }",
+            "{ scouting: { gossip: {}, gossip: {} } }",
+            "{ scouting: {}, scouting: {} }",
+            "{ scouting: { gossip: 1 } }",
+            "{ scouting: [] }",
+            "{ scouting: null }",
+            "{ scouting: { timeout: -1 } }",
+            "{ scouting: { gossip: { bogus: 1 } } }",
+            "{ mode: \"client\", connect: { endpoints: [\"tcp/127.0.0.1:7447\"] } }",
+            "{ mode: \"peer\", listen: { endpoints: [\"tcp/127.0.0.1:1\"] } }",
+            "{ mode: \"router\" }",
+            "{ mode: \"peer\", mode: \"peer\" }",
+            "{ timestamping: { enabled: { router: true, peer: false, client: true } } }",
+            "{ metadata: { a: [1, { b: 2 }] }, id: null }",
+            "{ unknown: 1 }",
+            "{ zext: {} } {}",
+            "not a document",
+            "",
+            "[]",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        corpus.push(format!("{{ mode: \"peer\", zext: {{ e2e: {e2e} }} }}"));
+        corpus.push(format!("{{ zext: {{ e2e: {e2e}, e2e: {e2e} }} }}"));
+        corpus.push(format!(
+            "{{ zext: {{ e2e: {e2e} }}, zext: {{ e2e: {e2e} }} }}"
+        ));
+        corpus.push(format!("{{ \"{}\": 1 }}", "a".repeat(70)));
+        for levels in [MEMBER_DEPTH_OF_A_DOCUMENT, MEMBER_DEPTH_OF_A_DOCUMENT + 1] {
+            corpus.push(format!("{{ metadata: {} }}", nested(levels)));
+            corpus.push(format!("{{ zext: {{}}, metadata: {} }}", nested(levels)));
+            corpus.push(format!(
+                "{{ zext: {{ e2e: {{ node: 'dst', catalog: {} }} }} }}",
+                nested(levels - 2)
+            ));
+            corpus.push(format!(
+                "{{ zext: {{ \"key-ids\": {{ dictionary: {} }} }} }}",
+                nested(levels - 2)
+            ));
+        }
+        corpus
+    }
+
+    /// How deep a member of the document's object may nest.
+    #[cfg(all(
+        feature = "config-document",
+        feature = "gossip",
+        feature = "session-groups",
+        feature = "key-wire-forms",
+        feature = "entity-link-table",
+        feature = "config-e2e"
+    ))]
+    const MEMBER_DEPTH_OF_A_DOCUMENT: usize = caps::CONFIG_DOCUMENT_DEPTH - 1;
+
+    /// What reading `text` as a config's document leaves, and as a runtime's: the refusal, or the
+    /// rows and the keys to write, the runtime's limits for a runtime's.
+    #[cfg(all(
+        feature = "config-document",
+        feature = "gossip",
+        feature = "session-groups",
+        feature = "key-wire-forms",
+        feature = "entity-link-table",
+        feature = "config-e2e"
+    ))]
+    fn readings_of(text: &str) -> (String, String) {
+        let rows_of = |rows: &DocumentRows| {
+            format!(
+                "{:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} e2e {}",
+                rows.profile,
+                rows.statements,
+                rows.limits,
+                rows.transport,
+                rows.key_ids,
+                rows.owned_address,
+                rows.entity_links,
+                rows.gossip,
+                rows.groups,
+                rows.e2e.is_some()
+            )
+        };
+        let mut rows = DocumentRows::default();
+        let mut keys = DocumentKeys::new();
+        let config = match rows.read(text, None, Some(&mut keys)) {
+            Err(code) => format!("refused {code}"),
+            Ok(()) => match keys.written(None) {
+                Err(code) => format!("{} unwritten {code}", rows_of(&rows)),
+                Ok(written) => format!(
+                    "{} keys {:?} beside {:?}",
+                    rows_of(&rows),
+                    written.values().collect::<Vec<_>>(),
+                    written.listened_beside().collect::<Vec<_>>()
+                ),
+            },
+        };
+        let mut rows = DocumentRows::default();
+        let mut stated = RuntimeRows::new();
+        let runtime = match rows.read(text, Some(&mut stated), None) {
+            Err(code) => format!("refused {code}"),
+            Ok(()) => format!("{} runtime {:?}", rows_of(&rows), stated.stated()),
+        };
+        (config, runtime)
+    }
+
+    /// The same document reads to the same rows and the same refusals as it did when the members
+    /// of `zext` and `scouting/gossip` were read beside the table of keys rather than by it: each
+    /// reading of the corpus, as a config's and as a runtime's, is held to the digest it had then.
+    /// Turned red by a walk that takes what the reader refused or reads a member into other rows,
+    /// such as one that counts `zext: null` as a statement of the member.
+    #[cfg(all(
+        feature = "config-document",
+        feature = "gossip",
+        feature = "session-groups",
+        feature = "key-wire-forms",
+        feature = "entity-link-table",
+        feature = "config-e2e"
+    ))]
+    #[test]
+    fn each_document_reads_as_it_did_before_the_table_walked_zext() {
+        let digest = |text: &str| {
+            text.bytes()
+                .fold(0xcbf2_9ce4_8422_2325_u64, |digest, byte| {
+                    (digest ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+                })
+        };
+        let corpus = reading_corpus();
+        let mut actual = Vec::new();
+        let mut differs = Vec::new();
+        for (at, text) in corpus.iter().enumerate() {
+            let (config, runtime) = readings_of(text);
+            let read = (digest(&config), digest(&runtime));
+            if READINGS.get(at) != Some(&read) {
+                differs.push(format!("{text}\n  config: {config}\n  runtime: {runtime}"));
+            }
+            actual.push(format!("(0x{:016x}, 0x{:016x}),", read.0, read.1));
+        }
+        assert!(
+            differs.is_empty() && READINGS.len() == corpus.len(),
+            "{} readings differ:\n{}\nREADINGS:\n{}",
+            differs.len(),
+            differs.join("\n"),
+            actual.join("\n")
+        );
+    }
+
+    /// The digests of [`reading_corpus`]'s readings, as a config's and as a runtime's.
+    #[cfg(all(
+        feature = "config-document",
+        feature = "gossip",
+        feature = "session-groups",
+        feature = "key-wire-forms",
+        feature = "entity-link-table",
+        feature = "config-e2e"
+    ))]
+    const READINGS: &[(u64, u64)] = &[
+        (0x97fe1dc7dfedfe25, 0xe15836b29290fa61),
+        (0x11bb1ceeb171debe, 0xe15836b29290fa61),
+        (0xb7215ea644b215f9, 0xe15836b29290fa61),
+        (0x11bb1ceeb171debe, 0xe15836b29290fa61),
+        (0x97fe1dc7dfedfe25, 0xe15836b29290fa61),
+        (0x97fe1dc7dfedfe25, 0xe15836b29290fa61),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x97fe1dc7dfedfe25, 0xe15836b29290fa61),
+        (0x97fe1dc7dfedfe25, 0xe15836b29290fa61),
+        (0x97fe1dc7dfedfe25, 0xe15836b29290fa61),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x67c0234595087fbd, 0x82db96290e243b89),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x91d48d1a6efb036f, 0x555eec4f074250fb),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x67c0234595087fbd, 0x82db96290e243b89),
+        (0xe6cf4712dcf020cf, 0x47e9978caa0e64db),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x78d1043772f32d4f, 0xadc18d9f5923f25b),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x90bb4a5ded0d86a2, 0x704eeb82dca1251c),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0x27732092e115eb19),
+        (0x90bb4a5ded0d86a2, 0x704eeb82dca1251c),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x97fe1dc7dfedfe25, 0xe15836b29290fa61),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x038b129c765e00d3, 0x8a1d12e977f216e7),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0xd50eeaf4b2a2e20f, 0x79fc9a1a4f5a121b),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x64c1c2c1890bf4d3, 0xf16147212a28b7c9),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x2cee4a9824215fe7, 0xe15836b29290fa61),
+        (0x97fe1dc7dfedfe25, 0xe15836b29290fa61),
+        (0xe8c065a7589de7e5, 0xe15836b29290fa61),
+        (0x9fcef09fab9808cf, 0xe15836b29290fa61),
+        (0x9fcef09fab9808cf, 0xe15836b29290fa61),
+        (0x9fcef09fab9808cf, 0xe15836b29290fa61),
+        (0x9fcef09fab9808cf, 0xe15836b29290fa61),
+        (0x9fcef09fab9808cf, 0xe15836b29290fa61),
+        (0x9fcef09fab9808cf, 0xe15836b29290fa61),
+        (0x9fcef09fab9808cf, 0xe15836b29290fa61),
+        (0x9fcef09fab9808cf, 0xe15836b29290fa61),
+        (0x9fcef09fab9808cf, 0xe15836b29290fa61),
+        (0xcf6853b669fc825e, 0xe15836b29290fa61),
+        (0xb748bb1aba78cc65, 0xe15836b29290fa61),
+        (0x9fcef09fab9808cf, 0xe15836b29290fa61),
+        (0x9fcef09fab9808cf, 0xe15836b29290fa61),
+        (0x89ba74ce18c1d209, 0xe15836b29290fa61),
+        (0x97fe1dc7dfedfe25, 0xe15836b29290fa61),
+        (0x9fcef09fab9808cf, 0xe15836b29290fa61),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x44cc2b9e0da119e7, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0xe15836b29290fa61),
+        (0x97fe1dc7dfedfe25, 0xe15836b29290fa61),
+        (0x97fe1dc7dfedfe25, 0xe15836b29290fa61),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+        (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
+    ];
+
     #[cfg(feature = "config-document")]
     fn policies_document(statements: &[(&str, &str)]) -> String {
         let members: Vec<String> = statements
