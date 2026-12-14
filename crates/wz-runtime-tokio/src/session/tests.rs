@@ -12087,8 +12087,10 @@ fn a_session_keeps_its_peers_interests_only_under_its_policies() {
     }
 }
 
-/// [`build_session`] under the session's `retraction-naming` at `declared`, the value under which
-/// a retraction names the key the declaring ABI hands it.
+/// [`build_session`] under the session's `retraction-naming` at `value`, or none where the
+/// build's domain leaves `value` out, which the session's policy then refuses. The build decides
+/// the policy: a build that allows only upstream's `none` judges that value alone, and the leg
+/// that allows every value (`WZ_POLICY_RETRACTION_NAMING_ALLOWS_*`) judges `declared` too.
 #[cfg(all(
     feature = "codec-declare",
     feature = "declare-keyexpr",
@@ -12099,19 +12101,25 @@ fn a_session_keeps_its_peers_interests_only_under_its_policies() {
         all(feature = "declare-queryable", feature = "query-queryable")
     )
 ))]
-fn build_session_naming_retractions() -> (TokioSession, Arc<RecordingLinkDriver>) {
+fn build_session_naming_retractions(
+    value: wz_session_core::policy::RetractionNaming,
+) -> Option<(TokioSession, Arc<RecordingLinkDriver>)> {
+    use wz_session_core::policy::RetractionNaming;
+    use wz_session_core::policy_binding::PolicyValue;
     let mut params = fixture_session_init_params();
-    params
-        .policy
-        .select_retraction_naming(wz_session_core::policy::RetractionNaming::Declared)
-        .expect("the test build selects every value");
-    session_over(recording_actions_with_params(params))
+    let selected = params.policy.select_retraction_naming(value);
+    if !<RetractionNaming as PolicyValue>::DOMAIN.contains(value) {
+        assert!(selected.is_err(), "{value:?} is outside the build's domain");
+        return None;
+    }
+    assert!(selected.is_ok(), "{value:?} is inside the build's domain");
+    Some(session_over(recording_actions_with_params(params)))
 }
 
 /// R2959 — a token's retraction names its key only when asked, and then in the
-/// form it was declared with, under `retraction-naming` = `declared`. Both arms
-/// are checked byte for byte against the builders, so neither can pass by the
-/// other's frame.
+/// form it was declared with, under `retraction-naming` = `declared`; under
+/// upstream's `none` it goes by its id alone either way. Both arms are checked
+/// byte for byte against the builders, so neither can pass by the other's frame.
 #[cfg(all(
     feature = "codec-declare",
     feature = "declare-keyexpr",
@@ -12121,8 +12129,16 @@ fn build_session_naming_retractions() -> (TokioSession, Arc<RecordingLinkDriver>
 #[test]
 fn a_token_retraction_names_its_key_only_when_the_declaring_abi_asks() {
     use wz_session_core::declare_build::{build_undeclare_token, build_undeclare_token_on_wire};
-    for names_the_key in [false, true] {
-        let (session, driver) = build_session_naming_retractions();
+    use wz_session_core::policy::RetractionNaming;
+    for (value, names_the_key) in [
+        (RetractionNaming::None, false),
+        (RetractionNaming::None, true),
+        (RetractionNaming::Declared, false),
+        (RetractionNaming::Declared, true),
+    ] {
+        let Some((session, driver)) = build_session_naming_retractions(value) else {
+            continue;
+        };
         session
             .actions()
             .send_declare_keyexpr(7, "home/token")
@@ -12140,7 +12156,7 @@ fn a_token_retraction_names_its_key_only_when_the_declaring_abi_asks() {
         drop(token);
         assert_eq!(driver.frame_count(), before + 1, "one retraction frame");
         let frame = driver.frame_bytes(before);
-        let declare = if names_the_key {
+        let declare = if names_the_key && value == RetractionNaming::Declared {
             build_undeclare_token_on_wire(
                 wz_session_core::policy::DeclareQosExt::Stamped,
                 id,
@@ -12157,15 +12173,16 @@ fn a_token_retraction_names_its_key_only_when_the_declaring_abi_asks() {
             .encode_to_vec();
         assert!(
             frame.windows(expected.len()).any(|w| w == expected),
-            "names_the_key={names_the_key}: the retraction is not the expected shape"
+            "{value:?}, names_the_key={names_the_key}: the retraction is not the expected shape"
         );
     }
 }
 
 /// R2968 — a subscriber's retraction names a key only when the declaring ABI
 /// hands it one, and then that key, which need not be the one it announced on,
-/// under `retraction-naming` = `declared`. Both arms are checked byte for byte
-/// against the builders, so neither can pass by the other's frame.
+/// under `retraction-naming` = `declared`; under upstream's `none` it goes
+/// beside an empty key either way. Both arms are checked byte for byte against
+/// the builders, so neither can pass by the other's frame.
 #[cfg(all(
     feature = "codec-declare",
     feature = "declare-keyexpr",
@@ -12177,12 +12194,24 @@ fn a_subscriber_retraction_names_its_key_only_when_the_declaring_abi_asks() {
     use wz_session_core::declare_build::{
         build_undeclare_subscriber, build_undeclare_subscriber_on_wire,
     };
+    use wz_session_core::policy::RetractionNaming;
     let names = RetractionName {
         mapping_id: 8,
         suffix: "/**".to_owned(),
     };
-    for named in [None, Some(names.clone())] {
-        let (session, driver) = build_session_naming_retractions();
+    let empty = RetractionName {
+        mapping_id: 0,
+        suffix: String::new(),
+    };
+    for (value, named) in [
+        (RetractionNaming::None, None),
+        (RetractionNaming::None, Some(names.clone())),
+        (RetractionNaming::Declared, None),
+        (RetractionNaming::Declared, Some(names.clone())),
+    ] {
+        let Some((session, driver)) = build_session_naming_retractions(value) else {
+            continue;
+        };
         session
             .actions()
             .send_declare_keyexpr(7, "home/temp")
@@ -12204,7 +12233,11 @@ fn a_subscriber_retraction_names_its_key_only_when_the_declaring_abi_asks() {
         drop(sub);
         assert_eq!(driver.frame_count(), before + 1, "one retraction frame");
         let frame = driver.frame_bytes(before);
-        let declare = match &named {
+        let on_wire = match value {
+            RetractionNaming::None => Some(&empty),
+            _ => named.as_ref(),
+        };
+        let declare = match on_wire {
             Some(key) => build_undeclare_subscriber_on_wire(
                 wz_session_core::policy::DeclareQosExt::Stamped,
                 id,
@@ -12220,12 +12253,13 @@ fn a_subscriber_retraction_names_its_key_only_when_the_declaring_abi_asks() {
             .encode_to_vec();
         assert!(
             frame.windows(expected.len()).any(|w| w == expected),
-            "named={named:?}: the retraction is not the expected shape"
+            "{value:?}, named={named:?}: the retraction is not the expected shape"
         );
     }
 }
 
-/// R2968 — the queryable twin of the subscriber test above.
+/// R2968 — the queryable twin of the subscriber test above, under each value
+/// the build allows.
 #[cfg(all(
     feature = "codec-declare",
     feature = "declare-keyexpr",
@@ -12238,12 +12272,24 @@ fn a_queryable_retraction_names_its_key_only_when_the_declaring_abi_asks() {
     use wz_session_core::declare_build::{
         build_undeclare_queryable, build_undeclare_queryable_on_wire,
     };
+    use wz_session_core::policy::RetractionNaming;
     let names = RetractionName {
         mapping_id: 7,
         suffix: "/*/x".to_owned(),
     };
-    for named in [None, Some(names.clone())] {
-        let (session, driver) = build_session_naming_retractions();
+    let empty = RetractionName {
+        mapping_id: 0,
+        suffix: String::new(),
+    };
+    for (value, named) in [
+        (RetractionNaming::None, None),
+        (RetractionNaming::None, Some(names.clone())),
+        (RetractionNaming::Declared, None),
+        (RetractionNaming::Declared, Some(names.clone())),
+    ] {
+        let Some((session, driver)) = build_session_naming_retractions(value) else {
+            continue;
+        };
         session
             .actions()
             .send_declare_keyexpr(7, "home/temp")
@@ -12262,7 +12308,11 @@ fn a_queryable_retraction_names_its_key_only_when_the_declaring_abi_asks() {
         drop(qbl);
         assert_eq!(driver.frame_count(), before + 1, "one retraction frame");
         let frame = driver.frame_bytes(before);
-        let declare = match &named {
+        let on_wire = match value {
+            RetractionNaming::None => Some(&empty),
+            _ => named.as_ref(),
+        };
+        let declare = match on_wire {
             Some(key) => build_undeclare_queryable_on_wire(
                 wz_session_core::policy::DeclareQosExt::Stamped,
                 id,
@@ -12278,7 +12328,7 @@ fn a_queryable_retraction_names_its_key_only_when_the_declaring_abi_asks() {
             .encode_to_vec();
         assert!(
             frame.windows(expected.len()).any(|w| w == expected),
-            "named={named:?}: the retraction is not the expected shape"
+            "{value:?}, named={named:?}: the retraction is not the expected shape"
         );
     }
 }

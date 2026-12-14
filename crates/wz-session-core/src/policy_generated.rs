@@ -1528,7 +1528,8 @@ impl Default for DeclaredKeyRetire {
 /// text wherever `declared` names a key, so a peer reads it without the declaration. Every
 /// peer finds the entity by its id under each value, and a key that cannot be composed
 /// within the bound of a key goes by the id alone. The retraction of a key expression and
-/// the end of an Interest carry no key under any value.
+/// the end of an Interest carry no key under any value. The library is built with one
+/// value, which no session or document chooses.
 /// Upstream: Retracts a liveliness token by its id alone (`zenoh/src/api/session.rs` @
 /// `ext_wire_expr: WireExprType::null(),`), and a subscriber and a queryable by the id
 /// beside an empty key, which every peer reads as no key (`zenoh/src/api/session.rs` @
@@ -11889,7 +11890,7 @@ impl PolicyValue for RetractionNaming {
             option_env!("WZ_POLICY_RETRACTION_NAMING_ALLOWS_WHOLE"),
         ],
         Self::DEFAULT as usize,
-        DEFAULTS_ONLY,
+        BUILD_DEFAULTS_ONLY,
     )
     .keeping(
         option_env!("WZ_POLICY_RETRACTION_NAMING_ALLOWS_DECLARED"),
@@ -11897,11 +11898,12 @@ impl PolicyValue for RetractionNaming {
         !Self::STATED && cfg!(feature = "original-zenoh-pico"),
     );
     const DEFAULT: Self = match Self::stated() {
+        Some(_) if !Self::STATED => Self::unstated(),
         Some(value) => value,
         None => Self::None,
     };
     const SCOPE: Scope = Scope::Session;
-    const BINDING: Binding = Binding::Open;
+    const BINDING: Binding = Binding::Build;
     const MUTABILITY: Mutability = Mutability::Fixed;
     const WIRE: Wire = Wire::Visible;
     const BOUNDARY: Option<&'static str> = None;
@@ -11939,6 +11941,25 @@ impl RetractionNaming {
             _ => None,
         };
         stated.is_some()
+    }
+
+    /// The value the build runs where its environment states no value of the policy: the own
+    /// value of the original whose ABI it serves alone (`SERVED_ALONE`), where it states
+    /// nothing of that value's allowance, as a policy only the build decides is built at one
+    /// value; else upstream's.
+    const fn unstated() -> Self {
+        let Some(original) = SERVED_ALONE else {
+            return Self::None;
+        };
+        let own = match original {
+            Original::ZenohPico => Self::Declared,
+            _ => Self::None,
+        };
+        if Self::own_allowance_stated(original) {
+            Self::None
+        } else {
+            own
+        }
     }
 }
 
@@ -13079,7 +13100,6 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("liveliness-interest-keyexprs", "ask"),
         Statement::new("declared-key-announce", "at-declare"),
         Statement::new("declared-key-retire", "at-undeclare"),
-        Statement::new("retraction-naming", "none"),
         Statement::new("link-refusal", "close-with-reason"),
         Statement::new("establishment-failure", "close-with-reason"),
         Statement::new("link-activation", "at-open"),
@@ -13087,7 +13107,7 @@ const PROFILE_STANDARD: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 50 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 49 + count_set(&CARRIED));
 
 /// The profile `fixed-keys`: For a deployment whose nodes share one dictionary of key ids
 /// and send no declarations: keys go on the wire by their id, a peer that echoes no
@@ -13207,7 +13227,6 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("liveliness-interest-keyexprs", "ask"),
         Statement::new("declared-key-announce", "at-declare"),
         Statement::new("declared-key-retire", "at-undeclare"),
-        Statement::new("retraction-naming", "none"),
         Statement::new("link-refusal", "close-with-reason"),
         Statement::new("establishment-failure", "close-with-reason"),
         Statement::new("link-activation", "at-open"),
@@ -13215,7 +13234,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 50 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 49 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at upstream's behaviour, as in
@@ -13331,7 +13350,6 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("liveliness-interest-keyexprs", "ask"),
         Statement::new("declared-key-announce", "at-first-entity"),
         Statement::new("declared-key-retire", "at-close"),
-        Statement::new("retraction-naming", "none"),
         Statement::new("link-refusal", "close-with-reason"),
         Statement::new("establishment-failure", "close-with-reason"),
         Statement::new("link-activation", "at-open"),
@@ -13339,7 +13357,7 @@ const PROFILE_EXTENDED: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 50 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 49 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub static PROFILES: [Profile; 3] = [PROFILE_STANDARD, PROFILE_FIXED_KEYS, PROFILE_EXTENDED];

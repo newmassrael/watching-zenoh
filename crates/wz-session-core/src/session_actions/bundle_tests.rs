@@ -12027,6 +12027,7 @@ mod room_ask {
     /// session's `retraction-naming` gives it, as its first send was: beside upstream's empty key
     /// under `none`, naming the subscriber's key under `declared` and `whole`. Turned red by a
     /// rebuilt retraction that names the key whatever the session's value (`send_retraction_of`).
+    /// A value the build's domain leaves out is refused and judged no further.
     #[cfg(all(
         feature = "session-reconnect",
         feature = "declare-subscriber",
@@ -12036,18 +12037,21 @@ mod room_ask {
     fn a_retraction_owed_for_room_is_rebuilt_as_the_sessions_policy_says() {
         use crate::declare_build::build_undeclare_subscriber_on_wire;
         use crate::policy::RetractionNaming;
+        use crate::policy_binding::PolicyValue;
         for (value, named) in [
             (RetractionNaming::None, ""),
             (RetractionNaming::Declared, "home/room"),
             (RetractionNaming::Whole, "home/room"),
         ] {
+            let mut params = params();
+            let selected = params.policy.select_retraction_naming(value);
+            if !<RetractionNaming as PolicyValue>::DOMAIN.contains(value) {
+                assert!(selected.is_err(), "{value:?} is outside the build's domain");
+                continue;
+            }
+            assert!(selected.is_ok(), "{value:?} is inside the build's domain");
             let link = RoomLink::new(true);
             let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
-            let mut params = params();
-            params
-                .policy
-                .select_retraction_naming(value)
-                .expect("the test build selects every value");
             let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
                 sink, params, StillClock,
             )
@@ -12553,15 +12557,17 @@ mod lease_expiry {
 mod namespace_egress {
     use super::{params, sink_of, CountingLink, PlainRuntime, StillClock};
     use crate::policy::RetractionNaming;
+    use crate::policy_binding::PolicyValue;
     use crate::session_actions::SessionLinkActions;
     use alloc::sync::Arc;
 
     /// What a session originates through its own declaration and interest sends goes out under
     /// its routing namespace, a queryable's retraction naming its key under it too, while a
-    /// subscriber's retraction names its key as held, as upstream's decorator leaves it. The
-    /// CONTROL is the same declaration before the namespace is installed. Turned red by
-    /// `send_owned_declaration`, `dispatch_originated_interest` or `retract_queryable`
-    /// dispatching what they send undecorated.
+    /// subscriber's retraction names its key as held, as upstream's decorator leaves it; under a
+    /// `retraction-naming` of `none`, the one value of a build that allows no other, neither
+    /// retraction names a key. The CONTROL is the same declaration before the namespace is
+    /// installed. Turned red by `send_owned_declaration`, `dispatch_originated_interest` or
+    /// `retract_queryable` dispatching what they send undecorated.
     #[test]
     fn the_declarations_and_interests_a_namespaced_session_sends_name_their_keys_under_it() {
         use crate::keyexpr_prefix::OwnedNonWildKeyExpr;
@@ -12580,13 +12586,16 @@ mod namespace_egress {
         let taken = |link: &CountingLink| link.frames.lock().expect("no write panicked").len();
         let literal = |text| NamedKey::literal(text).expect("a key");
 
-        // The retractions name the keys they are handed.
+        // The retractions name the keys they are handed, where the build allows it.
         let link = Arc::new(CountingLink::default());
         let mut params = params();
-        params
-            .policy
-            .select_retraction_naming(RetractionNaming::Declared)
-            .expect("the test build selects every value");
+        if RetractionNaming::DOMAIN.contains(RetractionNaming::Declared) {
+            params
+                .policy
+                .select_retraction_naming(RetractionNaming::Declared)
+                .expect("inside the build's domain");
+        }
+        let names_keys = params.policy.retraction_naming() != RetractionNaming::None;
         let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
             sink_of(&link),
             params,
@@ -12645,15 +12654,21 @@ mod namespace_egress {
         );
         let from = taken(&link);
         let _ = actions.send_undeclare_queryable_naming(3, 0, "demo/q");
-        assert!(
+        assert_eq!(
             wrote(&link, from, "myns/demo/q"),
+            names_keys,
             "the queryable's retraction"
         );
         let from = taken(&link);
         let _ = actions.send_undeclare_subscriber_naming(2, 0, "demo/s");
-        assert!(
-            wrote(&link, from, "demo/s") && !wrote(&link, from, "myns/"),
+        assert_eq!(
+            wrote(&link, from, "demo/s"),
+            names_keys,
             "the subscriber's retraction names its key as held"
+        );
+        assert!(
+            !wrote(&link, from, "myns/"),
+            "the subscriber's retraction is not decorated"
         );
     }
 }
@@ -15083,7 +15098,9 @@ mod ring_lend {
 /// What a retraction of a subscriber, a queryable or a token names beside the entity's id is the
 /// session's `retraction-naming`: `none` the id alone, `declared` the key as the declaring API
 /// handed it, `whole` the whole key as one text. A retraction of a key expression names no key
-/// under any value.
+/// under any value. The build decides the policy, so a value its domain leaves out is refused and
+/// judged no further; the leg that allows every value (`WZ_POLICY_RETRACTION_NAMING_ALLOWS_*`)
+/// judges each.
 #[cfg(all(
     feature = "declare-keyexpr",
     feature = "declare-undeclare",
@@ -15100,6 +15117,7 @@ mod retraction_naming {
     };
     use crate::link::{BoxedLinkDriver, LinkSendOutcome, TxSlot, TxSlotGrant};
     use crate::policy::{DeclareQosExt, RetractionNaming};
+    use crate::policy_binding::PolicyValue;
     use crate::qos::Priority;
     use crate::reliability::Reliability;
     use crate::session_actions::{DeclaredKind, SessionLinkActions};
@@ -15206,21 +15224,35 @@ mod retraction_naming {
         bytes
     }
 
-    /// A session under `value`, established, holding its own declaration of `demo` as 5.
-    fn session(value: RetractionNaming) -> (Arc<Actions>, Arc<KeptLink>) {
-        let link = Arc::new(KeptLink::default());
-        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+    /// A session under `value`, established, holding its own declaration of `demo` as 5; none
+    /// where the build's domain leaves `value` out, which the session's policy then refuses.
+    fn session(value: RetractionNaming) -> Option<(Arc<Actions>, Arc<KeptLink>)> {
         let mut params = params();
+        if !<RetractionNaming as PolicyValue>::DOMAIN.contains(value) {
+            let held = params.policy.retraction_naming();
+            assert!(
+                params.policy.select_retraction_naming(value).is_err(),
+                "{value:?} is outside the build's domain"
+            );
+            assert_eq!(
+                params.policy.retraction_naming(),
+                held,
+                "a refused value leaves the snapshot as it was"
+            );
+            return None;
+        }
         params
             .policy
             .select_retraction_naming(value)
-            .expect("the test build selects every value");
+            .expect("inside the build's domain");
+        let link = Arc::new(KeptLink::default());
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
         let actions =
             SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
                 .expect("the heap has room");
         actions.enter_established();
         assert_eq!(actions.send_declare_keyexpr(5, "demo"), Ok(()));
-        (actions, link)
+        Some((actions, link))
     }
 
     /// Each kind's retraction, handed the key as the session's declaration 5 and `/x`, names no
@@ -15237,7 +15269,9 @@ mod retraction_naming {
         for kind in KINDS {
             let id = 7;
             for value in VALUES {
-                let (actions, link) = session(value);
+                let Some((actions, link)) = session(value) else {
+                    continue;
+                };
                 let form = actions.declare_form();
                 let from = taken(&link);
                 let sent = actions.send_undeclare_entity(kind, id, Some((5, "/x")));
@@ -15272,7 +15306,9 @@ mod retraction_naming {
     fn a_retraction_handed_no_key_names_none_under_every_value() {
         for kind in KINDS {
             for value in VALUES {
-                let (actions, link) = session(value);
+                let Some((actions, link)) = session(value) else {
+                    continue;
+                };
                 let form = actions.declare_form();
                 let from = taken(&link);
                 assert_eq!(actions.send_undeclare_entity(kind, 9, None), Ok(()));
@@ -15304,7 +15340,9 @@ mod retraction_naming {
     fn under_none_the_retractions_carry_upstreams_empty_key_byte_for_byte() {
         const UPSTREAM_EMPTY_KEY: [u8; 4] = [0x5f, 0x02, 0x02, 0x00];
         for kind in KINDS {
-            let (actions, link) = session(RetractionNaming::None);
+            let Some((actions, link)) = session(RetractionNaming::None) else {
+                return;
+            };
             let form = actions.declare_form();
             let from = taken(&link);
             assert_eq!(
@@ -15332,7 +15370,9 @@ mod retraction_naming {
     /// beside a rest that is not the whole key.
     #[test]
     fn under_whole_a_declaration_of_no_known_text_leaves_the_id_alone() {
-        let (actions, link) = session(RetractionNaming::Whole);
+        let Some((actions, link)) = session(RetractionNaming::Whole) else {
+            return;
+        };
         let form = actions.declare_form();
         let from = taken(&link);
         assert_eq!(
@@ -15367,7 +15407,9 @@ mod retraction_naming {
     #[test]
     fn a_key_expressions_retraction_is_the_same_under_every_value() {
         for value in VALUES {
-            let (actions, link) = session(value);
+            let Some((actions, link)) = session(value) else {
+                continue;
+            };
             let form = actions.declare_form();
             let from = taken(&link);
             assert_eq!(actions.send_undeclare_kexpr(5), Ok(()));
