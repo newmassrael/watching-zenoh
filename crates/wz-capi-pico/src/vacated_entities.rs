@@ -115,8 +115,8 @@ fn subscriber(node: &Node, heard: &AtomicUsize) -> z_owned_subscriber_t {
 unsafe fn writes(loaned: *const z_loaned_publisher_t) -> Vec<(&'static str, ZResult)> {
     let mut put = payload();
     // SAFETY: the caller's loan, a payload of this frame, and null options, which are the defaults.
-    let mut answers = unsafe {
-        vec![
+    let answers = unsafe {
+        [
             (
                 "z_publisher_put",
                 z_publisher_put(loaned, &mut put, core::ptr::null()),
@@ -128,24 +128,44 @@ unsafe fn writes(loaned: *const z_loaned_publisher_t) -> Vec<(&'static str, ZRes
         ]
     };
     assert!(put._this.handle.is_null(), "the put spends its payload");
-    #[cfg(any(feature = "publication-options", feature = "publish-retry"))]
-    {
-        use crate::publication::{zext_publisher_delete, zext_publisher_put};
-        let mut put = payload();
-        // SAFETY: as above; null statements state nothing.
-        unsafe {
-            answers.push((
+    // SAFETY: the caller's loan.
+    let zext = unsafe { zext_writes(loaned) };
+    answers.into_iter().chain(zext).collect()
+}
+
+/// What each `zext` write door of a publisher answers for `loaned`, in a build that has them,
+/// each put handed a payload of its own.
+///
+/// # Safety
+/// As `writes`'s.
+#[cfg(any(feature = "publication-options", feature = "publish-retry"))]
+unsafe fn zext_writes(loaned: *const z_loaned_publisher_t) -> [(&'static str, ZResult); 2] {
+    use crate::publication::{zext_publisher_delete, zext_publisher_put};
+    let mut put = payload();
+    // SAFETY: as `writes`; null statements state nothing.
+    let answers = unsafe {
+        [
+            (
                 "zext_publisher_put",
                 zext_publisher_put(loaned, &mut put, core::ptr::null(), core::ptr::null()),
-            ));
-            answers.push((
+            ),
+            (
                 "zext_publisher_delete",
                 zext_publisher_delete(loaned, core::ptr::null(), core::ptr::null()),
-            ));
-        }
-        assert!(put._this.handle.is_null(), "the put spends its payload");
-    }
+            ),
+        ]
+    };
+    assert!(put._this.handle.is_null(), "the put spends its payload");
     answers
+}
+
+/// A build without the `zext` write doors has none to ask.
+///
+/// # Safety
+/// None asked of the caller; unsafe as its form in a build with the doors.
+#[cfg(not(any(feature = "publication-options", feature = "publish-retry")))]
+unsafe fn zext_writes(_loaned: *const z_loaned_publisher_t) -> [(&'static str, ZResult); 0] {
+    []
 }
 
 /// A way to let go of a publisher, and the words a failed assertion says it with.
