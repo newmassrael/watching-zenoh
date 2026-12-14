@@ -721,7 +721,7 @@ struct DirectSink<
     records: RecordsLent<'a, FaceAnswer<'a, L, C>, Abi>,
     /// The row of the records' face, whose marks say what its link owes: the one the step turns,
     /// or, for a link that joined another row's face, that face's (`Self::row_of`).
-    #[cfg(feature = "queryable")]
+    #[cfg(wz_owes_answers)]
     row: &'a DirectFace<L, C, Abi>,
     /// A group's: what each of its events is noted against before it is handed out. A link's
     /// records have none.
@@ -767,11 +767,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// holding `held`, the session's lock the step is made under where it holds one.
     fn link(
         engine: &'a Session<L, C, Abi>,
-        #[cfg(feature = "queryable")] face: &'a DirectFace<L, C, Abi>,
+        #[cfg(wz_owes_answers)] face: &'a DirectFace<L, C, Abi>,
         records: &'a mut LinkRecords<C, SinkOf<L>, Abi>,
         #[cfg(feature = "threads")] held: Option<super::CoreGuard<'a, L, C, Abi>>,
     ) -> Self {
-        #[cfg(feature = "queryable")]
+        #[cfg(wz_owes_answers)]
         let row = Self::row_of(engine, face, records.face);
         #[cfg(not(feature = "group"))]
         let records = records.lend(|actions| &**actions);
@@ -780,7 +780,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         Self {
             engine,
             records,
-            #[cfg(feature = "queryable")]
+            #[cfg(wz_owes_answers)]
             row,
             #[cfg(feature = "group")]
             group: None,
@@ -796,7 +796,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// The row of `held`, the face the records of the row `face` name, the row the step turns: its
     /// own, found by the step and not again for each record. A link that joined the face of another
     /// row hands its records to that face, whose row is found once a sink.
-    #[cfg(feature = "queryable")]
+    #[cfg(wz_owes_answers)]
     #[inline(always)]
     fn row_of(
         engine: &'a Session<L, C, Abi>,
@@ -821,13 +821,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[cfg(feature = "group")]
     fn group(
         engine: &'a Session<L, C, Abi>,
-        #[cfg(feature = "queryable")] face: &'a DirectFace<L, C, Abi>,
+        #[cfg(wz_owes_answers)] face: &'a DirectFace<L, C, Abi>,
         records: &'a mut super::group::GroupRecords<SinkOf<L>, C, GroupOf<L>, Abi>,
         notes: super::group::GroupNotes<'a, SinkOf<L>, C, GroupOf<L>, Abi>,
     ) -> Self {
         Self {
             engine,
-            #[cfg(feature = "queryable")]
+            #[cfg(wz_owes_answers)]
             row: Self::row_of(engine, face, records.face),
             records: records.lend(FaceSink::Group),
             group: Some(GroupHold {
@@ -10624,7 +10624,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut hand = GroupHand {
             sink: DirectSink::group(
                 self,
-                #[cfg(feature = "queryable")]
+                #[cfg(wz_owes_answers)]
                 face,
                 records,
                 notes,
@@ -12122,7 +12122,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // read stops before its next record (`DirectSink::takes_another`).
         #[cfg(feature = "interest-answer")]
         let answer_owed = self.resume_answer_owed(
-            #[cfg(feature = "queryable")]
+            #[cfg(wz_owes_answers)]
             face,
             slot,
         );
@@ -12151,7 +12151,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if let Some(records) = slot.beside_mut().as_mut() {
                 DirectSink::link(
                     self,
-                    #[cfg(feature = "queryable")]
+                    #[cfg(wz_owes_answers)]
                     face,
                     records,
                     #[cfg(feature = "threads")]
@@ -12179,7 +12179,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             records.as_mut().map(|records| {
                 DirectSink::link(
                     self,
-                    #[cfg(feature = "queryable")]
+                    #[cfg(wz_owes_answers)]
                     face,
                     records,
                     #[cfg(feature = "threads")]
@@ -12201,7 +12201,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 records.as_mut().map(|records| {
                     DirectSink::link(
                         self,
-                        #[cfg(feature = "queryable")]
+                        #[cfg(wz_owes_answers)]
                         face,
                         records,
                         held.take(),
@@ -12317,7 +12317,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         DirectSink::link(
             self,
-            #[cfg(feature = "queryable")]
+            #[cfg(wz_owes_answers)]
             face,
             records,
             #[cfg(feature = "threads")]
@@ -16029,7 +16029,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut hand = GroupHand {
             sink: DirectSink::group(
                 self,
-                #[cfg(feature = "queryable")]
+                #[cfg(wz_owes_answers)]
                 row,
                 records,
                 notes,
