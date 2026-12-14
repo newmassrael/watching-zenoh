@@ -241,6 +241,7 @@ mod tests {
     /// A step is refused off the drive thread and from inside a step, and taken on the drive
     /// thread once the step it was inside has ended, an unwound one too; the close is refused off
     /// the drive thread alone. Turned red by a missing thread check or a step mark left behind.
+    #[cfg(feature = "session-step")]
     #[test]
     fn a_step_is_the_drive_threads_and_never_reentered() {
         let drive = DriveThread::bind(
