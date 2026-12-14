@@ -12368,13 +12368,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.takes.pump_reads.fetch_add(taken, Ordering::Relaxed);
         let chains_ms = read.rx().chains_due_ms();
         // The wait of what the link owes, read while the pump is not lent.
-        #[cfg(all(feature = "queryable", feature = "link-times"))]
+        #[cfg(all(wz_owes_answers, feature = "link-times"))]
         let owed_wait_us = if self.owes_of(face) {
             self.owed_wait_on(read)
         } else {
             self.owed_wait_us
         };
-        #[cfg(all(feature = "queryable", not(feature = "link-times")))]
+        #[cfg(all(wz_owes_answers, not(feature = "link-times")))]
         let owed_wait_us = self.owed_wait_us;
         // SAFETY: the records are held exactly while the pump is written in its place, and the
         // walk, which they were handed to, leaves them held.
@@ -12661,7 +12661,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// How long what the link read by `read` owes waits for its room: as long as its statement
     /// says where it states one (`SessionLinkActions::stated_send_wait_us`), else the session's.
-    #[cfg(feature = "queryable")]
+    #[cfg(wz_owes_answers)]
     fn owed_wait_on(&self, read: &RowRead<L, C, Abi>) -> u64 {
         #[cfg(feature = "link-times")]
         if let Some(wait_us) =
