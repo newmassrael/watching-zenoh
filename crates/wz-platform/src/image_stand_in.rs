@@ -266,7 +266,11 @@ extern "C" fn wz_os_thread_is_finished(id: usize) -> c_int {
 
 #[unsafe(no_mangle)]
 extern "C" fn wz_os_sleep_ms(ms: u32) {
-    std::thread::sleep(Duration::from_millis(u64::from(ms)));
+    if ms == 0 {
+        std::thread::yield_now();
+    } else {
+        std::thread::sleep(Duration::from_millis(u64::from(ms)));
+    }
 }
 
 #[cfg(test)]
