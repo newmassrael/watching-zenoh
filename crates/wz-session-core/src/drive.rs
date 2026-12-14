@@ -2519,7 +2519,7 @@ fn read_unit<R: SessionRuntime, T: TimeSource>(
             Some(_) => Unit::Lean,
         };
     }
-    crate::unit_walk::read_head(actions.chain_rules(), unit)
+    crate::unit_walk::read_link_head(actions.chain_rules(), unit)
 }
 
 /// R77/R84 — compare the session's lease baseline against `params.lease` and
