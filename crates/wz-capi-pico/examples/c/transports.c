@@ -6,7 +6,8 @@
  * and a query to its reply on each.
  *
  *   tcp/  a stream pair: one session listens on the loopback, a client dials it;
- *   udp/  a datagram pair: one session listens for datagrams, a client sends to it;
+ *   udp/  a datagram pair, where the library listens on udp/: one session listens for
+ *         datagrams, a client sends to it;
  *   udp/ with #iface=, a group: two peers join one multicast group.
  *
  * The group needs an interface the host carries multicast on, which differs by host (the
