@@ -14545,8 +14545,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// `leg` on the one face `reached` names, under a try of its send place and before any pass is
     /// made of the put's faces: whether it sent the leg. `false`, with nothing sent, for a put to
-    /// more faces or none, while a send stands in line for a face's room, which a put may not
-    /// pass, and where the face's place is another's, holds no link or holds one the take that read
+    /// more faces or none, while a send stands in line for a face's room or the session's reader
+    /// owes the face's link answers, which a put may not pass, and where the face's place is another's, holds no link or holds one the take that read
     /// `reached` did not find up: the passes answer each (`Self::walk_lent_legs`).
     #[cfg(wz_rest_puts)]
     #[inline(always)]
@@ -14565,6 +14565,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         else {
             return false;
         };
+        // What the reader owes the link goes first, as `Self::passes_over` says.
+        #[cfg(all(wz_behind_waiters, wz_owes_answers))]
+        if self.owes_of(face) {
+            return false;
+        }
         // SAFETY: as `Self::face_leg`'s: `leg` reaches the send part by a shared borrow alone,
         // which ends before the hold does.
         let Lend::Lent(mut send) = (unsafe { face.site.try_hold_send() }) else {
