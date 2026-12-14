@@ -1724,6 +1724,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         any(
             wz_rest_puts,
             all(
+                feature = "session-unicast",
                 any(feature = "codec-init-body", feature = "codec-open-body"),
                 any(feature = "session-unicast-open", feature = "session-unicast-accept")
             )
