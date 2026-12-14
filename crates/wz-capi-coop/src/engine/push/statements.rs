@@ -121,9 +121,11 @@ fn refused_of_fallback_or_report(opts: &PublishOptions<'_>) -> Result<(), Statem
 /// Whether the sends of a publish made with `opts` are noted link by link: in a build that
 /// reports them (`link-report`) where each face's leg is sent apart or under the send lock, which
 /// the take that decides the publish notes its faces for and each leg and each group's leg
-/// settles, for a publish sent by those legs. The all-or-none form, a retry and a set of nodes are
-/// each sent by passes of their own that note no face, and the other forms of the engine send a
-/// publish by a leg that holds the session and knows no face's place apart.
+/// settles, for a publish sent by those legs. The all-or-none form and a set of nodes are each sent
+/// by passes of their own that note no face, and the other forms of the engine send a publish by a
+/// leg that holds the session and knows no face's place apart. A retry's passes note each face, and
+/// are reported for a publish to the nodes of a list that are reached, which is answered node by
+/// node; of any other publish a retry's report stays refused.
 #[cfg(any(
     feature = "link-sets",
     feature = "admission-retry",
@@ -132,10 +134,16 @@ fn refused_of_fallback_or_report(opts: &PublishOptions<'_>) -> Result<(), Statem
 ))]
 fn reports_sends(opts: &PublishOptions<'_>) -> bool {
     #[cfg(feature = "publish-targets")]
-    let to_a_set = opts.target_nodes().is_some();
+    let (to_a_set, to_a_list) = match opts.target_nodes() {
+        Some(nodes) => (nodes.all_or_none(), !nodes.all_or_none()),
+        None => (false, false),
+    };
     #[cfg(not(feature = "publish-targets"))]
-    let to_a_set = false;
-    cfg!(wz_write_reports) && !opts.atomic_tx && opts.admission_retry.is_none() && !to_a_set
+    let (to_a_set, to_a_list) = (false, false);
+    cfg!(wz_write_reports)
+        && !opts.atomic_tx
+        && (opts.admission_retry.is_none() || to_a_list)
+        && !to_a_set
 }
 
 #[cfg(all(test, feature = "link-sets"))]
@@ -319,8 +327,9 @@ mod fallback_tests {
 
     /// A report of a publish's sends link by link passes where each face's leg is sent apart or
     /// under the send lock, and is refused by its name in every other form, and beside the
-    /// all-or-none form or a retry, which are sent by passes that note no face. Turned red by a
-    /// report let through to be left empty, or one refused where the legs fill it.
+    /// all-or-none form, a set of nodes or a retry, but for a retry to a list of nodes, whose
+    /// passes are reported. Turned red by a report let through to be left empty, or one refused
+    /// where the legs fill it.
     #[cfg(all(feature = "link-report", feature = "publish-target"))]
     #[test]
     fn a_publishs_report_is_refused_where_no_leg_notes_its_link() {
@@ -358,8 +367,32 @@ mod fallback_tests {
         assert_eq!(
             refused_of_publish(&retried, || false, || false, || false),
             Err(StatementNotHonoured::LinkReport),
-            "a retry's passes note no face"
+            "a retry's report is a list's alone"
         );
+        #[cfg(feature = "publish-reached-targets")]
+        {
+            let ids = [[0xc7; wz_session_core::peer_target::MAX_PEER_ID_BYTES]];
+            let listed = retried.with_target_nodes(
+                wz_session_core::peer_target::TargetNodes::reached(&ids).expect("a list"),
+            );
+            assert_eq!(
+                refused_of_publish(&listed, || false, || false, || false),
+                if cfg!(wz_write_reports) {
+                    Ok(())
+                } else {
+                    Err(StatementNotHonoured::LinkReport)
+                },
+                "a list is answered node by node, its retry's passes among them"
+            );
+            let set = stated.clone().with_target_nodes(
+                wz_session_core::peer_target::TargetNodes::new(&ids).expect("a set"),
+            );
+            assert_eq!(
+                refused_of_publish(&set, || false, || false, || false),
+                Err(StatementNotHonoured::LinkReport),
+                "a set's passes note no face"
+            );
+        }
         let atomic = stated.with_atomic_tx();
         assert_eq!(
             refused_of_publish(&atomic, || false, || false, || false),

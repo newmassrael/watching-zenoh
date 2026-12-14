@@ -653,6 +653,12 @@ publish-targets = [
     "wz-capi-port/publish-targets",
     "wz-runtime-coop/room-promises",
 ]
+# `publish-reached-targets`: a publish addressed to a list of nodes (the session core's feature of the
+# name), sent as any publish is to the faces of those reached and answered by none only where none
+# is. It takes none of a set's promises, each face's room and failure its own, and its retry and its
+# report compose: each pass settles the entry its face was noted under (`link-report`). Off by
+# default.
+publish-reached-targets = ["publish-targets", "wz-session-core/publish-reached-targets"]
 # `filter-room`: bytes kept with a write filter's row for the C ABI that declared its entity
 # (`Session::keep_filter_room`, the session core's feature of the same name): what a live
 # publisher of the pico ABI is changed to send with. Off by default.

@@ -6,7 +6,9 @@
 //! have, and handed to the session's own subscribers once where the set names the session's own
 //! node. A listener and the two clients that dialled it, in the simulated world under each seed of
 //! its list: a client that stops reading is a stream whose room the world withholds, and a wait
-//! for that room spends its whole bound of the session's clock.
+//! for that room spends its whole bound of the session's clock. And a publish addressed to a list of
+//! nodes (`TargetNodes::reached`): sent to the face of each node of it that is reached, whatever
+//! becomes of the others.
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -69,6 +71,26 @@ fn put_to(
     locality: Locality,
 ) -> Result<usize, FanoutError> {
     let nodes = TargetNodes::new(set).expect("a set of nodes");
+    session.publish_on_wire_all(
+        key,
+        &WireKey::literal(),
+        b"v",
+        &PublishOptions::put()
+            .with_locality(locality)
+            .with_target_nodes(nodes),
+    )
+}
+
+/// What a put to `list` on `key` under `locality`, sent to the nodes of it that are reached,
+/// answered.
+#[cfg(feature = "publish-reached-targets")]
+fn put_to_reached(
+    session: &IpEngine,
+    key: &str,
+    list: &[[u8; MAX_PEER_ID_BYTES]],
+    locality: Locality,
+) -> Result<usize, FanoutError> {
+    let nodes = TargetNodes::reached(list).expect("a list of nodes");
     session.publish_on_wire_all(
         key,
         &WireKey::literal(),
@@ -184,6 +206,111 @@ fn a_put_to_a_set_of_nodes_reaches_each_of_them_once_or_none() {
     });
 }
 
+/// A listener puts to lists of the two clients that dialled it: a list that names one client twice
+/// and a node no face reaches is heard by that client once and by the other not at all, where the
+/// same two nodes as a set are heard by neither; an empty list, a list of which no node is reached
+/// and one whose locality sends nothing on a link are answered `NodesUnreached` and heard by none.
+/// Where the session hands its own samples to its own subscribers, a list that names its own node
+/// beside one no face reaches is heard by its own subscriber once. The CONTROL is a plain put both
+/// hear. Turned red by a list judged as a set (`Target::unreached`), by one sent under promises to
+/// every node or none (`TargetNodes::all_or_none` not asked), or by a put sent twice to a node its
+/// list names twice.
+#[cfg(feature = "publish-reached-targets")]
+#[test]
+fn a_put_to_a_list_of_nodes_goes_to_each_of_them_reached_once() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (engine, endpoint) = world_listener_under(
+            &sim,
+            SESSION_HOST,
+            |config| config.max_faces = 2,
+            listener_policy,
+        );
+        let listener = sim.hand(engine);
+        let first = world_client(&sim, &endpoint, 3, 0xc1);
+        let second = world_client(&sim, &endpoint, 4, 0xc2);
+        let own = counting(&listener, "demo/list/**");
+        let heard = [
+            counting(&first, "demo/list/**"),
+            counting(&second, "demo/list/**"),
+        ];
+        sim.turns_until("both faces", || listener.faces_up() == 2);
+        sim.turns_to_rest();
+        let counts = || {
+            [
+                own.load(Ordering::SeqCst),
+                heard[0].load(Ordering::SeqCst),
+                heard[1].load(Ordering::SeqCst),
+            ]
+        };
+        let id = |byte| padded(config_zid(byte).expect("the config's id"));
+        let (x, nobody) = (id(0xc1), [0xee; MAX_PEER_ID_BYTES]);
+
+        assert_eq!(
+            put_to(&listener, "demo/list/set", &[x, nobody], Locality::Remote),
+            unreached(),
+            "CONTROL: the same nodes as a set"
+        );
+        assert!(put_to_reached(
+            &listener,
+            "demo/list/some",
+            &[x, nobody, x],
+            Locality::Remote
+        )
+        .is_ok());
+        sim.turns_until("the client of the list to hear it", || counts()[1] > 0);
+        sim.turns_to_rest();
+        assert_eq!(counts(), [0, 1, 0], "the node reached, once");
+
+        for (why, list, locality) in [
+            ("an empty list", &[][..], Locality::Remote),
+            ("no node reached", &[nobody][..], Locality::Remote),
+            ("nothing on a link", &[x][..], Locality::SessionLocal),
+        ] {
+            assert_eq!(
+                put_to_reached(&listener, "demo/list/none", list, locality),
+                unreached(),
+                "{why}"
+            );
+        }
+        listener
+            .publish_on_wire_all(
+                "demo/list/after",
+                &WireKey::literal(),
+                b"v",
+                &PublishOptions::put().with_locality(Locality::Remote),
+            )
+            .expect("CONTROL: a plain put the links carry");
+        sim.turns_until("CONTROL: both clients to hear the plain put", || {
+            counts() == [0, 2, 1]
+        });
+        sim.turns_to_rest();
+        assert_eq!(
+            counts(),
+            [0, 2, 1],
+            "nothing of a list no node of which is reached"
+        );
+
+        let own_alone = put_to_reached(
+            &listener,
+            "demo/list/own",
+            &[id(0xa1), nobody],
+            Locality::Any,
+        );
+        sim.turns_to_rest();
+        #[cfg(feature = "local-subscriber")]
+        {
+            assert!(own_alone.is_ok());
+            assert_eq!(counts(), [1, 2, 1], "its own subscriber, once");
+        }
+        #[cfg(not(feature = "local-subscriber"))]
+        {
+            assert_eq!(own_alone, unreached());
+            assert_eq!(counts(), [0, 2, 1], "a session handed nothing of its own");
+        }
+    });
+}
+
 /// The most blocking puts made into a link that takes nothing more before one finds no room: the
 /// stream takes the first's frame or owes it, and a put after it asks for room it does not find.
 const PUT_AT_MOST: usize = 8;
@@ -226,6 +353,14 @@ struct TwoClients {
 
 impl TwoClients {
     fn up(sim: &Sim) -> Self {
+        Self::up_under(sim, listener_policy)
+    }
+
+    /// [`Self::up`] whose listener opens under `policy`.
+    fn up_under(
+        sim: &Sim,
+        policy: impl FnOnce(&crate::CoopConfig) -> wz_session_core::policy::SessionPolicy,
+    ) -> Self {
         let (engine, endpoint) = world_listener_under(
             sim,
             SESSION_HOST,
@@ -244,7 +379,7 @@ impl TwoClients {
                 config.tx_queue.no_progress_us = None;
                 config.tx_queue.batching = false;
             },
-            listener_policy,
+            policy,
         );
         let listener = sim.hand(engine);
         let clients = [
@@ -284,6 +419,28 @@ impl TwoClients {
     /// own subscribers.
     fn put_to_both(&self, key: &str, congestion: CongestionControl) -> Result<usize, FanoutError> {
         self.put_bytes_to_both(key, congestion, b"v")
+    }
+
+    /// A blocking put of the listener's on `key` to the list of both clients, with nothing for its
+    /// own subscribers, beside what `options` state.
+    #[cfg(feature = "publish-reached-targets")]
+    fn put_to_list_of_both(
+        &self,
+        key: &str,
+        options: PublishOptions<'_>,
+    ) -> Result<usize, FanoutError> {
+        let id = |byte| padded(config_zid(byte).expect("the config's id"));
+        let list = [id(0xc1), id(0xc2)];
+        let nodes = TargetNodes::reached(&list).expect("a list of nodes");
+        self.listener.publish_on_wire_all(
+            key,
+            &WireKey::literal(),
+            b"v",
+            &options
+                .with_locality(Locality::Remote)
+                .with_congestion_control(CongestionControl::Block)
+                .with_target_nodes(nodes),
+        )
     }
 
     /// [`Self::put_to_both`] of `payload`.
@@ -563,6 +720,182 @@ fn a_blocking_put_to_a_set_whose_wait_is_spent_is_heard_by_none() {
             answered,
             "the client whose link had room heard none of the expired put ({expired})"
         );
+    });
+}
+
+/// Blocking puts to the list of both clients while the first client's link takes nothing more: the
+/// second client, whose link has room throughout, hears every one of them, those that found no room
+/// on the first client's link within their wait among them, where a set sends none of those
+/// ([`a_blocking_put_to_a_set_whose_wait_is_spent_is_heard_by_none`]). CONTROL: the first client
+/// heard fewer. Turned red by a list sent under promises to every node or none.
+#[cfg(feature = "publish-reached-targets")]
+#[test]
+fn a_blocking_put_to_a_list_reaches_the_node_whose_link_has_room() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let world = TwoClients::up(&sim);
+        sim.withhold_room(world.reads_at[0]);
+        let keys: Vec<String> = (0..PUT_AT_MOST)
+            .map(|n| format!("demo/set/list/{n}"))
+            .collect();
+        for key in &keys {
+            let _ = world.put_to_list_of_both(key, PublishOptions::put());
+        }
+        sim.give_room(world.reads_at[0]);
+        sim.turns_until("the second client to hear every put", || {
+            world.heard()[1] == keys.len()
+        });
+        sim.turns_to_rest();
+        assert_eq!(world.keys(1), keys, "the client whose link had room");
+        assert!(
+            world.heard()[0] < keys.len(),
+            "CONTROL: a put found no room on the stalled link"
+        );
+    });
+}
+
+/// What became of each send of a put, by the node at its link's far end.
+#[cfg(all(wz_write_reports, feature = "publish-reached-targets"))]
+#[derive(Debug, Default)]
+struct Noted(
+    Mutex<
+        Vec<(
+            Option<SessionZid>,
+            wz_session_core::link_report::LinkOutcome,
+        )>,
+    >,
+);
+
+#[cfg(all(wz_write_reports, feature = "publish-reached-targets"))]
+impl wz_session_core::link_report::LinkReport for Noted {
+    fn note(
+        &self,
+        _: Option<wz_session_core::link_restriction::LinkSlot>,
+        node: Option<&SessionZid>,
+        outcome: wz_session_core::link_report::LinkOutcome,
+    ) -> Option<usize> {
+        let mut entries = self.0.lock().unwrap();
+        entries.push((node.copied(), outcome));
+        Some(entries.len() - 1)
+    }
+
+    fn settle(&self, entry: usize, outcome: wz_session_core::link_report::LinkOutcome) {
+        if let Some(noted) = self.0.lock().unwrap().get_mut(entry) {
+            noted.1 = outcome;
+        }
+    }
+}
+
+#[cfg(all(wz_write_reports, feature = "publish-reached-targets"))]
+impl Noted {
+    /// What became of the one send to the client whose zid is `byte`.
+    fn of(&self, byte: u8) -> wz_session_core::link_report::LinkOutcome {
+        let zid = config_zid(byte).expect("the config's id");
+        let entries = self.0.lock().unwrap();
+        assert_eq!(entries.len(), 2, "one entry for each node: {entries:?}");
+        entries
+            .iter()
+            .find(|(node, _)| *node == Some(zid))
+            .expect("an entry for the client")
+            .1
+    }
+}
+
+/// A put to the list of both clients reports each of its sends by its node: both sent while both
+/// links have room, and once the first client's link takes nothing more, that client's dropped and
+/// the second's sent. Turned red by a list whose report is refused or left empty, or by one link's
+/// want of room read as every link's.
+#[cfg(all(wz_write_reports, feature = "publish-reached-targets"))]
+#[test]
+fn a_put_to_a_list_reports_each_nodes_send() {
+    use wz_session_core::link_report::LinkOutcome;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let world = TwoClients::up(&sim);
+        let put = |key: &str| {
+            let noted = Noted::default();
+            let _ = world.put_to_list_of_both(key, PublishOptions::put().with_link_report(&noted));
+            (noted.of(0xc1), noted.of(0xc2))
+        };
+        assert_eq!(
+            put("demo/set/room"),
+            (LinkOutcome::Sent, LinkOutcome::Sent),
+            "CONTROL: both links had room"
+        );
+        sim.withhold_room(world.reads_at[0]);
+        let mut last = (LinkOutcome::Sent, LinkOutcome::Sent);
+        for _ in 0..PUT_AT_MOST {
+            last = put("demo/set/stalled");
+            if last.0 != LinkOutcome::Sent {
+                break;
+            }
+        }
+        assert_eq!(last, (LinkOutcome::Dropped, LinkOutcome::Sent));
+        sim.give_room(world.reads_at[0]);
+    });
+}
+
+/// A put to the list of both clients that states a retry offers the stalled client's link again on
+/// each further pass and the other's once, and reports each: the stalled client's dropped, the
+/// other's sent, whose client hears the put once. Turned red by a retry whose passes note no face
+/// (`Session::retry_on_faces`, `Session::retry_on_links`), or by one that offers the put again to
+/// the link that took it.
+#[cfg(all(
+    wz_write_reports,
+    feature = "publish-reached-targets",
+    feature = "admission-retry"
+))]
+#[test]
+fn a_retried_put_to_a_list_offers_again_only_the_link_with_no_room() {
+    use wz_session_core::admission_retry::AdmissionRetry;
+    use wz_session_core::link_report::LinkOutcome;
+    use wz_session_core::policy::PublisherAdmissionRetry;
+
+    const RETRY: AdmissionRetry = AdmissionRetry {
+        attempts: 3,
+        delay_ms: 1,
+    };
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let world = TwoClients::up_under(&sim, |config| {
+            let mut policy = listener_policy(config);
+            policy
+                .select_publisher_admission_retry(PublisherAdmissionRetry::On)
+                .expect("the test build's domain holds every value");
+            policy
+        });
+        let pauses = || world.listener.takes.retry_pauses.load(Ordering::Relaxed);
+        sim.withhold_room(world.reads_at[0]);
+        let mut made = 0;
+        let last = loop {
+            let noted = Noted::default();
+            let before = pauses();
+            let answer = world.put_to_list_of_both(
+                &format!("demo/set/retry/{made}"),
+                PublishOptions::put()
+                    .with_admission_retry(RETRY)
+                    .with_link_report(&noted),
+            );
+            assert_eq!(answer, Ok(0), "a retry that found no room succeeds");
+            made += 1;
+            if pauses() != before || made == PUT_AT_MOST {
+                break (pauses() - before, noted.of(0xc1), noted.of(0xc2));
+            }
+        };
+        assert_eq!(
+            last,
+            (
+                usize::from(RETRY.attempts),
+                LinkOutcome::Dropped,
+                LinkOutcome::Sent
+            )
+        );
+        sim.give_room(world.reads_at[0]);
+        sim.turns_until("the second client to hear every put", || {
+            world.heard()[1] == made
+        });
+        sim.turns_to_rest();
+        assert_eq!(world.heard()[1], made, "each put once");
     });
 }
 
