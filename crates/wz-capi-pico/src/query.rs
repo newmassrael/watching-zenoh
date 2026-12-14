@@ -61,9 +61,7 @@ use wz_session_core::query_sink::{
     AnswerParts, ErrParts, QueryAnswer, QueryRef, ReplyError, ReplyMeta, ReplyOut,
 };
 
-use crate::abi::{
-    impl_handle_ownership7, z_loaned_bytes_t, z_loaned_keyexpr_t, z_moved_bytes_t, z_view_string_t,
-};
+use crate::abi::{impl_handle_ownership7, z_loaned_bytes_t, z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::ffi::{guarded, CClosure as FfiClosure};
 use crate::keyexpr::keyexpr_str;
 use crate::option_defaults::{preset, write_defaults, Defaults};
@@ -75,25 +73,14 @@ use crate::result::{
 };
 use crate::session::{z_loaned_session_t, EngineHandle};
 
+// The loaned query, its closure and its readers are in every build; a queryable's are these.
+pub use crate::lent_query::*;
+
 // The enum-typed option fields (`z_congestion_control_t`, `z_priority_t`) are in
 // `crate::qos`. Both are documented "Deprecated: ignored, taken from query" on the
 // reply options (`~/zenoh-pico/include/zenoh-pico/api/types.h:318-321`), so the reply
 // options below carry them for layout only.
 use crate::qos::{z_congestion_control_t, z_priority_t};
-use crate::reply_keyexpr::{
-    parameters_has_anyke, z_reply_keyexpr_t, Z_REPLY_KEYEXPR_ANY, Z_REPLY_KEYEXPR_MATCHING_QUERY,
-};
-
-// --- opaque loaned query ---------------------------------------------------
-
-/// Opaque loaned query (pico `z_loaned_query_t`). The C callback only holds a
-/// pointer to it and passes it back to the accessors / `z_query_reply`, so this
-/// stays opaque rather than reproducing pico's concrete `_z_query_t` layout —
-/// the same model `z_loaned_sample_t` uses.
-#[repr(C)]
-pub struct z_loaned_query_t {
-    _opaque: [u8; 0],
-}
 
 /// R311y562 — the value metadata a staged reply carries, in the wz hint types
 /// the [`ReplyOut`] seam takes.
@@ -431,13 +418,13 @@ pub(crate) struct QueryMarshal {
     /// shape `z_query_source_info` hands back a POINTER to. Stored rather than
     /// synthesised per call for the same reason every cached view here is: the
     /// accessor returns a pointer, and a stack temporary would dangle.
-    source_info: Option<crate::pubsub::z_source_info_t>,
+    pub(crate) source_info: Option<crate::pubsub::z_source_info_t>,
     /// The query's ENCODING, if it carried one. A query that carried none lends
     /// the default encoding's constant view rather than a view of its own
     /// (`z_query_encoding`). Held in the marshal and pointed at by
     /// `loaned_encoding` once [`Self::bind`] runs, so it is let go of with the
     /// marshal and costs no allocation of its own.
-    encoding: Option<crate::encoding::EncodingState>,
+    pub(crate) encoding: Option<crate::encoding::EncodingState>,
     /// The query's value payload, EMPTY when the query carried no value ext.
     ///
     /// There is deliberately no `has_payload` companion. pico's
@@ -451,10 +438,10 @@ pub(crate) struct QueryMarshal {
     /// The query's attachment, EMPTY when absent. Same no-presence-flag rule as
     /// [`Self::payload`].
     attachment: crate::bytes::ByteBuf,
-    loaned_keyexpr: z_loaned_keyexpr_t,
-    loaned_payload: z_loaned_bytes_t,
-    loaned_attachment: z_loaned_bytes_t,
-    loaned_encoding: crate::encoding::z_loaned_encoding_t,
+    pub(crate) loaned_keyexpr: z_loaned_keyexpr_t,
+    pub(crate) loaned_payload: z_loaned_bytes_t,
+    pub(crate) loaned_attachment: z_loaned_bytes_t,
+    pub(crate) loaned_encoding: crate::encoding::z_loaned_encoding_t,
     /// The id of the request the query came in; none for a query the session asked of itself
     /// ([`Self::request_id`]). A reply names its query by the hold it goes through, not by this.
     #[cfg(feature = "query-request-id")]
@@ -569,7 +556,7 @@ impl QueryMarshal {
     }
 
     /// The query's parameters.
-    fn parameter_bytes(&self) -> &[u8] {
+    pub(crate) fn parameter_bytes(&self) -> &[u8] {
         // SAFETY: as `Self::key_text`'s.
         unsafe { &*self.parameters }
     }
@@ -839,47 +826,6 @@ pub(crate) unsafe fn query_marshal<'a>(query: *const z_loaned_query_t) -> Option
     Some(&*(query as *const QueryMarshal))
 }
 
-// --- C closure types -------------------------------------------------------
-
-/// pico `z_closure_query_callback_t`: `void call(z_loaned_query_t*, void*)`.
-pub type z_closure_query_callback_t =
-    Option<unsafe extern "C" fn(*const z_loaned_query_t, *mut c_void)>;
-
-/// Owned query closure (pico `z_owned_closure_query_t`, 24 B:
-/// `{ context, call, drop }` in that field order —
-/// `~/zenoh-pico/include/zenoh-pico/api/types.h:730-740`).
-#[repr(C)]
-pub struct z_owned_closure_query_t {
-    pub(crate) context: *mut c_void,
-    pub(crate) call: z_closure_query_callback_t,
-    pub(crate) drop: crate::pubsub::z_closure_drop_callback_t,
-}
-
-/// Loaned query closure (pico `z_loaned_closure_query_t`), same layout.
-#[repr(C)]
-pub struct z_loaned_closure_query_t {
-    pub(crate) context: *mut c_void,
-    pub(crate) call: z_closure_query_callback_t,
-    pub(crate) drop: crate::pubsub::z_closure_drop_callback_t,
-}
-
-/// Moved query closure (pico `z_moved_closure_query_t`).
-#[repr(C)]
-pub struct z_moved_closure_query_t {
-    pub(crate) _this: z_owned_closure_query_t,
-}
-
-impl z_owned_closure_query_t {
-    #[inline]
-    fn null_value() -> Self {
-        Self {
-            context: core::ptr::null_mut(),
-            call: None,
-            drop: None,
-        }
-    }
-}
-
 /// A C queryable's closure as its door takes it: the queryable plane's instantiation of the shared
 /// [`crate::ffi::CClosure`] mechanism, whose parts its row holds from the declaration on
 /// ([`queryable_sink`]). Its C `drop(context)` runs exactly once: when the engine lets the row's
@@ -1103,39 +1049,6 @@ crate::abi::impl_boxed_element!(
     z_query_drop,
     z_query_take_from_loaned
 );
-
-// --- closure_query exports -------------------------------------------------
-
-crate::abi::impl_closure_doors!(
-    z_owned_closure_query_t,
-    z_loaned_closure_query_t,
-    z_moved_closure_query_t,
-    z_closure_query_callback_t,
-    *mut z_loaned_query_t,
-    z_closure_query,
-    z_closure_query_call,
-    z_internal_closure_query_null,
-    z_internal_closure_query_check,
-    z_closure_query_loan,
-    z_closure_query_move
-);
-
-/// Take an owned query closure out of `src` into `dst` (pico
-/// `z_closure_query_take`).
-#[no_mangle]
-pub unsafe extern "C" fn z_closure_query_take(
-    dst: *mut z_owned_closure_query_t,
-    src: *mut z_moved_closure_query_t,
-) {
-    crate::abi::obj_move(dst.cast(), src.cast(), &crate::abi::CLOSURE);
-}
-
-/// Drop an owned query closure that was never declared (pico
-/// `z_closure_query_drop`): run the C `drop(context)` and null the struct.
-#[no_mangle]
-pub unsafe extern "C" fn z_closure_query_drop(closure: *mut z_moved_closure_query_t) {
-    crate::abi::closure_drop(closure.cast());
-}
 
 // --- queryable options -----------------------------------------------------
 
@@ -1773,115 +1686,6 @@ pub unsafe extern "C" fn z_queryable_keyexpr(
     }
 }
 
-// --- loaned-query accessors ------------------------------------------------
-
-/// Borrow the query's keyexpr (pico `z_query_keyexpr`).
-#[no_mangle]
-pub unsafe extern "C" fn z_query_keyexpr(
-    query: *const z_loaned_query_t,
-) -> *const z_loaned_keyexpr_t {
-    match query_marshal(query) {
-        Some(marshal) => &marshal.loaned_keyexpr as *const z_loaned_keyexpr_t,
-        None => core::ptr::null(),
-    }
-}
-
-/// Write the query's selector parameters into `parameters` as a view string
-/// (pico `z_query_parameters`). A query with no parameters segment yields an
-/// empty (not null) view, matching pico.
-#[no_mangle]
-pub unsafe extern "C" fn z_query_parameters(
-    query: *const z_loaned_query_t,
-    parameters: *mut z_view_string_t,
-) {
-    let _ = guarded(|| {
-        if parameters.is_null() {
-            return Z_OK;
-        }
-        let (start, len) = match query_marshal(query) {
-            Some(marshal) => (
-                marshal.parameter_bytes().as_ptr(),
-                marshal.parameter_bytes().len(),
-            ),
-            None => (core::ptr::null(), 0),
-        };
-        (*parameters) = z_view_string_t {
-            _start: start,
-            _len: len,
-            _pad: [0; 2],
-        };
-        Z_OK
-    });
-}
-
-/// Borrow the query's value payload (pico `z_query_payload`). A payload-less
-/// query yields a valid pointer to an EMPTY payload, never null; null is
-/// reserved for an invalid `query` pointer.
-///
-/// This is pico's contract, read off its implementation:
-/// `z_query_payload` is `return &_Z_RC_IN_VAL(query)->_value.payload`
-/// (`vendor/zenoh-pico/src/api/api.c:476`) — an unconditional address-of, with
-/// no presence check anywhere. The neighbouring `z_query_source_info` (:478-481)
-/// DOES do `_z_source_info_check(info) ? info : NULL`, so pico's own getters are
-/// asymmetric on purpose, and reading the shape off the wrong sibling is how
-/// this diverged.
-///
-/// The divergence was not cosmetic. Real pico programs call this getter
-/// unconditionally — `examples/unix/c11/z_queryable.c` does
-/// `z_bytes_to_string(z_query_payload(query), &payload_string)` and only THEN
-/// tests `z_string_len(...) > 0`. Returning null made `z_bytes_to_string` fail,
-/// which leaves the caller's stack-allocated `z_owned_string_t` UNINITIALIZED,
-/// and the very next line loans it: the upstream queryable example aborted on
-/// a garbage handle the moment a real `z_get` reached it. An absent payload is
-/// an empty payload, and the C side must be able to say so without a crash.
-#[no_mangle]
-pub unsafe extern "C" fn z_query_payload(
-    query: *const z_loaned_query_t,
-) -> *const z_loaned_bytes_t {
-    match query_marshal(query) {
-        Some(marshal) => &marshal.loaned_payload as *const z_loaned_bytes_t,
-        None => core::ptr::null(),
-    }
-}
-
-/// Which replies this query accepts (pico `z_query_accepts_replies`,
-/// `vendor/zenoh-pico/src/api/api.c` @ `_anyke ? Z_REPLY_KEYEXPR_ANY`): read from the
-/// parameters as zenoh-pico reads them, the reading the session's responder judges a reply by
-/// before [`z_query_reply`] answers [`Z_ERR_KEYEXPR_NOT_MATCH`]. Read on each call rather than
-/// kept: a C queryable asks it seldom, and a kept flag is one more fact every copy of the query
-/// carries. A null / spent query reports `MATCHING_QUERY`, the conservative answer (pico would
-/// dereference and crash).
-#[no_mangle]
-pub unsafe extern "C" fn z_query_accepts_replies(
-    query: *const z_loaned_query_t,
-) -> z_reply_keyexpr_t {
-    crate::ffi::guard_val(|| match query_marshal(query) {
-        Some(marshal) if parameters_has_anyke(marshal.parameter_bytes()) => Z_REPLY_KEYEXPR_ANY,
-        _ => Z_REPLY_KEYEXPR_MATCHING_QUERY,
-    })
-}
-
-/// Borrow the query's attachment (pico `z_query_attachment`). An attachment-less
-/// query yields a valid pointer to an EMPTY attachment, never null; null is
-/// reserved for an invalid `query` pointer.
-///
-/// Same contract and same reasoning as [`z_query_payload`]: pico's getter is
-/// `return &_Z_RC_IN_VAL(query)->_attachment` with no presence check
-/// (`vendor/zenoh-pico/src/api/api.c:472`). Fixed together with its sibling
-/// rather than only the one a running example happened to crash on — the two
-/// had the identical shape, so a caller that reads the attachment
-/// unconditionally would have hit the identical uninitialized-owned-struct
-/// abort.
-#[no_mangle]
-pub unsafe extern "C" fn z_query_attachment(
-    query: *const z_loaned_query_t,
-) -> *const z_loaned_bytes_t {
-    match query_marshal(query) {
-        Some(marshal) => &marshal.loaned_attachment as *const z_loaned_bytes_t,
-        None => core::ptr::null(),
-    }
-}
-
 // --- z_query_reply family --------------------------------------------------
 
 /// Reply to a query (pico `z_query_reply`). Consumes the moved payload AND the
@@ -2066,49 +1870,6 @@ unsafe fn send_reply(
     })
 }
 
-/// The query's ENCODING (pico `z_query_encoding`): the DEFAULT encoding when the
-/// query carried none.
-///
-/// pico's `_z_query_t` holds the encoding of the query's VALUE by value, the null
-/// encoding when the query carried none, and its accessor answers that value's
-/// address, never NULL (`vendor/zenoh-pico/src/api/api.c` @
-/// `return &_Z_RC_IN_VAL(query)->_value.encoding;`).
-#[no_mangle]
-pub unsafe extern "C" fn z_query_encoding(
-    query: *const z_loaned_query_t,
-) -> *const crate::encoding::z_loaned_encoding_t {
-    if query.is_null() {
-        return core::ptr::null();
-    }
-    let marshal = &*(query as *const QueryMarshal);
-    if marshal.encoding.is_none() {
-        return crate::encoding::z_encoding_loan_default();
-    }
-    &marshal.loaned_encoding as *const crate::encoding::z_loaned_encoding_t
-}
-
-/// Borrow a query's source info, or NULL when it carried none (pico
-/// `z_query_source_info`).
-///
-/// R311y559 — a symbol the census found missing. NULL for absent is the
-/// contract, not an error path, exactly as on
-/// [`crate::pubsub::z_sample_source_info`].
-///
-/// # Safety
-/// `query` must be null or a live loaned query.
-#[no_mangle]
-pub unsafe extern "C" fn z_query_source_info(
-    query: *const z_loaned_query_t,
-) -> *const crate::pubsub::z_source_info_t {
-    crate::ffi::guard_val(|| match query_marshal(query) {
-        Some(marshal) => match marshal.source_info.as_ref() {
-            Some(info) => info as *const crate::pubsub::z_source_info_t,
-            None => core::ptr::null(),
-        },
-        None => core::ptr::null(),
-    })
-}
-
 /// Clone a query into an owned one (pico `z_query_clone`).
 ///
 /// Routed through the SAME `clone_query_marshal` `z_query_take_from_loaned` uses, so the two
@@ -2136,7 +1897,11 @@ pub unsafe extern "C" fn z_query_clone(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::abi::z_view_string_t;
     use crate::prelude::*;
+    use crate::reply_keyexpr::{
+        parameters_has_anyke, Z_REPLY_KEYEXPR_ANY, Z_REPLY_KEYEXPR_MATCHING_QUERY,
+    };
     use core::sync::atomic::{AtomicUsize, Ordering};
 
     /// A reply the thread that reads the links made with no room on the query's link answers
@@ -4437,6 +4202,7 @@ mod pooled_text_tests {
 ))]
 mod kept_query_tests {
     use super::*;
+    use crate::abi::z_view_string_t;
     use core::sync::atomic::{AtomicUsize, Ordering};
     use std::ffi::CString;
     use std::sync::Mutex;

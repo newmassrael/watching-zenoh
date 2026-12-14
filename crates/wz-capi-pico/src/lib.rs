@@ -625,6 +625,11 @@ pub mod header_internals;
 // The hello and the hello closure a program owns, in every build: zenoh-pico defines both families
 // whatever `Z_FEATURE_SCOUTING` is.
 pub mod hello;
+// The loaned query, the query closure and the readers of a query, and the loaned reply, the reply
+// closure and the owned error, in every build: zenoh-pico defines them whatever `Z_FEATURE_QUERY`
+// and `Z_FEATURE_QUERYABLE` are.
+pub mod lent_query;
+pub mod lent_reply;
 // The instance of a message a sample is, read from fields of its payload: wz doors (`zext.h`)
 // of the unstable surface.
 #[cfg(feature = "instance-key")]
@@ -810,9 +815,14 @@ pub mod replay_publisher;
 #[cfg(feature = "replay-cache")]
 #[cfg(not(wz_additional_apart))]
 pub mod replay_subscriber;
-#[cfg(any(feature = "query", feature = "queryable"))]
+// What a get states of its query beside its key, in every build: zenoh-pico defines the
+// constructors of each value whatever `Z_FEATURE_QUERY` is.
+pub mod query_values;
 pub mod reply_keyexpr;
 pub mod result;
+// The miss an advanced subscriber tells of and the miss closure, in every build: zenoh-pico defines
+// the closure whatever `Z_FEATURE_ADVANCED_SUBSCRIPTION` is.
+pub mod sample_miss;
 #[cfg(any(feature = "scout", feature = "scout-mcu"))]
 pub mod scout;
 #[cfg(test)]
@@ -1055,7 +1065,6 @@ pub use qos::*;
 pub use querier::*;
 #[cfg(feature = "queryable")]
 pub use query::*;
-#[cfg(any(feature = "query", feature = "queryable"))]
 pub use reply_keyexpr::*;
 pub use result::{ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_NULL, Z_OK};
 pub use serde::*;
