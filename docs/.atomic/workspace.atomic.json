@@ -10820,6 +10820,21 @@
       "carry_forward_bullets": [
         "The prose-feature and facade-forward gates are read by their lane; the new leg has not run through its own script."
       ]
+    },
+    "Round 5852": {
+      "decision_summary": "Build the router interest reader for every test build that reads it.",
+      "changes_bullets": [
+        "fix(capi-coop): Read a router's held interests in every router build."
+      ],
+      "verification_bullets": [
+        "The coop tests compile in the two forms that were red, clippy of all targets green in both, and the named test runs and passes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The nondefault leg of this form is read by its lane after the landing."
+      ]
     }
   },
   "inventory_entries": {
