@@ -2591,18 +2591,18 @@ mod asked {
         SessionDrive::close(&*first);
     }
 
+    /// One entry of a get's report: its link's slot, its node and what became of the send.
+    #[cfg(feature = "link-report")]
+    type MemberNoted = (
+        Option<wz_session_core::link_restriction::LinkSlot>,
+        Option<wz_session_core::session_zid::SessionZid>,
+        wz_session_core::link_report::LinkOutcome,
+    );
+
     /// A report of a get's sends that notes a group once for each of its members.
     #[cfg(feature = "link-report")]
     #[derive(Debug, Default)]
-    struct ByMember(
-        Mutex<
-            Vec<(
-                Option<wz_session_core::link_restriction::LinkSlot>,
-                Option<wz_session_core::session_zid::SessionZid>,
-                wz_session_core::link_report::LinkOutcome,
-            )>,
-        >,
-    );
+    struct ByMember(Mutex<Vec<MemberNoted>>);
 
     #[cfg(feature = "link-report")]
     impl wz_session_core::link_report::LinkReport for ByMember {
