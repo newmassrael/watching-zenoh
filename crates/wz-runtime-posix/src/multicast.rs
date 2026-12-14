@@ -403,42 +403,14 @@ impl<'a> Plan<'a> {
         }
         Ok(())
     }
-}
 
-/// What a socket a group's plan makes is given once it is bound, and joined where it is the joined
-/// one: the `multicast-loopback` policy (`OsDefault` sets nothing), the hop limit (`None` leaves
-/// the system's), and whether its calls return at once.
-#[derive(Debug, Clone, Copy)]
-struct Finish {
-    loopback: Loopback,
-    hops: Option<u8>,
-    /// The heap profile's sockets return at once, as its engine waits on them in its own step; a
-    /// holder that waits in its own calls keeps them blocking. Only a build with
-    /// `host-multicast` makes a socket that returns at once, so no other states it.
-    nonblocking: bool,
-}
-
-impl Finish {
-    /// Give `socket` what this states, in that order. Out of line: the one body every socket of a
-    /// link and of a scouting window is finished by, each option of the socket's family asked
-    /// here alone.
-    #[inline(never)]
-    fn apply<S: MulticastSocket>(self, socket: &S) -> Result<(), S::Error> {
-        match self.loopback {
-            Loopback::OsDefault => {}
-            Loopback::On => socket.set_multicast_loopback(true)?,
-            Loopback::Off => socket.set_multicast_loopback(false)?,
+    /// The `multicast-loopback` policy on `socket`; `OsDefault` sets nothing.
+    fn loop_back<S: MulticastSocket>(socket: &S, policy: Loopback) -> Result<(), S::Error> {
+        match policy {
+            Loopback::OsDefault => Ok(()),
+            Loopback::On => socket.set_multicast_loopback(true),
+            Loopback::Off => socket.set_multicast_loopback(false),
         }
-        if let Some(hops) = self.hops {
-            socket.set_multicast_hops(hops)?;
-        }
-        #[cfg(feature = "host-multicast")]
-        if self.nonblocking {
-            socket.make_nonblocking()?;
-        }
-        #[cfg(not(feature = "host-multicast"))]
-        let _ = self.nonblocking;
-        Ok(())
     }
 }
 
@@ -892,32 +864,32 @@ pub fn lay_link<S: MulticastSocket>(
     port: u16,
     cfg: &SocketConfig<'_>,
 ) -> Result<LinkSockets<S>, MulticastError<S::Error>> {
-    lay_link_told(group, port, cfg, Told::Nothing, false)
+    lay_link_told(group, port, cfg, Told::Nothing)
 }
 
-/// [`lay_link`] whose joined socket tells what `told` says, both sockets returning at once from
-/// their calls where `nonblocking` says so.
+/// [`lay_link`] whose joined socket tells what `told` says.
 fn lay_link_told<S: MulticastSocket>(
     group: IpAddr,
     port: u16,
     cfg: &SocketConfig<'_>,
     told: Told,
-    nonblocking: bool,
 ) -> Result<LinkSockets<S>, MulticastError<S::Error>> {
     let link = LinkPlan::resolve(group, cfg)?;
-    let finish = Finish {
-        loopback: cfg.loopback,
-        hops: link.hops,
-        nonblocking,
-    };
     // A link's membership is the link, so a refused one ends it.
-    let read = joined_on::<S>(&link.plan, link.plan.wildcard(port), false, told, finish)
-        .map_err(MulticastError::Socket)?;
+    let read = joined_on::<S>(
+        &link.plan,
+        link.plan.wildcard(port),
+        false,
+        cfg.loopback,
+        link.hops,
+        told,
+    )
+    .map_err(MulticastError::Socket)?;
     let port = match port {
         0 => read.socket.local().port(),
         named => named,
     };
-    let write = sent_from::<S>(&link, finish, port).map_err(MulticastError::Socket)?;
+    let write = sent_from::<S>(&link, cfg.loopback, port).map_err(MulticastError::Socket)?;
     #[cfg(feature = "group-destinations")]
     let destinations = match told {
         Told::Destination if S::GIVES_DESTINATION => {
@@ -963,24 +935,33 @@ fn bind_link_told<S: MulticastSocket>(
     cfg: &SocketConfig<'_>,
     told: Told,
 ) -> Result<LinkSockets<S>, MulticastError<S::Error>> {
-    lay_link_told::<S>(group, port, cfg, told, true)
+    let link = lay_link_told::<S>(group, port, cfg, told)?;
+    link.read
+        .make_nonblocking()
+        .and_then(|()| link.write.make_nonblocking())
+        .map_err(MulticastError::Socket)?;
+    Ok(link)
 }
 
-/// The joined socket of `plan` bound shared at `at`: its egress pinned when the plan has one,
-/// every group of the plan joined (`skip_refused_v4` as [`Plan::join_groups`] reads it), then
-/// finished as `finish` states, aimed at the group on `at`'s port.
+/// The joined socket of `plan` bound shared at `at`: its egress pinned when the plan has one, every group of the plan joined (`skip_refused_v4` as [`Plan::join_groups`] reads it),
+/// the loopback policy and the hop limit applied, aimed at the group on `at`'s port.
 fn joined_on<S: MulticastSocket>(
     plan: &Plan,
     at: SocketAddr,
     skip_refused_v4: bool,
+    loopback: Loopback,
+    hops: Option<u8>,
     told: Told,
-    finish: Finish,
 ) -> Result<Bound<S>, S::Error> {
     let socket = S::bind_shared(at)?;
     told.ask(&socket)
         .and_then(|()| plan.pin_egress(&socket))
         .and_then(|()| plan.join_groups(&socket, skip_refused_v4))
-        .and_then(|()| finish.apply(&socket))?;
+        .and_then(|()| Plan::loop_back(&socket, loopback))
+        .and_then(|()| match hops {
+            Some(hops) => socket.set_multicast_hops(hops),
+            None => Ok(()),
+        })?;
     Ok(Bound {
         socket,
         peer: plan.peer(at.port()),
@@ -1003,8 +984,8 @@ pub struct ScoutGroupSocket<S> {
     pub keeps: Destinations,
 }
 
-/// The scouting socket of `plan`'s group bound at `at` and joined (`skip_refused_v4` as
-/// [`joined_on`] reads it), with the hop limit `hops`, non-blocking. Bound to the wildcard on a host that tells each
+/// The scouting socket of `plan`'s group bound at `at` and joined (`skip_refused_v4`, `hops` as
+/// [`joined_on`] reads them), non-blocking. Bound to the wildcard on a host that tells each
 /// datagram's destination, it asks for the destinations before it joins and keeps its group's.
 #[cfg(feature = "host-multicast")]
 fn scout_joined<S: MulticastSocket>(
@@ -1020,12 +1001,8 @@ fn scout_joined<S: MulticastSocket>(
     } else {
         (Told::Nothing, Destinations::unjudged())
     };
-    let finish = Finish {
-        loopback: Loopback::OsDefault,
-        hops,
-        nonblocking: true,
-    };
-    let bound = joined_on::<S>(plan, at, true, told, finish)?;
+    let bound = joined_on::<S>(plan, at, true, Loopback::OsDefault, hops, told)?;
+    bound.socket.make_nonblocking()?;
     Ok(ScoutGroupSocket {
         socket: bound.socket,
         peer: bound.peer,
@@ -1119,13 +1096,9 @@ pub fn bind_scout_asker<S: MulticastSocket>(
         ),
         by_address => (interface.address, Some(by_address)),
     };
-    let finish = Finish {
-        loopback: Loopback::OsDefault,
-        hops: None,
-        nonblocking: true,
-    };
     let socket: S =
-        leaving_by(SocketAddr::new(local, 0), egress, finish).map_err(MulticastError::Socket)?;
+        leaving_by(SocketAddr::new(local, 0), egress).map_err(MulticastError::Socket)?;
+    socket.make_nonblocking().map_err(MulticastError::Socket)?;
     Ok(Bound {
         socket,
         peer: SocketAddr::new(group, port),
@@ -1133,32 +1106,34 @@ pub fn bind_scout_asker<S: MulticastSocket>(
 }
 
 /// A socket bound to `local` whose datagrams to a group leave by `egress`, or by the interface the
-/// system's routing picks, finished as `finish` states: what a link's sender and a scouting
-/// window's asker both open with. Out of line, one body for the two.
+/// system's routing picks: what a link's sender and a scouting window's asker both open with. Out
+/// of line, one body for the two.
 #[inline(never)]
 fn leaving_by<S: MulticastSocket>(
     local: SocketAddr,
     egress: Option<GroupInterface>,
-    finish: Finish,
 ) -> Result<S, S::Error> {
     let socket = S::bind(&(), local)?;
     match egress {
         Some(egress) => socket.set_multicast_interface(egress)?,
         None => socket.send_by_routing()?,
     }
-    finish.apply(&socket)?;
     Ok(socket)
 }
 
 /// The send socket of a link, made from its plan: bound to the address the plan laid, leaving by
-/// the plan's egress, finished as `finish` states (the joined socket's own), aimed at the group on
-/// `port`.
+/// the plan's egress, the loopback policy and the hop limit applied,
+/// aimed at the group on `port`.
 fn sent_from<S: MulticastSocket>(
     link: &LinkPlan<'_>,
-    finish: Finish,
+    loopback: Loopback,
     port: u16,
 ) -> Result<Bound<S>, S::Error> {
-    let socket: S = leaving_by(link.local, link.egress, finish)?;
+    let socket: S = leaving_by(link.local, link.egress)?;
+    Plan::loop_back(&socket, loopback)?;
+    if let Some(hops) = link.hops {
+        socket.set_multicast_hops(hops)?;
+    }
     Ok(Bound {
         socket,
         peer: link.plan.peer(port),
@@ -3302,7 +3277,7 @@ mod tests {
         };
         let link =
             LinkPlan::resolve(IpAddr::V4(GROUP), &cfg).expect("a link bound on the loopback");
-        let sender = sent_from::<PosixUdpSocket>(&link, blocking(&cfg, &link), 7446)
+        let sender = sent_from::<PosixUdpSocket>(&link, cfg.loopback, 7446)
             .expect("a link's sender on the loopback");
         assert_eq!(sender.socket.local().ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
         let egress = option(
@@ -3399,7 +3374,7 @@ mod tests {
             ..SocketConfig::default()
         };
         let link = LinkPlan::resolve(IpAddr::V4(GROUP), &cfg).expect("a plan on the loopback");
-        let sender = sent_from::<PosixUdpSocket>(&link, blocking(&cfg, &link), 7446)
+        let sender = sent_from::<PosixUdpSocket>(&link, cfg.loopback, 7446)
             .expect("a link's sender on the loopback");
         assert_eq!(sender.peer, SocketAddr::from((GROUP, 7446)));
         assert_eq!(sender.socket.local().ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
@@ -3435,52 +3410,6 @@ mod tests {
         // SAFETY: a plain system call on the socket's own descriptor.
         let flags = unsafe { libc::fcntl(socket.fd(), libc::F_GETFL) };
         flags & libc::O_NONBLOCK != 0
-    }
-
-    /// The finish of `link`'s sockets as a holder that waits in its own calls makes them.
-    fn blocking(cfg: &SocketConfig<'_>, link: &LinkPlan<'_>) -> Finish {
-        Finish {
-            loopback: cfg.loopback,
-            hops: link.hops,
-            nonblocking: false,
-        }
-    }
-
-    /// A socket takes each option its finish states, and keeps the system's own of each it does
-    /// not: the loopback policy, the hop limit, and a return at once from its calls. Turned red by
-    /// a finish that leaves a stated option unset, sets one for `OsDefault` or no hop limit, or
-    /// makes a socket return at once that was not asked to.
-    #[test]
-    fn a_socket_takes_each_option_its_finish_states_and_no_other() {
-        let socket =
-            || PosixUdpSocket::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).expect("a socket");
-        let options = |socket: &PosixUdpSocket| {
-            (
-                option(socket, libc::IPPROTO_IP, libc::IP_MULTICAST_LOOP, -1),
-                option(socket, libc::IPPROTO_IP, libc::IP_MULTICAST_TTL, -1),
-                nonblocking(socket),
-            )
-        };
-        let stated = socket();
-        Finish {
-            loopback: Loopback::Off,
-            hops: Some(5),
-            nonblocking: true,
-        }
-        .apply(&stated)
-        .expect("each stated option taken");
-        assert_eq!(options(&stated), (0, 5, true));
-        let unstated = socket();
-        let systems = options(&unstated);
-        Finish {
-            loopback: Loopback::OsDefault,
-            hops: None,
-            nonblocking: false,
-        }
-        .apply(&unstated)
-        .expect("nothing asked");
-        assert_eq!(options(&unstated), systems, "the system's own, untouched");
-        assert!(!systems.2, "CONTROL: a socket bound here blocks");
     }
 
     /// A link's rule keeps what was sent to its group or to one of its `#join=` groups, on its
