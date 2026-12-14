@@ -2838,7 +2838,7 @@ impl Sim {
     }
 
     /// [`Self::open_ip`] of `config` whose links read the statements `statements`.
-    #[cfg(all(feature = "link-times", feature = "push"))]
+    #[cfg(all(feature = "link-times", any(feature = "push", feature = "listen")))]
     pub(super) fn open_ip_stating(
         &self,
         config: CoopConfig,
