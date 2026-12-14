@@ -5103,4 +5103,43 @@ mod tests {
             );
         }
     }
+
+    /// A caller that names an original's id opens a session that behaves as that original,
+    /// whatever snapshot it starts from: the original's profile states every policy a document may
+    /// state at that original's own value. This crate's own build is built at upstream's value of
+    /// each policy only the build decides, so it holds the profile of `zenoh`.
+    #[test]
+    fn a_session_opened_under_an_originals_id_behaves_as_that_original() {
+        let zenoh = SessionPolicy::of_original(Original::Zenoh);
+        for base in [
+            SessionPolicy::defaults(),
+            SessionPolicy::of_original(Original::ZenohPico),
+            SessionPolicy::of_original(Original::ZenohC),
+        ] {
+            let overrides = Overrides {
+                profile: Some("zenoh"),
+                ..Overrides::default()
+            };
+            let resolved = match resolve_under(base, overrides) {
+                Ok(resolved) => resolved,
+                Err(refusals) => panic!("{refusals:?}"),
+            };
+            for entry in POLICIES.iter() {
+                if matches!(entry.binding(), Binding::Build) {
+                    continue;
+                }
+                let policy = entry.id();
+                assert_eq!(
+                    entry.value_in(&resolved.policy),
+                    entry.value_in(&zenoh),
+                    "{policy}"
+                );
+                assert_eq!(
+                    resolved.provenance.origin(policy),
+                    Some(Origin::Profile("zenoh")),
+                    "{policy}"
+                );
+            }
+        }
+    }
 }
