@@ -4783,7 +4783,7 @@ pub(crate) unsafe fn source_info_hint_of(
 /// What a write door hands its family's body ([`write_family`]): the kind
 /// of sample it writes, its options as they came, and the row of [`SendFacts`] they are read by.
 #[derive(Clone, Copy)]
-struct WriteOf {
+pub(crate) struct WriteOf {
     kind: SampleKind,
     options: *const c_void,
     facts: &'static SendFacts,
@@ -4791,7 +4791,7 @@ struct WriteOf {
 
 impl WriteOf {
     /// `z_put`'s, whose options carry an encoding and an attachment besides the stamps and QoS.
-    fn put(options: *const z_put_options_t) -> Self {
+    pub(crate) fn put(options: *const z_put_options_t) -> Self {
         Self {
             kind: SampleKind::Put,
             options: options.cast(),
@@ -4800,7 +4800,7 @@ impl WriteOf {
     }
 
     /// `z_delete`'s, whose Del body has no payload field.
-    fn delete(options: *const z_delete_options_t) -> Self {
+    pub(crate) fn delete(options: *const z_delete_options_t) -> Self {
         Self {
             kind: SampleKind::Del,
             options: options.cast(),
@@ -4809,7 +4809,7 @@ impl WriteOf {
     }
 
     /// `z_publisher_put`'s.
-    fn publisher_put(options: *const z_publisher_put_options_t) -> Self {
+    pub(crate) fn publisher_put(options: *const z_publisher_put_options_t) -> Self {
         Self {
             kind: SampleKind::Put,
             options: options.cast(),
@@ -4818,7 +4818,7 @@ impl WriteOf {
     }
 
     /// `z_publisher_delete`'s, which sends no payload.
-    fn publisher_delete(options: *const z_publisher_delete_options_t) -> Self {
+    pub(crate) fn publisher_delete(options: *const z_publisher_delete_options_t) -> Self {
         Self {
             kind: SampleKind::Del,
             options: options.cast(),
@@ -4831,7 +4831,7 @@ impl WriteOf {
 /// admitted, or through a declared publisher, which writes on its own key with the QoS it was
 /// declared with.
 #[derive(Clone, Copy)]
-enum WriteSource {
+pub(crate) enum WriteSource {
     /// A session and the key it writes on.
     Session {
         zs: *const z_loaned_session_t,
@@ -4844,7 +4844,10 @@ enum WriteSource {
 
 impl WriteSource {
     /// A session's write on `keyexpr`, on every link.
-    const fn session(zs: *const z_loaned_session_t, keyexpr: *const z_loaned_keyexpr_t) -> Self {
+    pub(crate) const fn session(
+        zs: *const z_loaned_session_t,
+        keyexpr: *const z_loaned_keyexpr_t,
+    ) -> Self {
         Self::Session {
             zs,
             keyexpr,
@@ -4868,7 +4871,7 @@ impl WriteSource {
 /// The source's pointers must be null or live loans; `payload` and the options as their door
 /// requires them, `payload` read only for a put.
 #[inline(never)]
-unsafe fn write_family(
+pub(crate) unsafe fn write_family(
     source: WriteSource,
     payload: *mut z_moved_bytes_t,
     write: WriteOf,
@@ -5005,12 +5008,8 @@ unsafe fn send_on_session<'a>(
     // session joined holds the node, as the engine reads its members.
     #[cfg(feature = "publication-options")]
     if let Some(node) = stated.destination() {
-        #[cfg(feature = "publication-fallback")]
-        let held = stated.falls_back() && crate::publication::held_by_a_group(engine, node);
-        #[cfg(not(feature = "publication-fallback"))]
-        let held = false;
         if !opts.allowed_destination.allows_remote()
-            || !(crate::publication::reaches(engine, node) || held)
+            || !crate::publication::reaches(engine, node, stated.falls_back())
         {
             stated.no_route();
             return Z_OK;
@@ -5114,59 +5113,6 @@ pub unsafe extern "C" fn z_put(
     )
 }
 
-/// [`z_put`] with what `zext_put` states beside its options: the set of links `links` and the
-/// retry `retry` its door admitted, and the statements `stated` (`crate::publication`), each
-/// refusal answered once the payload and the options' moved values are spent, as `z_put` spends
-/// them on every path.
-///
-/// # Safety
-/// As [`z_put`]'s.
-#[cfg(any(
-    feature = "publication-options",
-    feature = "publish-retry",
-    feature = "switch-doors"
-))]
-pub(crate) unsafe fn put_ext(
-    zs: *const z_loaned_session_t,
-    keyexpr: *const z_loaned_keyexpr_t,
-    payload: *mut z_moved_bytes_t,
-    options: *const z_put_options_t,
-    links: DoorLinks,
-    retry: DoorRetry,
-    stated: &WriteStatements,
-) -> ZResult {
-    write_family(
-        WriteSource::Session { zs, keyexpr, links },
-        payload,
-        WriteOf::put(options),
-        retry,
-        stated,
-    )
-}
-
-/// [`z_delete`] with what `zext_delete` states beside its options: the retry `retry` its door
-/// admitted and the statements `stated` (`crate::publication`), each refusal answered once the
-/// options' moved values are spent.
-///
-/// # Safety
-/// As [`z_delete`]'s.
-#[cfg(any(feature = "publication-options", feature = "publish-retry"))]
-pub(crate) unsafe fn delete_ext(
-    zs: *const z_loaned_session_t,
-    keyexpr: *const z_loaned_keyexpr_t,
-    options: *const z_delete_options_t,
-    retry: DoorRetry,
-    stated: &WriteStatements,
-) -> ZResult {
-    write_family(
-        WriteSource::session(zs, keyexpr),
-        core::ptr::null_mut(),
-        WriteOf::delete(options),
-        retry,
-        stated,
-    )
-}
-
 /// Publish a DELETE on a session (pico `z_delete`).
 ///
 /// A Del is not a Put with an empty payload: it carries a different inner body,
@@ -5210,50 +5156,6 @@ pub unsafe extern "C" fn z_publisher_delete(
         WriteOf::publisher_delete(options),
         DoorRetry::NONE,
         &WriteStatements::none(),
-    )
-}
-
-/// [`z_publisher_put`] with what `zext_publisher_put` states beside its options: the retry
-/// `retry` its door shaped, admitted by the publisher's session as [`send_on_publisher`] says, and
-/// the statements `stated` (`crate::publication`).
-///
-/// # Safety
-/// As [`z_publisher_put`]'s.
-#[cfg(any(feature = "publication-options", feature = "publish-retry"))]
-pub(crate) unsafe fn publisher_put_ext(
-    publisher: *const z_loaned_publisher_t,
-    payload: *mut z_moved_bytes_t,
-    options: *const z_publisher_put_options_t,
-    retry: DoorRetry,
-    stated: &WriteStatements,
-) -> ZResult {
-    write_family(
-        WriteSource::Publisher(publisher),
-        payload,
-        WriteOf::publisher_put(options),
-        retry,
-        stated,
-    )
-}
-
-/// [`z_publisher_delete`] with what `zext_publisher_delete` states beside its options, as
-/// [`publisher_put_ext`] makes a put.
-///
-/// # Safety
-/// As [`z_publisher_delete`]'s.
-#[cfg(any(feature = "publication-options", feature = "publish-retry"))]
-pub(crate) unsafe fn publisher_delete_ext(
-    publisher: *const z_loaned_publisher_t,
-    options: *const z_publisher_delete_options_t,
-    retry: DoorRetry,
-    stated: &WriteStatements,
-) -> ZResult {
-    write_family(
-        WriteSource::Publisher(publisher),
-        core::ptr::null_mut(),
-        WriteOf::publisher_delete(options),
-        retry,
-        stated,
     )
 }
 
