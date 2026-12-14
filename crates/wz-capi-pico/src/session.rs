@@ -3745,10 +3745,10 @@ const REGION_KINDS: [RegionKind; 9] = [
 // A kind's value is its place in the list, which an open reads its place by.
 #[cfg(any(wz_preset_regions, test))]
 const _: () = {
-    let mut at = 0;
+    let mut at: usize = 0;
     while let Some((_, [kind, ..])) = REGION_KINDS.split_at_checked(at) {
         assert!(*kind as usize == at, "a kind of session out of its place");
-        at += 1;
+        at = at.saturating_add(1);
     }
 };
 
@@ -3792,17 +3792,17 @@ const fn kind_shape(
 const KIND_PLACES: [Option<usize>; REGION_KINDS.len()] = {
     let (limits, policy) = (opening_limits(), opening_policy());
     let mut places = [None; REGION_KINDS.len()];
-    let mut held = 0;
-    let mut at = 0;
+    let mut held: usize = 0;
+    let mut at: usize = 0;
     while let (Some((_, [kind, ..])), Some((_, [place, ..]))) = (
         REGION_KINDS.split_at_checked(at),
         places.split_at_mut_checked(at),
     ) {
         if kind_shape(*kind, &limits, &policy).is_some() {
             *place = Some(held);
-            held += 1;
+            held = held.saturating_add(1);
         }
-        at += 1;
+        at = at.saturating_add(1);
     }
     places
 };
@@ -3810,13 +3810,13 @@ const KIND_PLACES: [Option<usize>; REGION_KINDS.len()] = {
 /// How many shapes of session the build opens: the kinds it holds ([`KIND_PLACES`]).
 #[cfg(any(wz_preset_regions, test))]
 const BUILD_SHAPES: usize = {
-    let mut held = 0;
-    let mut at = 0;
+    let mut held: usize = 0;
+    let mut at: usize = 0;
     while let Some((_, [place, ..])) = KIND_PLACES.split_at_checked(at) {
         if place.is_some() {
-            held += 1;
+            held = held.saturating_add(1);
         }
-        at += 1;
+        at = at.saturating_add(1);
     }
     held
 };
@@ -3830,7 +3830,7 @@ const fn preset_shapes(
     policy: &SessionPolicy,
 ) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>; BUILD_SHAPES] {
     let mut shapes = [Err(wz_capi_coop::arena::ArenaRefused::TooLarge); BUILD_SHAPES];
-    let mut at = 0;
+    let mut at: usize = 0;
     while let (Some((_, [kind, ..])), Some((_, [place, ..]))) = (
         REGION_KINDS.split_at_checked(at),
         KIND_PLACES.split_at_checked(at),
@@ -3840,7 +3840,7 @@ const fn preset_shapes(
                 *slot = shape;
             }
         }
-        at += 1;
+        at = at.saturating_add(1);
     }
     shapes
 }
