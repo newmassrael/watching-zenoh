@@ -3274,26 +3274,40 @@ def side_by_side(items: list[Item], places: Places, make: Callable[[Item, pathli
         pool.shutdown(wait=True, cancel_futures=True)
 
 
+def source_word(path: pathlib.Path) -> str:
+    """What `sources_digest` counts of the file or link `path`: a file's content; a link's text, with the
+    content of the file it leads to. One that leads to a directory, or to nothing, has its text alone:
+    opening a directory is refused on every system, as another error on each."""
+    link = os.readlink(path) if path.is_symlink() else None
+    said = hashlib.sha256()
+    try:
+        with open(path, "rb") as f:
+            while block := f.read(1 << 20):
+                said.update(block)
+    except OSError:
+        if link is None:
+            raise
+        return f"a link to {link}, no file"
+    return said.hexdigest() if link is None else f"a link to {link}, {said.hexdigest()}"
+
+
 def sources_digest(root: pathlib.Path, products: pathlib.Path) -> str:
-    """One SHA-256 over every file under `root` a build of the library may read, by its path: all of
-    them but those of `UNBUILT_DIRS`, cargo's `products` and the bytecode Python writes. A build script reads files of the
-    tree cargo is told nothing of, so no file is left out because no crate names it."""
+    """One SHA-256 over every file under `root` a build of the library may read, by its path
+    (`source_word`): all of them but those of `UNBUILT_DIRS`, cargo's `products` and the bytecode Python
+    writes. A build script reads files of the tree cargo is told nothing of, so no file is left out
+    because no crate names it. The files a link to a directory leads to are counted where they stand in
+    the tree. Such a link is listed among the directories or among the files, by system."""
     digest = hashlib.sha256()
     for directory, names, files in os.walk(root):
         here = pathlib.Path(directory)
         left_out = {"__pycache__"} | (UNBUILT_DIRS if here == root else frozenset())
         names[:] = sorted(name for name in names if name not in left_out and here / name != products)
-        for name in sorted(files):
+        links = [name for name in names if (here / name).is_symlink()]
+        names[:] = [name for name in names if name not in links]
+        for name in sorted([*files, *links]):
             path = here / name
-            said = hashlib.sha256()
-            try:
-                with open(path, "rb") as f:
-                    while block := f.read(1 << 20):
-                        said.update(block)
-                word = said.hexdigest()
-            except FileNotFoundError:
-                word = f"a link to nothing: {os.readlink(path)}"
-            digest.update(f"{path.relative_to(root).as_posix()}\0{word}\n".encode("utf-8", "surrogateescape"))
+            digest.update(f"{path.relative_to(root).as_posix()}\0{source_word(path)}\n"
+                          .encode("utf-8", "surrogateescape"))
     return digest.hexdigest()
 
 
@@ -8833,6 +8847,19 @@ def selftest() -> int:
         moves.append(sources_digest(tree, tree / "built"))
         expect("a tree's digest moves with each file a build may read and with its name, and with none of the "
                "documents or the products", unmoved == first and len({first, *moves}) == 5)
+        # The links as git checks them out, one to a directory and one to a file.
+        led = {}
+        for at, (name, to) in enumerate((("dir", "src"), ("dir", "docs"), ("dir", "gone"),
+                                         ("file", "docs/x.md"), ("file", "../../docs/d.md"))):
+            link = tree / "crates" / "a" / name
+            link.unlink(missing_ok=True)
+            link.symlink_to(to, target_is_directory=name == "dir")
+            led[at] = sources_digest(tree, tree / "built")
+        (tree / "docs" / "d.md").write_text("moved again", encoding="utf-8")
+        led["read"] = sources_digest(tree, tree / "built")
+        # Red when a link to a directory is opened as a file, or passed over where the walk lists it apart.
+        expect("a tree's digest moves with where a link to a directory, to a file and to nothing leads, and with "
+               "the file one leads to", len({moves[-1], *led.values()}) == 7)
 
         base = {"sources": "s", "command": ["cargo", "a"], "place": pathlib.Path("/t"),
                 "env": {"WZ_POLICY_X": "on", "PATH": "/bin"}, "toolchain": "r"}
