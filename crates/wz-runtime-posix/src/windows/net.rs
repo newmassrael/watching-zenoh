@@ -945,8 +945,8 @@ mod tests {
 
     /// A scouting window's IPv4 asker is bound to the address it is handed, leaves by it, writes to
     /// the group and does not block; a group of the other family is refused. No datagram is sent, so
-    /// the loopback, which carries no group on Windows, is enough. Turned red by an asker bound to
-    /// the wildcard, one left on the routing's interface, or one made for an IPv6 group.
+    /// the loopback is enough. Turned red by an asker bound to the wildcard, one left on the
+    /// routing's interface, or one made for an IPv6 group.
     #[cfg(feature = "host-multicast")]
     #[test]
     fn a_scouting_asker_is_bound_to_its_address_and_leaves_by_it() {
@@ -1016,22 +1016,13 @@ mod tests {
         ));
     }
 
-    /// A member joins a group on the interface the routing picks and hears a datagram this host
-    /// sends to the group, the multicast path a group transport runs over. Not the loopback: the
-    /// Windows loopback adapter carries no group.
-    #[test]
-    fn a_member_joined_on_the_routings_interface_hears_the_group() {
-        let group = Ipv4Addr::new(239, 255, 71, 23);
-        let member = WindowsUdpSocket::bind_shared(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)))
-            .expect("a member");
-        member
-            .join_group(IpAddr::V4(group), GroupInterface::Routing)
-            .expect("the join on the routing's interface");
-        let sender =
-            WindowsUdpSocket::bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))).expect("a sender");
-        sender
-            .set_multicast_interface(GroupInterface::Routing)
-            .expect("the routing's egress");
+    /// `sender` sends to `group` on `member`'s port, and `member` reads that datagram within a
+    /// second.
+    fn the_member_hears_the_sender(
+        member: &WindowsUdpSocket,
+        sender: &WindowsUdpSocket,
+        group: Ipv4Addr,
+    ) {
         sender
             .send_to(SocketAddr::from((group, member.local().port())), b"group")
             .expect("a send to the group");
@@ -1042,6 +1033,59 @@ mod tests {
             .expect("no error")
             .expect("the group's datagram");
         assert_eq!(&buf[..len], b"group");
+    }
+
+    /// A member joins a group on this host's loopback adapter, found by its type, and hears a
+    /// datagram sent to the group out of that adapter by a sender bound to its address: the
+    /// multicast path a group transport runs over, on the one adapter every host has, whatever the
+    /// host routes. Turned red by a join or an egress that does not name the interface it is
+    /// handed, which a host that routes no group refuses or does not carry.
+    #[test]
+    fn a_member_joined_on_the_loopback_hears_the_group() {
+        let loopback = super::super::loopback_v4().expect("the host's loopback adapter");
+        let group = Ipv4Addr::new(239, 255, 71, 23);
+        let member = WindowsUdpSocket::bind_shared(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)))
+            .expect("a member");
+        member
+            .join_group(IpAddr::V4(group), GroupInterface::V4(loopback))
+            .expect("the join on the loopback");
+        let sender = WindowsUdpSocket::bind(SocketAddr::from((loopback, 0))).expect("a sender");
+        sender
+            .set_multicast_interface(GroupInterface::V4(loopback))
+            .expect("the loopback's egress");
+        the_member_hears_the_sender(&member, &sender, group);
+    }
+
+    /// A join on the interface the routing picks is what the host's routing makes of it: where the
+    /// host routes the group the member hears a datagram this host sends to it by the routing, and
+    /// where it routes it nowhere the join is refused as having no route to it
+    /// (`WSAEHOSTUNREACH`), the refusal a group link opened there reports. Which of the two the host
+    /// gave is printed. Turned red by a join on the routing's interface refused for any other
+    /// reason, or one taken whose member hears nothing.
+    #[test]
+    fn a_join_on_the_routings_interface_hears_the_group_or_finds_no_route() {
+        let group = Ipv4Addr::new(239, 255, 71, 24);
+        let member = WindowsUdpSocket::bind_shared(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)))
+            .expect("a member");
+        match member.join_group(IpAddr::V4(group), GroupInterface::Routing) {
+            Err(refused) => {
+                std::println!("this host routes no group: {refused:?}");
+                assert_eq!(
+                    refused,
+                    WindowsNetError::Membership(ws::WSAEHOSTUNREACH),
+                    "a join on the routing's interface is refused only for want of a route"
+                );
+            }
+            Ok(()) => {
+                std::println!("this host routes the group");
+                let sender = WindowsUdpSocket::bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)))
+                    .expect("a sender");
+                sender
+                    .set_multicast_interface(GroupInterface::Routing)
+                    .expect("the routing's egress");
+                the_member_hears_the_sender(&member, &sender, group);
+            }
+        }
     }
 
     /// The hop limit is set in the option of the socket's family, and read back from it.
