@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
  * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
  *
- * lwip-sys default lwipopts.h — NO_SYS=1 + UDP-minimal.
+ * lwip-sys default lwipopts.h -- NO_SYS=1 + UDP-minimal.
  *
  * R311az-pre D2 ratifies the lwIP raw API surface only; LWIP_SOCKET=0
  * keeps the BSD-socket shim out. R311az-pre D6 ratifies the alloc
@@ -16,7 +16,7 @@
  * lwip-sys` on the host succeeds and bindgen has a working config.
  *
  * Layer G.4-alloc-link (R311az-3) does NOT pull this header for the
- * cross-compile lane — the cross build uses the deploy-supplied
+ * cross-compile lane -- the cross build uses the deploy-supplied
  * lwipopts.h. R311az-1 ships only the host build.
  */
 
@@ -59,7 +59,7 @@
 
 /* --- Multicast scouting (zenoh udp/224.0.0.224:7446 RX) --- */
 /* IGMP membership so a udp_pcb can receive multicast scout/hello
- * datagrams — the MCU mirror of the AP std multicast socket. igmp.c
+ * datagrams -- the MCU mirror of the AP std multicast socket. igmp.c
  * provides igmp_joingroup, which wz-link-lwip's
  * LwipLink::join_multicast_group links against. */
 #define LWIP_IGMP                       1
@@ -70,7 +70,7 @@
 /* Host-smoke only: exposes netif_get_loopif() (lwIP gates it behind
  * LWIP_TESTMODE && LWIP_HAVE_LOOPIF) so the multicast-RX test can route
  * its TX over the loop netif via ip4_set_default_multicast_netif. Not
- * set on the cross-test / deploy ports — additive test accessor only. */
+ * set on the cross-test / deploy ports -- additive test accessor only. */
 #define LWIP_TESTMODE                   1
 
 /* --- Memory: libc malloc-backed --- */

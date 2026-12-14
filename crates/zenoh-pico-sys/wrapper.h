@@ -8,11 +8,11 @@
  * encode/decode functions + wbuf/zbuf primitives that Layer 3
  * byte-compare tests consume. The internal prefix indicates an
  * unstable ABI surface relative to zenoh-pico's public `z_*`
- * functions; this is by design — the watching-zenoh project is a
+ * functions; this is by design -- the watching-zenoh project is a
  * codec-level replacement, so we test against the internal codec
  * boundary, not the public application API.
  *
- * Allowlist policy (build.rs) still applies — this header is the
+ * Allowlist policy (build.rs) still applies -- this header is the
  * SUPERSET that bindgen can see; the allowlist narrows to exactly
  * the symbols each Layer 3 test round adds.
  */
@@ -30,7 +30,7 @@
  *   Scout/Hello and the inner-MID body codecs (Put/Del/Query/Reply/
  *   Err/Timestamp/Encoding/...).
  * - protocol/iobuf.h: _z_wbuf_t / _z_zbuf_t + _z_wbuf_make /
- *   _z_wbuf_to_zbuf / _z_zbuf_get_rptr — the bytes-extraction path
+ *   _z_wbuf_to_zbuf / _z_zbuf_get_rptr -- the bytes-extraction path
  *   that lets Layer 3 read what the encoder wrote.
  */
 #include "zenoh-pico/protocol/iobuf.h"
@@ -39,14 +39,14 @@
 #include "zenoh-pico/protocol/codec/network.h"
 #include "zenoh-pico/protocol/codec/ext.h"
 #include "zenoh-pico/protocol/ext.h"
-/* R311y370 — DECLARE declaration-body codec (codec/network.h carries the
+/* R311y370 -- DECLARE declaration-body codec (codec/network.h carries the
  * DECLARE envelope encode; the per-declaration `_z_declaration_decode` +
  * `_z_decl_queryable_decode` live here). Needed for the storage-mgr-complete-
  * flag wz->pico witness, which decodes a wz-emitted DeclareQueryable with pico's
  * real C decoder and reads `_ext_queryable_info._complete`. */
 #include "zenoh-pico/protocol/codec/declarations.h"
 
-/* R311nx — serial-link framing codec + its COBS / CRC32 primitives, for
+/* R311nx -- serial-link framing codec + its COBS / CRC32 primitives, for
  * the wz<->pico serial wire-framing byte-parity test
  * (wz-integration-tests/tests/layer3_serial_framing.rs). wz's encode_frame
  * / decode_frame (wz-session-core::serial_link, R311ns-nt) mirror these; the
@@ -68,14 +68,14 @@
  * For Layer 3 byte-compare tests we need the body codec's output
  * directly (without the dispatcher's MID byte prefix), so we declare
  * the symbols here. The corresponding object code is already in
- * libzenohpico.a — declaring them here only changes the visibility
+ * libzenohpico.a -- declaring them here only changes the visibility
  * to bindgen + the rust linker, not the C-side build.
  */
 #include "zenoh-pico/protocol/definitions/transport.h"  /* _z_s_msg_scout_t, _z_s_msg_hello_t */
 z_result_t _z_scout_encode(_z_wbuf_t *wbf, uint8_t header, const _z_s_msg_scout_t *msg);
 z_result_t _z_hello_encode(_z_wbuf_t *wbf, uint8_t header, const _z_s_msg_hello_t *msg);
 
-/* R297 — keyexpr intersection matcher (chunk-level forward scan).
+/* R297 -- keyexpr intersection matcher (chunk-level forward scan).
  *
  * `_z_keyexpr_forward_intersects` is the worker that
  * `_z_keyexpr_intersects` (public-ish wrapper in session/keyexpr.c)
@@ -90,7 +90,7 @@ z_result_t _z_hello_encode(_z_wbuf_t *wbf, uint8_t header, const _z_s_msg_hello_
  * (_z_keyexpr_forward, intersects)` pattern in
  * `keyexpr_match_template.h` (line 472 of the template). The expanded
  * function is `extern` (default C linkage) and lands in
- * libzenohpico.a as `_z_keyexpr_forward_intersects` — declaring it
+ * libzenohpico.a as `_z_keyexpr_forward_intersects` -- declaring it
  * here gives bindgen + the Rust linker visibility without changing
  * the C-side build.
  *
@@ -102,7 +102,7 @@ z_result_t _z_hello_encode(_z_wbuf_t *wbf, uint8_t header, const _z_s_msg_hello_
 #include <stdbool.h>
 bool _z_keyexpr_forward_intersects(const char *lbegin, const char *lend, const char *rbegin, const char *rend, bool can_have_verbatim);
 
-/* R311y262 — keyexpr INCLUSION matcher, the directional twin of the R297
+/* R311y262 -- keyexpr INCLUSION matcher, the directional twin of the R297
  * intersects worker.
  *
  * `keyexpr_match_template.h` is instantiated TWICE in session/keyexpr.c
@@ -120,7 +120,7 @@ bool _z_keyexpr_forward_intersects(const char *lbegin, const char *lend, const c
  */
 bool _z_keyexpr_forward_includes(const char *lbegin, const char *lend, const char *rbegin, const char *rend, bool can_have_verbatim);
 
-/* R299 — keyexpr canonicalization mirror.
+/* R299 -- keyexpr canonicalization mirror.
  *
  * `_z_keyexpr_canonize(char *start, size_t *len)` mutates `start`
  * in place into its canonical form (collapsing `$*$*` runs, lifting
@@ -134,7 +134,7 @@ bool _z_keyexpr_forward_includes(const char *lbegin, const char *lend, const cha
  * `vendor/zenoh-pico/include/zenoh-pico/session/keyexpr.h:69`); the
  * status enum lives in `zenoh-pico/api/constants.h`. Both are
  * already pulled by the umbrella `zenoh-pico.h` so no extra include
- * directive is needed here — the wrapper just keeps the forward
+ * directive is needed here -- the wrapper just keeps the forward
  * decl visible to bindgen at the same site as the R297 intersect
  * worker so the keyexpr-domain FFI surface stays one place.
  */

@@ -12,7 +12,7 @@
  *     second declaration of a drop-in symbol is a second place for the
  *     ABI to drift, which is the whole failure a drop-in exists to
  *     avoid. Include zenoh.h for those, and include it BEFORE this file
- *     — the declarations below use its types.
+ *     -- the declarations below use its types.
  *
  *   - The functions below are wz's OWN. They have no upstream
  *     counterpart and no upstream header can declare them. Upstream
@@ -58,7 +58,7 @@ extern "C" {
  * WHAT THIS NUMBER IS ABOUT, which is narrower than the library: it
  * moves when the set of wz_capi_c_* symbols changes, or when the
  * memory rule stated above changes. It says NOTHING about the drop-in
- * z_* / zc_* / ze_* surface — that is upstream zenoh-c's contract and
+ * z_* / zc_* / ze_* surface -- that is upstream zenoh-c's contract and
  * upstream's header declares it. A number minted here could only be a
  * second, disagreeing opinion about somebody else's ABI.
  *
@@ -72,7 +72,7 @@ extern "C" {
  * Starts at 1: this function set had no revision before, so there is
  * no earlier number to be compatible with.
  *
- * ⚠ THIS PAIR IS NOT A FEATURE PROBE, and the check above is the wrong
+ * WARNING: THIS PAIR IS NOT A FEATURE PROBE, and the check above is the wrong
  * shape for "does this library have function X".
  *
  * To test for ONE function, RESOLVE THE SYMBOL -- dlsym, or a weak
@@ -111,7 +111,7 @@ extern "C" {
 int32_t wz_capi_c_abi_version(void);
 
 /* ------------------------------------------------------------------ *
- * The layout report — each type's footprint as this build lays it out.
+ * The layout report -- each type's footprint as this build lays it out.
  * ------------------------------------------------------------------ */
 
 /* In builds with the `layout-doors` feature, which is OFF by default
@@ -128,7 +128,7 @@ size_t wz_capi_c_layout(size_t *out, size_t cap);
 const char *wz_capi_c_layout_name(size_t index);
 
 /* ------------------------------------------------------------------ *
- * The honoured config keys — which keys wz's JSON5 reader applies.
+ * The honoured config keys -- which keys wz's JSON5 reader applies.
  *
  * TWO FUNCTIONS, AND THE FIRST IS NOT A COMPLETE ANSWER. The list below
  * is the exactly-named part of the surface, and a key absent from it has
@@ -138,8 +138,8 @@ const char *wz_capi_c_layout_name(size_t index);
  * acted on for every <name> an operator writes, and a misspelt key is
  * neither. Walking the list tells none of them apart.
  *
- * To classify a key — which is what a tool reading somebody's config
- * document is doing — ASK wz_capi_c_config_disposition. Use the list
+ * To classify a key -- which is what a tool reading somebody's config
+ * document is doing -- ASK wz_capi_c_config_disposition. Use the list
  * when you want the set wz NAMES, for instance to diff two builds'
  * surfaces; use the predicate when you have a key and want the answer.
  *
@@ -183,7 +183,7 @@ const char *wz_capi_c_config_honoured(size_t index);
  *                      upstream's default opens and applies nothing.
  *
  * DECLARED_UNHONOURED and UNKNOWN are the pair a boolean would merge,
- * and they are opposite advice to whoever wrote the key — one is a
+ * and they are opposite advice to whoever wrote the key -- one is a
  * supported deployment, the other is a mistake in their file. */
 #define WZ_CAPI_C_CONFIG_HONOURED 0
 #define WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED 1
@@ -236,7 +236,7 @@ z_result_t wz_capi_c_config_disposition(const char *path, int32_t *out);
  * If you write the result to a file for `zenohd -c`, THE FILE MUST HAVE
  * A .json5, .json OR .yaml EXTENSION. zenoh dispatches its config
  * parser on the extension and panics on a file without one, before
- * reading a single byte — so nothing about the text can hint at it.
+ * reading a single byte -- so nothing about the text can hint at it.
  *
  * Z_OK, or Z_ENULL / Z_EPARSE. ON AN ERROR THE STRING CARRIES THE
  * REASON and names the key at fault, so the text is a config document
@@ -245,7 +245,7 @@ z_result_t wz_capi_c_config_to_json5(const z_loaned_config_t *config,
                                      z_owned_string_t *out_config_string);
 
 /* Every reason this config cannot work, ONE PER LINE, judged as a stock
- * zenohd would — every link scheme zenoh carries is assumed available.
+ * zenohd would -- every link scheme zenoh carries is assumed available.
  *
  * A line is
  *
@@ -260,7 +260,7 @@ z_result_t wz_capi_c_config_to_json5(const z_loaned_config_t *config,
  * a config that could not be READ returns Z_ENULL / Z_EPARSE and writes
  * the reason into the same string. An unchecked reader therefore sees a
  * defect it does not recognise rather than a clean bill, which is the
- * direction of that mistake worth having — but check the return. */
+ * direction of that mistake worth having -- but check the return. */
 z_result_t wz_capi_c_config_validate(const z_loaned_config_t *config,
                                      z_owned_string_t *out_defects);
 
@@ -306,20 +306,20 @@ z_result_t wz_capi_c_config_device_requires(const z_loaned_config_t *config,
  * `configs` is an array of `count` loaned configs. A count of zero is a
  * valid question with an empty answer. A NULL `configs` with a non-zero
  * count is Z_ENULL. An element that is NULL or unreadable fails the
- * WHOLE call rather than being skipped — a verdict over a subset is a
+ * WHOLE call rather than being skipped -- a verdict over a subset is a
  * different verdict, and narrowing the set silently is how a green
  * answer stops meaning anything.
  *
  * This reads the set as CLOSED: "nobody listens on it" means nobody
  * HERE. For a set that attaches to a zenoh node you do not own, use the
- * function below — a closed reading of a fragment reports every outward
+ * function below -- a closed reading of a fragment reports every outward
  * dial as dangling. */
 z_result_t wz_capi_c_config_validate_topology(const z_loaned_config_t *const *configs,
                                               size_t count,
                                               z_owned_string_t *out_defects);
 
 /* The same question for a set that attaches to listeners YOU DO NOT
- * OWN — a handful of nodes talking to a zenohd somebody else runs,
+ * OWN -- a handful of nodes talking to a zenohd somebody else runs,
  * which is the most ordinary fragment there is.
  *
  * `external` is an array of `external_count` NUL-terminated endpoint
@@ -611,7 +611,7 @@ z_result_t wz_capi_c_config_acl_verdicts(const z_loaned_config_t *config,
  *
  * Both lists are needed and neither implies the other. Their DIFFERENCE
  * is exactly the set of endpoints a stock zenohd would accept and this
- * build would refuse — the population
+ * build would refuse -- the population
  * wz_capi_c_config_validate_for_build discriminates on. A consumer
  * holding one list cannot compute it.
  * ------------------------------------------------------------------ */

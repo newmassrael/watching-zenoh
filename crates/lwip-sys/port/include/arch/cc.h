@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
  * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
  *
- * lwip-sys host-build arch/cc.h — compiler shim for x86_64-linux + glibc.
+ * lwip-sys host-build arch/cc.h -- compiler shim for x86_64-linux + glibc.
  *
  * lwIP allows the port to override platform diag/assert and any
  * non-standard byte-order helpers. On a modern toolchain (gcc/clang
