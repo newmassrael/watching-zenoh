@@ -219,7 +219,10 @@
       <sce:action name="lose_link" effect="duty"/>
     </transition>
     <!-- A group lost once joined waits out the redial before it is joined again, where a dial
-         role's lost link is dialled again at once. -->
+         role's lost link is dialled again at once. Its own event and not `link.waits`: where
+         `face-departures` is built, `link.waits` goes through Departing, which only the told
+         departure of a face leaves, and a group's members are told gone from its face's peer
+         rows, so no departure of the group is ever told and a group there would stay. -->
     <transition event="link.dropped" target="Backoff" sce:requires="group-role">
       <sce:action name="lose_link" effect="duty"/>
     </transition>

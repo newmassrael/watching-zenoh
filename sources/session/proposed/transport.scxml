@@ -314,6 +314,25 @@
     </transition>
     <transition event="tx.congestion.exhaust" target="Released"/>
     <transition event="peer.close" target="Released"/>
+    <!-- The link failed under the row: a send the link answered as failed, or the peer's end of
+         the stream. Where the session's loss-close policy tells the peer, as a zenoh-pico client
+         does for every failure of its transport
+         (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+         `_z_unicast_transport_close(ztu, _Z_CLOSE_EXPIRED);`), the host raises `link.failing`
+         and the row closes with EXPIRED; otherwise it raises `link.lost` and the link ends with
+         nothing on the wire, as zenoh's does (`io/zenoh-transport/src/unicast/universal/link.rs`
+         @ `self.link.close(None).await`). A reset link takes no Close, so the host raises
+         `link.lost` for it under either policy. Whether a failure tells is the host's
+         classification, as the outcome of a dial is. -->
+    <transition event="link.failing" target="Closing" sce:requires="lease-expiry-close">
+      <assign location="close_reason" expr="5"/>
+    </transition>
+    <transition event="link.failing" target="Departing" sce:requires="face-departures">
+      <sce:action name="lose_link" effect="duty"/>
+    </transition>
+    <transition event="link.failing" target="Released">
+      <sce:action name="lose_link" effect="duty"/>
+    </transition>
     <transition event="link.lost" target="Departing" sce:requires="face-departures">
       <sce:action name="lose_link" effect="duty"/>
     </transition>
