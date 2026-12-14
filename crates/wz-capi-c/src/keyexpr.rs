@@ -113,14 +113,7 @@ impl DeclaredKeyexpr {
     /// One holder rather than two: a declaration that kept its own `String`
     /// beside this value could answer the accessor with a keyexpr it does not
     /// actually use.
-    #[cfg(any(
-        feature = "query",
-        all(
-            feature = "advanced",
-            wz_tokio_node,
-            not(feature = "zenoh-c-no-unstable-api")
-        )
-    ))]
+    #[cfg(feature = "query")]
     pub(crate) fn literal(&self) -> &str {
         &self.state.keyexpr
     }
@@ -1073,28 +1066,6 @@ pub unsafe extern "C" fn z_declare_keyexpr(
     })
 }
 
-/// [`z_declare_keyexpr`]'s declaration on the tokio engine's session: the registry binds an
-/// alias, and a node binds none, naming every key whole on the wire (a put by a declared key goes
-/// out by its text), the alias being a saving of bytes on a face and not a meaning.
-#[cfg(feature = "engine-tokio")]
-fn declared_on(
-    held: &crate::session::SessionHandle,
-    literal: String,
-) -> Result<KeyexprState, ZResult> {
-    // A build without `router-node` holds the registry alone, and the match has the one arm.
-    #[cfg_attr(not(wz_tokio_node), allow(clippy::infallible_destructuring_match))]
-    let state = match held {
-        crate::session::SessionHandle::Registry(state) => state,
-        #[cfg(wz_tokio_node)]
-        crate::session::SessionHandle::Node(_) => return Ok(KeyexprState::new(literal)),
-    };
-    let mapping = state
-        .shared
-        .declare_keyexpr(literal.clone())
-        .ok_or(Z_EINVAL)?;
-    Ok(KeyexprState::aliased(literal, Some(mapping)))
-}
-
 /// [`z_declare_keyexpr`]'s declaration on the cooperative engine's session: a hold of the
 /// declaration, taken through the port and kept by the key until its undeclaration gives it back.
 /// A session with no id left, or closed, binds nothing.
@@ -1147,27 +1118,6 @@ pub unsafe extern "C" fn z_undeclare_keyexpr(
         };
         undeclared_on(held, state)
     })
-}
-
-/// [`z_undeclare_keyexpr`]'s retraction on the tokio engine's session: the registry retracts the
-/// alias the key names; a node bound none at the declaration, so there is none to retract.
-#[cfg(feature = "engine-tokio")]
-fn undeclared_on(
-    held: &crate::session::SessionHandle,
-    state: Option<Box<KeyexprState>>,
-) -> ZResult {
-    let mapping = state.and_then(|state| state.mapping);
-    // A build without `router-node` holds the registry alone, and the match has the one arm.
-    #[cfg_attr(not(wz_tokio_node), allow(clippy::infallible_destructuring_match))]
-    let state = match held {
-        crate::session::SessionHandle::Registry(state) => state,
-        #[cfg(wz_tokio_node)]
-        crate::session::SessionHandle::Node(_) => return Z_OK,
-    };
-    if let Some(mapping) = mapping {
-        state.shared.undeclare_keyexpr(mapping);
-    }
-    Z_OK
 }
 
 /// [`z_undeclare_keyexpr`]'s retraction on the cooperative engine's session: the key's hold is
