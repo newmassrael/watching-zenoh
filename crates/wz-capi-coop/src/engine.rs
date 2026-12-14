@@ -16508,24 +16508,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// Whether the session began to tell the peer of the face at `at` its declarations
-    /// (`UpFacts::declared_to`), `None` while its link is not up.
+    /// Whether the session began to tell the peer of its first face whose link is up its
+    /// declarations (`UpFacts::declared_to`), `None` while no link is.
     #[cfg(all(test, feature = "link-facts"))]
-    pub(crate) fn face_declared_to(&self, at: usize) -> Option<bool> {
-        self.live().and_then(|core| {
-            let face = core.0.faces.face(at)?;
-            face.up.facts.get().map(|facts| facts.declared_to)
-        })
+    pub(crate) fn declared_to_peer(&self) -> Option<bool> {
+        let core = self.live()?;
+        let declared_to = core
+            .0
+            .faces
+            .placed()
+            .find_map(|(_, place)| place.face.up.facts.get())
+            .map(|facts| facts.declared_to);
+        declared_to
     }
 
-    /// Put the face at `at` back where its link came up and no turn of its declarations was made.
+    /// Put each face whose link is up back where its link came up and no turn of its declarations
+    /// was made.
     #[cfg(all(test, feature = "link-facts"))]
-    pub(crate) fn forget_declared_to(&self, at: usize) {
+    pub(crate) fn forget_declared_to(&self) {
         if let Some(mut core) = self.live() {
             let core = &mut core.0;
-            let face = core.engine.transport.links.face_mut(&mut core.faces, at);
-            if let Some(facts) = face.and_then(|face| face.up.facts.get_mut()) {
-                facts.declared_to = false;
+            for at in 0..core.faces.places() {
+                let face = core.engine.transport.links.face_mut(&mut core.faces, at);
+                if let Some(facts) = face.and_then(|face| face.up.facts.get_mut()) {
+                    facts.declared_to = false;
+                }
             }
         }
     }

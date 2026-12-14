@@ -172,7 +172,7 @@ fn declared_links_lost_are_those_whose_peer_was_being_told() {
         .expect("no test hook panicked") = Some(Box::new({
         let at_once = at_once.clone();
         move || {
-            let read = session.upgrade().and_then(|it| it.face_declared_to(0));
+            let read = session.upgrade().and_then(|it| it.declared_to_peer());
             *at_once.lock().expect("no reader panicked") = read;
         }
     }));
@@ -186,14 +186,14 @@ fn declared_links_lost_are_those_whose_peer_was_being_told() {
     );
     let second = Router::start_on(port, CatchAll::None);
     until(&engine, "a turn over the second link", || {
-        engine.face_declared_to(0) == Some(true)
+        engine.declared_to_peer() == Some(true)
     });
     assert_eq!(
         *at_once.lock().expect("no reader panicked"),
         Some(false),
         "up, and no turn made over it yet"
     );
-    engine.forget_declared_to(0);
+    engine.forget_declared_to();
     second.send(Command::Close);
     drop(second);
     until(&engine, "the second link to be lost", gone);
@@ -255,7 +255,7 @@ fn a_routing_listener_reads_its_link_synced_by_the_final_its_router_read() {
             || synced(&listener),
         );
         assert_eq!(
-            listener.face_declared_to(0),
+            listener.declared_to_peer(),
             Some(true),
             "seed {seed:#x}: handed to the router, which tells the peer for the session"
         );
