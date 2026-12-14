@@ -1158,6 +1158,18 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "zenoh-pico",
     ),
     (
+        "close-tells-peers",
+        "WZ_POLICY_CLOSE_TELLS_PEERS",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "initial-final-every-peer-link",
+        "WZ_POLICY_INITIAL_FINAL_EVERY_PEER_LINK",
+        &["off", "on"],
+        "off",
+    ),
+    (
         "link-refusal",
         "WZ_POLICY_LINK_REFUSAL",
         &["close-with-reason", "fin"],
@@ -1225,6 +1237,11 @@ pub const CARRIED: &[(&str, &str)] = &[
     (
         "WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED",
         "tls-empty-roots-refused",
+    ),
+    ("WZ_POLICY_CLOSE_TELLS_PEERS", "close-tells-peers"),
+    (
+        "WZ_POLICY_INITIAL_FINAL_EVERY_PEER_LINK",
+        "initial-final-every-peer-link",
     ),
 ];
 

@@ -17,8 +17,9 @@
 
 use core::ffi::c_void;
 
-use wz_capi_port::{Declared, EntityRow, LetGo, OwnPrefix, WireKey};
+use wz_capi_port::{Declared, EntityRow, LetGo, WireKey};
 use wz_session_core::link_restriction::{EntityLinks, RowLinks};
+use wz_session_core::policy::EntityKeyDeclaration;
 pub(crate) use wz_session_core::session_tables::own_key::KeyedKind;
 use wz_session_core::session_tables::own_key::OwnKeyRule;
 use wz_session_core::WhatAmI;
@@ -71,11 +72,9 @@ pub(crate) type OrderOf =
 /// What a kind whose handle is its row of the session's tables differs by: every such kind is
 /// declared from its facts by one body ([`declare_by`]), its door by [`declare`]'s.
 pub(crate) struct EntityFacts {
-    /// How much of the key the entity's own declaration covers.
-    pub(crate) own: OwnPrefix,
-    /// Whether it is announced on the caller's key, as pico announces a subscriber; otherwise on
-    /// its own declaration.
-    pub(crate) on_callers_key: bool,
+    /// The kind whose rule of `entity-key-declaration` decides how much of the key the entity's
+    /// own declaration covers and which key it is announced on ([`Self::key_rule`]).
+    pub(crate) keyed: KeyedKind,
     /// Whether its retraction names its key.
     pub(crate) retraction: Retraction,
     /// Whether its handle lends its key (`z_subscriber_keyexpr`, `z_queryable_keyexpr`): the loan
@@ -87,21 +86,24 @@ pub(crate) struct EntityFacts {
     pub(crate) order: OrderOf,
 }
 
-/// The rule an entity of `kind` declares its key by in this library: the build's
-/// `entity-key-declaration` as a session of it opens, which no session or document chooses. The
-/// one reading of the policy; every kind's facts are made of it.
-pub(crate) const fn own_key(kind: KeyedKind) -> OwnKeyRule {
-    crate::session::opening_policy()
-        .entity_key_declaration()
-        .rule(kind)
-}
-
 impl EntityFacts {
-    /// The key the kind is announced on: the caller's, which `callers` makes, for a kind announced
-    /// on it; none for a kind announced on its own declaration. Every declaration of a kind reads
-    /// its announce rule here, from its own facts.
-    pub(crate) fn announced_on(&self, callers: impl FnOnce() -> WireKey) -> Option<WireKey> {
-        self.on_callers_key.then(callers)
+    /// The rule an entity of the kind declares its key by on a session whose
+    /// `entity-key-declaration` is `keys`, the value the session opened at
+    /// (`crate::session_ext::PicoSessionExt::entity_key_declaration`). The one reading of the
+    /// policy at a door; every declaration of a kind reads its rule here.
+    pub(crate) const fn key_rule(&self, keys: EntityKeyDeclaration) -> OwnKeyRule {
+        keys.rule(self.keyed)
+    }
+
+    /// The key the kind is announced on, on a session whose `entity-key-declaration` is `keys`:
+    /// the caller's, which `callers` makes, for a kind announced on it; none for a kind announced
+    /// on its own declaration.
+    pub(crate) fn announced_on(
+        &self,
+        keys: EntityKeyDeclaration,
+        callers: impl FnOnce() -> WireKey,
+    ) -> Option<WireKey> {
+        self.key_rule(keys).on_callers_key.then(callers)
     }
 }
 
@@ -389,9 +391,10 @@ unsafe fn declare_entity(
     let then = background.then(|| unsafe { crate::session::session_let_go(zs) });
     // SAFETY: the caller's, for the facts' kind: the closure is adopted here, once.
     let order = unsafe { (facts.order)(callback, options, engine, then) };
+    let keys = handle.ext.entity_key_declaration();
     // The caller's key names the entity by its declaration only where that was told every link
     // the entity is told to.
-    let announced_on = facts.announced_on(|| {
+    let announced_on = facts.announced_on(keys, || {
         // SAFETY: the caller's: `keyexpr` is a live loan, which the prologue read.
         unsafe {
             crate::keyexpr::wire_key_on(
@@ -404,6 +407,7 @@ unsafe fn declare_entity(
     let declared = declare_by(
         facts,
         engine,
+        keys,
         Some(crate::write_filter::session_mode(handle)),
         ke,
         // SAFETY: the caller's: `keyexpr` is a live loan.
@@ -422,7 +426,8 @@ unsafe fn declare_entity(
     }))
 }
 
-/// Declare an entity of `facts`' kind on `engine` whose role is `role`, on `keyexpr`
+/// Declare an entity of `facts`' kind on `engine`, whose `entity-key-declaration` is `keys` and
+/// whose role is `role`, on `keyexpr`
 /// (`existing` when the caller's key is already a declaration, which is shared rather than declared
 /// again), announced on `announced_on` when the facts announce it on the caller's key, the
 /// engine's callback in `order`, limited to the links of `links`, which its door admitted by the
@@ -435,6 +440,7 @@ unsafe fn declare_entity(
 pub(crate) fn declare_by(
     facts: &EntityFacts,
     engine: &EngineHold,
+    keys: EntityKeyDeclaration,
     role: Option<WhatAmI>,
     keyexpr: &str,
     existing: Option<&DeclaredKeyexpr>,
@@ -447,7 +453,7 @@ pub(crate) fn declare_by(
     };
     let request = wz_capi_port::DeclareRequest {
         keyexpr,
-        own: facts.own,
+        own: facts.key_rule(keys).own,
         held: existing
             .and_then(|existing| existing.held_on(engine, RowLinks::keeping(links.set()))),
         announced_on,
@@ -814,8 +820,7 @@ mod tests {
 
     /// Facts of a kind no session reaches in these tests.
     static UNREACHED: EntityFacts = EntityFacts {
-        own: OwnPrefix::NonWild,
-        on_callers_key: true,
+        keyed: KeyedKind::Subscriber,
         retraction: Retraction::ByRole,
         lends_key: true,
         door: Door::Entity,
@@ -967,10 +972,11 @@ mod tests {
     }
 
     /// Each door of a kind whose handle is its row names its own kind's facts, and each kind reads
-    /// its key's rule from them: its own declaration and the key it is announced on as the
-    /// library's `entity-key-declaration` gives that kind ([`own_key`]); every kind but the token
-    /// lends its key. Turned red by a door row that names another kind's facts, a kind's rule
-    /// written as another's, or an announce rule read from a row other than the kind's own.
+    /// its key's rule from them: its own declaration and the key it is announced on as each value
+    /// of a session's `entity-key-declaration` gives that kind ([`EntityFacts::key_rule`]); every
+    /// kind but the token lends its key. Turned red by a door row that names another kind's facts,
+    /// a kind's rule written as another's, or an announce rule read from a row other than the
+    /// kind's own or from a value other than the session's.
     #[test]
     fn each_declaring_door_reads_its_own_kinds_rules() {
         let rows: &[(&str, &DeclareRow, &EntityFacts, KeyedKind, bool)] = &[
@@ -1045,17 +1051,24 @@ mod tests {
                 core::ptr::eq(*facts, kind),
                 "{door} names its own kind's facts"
             );
-            let rule = own_key(keyed);
             assert_eq!(
-                (facts.own, facts.on_callers_key, facts.lends_key),
-                (rule.own, rule.on_callers_key, lends_key),
-                "{door}: its kind's key rule and loan"
+                (facts.keyed, facts.lends_key),
+                (keyed, lends_key),
+                "{door}: its kind and loan"
             );
-            assert_eq!(
-                facts.announced_on(WireKey::literal).is_some(),
-                rule.on_callers_key,
-                "{door} is announced on the caller's key by its own facts alone"
-            );
+            for keys in [EntityKeyDeclaration::Zenoh, EntityKeyDeclaration::ZenohPico] {
+                let rule = keys.rule(keyed);
+                assert_eq!(
+                    facts.key_rule(keys),
+                    rule,
+                    "{door}: its kind's key rule under {keys:?}"
+                );
+                assert_eq!(
+                    facts.announced_on(keys, WireKey::literal).is_some(),
+                    rule.on_callers_key,
+                    "{door} is announced on the caller's key by its own facts under {keys:?}"
+                );
+            }
         }
     }
 

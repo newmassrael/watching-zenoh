@@ -3735,8 +3735,9 @@ help = "The region extensions of the unicast establishment (wz-own): the peer's 
 # `let msg: TransportMessage = Close {`). Off in a build that names nothing, as in the zenoh-pico
 # preset: zenoh-pico's close writes nothing on its transport
 # (`vendor/zenoh-pico/src/session/utils.c` @ `z_result_t _z_session_close(_z_session_t *zn) {`),
-# and its peer reads the end of the link alone. A behaviour of the pico ABI's open, which builds
-# the session's queue to tell its end; the rest of the session's wire stays zenoh-pico's. Not a door.
+# and its peer reads the end of the link alone. The code of a behaviour of the pico ABI's open,
+# which builds the queue of a session whose policy of the same name is on to tell its end; the
+# rest of the session's wire stays zenoh-pico's. Not a door.
 [[capability]]
 id = "close-tells-peers"
 kconfig = "WZ_CAP_CLOSE_TELLS_PEERS"
@@ -3745,7 +3746,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
-help = "A session's close tells the peer of each of its links with a Close before it lets the link go, as zenoh's close does (wz-own in the pico preset). Off, the close writes nothing on its links and each peer reads the link's end alone, as zenoh-pico's close does."
+help = "The code of a close that tells the peer of each of its links with a Close before it lets the link go, as zenoh's close does (wz-own in the pico preset), which a session runs where its policy of the same name is on. Off, that policy is off alone: the close writes nothing on its links and each peer reads the link's end alone, as zenoh-pico's close does."
 
 # Every link a session meets a peer on, its first transport too, told the DeclareFinal of the
 # initial interest once the session's declarations were told it, as zenoh's peer tells every new
@@ -3753,8 +3754,9 @@ help = "A session's close tells the peer of each of its links with a Close befor
 # that names nothing, as in the zenoh-pico preset: zenoh-pico pushes nothing to its first transport
 # and tells the Final to every other peer link (`vendor/zenoh-pico/src/session/interest.c` @
 # `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`). The engine's rule of the
-# zenoh-c ABI (`InitialFinal::EVERY_PEER_LINK`), which the pico ABI's open selects by value. Not a
-# door; a build without `peer` meets no peer and tells none.
+# zenoh-c ABI (`InitialFinal::EVERY_PEER_LINK`), which the pico ABI's open selects for a session
+# whose policy of the same name is on. Not a door; a build without `peer` meets no peer and tells
+# none.
 [[capability]]
 id = "initial-final-every-peer-link"
 kconfig = "WZ_CAP_INITIAL_FINAL_EVERY_PEER_LINK"
@@ -3763,7 +3765,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
-help = "Every link a peer session meets a peer on, its first transport too, is told the end of the session's initial declarations (the DeclareFinal of the initial interest), as zenoh's peer tells every new face (wz-own in the pico preset). Off, the first transport is told none, as zenoh-pico pushes nothing to it, and every other peer link is told it."
+help = "A peer session whose policy of the same name is on tells every link it meets a peer on, its first transport too, the end of the session's initial declarations (the DeclareFinal of the initial interest), as zenoh's peer tells every new face (wz-own in the pico preset). Off, that policy is off alone: the first transport is told none, as zenoh-pico pushes nothing to it, and every other peer link is told it."
 
 [[capability]]
 id = "lease-expiry-close"
@@ -11310,7 +11312,7 @@ choices = ["none", "declared", "whole"]
 default = "declared"
 upstream = "Retracts a liveliness token by its id alone (`zenoh/src/api/session.rs` @ `ext_wire_expr: WireExprType::null(),`), and a subscriber and a queryable by the id beside an empty key, which every peer reads as no key (`zenoh/src/api/session.rs` @ `wire_expr: WireExpr::empty(),`)."
 scope = "session"
-binding = "build"
+binding = "open"
 mutability = "fixed"
 # `wire` is visible: a retraction carries the entity's key beside its id, or does not.
 wire = "visible"
@@ -11327,8 +11329,9 @@ alone, as zenoh-pico does a client's subscribers and queryables, is retracted so
 peer reads it without the declaration. Every peer finds the entity by its id
 under each value, and a key that cannot be composed within the bound of a key
 goes by the id alone. The retraction of a key expression and the end of an
-Interest carry no key under any value. The library is built with one value,
-which no session or document chooses.
+Interest carry no key under any value. A session opens at the value its
+document or profile states, else at the build's; a build that keeps one value
+has no other.
 '''
 
 [policy.original_default]
@@ -11349,7 +11352,7 @@ choices = ["zenoh", "zenoh-pico"]
 default = "zenoh-pico"
 upstream = "Declares a subscriber's and a queryable's key up to its first wild chunk and announces the entity on that declaration (`zenoh/src/api/builders/subscriber.rs` @ `key_expr = self.session.declare_nonwild_prefix(key_expr)?;`), and announces a liveliness token and asks a liveliness subscriber's Interest on the key the program handed, declaring none (`zenoh/src/api/session.rs` @ `wire_expr: key_expr.to_wire(self).to_owned(),`)."
 scope = "session"
-binding = "build"
+binding = "open"
 mutability = "fixed"
 # `wire` is visible: a peer is told a key expression declaration for an entity, or is not.
 wire = "visible"
@@ -11365,8 +11368,9 @@ whole, or by its declaration where the program declared it. `zenoh-pico`
 declares the same prefix for a subscriber but announces it on the key the
 program handed, and declares the whole key for a token and for a liveliness
 subscriber, announced on that declaration. A publisher, a querier, a get and a
-queryable go as both libraries send them under either value. The library is
-built with one value, which no session or document chooses.
+queryable go as both libraries send them under either value. A session opens
+at the value its document or profile states, else at the build's; a build that
+keeps one value has no other.
 '''
 
 [policy.original_default]
@@ -11378,6 +11382,60 @@ built with one value, which no session or document chooses.
 zenoh-pico = "zenoh-pico"
 zenoh-c = "zenoh"
 zenoh = "zenoh"
+
+[[policy]]
+id = "close-tells-peers"
+kind = "bool"
+kconfig = "WZ_POLICY_CLOSE_TELLS_PEERS"
+default = "off"
+capability = "close-tells-peers"
+upstream = "zenoh-pico's close writes nothing on its transport and its peer reads the end of the link alone (`vendor/zenoh-pico/src/session/utils.c` @ `z_result_t _z_session_close(_z_session_t *zn) {`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: each link of a closing session carries a Close before it ends, or does not.
+wire = "visible"
+since = 2
+help = '''
+Whether a session's close tells the peer of each of its links with a Close
+before it lets the link go. Off, as zenoh-pico's close, the close writes nothing
+on its links and each peer reads the link's end alone. On, each link is told
+the close first, as zenoh's close tells every link. A build without the
+close-tells-peers capability has only off.
+'''
+
+[policy.original_default]
+# zenoh-pico's close writes nothing on its transport
+# (`vendor/zenoh-pico/src/session/utils.c` @ `z_result_t _z_session_close(_z_session_t *zn) {`).
+zenoh-pico = "off"
+
+[[policy]]
+id = "initial-final-every-peer-link"
+kind = "bool"
+kconfig = "WZ_POLICY_INITIAL_FINAL_EVERY_PEER_LINK"
+default = "off"
+capability = "initial-final-every-peer-link"
+upstream = "zenoh-pico pushes nothing to its first transport and ends its push to every other peer link with the DeclareFinal of the initial interest (`vendor/zenoh-pico/src/session/interest.c` @ `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: the first transport is told the end of the initial declarations, or is not.
+wire = "visible"
+since = 2
+help = '''
+Which links a peer session tells the end of its initial declarations, the
+DeclareFinal of the initial interest. Off, as zenoh-pico, the first transport
+is told none and every other peer link is told it. On, every link the session
+meets a peer on is told it, its first transport too, as zenoh's peer tells
+every new face. A build without the initial-final-every-peer-link capability
+has only off.
+'''
+
+[policy.original_default]
+# zenoh-pico pushes nothing to its first transport
+# (`vendor/zenoh-pico/src/session/interest.c` @
+# `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`).
+zenoh-pico = "off"
 
 [[policy]]
 id = "link-refusal"
@@ -11626,6 +11684,10 @@ declared-key-retire = "at-undeclare"
 link-refusal = "fin"
 establishment-failure = "fin"
 link-activation = "at-open"
+retraction-naming = "declared"
+entity-key-declaration = "zenoh-pico"
+close-tells-peers = "off"
+initial-final-every-peer-link = "off"
 
 # `fixed-keys` is `standard` but for the seven values a deployment whose nodes share fixed key ids
 # and send no declarations needs, each argued in docs/design/fixed-keys-profile.md.
@@ -11723,6 +11785,10 @@ declared-key-retire = "at-undeclare"
 link-refusal = "fin"
 establishment-failure = "fin"
 link-activation = "at-open"
+retraction-naming = "declared"
+entity-key-declaration = "zenoh-pico"
+close-tells-peers = "off"
+initial-final-every-peer-link = "off"
 
 # `extended` is `standard` but for every behaviour a capability carries, each on, so a document turns
 # on wz's own behaviours in one line. A build that leaves out one of those capabilities refuses the
@@ -11816,6 +11882,10 @@ declared-key-retire = "at-close"
 link-refusal = "fin"
 establishment-failure = "fin"
 link-activation = "at-open"
+retraction-naming = "declared"
+entity-key-declaration = "zenoh-pico"
+close-tells-peers = "on"
+initial-final-every-peer-link = "on"
 
 # ─── Protocol facts (part of the conformance statement a build gives of itself) ───────────────
 #

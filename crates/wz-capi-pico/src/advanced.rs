@@ -62,6 +62,7 @@ use wz_session_core::bounded::left_empty;
 #[cfg(feature = "advanced-lent-storage")]
 use wz_session_core::bounded::ZeroOption;
 use wz_session_core::link_restriction::{LinkRestriction, RowLinks};
+use wz_session_core::policy::EntityKeyDeclaration;
 use wz_session_core::WhatAmI;
 
 use crate::abi::{handle_ref, z_loaned_keyexpr_t, z_moved_bytes_t};
@@ -1044,6 +1045,13 @@ pub(crate) struct AdvSubState {
     /// holds open as a background subscriber's closure does; read only while the session is open.
     /// `None` for a state made with no session (a face-less test subscriber).
     session: Option<crate::ffi::CountIn>,
+    /// The `entity-key-declaration` of the session the subscriber was declared on, which a
+    /// detection of late publishers declares its liveliness subscriber by: held in no byte where
+    /// the build's domain of the policy is one value.
+    entity_keys: wz_session_core::policy_binding::Bound<
+        EntityKeyDeclaration,
+        { <EntityKeyDeclaration as wz_session_core::policy_binding::PolicyValue>::HELD },
+    >,
 }
 
 /// An advanced subscriber's place: its state, which its owner lets go of, and what the host reads
@@ -1184,6 +1192,9 @@ struct PlainEntities {
     caller: *const z_loaned_keyexpr_t,
     /// The session's role, which decides whether a subscription's retraction names its key.
     mode: WhatAmI,
+    /// The session's `entity-key-declaration`, which every entity of the subscriber declares its
+    /// key by.
+    keys: EntityKeyDeclaration,
     /// The links every entity of the subscriber is declared on: the set its session's config gives
     /// the subscriber's key, or every link. The entities are one subscriber's, so none is told
     /// where the subscription is not.
@@ -1195,18 +1206,20 @@ struct PlainEntities {
 
 impl PlainEntities {
     /// The entities of a subscriber on the caller's key `caller` of a session whose role is
-    /// `mode`, declared on the links of `links`.
+    /// `mode` and whose `entity-key-declaration` is `keys`, declared on the links of `links`.
     ///
     /// # Safety
     /// `caller` is null or a live loan for as long as these stand.
     unsafe fn new(
         caller: *const z_loaned_keyexpr_t,
         mode: WhatAmI,
+        keys: EntityKeyDeclaration,
         links: LinkRestriction,
     ) -> Self {
         Self {
             caller,
             mode,
+            keys,
             links,
             refused: core::cell::Cell::new(Z_ERR_GENERIC),
         }
@@ -1236,7 +1249,7 @@ impl Declarer<EngineHold> for PlainEntities {
         // key that is for this subscriber: the caller's own, or the heartbeat's joined to it.
         // The caller's key names the entity by its declaration only where that was told every link
         // the entity is told to.
-        let announced_on = facts.announced_on(|| {
+        let announced_on = facts.announced_on(self.keys, || {
             let session = EngineHold::as_ref(engine);
             let told = RowLinks::keeping(self.links);
             match role {
@@ -1251,6 +1264,7 @@ impl Declarer<EngineHold> for PlainEntities {
         crate::door::declare_by(
             facts,
             engine,
+            self.keys,
             Some(self.mode),
             keyexpr,
             self.existing(),
@@ -1598,6 +1612,10 @@ unsafe fn declare_subscriber_state(
     )
     .ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
     let session = crate::session::session_count(zs);
+    // A snapshot's value is inside the build's domain, so the build default is never taken.
+    let entity_keys =
+        wz_session_core::policy_binding::Bound::select(handle.ext.entity_key_declaration())
+            .unwrap_or_default();
     let write_state = |at: NonNull<AdvSubState>| {
         // SAFETY: the place `write_at` hands is valid for writes of the state and holds none.
         unsafe {
@@ -1605,6 +1623,7 @@ unsafe fn declare_subscriber_state(
                 subscriber: core::mem::MaybeUninit::uninit(),
                 loaned_keyexpr: crate::abi::z_loaned_keyexpr_t::borrowed(core::ptr::null(), 0),
                 session: Some(session),
+                entity_keys,
             })
         }
     };
@@ -1667,8 +1686,14 @@ unsafe fn declare_subscriber_state(
     // pico builds this subscriber from plain entities, each declaring and naming its key the way
     // its own entry point does, derived from the caller's key.
     // SAFETY: the caller's key is a live loan for this call, past the declaration below.
-    let entities =
-        unsafe { PlainEntities::new(keyexpr, crate::write_filter::session_mode(handle), links) };
+    let entities = unsafe {
+        PlainEntities::new(
+            keyexpr,
+            crate::write_filter::session_mode(handle),
+            handle.ext.entity_key_declaration(),
+            links,
+        )
+    };
     let opts = advanced_subscriber_options(options).with_source_sweep(handle.ext.sweeps_sources);
     #[cfg(feature = "link-history-gate")]
     let opts = if link_history {
@@ -2240,7 +2265,13 @@ unsafe fn detect_publishers_on(
         // handle is that one's ([`crate::entity_handle::EntityHandle`]); a background one keeps
         // none, its row letting the closure go.
         match crate::liveliness::declare_liveliness_subscriber_in(
-            &engine, ke, None, closure, history, session,
+            &engine,
+            state.entity_keys.get(),
+            ke,
+            None,
+            closure,
+            history,
+            session,
         ) {
             Ok(declared) => {
                 if let Some(handle) = out {

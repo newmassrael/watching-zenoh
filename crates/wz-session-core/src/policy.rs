@@ -691,6 +691,11 @@ mod tests {
         carried!(OutboundKeyCanon, "carries-outbound-key-canon");
         carried!(TlsMaterialAtLink, "carries-tls-material-at-link");
         carried!(TlsEmptyRootsRefused, "carries-tls-empty-roots-refused");
+        carried!(CloseTellsPeers, "carries-close-tells-peers");
+        carried!(
+            InitialFinalEveryPeerLink,
+            "carries-initial-final-every-peer-link"
+        );
     }
 
     /// An ABI that stands in for an original opens its sessions at that original's own value of a
@@ -1064,6 +1069,8 @@ mod tests {
                     "reply-err-key",
                     "retraction-naming",
                     "entity-key-declaration",
+                    "close-tells-peers",
+                    "initial-final-every-peer-link",
                     "link-refusal",
                     "establishment-failure",
                     "multicast-link-requires-iface",

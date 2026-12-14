@@ -101,10 +101,10 @@ unsafe fn token_order(
 /// the token holds that declaration until the token is retracted; the door keeps no copy of the
 /// key, and no door asks a token for it.
 /// Under upstream's `entity-key-declaration` the token declares nothing and is announced on the
-/// caller's key ([`crate::door::own_key`]).
+/// caller's key, on a session that opened at that value
+/// ([`crate::door::EntityFacts::key_rule`]).
 pub(crate) static TOKEN_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
-    own: crate::door::own_key(crate::door::KeyedKind::Token).own,
-    on_callers_key: crate::door::own_key(crate::door::KeyedKind::Token).on_callers_key,
+    keyed: crate::door::KeyedKind::Token,
     retraction: crate::door::Retraction::NamingKey,
     lends_key: false,
     door: Door::Token,
@@ -128,6 +128,7 @@ pub(crate) fn declare_token(
     crate::door::declare_by(
         &TOKEN_FACTS,
         session.engine,
+        session.entity_keys,
         Some(session.mode),
         keyexpr,
         existing,
@@ -352,12 +353,11 @@ unsafe fn liveliness_subscriber_order(
 /// holds that declaration for as long as the engine's entry stands, and its Interest ends by its id
 /// alone.
 /// Under upstream's `entity-key-declaration` it declares nothing and its Interest names the
-/// caller's key ([`crate::door::own_key`]).
+/// caller's key, on a session that opened at that value
+/// ([`crate::door::EntityFacts::key_rule`]).
 pub(crate) static LIVELINESS_SUBSCRIBER_FACTS: crate::door::EntityFacts =
     crate::door::EntityFacts {
-        own: crate::door::own_key(crate::door::KeyedKind::LivelinessSubscriber).own,
-        on_callers_key: crate::door::own_key(crate::door::KeyedKind::LivelinessSubscriber)
-            .on_callers_key,
+        keyed: crate::door::KeyedKind::LivelinessSubscriber,
         retraction: crate::door::Retraction::ById,
         lends_key: true,
         door: Door::Entity,
@@ -378,6 +378,7 @@ pub(crate) static LIVELINESS_SUBSCRIBER_FACTS: crate::door::EntityFacts =
 #[cfg(feature = "advanced")]
 pub(crate) unsafe fn declare_liveliness_subscriber_in(
     engine: &EngineHold,
+    keys: wz_session_core::policy::EntityKeyDeclaration,
     keyexpr: &str,
     existing: Option<&crate::keyexpr::DeclaredKeyexpr>,
     closure: crate::pubsub::CClosure,
@@ -390,6 +391,7 @@ pub(crate) unsafe fn declare_liveliness_subscriber_in(
     crate::door::declare_by(
         &LIVELINESS_SUBSCRIBER_FACTS,
         engine,
+        keys,
         None,
         keyexpr,
         existing,
