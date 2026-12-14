@@ -164,6 +164,8 @@ capabilities! {
     159 "rest-puts"
     160 "advanced-lent-storage"
     161 "e2e-cell-expect"
+    162 "session-counts"
+    163 "session-state"
 }
 
 retired_capabilities! {
