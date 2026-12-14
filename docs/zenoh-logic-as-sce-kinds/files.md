@@ -1343,6 +1343,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/json.rs` | S3, S10 | |
 | `crates/wz-session-core/src/json5.rs` | S3 | |
 | `crates/wz-session-core/src/json5_lex.rs` | S3 | |
+| `crates/wz-session-core/src/json5_rows.rs` | S3 | |
 | `crates/wz-session-core/src/judged.rs` | S1 | |
 | `crates/wz-session-core/src/key_allowance.rs` | S2 | |
 | `crates/wz-session-core/src/key_arena.rs` | S3 | |
