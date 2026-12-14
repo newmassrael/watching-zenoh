@@ -11629,6 +11629,21 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5901": {
+      "decision_summary": "The headers declare what the DLL exports in every build: families zenoh-pico switches by a build option keep its switch rows, and the doors zenoh-pico declares in every build (hello, the error reply, closures, query readers, consolidation and target constructors) are exported in every build, each a short tail into a shared body; a type nothing in the build makes copies through one refusing body. Residue nostd +78, pdef +64, api 0, ship 0: the price of the headers and the DLL agreeing.",
+      "changes_bullets": [
+        "crates/wz-capi-pico: always-built lent_query, lent_reply, query_values and sample_miss doors; abi element_copy_none; scripts/lib pico_windows_package switch rows and unbuildable arms; ship_image links the profile alone."
+      ],
+      "verification_bullets": [
+        "pc3-win C1pd (--dll-check-release) on 570b56e582: every arm OK, the unbuildable ones named with their reason. 5125ed6830: tests ran=5 in the no-scout no-query form and 4 in the default form, clippy clean, ship_image selftest red then green on the switch-arm hand-over. Size against bfa2e5beed: nostd +78, pdef +64, api 0, ship 0. Merge 3e7076d738 resolves only pico_windows_package.py; 1c391100b1 moves the binding-facts test to the simulated world (ran=1, clippy clean); test-only, no image differs."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
