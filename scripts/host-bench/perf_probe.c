@@ -12,6 +12,9 @@
 //                   [-H FILE]
 //   perf_probe sub  -m peer (-l|-e) ENDPOINT -w WARMUP_MS -t WINDOW_S [-T NAME]
 //   perf_probe pub  -m peer (-l|-e) ENDPOINT -s SIZE -t SECONDS [-r RATE] [-b] [-d] [-M] [-T NAME]
+//   perf_probe listen -m peer -l ENDPOINT -k LINKS [-T NAME]
+//   perf_probe dial -m peer -e ENDPOINT [-T NAME]
+//   perf_probe limit
 //
 // -l and -e may each be given once and both may be given (a multicast group is a listen on both sides).
 //
@@ -119,13 +122,36 @@
 // a role is asked to stop by the named event Local\perf_probe_stop_<pid> where Linux's runner sends SIGTERM.
 // -T, the program transport, is Linux's alone.
 //
+// listen / dial / limit: what a listening session reserves of the host, at its open and once LINKS links are
+// up. listen prints, as soon as its session is open and again once it lists LINKS peers,
+//
+//   perf_probe listen links=<0, then LINKS> vsz_kib=<the address space the process holds> commit_kib=<..>
+//                     rss_kib=<..> harness_threads=<n> harness_vsz_kib=<..> harness_commit_kib=<..> [threads=<n>]
+//
+// and then keeps its session until it is stopped; a listener that lists fewer than LINKS peers within
+// PEER_WAIT_MS and a tenth of a second for each link prints `perf_probe listen reached=<n> of=<LINKS>` in place
+// of the second line. vsz_kib is VmSize of /proc/self/status on Linux and the regions VirtualQuery finds
+// reserved or committed on Windows; commit_kib is what the host charges against its commit limit, VmData on
+// Linux (the private writable mappings, which its overcommit accounting counts) and the process's private
+// commit (PrivateUsage) on Windows; rss_kib is VmRSS, the working set on Windows. The harness_ words are the
+// threads this program runs for the program's transport (its acceptor and a reader for each link) and their
+// stacks, which are the harness's and not the library's: the address space of each stack's block (its stack
+// and its guard) and the part the host charges for it (the guard is mapped with no access). threads is the
+// process's threads, Threads of /proc/self/status, on Linux alone. Each dial is one session that dials ENDPOINT, prints
+// `perf_probe dial peers=<n>` once it lists its peer, or after PEER_WAIT_MS, and keeps its session until it is
+// stopped: the runner starts LINKS of them. limit opens nothing and prints `perf_probe limit links=<n>`: the
+// most peers a session of the library it is built against listens for, its config.h's ZEXT_LIMIT_MAX_FACES
+// for wz's library and Z_LISTEN_MAX_CONNECTION_NB for zenoh-pico's, 0 where it states neither.
+//
 // On both, a role that ran prints as its last line
 //
-//   perf_probe usage peak_rss_kib=<the peak resident set of this program>
+//   perf_probe usage peak_rss_kib=<the peak resident set of this program> <the peak of its address space>
 //
 // the peak working set on Windows, whose parent reads no rusage of a child, and VmHWM of /proc/self/status
-// on Linux. The runner reads that line and not the maxrss of the reaped child: Linux keeps the resident set
-// of the memory a process had before its exec as a floor of that maxrss, and a child of a Python runner
+// on Linux. The peak of the address space is the one each host keeps: vsz_peak_kib, VmPeak, on Linux, and
+// commit_peak_kib, the peak of the process's private commit (PeakPagefileUsage), on Windows. The runner
+// reads that line and not the maxrss of the reaped child: Linux keeps the resident set of the memory a
+// process had before its exec as a floor of that maxrss, and a child of a Python runner
 // is a copy of the runner until it executes this program, so the reaped figure is at least the runner's.
 // VmHWM belongs to the memory exec made new. Linux prints no line when /proc gives no figure, so the
 // runner reads none rather than a zero.
@@ -243,6 +269,26 @@
 #define END_GAP_MS 50
 #define SEQ_BYTES 8
 #define PEER_WAIT_MS 10000
+// What listen waits for each link it is to list, past PEER_WAIT_MS: each dial runs its handshake in turn.
+#define LINK_WAIT_MS 100
+
+// What the process holds of the host at one moment (the header's listen line), in KiB; threads -1 where the
+// host does not count them for it.
+struct reserved {
+    unsigned long long vsz_kib;
+    unsigned long long commit_kib;
+    unsigned long long rss_kib;
+    int threads;
+};
+// The most peers a session of the library this program is built against listens for (the limit role): wz's
+// config.h states each limit of its build as ZEXT_LIMIT_<ID>, zenoh-pico's its listener's peers.
+#if defined(ZEXT_LIMIT_MAX_FACES)
+#define PERF_LISTEN_LIMIT ((unsigned long long)(ZEXT_LIMIT_MAX_FACES))
+#elif defined(Z_LISTEN_MAX_CONNECTION_NB)
+#define PERF_LISTEN_LIMIT ((unsigned long long)(Z_LISTEN_MAX_CONNECTION_NB))
+#else
+#define PERF_LISTEN_LIMIT 0ULL
+#endif
 #define SUB_PREPARE_MS 1000
 #define BATCH_CYCLE_NS 1000000ULL
 // The end of a paced slot's wait that is spun rather than slept (-r): what a sleep may overrun by.
@@ -370,12 +416,36 @@ static void print_usage(void) {
     PROCESS_MEMORY_COUNTERS counters;
     memset(&counters, 0, sizeof counters);
     counters.cb = sizeof counters;
-    unsigned long long kib = 0;
+    unsigned long long kib = 0, commit_kib = 0;
     if (GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof counters)) {
         kib = (unsigned long long)(counters.PeakWorkingSetSize / 1024U);
+        commit_kib = (unsigned long long)(counters.PeakPagefileUsage / 1024U);
     }
-    printf("perf_probe usage peak_rss_kib=%llu\n", kib);
+    printf("perf_probe usage peak_rss_kib=%llu commit_peak_kib=%llu\n", kib, commit_kib);
     fflush(stdout);
+}
+
+// What the process holds (the header's listen role): the regions VirtualQuery finds reserved or committed, its
+// PrivateUsage and its working set; its threads are not counted. 0, or -1 when the counters were not read.
+static int reserved_now(struct reserved *now) {
+    PROCESS_MEMORY_COUNTERS_EX counters;
+    memset(&counters, 0, sizeof counters);
+    counters.cb = sizeof counters;
+    if (!GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&counters, sizeof counters)) return -1;
+    unsigned long long held = 0;
+    MEMORY_BASIC_INFORMATION region;
+    const char *at = NULL;
+    while (VirtualQuery(at, &region, sizeof region) == sizeof region) {
+        if (region.State != MEM_FREE) held += (unsigned long long)region.RegionSize;
+        const char *next = (const char *)region.BaseAddress + region.RegionSize;
+        if (next <= at) break;
+        at = next;
+    }
+    now->vsz_kib = held / 1024U;
+    now->commit_kib = (unsigned long long)(counters.PrivateUsage / 1024U);
+    now->rss_kib = (unsigned long long)(counters.WorkingSetSize / 1024U);
+    now->threads = -1;
+    return 0;
 }
 
 // No heap shim is preloaded on Windows: no role counts its blocks.
@@ -429,19 +499,42 @@ static void pace_until(uint64_t target) {
     }
 }
 
-static void print_usage(void) {
+// The number of /proc/self/status whose line starts with `name` (as "VmHWM:"), read by `format` after it, in
+// `*value`; 0, or -1 when /proc gives no such line.
+static int status_value(const char *name, const char *format, unsigned long long *value) {
     FILE *status = fopen("/proc/self/status", "r");
-    if (status == NULL) return;
+    if (status == NULL) return -1;
     char line[256];
-    unsigned long long kib = 0;
+    const size_t n = strlen(name);
     int found = 0;
     while (!found && fgets(line, sizeof line, status) != NULL) {
-        found = sscanf(line, "VmHWM: %llu kB", &kib) == 1;
+        found = strncmp(line, name, n) == 0 && sscanf(line + n, format, value) == 1;
     }
     fclose(status);
-    if (!found) return;
-    printf("perf_probe usage peak_rss_kib=%llu\n", kib);
+    return found ? 0 : -1;
+}
+
+// A figure of /proc/self/status in KiB (its " kB" lines), and one that is a count (Threads).
+static int status_kib(const char *name, unsigned long long *kib) { return status_value(name, " %llu kB", kib); }
+static int status_count(const char *name, unsigned long long *count) { return status_value(name, " %llu", count); }
+
+static void print_usage(void) {
+    unsigned long long kib = 0, vsz_kib = 0;
+    if (status_kib("VmHWM:", &kib) != 0 || status_kib("VmPeak:", &vsz_kib) != 0) return;
+    printf("perf_probe usage peak_rss_kib=%llu vsz_peak_kib=%llu\n", kib, vsz_kib);
     fflush(stdout);
+}
+
+// What the process holds (the header's listen role): VmSize, VmData, VmRSS and its Threads. 0, or -1 when /proc
+// gives one of them no figure.
+static int reserved_now(struct reserved *now) {
+    unsigned long long threads = 0;
+    if (status_kib("VmSize:", &now->vsz_kib) != 0 || status_kib("VmData:", &now->commit_kib) != 0
+        || status_kib("VmRSS:", &now->rss_kib) != 0 || status_count("Threads:", &threads) != 0) {
+        return -1;
+    }
+    now->threads = (int)threads;
+    return 0;
 }
 
 // The heap shim's figures (heap_peak.c), mapped shared from the file HEAP_PEAK_FILE names: the peak, then the
@@ -809,7 +902,10 @@ static void drop_nothing(void *context) { (void)context; }
 
 #ifdef PERF_PROGRAM_TRANSPORT
 
-#define PT_MAX_LINKS 8
+// The links a session holds at once: PT_ROLE_LINKS for a role of a cell's two sides, PT_MAX_LINKS for listen,
+// which a cell asks to hold as many as its library admits. The table past a session's own slots is never read.
+#define PT_ROLE_LINKS 8
+#define PT_MAX_LINKS 1024
 #define PT_READ_BYTES 65536
 
 struct pt_link {
@@ -827,6 +923,9 @@ struct pt_link {
     size_t chunk;  // the longest call handed in: the reading buffer's length until one is too long
 };
 
+// Apart from `pt`, which is initialised, so the slots no session uses take no page of the program's file.
+static struct pt_link pt_links[PT_MAX_LINKS];
+
 static struct {
     pthread_mutex_t lock;
     zext_owned_transport_t transport;
@@ -836,8 +935,10 @@ static struct {
     pthread_t acceptor;
     int acceptor_started;
     unsigned accepted;
-    struct pt_link links[PT_MAX_LINKS];
-} pt = {.lock = PTHREAD_MUTEX_INITIALIZER, .listen_fd = -1};
+    // The slots of `links` this session uses, set before its open.
+    unsigned slots;
+    struct pt_link *links;
+} pt = {.lock = PTHREAD_MUTEX_INITIALIZER, .listen_fd = -1, .slots = PT_ROLE_LINKS, .links = pt_links};
 
 static const zext_loaned_transport_t *pt_loan(void) { return zext_transport_loan(&pt.transport); }
 
@@ -854,7 +955,7 @@ static socklen_t pt_address(struct sockaddr_un *addr) {
 static struct pt_link *pt_find(zext_link_t link) {
     struct pt_link *found = NULL;
     pthread_mutex_lock(&pt.lock);
-    for (int i = 0; i < PT_MAX_LINKS; i++) {
+    for (unsigned i = 0; i < pt.slots; i++) {
         if (pt.links[i].used && pt.links[i].link == link) {
             found = &pt.links[i];
             break;
@@ -957,7 +1058,7 @@ static void *pt_read(void *arg) {
 static int pt_add(zext_link_t link, int fd) {
     struct pt_link *l = NULL;
     pthread_mutex_lock(&pt.lock);
-    for (int i = 0; i < PT_MAX_LINKS; i++) {
+    for (unsigned i = 0; i < pt.slots; i++) {
         if (!pt.links[i].used) {
             l = &pt.links[i];
             break;
@@ -977,11 +1078,11 @@ static int pt_add(zext_link_t link, int fd) {
     atomic_store(&l->closing, 0);
     pthread_mutex_init(&l->lock, NULL);
     pthread_cond_init(&l->drained_cond, NULL);
+    // Created under the table's lock, so pt_threads never sees a reader running that the slot does not name.
+    const int created = pthread_create(&l->reader, NULL, pt_read, l) == 0;
+    l->reader_started = created;
     pthread_mutex_unlock(&pt.lock);
-    if (pthread_create(&l->reader, NULL, pt_read, l) == 0) {
-        l->reader_started = 1;
-        return 0;
-    }
+    if (created) return 0;
     // No thread to read it: the slot goes back and the caller closes the stream.
     pthread_mutex_destroy(&l->lock);
     pthread_cond_destroy(&l->drained_cond);
@@ -1024,17 +1125,18 @@ static zext_link_result_t pt_open(void *context, zext_link_t link, zext_link_kin
     if (kind == ZEXT_LINK_STREAM_LISTEN) {
         int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
         if (fd < 0) return ZEXT_LINK_FAILED;
-        if (bind(fd, (struct sockaddr *)&addr, len) != 0 || listen(fd, 8) != 0) {
+        if (bind(fd, (struct sockaddr *)&addr, len) != 0 || listen(fd, (int)pt.slots) != 0) {
             close(fd);
             return ZEXT_LINK_FAILED;
         }
         pthread_mutex_lock(&pt.lock);
         pt.listen_fd = fd;
         pt.listener = link;
+        // Created under the table's lock, as a link's reader is (pt_add).
+        pt.acceptor_started = pthread_create(&pt.acceptor, NULL, pt_accept, NULL) == 0;
+        const int accepting = pt.acceptor_started;
         pthread_mutex_unlock(&pt.lock);
-        if (pthread_create(&pt.acceptor, NULL, pt_accept, NULL) != 0) return ZEXT_LINK_FAILED;
-        pt.acceptor_started = 1;
-        return ZEXT_LINK_OK;
+        return accepting ? ZEXT_LINK_OK : ZEXT_LINK_FAILED;
     }
     if (kind == ZEXT_LINK_STREAM_DIAL) {
         int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
@@ -1074,8 +1176,12 @@ static void pt_close(void *context, zext_link_t link) {
     (void)context;
     if (link == pt.listener && pt.listen_fd >= 0) {
         shutdown(pt.listen_fd, SHUT_RDWR);
-        if (pt.acceptor_started) pthread_join(pt.acceptor, NULL);
+        // Taken off the table before it is joined, so pt_threads never reads a thread that has ended.
+        pthread_mutex_lock(&pt.lock);
+        const int accepting = pt.acceptor_started;
         pt.acceptor_started = 0;
+        pthread_mutex_unlock(&pt.lock);
+        if (accepting) pthread_join(pt.acceptor, NULL);
         close(pt.listen_fd);
         pt.listen_fd = -1;
         return;
@@ -1088,7 +1194,11 @@ static void pt_close(void *context, zext_link_t link) {
     pthread_mutex_lock(&l->lock);
     pthread_cond_signal(&l->drained_cond);
     pthread_mutex_unlock(&l->lock);
-    if (l->reader_started && !pthread_equal(pthread_self(), l->reader)) pthread_join(l->reader, NULL);
+    pthread_mutex_lock(&pt.lock);
+    const int reading = l->reader_started;
+    l->reader_started = 0;
+    pthread_mutex_unlock(&pt.lock);
+    if (reading && !pthread_equal(pthread_self(), l->reader)) pthread_join(l->reader, NULL);
     close(l->fd);
     close(l->wake[0]);
     close(l->wake[1]);
@@ -1109,8 +1219,42 @@ static void pt_drained(void *context, zext_link_t link) {
     pthread_mutex_unlock(&l->lock);
 }
 
-static int pt_attach(z_owned_config_t *config, const char *name) {
+// What one of the transport's own threads holds of the address space, added to `*vsz_kib` and `*commit_kib`: its
+// stack's block, the stack and its guard, of which the host charges the stack alone (the guard has no access).
+static void pt_stack(pthread_t thread, unsigned long long *vsz_kib, unsigned long long *commit_kib) {
+    pthread_attr_t attr;
+    if (pthread_getattr_np(thread, &attr) != 0) return;
+    void *stack = NULL;
+    size_t size = 0, guard = 0;
+    if (pthread_attr_getstack(&attr, &stack, &size) == 0 && pthread_attr_getguardsize(&attr, &guard) == 0) {
+        *vsz_kib += (unsigned long long)(size + guard) / 1024U;
+        *commit_kib += (unsigned long long)size / 1024U;
+    }
+    pthread_attr_destroy(&attr);
+}
+
+// The threads the transport runs now (its acceptor and each link's reader) and their stacks: the harness's
+// share of what the listen line reads of the process.
+static unsigned pt_threads(unsigned long long *vsz_kib, unsigned long long *commit_kib) {
+    unsigned threads = 0;
+    pthread_mutex_lock(&pt.lock);
+    if (pt.acceptor_started) {
+        pt_stack(pt.acceptor, vsz_kib, commit_kib);
+        threads++;
+    }
+    for (unsigned i = 0; i < pt.slots; i++) {
+        if (pt.links[i].used && pt.links[i].reader_started) {
+            pt_stack(pt.links[i].reader, vsz_kib, commit_kib);
+            threads++;
+        }
+    }
+    pthread_mutex_unlock(&pt.lock);
+    return threads;
+}
+
+static int pt_attach(z_owned_config_t *config, const char *name, unsigned slots) {
     pt.name = name;
+    pt.slots = slots;
     zext_transport_t calls;
     memset(&calls, 0, sizeof calls);
     calls.struct_size = sizeof calls;
@@ -1142,13 +1286,16 @@ struct options {
     const char *samples;
     // Puts a second pub offers (-r); 0 for as fast as the session takes them.
     double rate;
+    // The links listen waits for before its second line (-k).
+    unsigned links;
 };
 
 static int usage(void) {
     fprintf(stderr,
-            "usage: perf_probe ping|pong|pub|sub -m MODE [-l ENDPOINT] [-e ENDPOINT] [-s SIZE] [-n PINGS]\n"
-            "                  [-w WARMUP_MS] [-o TIMEOUT_MS] [-t SECONDS] [-r RATE] [-b] [-d] [-M] [-T NAME]\n"
-            "                  [-H FILE]\n");
+            "usage: perf_probe ping|pong|pub|sub|listen|dial -m MODE [-l ENDPOINT] [-e ENDPOINT] [-s SIZE]\n"
+            "                  [-n PINGS] [-w WARMUP_MS] [-o TIMEOUT_MS] [-t SECONDS] [-r RATE] [-b] [-d] [-M]\n"
+            "                  [-T NAME] [-H FILE] [-k LINKS]\n"
+            "       perf_probe limit\n");
     return 2;
 }
 
@@ -1596,6 +1743,59 @@ static int run_sub(const z_loaned_session_t *session, const struct options *o) {
 }
 
 // ---------------------------------------------------------------------------------------------------------
+// listen and dial
+// ---------------------------------------------------------------------------------------------------------
+
+// What the process reserves of the host as listen's session holds `links` links (the header's listen line). 0,
+// or -1 when the host gave no figure.
+static int print_reserved(unsigned links) {
+    struct reserved now;
+    memset(&now, 0, sizeof now);
+    unsigned long long harness_vsz_kib = 0, harness_commit_kib = 0;
+    unsigned harness_threads = 0;
+#ifdef PERF_PROGRAM_TRANSPORT
+    harness_threads = pt_threads(&harness_vsz_kib, &harness_commit_kib);
+#endif
+    if (reserved_now(&now) != 0) {
+        printf("perf_probe listen: the host gave no figure of what the process reserves\n");
+        return -1;
+    }
+    printf("perf_probe listen links=%u vsz_kib=%llu commit_kib=%llu rss_kib=%llu harness_threads=%u "
+           "harness_vsz_kib=%llu harness_commit_kib=%llu",
+           links, now.vsz_kib, now.commit_kib, now.rss_kib, harness_threads, harness_vsz_kib, harness_commit_kib);
+    if (now.threads >= 0) printf(" threads=%d", now.threads);
+    printf("\n");
+    fflush(stdout);
+    return 0;
+}
+
+static int run_listen(const z_loaned_session_t *session, const struct options *o) {
+    if (print_reserved(0) != 0) return 1;
+    const uint64_t until = now_ns() + ((uint64_t)PEER_WAIT_MS + (uint64_t)LINK_WAIT_MS * o->links) * 1000000ULL;
+    int listed = peer_count(session);
+    while (!terminated && listed < (int)o->links && now_ns() < until) {
+        idle_ms(10);
+        listed = peer_count(session);
+    }
+    if (listed >= (int)o->links) {
+        if (print_reserved(o->links) != 0) return 1;
+    } else if (!terminated) {
+        printf("perf_probe listen reached=%d of=%u\n", listed, o->links);
+        fflush(stdout);
+    }
+    while (!terminated) idle_ms(10);
+    return 0;
+}
+
+static int run_dial(const z_loaned_session_t *session, const struct options *o) {
+    (void)o;
+    printf("perf_probe dial peers=%d\n", wait_for_peer(session) ? peer_count(session) : 0);
+    fflush(stdout);
+    while (!terminated) idle_ms(10);
+    return 0;
+}
+
+// ---------------------------------------------------------------------------------------------------------
 // pub
 // ---------------------------------------------------------------------------------------------------------
 
@@ -1746,12 +1946,12 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
 #endif
     if (argc < 2) return usage();
-    struct options o = {argv[1], 8, 20000, 3000, 100, 5, 0, 0, 0, NULL, NULL, 0.0};
+    struct options o = {argv[1], 8, 20000, 3000, 100, 5, 0, 0, 0, NULL, NULL, 0.0, 0};
     z_owned_config_t config;
     z_config_default(&config);
     int opt;
     // The role is the first word; the options follow it, read as a command line of their own.
-    while ((opt = getopt(argc - 1, argv + 1, "m:l:e:s:n:w:o:t:r:bdMT:H:")) != -1) {
+    while ((opt = getopt(argc - 1, argv + 1, "m:l:e:s:n:w:o:t:r:bdMT:H:k:")) != -1) {
         switch (opt) {
             case 'm':
                 zp_config_insert(z_config_loan_mut(&config), Z_CONFIG_MODE_KEY, optarg);
@@ -1795,13 +1995,26 @@ int main(int argc, char **argv) {
             case 'H':
                 o.samples = optarg;
                 break;
+            case 'k':
+                o.links = (unsigned)strtoul(optarg, NULL, 10);
+                break;
             default:
                 return usage();
         }
     }
     const int ping = strcmp(o.role, "ping") == 0, pong = strcmp(o.role, "pong") == 0;
     const int pub = strcmp(o.role, "pub") == 0, sub = strcmp(o.role, "sub") == 0;
-    if (!ping && !pong && !pub && !sub) return usage();
+    const int listen_role = strcmp(o.role, "listen") == 0, dial = strcmp(o.role, "dial") == 0;
+    if (strcmp(o.role, "limit") == 0) {
+        z_config_drop(z_config_move(&config));
+        printf("perf_probe limit links=%llu\n", PERF_LISTEN_LIMIT);
+        return 0;
+    }
+    if (!ping && !pong && !pub && !sub && !listen_role && !dial) return usage();
+    if (listen_role && o.links == 0) {
+        fprintf(stderr, "perf_probe: listen waits for -k LINKS links, at least one\n");
+        return 2;
+    }
     trace_role = o.role;
     atexit(trace_exit);
     if (o.rate < 0.0 || (o.rate > 0.0 && !pub)) {
@@ -1836,7 +2049,7 @@ int main(int argc, char **argv) {
 #endif
     if (o.transport_name != NULL) {
 #ifdef PERF_PROGRAM_TRANSPORT
-        if (pt_attach(&config, o.transport_name) != 0) {
+        if (pt_attach(&config, o.transport_name, listen_role ? PT_MAX_LINKS : PT_ROLE_LINKS) != 0) {
             printf("perf_probe %s: unable to attach the program's transport\n", o.role);
             return 1;
         }
@@ -1878,7 +2091,12 @@ int main(int argc, char **argv) {
     print_parts(loaned);
 #endif
     heap_watch();
-    int rc = ping ? run_ping(loaned, &o) : pong ? run_pong(loaned, &o) : pub ? run_pub(loaned, &o) : run_sub(loaned, &o);
+    int rc = ping          ? run_ping(loaned, &o)
+             : pong        ? run_pong(loaned, &o)
+             : pub         ? run_pub(loaned, &o)
+             : sub         ? run_sub(loaned, &o)
+             : listen_role ? run_listen(loaned, &o)
+                           : run_dial(loaned, &o);
     trace("role done");
     heap_mark();
 #ifndef _WIN32

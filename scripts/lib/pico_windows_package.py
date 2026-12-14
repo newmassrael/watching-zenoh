@@ -284,7 +284,8 @@ package asks of the system after a session opens through the slots of that DLL's
 table, held to import from every DLL of the package (`unnamed_libraries`), run in its two roles, and
 its families of the package's threading arm judged against their rows of
 `deploy/no_heap_ratchet.json` as Layer C1nh judges the Linux reading: the split form against the
-rows of the one library, its two DLLs in one count.
+rows of the one library, its two DLLs in one count. A family of a capability the package's build
+statement states off is no path of that package and is not asked (`families_the_build_lacks`).
 
 `--test ZIP --sanitizer address` runs the same programs compiled with MSVC's AddressSanitizer
 (`/fsanitize=address`, `program_args`), in each configuration, against the DLL as it ships, which
@@ -394,6 +395,7 @@ import ctypes
 import dataclasses
 import functools
 import hashlib
+import io
 import json
 import os
 import pathlib
@@ -669,10 +671,11 @@ THREAD_WORDS = {True: "multi-threaded", False: "single-threaded"}
 # same with it or without, and it is on for what a message costs, as `rest-puts` is, whose put on a
 # link at rest leaves in one step. Section 9.1 names each behaviour the release leaves out, and why.
 RELEASE_DOORS = (
-    "app-transport", "callbacks-refused", "capability-query", "clock-source", "config-document",
+    "advanced-lent-storage", "app-transport", "callbacks-refused", "capability-query", "clock-source", "config-document",
     "config-drive", "config-e2e", "config-limits", "config-policy", "conformance-digest",
     "declarations-synced-event", "device-requires",
-    "e2e-receiver", "e2e-sender", "e2e-sender-demux", "e2e-supervision", "encoding-parts",
+    "e2e-cell-expect", "e2e-receiver", "e2e-sender", "e2e-sender-demux", "e2e-supervision",
+    "encoding-parts",
     "entity-link-table", "entropy-source", "event-ring", "get-options", "get-to-peer", "instance-key",
     "key-set-closed", "key-wire-forms", "keyexpr-on-links", "link-event-cause", "link-facts",
     "link-history-gate", "link-peer", "link-report", "link-set-reads", "link-settings", "locality-check", "log-sink", "matching-links",
@@ -2473,7 +2476,8 @@ def stage_pico_headers(tree: pathlib.Path, include: pathlib.Path) -> None:
     @ `install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/include/zenoh-pico`), written under
     `include` from the source `tree`: `zenoh-pico.h` rendered from its template
     (`pico_version_header`) and every file under `include/zenoh-pico` but `config.h`, which the
-    install leaves out and the package writes for its own build. Made from the source and not by
+    install leaves out and the package writes for its own build; a header with a byte outside ASCII
+    is given the byte order mark (`cl_read_alike`), its bytes kept. Made from the source and not by
     building zenoh-pico: the headers are text the build only copies, and the build of the bindings
     beside it needs a C parser (libclang) a host that packages the DLL has no other use for."""
     source = tree / "include"
@@ -2483,11 +2487,11 @@ def stage_pico_headers(tree: pathlib.Path, include: pathlib.Path) -> None:
     version = (tree / "version.txt").read_text(encoding="utf-8").strip()
     header = pico_version_header(template.read_text(encoding="utf-8"), version)
     include.mkdir(parents=True, exist_ok=True)
-    (include / "zenoh-pico.h").write_text(header, encoding="utf-8", newline="\n")
+    (include / "zenoh-pico.h").write_bytes(cl_read_alike(header.encode("utf-8")))
     for src in sorted(p for p in (source / "zenoh-pico").rglob("*") if p.is_file()):
         rel = src.relative_to(source)
         if rel != pathlib.PurePath("zenoh-pico", "config.h"):
-            copy(src, include / rel)
+            (copy_header if src.suffix == ".h" else copy)(src, include / rel)
 
 
 def pick(files: list[str], suffix: str) -> pathlib.Path | None:
@@ -4120,10 +4124,9 @@ def resolve_profile_at(decl: dict, given: profile_input.Profile, extra: tuple[pa
     symbol, so a fragment that turns off what an earlier statement needs is refused until it, or a
     later one, withdraws that statement too. Nothing stated is dropped in silence."""
     profile, path = given.id, given.path
-    base = wz_config.preset_header(path.read_text(encoding="utf-8")).get("base")
-    if wz_config.BASE_ABI.get(base) != "pico":
-        raise Refusal(f"profile {profile} is built through the {wz_config.BASE_ABI.get(base)} ABI; "
-                      "this package is the pico ABI's")
+    refused = profile_input.abi_refusal(given, "pico")
+    if refused:
+        raise Refusal(refused)
     for fragment in extra:
         if not fragment.is_file():
             raise Refusal(f"`{fragment}` is no fragment to merge after the profile {profile} (no such file)")
@@ -4498,6 +4501,43 @@ def copy(src: pathlib.Path, dst: pathlib.Path) -> None:
     shutil.copyfile(src, dst)
 
 
+# cl reads a source file that does not open with the UTF-8 byte order mark in the code page of its
+# host, so a byte outside ASCII in a header a program includes is warning C4819 where that page
+# cannot map it, and an error in a build with /WX: every header a package ships is ASCII or opens
+# with the mark (`header_encoding_findings`).
+UTF8_BOM = b"\xef\xbb\xbf"
+
+
+def cl_read_alike(data: bytes) -> bytes:
+    """`data`, the bytes of a header of zenoh-pico's a package ships, as cl reads them alike in every
+    code page: unchanged where they are ASCII or open with the byte order mark (`UTF8_BOM`), and
+    the mark before them otherwise. wz's own headers are written in ASCII and are not given it."""
+    return data if data.isascii() or data.startswith(UTF8_BOM) else UTF8_BOM + data
+
+
+def copy_header(src: pathlib.Path, dst: pathlib.Path) -> None:
+    """Copy a header of zenoh-pico's as a package ships it: its bytes, with the byte order mark
+    before them where one is outside ASCII (`cl_read_alike`)."""
+    if not src.is_file():
+        raise Refusal(f"{src.relative_to(ROOT).as_posix() if src.is_relative_to(ROOT) else src.name} is missing")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_bytes(cl_read_alike(src.read_bytes()))
+
+
+def header_encoding_findings(include: pathlib.Path, stage: pathlib.Path) -> list[str]:
+    """Each header under `include` that cl would read in the code page of its host: one with a byte
+    outside ASCII that does not open with the byte order mark (`UTF8_BOM`), by its path under
+    `stage`."""
+    out = []
+    for path in sorted(include.rglob("*.h")):
+        data = path.read_bytes()
+        if not data.isascii() and not data.startswith(UTF8_BOM):
+            out.append(f"{path.relative_to(stage).as_posix()} holds a byte outside ASCII and does not open "
+                       "with the UTF-8 byte order mark: cl reads it in the host's code page, warning C4819 "
+                       "where that page cannot map it and an error under /WX")
+    return out
+
+
 def source_text(src: pathlib.Path) -> str:
     """A source of the tree that the package ships changed, as its bytes are: decoded as UTF-8 with
     its line ends kept. Python's text mode turns a CRLF into a LF, so a header read that way would
@@ -4539,14 +4579,17 @@ def shipped_text_findings(stage: pathlib.Path, rule: shipped_names.Rule, naming:
     """What the headers and the configuration documents of the package staged in `stage`
     (`SHIPPED_TEXT_DIRS`) hold that a shipped file must not: `rule`'s findings, which every
     shipped file is held to, and, read as text (`shipped_names.text_findings`), a directory of the
-    source tree and wz's header by its default name when the package ships it under another. The
-    core's names are read in every file of the finished package (`package_core_name_findings`)."""
+    source tree and wz's header by its default name when the package ships it under another, and a
+    header cl would read in its host's code page (`header_encoding_findings`). The core's names are
+    read in every file of the finished package (`package_core_name_findings`)."""
     absent = renamed_away(naming)
     out: list[str] = []
     for directory in SHIPPED_TEXT_DIRS:
         if (stage / directory).is_dir():
             out += shipped_names.path_findings(stage / directory, rule, stage)
             out += shipped_names.text_path_findings(stage / directory, stage, absent)
+    if (stage / "include").is_dir():
+        out += header_encoding_findings(stage / "include", stage)
     return out
 
 
@@ -4596,13 +4639,16 @@ def source_text_findings(stage: pathlib.Path, naming: Naming, licensing: Licensi
     tree and a default name the package does not ship under (`renamed_away`); and in every text the
     core writes for a package, zenoh-pico's headers apart (`UPSTREAM_TEXTS`), a word of the core's
     design (`shipped_names.design_word_path_findings`); and, in the usage and the release notes, a
-    pointer at a section of another document (`foreign_section_findings`)."""
+    pointer at a section of another document (`foreign_section_findings`); and a header cl would
+    read in its host's code page (`header_encoding_findings`)."""
     own = package_own_words((naming.library, naming.ext_library), naming.ext_header, naming.crate, licensing.own)
     out = shipped_names.core_name_path_findings(stage, own, stage)
     out += shipped_names.design_word_path_findings(stage, stage, UPSTREAM_TEXTS)
     for directory in SHIPPED_TEXT_DIRS:
         if (stage / directory).is_dir():
             out += shipped_names.text_path_findings(stage / directory, stage, renamed_away(naming))
+    if (stage / "include").is_dir():
+        out += header_encoding_findings(stage / "include", stage)
     for notes in ("README.md", "RELEASE-NOTES.md"):
         if (stage / notes).is_file():
             out += foreign_section_findings(notes, (stage / notes).read_text(encoding="utf-8"))
@@ -6371,7 +6417,8 @@ def no_heap_reading(vs: pathlib.Path, vcvars: str, package: pathlib.Path, tmp: p
     then `NO_HEAP_PROGRAM` compiled against the package, held to import from every library of it
     (`unnamed_libraries`), so the one count of its process is of them all, and run in its two
     roles, each appending its family's line to a reading, and the families of the package's
-    threading arm judged against their rows (`no_heap_ratchet_gate`, `--check --arm`), a row not
+    threading arm judged against their rows (`no_heap_ratchet_gate`, `--check --arm`), a family the
+    package is built without the capability of left out (`families_the_build_lacks`), a row not
     filled yet failing as NOT-MEASURED fails Layer C1nh. A form of two libraries is judged against
     the rows of the one library: what the two ask together is held to what the one may. The program
     includes wz's header by the name `header` the package gives it, as the check program does."""
@@ -6409,11 +6456,57 @@ def no_heap_reading(vs: pathlib.Path, vcvars: str, package: pathlib.Path, tmp: p
     text = reading.read_text(encoding="utf-8", errors="replace") if reading.is_file() else ""
     only = no_heap_ratchet_gate.program_arm_families(NO_HEAP_PROGRAM.read_text(encoding="utf-8"), multi)
     table = (ROOT / no_heap_ratchet_gate.TABLE).read_text(encoding="utf-8")
-    status = no_heap_ratchet_gate.check(text, table, None, only)
+    status, lacked, judged = no_heap_verdict(text, table, only, statement)
+    for family, capability in sorted(lacked.items()):
+        say(f"{said}: {family}: not asked, the package is built without {capability}")
+    for line in judged:
+        say(f"{said}: {line.strip()}")
     say(f"{said}: {'PASS' if status == 0 else 'FAIL'}")
     if status != 0:
         no_heap_sites(exe, env, work, said)
     return 0 if status == 0 else 1
+
+
+def families_the_build_lacks(reading: str, table: str, only: set[str], statement: object) -> dict[str, str]:
+    """The families of `only` that `reading` prints not-built and the build has no capability for,
+    each with that capability: one the ratchet `table` says the family measures
+    (`no_heap_ratchet_gate.load_capabilities`) and the package's build `statement` states off. Such
+    a family is none of the package's paths, whatever profile it is built from; one printed not-built
+    of a build that has every capability it measures is not here, so it fails as not measured."""
+    found, _ = no_heap_ratchet_gate.parse_reading(reading)
+    rows = no_heap_ratchet_gate.load_capabilities(table)
+    out: dict[str, str] = {}
+    for family in sorted(only):
+        if family not in found or found[family].built:
+            continue
+        for capability in sorted(cid for cid, row in rows.items() if family in row.families):
+            if not statement_capability(statement, capability):
+                out[family] = capability
+                break
+    return out
+
+
+def no_heap_verdict(reading: str, table: str, only: set[str],
+                    statement: object) -> tuple[int, dict[str, str], list[str]]:
+    """The no-heap ratchet's status of `reading` (`no_heap_ratchet_gate.check`: 0 held, 1 failed, 3
+    not measured), judged against the rows of `only` less the families the build lacks
+    (`families_the_build_lacks`, returned), and every line the gate printed, in the order printed:
+    its outcome for each family, a failed one's reason among them, and its summary. The gate writes a
+    failed family's line to stderr and the rest to stdout; both are taken here, so the caller says
+    each in the one log and summary of the job."""
+    lacked = families_the_build_lacks(reading, table, only, statement)
+    printed = io.StringIO()
+    with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
+        status = no_heap_ratchet_gate.check(without_families(reading, set(lacked)), table, None,
+                                            only - set(lacked))
+    return status, lacked, printed.getvalue().splitlines()
+
+
+def without_families(reading: str, families: set[str]) -> str:
+    """`reading` less the lines of `families`."""
+    return "".join(line for line in reading.splitlines(keepends=True)
+                   if line.split()[:1] != [no_heap_ratchet_gate.PREFIX] or line.split()[1:2] == []
+                   or line.split()[1] not in families)
 
 
 # What `NO_HEAP_PROGRAM` prints of each allocation it counted when `WZ_NO_HEAP_SITES` asks.
@@ -7400,21 +7493,45 @@ def selftest() -> int:
         (tree / "version.txt").write_text("1.10.2\n", encoding="utf-8")
         (tree / "include" / "zenoh-pico.h.in").write_text(template, encoding="utf-8")
         (tree / "include" / "zenoh-pico" / "api" / "types.h").write_bytes(b"types\r\n")
+        author = "/* \u0141 */\r\n".encode("utf-8")
+        (tree / "include" / "zenoh-pico" / "api" / "author.h").write_bytes(author)
+        (tree / "include" / "zenoh-pico" / "notes.md").write_bytes(author)
         (tree / "include" / "zenoh-pico" / "config.h.in").write_bytes(b"in")
         (tree / "include" / "zenoh-pico" / "config.h").write_bytes(b"a configured copy")
         stage_pico_headers(tree, include)
         expect("the staged headers are the install's: the rendered zenoh-pico.h, every file under "
                "zenoh-pico byte for byte, and no config.h",
                sorted(p.relative_to(include).as_posix() for p in include.rglob("*") if p.is_file())
-               == ["zenoh-pico.h", "zenoh-pico/api/types.h", "zenoh-pico/config.h.in"]
+               == ["zenoh-pico.h", "zenoh-pico/api/author.h", "zenoh-pico/api/types.h", "zenoh-pico/config.h.in",
+                   "zenoh-pico/notes.md"]
                and "#define ZENOH_PICO_MINOR 10" in (include / "zenoh-pico.h").read_text(encoding="utf-8")
                and (include / "zenoh-pico" / "api" / "types.h").read_bytes() == b"types\r\n")
+        expect("a header with a byte outside ASCII is staged with the UTF-8 byte order mark before its "
+               "bytes, which are kept, and a file that is no header is staged as it is",
+               (include / "zenoh-pico" / "api" / "author.h").read_bytes() == UTF8_BOM + author
+               and (include / "zenoh-pico" / "notes.md").read_bytes() == author)
+        expect("the staged headers are read alike in every code page", header_encoding_findings(include, include) == [])
         (tree / "version.txt").unlink()
         try:
             stage_pico_headers(tree, pathlib.Path(tmp) / "again")
             expect("a tree with no version.txt is refused", False)
         except Refusal:
             pass
+    with tempfile.TemporaryDirectory() as tmp:
+        stage = pathlib.Path(tmp)
+        (stage / "include" / "zext").mkdir(parents=True)
+        outside = "/* \u0142 \u017c */\n".encode("utf-8")
+        (stage / "include" / "plain.h").write_bytes(b"/* plain */\n")
+        (stage / "include" / "marked.h").write_bytes(UTF8_BOM + outside)
+        (stage / "include" / "zext" / "unmarked.h").write_bytes(outside)
+        (stage / "include" / "notes.md").write_bytes(outside)
+        found = header_encoding_findings(stage / "include", stage)
+        expect(f"a header with a byte outside ASCII and no byte order mark is a finding by its path, an "
+               f"ASCII one, a marked one and a file that is no header none ({found})",
+               len(found) == 1 and found[0].startswith("include/zext/unmarked.h ") and "C4819" in found[0])
+        expect("the byte order mark goes before a header outside ASCII alone, once",
+               cl_read_alike(outside) == UTF8_BOM + outside and cl_read_alike(b"ascii") == b"ascii"
+               and cl_read_alike(UTF8_BOM + outside) == UTF8_BOM + outside)
     # zenoh-pico commits the header its CMake writes, so the vendored copy is a reading of what CMake
     # makes of its template: the rendering is held to it where the submodule is checked out.
     vendored = PICO_TREE / "include" / "zenoh-pico.h"
@@ -8885,6 +9002,54 @@ def selftest() -> int:
            held_lists == {"counted": COUNTED_ALLOCATORS, "uncounted": UNCOUNTED_ALLOCATORS,
                           "resolvers": DYNAMIC_RESOLVERS})
 
+    # A package of any profile is asked the families it has: the log's where its build carries a sink.
+    ratchet_table = (ROOT / no_heap_ratchet_gate.TABLE).read_text(encoding="utf-8")
+    single_families = no_heap_ratchet_gate.program_arm_families(no_heap_source, False)
+    log_family = "nostd-log-subscriber"
+    zeros = "".join(f"no-heap: {family} allocs=0 bytes=0 rounds=50 windows=1 max_allocs=0 grown=0\n"
+                    for family in sorted(single_families - {log_family}))
+    no_log_line = f"no-heap: {log_family} not-built\n"
+    silent, logging = built_statement(["query"]), built_statement(["query", "log-sink"])
+    expect("the log's family of a package built without log-sink is not asked of it, and no other is left out",
+           log_family in single_families
+           and families_the_build_lacks(zeros + no_log_line, ratchet_table, single_families, silent)
+           == {log_family: "log-sink"}
+           and without_families(zeros + no_log_line, {log_family}) == zeros
+           and without_families(zeros + no_log_line, set()) == zeros + no_log_line)
+    expect("a family printed not-built of a build that has its capability, or of none it lacks, is still asked",
+           families_the_build_lacks(zeros + no_log_line, ratchet_table, single_families, logging) == {}
+           and families_the_build_lacks("no-heap: nostd-put not-built\n", ratchet_table, single_families, silent) == {}
+           and families_the_build_lacks(zeros, ratchet_table, single_families, silent) == {})
+    # A package's reading as a single-threaded package without log-sink printed it: its subscriber's
+    # and put's families held at 0, its log's not built. Judged as the package judges it, it holds;
+    # the same reading of a build with log-sink is the NOT-MEASURED the package failed on before.
+    st_reading = ("no-heap: nostd-subscriber allocs=0 bytes=0 rounds=150 windows=1 max_allocs=0 grown=0\n"
+                  "no-heap: nostd-put allocs=0 bytes=0 rounds=100 windows=1 max_allocs=0 grown=0\n"
+                  f"no-heap: {log_family} not-built\n")
+    st_held = no_heap_verdict(st_reading, ratchet_table, single_families, silent)
+    st_unmeasured = no_heap_verdict(st_reading, ratchet_table, single_families, logging)
+    expect("a reading with the log's family not built and every other held holds for a build without log-sink",
+           st_held[:2] == (0, {log_family: "log-sink"})
+           and st_held[2][-1].strip().startswith("no-heap-ratchet: PASS, 2 family(ies): 2 held, 0 failed, 0 not"))
+    expect("the same reading of a build with log-sink is not measured, its log's family named",
+           st_unmeasured[:2] == (3, {})
+           and st_unmeasured[2][-1].strip().startswith(
+               "no-heap-ratchet: NOT-MEASURED, 3 family(ies): 2 held, 0 failed, 1 not measured")
+           and any(line.strip().startswith(f"no-heap-ratchet NOT-MEASURED {log_family}:") for line in st_unmeasured[2]))
+    # A failed family's reason is among the lines the package says, before the summary.
+    multi_families = no_heap_ratchet_gate.program_arm_families(no_heap_source, True)
+    mt_reading = ("no-heap: nostd-mt-subscriber allocs=2 bytes=64 rounds=150 windows=1 max_allocs=2 grown=0\n"
+                  "no-heap: nostd-mt-put allocs=0 bytes=0 rounds=100 windows=1 max_allocs=0 grown=0\n"
+                  "no-heap: nostd-mt-log-subscriber not-built\n")
+    mt_status, mt_lacked, mt_lines = no_heap_verdict(mt_reading, ratchet_table, multi_families, silent)
+    mt_reasons = [at for at, line in enumerate(mt_lines)
+                  if line.strip().startswith("no-heap-ratchet FAIL nostd-mt-subscriber: ")]
+    expect("a family that allocated fails with its own reason line, said before the summary",
+           (mt_status, mt_lacked) == (1, {"nostd-mt-log-subscriber": "log-sink"})
+           and len(mt_reasons) == 1 and mt_reasons[0] < len(mt_lines) - 1
+           and "2 allocation(s) of 64 byte(s)" in mt_lines[mt_reasons[0]]
+           and mt_lines[-1].strip().startswith("no-heap-ratchet: FAIL, 2 family(ies): 1 held, 1 failed"))
+
     def pe_exported(*names: str) -> list[str]:
         """The exports of a DLL that exports `names`, as `pe_exports` reads them back."""
         return pe_exports(pe_with_tables([], list(names)))
@@ -9804,6 +9969,8 @@ def selftest() -> int:
         # on Windows, is stated by its own macro and read back.
         for arch in ARCHES:
             shipped_header = package_header(twin_decl, release_features, release_plan["env"], arch)
+            expect(f"the {arch} package's config.h is ASCII, which cl reads alike in every code page",
+                   shipped_header.isascii())
             off = wz_config.absent_switches(
                 twin_decl, wz_config.platform_of_triple(twin_decl, ARCHES[arch][0]))
             expect(f"the {arch} package's config.h states 0 each switch zenoh-pico's Windows port has "

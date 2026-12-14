@@ -1243,8 +1243,16 @@ mod stalled_link {
     #[cfg(feature = "listen")]
     const SECOND_AT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)), 7447);
     /// The most blocking publishes made before one holds the session waiting: the stream takes the
-    /// first's frame or owes it, and the one after it asks for room.
+    /// first's frame or owes it, and the one after it asks for room, where the link is lent one
+    /// batch of the session's tables.
+    #[cfg(not(wz_link_pipeline))]
     const FILL_AT_MOST: usize = 4;
+    /// The most blocking publishes made before one holds the session waiting where a link's buffers
+    /// are its pipeline's (`link-pipeline`): the link takes frames into its loose records and the
+    /// blocks of its lane, at most `TxQueueShape::MAX_SIZE` of them, before a send asks for room.
+    #[cfg(wz_link_pipeline)]
+    const FILL_AT_MOST: usize =
+        wz_session_core::tx_ring::RING_RECORDS + wz_session_core::link::TxQueueShape::MAX_SIZE + 2;
 
     fn publish(congestion: CongestionControl) -> PublishOptions<'static> {
         PublishOptions::put()
@@ -1677,7 +1685,18 @@ mod stalled_link {
 
         /// The puts [`a_retried_publish_offers_again_only_the_face_that_had_no_room`] makes, one
         /// payload each.
-        static FILLS: [&[u8]; FILL_AT_MOST] = [b"fill-0", b"fill-1", b"fill-2", b"fill-3"];
+        static FILLS: [[u8; 6]; FILL_AT_MOST] = fills();
+
+        /// [`FILLS`]: `fill-` and a letter of its own each.
+        const fn fills() -> [[u8; 6]; FILL_AT_MOST] {
+            let mut all = [*b"fill-a"; FILL_AT_MOST];
+            let mut at = 0;
+            while at < FILL_AT_MOST {
+                all[at][5] = b'a' + at as u8;
+                at += 1;
+            }
+            all
+        }
 
         /// A retried publish on two faces, the link of one taking nothing more, is carried out on
         /// each face apart, as upstream's router sends each face its own push and judges a face's
@@ -1705,7 +1724,7 @@ mod stalled_link {
                 sim.rest(&publisher);
                 sim.withhold_room(STAND_IN_AT);
                 let mut paused = Vec::new();
-                for payload in FILLS {
+                for payload in &FILLS {
                     let (answer, pauses) = put(&publisher, payload);
                     assert!(answer.is_ok(), "a retried publish failed: {answer:?}");
                     paused.push(pauses);

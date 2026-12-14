@@ -67,6 +67,7 @@
 //! given: the same values a program would hand those pieces by hand, read from the catalog.
 
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use wz_app_schema::catalog_plan::{read_catalog, CatalogJudge, CatalogPlan, ProtectionRefusal};
@@ -333,15 +334,44 @@ impl Catalog {
         Ok((message, node))
     }
 
-    /// The protection of `message` as `node` sends or receives it: the profile and the values.
-    fn protected(&self, message: &Message, node: &Node) -> Result<(Profile, Values), HandleError> {
+    /// The profile `message` is protected under, read: a node that both sends and receives the
+    /// message makes both ends from this one reading ([`Self::sender_under`],
+    /// [`Self::receiver_under`]).
+    pub fn protection_profile(&self, message: usize) -> Result<Arc<Profile>, HandleError> {
+        let entry = self
+            .messages()
+            .get(message)
+            .ok_or(HandleError::NoSuchMessage)?;
+        self.profile_of(entry)
+    }
+
+    /// The profile `message` is protected under, read.
+    fn profile_of(&self, message: &Message) -> Result<Arc<Profile>, HandleError> {
         let protection = message
             .protection
             .as_ref()
             .ok_or(HandleError::Unprotected)?;
-        let profile = self
-            .e2e_profile(protection.profile)
-            .map_err(HandleError::Document)?;
+        self.e2e_profile(protection.profile)
+            .map(Arc::new)
+            .map_err(HandleError::Document)
+    }
+
+    /// The protection of `message` as `node` sends or receives it: the profile, `read` when the
+    /// caller read it already, and the values.
+    fn protected(
+        &self,
+        message: &Message,
+        node: &Node,
+        read: Option<&Arc<Profile>>,
+    ) -> Result<(Arc<Profile>, Values), HandleError> {
+        let protection = message
+            .protection
+            .as_ref()
+            .ok_or(HandleError::Unprotected)?;
+        let profile = match read {
+            Some(profile) => Arc::clone(profile),
+            None => self.profile_of(message)?,
+        };
         let values = values_for(&protection.values, node).map_err(HandleError::Document)?;
         Ok((profile, values))
     }
@@ -353,11 +383,35 @@ impl Catalog {
         node: usize,
         options: SenderOptions,
     ) -> Result<StreamSender, HandleError> {
+        self.make_sender(message, node, options, None)
+    }
+
+    /// [`Self::sender`] under `profile`, the message's profile as [`Self::protection_profile`]
+    /// read it, which the sender shares rather than reading it again.
+    pub fn sender_under(
+        &self,
+        profile: &Arc<Profile>,
+        message: usize,
+        node: usize,
+        options: SenderOptions,
+    ) -> Result<StreamSender, HandleError> {
+        self.make_sender(message, node, options, Some(profile))
+    }
+
+    // Out of line: the two ways of asking for a sender are one body.
+    #[inline(never)]
+    fn make_sender(
+        &self,
+        message: usize,
+        node: usize,
+        options: SenderOptions,
+        read: Option<&Arc<Profile>>,
+    ) -> Result<StreamSender, HandleError> {
         let (entry, of) = self.entry(message, node)?;
         if !entry.publishers.contains(&node) {
             return Err(HandleError::NotPublisher);
         }
-        let (profile, values) = self.protected(entry, of)?;
+        let (profile, values) = self.protected(entry, of, read)?;
         StreamSender::new(profile, values, options).map_err(HandleError::Sender)
     }
 
@@ -369,11 +423,36 @@ impl Catalog {
         node: usize,
         slot_limit: usize,
     ) -> Result<Receiver, HandleError> {
+        self.make_receiver(message, node, slot_limit, None)
+    }
+
+    /// [`Self::receiver`] under `profile`, the message's profile as
+    /// [`Self::protection_profile`] read it, which the receiver shares rather than reading it
+    /// again.
+    pub fn receiver_under(
+        &self,
+        profile: &Arc<Profile>,
+        message: usize,
+        node: usize,
+        slot_limit: usize,
+    ) -> Result<Receiver, HandleError> {
+        self.make_receiver(message, node, slot_limit, Some(profile))
+    }
+
+    // Out of line: the two ways of asking for a receiver are one body.
+    #[inline(never)]
+    fn make_receiver(
+        &self,
+        message: usize,
+        node: usize,
+        slot_limit: usize,
+        read: Option<&Arc<Profile>>,
+    ) -> Result<Receiver, HandleError> {
         let (entry, of) = self.entry(message, node)?;
         if !entry.subscribers.contains(&node) {
             return Err(HandleError::NotSubscriber);
         }
-        let (profile, values) = self.protected(entry, of)?;
+        let (profile, values) = self.protected(entry, of, read)?;
         Receiver::new(profile, &values, keying(entry), None, slot_limit)
             .map_err(HandleError::Receiver)
     }

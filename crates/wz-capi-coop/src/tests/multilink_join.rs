@@ -820,8 +820,16 @@ fn a_face_a_refused_get_takes_out_of_the_view_tells_its_joined_link_went_first()
     /// How long the dialler's blocking get waits for its link's room, in microseconds.
     const WAIT_US: u64 = 100_000;
     /// The most gets made into the full links before one is refused: the stream takes the first
-    /// leg's frame or owes it, and a leg after it asks for room it does not find.
+    /// leg's frame or owes it, and a leg after it asks for room it does not find, where the link is
+    /// lent one batch of the session's tables.
+    #[cfg(not(wz_link_pipeline))]
     const GETS_AT_MOST: usize = 4;
+    /// The most gets made into the full links before one is refused where a link's buffers are its
+    /// pipeline's (`link-pipeline`): the link takes frames into its loose records and the blocks of
+    /// its lane, at most `TxQueueShape::MAX_SIZE` of them, before a leg asks for room.
+    #[cfg(wz_link_pipeline)]
+    const GETS_AT_MOST: usize =
+        wz_session_core::tx_ring::RING_RECORDS + wz_session_core::link::TxQueueShape::MAX_SIZE + 2;
 
     each_seed(|seed| {
         let sim = Sim::new(seed);

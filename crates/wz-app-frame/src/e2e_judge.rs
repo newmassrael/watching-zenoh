@@ -40,6 +40,11 @@
 //!      ([`CounterRules::out_of_range_moves_baseline`]): then a step out of
 //!      range moves nothing, as a repetition does.
 //!
+//!    A counter the profile does not judge ([`CounterRules::judged`]) is no
+//!    error at any step, 0 included: the baseline and the instant move to
+//!    every frame whose CRC is fine, so the stream keeps the last counter it
+//!    received and a caller can still ask the step from it.
+//!
 //!    The step and what it is are two SCE algorithm documents
 //!    (`sources/algorithms/e2e_counter_step.scxml` and
 //!    `e2e_counter_verdict.scxml`), generated into `out/wz-app-frame/` and
@@ -441,8 +446,12 @@ impl Judge {
     }
 
     /// What the counter alone says about a frame whose CRC matched: the step
-    /// from the baseline, judged. It moves nothing.
+    /// from the baseline, judged, or nothing for a counter that is not judged.
+    /// It moves nothing.
     fn counter_step(&self, counter: u64) -> CounterReason {
+        if !self.rules.judged {
+            return CounterReason::None;
+        }
         match self.step_from_baseline(counter) {
             None => CounterReason::None,
             Some(step) => match generated::e2e_counter_verdict(step, self.config.max_gap) {
@@ -1247,6 +1256,7 @@ mod tests {
             },
             CounterRules {
                 out_of_range_moves_baseline: false,
+                ..CounterRules::default()
             },
         );
         rx(&mut j, true, 100, 0);
@@ -1267,5 +1277,41 @@ mod tests {
         rx(&mut j, true, 100, 0);
         rx(&mut j, true, 100 + GAP + 1, 10);
         assert_eq!(j.baseline(), Some(100 + GAP + 1));
+    }
+
+    /// A counter that is not judged is no error at any step, the same counter again and a step
+    /// above the gap included, and every frame whose CRC is fine becomes the baseline and the
+    /// last valid instant; a CRC error still moves nothing. Turned red by a judge that reads the
+    /// step of such a counter, or keeps the baseline of a repeated one.
+    #[test]
+    fn a_counter_that_is_not_judged_is_kept_and_never_an_error() {
+        let mut j = Judge::with_rules(
+            JudgeConfig {
+                counter_bytes: 2,
+                max_gap: GAP,
+                timeout_ms: JudgeConfig::NO_TIMEOUT,
+            },
+            CounterRules {
+                judged: false,
+                ..CounterRules::default()
+            },
+        );
+        assert_eq!(rx(&mut j, true, 100, 0), fine());
+        assert_eq!(rx(&mut j, true, 100, 10), fine(), "the same counter again");
+        assert_eq!((j.baseline(), j.last_valid_ms()), (Some(100), Some(10)));
+        assert_eq!(j.step_from_baseline(100 + GAP + 1), Some(GAP + 1));
+        assert_eq!(
+            rx(&mut j, true, 100 + GAP + 1, 20),
+            fine(),
+            "a step above the gap"
+        );
+        assert_eq!(rx(&mut j, true, 3, 30), fine(), "a step back");
+        assert_eq!(j.baseline(), Some(3));
+        let crc = rx(&mut j, false, 4, 40);
+        assert!(crc.crc_error && !crc.counter_error);
+        assert_eq!((j.baseline(), j.last_valid_ms()), (Some(3), Some(30)));
+        let v = j.receive_without_clock(true, 3).expect("the counter fits");
+        assert_eq!(v.counter_reason, CounterReason::None);
+        assert_eq!(j.baseline(), Some(3));
     }
 }

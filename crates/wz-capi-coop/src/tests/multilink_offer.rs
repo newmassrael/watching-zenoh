@@ -71,3 +71,44 @@ fn the_handshake_carries_the_key_only_where_its_end_holds_more_links() {
     assert_eq!(listener_syn, syn, "a client that holds one offers none");
     assert_eq!(listener_ack, ack, "nor is it answered with a key");
 }
+
+/// Two sessions of the widest zids the protocol admits, each holding more than one link, reach each
+/// other: the listener's cookie, its state with the client's key, is no longer than a session of
+/// fixed storage keeps of one (`HANDSHAKE_COOKIE_BYTES`), so the client echoes it whole and the
+/// listener admits it. Turned red, in the C library's form (`c-library-form`, whose sessions keep
+/// their storage fixed), by a cookie that pads the peer's region name to its longest, past that
+/// bound, which the client refuses and so ends the handshake. Run under each seed of `SEEDS`.
+#[test]
+fn sessions_of_the_widest_zids_that_each_hold_more_links_reach_each_other() {
+    use std::net::{IpAddr, Ipv4Addr};
+    use wz_session_core::session_init_params::SessionZid;
+    use wz_session_core::WhatAmI;
+
+    use super::sim::{each_seed, Sim, SESSION_HOST};
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let listening = sim.open_ip_on(
+            SESSION_HOST,
+            CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: Some(SessionZid::from([0xa1; 16])),
+                listen: vec![format!("tcp/{SESSION_HOST}:0")],
+                ..holding(2)
+            },
+        );
+        let endpoint = listening.listening().pop().expect("one port is bound");
+        let listener = sim.hand(listening);
+        let client = sim.hand(sim.open_ip_on(
+            IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)),
+            CoopConfig {
+                endpoints: vec![endpoint],
+                zid: Some(SessionZid::from([0xc1; 16])),
+                ..holding(2)
+            },
+        ));
+        sim.turns_until("each end to hold the other's face", || {
+            listener.faces_up() == 1 && client.faces_up() == 1
+        });
+    });
+}

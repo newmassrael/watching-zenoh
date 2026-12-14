@@ -19,6 +19,9 @@
 //! and the queue of what it stages to hand on, in the program's memory, sized for the subscriber's
 //! own wait, with the same choice of what a full ring does with a new sample.
 //!
+//! The doors that take lent bytes are the `advanced-lent-storage` capability's, off by default as
+//! zenoh-pico has no such door; the clock door is `advanced`'s.
+//!
 //! A program lends the bytes in the `storage` bundle of the options it hands the door (rule N1 of
 //! `docs/design/zext-conventions.md`); null bytes lend none, and the door is then zenoh-pico's.
 //! Lent bytes are the library's from the door's call until their release runs, once, on every
@@ -28,32 +31,43 @@
 
 use core::ffi::c_void;
 
+#[cfg(feature = "advanced-lent-storage")]
 use crate::lent::{GiveBack, Lent};
+#[cfg(feature = "advanced-lent-storage")]
 use wz_ext_pubsub::advanced_cache::{lent_span_bytes, Overflow};
+#[cfg(feature = "advanced-lent-storage")]
 use wz_ext_pubsub::advanced_subscriber::hold_back_bytes;
 
-use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
+use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
+#[cfg(feature = "advanced-lent-storage")]
+use crate::result::{Z_EINVAL, Z_ERR_SYSTEM_OUT_OF_MEMORY};
 
 /// What gives lent bytes back: called once with the bytes the program lent and its context
 /// (rule C1: the context last).
+#[cfg(feature = "advanced-lent-storage")]
 #[allow(non_camel_case_types)]
 pub type zext_history_release_fn = unsafe extern "C" fn(bytes: *mut c_void, context: *mut c_void);
 
 /// What a full history does with a new sample.
+#[cfg(feature = "advanced-lent-storage")]
 #[allow(non_camel_case_types)]
 pub type zext_history_overflow_t = u8;
 
 /// A full cache lets its oldest samples go for a new one, as a cache in the session's memory does.
+#[cfg(feature = "advanced-lent-storage")]
 pub const ZEXT_HISTORY_EVICT_OLDEST: zext_history_overflow_t = 0;
 /// A full cache refuses a new sample before it is sent (`Z_ERR_SYSTEM_OUT_OF_MEMORY`), keeping
 /// every sample it holds.
+#[cfg(feature = "advanced-lent-storage")]
 pub const ZEXT_HISTORY_REFUSE_NEW: zext_history_overflow_t = 1;
 
 /// What the library may read lent bytes on: their first byte's address is a multiple of this.
+#[cfg(feature = "advanced-lent-storage")]
 pub const ZEXT_HISTORY_STORAGE_ALIGN: usize = 8;
 
 /// Bytes a program lends a history, and how they come back: a bundle of the advanced options
 /// (rule N1), with no `struct_size` of its own. Null `bytes` lends nothing.
+#[cfg(feature = "advanced-lent-storage")]
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct zext_history_storage_t {
@@ -71,6 +85,7 @@ pub struct zext_history_storage_t {
     pub reserved: [u8; 7],
 }
 
+#[cfg(feature = "advanced-lent-storage")]
 impl zext_history_storage_t {
     /// No lent bytes: the history keeps its samples where zenoh-pico's doors keep them.
     pub const NONE: Self = Self {
@@ -85,6 +100,7 @@ impl zext_history_storage_t {
 
 /// What `zext_declare_advanced_publisher` adds to `ze_declare_advanced_publisher`, sized by the
 /// program (`crate::sized_in`).
+#[cfg(feature = "advanced-lent-storage")]
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct zext_advanced_publisher_options_t {
@@ -106,6 +122,7 @@ pub struct zext_advanced_publisher_options_t {
 
 /// What `zext_declare_advanced_subscriber` adds to `ze_declare_advanced_subscriber`, sized by
 /// the program (`crate::sized_in`).
+#[cfg(feature = "advanced-lent-storage")]
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct zext_advanced_subscriber_options_t {
@@ -124,6 +141,7 @@ pub struct zext_advanced_subscriber_options_t {
     pub reserved_link_history: [u8; 7],
 }
 
+#[cfg(feature = "advanced-lent-storage")]
 impl zext_advanced_publisher_options_t {
     /// No lent bytes and no link gated, in a struct of this build's size.
     pub const DEFAULT: Self = Self {
@@ -136,6 +154,7 @@ impl zext_advanced_publisher_options_t {
     };
 }
 
+#[cfg(feature = "advanced-lent-storage")]
 impl zext_advanced_subscriber_options_t {
     /// No lent bytes and no link gated, in a struct of this build's size.
     pub const DEFAULT: Self = Self {
@@ -150,6 +169,7 @@ impl zext_advanced_subscriber_options_t {
 
 // The C header's layout, with no padding, on every target: a word of W bytes, 8 or 4. The
 // bundle's tail is 8 bytes on both, so its size is a whole number of words on both.
+#[cfg(feature = "advanced-lent-storage")]
 const _: () = {
     use core::mem::{align_of, offset_of, size_of};
     const W: usize = size_of::<usize>();
@@ -185,6 +205,7 @@ const _: () = {
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are no lent bytes and no link
 // gated. A program built before the gate ends its struct where `link_history_ms` begins, and asks
 // none.
+#[cfg(feature = "advanced-lent-storage")]
 unsafe impl crate::sized_in::SizedIn for zext_advanced_publisher_options_t {
     #[cfg(feature = "link-history-gate")]
     const BASE: usize = core::mem::offset_of!(Self, link_history_ms);
@@ -194,6 +215,7 @@ unsafe impl crate::sized_in::SizedIn for zext_advanced_publisher_options_t {
 
 // SAFETY: as above; a zero `link_history` gates no link. A program built before the gate ends its
 // struct where `link_history` begins, and asks none.
+#[cfg(feature = "advanced-lent-storage")]
 unsafe impl crate::sized_in::SizedIn for zext_advanced_subscriber_options_t {
     #[cfg(feature = "link-history-gate")]
     const BASE: usize = core::mem::offset_of!(Self, link_history);
@@ -202,6 +224,7 @@ unsafe impl crate::sized_in::SizedIn for zext_advanced_subscriber_options_t {
 }
 
 /// Bytes a program lent, read from its storage bundle and checked, and what gives them back.
+#[cfg(feature = "advanced-lent-storage")]
 pub(crate) struct HistoryStorage {
     pub(crate) lent: Lent<'static>,
     pub(crate) overflow: Overflow,
@@ -218,6 +241,7 @@ pub(crate) struct HistoryStorage {
 /// A non-null `storage.bytes` is writable for `len` bytes and left to the library until its
 /// release runs.
 // Out of line: the publisher's door and the subscriber's read their storage by this one body.
+#[cfg(feature = "advanced-lent-storage")]
 #[inline(never)]
 pub(crate) unsafe fn take(
     storage: &zext_history_storage_t,
@@ -263,6 +287,7 @@ pub(crate) unsafe fn take(
 /// # Safety
 /// `ext` is null or holds its `struct_size` readable bytes; lent bytes as [`take`]'s.
 // A build with the gate reads both doors' options with their gate members beside the storage.
+#[cfg(feature = "advanced-lent-storage")]
 #[cfg(any(not(feature = "link-history-gate"), test))]
 unsafe fn lent_by<T: crate::sized_in::SizedIn>(
     ext: *const T,
@@ -282,6 +307,7 @@ unsafe fn lent_by<T: crate::sized_in::SizedIn>(
 ///
 /// # Safety
 /// `out` is null or writable.
+#[cfg(feature = "advanced-lent-storage")]
 unsafe fn size_into(out: *mut usize, size: Option<usize>) -> ZResult {
     if out.is_null() {
         return Z_ERR_NULL;
@@ -293,6 +319,7 @@ unsafe fn size_into(out: *mut usize, size: Option<usize>) -> ZResult {
 }
 
 /// The defaults [`zext_advanced_publisher_options_default`] writes.
+#[cfg(feature = "advanced-lent-storage")]
 static ADVANCED_PUBLISHER_DEFAULTS: crate::option_defaults::Defaults =
     crate::option_defaults::Defaults::sized::<zext_advanced_publisher_options_t>(
         crate::option_defaults::image!(&[
@@ -305,6 +332,7 @@ static ADVANCED_PUBLISHER_DEFAULTS: crate::option_defaults::Defaults =
 ///
 /// # Safety
 /// `options` is null or holds `struct_size` writable bytes.
+#[cfg(feature = "advanced-lent-storage")]
 #[no_mangle]
 pub unsafe extern "C" fn zext_advanced_publisher_options_default(
     options: *mut zext_advanced_publisher_options_t,
@@ -314,6 +342,7 @@ pub unsafe extern "C" fn zext_advanced_publisher_options_default(
 }
 
 /// The defaults [`zext_advanced_subscriber_options_default`] writes.
+#[cfg(feature = "advanced-lent-storage")]
 static ADVANCED_SUBSCRIBER_DEFAULTS: crate::option_defaults::Defaults =
     crate::option_defaults::Defaults::sized::<zext_advanced_subscriber_options_t>(
         crate::option_defaults::image!(&[
@@ -325,6 +354,7 @@ static ADVANCED_SUBSCRIBER_DEFAULTS: crate::option_defaults::Defaults =
 ///
 /// # Safety
 /// `options` is null or holds `struct_size` writable bytes.
+#[cfg(feature = "advanced-lent-storage")]
 #[no_mangle]
 pub unsafe extern "C" fn zext_advanced_subscriber_options_default(
     options: *mut zext_advanced_subscriber_options_t,
@@ -362,6 +392,7 @@ pub unsafe extern "C" fn zext_advanced_subscriber_options_default(
 /// # Safety
 /// As `ze_declare_advanced_publisher`'s; `ext` is null or holds its `struct_size` readable
 /// bytes, whose lent bytes are writable and left to the library until their release.
+#[cfg(feature = "advanced-lent-storage")]
 #[no_mangle]
 pub unsafe extern "C" fn zext_declare_advanced_publisher(
     session: *const crate::session::z_loaned_session_t,
@@ -416,6 +447,7 @@ pub unsafe extern "C" fn zext_declare_advanced_publisher(
 ///
 /// # Safety
 /// `ext` is null or holds its `struct_size` readable bytes; lent bytes as [`take`]'s.
+#[cfg(feature = "advanced-lent-storage")]
 #[cfg(feature = "link-history-gate")]
 unsafe fn publisher_ext(
     ext: *const zext_advanced_publisher_options_t,
@@ -441,6 +473,7 @@ unsafe fn publisher_ext(
 ///
 /// # Safety
 /// `out` is null or writable.
+#[cfg(feature = "advanced-lent-storage")]
 #[no_mangle]
 pub unsafe extern "C" fn zext_history_storage_size(
     samples: usize,
@@ -489,6 +522,7 @@ pub unsafe extern "C" fn zext_history_storage_size(
 /// # Safety
 /// As `ze_declare_advanced_subscriber`'s; `ext` is null or holds its `struct_size` readable
 /// bytes, whose lent bytes are writable and left to the library until their release.
+#[cfg(feature = "advanced-lent-storage")]
 #[no_mangle]
 pub unsafe extern "C" fn zext_declare_advanced_subscriber(
     session: *const crate::session::z_loaned_session_t,
@@ -548,6 +582,7 @@ pub unsafe extern "C" fn zext_declare_advanced_subscriber(
 ///
 /// # Safety
 /// `ext` is null or holds its `struct_size` readable bytes; lent bytes as [`take`]'s.
+#[cfg(feature = "advanced-lent-storage")]
 #[cfg(feature = "link-history-gate")]
 unsafe fn subscriber_ext(
     ext: *const zext_advanced_subscriber_options_t,
@@ -578,6 +613,7 @@ unsafe fn subscriber_ext(
 ///
 /// # Safety
 /// `out` is null or writable.
+#[cfg(feature = "advanced-lent-storage")]
 #[no_mangle]
 pub unsafe extern "C" fn zext_advanced_subscriber_storage_size(
     samples: usize,
@@ -625,11 +661,14 @@ pub unsafe extern "C" fn zext_session_set_history_clock(
 mod tests {
     use super::*;
 
+    #[cfg(feature = "advanced-lent-storage")]
     use core::sync::atomic::{AtomicUsize, Ordering};
 
     /// How many times `count_release` ran, per test.
+    #[cfg(feature = "advanced-lent-storage")]
     struct Released(AtomicUsize);
 
+    #[cfg(feature = "advanced-lent-storage")]
     unsafe extern "C" fn count_release(_bytes: *mut c_void, context: *mut c_void) {
         // SAFETY: the tests hand a live `Released`.
         unsafe {
@@ -640,6 +679,7 @@ mod tests {
     }
 
     /// A storage bundle over `words`, at `offset` bytes into them and `len` long.
+    #[cfg(feature = "advanced-lent-storage")]
     fn storage(
         words: &mut [u64],
         offset: usize,
@@ -658,6 +698,7 @@ mod tests {
     }
 
     /// The least bytes a history takes, as its door answers it.
+    #[cfg(feature = "advanced-lent-storage")]
     fn least() -> usize {
         let mut out = 0;
         // SAFETY: `out` is a live local.
@@ -669,6 +710,7 @@ mod tests {
     /// let go of; a refused one is released before the refusal answers: an unknown overflow, a
     /// reserved byte set, bytes off their alignment, fewer than one record. Turned red by a
     /// refusal that leaves the program's bytes unreleased, or one that releases twice.
+    #[cfg(feature = "advanced-lent-storage")]
     #[test]
     fn storage_is_taken_or_refused_and_released_once_either_way() {
         let released = Released(AtomicUsize::new(0));
@@ -711,6 +753,7 @@ mod tests {
     /// place, and with one set the bundle is refused and no release runs, since nothing was lent.
     /// Turned red by a release called with null bytes, or a bundle whose members are dropped
     /// unread when its bytes are null.
+    #[cfg(feature = "advanced-lent-storage")]
     #[test]
     fn null_bytes_lend_nothing_and_refuse_any_other_member_unreleased() {
         // SAFETY: a bundle of no bytes.
@@ -747,6 +790,7 @@ mod tests {
     /// The options are read by the size rule, and options the rule refuses are not taken: their
     /// release does not run, since their members are not the library's to read; null options
     /// lend nothing. Turned red by a read of the options whatever their size.
+    #[cfg(feature = "advanced-lent-storage")]
     #[test]
     fn the_options_hold_the_size_rule_and_refused_ones_are_not_released() {
         let released = Released(AtomicUsize::new(0));
@@ -784,6 +828,7 @@ mod tests {
     /// nothing. Turned red by a refusal that leaves the bytes unreleased (the gate checked before
     /// `take`), a value other than 1 read as a gate, or the gate read past a program's
     /// `struct_size`.
+    #[cfg(feature = "advanced-lent-storage")]
     #[cfg(feature = "link-history-gate")]
     #[test]
     fn the_subscriber_options_read_the_link_gate_and_release_the_bytes_of_a_refused_one() {
@@ -854,6 +899,7 @@ mod tests {
     /// program's gate is a byte past the struct: refused with `ZEXT_ERR_UNSUPPORTED` when set, and
     /// taken as no gate when zero. Turned red by a build that keeps the gate's bytes in its struct
     /// and reads them, or by a tail check that lets a set byte through.
+    #[cfg(feature = "advanced-lent-storage")]
     #[cfg(not(feature = "link-history-gate"))]
     #[test]
     fn a_build_without_the_link_gate_refuses_one_past_the_subscriber_options() {
@@ -888,6 +934,7 @@ mod tests {
     /// runs; options that end where the gate begins gate nothing. Turned red by a refusal that
     /// leaves the bytes unreleased (the reserved bytes checked before `take`), a wait of 0 read as
     /// a gate, or the wait read past a program's `struct_size`.
+    #[cfg(feature = "advanced-lent-storage")]
     #[cfg(feature = "link-history-gate")]
     #[test]
     fn the_publisher_options_read_the_link_gate_and_release_the_bytes_of_a_refused_one() {
@@ -941,6 +988,7 @@ mod tests {
     /// program's wait is a byte past the struct: refused with `ZEXT_ERR_UNSUPPORTED` when set, and
     /// taken as no gate when zero. Turned red by a build that keeps the gate's bytes in its struct
     /// and reads them, or by a tail check that lets a set byte through.
+    #[cfg(feature = "advanced-lent-storage")]
     #[cfg(not(feature = "link-history-gate"))]
     #[test]
     fn a_build_without_the_link_gate_refuses_one_past_the_publisher_options() {
@@ -971,6 +1019,7 @@ mod tests {
 
     /// The defaults lend nothing and are written no further than the program's size. Turned red
     /// by a default that names bytes, or one written past `struct_size`.
+    #[cfg(feature = "advanced-lent-storage")]
     #[test]
     fn the_defaults_lend_nothing_and_are_written_no_further_than_their_size() {
         let same = |a: &zext_history_storage_t, b: &zext_history_storage_t| {
@@ -1020,6 +1069,7 @@ mod tests {
     /// least, written to `out`; a size past the address space is refused with `out` written 0,
     /// and a null `out` is refused. Turned red by a size other than the cache's own arithmetic,
     /// a history of no sample, or an overflow answered as a size of 0 with `Z_OK`.
+    #[cfg(feature = "advanced-lent-storage")]
     #[test]
     fn the_storage_sizes_are_written_out_and_an_overflow_is_refused() {
         let mut out = 7;

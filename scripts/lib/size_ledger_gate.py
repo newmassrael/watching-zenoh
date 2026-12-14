@@ -8824,13 +8824,13 @@ def cmd_selftest() -> int:
         held_ceilings = committed["jobs"]["ceilings"]
         expect("the committed ledger holds the twin and the release client to a ceiling for every "
                "job, the doors' families unfilled until measured, and the twin's doors targets "
-               "sum to zenoh-pico's doors",
+               "sum to zenoh-pico's doors as the design read them, with its open of a session",
                {twin, "pico-client-coop-nostd"} <= set(held_ceilings)
                and all(type(held_ceilings[c]["wz_at_most"][key]) is int
                        for c in (twin, "pico-client-coop-nostd")
                        for key in job_keys(committed) if "/" not in key)
                and sum(t for key, t in held_ceilings[twin]["targets"].items()
-                       if key.startswith("doors/")) == 31_798)
+                       if key.startswith("doors/")) == 34_067)
         expect("the twin's job targets are zenoh-pico's bytes of each job, which sum to its "
                "reading of 302,040 B, a target for every job",
                all(key in held_ceilings[twin]["targets"]
