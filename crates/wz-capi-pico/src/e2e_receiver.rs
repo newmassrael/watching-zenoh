@@ -16,13 +16,12 @@ use core::ffi::{c_char, c_void};
 use wz_app_frame::e2e_frame::Values;
 use wz_app_frame::e2e_profile::Profile;
 use wz_app_frame::e2e_receiver::{Keying, Receiver};
-use wz_app_frame::e2e_stream_sender::CellValues;
 use wz_session_core::sentence;
 
 use crate::abi::z_owned_string_t;
 pub use crate::e2e::zext_e2e_cell_t;
 use crate::e2e::{
-    adopt, behind, bytes_arg, cell_values, clear_refusal, locked, release, utf8_arg, write_refusal,
+    adopt, behind, bytes_arg, clear_refusal, locked, read_cell, release, utf8_arg, write_refusal,
 };
 use crate::e2e_verdict::{to_c, zext_e2e_verdict_t};
 use crate::ffi::{guard_val, guarded};
@@ -441,12 +440,9 @@ unsafe fn judge_door(
     if frame.is_null() && len != 0 {
         return Z_ERR_NULL;
     }
-    let expected = match cell {
-        None => CellValues::default(),
-        Some(at) => match crate::sized_in::read_in(at).and_then(|c| cell_values(&c)) {
-            Ok(values) => values,
-            Err(code) => return code,
-        },
+    let expected = match read_cell(cell) {
+        Ok(values) => values,
+        Err(code) => return code,
     };
     match locked(receiver).receive_expecting(stream, &expected, bytes_arg(frame, len), now_ms) {
         Ok(verdict) => {

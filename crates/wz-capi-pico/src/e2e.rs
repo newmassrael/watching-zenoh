@@ -152,9 +152,29 @@ unsafe impl crate::sized_in::SizedIn for zext_e2e_cell_t {
     const BASE: usize = core::mem::size_of::<Self>();
 }
 
+/// The cell values the program's struct at `cell` states, none for no struct: the sender's and
+/// the receiver's doors read a frame's cell through this one body. Refused as
+/// [`crate::sized_in::read_in`] refuses a struct, and `ZEXT_ERR_UNSUPPORTED` for a reserved byte
+/// set.
+///
+/// # Safety
+/// `cell`, when given, is null or points at a struct the program laid out, its first word the
+/// size it declared.
+#[cfg(any(feature = "e2e-sender", feature = "e2e-receiver"))]
+#[inline(never)]
+pub(crate) unsafe fn read_cell(
+    cell: Option<*const zext_e2e_cell_t>,
+) -> Result<wz_app_frame::e2e_stream_sender::CellValues, crate::result::ZResult> {
+    match cell {
+        None => Ok(wz_app_frame::e2e_stream_sender::CellValues::default()),
+        // SAFETY: `at` is the caller's.
+        Some(at) => unsafe { crate::sized_in::read_in(at) }.and_then(|cell| cell_values(&cell)),
+    }
+}
+
 /// The cell values a program's struct states; `ZEXT_ERR_UNSUPPORTED` for a reserved byte set.
 #[cfg(any(feature = "e2e-sender", feature = "e2e-receiver"))]
-pub(crate) fn cell_values(
+fn cell_values(
     cell: &zext_e2e_cell_t,
 ) -> Result<wz_app_frame::e2e_stream_sender::CellValues, crate::result::ZResult> {
     if cell
@@ -480,10 +500,14 @@ mod cell_tests {
             crate::result::Z_OK,
             |at| {
                 // SAFETY: the rule's buffers hold their `struct_size` bytes.
-                unsafe { crate::sized_in::read_in(at) }
-                    .and_then(|cell| cell_values(&cell))
-                    .map_or_else(|code| code, |_| crate::result::Z_OK)
+                unsafe { read_cell(Some(at)) }.map_or_else(|code| code, |_| crate::result::Z_OK)
             },
+        );
+        // SAFETY: no struct is read.
+        assert_eq!(
+            unsafe { read_cell(None) },
+            Ok(wz_app_frame::e2e_stream_sender::CellValues::default()),
+            "no cell states no part"
         );
         let defaults = zext_e2e_cell_t::default();
         for at in 0..defaults.reserved_size.len() + defaults.reserved.len() {
