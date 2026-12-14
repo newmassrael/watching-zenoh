@@ -1239,12 +1239,15 @@ fn a_put_joined_to_a_windows_frame_settles_its_report_as_sent() {
     });
 }
 
-/// A put's send that its link's end cut off is settled in its report as no route and told so: the
-/// link's writer is lost (`Sim::lose_writes_to`), the first put's write is dropped, which closes
-/// the face's gate once a step wrote it, and the second put's leg finds the link's sends closed. The
-/// CONTROL is the first
-/// put, sent and told no reason. Turned red by a leg that settles a send its link took nothing of
-/// with its sends closed as any other (`LinkLeg::settle_on`), which tells no reason.
+/// A put's send that its link's end cut off is settled in its report as no route and told so,
+/// while a put whose link ended within its call answers the program as with the link up. Three
+/// puts: the first with the link whole (the CONTROL: sent, no reason); the second once the link's
+/// writer is lost (`Sim::lose_writes_to`), whose leg's own write in its call is dropped and
+/// closes the face's gate; the third, whose leg finds the link's sends closed. Turned red by a leg
+/// settled as sent although its link ended within the call that sent it (`LinkLeg::settle_on`
+/// reading the link's sends only for a send it took nothing of), by a leg that settles a send its
+/// link took nothing of with its sends closed as any other, which tells no reason, or by a put
+/// whose answer changes once its link ended within it.
 #[cfg(wz_write_reports)]
 #[test]
 fn a_puts_send_its_links_end_cut_off_is_reported_aborted() {
@@ -1282,7 +1285,6 @@ fn a_puts_send_its_links_end_cut_off_is_reported_aborted() {
         let engine = sim.open(sim.config());
         router.send(Command::DeclareSubscriber(1, "demo/**"));
         sim.rest(&engine);
-        sim.lose_writes_to(super::sim::STAND_IN_AT);
         let put = |report: &Told| {
             engine.publish_on_wire_all(
                 "demo/c/x",
@@ -1291,21 +1293,32 @@ fn a_puts_send_its_links_end_cut_off_is_reported_aborted() {
                 &PublishOptions::put().with_link_report(report),
             )
         };
-        let first = Told::default();
-        let _ = put(&first);
-        // The write leaves the link at the session's step, whose drop closes the face's gate.
-        sim.rest(&engine);
+        let whole = Told::default();
+        let answered = put(&whole);
         assert_eq!(
-            first.0.lock().unwrap().as_slice(),
+            whole.0.lock().unwrap().as_slice(),
             [(LinkOutcome::Sent, None)],
-            "CONTROL: seed {seed:#x}: the first put's write, which finds the writer gone"
+            "CONTROL: seed {seed:#x}: the put on the whole link"
         );
-        let second = Told::default();
-        let _ = put(&second);
+        sim.rest(&engine);
+        sim.lose_writes_to(super::sim::STAND_IN_AT);
+        let within = Told::default();
         assert_eq!(
-            second.0.lock().unwrap().as_slice(),
+            put(&within),
+            answered,
+            "seed {seed:#x}: the put its link ended within answers as with the link up"
+        );
+        assert_eq!(
+            within.0.lock().unwrap().as_slice(),
             [(LinkOutcome::NoRoute, Some(LinkReason::Aborted))],
-            "seed {seed:#x}: the second put's send, cut off by its link's end"
+            "seed {seed:#x}: the put's send, its link ended within its call"
+        );
+        let after = Told::default();
+        let _ = put(&after);
+        assert_eq!(
+            after.0.lock().unwrap().as_slice(),
+            [(LinkOutcome::NoRoute, Some(LinkReason::Aborted))],
+            "seed {seed:#x}: the put's send, its link's sends closed before it"
         );
     });
 }

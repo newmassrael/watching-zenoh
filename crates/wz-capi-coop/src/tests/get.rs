@@ -2064,12 +2064,16 @@ fn a_peer_passes_over_a_face_whose_link_ended_and_a_client_is_refused() {
 }
 
 /// A get's send that its link's end cut off is noted in its report as no route and told so, in a
-/// peer's session, which passes over the face, and a client's, which is refused on it alike: the
-/// link's writer is lost (`Sim::lose_writes_to`), the first get's write is dropped, which closes
-/// the face's gate, and the second get's leg finds the link's sends closed, noted where the get is
-/// written in its hold and settled where it is written after it. The CONTROL is the first get, its
-/// send taken and told no reason. Turned red by a leg whose cut-off send is noted or settled as any
-/// other (`GetSend::cut` left unread, or unwritten for a client's face), which tells no reason.
+/// peer's session, which passes over the face, and a client's, which is refused on it alike, while
+/// a get whose link ended within its call answers the program as with the link up. Three gets: the
+/// first with the link whole (the CONTROL: its send taken, no reason); the second once the link's
+/// writer is lost (`Sim::lose_writes_to`), whose request's own write in its call is dropped and
+/// closes the face's gate; the third, whose leg finds the link's sends closed, noted where the get
+/// is written in its hold and settled where it is written after it. Turned red by a leg noted or
+/// settled as sent although its link ended within the call that sent it (`GetSend::send_to`
+/// reading the link's sends only for a request it took nothing of), or by a cut-off send noted or
+/// settled as any other (`GetSend::cut` left unread, or unwritten for a client's face), which
+/// tells no reason.
 #[cfg(feature = "link-report")]
 #[test]
 fn a_gets_send_its_links_end_cut_off_is_reported_aborted() {
@@ -2085,29 +2089,42 @@ fn a_gets_send_its_links_end_cut_off_is_reported_aborted() {
                 },
                 Command::Silence,
             );
-            sim.lose_writes_to(STAND_IN_AT);
-            let first = Reported::with_room(2);
-            let opts: QueryOptionsOf<'_> = remote_get();
-            let (issued, _first) = ask(&engine, "demo/c/a", &opts.with_link_report(&first), None);
-            assert_eq!(issued, Ok(1), "CONTROL: {whatami:?}: the first get's leg");
-            assert_eq!(
+            let get = |key: &str, report: &Reported| {
+                let opts: QueryOptionsOf<'_> = remote_get();
+                ask(&engine, key, &opts.with_link_report(report), None).0
+            };
+            let told = |report: &Reported| {
                 (
-                    first.entries().iter().map(|e| e.2).collect::<Vec<_>>(),
-                    first.reasons()
-                ),
+                    report.entries().iter().map(|e| e.2).collect::<Vec<_>>(),
+                    report.reasons(),
+                )
+            };
+            let whole = Reported::with_room(2);
+            let answered = get("demo/c/a", &whole);
+            assert_eq!(answered, Ok(1), "CONTROL: {whatami:?}: the get's leg");
+            assert_eq!(
+                told(&whole),
                 (vec![LinkOutcome::Sent], vec![]),
-                "CONTROL: {whatami:?}: the first get's send taken, no reason"
+                "CONTROL: {whatami:?}: the get's send on the whole link taken, no reason"
             );
-            let second = Reported::with_room(2);
-            let opts: QueryOptionsOf<'_> = remote_get();
-            let _ = ask(&engine, "demo/c/b", &opts.with_link_report(&second), None);
+            sim.lose_writes_to(STAND_IN_AT);
+            let within = Reported::with_room(2);
             assert_eq!(
-                (
-                    second.entries().iter().map(|e| e.2).collect::<Vec<_>>(),
-                    second.reasons()
-                ),
+                get("demo/c/b", &within),
+                answered,
+                "{whatami:?}: the get its link ended within answers as with the link up"
+            );
+            assert_eq!(
+                told(&within),
                 (vec![LinkOutcome::NoRoute], vec![(0, LinkReason::Aborted)]),
-                "{whatami:?}: the second get's send, cut off by its link's end"
+                "{whatami:?}: the get's send, its link ended within its call"
+            );
+            let after = Reported::with_room(2);
+            let _ = get("demo/c/c", &after);
+            assert_eq!(
+                told(&after),
+                (vec![LinkOutcome::NoRoute], vec![(0, LinkReason::Aborted)]),
+                "{whatami:?}: the get's send, its link's sends closed before it"
             );
         });
     }

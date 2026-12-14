@@ -218,8 +218,8 @@ zext_link_report_t  { size_t struct_size; [reserved_size]; zext_link_outcome_t *
   is told so too, bytes a stream was handed not being bytes the peer read. A
   send whose link ends after its call returned, its batch left to a later
   write, stays sent. A send cut within its call leaves the program's answer of
-  the get or the write as it is with the link up. `NO_PEER` is for a write's group whose table held no
-  member as its take read it (`keep_no_member`).
+  the get or the write as it is with the link up. `NO_PEER` is for a write's
+  group whose table held no member as its take read it (`keep_no_member`).
 - Read from the column of each face's outcome the get's send already keeps
   (`GetSend::told`), and the put's per-face fan-out result.
 - A write's report (`link_report` past the fallback in the write's options,
