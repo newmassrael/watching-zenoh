@@ -43,6 +43,11 @@ pub struct LinkFacts {
     /// once (`wz_session_core::transport_tx::LinkTx::messages_lost_this_life`): a group's member
     /// reports its group's link's. `None` where the engine keeps no such count.
     pub messages_lost_this_life: Option<u64>,
+    /// The samples the dispatch lane of the link's path lost since the session opened: refused,
+    /// taken out for a newer one, or left waiting when the session ended, every link of the path
+    /// reporting its path's lane. `None` for a link whose path runs no dispatch task, and where
+    /// the engine runs none.
+    pub dispatch_lost: Option<u64>,
     /// The data messages the link lost in its current life after a frame had taken them
     /// (`wz_session_core::transport_tx::LinkTx::framed_data_lost_this_life`): what was dropped
     /// for want of room before that, and a control message, are none of them. `None` where the
@@ -65,6 +70,7 @@ impl LinkFacts {
             declarations_synced: false,
             lost_frames: None,
             messages_lost_this_life: None,
+            dispatch_lost: None,
             #[cfg(feature = "link-loss-detail")]
             framed_data_lost_this_life: None,
         }
@@ -100,6 +106,9 @@ pub struct SessionLinkCounts {
     /// lives, each group's link once however many members it has, saturating; `None` where the
     /// engine keeps no such count.
     pub groups_messages_lost_this_life: Option<u64>,
+    /// The samples the dispatch lanes of the session's paths lost since it opened, summed,
+    /// saturating; `None` where the engine runs no dispatch task.
+    pub dispatch_lost: Option<u64>,
     /// The data messages the links of the groups the session joined lost in their joins' current
     /// lives after a frame had taken them, each group's link once, saturating; `None` where the
     /// engine keeps no such count.
@@ -170,6 +179,7 @@ mod tests {
                 declarations_synced: false,
                 lost_frames: None,
                 messages_lost_this_life: None,
+                dispatch_lost: None,
                 #[cfg(feature = "link-loss-detail")]
                 framed_data_lost_this_life: None,
             }
@@ -181,6 +191,7 @@ mod tests {
                 declarations_synced: false,
                 lost_frames: None,
                 messages_lost_this_life: None,
+                dispatch_lost: None,
                 #[cfg(feature = "link-loss-detail")]
                 framed_data_lost_this_life: None,
             }

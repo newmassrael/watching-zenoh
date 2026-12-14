@@ -6666,6 +6666,37 @@ fn read_task_start_code(started: Result<(), ReadTaskStartRefused>) -> ZResult {
         Ok(()) => Z_OK,
         Err(ReadTaskStartRefused::CalledFromReadTask) => Z_EINVAL,
         Err(ReadTaskStartRefused::NoThread) => Z_ERR_SYSTEM_GENERIC,
+        // What the program stated of the task's threads and the host did not take
+        // (`task-attributes`): an attribute it has no form of, a value it does not take, or one
+        // refused to the process, the task's thread then not started.
+        Err(ReadTaskStartRefused::AttributesRefused(refused)) => match refused {
+            wz_capi_port::AttributeRefusal::Unsupported => crate::result::ZEXT_ERR_UNSUPPORTED,
+            wz_capi_port::AttributeRefusal::OutOfRange => crate::result::Z_EINVAL,
+            wz_capi_port::AttributeRefusal::NotPermitted => {
+                crate::result::Z_ERR_FAILED_TO_SPAWN_TASK
+            }
+        },
+        // A thread of the task that did not begin by the start's deadline the program stated
+        // (`task-deadlines`): the task is not running.
+        #[cfg(feature = "task-deadlines")]
+        Err(ReadTaskStartRefused::TimedOut) => crate::result::Z_ETIMEDOUT,
+        // A stop that gave up at its deadline has not seen every thread of the task end: the
+        // task's threads still run, as for an arm while the task runs.
+        #[cfg(feature = "task-deadlines")]
+        Err(ReadTaskStartRefused::Stopping) => crate::result::ZEXT_ERR_READ_TASK_RUNS,
+    }
+}
+
+/// The code a stop of the read task answers with: zenoh-pico's `_Z_ERR_INVALID` from inside one
+/// of the session's own callbacks, and `Z_ETIMEDOUT` for one that gave up at the deadline the
+/// program stated (`task-deadlines`), the rest of the task's threads left to a later stop.
+#[cfg(feature = "multi-thread")]
+fn read_task_stop_code(stopped: Result<(), wz_capi_port::ReadTaskStopRefused>) -> ZResult {
+    match stopped {
+        Ok(()) => Z_OK,
+        Err(wz_capi_port::ReadTaskStopRefused::CalledFromReadTask) => Z_EINVAL,
+        #[cfg(feature = "task-deadlines")]
+        Err(wz_capi_port::ReadTaskStopRefused::TimedOut) => crate::result::Z_ETIMEDOUT,
     }
 }
 
@@ -6674,15 +6705,15 @@ fn read_task_start_code(started: Result<(), ReadTaskStartRefused>) -> ZResult {
 /// started again; a put still writes, on the caller's thread as pico's does.
 /// It returns once no callback is running, as pico's does after joining its
 /// executor's thread, and from inside one of the session's own callbacks it
-/// answers `_Z_ERR_INVALID` and stops nothing.
+/// answers `_Z_ERR_INVALID` and stops nothing. In a build with
+/// `task-deadlines`, with a stop deadline stated
+/// (`zext_session_task_set_attributes`) it answers `Z_ETIMEDOUT` at the
+/// deadline, and a later stop, or the close, waits for the rest.
 #[cfg(feature = "multi-thread")]
 #[no_mangle]
 pub unsafe extern "C" fn zp_stop_read_task(zs: *mut z_loaned_session_t) -> ZResult {
     match session_handle(zs) {
-        Some(handle) => match handle.drive.stop_read_task() {
-            Ok(()) => Z_OK,
-            Err(_) => Z_EINVAL,
-        },
+        Some(handle) => read_task_stop_code(handle.drive.stop_read_task()),
         None => Z_ERR_NULL,
     }
 }
@@ -8182,6 +8213,34 @@ mod read_task_start_codes {
         assert_eq!(
             read_task_start_code(Err(ReadTaskStartRefused::NoThread)),
             -80
+        );
+        #[cfg(feature = "task-deadlines")]
+        assert_eq!(
+            read_task_start_code(Err(ReadTaskStartRefused::TimedOut)),
+            crate::result::Z_ETIMEDOUT
+        );
+        #[cfg(feature = "task-deadlines")]
+        assert_eq!(
+            read_task_start_code(Err(ReadTaskStartRefused::Stopping)),
+            crate::result::ZEXT_ERR_READ_TASK_RUNS
+        );
+    }
+
+    /// Each answer of a stop of the read task: from a callback `_Z_ERR_INVALID`, as zenoh-pico's,
+    /// and with `task-deadlines` past the deadline the program stated `Z_ETIMEDOUT`. Turned red by
+    /// a stop given up answered as one from a callback.
+    #[test]
+    fn each_answer_of_a_stop_is_its_code() {
+        use wz_capi_port::ReadTaskStopRefused;
+        assert_eq!(read_task_stop_code(Ok(())), Z_OK);
+        assert_eq!(
+            read_task_stop_code(Err(ReadTaskStopRefused::CalledFromReadTask)),
+            Z_EINVAL
+        );
+        #[cfg(feature = "task-deadlines")]
+        assert_eq!(
+            read_task_stop_code(Err(ReadTaskStopRefused::TimedOut)),
+            crate::result::Z_ETIMEDOUT
         );
     }
 }

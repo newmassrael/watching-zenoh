@@ -38,11 +38,15 @@ pub const ZEXT_LINK_LOST_FRAMES_UNREAD: u64 = u64::MAX;
 pub const ZEXT_LINK_LOST_MESSAGES_UNREAD: u64 = u64::MAX;
 /// `zext_session_links_t::links_lost` of a session whose engine keeps no such count.
 pub const ZEXT_LINKS_LOST_UNREAD: u64 = u64::MAX;
+/// `zext_link_facts_t::dispatch_lost` of a link whose path runs no dispatch task, and
+/// `zext_session_links_t::dispatch_lost` of a session whose engine runs none.
+pub const ZEXT_DISPATCH_LOST_UNREAD: u64 = u64::MAX;
 
 /// What the session says of one of its links (`zext_link_get_facts`). Sized by the program: a later
-/// build appends its fields at the end, and the door writes no further than `struct_size`. 32
-/// bytes on every target; a program sized before `lost_frames` hands 16, and one sized before
-/// `messages_lost_this_life` 24, which the door still writes.
+/// build appends its fields at the end, and the door writes no further than `struct_size`. 40
+/// bytes on every target; a program sized before `lost_frames` hands 16, one sized before
+/// `messages_lost_this_life` 24, and one sized before `dispatch_lost` 32, which the door still
+/// writes.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct zext_link_facts_t {
@@ -67,6 +71,11 @@ pub struct zext_link_facts_t {
     /// A group's member reports its group's link's. `ZEXT_LINK_LOST_MESSAGES_UNREAD` for a link
     /// whose count the session does not keep.
     pub messages_lost_this_life: u64,
+    /// The samples the dispatch lane of the link's path lost since the session opened: refused,
+    /// taken out for a newer one, or left waiting when the session ended, every link of the path
+    /// reporting its path's lane. `ZEXT_DISPATCH_LOST_UNREAD` for a link whose path runs no
+    /// dispatch task.
+    pub dispatch_lost: u64,
 }
 
 impl zext_link_facts_t {
@@ -82,6 +91,7 @@ impl zext_link_facts_t {
             messages_lost_this_life: facts
                 .messages_lost_this_life
                 .unwrap_or(ZEXT_LINK_LOST_MESSAGES_UNREAD),
+            dispatch_lost: facts.dispatch_lost.unwrap_or(ZEXT_DISPATCH_LOST_UNREAD),
         }
     }
 }
@@ -95,7 +105,8 @@ const _: () = {
     assert!(offset_of!(zext_link_facts_t, reserved) == 10);
     assert!(offset_of!(zext_link_facts_t, lost_frames) == 16);
     assert!(offset_of!(zext_link_facts_t, messages_lost_this_life) == 24);
-    assert!(size_of::<zext_link_facts_t>() == 32);
+    assert!(offset_of!(zext_link_facts_t, dispatch_lost) == 32);
+    assert!(size_of::<zext_link_facts_t>() == 40);
     assert!(offset_of!(zext_session_links_t, dialled) == 8);
     #[cfg(target_pointer_width = "64")]
     assert!(offset_of!(zext_session_links_t, lost_frames) == 40);
@@ -122,9 +133,13 @@ const _: () = {
     #[cfg(target_pointer_width = "32")]
     assert!(offset_of!(zext_session_links_t, loss_detail_result) == 60);
     #[cfg(target_pointer_width = "64")]
-    assert!(size_of::<zext_session_links_t>() == 80);
+    assert!(offset_of!(zext_session_links_t, dispatch_lost) == 80);
     #[cfg(target_pointer_width = "32")]
-    assert!(size_of::<zext_session_links_t>() == 64);
+    assert!(offset_of!(zext_session_links_t, dispatch_lost) == 64);
+    #[cfg(target_pointer_width = "64")]
+    assert!(size_of::<zext_session_links_t>() == 88);
+    #[cfg(target_pointer_width = "32")]
+    assert!(size_of::<zext_session_links_t>() == 72);
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first. The base is the struct before `lost_frames`, the size
@@ -186,6 +201,9 @@ pub struct zext_session_links_t {
     pub loss_detail_result: ZResult,
     /// Zero, as `zext_link_facts_t::reserved` is.
     pub reserved: [u8; 3],
+    /// The samples the dispatch lanes of the session's paths lost since it opened, summed,
+    /// saturating; `ZEXT_DISPATCH_LOST_UNREAD` where the session's engine runs no dispatch task.
+    pub dispatch_lost: u64,
 }
 
 impl Default for zext_session_links_t {
@@ -205,6 +223,7 @@ impl Default for zext_session_links_t {
             declared_links_lost: 0,
             loss_detail_result: ZEXT_ERR_UNSUPPORTED,
             reserved: [0; 3],
+            dispatch_lost: 0,
         }
     }
 }
@@ -248,6 +267,7 @@ impl zext_session_links_t {
             self.messages_lost_this_life = self.messages_lost_this_life.saturating_add(lost);
         }
         self.links_lost = counts.links_lost.unwrap_or(ZEXT_LINKS_LOST_UNREAD);
+        self.dispatch_lost = counts.dispatch_lost.unwrap_or(ZEXT_DISPATCH_LOST_UNREAD);
         #[cfg(feature = "link-loss-detail")]
         self.add_loss_detail(counts);
     }
@@ -385,6 +405,7 @@ mod tests {
             declarations_synced,
             lost_frames: Some(0),
             messages_lost_this_life: Some(0),
+            dispatch_lost: None,
             #[cfg(feature = "link-loss-detail")]
             framed_data_lost_this_life: Some(0),
         }
@@ -455,6 +476,7 @@ mod tests {
             reserved: [0; 6],
             lost_frames: 0xA5A5,
             messages_lost_this_life: 0xA5A5,
+            dispatch_lost: 0xA5A5,
         };
         // SAFETY: `held` is a live struct of more bytes than its `struct_size`.
         let out = unsafe { Out::of(&mut held) }.expect("a struct of the base is written");
@@ -585,6 +607,40 @@ mod tests {
             ..SessionLinkCounts::default()
         });
         assert_eq!(counts.messages_lost_this_life, u64::MAX);
+    }
+
+    /// The samples a link's path's dispatch lane lost are written as the engine read them, and a
+    /// link of no such lane, or a session whose engine runs none, as the unread mark, never as
+    /// none lost; the session's count is the engine's, not a sum over its links, each of which
+    /// reports its path's lane. Turned red by an unread count written as 0, a link's count summed
+    /// into the session's, or the session's count summed over reads.
+    #[test]
+    fn dispatch_losses_are_the_lanes_count_or_the_unread_mark() {
+        let lost = LinkFacts {
+            dispatch_lost: Some(3),
+            ..facts(LinkRole::Accepted, true)
+        };
+        assert_eq!(zext_link_facts_t::of(lost).dispatch_lost, 3);
+        assert_eq!(
+            zext_link_facts_t::of(facts(LinkRole::Accepted, true)).dispatch_lost,
+            ZEXT_DISPATCH_LOST_UNREAD
+        );
+        assert_eq!(ZEXT_DISPATCH_LOST_UNREAD, u64::MAX);
+
+        let mut counts = zext_session_links_t::default();
+        counts.count(lost);
+        counts.count(lost);
+        assert_eq!(
+            counts.dispatch_lost, 0,
+            "CONTROL: no link's count is summed"
+        );
+        counts.add_session(SessionLinkCounts {
+            dispatch_lost: Some(3),
+            ..SessionLinkCounts::default()
+        });
+        assert_eq!(counts.dispatch_lost, 3);
+        counts.add_session(SessionLinkCounts::default());
+        assert_eq!(counts.dispatch_lost, ZEXT_DISPATCH_LOST_UNREAD);
     }
 
     /// The data messages lost after a frame took them are summed as the messages lost are, over

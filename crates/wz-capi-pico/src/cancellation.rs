@@ -8,8 +8,12 @@
 //! have. The token does not depend on the arm.
 
 use core::ffi::c_void;
+#[cfg(feature = "object-pool")]
+use core::ptr::NonNull;
 
 use wz_capi_port::lodge::Strong;
+#[cfg(feature = "object-pool")]
+use wz_capi_port::lodge::{Lent, Lodging};
 
 use crate::result::{ZResult, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
 
@@ -131,7 +135,50 @@ unsafe fn token_ref<'a>(
     Some(unsafe { Strong::<CancellationToken>::value_of(raw) })
 }
 
-/// Build a fresh, uncancelled token (pico `z_cancellation_token_new`).
+/// A fresh, uncancelled token in a slot of the process pools' pool of tokens, which its last
+/// count gives back there: the pool other owned objects of the program lie in, so a build without
+/// a heap makes none for it, and the tokens a program may hold are what its pools state
+/// (`crate::process_pool`). `None` when the pool has no free slot, counted as its refusal.
+#[cfg(feature = "object-pool")]
+fn new_token() -> Option<Strong<CancellationToken>> {
+    let place = crate::process_pool::take::<Lodging<CancellationToken>>(
+        crate::object_slot::Kind::CancellationToken,
+    )?;
+    // SAFETY: a slot of the pool of tokens, laid for a token's lodging (its slot holds
+    // `size_of` of it, on the slots' alignment, which the build checks is enough), holding none
+    // and handed to nothing else; `give_back_token` gives it back once, with or without a token
+    // in it.
+    let lent = unsafe { Lent::new(place.cast(), give_back_token, place.as_ptr().cast()) };
+    let make = |at: NonNull<CancellationToken>| {
+        // SAFETY: the place is the lodging's, valid for one token, holding none, never moved.
+        unsafe { CancellationToken::init_in(at) }
+    };
+    // SAFETY: `make` makes the whole token in the place it is handed.
+    Some(unsafe { Strong::lodge_at(lent, make) })
+}
+
+/// Give a token's slot back to the process pools.
+///
+/// # Safety
+/// `context` is a slot of the pool of tokens [`new_token`] took, given back once.
+#[cfg(feature = "object-pool")]
+unsafe fn give_back_token(context: *mut c_void) {
+    if let Some(place) = NonNull::new(context.cast::<u8>()) {
+        crate::process_pool::give_back(place);
+    }
+}
+
+/// A fresh, uncancelled token where the port places one (`CancellationToken::new`): a box of its
+/// own on a host, a place of the process's table of tokens in a kernel's build. `None` when there
+/// is no room for it.
+#[cfg(not(feature = "object-pool"))]
+fn new_token() -> Option<Strong<CancellationToken>> {
+    CancellationToken::new().ok()
+}
+
+/// Build a fresh, uncancelled token (pico `z_cancellation_token_new`): in the process pools in
+/// a build with `object-pool` (zenoh-pico allocates each on its heap), `Z_ERR_SYSTEM_OUT_OF_MEMORY`
+/// with the handle left null when the pool has no free slot.
 ///
 /// # Safety
 /// `token` must be null or valid and writable.
@@ -143,15 +190,15 @@ pub unsafe extern "C" fn z_cancellation_token_new(
         if token.is_null() {
             return Z_ERR_NULL;
         }
-        match CancellationToken::new() {
-            Ok(shared) => {
+        match new_token() {
+            Some(shared) => {
                 *token = z_owned_cancellation_token_t {
                     handle: Strong::into_raw(shared),
                     _cnt: core::ptr::null_mut(),
                 };
                 Z_OK
             }
-            Err(_) => {
+            None => {
                 *token = z_owned_cancellation_token_t::null_value();
                 Z_ERR_SYSTEM_OUT_OF_MEMORY
             }
@@ -339,6 +386,16 @@ pub unsafe extern "C" fn z_internal_cancellation_token_check(
     crate::abi::obj_check(token.cast())
 }
 
+/// Held by each test that makes tokens in the pool of tokens: the pool is the process's and
+/// libtest runs the tests on threads of one process, so a test that fills it would refuse
+/// another's token, and one that counts it would count another's.
+#[cfg(all(test, feature = "object-pool"))]
+pub(crate) fn pool_of_tokens_held() -> std::sync::MutexGuard<'static, ()> {
+    static HELD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    HELD.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -353,6 +410,8 @@ mod tests {
     /// under the refusing heap; a `new` that does not answer a refused box ends the test binary.
     #[test]
     fn a_token_and_its_clone_share_one_state_and_a_full_heap_refuses_a_new_one() {
+        #[cfg(feature = "object-pool")]
+        let _held = pool_of_tokens_held();
         let mut token = z_owned_cancellation_token_t::null_value();
         // SAFETY: a local handle.
         let made = unsafe { z_cancellation_token_new(&mut token) };
@@ -371,14 +430,19 @@ mod tests {
         let seen = unsafe { z_cancellation_token_is_cancelled(z_cancellation_token_loan(&token)) };
         assert!(seen, "the clone and the original are one state");
 
-        let mut spare = z_owned_cancellation_token_t::null_value();
-        // SAFETY: a local handle.
-        let refused = crate::test_heap::refused(|| unsafe { z_cancellation_token_new(&mut spare) });
-        assert_eq!(refused, Z_ERR_SYSTEM_OUT_OF_MEMORY);
-        assert!(
-            spare.handle.is_null(),
-            "a refused token leaves its handle null"
-        );
+        // A pooled token asks the heap for nothing (`a_pooled_token_asks_the_heap_for_nothing`).
+        #[cfg(not(feature = "object-pool"))]
+        {
+            let mut spare = z_owned_cancellation_token_t::null_value();
+            // SAFETY: a local handle.
+            let refused =
+                crate::test_heap::refused(|| unsafe { z_cancellation_token_new(&mut spare) });
+            assert_eq!(refused, Z_ERR_SYSTEM_OUT_OF_MEMORY);
+            assert!(
+                spare.handle.is_null(),
+                "a refused token leaves its handle null"
+            );
+        }
 
         // SAFETY: both handles are live, each let go of once.
         unsafe {
@@ -386,5 +450,121 @@ mod tests {
             z_cancellation_token_drop(z_cancellation_token_move(&mut token));
         }
         assert!(token.handle.is_null() && copy.handle.is_null());
+    }
+
+    /// A token made with the heap refusing every allocation is made, cloned, cancelled and let go
+    /// of in a slot of the pool of tokens, which its last count gives back. CONTROL: a token made
+    /// first with the heap free, so the pools are reserved before the heap is refused. Turned red
+    /// by a token boxed on the heap (`new_token`), or a slot its drop keeps (`give_back_token`).
+    #[cfg(all(
+        feature = "object-pool",
+        any(feature = "query", feature = "liveliness-get")
+    ))]
+    #[test]
+    fn a_pooled_token_asks_the_heap_for_nothing() {
+        let _held = pool_of_tokens_held();
+        let mut first = z_owned_cancellation_token_t::null_value();
+        // SAFETY: a local handle.
+        let made = unsafe { z_cancellation_token_new(&mut first) };
+        assert_eq!(made, Z_OK, "CONTROL: a token with the heap free");
+        let before = crate::process_pool::token_report().in_use;
+        assert!(before >= 1, "CONTROL: the first token lies in the pool");
+        let mut token = z_owned_cancellation_token_t::null_value();
+        let mut copy = z_owned_cancellation_token_t::null_value();
+        let (made, cloned, cancelled, seen) = crate::test_heap::refused(|| {
+            // SAFETY: local handles, the clone of a live token, each let go of below.
+            unsafe {
+                let made = z_cancellation_token_new(&mut token);
+                let cloned =
+                    z_cancellation_token_clone(&mut copy, z_cancellation_token_loan(&token));
+                let cancelled =
+                    z_cancellation_token_cancel(z_cancellation_token_loan_mut(&mut copy));
+                let seen = z_cancellation_token_is_cancelled(z_cancellation_token_loan(&token));
+                (made, cloned, cancelled, seen)
+            }
+        });
+        assert_eq!((made, cloned, cancelled, seen), (Z_OK, Z_OK, Z_OK, true));
+        assert_eq!(
+            crate::process_pool::token_report().in_use,
+            before + 1,
+            "one slot for the token and its clone"
+        );
+        crate::test_heap::refused(|| {
+            // SAFETY: both handles are live, each let go of once.
+            unsafe {
+                z_cancellation_token_drop(z_cancellation_token_move(&mut copy));
+                z_cancellation_token_drop(z_cancellation_token_move(&mut token));
+            }
+        });
+        assert_eq!(
+            crate::process_pool::token_report().in_use,
+            before,
+            "the last count gives the slot back"
+        );
+        // SAFETY: a live handle, let go of once.
+        unsafe { z_cancellation_token_drop(z_cancellation_token_move(&mut first)) };
+    }
+
+    /// The pool of tokens holds as many as its slots and refuses the next with
+    /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, the handle left null and the refusal counted; a token let go
+    /// of makes room for the next. Turned red by a refusal answered as another code or leaving a
+    /// handle (`z_cancellation_token_new`), or a slot not given back (`give_back_token`).
+    #[cfg(all(
+        feature = "object-pool",
+        any(feature = "query", feature = "liveliness-get")
+    ))]
+    #[test]
+    fn a_full_pool_of_tokens_refuses_the_next_with_out_of_memory() {
+        let _held = pool_of_tokens_held();
+        let mut first = z_owned_cancellation_token_t::null_value();
+        // SAFETY: a local handle.
+        assert_eq!(
+            unsafe { z_cancellation_token_new(&mut first) },
+            Z_OK,
+            "CONTROL: the pools are reserved and hold a token"
+        );
+        let report = crate::process_pool::token_report();
+        assert!(report.slots >= report.in_use && report.in_use >= 1);
+        let mut held = std::vec::Vec::new();
+        for _ in report.in_use..report.slots {
+            let mut token = z_owned_cancellation_token_t::null_value();
+            // SAFETY: a local handle.
+            assert_eq!(unsafe { z_cancellation_token_new(&mut token) }, Z_OK);
+            held.push(token);
+        }
+        let full = crate::process_pool::token_report();
+        assert_eq!(full.in_use, full.slots, "every slot holds a token");
+        let mut past = z_owned_cancellation_token_t::null_value();
+        // SAFETY: a local handle.
+        let refused = unsafe { z_cancellation_token_new(&mut past) };
+        assert_eq!(refused, Z_ERR_SYSTEM_OUT_OF_MEMORY);
+        assert!(
+            past.handle.is_null(),
+            "a refused token leaves its handle null"
+        );
+        assert_eq!(
+            crate::process_pool::token_report().refused,
+            full.refused + 1,
+            "counted as the pool's refusal"
+        );
+        // SAFETY: a live handle, let go of once.
+        unsafe { z_cancellation_token_drop(z_cancellation_token_move(&mut first)) };
+        let mut again = z_owned_cancellation_token_t::null_value();
+        // SAFETY: a local handle.
+        assert_eq!(
+            unsafe { z_cancellation_token_new(&mut again) },
+            Z_OK,
+            "a slot let go of is taken again"
+        );
+        held.push(again);
+        for mut token in held {
+            // SAFETY: each handle is live, let go of once.
+            unsafe { z_cancellation_token_drop(z_cancellation_token_move(&mut token)) };
+        }
+        assert_eq!(
+            crate::process_pool::token_report().in_use,
+            report.in_use - 1,
+            "every token made here went back"
+        );
     }
 }

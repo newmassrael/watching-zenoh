@@ -18,12 +18,17 @@
 //! of the lane and none overtakes one waiting in it. What waits past the area for room is held
 //! beside it, at most what one turn of the path's read brings in, and a sample larger than the
 //! whole area is handed out alone once the lane is empty.
+//!
+//! A path may bound its lane by events and callbacks besides bytes, and state what a full lane
+//! does (`dispatch_overload`): `block`, the default, holds the sample and the read waits as above;
+//! `reject` refuses it and `keep-latest` takes the newest queued sample out for it, each lost
+//! sample counted (`Session::dispatch_lost_at`), and the path's read never waits for the task.
 
 use alloc::vec::Vec;
 
 #[cfg(feature = "push")]
 use wz_session_core::delivery_lane::copied::Admission;
-use wz_session_core::delivery_lane::copied::{CopiedLane, LaneSample};
+use wz_session_core::delivery_lane::copied::{CopiedLane, LaneBounds, LaneSample};
 use wz_session_core::key_gate::ClassId;
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::link_restriction::FaceLink;
@@ -62,6 +67,10 @@ impl Came {
 /// What a path's dispatch task holds under its lock.
 pub(super) struct DispatchHeld {
     lane: CopiedLane<Came>,
+    /// What the lane does with a sample it has no room for, as the path states it: read where a
+    /// Push is handed, which a build without `push` hands none of.
+    #[cfg(feature = "push")]
+    overload: SubscriberOverload,
     /// Whether the task's body takes samples out of the lane: set as it begins, cleared under the
     /// lock once its run is over and the lane is empty, so a sample goes in only where a body
     /// will take it out.
@@ -70,33 +79,51 @@ pub(super) struct DispatchHeld {
 
 /// The lanes of the paths that ask a dispatch task, in the order the statements bundle them:
 /// made by the open, which the heap may refuse, and handed to the session's tasks.
-pub(crate) struct DispatchLanes(Vec<CopiedLane<Came>>);
+pub(crate) struct DispatchLanes(Vec<DispatchHeld>);
 
 impl DispatchLanes {
-    /// A lane for each path of `statements` that asks a dispatch task, of the bytes it names,
-    /// held to the delivery-lane limits of `limits`: `None` when the heap has no room for one.
+    /// A lane for each path of `statements` that asks a dispatch task, of the bytes, events and
+    /// callbacks it names and answering a full lane as it states, held to the delivery-lane limits
+    /// of `limits` it leaves unstated: `None` when the heap has no room for one.
     pub(crate) fn of(statements: &LinkStatements, limits: &SessionLimits) -> Option<Self> {
         let mut lanes = Vec::new();
         for path in asking(statements) {
-            let Some(bytes) = path.tasks().dispatch_bytes else {
+            let tasks = path.tasks();
+            let Some(bytes) = tasks.dispatch_bytes else {
                 continue;
             };
+            let bounds = LaneBounds {
+                bytes,
+                events: tasks.dispatch_events,
+                callbacks: tasks.dispatch_callbacks,
+            };
             lanes.try_reserve(1).ok()?;
-            lanes.push(CopiedLane::try_with_bytes(limits, bytes)?);
+            lanes.push(DispatchHeld {
+                lane: CopiedLane::try_with_bounds(limits, bounds)?,
+                #[cfg(feature = "push")]
+                overload: tasks.dispatch_overload,
+                live: false,
+            });
         }
         Some(Self(lanes))
     }
 
-    /// The lanes, in order.
-    pub(super) fn into_lanes(self) -> impl Iterator<Item = CopiedLane<Came>> {
+    /// The lanes, in order, no body taking from any yet.
+    pub(super) fn into_lanes(self) -> impl Iterator<Item = DispatchHeld> {
         self.0.into_iter()
     }
 }
 
 impl DispatchHeld {
-    /// A dispatch task's hold of `lane`, no body taking from it yet.
-    pub(super) const fn new(lane: CopiedLane<Came>) -> Self {
-        Self { lane, live: false }
+    /// The samples the lane lost since the open: refused, taken out for a newer one, or left
+    /// waiting when the session ended, whatever their reliability.
+    #[cfg(any(feature = "link-facts", all(test, wz_owners)))]
+    fn lost(&self) -> u64 {
+        let stats = self.lane.stats();
+        let lost = stats
+            .dropped_best_effort
+            .saturating_add(stats.dropped_reliable);
+        u64::try_from(lost).unwrap_or(u64::MAX)
     }
 }
 
@@ -144,16 +171,37 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(dispatch) = held.dispatch.as_mut().filter(|dispatch| dispatch.live) else {
             return false;
         };
-        // A lane that loses nothing refuses only past its callback budget, which its events
-        // reach first; the sample it refuses it counts.
-        if dispatch
-            .lane
-            .admit_with(sample, SubscriberOverload::Block, came)
-            != Admission::Refused
-        {
+        // Under `block` the lane refuses nothing it could ever hold; under the other answers it
+        // counts the sample it refuses or takes out, and the read goes on.
+        let overload = dispatch.overload;
+        if dispatch.lane.admit_with(sample, overload, came) != Admission::Refused {
             task.woken.notify_all();
         }
         true
+    }
+
+    /// The samples the dispatch lane of the path the link in row `at` stands at lost since the
+    /// open (`DispatchHeld::lost`): `None` where its path asks no dispatch task. Read by the link
+    /// facts door alone.
+    #[cfg(feature = "link-facts")]
+    pub(crate) fn dispatch_lost_at(&self, at: usize) -> Option<u64> {
+        let path = self.paths.of_row(at)?;
+        let task = self.paths.dispatch_of(path)?;
+        let held = lock(&task.held);
+        held.dispatch.as_ref().map(DispatchHeld::lost)
+    }
+
+    /// The samples the dispatch lanes of every path of the session lost since the open, summed,
+    /// saturating. Read by the link facts door, and by a test of a lane that refuses.
+    #[cfg(any(feature = "link-facts", all(test, wz_owners)))]
+    pub(crate) fn dispatch_lost(&self) -> u64 {
+        self.paths
+            .tasks
+            .get(self.paths.leases_end()..)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|task| lock(&task.held).dispatch.as_ref().map(DispatchHeld::lost))
+            .fold(0, u64::saturating_add)
     }
 
     /// Wait, on the receive task of the path `path` in the run `run`, while samples its links

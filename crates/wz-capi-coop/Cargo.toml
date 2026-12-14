@@ -262,6 +262,18 @@ concurrent-reads = ["threads", "wz-session-core/carries-concurrent-reads"]
 # name of the thread that started it, as zenoh-pico's tasks do, and the library links no name of a
 # role. Only a build with threads beside the program's calls starts any, so it asks for `threads`.
 thread-names = ["threads", "wz-platform/thread-names"]
+# `task-attributes`: the threads the engine starts for a session's tasks (its read task, a team's
+# threads, each path's tasks) started with what the program states of each
+# (`Session::set_read_task_attributes`, `Session::set_path_task_attributes`): its stack, its CPUs
+# and its priority (`wz-platform`'s `thread-attributes`), read at the task's next start, and a
+# start refused for an attribute the host does not take.
+task-attributes = ["threads", "wz-platform/thread-attributes"]
+# `task-deadlines`: a start and a stop of a session's read task that give up at the deadlines the
+# program states of them (`Session::set_read_task_timing`, `ReadTaskTiming`): a start past its
+# deadline refused with the threads it made stopped, and a stop past its own answered as given up,
+# what is left of the task waited for by the next stop or the close and no start let through
+# before then. Off, a start and a stop wait as long as the task's threads take, as zenoh-pico's.
+task-deadlines = ["task-attributes", "wz-platform/thread-deadlines", "wz-capi-port/task-deadlines"]
 # `reassembly-router`: a link's fragmented messages rejoin in its face's reassembly Router (a pool of
 # chains the session's faces share, a quota of chains a face, a deadline a chain, a reliable first
 # fragment left unread while no chain buffer is free), lent to the link's receive for each step.

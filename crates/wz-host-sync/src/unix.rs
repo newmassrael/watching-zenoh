@@ -488,6 +488,27 @@ pub(crate) unsafe fn spawn(arg: *mut c_void) -> Option<(Thread, usize)> {
     Some((thread, thread as usize))
 }
 
+/// [`spawn`] on a stack of `stack_bytes`, the host's default for 0: `None` also where the C
+/// library refuses the size.
+///
+/// # Safety
+/// As [`spawn`].
+#[cfg(feature = "thread-attributes")]
+pub(crate) unsafe fn spawn_sized(arg: *mut c_void, stack_bytes: usize) -> Option<(Thread, usize)> {
+    if stack_bytes == 0 {
+        return spawn(arg);
+    }
+    let mut attr: libc::pthread_attr_t = core::mem::zeroed();
+    if libc::pthread_attr_init(&mut attr) != 0 {
+        return None;
+    }
+    let mut thread: libc::pthread_t = core::mem::zeroed();
+    let made = libc::pthread_attr_setstacksize(&mut attr, stack_bytes) == 0
+        && libc::pthread_create(&mut thread, &attr, entry, arg) == 0;
+    libc::pthread_attr_destroy(&mut attr);
+    made.then_some((thread, thread as usize))
+}
+
 pub(crate) fn current_thread() -> usize {
     // SAFETY: no argument; any thread.
     unsafe { libc::pthread_self() as usize }
@@ -495,7 +516,7 @@ pub(crate) fn current_thread() -> usize {
 
 /// Give the calling thread `name`, NUL-ended: the system's own call where it has one that names
 /// the calling thread, and nothing on a host without one.
-#[cfg(feature = "thread-names")]
+#[cfg(any(feature = "thread-names", feature = "thread-attributes"))]
 pub(crate) fn name_this_thread(name: &[u8; 16]) {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {

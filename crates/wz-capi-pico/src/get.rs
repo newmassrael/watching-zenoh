@@ -3625,6 +3625,8 @@ mod tests {
         use crate::cancellation::{
             z_cancellation_token_move, z_cancellation_token_new, z_owned_cancellation_token_t,
         };
+        #[cfg(feature = "object-pool")]
+        let _held = crate::cancellation::pool_of_tokens_held();
         let token = || {
             let mut owned: z_owned_cancellation_token_t = unsafe { core::mem::zeroed() };
             // SAFETY: `owned` is a live, writable struct.
@@ -3663,6 +3665,187 @@ mod tests {
                 assert!(GetMoved::of(at, facts).token.is_none(), "taken once");
             }
         }
+    }
+
+    /// A pooled token's slot goes back to its pool once the last of its handles and of the gets it
+    /// was handed to let go, in whichever order they end, over a seeded run of news, clones,
+    /// cancels, drops, gets of the session, of a querier and of the liveliness tokens, and ends of
+    /// those gets: after each step the pool holds one slot for each token a handle or a get still
+    /// holds. Turned red by a get door that takes no count of the token it is handed
+    /// (`GetMoved::of`), or a token whose slot its last count keeps (`give_back_token`).
+    #[cfg(feature = "object-pool")]
+    #[test]
+    fn a_pooled_tokens_slot_goes_back_once_its_handles_and_gets_let_go() {
+        use crate::cancellation::{
+            z_cancellation_token_cancel, z_cancellation_token_clone, z_cancellation_token_drop,
+            z_cancellation_token_loan, z_cancellation_token_loan_mut, z_cancellation_token_move,
+            z_cancellation_token_new, z_owned_cancellation_token_t,
+        };
+        /// A token of the run: the handles the program holds and the counts its gets hold.
+        struct Held {
+            handles: std::vec::Vec<z_owned_cancellation_token_t>,
+            gets: std::vec::Vec<Strong<CancellationToken>>,
+        }
+        /// A get door's options with `handle` moved in, read as that door reads them: the count
+        /// the get holds.
+        unsafe fn handed(
+            handle: &mut z_owned_cancellation_token_t,
+            door: usize,
+        ) -> Strong<CancellationToken> {
+            // SAFETY: each options struct is a live local, every moved field null but the token.
+            unsafe {
+                let mut moved = match door {
+                    0 => {
+                        let mut options: z_get_options_t = core::mem::zeroed();
+                        options.cancellation_token = z_cancellation_token_move(handle);
+                        GetMoved::of(core::ptr::from_mut(&mut options).cast(), &GET_MOVED)
+                    }
+                    #[cfg(feature = "liveliness-get")]
+                    2 => {
+                        let mut options: crate::liveliness::z_liveliness_get_options_t =
+                            core::mem::zeroed();
+                        options.cancellation_token = z_cancellation_token_move(handle);
+                        GetMoved::of(
+                            core::ptr::from_mut(&mut options).cast(),
+                            &crate::liveliness::LIVELINESS_GET_MOVED,
+                        )
+                    }
+                    _ => {
+                        let mut options: crate::querier::z_querier_get_options_t =
+                            core::mem::zeroed();
+                        options.cancellation_token = z_cancellation_token_move(handle);
+                        GetMoved::of(
+                            core::ptr::from_mut(&mut options).cast(),
+                            &crate::querier::QUERIER_GET_MOVED,
+                        )
+                    }
+                };
+                moved
+                    .token
+                    .take()
+                    .expect("the door takes the token it is handed")
+            }
+        }
+
+        let _held = crate::cancellation::pool_of_tokens_held();
+        let in_use = || crate::process_pool::token_report().in_use;
+        let mut seed: u64 = 0x2545_F491_4F6C_DD1D;
+        let mut next = |bound: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % bound as u64) as usize
+        };
+        let mut tokens: std::vec::Vec<Held> = std::vec::Vec::new();
+        // SAFETY: all-zero bytes are a null token.
+        let mut first: z_owned_cancellation_token_t = unsafe { core::mem::zeroed() };
+        // SAFETY: a local handle.
+        assert_eq!(
+            unsafe { z_cancellation_token_new(&mut first) },
+            Z_OK,
+            "CONTROL: the pools are reserved and hold a token"
+        );
+        let before = in_use();
+        let (mut gets_handed, mut gets_ended) = (0usize, 0usize);
+        for _ in 0..2000 {
+            let step = next(6);
+            match step {
+                0 if tokens.len() < 8 => {
+                    // SAFETY: all-zero bytes are a null token.
+                    let mut handle: z_owned_cancellation_token_t = unsafe { core::mem::zeroed() };
+                    // SAFETY: a local handle.
+                    assert_eq!(unsafe { z_cancellation_token_new(&mut handle) }, Z_OK);
+                    tokens.push(Held {
+                        handles: std::vec![handle],
+                        gets: std::vec::Vec::new(),
+                    });
+                }
+                1 | 2 | 5 if !tokens.is_empty() => {
+                    let at = next(tokens.len());
+                    let held = &mut tokens[at];
+                    if held.handles.is_empty() {
+                        continue;
+                    }
+                    let one = next(held.handles.len());
+                    match step {
+                        1 => {
+                            // SAFETY: all-zero bytes are a null token.
+                            let mut copy: z_owned_cancellation_token_t =
+                                unsafe { core::mem::zeroed() };
+                            // SAFETY: a live handle and a local one.
+                            let cloned = unsafe {
+                                z_cancellation_token_clone(
+                                    &mut copy,
+                                    z_cancellation_token_loan(&held.handles[one]),
+                                )
+                            };
+                            assert_eq!(cloned, Z_OK);
+                            held.handles.push(copy);
+                        }
+                        2 => {
+                            let mut handle = held.handles.swap_remove(one);
+                            // SAFETY: a live handle, let go of once.
+                            unsafe {
+                                z_cancellation_token_drop(z_cancellation_token_move(&mut handle))
+                            };
+                        }
+                        _ => {
+                            // SAFETY: a live handle; no get registered a link to wait for.
+                            let cancelled = unsafe {
+                                z_cancellation_token_cancel(z_cancellation_token_loan_mut(
+                                    &mut held.handles[one],
+                                ))
+                            };
+                            assert_eq!(cancelled, Z_OK);
+                        }
+                    }
+                }
+                3 if !tokens.is_empty() => {
+                    let at = next(tokens.len());
+                    let held = &mut tokens[at];
+                    if held.handles.is_empty() {
+                        continue;
+                    }
+                    let one = next(held.handles.len());
+                    let mut handle = held.handles.swap_remove(one);
+                    // SAFETY: a live handle, moved into the options once.
+                    held.gets.push(unsafe { handed(&mut handle, next(3)) });
+                    gets_handed += 1;
+                }
+                4 if !tokens.is_empty() => {
+                    let at = next(tokens.len());
+                    let held = &mut tokens[at];
+                    if held.gets.is_empty() {
+                        continue;
+                    }
+                    let one = next(held.gets.len());
+                    drop(held.gets.swap_remove(one));
+                    gets_ended += 1;
+                }
+                _ => continue,
+            }
+            tokens.retain(|held| !held.handles.is_empty() || !held.gets.is_empty());
+            assert_eq!(
+                in_use(),
+                before + tokens.len(),
+                "one slot for each token a handle or a get holds"
+            );
+        }
+        assert!(
+            gets_handed > 0 && gets_ended > 0,
+            "CONTROL: the run handed tokens to gets and ended gets"
+        );
+        for held in tokens {
+            for mut handle in held.handles {
+                // SAFETY: a live handle, let go of once.
+                unsafe { z_cancellation_token_drop(z_cancellation_token_move(&mut handle)) };
+            }
+            drop(held.gets);
+        }
+        assert_eq!(in_use(), before, "every token of the run went back");
+        // SAFETY: a live handle, let go of once.
+        unsafe { z_cancellation_token_drop(z_cancellation_token_move(&mut first)) };
+        assert_eq!(in_use(), before - 1);
     }
 
     /// The parameters a get reads: none for a null pointer or a zero length, the bytes otherwise.

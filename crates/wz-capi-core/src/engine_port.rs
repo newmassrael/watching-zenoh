@@ -8,8 +8,8 @@
 use std::any::Any;
 
 use wz_capi_port::{
-    BatchStep, CalledFromReadTask, FanoutError, FilterId, FilterPlane, FilteredPut, FilteredWrite,
-    MatchId, MatchingSink, PeerIdentity, ReadTaskStartRefused, Refusal, SessionClosed,
+    BatchStep, FanoutError, FilterId, FilterPlane, FilteredPut, FilteredWrite, MatchId,
+    MatchingSink, PeerIdentity, ReadTaskStartRefused, ReadTaskStopRefused, Refusal, SessionClosed,
     SessionDrive, WireKey,
 };
 use wz_capi_port::{Declared, EntityOrder, EntityRow, OrderKind};
@@ -72,8 +72,8 @@ impl SessionDrive for SessionState {
         SessionState::start_read_task(self).map_err(ReadTaskStartRefused::from)
     }
 
-    fn stop_read_task(&self) -> Result<(), CalledFromReadTask> {
-        SessionState::stop_read_task(self)
+    fn stop_read_task(&self) -> Result<(), ReadTaskStopRefused> {
+        SessionState::stop_read_task(self).map_err(ReadTaskStopRefused::from)
     }
 
     fn read_task_is_running(&self) -> bool {
@@ -965,7 +965,8 @@ impl wz_capi_port::SessionApi for SharedSession {
             Ok((session, row)) => {
                 let actions = session.actions();
                 // Of the facts an engine that keeps none says (`LinkFacts::unstated`), this
-                // engine says all but the detail of a loss, which it keeps no count of.
+                // engine says all but the detail of a loss, which it keeps no count of, and the
+                // losses of a path's dispatch lane, as it runs no path's dispatch task.
                 let mut facts = LinkFacts::unstated(&row);
                 facts.role = if actions.link_accepted() {
                     LinkRole::Accepted

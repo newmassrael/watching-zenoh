@@ -144,7 +144,12 @@ neither empty nor `read`, the session's own read task. A path gives its links:
     it asks `receive` too, whose read it holds back and whose conditions the open judges it by,
     and a sample larger than the lane is handed alone once the lane is empty; once the bytes waiting
     reach the bound the path's links are not read until the task caught up, so a slow callback
-    holds back its path's peers by flow control and loses nothing sent reliably.
+    holds back its path's peers by flow control and loses nothing sent reliably. The path may
+    bound the lane by `dispatch_events` (at most the build's lane slots) and `dispatch_callbacks`
+    besides bytes, each in place of the session's delivery-lane limit, and state the answer to a
+    full lane, `dispatch_overload`: `block` (the default) waits as above; `reject` refuses the
+    sample and `keep-latest` takes the newest queued sample out for it, each loss counted and read
+    through the link facts door (`dispatch_lost`), and the path's read never waits for the task.
 
 A listener's own task is a path that bundles the listener alone; a link's own task, a path that
 bundles its endpoint alone; a designated group of dialled links, a path that bundles their
@@ -158,7 +163,7 @@ five asks is one statement of the same model.
 | `link-settings` | off | every statement and path above but what the rows below add, their judgement at the open | refuses each door by its key (`ZEXT_ERR_UNSUPPORTED`) |
 | `link-times` | off | a link's and a group's times in the same statement: `send_ms`, `retry`, the two exchanges' bounds, `first_open_ms`, `group_keep_alive`; implies `link-settings` | refuses a statement that names one (`ZEXT_ERR_UNSUPPORTED`) |
 | `link-tasks` | off | a path's `receive` task and its `lease_apart` task; implies `link-settings` and `concurrent-reads` (`read-team` in the engine) | refuses a path that asks a task (`ZEXT_ERR_UNSUPPORTED`) |
-| `link-dispatch` | off | a path's `dispatch_bytes`; implies `link-tasks` | refuses a path that asks it |
+| `link-dispatch` | off | a path's `dispatch_bytes` and its lane's events, callbacks and overload; implies `link-tasks` | refuses a path that asks it |
 
 Each is off in every preset, so an image built as upstream is costs nothing for them.
 

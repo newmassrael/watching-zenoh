@@ -251,6 +251,13 @@ mod kernel {
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     pub struct ThreadId(usize);
 
+    impl ThreadId {
+        /// The identity as a word, as [`current_word`] answers it on the thread.
+        pub const fn word(self) -> usize {
+            self.0
+        }
+    }
+
     /// The calling thread's identity.
     pub fn current() -> ThreadId {
         // SAFETY: the image's contract (module doc): no argument, any thread.
@@ -273,6 +280,16 @@ mod kernel {
             unsafe {
                 wz_os_thread_join(self.0);
             }
+        }
+
+        /// [`Self::join`]: an image keeps no deadline ([`Deadline`]).
+        #[cfg(feature = "thread-deadlines")]
+        pub fn join_by(self, by: Option<Deadline>) -> Result<(), Self> {
+            if let Some(never) = by {
+                match never {}
+            }
+            self.join();
+            Ok(())
         }
 
         /// Whether the thread has ended, without waiting for it.
@@ -321,6 +338,69 @@ mod kernel {
         body: impl FnOnce() + Send + 'static,
     ) -> Option<(JoinHandle, ThreadId)> {
         spawn(body)
+    }
+
+    /// What a program states of a thread the library starts (`wz_host_sync::attributes`).
+    #[cfg(feature = "thread-attributes")]
+    pub use wz_host_sync::attributes::{
+        AttributeRefused, SchedulingPolicy, ThreadAttributes, ThreadName, ThreadPriority,
+        THREAD_NAME_BYTES,
+    };
+
+    /// [`spawn`] with `attributes`: an image's kernel starts a thread by the image's call, which
+    /// takes none, so any attribute stated is refused as one the host has no form of, but for a
+    /// name, which only labels the thread and is left out.
+    #[cfg(feature = "thread-attributes")]
+    pub fn spawn_attributed(
+        _role: Option<&'static ThreadRole>,
+        attributes: &ThreadAttributes,
+        body: impl FnOnce() + Send + 'static,
+    ) -> Result<(JoinHandle, ThreadId), AttributeRefused> {
+        if !attributes.unnamed().is_host() {
+            return Err(AttributeRefused::Unsupported);
+        }
+        spawn(body).ok_or(AttributeRefused::NoThread)
+    }
+
+    /// [`spawn_attributed`]: an image keeps no deadline ([`Deadline`]), so a start has none.
+    #[cfg(feature = "thread-deadlines")]
+    pub fn spawn_attributed_by(
+        role: Option<&'static ThreadRole>,
+        attributes: &ThreadAttributes,
+        start_by: Option<Deadline>,
+        body: impl FnOnce() + Send + 'static,
+    ) -> Result<(JoinHandle, ThreadId), AttributeRefused> {
+        if let Some(never) = start_by {
+            match never {}
+        }
+        spawn_attributed(role, attributes, body)
+    }
+
+    /// A reading of a clock a wait gives up at: an image's kernel has no clock its threads' waits
+    /// read, so there is none, and every wait runs to its end.
+    #[cfg(feature = "thread-deadlines")]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Deadline {}
+
+    #[cfg(feature = "thread-deadlines")]
+    impl Deadline {
+        /// Whether the platform keeps deadlines: an image's does not.
+        pub const KEPT: bool = false;
+
+        /// None: an image keeps no deadline.
+        pub fn after_ms(_ms: u32) -> Option<Self> {
+            None
+        }
+
+        /// Whether the clock reads the deadline or past it.
+        pub fn passed(&self) -> bool {
+            match *self {}
+        }
+
+        /// The milliseconds left until the deadline.
+        pub fn left_ms(&self) -> u64 {
+            match *self {}
+        }
     }
 
     /// Sleep the calling thread for `ms` milliseconds.
@@ -621,6 +701,14 @@ mod sys {
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     pub struct ThreadId(usize);
 
+    impl ThreadId {
+        /// The identity as a word, as [`current_word`] answers it on the thread: on a POSIX host
+        /// its `pthread_t`, on Windows its thread id.
+        pub const fn word(self) -> usize {
+            self.0
+        }
+    }
+
     /// The calling thread's identity.
     pub fn current() -> ThreadId {
         ThreadId(wz_host_sync::current_thread())
@@ -641,6 +729,19 @@ mod sys {
         /// Wait until the thread has ended.
         pub fn join(self) {
             self.thread.join();
+        }
+
+        /// [`Self::join`] where the thread ends by `by`, at once with none; past it the handle
+        /// back, the thread still running.
+        #[cfg(feature = "thread-deadlines")]
+        pub fn join_by(self, by: Option<Deadline>) -> Result<(), Self> {
+            match by {
+                None => {
+                    self.join();
+                    Ok(())
+                }
+                Some(by) => self.thread.join_by(by.0).map_err(|thread| Self { thread }),
+            }
         }
 
         /// Whether the thread has ended, without waiting for it.
@@ -669,6 +770,73 @@ mod sys {
         body: impl FnOnce() + Send + 'static,
     ) -> Option<(JoinHandle, ThreadId)> {
         wz_host_sync::spawn_as(role, body).map(started)
+    }
+
+    /// What a program states of a thread the library starts (`wz_host_sync::attributes`).
+    #[cfg(feature = "thread-attributes")]
+    pub use wz_host_sync::attributes::{
+        AttributeRefused, SchedulingPolicy, ThreadAttributes, ThreadName, ThreadPriority,
+        THREAD_NAME_BYTES,
+    };
+
+    /// [`spawn`] with `attributes` (`wz_host_sync::spawn_attributed`), named by `role` where one
+    /// is given: the thread once it set on itself what is stated, or the refusal of the first
+    /// attribute the host did not take, `body` then dropped unrun.
+    #[cfg(feature = "thread-attributes")]
+    pub fn spawn_attributed(
+        role: Option<&'static ThreadRole>,
+        attributes: &ThreadAttributes,
+        body: impl FnOnce() + Send + 'static,
+    ) -> Result<(JoinHandle, ThreadId), AttributeRefused> {
+        wz_host_sync::spawn_attributed(role, attributes, body).map(started)
+    }
+
+    /// [`spawn_attributed`] whose spawn waits for the thread to begin until `start_by` at most
+    /// (`wz_host_sync::spawn_attributed_by`): [`AttributeRefused::TimedOut`] past it, the thread
+    /// running nothing.
+    #[cfg(feature = "thread-deadlines")]
+    pub fn spawn_attributed_by(
+        role: Option<&'static ThreadRole>,
+        attributes: &ThreadAttributes,
+        start_by: Option<Deadline>,
+        body: impl FnOnce() + Send + 'static,
+    ) -> Result<(JoinHandle, ThreadId), AttributeRefused> {
+        match start_by {
+            None => spawn_attributed(role, attributes, body),
+            Some(by) => {
+                wz_host_sync::spawn_attributed_by(role, attributes, by.0, body).map(started)
+            }
+        }
+    }
+
+    /// A reading of the host's monotonic clock a wait gives up at (`wz_host_sync::monotonic_ns`).
+    #[cfg(feature = "thread-deadlines")]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Deadline(u64);
+
+    #[cfg(feature = "thread-deadlines")]
+    impl Deadline {
+        /// Whether the platform keeps deadlines.
+        pub const KEPT: bool = true;
+
+        /// `ms` milliseconds from now; `None` for 0, no deadline.
+        pub fn after_ms(ms: u32) -> Option<Self> {
+            (ms != 0).then(|| {
+                Self(wz_host_sync::monotonic_ns().saturating_add(u64::from(ms) * 1_000_000))
+            })
+        }
+
+        /// Whether the clock reads the deadline or past it.
+        pub fn passed(&self) -> bool {
+            wz_host_sync::monotonic_ns() >= self.0
+        }
+
+        /// The milliseconds left until the deadline, a part of one counted whole; 0 once passed.
+        pub fn left_ms(&self) -> u64 {
+            self.0
+                .saturating_sub(wz_host_sync::monotonic_ns())
+                .div_ceil(1_000_000)
+        }
     }
 
     fn started(thread: wz_host_sync::Thread) -> (JoinHandle, ThreadId) {

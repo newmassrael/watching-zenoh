@@ -366,6 +366,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     ),
                     lost_frames: loss.map(|loss| loss.frames),
                     messages_lost_this_life: loss.map(|loss| loss.messages_this_life),
+                    // The session's paths are read past the engine's lock (`Session`).
+                    dispatch_lost: None,
                     #[cfg(feature = "link-loss-detail")]
                     framed_data_lost_this_life: loss.map(|loss| loss.framed_data_this_life),
                 };
@@ -425,6 +427,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             groups_messages_lost_this_life: Some(groups_messages),
             #[cfg(feature = "link-loss-detail")]
             groups_framed_data_lost_this_life: Some(groups_framed_data),
+            // The session's paths are read past the engine's lock (`Session`).
+            dispatch_lost: None,
         }
     }
 

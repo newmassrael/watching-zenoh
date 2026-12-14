@@ -14,7 +14,7 @@ const QUIC_DATAGRAM: &str = "DEP_WZ_SESSION_CORE_QUIC_DATAGRAM";
 /// The features with a door that reads a struct the program sized whole (`src/sized_in.rs`,
 /// `read_in`). `publish-retry` is not one: the write doors it opens judge their options and read
 /// them in one body of their own, over the two halves of the same rule.
-const READS_SIZED: [&str; 20] = [
+const READS_SIZED: [&str; 21] = [
     "ADVANCED_LENT_STORAGE",
     "APP_TRANSPORT",
     "PUBLICATION_OPTIONS",
@@ -35,6 +35,7 @@ const READS_SIZED: [&str; 20] = [
     "DECLARATIONS_SYNCED_EVENT",
     "OPEN_DECLARED",
     "MEMORY_PROVIDER",
+    "TASK_ATTRIBUTES",
 ];
 
 /// [`READS_SIZED`]'s of the additional features, whose doors a library of their own may carry.

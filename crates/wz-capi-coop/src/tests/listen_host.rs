@@ -3063,6 +3063,7 @@ fn two_peers_callbacks_meet_though_the_teams_second_thread_comes_late() {
                 }
                 body.run();
             })
+            .ok_or(wz_capi_port::ReadTaskStartRefused::NoThread)
         })
         .expect("the read task starts");
     // No callback runs before an owner's thread does, so the gate is the test's to open.
@@ -5233,8 +5234,7 @@ fn listening_on_a_path(
 const RECEIVE: wz_session_core::link_settings::PathTasks =
     wz_session_core::link_settings::PathTasks {
         receive: true,
-        lease_apart: false,
-        dispatch_bytes: None,
+        ..wz_session_core::link_settings::PathTasks::NONE
     };
 
 /// The threads the callbacks of a subscriber of `session`'s on `key` ran on.
@@ -5675,6 +5675,136 @@ fn path_task_dispatch_runs_the_callbacks_apart_and_holds_back_the_read() {
         drop(peer);
         drop(listener);
     }
+}
+
+/// A path whose dispatch lane admits one sample at once and refuses what it has no room for
+/// (`reject`): while the first callback blocks, every later put of the client is refused and
+/// counted, the path's read never waits for the task, and once the callback returns the lane takes
+/// the next put again. Turned red by a lane admitted under `block` whatever the path states
+/// (`Session::dispatch_sample`), a lane bounded by the session's events rather than the path's
+/// (`DispatchLanes::of`), or a refusal left uncounted (`Session::dispatch_lost`).
+#[cfg(all(feature = "link-dispatch", wz_owners))]
+#[test]
+fn path_task_dispatch_refuses_and_counts_past_its_events_and_never_holds_back_the_read() {
+    use std::sync::{Condvar, Mutex};
+    use wz_session_core::policy::SubscriberOverload;
+
+    /// The puts the client makes while the first callback blocks.
+    const PUTS: u32 = 24;
+    let tasks = wz_session_core::link_settings::PathTasks {
+        dispatch_bytes: core::num::NonZeroUsize::new(4_096),
+        dispatch_events: core::num::NonZeroUsize::new(1),
+        dispatch_overload: SubscriberOverload::Reject,
+        ..RECEIVE
+    };
+    let (listener, endpoint) = listening_on_a_path(tasks, |config| config.lease_ms = 60_000);
+    assert_eq!(listener.path_task_name(1), Some(c"own/dispatch"));
+    assert_eq!(listener.dispatch_lost(), 0);
+    // Entered, and released: the first callback waits for the release, up to STALL.
+    let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+    let heard: Arc<Mutex<Vec<u32>>> = Arc::default();
+    let (held, into) = (gate.clone(), heard.clone());
+    listener
+        .declare_entity_on_wire(
+            BLOCKING,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    let n =
+                        <[u8; 4]>::try_from(sample.payload).map_or(u32::MAX, u32::from_le_bytes);
+                    into.lock().unwrap().push(n);
+                    let (state, told) = &*held;
+                    let mut state = state.lock().unwrap();
+                    if !state.0 {
+                        state.0 = true;
+                        told.notify_all();
+                        let _ = told
+                            .wait_timeout_while(state, STALL, |state| !state.1)
+                            .unwrap();
+                    }
+                }),
+            ),
+        )
+        .expect("the listener declares the blocking subscriber");
+    let (quiet, _) = hearing_on_threads(&listener, QUIET);
+    let peer = Stepped::new(open_with_policy(
+        CoopConfig {
+            endpoints: vec![endpoint.clone()],
+            zid: config_zid(0xc3),
+            lease_ms: 60_000,
+            ..client_config()
+        },
+        reading_concurrently(),
+    ));
+    until_known(&peer);
+    until_reporting(
+        "the path's face owned by its task",
+        &[("listener", &listener)],
+        || {
+            put_heard(&peer, &quiet);
+            listener.rows_of_path_task(0) == 1
+        },
+    );
+    until_known_on(&peer, BLOCKING);
+    let opts = remote().with_congestion_control(CongestionControl::Block);
+    let put_n = |n: u32| {
+        peer.publish_on_wire_all(BLOCKING, &WireKey::literal(), &n.to_le_bytes(), &opts)
+            .expect("a put the link carries");
+    };
+    put_n(0);
+    {
+        let (state, told) = &*gate;
+        let state = state.lock().unwrap();
+        let (state, _) = told
+            .wait_timeout_while(state, STALL, |state| !state.0)
+            .unwrap();
+        assert!(state.0, "CONTROL: the blocking callback began");
+    }
+    for n in 1..=PUTS {
+        put_n(n);
+    }
+    until_reporting(
+        "every put past the first refused",
+        &[("listener", &listener)],
+        || listener.dispatch_lost() == u64::from(PUTS),
+    );
+    assert_eq!(
+        listener.takes.dispatch_waits.load(Ordering::SeqCst),
+        0,
+        "the path's read waited for a lane that refuses"
+    );
+    {
+        let (state, told) = &*gate;
+        let mut state = state.lock().unwrap();
+        assert!(!state.1, "CONTROL: the blocking callback has not returned");
+        state.1 = true;
+        told.notify_all();
+    }
+    let after = PUTS + 1;
+    until_reporting(
+        "the put after the release heard",
+        &[("listener", &listener)],
+        || {
+            if !heard.lock().unwrap().contains(&after) {
+                put_n(after);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            heard.lock().unwrap().contains(&after)
+        },
+    );
+    let heard = heard.lock().unwrap();
+    assert_eq!(heard.first(), Some(&0));
+    assert!(
+        heard.iter().all(|n| *n == 0 || *n == after),
+        "a refused put was heard: {heard:?}"
+    );
+    // A put after the release that met the head not yet completed is refused and counted too.
+    assert!(listener.dispatch_lost() >= u64::from(PUTS));
+    drop(heard);
+    drop(peer);
+    drop(listener);
 }
 
 /// The door of `session`'s task named `name` ([`Engine::path_task_name`]).

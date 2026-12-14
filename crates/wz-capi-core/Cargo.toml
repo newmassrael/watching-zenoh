@@ -831,6 +831,12 @@ link-accessors = []
 # wz's own doors of the pico ABI, each a capability, so each is a feature here as every capability
 # is (`deploy/wz-config.toml`); the model has what each door reaches either way.
 session-step = ["multi-thread"]
+# The attributes of the threads a session's tasks are started on (`deploy/wz-config.toml`, off by
+# default: wz's own door beside the session task doors, which it keys its tasks by).
+task-attributes = ["session-step"]
+# The deadlines of a session's read task's start and stop (`deploy/wz-config.toml`, off by
+# default: members of the struct the task attributes door reads).
+task-deadlines = ["task-attributes"]
 config-drive = ["multi-thread"]
 redeclare = ["unstable-api"]
 get-to-peer = []

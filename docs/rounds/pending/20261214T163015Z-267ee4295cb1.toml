@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Two package requests in one lane. A task's attributes carry its name: up to 15 printable ASCII bytes copied without the heap into the attributes the task-attrs door already has, a name with no NUL or a byte outside that set refused with Z_EINVAL, a struct made before the field read as no name; applied by PR_SET_NAME, pthread_setname_np and SetThreadDescription, ignored on a kernel image. A get's cancellation token comes from the object pool, behind the payload pool: a full pool is Z_ERR_SYSTEM_OUT_OF_MEMORY with the handle left null, and zext_object_pool_counts_t ends with cancellation_tokens (0 is none; a struct made before it holds one token per pending get). Every Windows thread start binds its waiter through spawn_with, which a merge had left the sized start without. Residue, feature content: ship +152, pdef +64, api +96, nostd 0.
+'''
+changes = '''
+wz-host-sync attributes, unix and windows (spawn_with for every start), wz-platform os.rs, wz-capi-coop lib.rs, wz-capi-pico task attributes and object pool tokens, zext/session.h and zext/memory.h, docs/abi/pending task-names and pooled-cancellation-tokens, deploy/wz-config.toml, Kconfig.capabilities, feature surface rows.
+'''
+verification = '''
+Red first on a probe branch: wz-host-sync name tests 2/2, pico task-attributes name test, pico object-pool token tests 3/3 failed with the old behaviour. Green: wz-host-sync thread-attributes,thread-names 4, pico task-attributes 4, object-pool 14 (a 2000-step take/return mix), default 3, unstable-api 1. pc3-win wz-host-sync attributes 4/4 at 640a16cdde (an access violation in a sized thread start at d66d1cdeb1, the test that names a thread and reads it back with GetThreadDescription included). clippy -D warnings in nine forms. Merged with main at 2a612f3d91 (remerge-diff: only the 29 conflicted files, every hunk inside a conflict); the attribute legs joined the deadline legs of the same crate, so C1cn keeps its units; 267ee4295c makes a deadline stop wait out its runs with stop_ends as every stop does; clippy -D warnings of coop task-deadlines (and with held-close, link-loss-detail, link-facts) and pico task-deadlines, unstable-api, link-loss-detail, object-pool exit 0; coop task-deadlines 3, pico task_attributes 8, host-sync attributes 10 pass. Size against 0d3d9cead2: nostd 0, pdef +64, api +96, ship +152 at both tips.
+'''
+carry = '''
+none
+'''

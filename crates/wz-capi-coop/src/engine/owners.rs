@@ -1567,13 +1567,16 @@ impl OwnerPool {
     /// `None`) back from the pool, with `owners` its rows' owners: the owners holding them woken,
     /// each letting go of them after the turn it is in, and the calling thread's own let go of here
     /// where it is an owner, since its loop is below on this stack. Returns once none is owned, the
-    /// rows the calling thread let go of returned to be given back.
+    /// rows the calling thread let go of returned to be given back. With `task-deadlines` it
+    /// returns once `by` passed too, with whether none is owned: a later reclaim of the run waits
+    /// for the rest.
     pub(crate) fn reclaim(
         &'static self,
         session: usize,
         run: Option<usize>,
         owners: &Owners,
-    ) -> LentSet {
+        #[cfg(feature = "task-deadlines")] by: Option<os::Deadline>,
+    ) -> Reclaimed {
         let of = |reg: &Registered| {
             reg.session == session && run.is_none_or(|run| super::stop_ends(reg.run, run))
         };
@@ -1626,6 +1629,8 @@ impl OwnerPool {
             .into_iter()
             .partition(|owed| owed.session == session && owed.by.is_none());
         state.owed = owed;
+        #[cfg(feature = "task-deadlines")]
+        let mut ended = true;
         loop {
             let holding: Vec<usize> = (0..MOST_OWNERS)
                 .filter(|&member| holds_of(&state, member, of))
@@ -1643,14 +1648,41 @@ impl OwnerPool {
             for member in holding {
                 self.tell(member);
             }
-            state = self.changed.get().wait(state);
+            #[cfg(not(feature = "task-deadlines"))]
+            {
+                state = self.changed.get().wait(state);
+            }
+            #[cfg(feature = "task-deadlines")]
+            {
+                if by.is_some_and(|by| by.passed()) {
+                    ended = false;
+                    break;
+                }
+                state = super::wait_by(self.changed.get(), state, by);
+            }
         }
         drop(state);
         drop(unheld);
         drop(untaken);
-        back
+        #[cfg(not(feature = "task-deadlines"))]
+        {
+            back
+        }
+        #[cfg(feature = "task-deadlines")]
+        {
+            (back, ended)
+        }
     }
 }
+
+/// What [`OwnerPool::reclaim`] returns: the rows the calling thread let go of, and with
+/// `task-deadlines` whether none of the run's faces is owned any more.
+#[cfg(not(feature = "task-deadlines"))]
+pub(crate) type Reclaimed = LentSet;
+/// What [`OwnerPool::reclaim`] returns: the rows the calling thread let go of, and with
+/// `task-deadlines` whether none of the run's faces is owned any more.
+#[cfg(feature = "task-deadlines")]
+pub(crate) type Reclaimed = (LentSet, bool);
 
 /// How many faces the owner `member` holds.
 fn held(state: &State, member: usize) -> usize {
@@ -1964,7 +1996,24 @@ mod tests {
     fn stop_all(pool: &'static OwnerPool, fakes: &[&Arc<Fake>]) {
         for fake in fakes {
             fake.stopped.store(usize::MAX, Ordering::SeqCst);
-            let _ = pool.reclaim(fake.at(), None, &fake.owners);
+            let _ = reclaim_whole(pool, fake.at(), None, &fake.owners);
+        }
+    }
+
+    /// [`OwnerPool::reclaim`] with no deadline, in a build with `task-deadlines` or without.
+    fn reclaim_whole(
+        pool: &'static OwnerPool,
+        session: usize,
+        run: Option<usize>,
+        owners: &Owners,
+    ) -> LentSet {
+        #[cfg(not(feature = "task-deadlines"))]
+        {
+            pool.reclaim(session, run, owners)
+        }
+        #[cfg(feature = "task-deadlines")]
+        {
+            pool.reclaim(session, run, owners, None).0
         }
     }
 
@@ -2058,7 +2107,7 @@ mod tests {
         let stop = {
             let seat = seat.clone();
             std::thread::spawn(move || {
-                let _ = pool.reclaim(seat.at(), None, &seat.owners);
+                let _ = reclaim_whole(pool, seat.at(), None, &seat.owners);
             })
         };
         until("the stop returns", || stop.is_finished());
@@ -2163,7 +2212,7 @@ mod tests {
             "CONTROL: owned before the stop"
         );
         stopped.stopped.store(RUN + 1, Ordering::SeqCst);
-        let back = pool.reclaim(stopped.at(), Some(RUN), &stopped.owners);
+        let back = reclaim_whole(pool, stopped.at(), Some(RUN), &stopped.owners);
         assert!(
             !back.holds(0),
             "the test's thread is no owner: nothing let go of here"
@@ -2208,7 +2257,7 @@ mod tests {
         let stopping = stopped.clone();
         *turning.first.lock().unwrap() = Some(Box::new(move || {
             stopping.stopped.store(RUN + 1, Ordering::SeqCst);
-            let back = pool.reclaim(stopping.at(), Some(RUN), &stopping.owners);
+            let back = reclaim_whole(pool, stopping.at(), Some(RUN), &stopping.owners);
             *into.lock().unwrap() = Some(back.holds(1));
         }));
         until("the stop on the owner returned", || {
@@ -2660,7 +2709,7 @@ mod tests {
         assert_eq!(fake.owners.owner_of(4), None, "nobody owns it");
         assert_eq!(pool.owners_now(), 0, "the place is free again");
         let began = Instant::now();
-        let _ = pool.reclaim(fake.at(), None, &fake.owners);
+        let _ = reclaim_whole(pool, fake.at(), None, &fake.owners);
         assert!(
             began.elapsed() < Duration::from_secs(1),
             "the stop waited for nothing"

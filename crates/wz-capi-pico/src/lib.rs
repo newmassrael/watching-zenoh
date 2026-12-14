@@ -893,6 +893,10 @@ pub mod session_step;
 // multi-threaded arm, beside the step.
 #[cfg(feature = "session-step")]
 pub mod session_task;
+// The attributes of the threads the library starts for a session's tasks, stated by the program
+// task by task: a wz door (`zext.h`) beside the session task doors.
+#[cfg(feature = "task-attributes")]
+pub mod task_attributes;
 // A hold of every link's transmit admission kept across the program's calls: a test door of wz
 // (`zext_testing.h`), exported only by a build with the test doors, which no release has.
 #[cfg(feature = "testing-doors")]

@@ -69,6 +69,10 @@ fn share(programs: usize) -> zext_object_pool_counts_t {
         small_payload_blocks: each(caps::HELD_SMALL_PAYLOAD_BLOCKS),
         medium_payload_blocks: each(caps::HELD_MEDIUM_PAYLOAD_BLOCKS),
         large_payload_blocks: each(caps::HELD_LARGE_PAYLOAD_BLOCKS),
+        // A token for each get the sessions hold pending, as the build's pools hold.
+        cancellation_tokens: each(caps::HELD_SESSIONS.saturating_mul(
+            caps::MAX_PENDING_QUERIES.saturating_add(caps::MAX_PENDING_LIVELINESS_GETS),
+        )),
         ..zext_object_pool_counts_t::default()
     }
 }
