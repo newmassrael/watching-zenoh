@@ -54,7 +54,7 @@ use wz_session_core::wire_dialect::WireDialect;
 use wz_session_core::WhatAmI;
 
 #[cfg(all(feature = "listen", feature = "connectivity"))]
-use super::reader_room::departure_causes;
+use super::sim::departure_causes;
 use super::sim::{each_seed, room_again, IpEngine, Sim, StandIn, STAND_IN_AT};
 use super::{config_zid, CatchAll, ROUTER_ZID};
 use crate::{CoopConfig, EngineHold};

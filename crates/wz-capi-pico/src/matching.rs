@@ -42,7 +42,7 @@ use core::ffi::c_void;
 use crate::ffi::{guarded, InCallback};
 use crate::pubsub::{publisher_filter, z_closure_drop_callback_t, z_loaned_publisher_t};
 use crate::refusal::{refusal_code, Door};
-use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
+use crate::result::{ZResult, Z_ERR_GENERIC, Z_ERR_NULL, Z_OK};
 use crate::write_filter::FilterOn;
 
 /// pico `z_matching_status_t` — `{ bool matching }`, 1 B measured, field at
@@ -327,13 +327,35 @@ pub unsafe extern "C" fn z_publisher_get_matching_status(
 /// The moved closure is consumed on EVERY path including the failure ones —
 /// pico's ownership transfer is unconditional once the call is made, so an
 /// early return that skipped the release would leak the caller's context.
+///
+/// A publisher whose settings say it takes none (`crate::publisher_settings`,
+/// `ZEXT_QOS_MATCHING`) refuses it with `ZEXT_ERR_POLICY_OFF`, the closure let go as any refusal
+/// lets it, and the background door refuses it alike.
+// Out of line: the background door is a jump to it.
+#[inline(never)]
 #[no_mangle]
 pub unsafe extern "C" fn z_publisher_declare_matching_listener(
     publisher: *const z_loaned_publisher_t,
     listener: *mut z_owned_matching_listener_t,
     callback: *mut z_moved_closure_matching_status_t,
 ) -> ZResult {
-    guarded(|| declare_on_filter(publisher_filter(publisher), listener, callback))
+    guarded(|| {
+        #[cfg(feature = "publisher-settings")]
+        if crate::pubsub::publisher_at(publisher.cast()).is_some_and(|at| !at.takes_matching()) {
+            // Declared on no filter: the slot and the closure are left as every refusal leaves
+            // them, and a call with no closure keeps its own code.
+            return match declare_on_filter(None, publisher.cast(), listener, callback) {
+                Z_ERR_NULL => Z_ERR_NULL,
+                _ => crate::result::ZEXT_ERR_POLICY_OFF,
+            };
+        }
+        declare_on_filter(
+            publisher_filter(publisher),
+            publisher.cast(),
+            listener,
+            callback,
+        )
+    })
 }
 
 /// Declare a session-lifetime matching listener with no handle (pico
@@ -366,8 +388,9 @@ crate::abi::retire_doors! {
 ///
 /// # Safety
 /// `matching_status` must be null or valid and writable.
-// Out of line: each status door would inline the refusals and the read.
-#[inline(never)]
+// Inlined: the refusals and the read are no more code than the call and its arguments, and the
+// door's own check of its entity is then the body's.
+#[inline(always)]
 pub(crate) unsafe fn status_on_filter(
     filter: Option<FilterOn<'_>>,
     matching_status: *mut z_matching_status_t,
@@ -390,13 +413,16 @@ pub(crate) unsafe fn status_on_filter(
 /// is where pico registers it and which retires it with itself.
 ///
 /// `filter` is the entity's, with the engine its owner reaches, `None` when the entity's handle
-/// was not a live one. `listener` is the handle slot, null for the BACKGROUND form, whose
-/// listener has no handle and lives as long as its entity: pico's background door is its handle
-/// door with a null slot (`vendor/zenoh-pico/src/api/api.c` @
+/// was not a live one, and `entity` the block it was read from, which says why there is none.
+/// `listener` is the handle slot, null for the BACKGROUND form, whose listener has no handle and
+/// lives as long as its entity: pico's background door is its handle door with a null slot (`vendor/zenoh-pico/src/api/api.c` @
 /// `return z_publisher_declare_matching_listener(publisher, NULL, callback);`).
 ///
-/// Refused with nothing declared: a null closure or entity with `Z_ERR_NULL`, and a listener the
-/// engine refuses (a session with no listener row left among them) with the code pico's door
+/// Refused with nothing declared: a null closure or `entity` with `Z_ERR_NULL`, an entity undeclared
+/// or dropped with `Z_ERR_GENERIC`, which pico answers where it finds no open session by the entity
+/// (`vendor/zenoh-pico/src/api/api.c` @
+/// `_z_session_rc_t sess_rc = _z_session_weak_upgrade_if_open(&publisher->_zn);`), and a listener
+/// the engine refuses (a session with no listener row left among them) with the code pico's door
 /// answers for the refusal ([`refusal_code`]): a listener that would never be called must not
 /// read as `Z_OK`. The handle slot is left null and the closure's `drop(context)` has run on each
 /// of them.
@@ -408,6 +434,7 @@ pub(crate) unsafe fn status_on_filter(
 #[inline(never)]
 pub(crate) unsafe fn declare_on_filter(
     filter: Option<FilterOn<'_>>,
+    entity: *const c_void,
     listener: *mut z_owned_matching_listener_t,
     callback: *mut z_moved_closure_matching_status_t,
 ) -> ZResult {
@@ -429,7 +456,7 @@ pub(crate) unsafe fn declare_on_filter(
     };
     let sink = matching_sink(taken);
     let Some(FilterOn { filter, engine }) = filter else {
-        return Z_ERR_NULL;
+        return crate::abi::vacant_code(entity, Z_ERR_GENERIC);
     };
     let row = match filter.declare_matching_listener(engine, sink) {
         Ok(row) => row,

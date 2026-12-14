@@ -69,6 +69,7 @@ use wz_capi_port::{
     EngineHolder, EntityOrder, EntityRow, MadeLiveliness, MadeReply, MadeSample, Refusal,
     Retraction, SessionApi, Tick, TickerId, Tickers, WireKey,
 };
+use wz_session_core::bounded::{left_empty, ZeroEmpty};
 use wz_session_core::cache_chunk::CacheTable;
 use wz_session_core::callbacks::AbiCallbacks;
 use wz_session_core::caps;
@@ -93,14 +94,14 @@ use super::plans::{
 use super::state::PendingSpan;
 use super::state::{
     key_only, Delivery, HoldBack, HoldFrom, HoldIn, HostOut, Miss, OnSample, RecoveryRequest,
-    SampleMissListener, SourceTag, State,
+    SampleMissListener, SourceKey, SourceTag, State,
 };
 use super::walked::WalkedSample;
 use crate::advanced_cache::CacheMemoryAt;
 use crate::advanced_contract::AdvancedContract;
 use crate::prelude::*;
 
-use super::miss_listeners::{ListenerName, MissCallback, MissListeners};
+use super::miss_listeners::{ListenerName, MissCallback, MissListeners, NONE_TAKEN};
 
 /// Why declaring an advanced subscriber on an engine failed.
 #[derive(Debug, PartialEq, Eq)]
@@ -252,6 +253,8 @@ struct LossesAt(Option<NonNull<AtomicU64>>);
 unsafe impl Send for LossesAt {}
 // SAFETY: as `Send`.
 unsafe impl Sync for LossesAt {}
+// SAFETY: the address of no count is null.
+unsafe impl ZeroEmpty for LossesAt {}
 
 /// Where the chunks of a subscriber's share came from ([`HoldFrom`]): what lent them is what
 /// they go back to as the part goes.
@@ -286,6 +289,9 @@ struct SourceJob {
     /// its jobs' ids up from the bottom.
     id: AtomicU64,
 }
+
+// SAFETY: zeroes are the two words' zeroes, no job running.
+unsafe impl ZeroEmpty for SourceJob {}
 
 impl SourceJob {
     /// Run the job `id` for the source `word` names in this row: the job it ran before, if one.
@@ -323,9 +329,12 @@ impl<E: SubscriberHost> Shared<E> {
     /// ([`State::write_in`]); it hands its samples to `on_sample` and its holes to the listener
     /// rows of its subscription, in `scope`, through its column's walks.
     ///
+    /// The place is zeroed memory, so each field whose empty state is zero is left as it lies
+    /// ([`left_empty`]) and the rest are written.
+    ///
     /// # Safety
-    /// `place` is valid for writes of a `Self`, aligned for it and holds none; what is made there
-    /// is not moved until it is dropped there. A span `hold_back` lends stands until then.
+    /// `place` is zero, valid for writes of a `Self`, aligned for it and holds none; what is made
+    /// there is not moved until it is dropped there. A span `hold_back` lends stands until then.
     #[allow(clippy::too_many_arguments)]
     unsafe fn write_in(
         place: NonNull<Self>,
@@ -342,8 +351,9 @@ impl<E: SubscriberHost> Shared<E> {
     ) {
         let at = place.as_ptr();
         let HoldBack { from, overflow } = hold_back;
-        // SAFETY: the caller's: each field is written once through a pointer to it, not null as
-        // it is inside the place; a span the hold-back lends is zeroed whole once, then shared.
+        // SAFETY: the caller's: each field is written once, or left as the zeroes its type is empty
+        // in, through a pointer to it, not null as it is inside the place; a span the hold-back
+        // lends is zeroed whole once, then shared.
         unsafe {
             addr_of_mut!((*at).engine).write(engine);
             let (share, owner) = match from {
@@ -372,7 +382,7 @@ impl<E: SubscriberHost> Shared<E> {
             addr_of_mut!((*at).held).write(HeldAt(held));
             addr_of_mut!((*at).on_sample).write(UnsafeCell::new(on_sample));
             addr_of_mut!((*at).scope).write(scope);
-            addr_of_mut!((*at).row).write(AtomicU64::new(0));
+            left_empty(addr_of_mut!((*at).row));
             // Written where the part keeps it, the length the declaration admitted.
             let key = addr_of_mut!((*at).base_keyexpr);
             FixedKey::init_at(NonNull::new_unchecked(key));
@@ -383,11 +393,10 @@ impl<E: SubscriberHost> Shared<E> {
             addr_of_mut!((*at).late).write((None, None));
             #[cfg(feature = "advanced-retention")]
             addr_of_mut!((*at).retention).write(core::time::Duration::ZERO);
-            addr_of_mut!((*at).period_ms).write(0);
-            addr_of_mut!((*at).closing).write(AtomicBool::new(false));
-            // Zeroed whole: a row of zeroes runs no job.
-            addr_of_mut!((*at).source_jobs).write_bytes(0, 1);
-            addr_of_mut!((*at).afters).write(UnsafeCell::new(Afters::new()));
+            left_empty(addr_of_mut!((*at).period_ms));
+            left_empty(addr_of_mut!((*at).closing));
+            left_empty(addr_of_mut!((*at).source_jobs));
+            left_empty(addr_of_mut!((*at).afters));
             #[cfg(feature = "link-history-gate")]
             addr_of_mut!((*at).links).write(UnsafeCell::new(None));
             // The place's own address: the column's let-go drops the part in it and gives it back.
@@ -396,8 +405,8 @@ impl<E: SubscriberHost> Shared<E> {
                 at.cast::<c_void>(),
             )));
             addr_of_mut!((*at).place_back).write(place_back);
-            addr_of_mut!((*at).losses).write(LossesAt(None));
-            addr_of_mut!((*at).listeners).write(MissListeners::new());
+            left_empty(addr_of_mut!((*at).losses));
+            left_empty(addr_of_mut!((*at).listeners));
         }
     }
 
@@ -821,7 +830,7 @@ fn in_turn<E: SubscriberHost>(engine: &E, row: EntityRow, turn: impl FnOnce(&Sha
 /// if both still stand: its callback let go of here, or by its call as it returns when the
 /// retraction is made from inside it. What a C ABI's listener handle retracts by.
 pub fn retract_miss_callback<E: SubscriberHost>(engine: &E, row: EntityRow, name: ListenerName) {
-    let mut taken = None;
+    let mut taken = MissCallback::NONE;
     in_turn(engine, row, |shared| {
         // SAFETY: in the column's turn, which alone reads and writes the table.
         taken = unsafe { shared.listeners.retract(name) };
@@ -932,10 +941,10 @@ impl<E: SubscriberHost> Rows<E> {
         if let Some(row) = self.subscriber.take() {
             // The listeners first, while the row stands to walk them: from another thread the
             // turn waits for a walk calling one; from inside one, its call lets it go.
-            let mut taken = None;
+            let mut taken = NONE_TAKEN;
             in_turn(engine, row, |shared| {
                 // SAFETY: in the column's turn, which alone reads and writes the table.
-                taken = Some(unsafe { shared.listeners.retract_all() });
+                unsafe { shared.listeners.retract_all(&mut taken) };
             });
             drop(taken);
             found = first_not_ended(found, engine.undeclare_entity(row));
@@ -992,14 +1001,17 @@ impl<E: SubscriberHost> Drop for Rows<E> {
 
 /// The place of what an advanced subscriber's callbacks and jobs share, which a host that keeps
 /// its objects in places of its own lends [`EngineSubscriber::declare_in`]: sized for it, and
-/// holding nothing until a declaration makes the part there.
+/// holding nothing, all zero, until a declaration makes the part there.
 #[repr(transparent)]
 pub struct SubscriberCore<E: SubscriberHost>(MaybeUninit<Shared<E>>);
+
+// SAFETY: the bytes of a part not made yet, which any bytes are valid for.
+unsafe impl<E: SubscriberHost> ZeroEmpty for SubscriberCore<E> {}
 
 impl<E: SubscriberHost> SubscriberCore<E> {
     /// A place holding no subscriber's part.
     pub const fn vacant() -> Self {
-        Self(MaybeUninit::uninit())
+        Self(MaybeUninit::zeroed())
     }
 }
 
@@ -1021,7 +1033,8 @@ impl<E: SubscriberHost> LentCore<E> {
     /// declaration refused before the column stands.
     ///
     /// # Safety
-    /// `core` is valid for writes, holds no subscriber's part, and stands until
+    /// `core` is all zero, as [`SubscriberCore::vacant`] and a place its host zeroed whole are, valid
+    /// for writes, holds no subscriber's part, and stands until
     /// `give_back(context)` runs, which a declaration made with it does once. That may be on any
     /// thread the engine lets the column go on, with no lock of its own held, so `give_back` takes
     /// no lock the engine holds then.
@@ -1238,9 +1251,9 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
         let hold_back = own_hold_back()?;
         let layout = core::alloc::Layout::new::<Shared<E>>();
         // SAFETY: a part is never of size zero. Refused, the callbacks go with this call.
-        let at = NonNull::new(unsafe { alloc::alloc::alloc(layout) }.cast::<Shared<E>>())
+        let at = NonNull::new(unsafe { alloc::alloc::alloc_zeroed(layout) }.cast::<Shared<E>>())
             .ok_or(HostError::NoRoom)?;
-        // SAFETY: the block is valid for one `Shared`, aligned for it, holding none, and stays
+        // SAFETY: the block is zero, valid for one `Shared`, aligned for it, holding none, and stays
         // where it is until the column's let-go frees it (`let_go_part`).
         unsafe {
             write_shared_part(
@@ -1263,7 +1276,7 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
     /// [`Self::declare_with`] with the subscriber made in `place` and what its callbacks and jobs
     /// share lodged in `core`, both places its host lends: a host that keeps its objects in places
     /// of its own declares with no memory taken for it and moves no subscriber into its place.
-    /// Refused, `place` is left unwritten.
+    /// Refused, `place` is left holding none.
     ///
     /// The options are read where the caller holds them, and the entities are declared by
     /// `declarer`, which nothing keeps past the call: the session's record of each entity holds
@@ -1299,7 +1312,7 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
         };
         // A `SubscriberCore` is the place of one part (`repr(transparent)`).
         let at = core.core.cast::<Shared<E>>();
-        // SAFETY: `LentCore::new`'s: the place is valid for one `Shared`, holding none, and stands
+        // SAFETY: `LentCore::new`'s: the place is zero, valid for one `Shared`, holding none, and stands
         // until it is given back, which the part's let-go does (`let_go_part`).
         unsafe {
             write_shared_part(
@@ -1322,8 +1335,7 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
     }
 
     /// Declare what `options` asks for over `part`, the subscriber's shared part, made, and
-    /// write the subscriber in `place` once nothing is left to refuse, so a refusal leaves it
-    /// unwritten. The options are read where the caller holds them, as nothing declared keeps them;
+    /// write the subscriber in `place`, which a refusal leaves holding none. The options are read where the caller holds them, as nothing declared keeps them;
     /// the entities are declared by `declarer`, in zenoh-pico's order ([`Self::declare_entities`]).
     /// From the subscription's column on, the part is the engine's, let go of with the column; a
     /// refusal before it stands drops the part here.
@@ -1337,19 +1349,27 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
         options: &AdvancedSubscriberOptions,
         declarer: &D,
     ) -> Result<&'p mut Self, HostError> {
-        // What stands is written into the rows as it stands: a refusal retracts it here, as the
-        // rows go, and nowhere else.
-        let mut rows = Rows::on(engine);
+        let at = place.as_mut_ptr();
+        // What stands is written into the rows as it stands, where the subscriber keeps them: a
+        // refusal retracts it here, as the rows go, and nowhere else.
+        // SAFETY: the field is inside the place, which is the caller's to write, and is written
+        // once; nothing else reaches it until the subscriber is handed out.
+        let rows = unsafe {
+            let rows = addr_of_mut!((*at).rows);
+            rows.write(Rows::on(engine));
+            &mut *rows
+        };
         let mut attached = false;
         // SAFETY: the caller's: the part stands until the column's let-go, or the refusal below.
         let shared = unsafe { part.as_ref() };
         let declared =
-            Self::declare_entities(&mut rows, engine, shared, options, declarer, &mut attached);
+            Self::declare_entities(rows, engine, shared, options, declarer, &mut attached);
         let id = match declared {
             Ok(id) => id,
             Err(refused) => {
                 // The retraction goes first: once the column stands, it lets the part go.
-                drop(rows);
+                // SAFETY: the rows written above, read by no one after.
+                unsafe { core::ptr::drop_in_place(rows) };
                 if !attached {
                     // SAFETY: no column held the part, and the retraction let its callbacks go.
                     unsafe { let_go_part::<E>(part.as_ptr().cast::<c_void>()) };
@@ -1358,13 +1378,8 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
             }
         };
         rows.gets = Some(wz_capi_port::GetsOwner::of_place(shared.place()));
-        let at = place.as_mut_ptr();
-        // SAFETY: each field is written once through a pointer to it, inside the place, after the
-        // last step that can refuse.
-        unsafe {
-            addr_of_mut!((*at).rows).write(rows);
-            addr_of_mut!((*at).id).write(id);
-        }
+        // SAFETY: the field is inside the place and is written once, the rows having been above.
+        unsafe { addr_of_mut!((*at).id).write(id) };
         // Every field is named here, so a field added to the subscriber and not written above fails
         // to compile rather than leaving its place unwritten.
         let _every_field_written = |subscriber: &Self| {
@@ -1863,7 +1878,7 @@ enum GetOn<'a> {
     Token(&'a str),
     /// The startup get's key, asked of the node a link reaches alone ([`links::addressed`]).
     #[cfg(feature = "link-history-gate")]
-    Peer(wz_session_core::link_gate::GatePeer),
+    Peer(wz_session_core::link_gate::GateKey),
 }
 
 /// Ask one get of the subscriber: on the key `on` names, with `parameters`, running `finish` when
@@ -1924,43 +1939,27 @@ fn walk_late_publisher(
     let Some(source) = parse_heartbeat_source(contract, token.keyexpr) else {
         return;
     };
-    let (zid, eid) = match &source {
-        AdvPublisherSource::Sequenced { zid, eid } => (Some(zid), Some(*eid)),
-        AdvPublisherSource::Timestamped { zid } => (Some(zid), None),
-        AdvPublisherSource::Unidentified => (None, None),
-    };
+    let key = SourceKey::of_publisher(&source);
     if token.kind != LivelinessSampleKind::Put {
         // A departed publisher has nothing to recover, but its retention flag is how the sweep
         // learns it is not alive any more.
-        #[cfg(feature = "advanced-retention")]
-        if let Some(zid) = zid {
-            state.set_source_alive(zid, eid, false);
-        }
+        mark_alive(state, &source, false);
         return;
     }
-    let finish = match &source {
-        AdvPublisherSource::Sequenced { zid, eid } => state
-            .handle_late_publisher(zid, *eid, now)
-            .map(Finish::Source),
-        AdvPublisherSource::Timestamped { zid } => state
-            .handle_late_timestamped_publisher(zid, now)
-            .map(Finish::Source),
-        AdvPublisherSource::Unidentified => {
+    let finish = match &key {
+        Some(key) => state.late_source(key, now).map(Finish::Source),
+        None => {
             // Counted globally, since there is no source to count it against.
             state.open_global_history_slot();
             Some(Finish::History)
         }
     };
-    if let Some(zid) = zid {
-        mark_alive(state, zid, eid);
-    }
+    mark_alive(state, &source, true);
     let Some(finish) = finish else {
         return;
     };
-    let on = match &source {
-        AdvPublisherSource::Sequenced { zid, eid } => {
-            EntityGlobalId::new(zid, *eid).map(AskOn::Source)
-        }
+    let on = match key {
+        Some(SourceKey::Sequenced(source)) => Some(AskOn::Source(source)),
         _ => state
             .keep_key(token.keyexpr)
             .map(|kept| AskOn::Key(kept.into_word())),
@@ -1985,13 +1984,19 @@ fn walk_late_publisher(
     }
 }
 
-/// Mark the publisher `(zid, eid)` alive, as its liveliness token says, for the sweep that spares
-/// a live source. A build without the sweep (`advanced-retention`) reads no such word.
-fn mark_alive(state: &mut State, zid: &[u8], eid: Option<u32>) {
+/// Mark the publisher `source` alive or gone, as its liveliness token says, for the sweep that
+/// spares a live source. A build without the sweep (`advanced-retention`) reads no such word.
+fn mark_alive(state: &mut State, source: &AdvPublisherSource, alive: bool) {
     #[cfg(feature = "advanced-retention")]
-    state.set_source_alive(zid, eid, true);
+    match source {
+        AdvPublisherSource::Sequenced { zid, eid } => {
+            state.set_source_alive(zid, Some(*eid), alive);
+        }
+        AdvPublisherSource::Timestamped { zid } => state.set_source_alive(zid, None, alive),
+        AdvPublisherSource::Unidentified => {}
+    }
     #[cfg(not(feature = "advanced-retention"))]
-    let _ = (state, zid, eid);
+    let _ = (state, source, alive);
 }
 
 /// Hand the recovery get `request` asks for to the host, its mark taken back when it does not go
@@ -2032,7 +2037,10 @@ fn walk_heartbeat(state: &mut State, contract: AdvancedContract, view: &SampleRe
     let Some(last_sn) = heartbeat_number(view.payload) else {
         return;
     };
-    if let Some(request) = state.handle_heartbeat(&zid, eid, last_sn, now) {
+    let request = zid
+        .entity(eid)
+        .and_then(|source| state.beacon_of(source, last_sn, now));
+    if let Some(request) = request {
         ask_recovery(state, request);
     }
 }
@@ -2103,17 +2111,16 @@ struct Afters {
     walking: bool,
 }
 
+// SAFETY: zeroes are counts of nothing kept and no walk under way; the places are read only where a
+// count says something is kept.
+unsafe impl ZeroEmpty for Afters {}
+
 impl Afters {
     /// None, and no walk under way.
-    const fn new() -> Self {
-        Self {
-            items: [const { MaybeUninit::uninit() }; AFTER_ASKS + AFTER_ENTRIES],
-            first: 0,
-            len: 0,
-            asks: 0,
-            entries: 0,
-            walking: false,
-        }
+    #[cfg(test)]
+    fn new() -> Self {
+        // SAFETY: `ZeroEmpty`'s: the zeroes are valid, and keep nothing.
+        unsafe { MaybeUninit::zeroed().assume_init() }
     }
 
     /// Keep `after` last: handed back past its kind's bound, which keeps it not.

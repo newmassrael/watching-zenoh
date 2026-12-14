@@ -297,10 +297,7 @@ fn a_put_that_states_a_retry_is_sent_to_its_group_once_and_pauses_for_nothing() 
         &PublishOptions::put()
             .with_locality(Locality::Remote)
             .with_congestion_control(CongestionControl::Block)
-            .with_admission_retry(AdmissionRetry {
-                attempts: 3,
-                delay_ms: 1,
-            }),
+            .with_admission_retry(AdmissionRetry::new(3, 1_000).expect("a further pass")),
     );
     assert_eq!(answer, Ok(0), "the group took the retried put");
     assert_eq!(sent(), before + 1, "in one datagram");

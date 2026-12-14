@@ -171,10 +171,13 @@ pub(crate) fn written_key(key: &str, gate: OutboundKeyGate) -> Result<(), ZResul
 
 /// The other half of the session's `gate`: `Z_EINVAL` for a key in canon form that a
 /// zenoh-pico peer's canonizer aborts on, where the gate judges keys. The judgement is the session
-/// core's (`OutboundKeyGate::judge`), the one its session applies per face, so this maps its
+/// core's (`OutboundKeyGate::refuses`), the one its session applies per face, so this maps its
 /// refusal to the ABI's code and decides nothing of its own.
 pub(crate) fn pico_safe_key(key: &str, gate: OutboundKeyGate) -> Result<(), ZResult> {
-    gate.judge(key).map_err(|_| Z_EINVAL)
+    if gate.refuses(key) {
+        return Err(Z_EINVAL);
+    }
+    Ok(())
 }
 
 /// The one judgement of a caller's key text that every door making, declaring or sending a key

@@ -370,6 +370,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/driven.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/driven_host.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/ended_session.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/ends_in_the_call.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/entity_tables.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/face_order.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/face_rejoin.rs` | excluded: test | Test-only file by its name. |
@@ -649,6 +650,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/transfer_receiver.rs` | S12 | |
 | `crates/wz-capi-pico/src/transfer_sender.rs` | S12 | |
 | `crates/wz-capi-pico/src/transmit_hold.rs` | S7 | |
+| `crates/wz-capi-pico/src/vacated_entities.rs` | excluded: test | test-only by its declaration in `lib.rs`: what the doors that take a loaned entity answer once it is let go of |
 | `crates/wz-capi-pico/src/version_info.rs` | S7 | |
 | `crates/wz-capi-pico/src/whatami.rs` | S7 | |
 | `crates/wz-capi-pico/src/write_filter.rs` | S7 | |
@@ -1345,6 +1347,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/json.rs` | S3, S10 | |
 | `crates/wz-session-core/src/json5.rs` | S3 | |
 | `crates/wz-session-core/src/json5_lex.rs` | S3 | |
+| `crates/wz-session-core/src/json5_rows.rs` | S3 | |
 | `crates/wz-session-core/src/judged.rs` | S1 | |
 | `crates/wz-session-core/src/key_allowance.rs` | S2 | |
 | `crates/wz-session-core/src/key_arena.rs` | S3 | |

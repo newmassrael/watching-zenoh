@@ -12,11 +12,11 @@
 //! and its policies (`publication.h`, the writes). And a code stated under a condition is refused
 //! outside it, so a door that answers a lost link on a session whose link stands is a finding.
 
-use wz_capi_pico::publication::zext_retry_t;
 use wz_capi_pico::result::{
-    ZResult, ZEXT_ERR_POLICY_OFF, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
-    Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_ERR_TIMESTAMP_GENERATION_FAILED, Z_ERR_TRANSPORT_NOT_AVAILABLE,
-    Z_ERR_TRANSPORT_TX_FAILED, Z_OK, Z_RES_CHANNEL_CLOSED, Z_RES_CHANNEL_NODATA,
+    ZResult, ZEXT_ERR_BUSY, ZEXT_ERR_POLICY_OFF, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL,
+    Z_ERR_SESSION_CLOSED, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_ERR_TIMESTAMP_GENERATION_FAILED,
+    Z_ERR_TRANSPORT_NOT_AVAILABLE, Z_ERR_TRANSPORT_TX_FAILED, Z_OK, Z_RES_CHANNEL_CLOSED,
+    Z_RES_CHANNEL_NODATA,
 };
 use wz_fuzz_ingress_common::BATCH;
 
@@ -29,6 +29,8 @@ pub struct Moment {
     pub link_up: bool,
     /// The call states what its upstream twin has no member for: a set of links, a retry.
     pub stated: bool,
+    /// The call is a write that states a retry of some attempts.
+    pub retried: bool,
     /// The message leaves as a chain of fragments ([`chained`]).
     pub chained: bool,
 }
@@ -41,6 +43,8 @@ pub enum When {
     /// Of a member the upstream call has none of: the policy that admits it, the engine that
     /// carries it out.
     Stated,
+    /// Of a write's retry: no link had room for the write on any pass.
+    Retried,
     /// The session is closed, or its link did not take what it was told: either follows the end of
     /// a link it dialled.
     LinkEnded,
@@ -57,6 +61,7 @@ impl When {
         match self {
             Self::Always => true,
             Self::Stated => at.stated,
+            Self::Retried => at.retried,
             Self::LinkEnded => at.link_ended,
             Self::NoLinkUp => !at.link_up,
             Self::LinkEndedOrChained => at.link_ended || at.chained,
@@ -67,7 +72,7 @@ impl When {
 /// The codes a door answers a call whose arguments it has no refusal for, each with its condition.
 pub struct Answers(&'static [(ZResult, When)]);
 
-use When::{Always, LinkEnded, LinkEndedOrChained, NoLinkUp, Stated};
+use When::{Always, LinkEnded, LinkEndedOrChained, NoLinkUp, Retried, Stated};
 
 /// A door that refuses its arguments or answers `Z_OK`: `zext_link_set_from_slots`, a channel's
 /// storage size, placing and counts, `zext_session_set_history_clock`,
@@ -94,6 +99,7 @@ pub const WRITE: Answers = Answers(&[
     (Z_OK, Always),
     (ZEXT_ERR_POLICY_OFF, Stated),
     (ZEXT_ERR_UNSUPPORTED, Stated),
+    (ZEXT_ERR_BUSY, Retried),
     (Z_ERR_TRANSPORT_NOT_AVAILABLE, NoLinkUp),
     (Z_ERR_TRANSPORT_TX_FAILED, LinkEndedOrChained),
 ]);
@@ -103,6 +109,7 @@ pub const PUBLISHER_WRITE: Answers = Answers(&[
     (Z_OK, Always),
     (ZEXT_ERR_POLICY_OFF, Stated),
     (ZEXT_ERR_UNSUPPORTED, Stated),
+    (ZEXT_ERR_BUSY, Retried),
     (Z_ERR_SESSION_CLOSED, LinkEnded),
     (Z_ERR_TRANSPORT_NOT_AVAILABLE, NoLinkUp),
     (Z_ERR_TRANSPORT_TX_FAILED, LinkEndedOrChained),
@@ -214,14 +221,6 @@ impl Answers {
     }
 }
 
-/// The refusal the options of a write require for the retry they state: `Z_EINVAL` for a struct
-/// not handed in `whole`, and for a member zero or past its range beside one that is set. All zero
-/// states no retry and requires none (`publication.h`, `zext_retry_t`).
-pub fn retry_refusal(whole: bool, retry: zext_retry_t) -> Option<ZResult> {
-    let in_range = (1..=255).contains(&retry.attempts) && (1..=65_535).contains(&retry.delay_ms);
-    (!whole || (retry != zext_retry_t::default() && !in_range)).then_some(Z_EINVAL)
-}
-
 /// `Z_EINVAL` where `refused`: the one refusal most doors have for an argument.
 pub fn invalid(refused: bool) -> Option<ZResult> {
     refused.then_some(Z_EINVAL)
@@ -240,7 +239,9 @@ mod tests {
     use super::*;
     use crate::far_end::FarEnd;
     use wz_capi_pico::link_cause::zext_link_cause_t;
-    use wz_capi_pico::publication::{zext_put, zext_put_options_default, zext_put_options_t};
+    use wz_capi_pico::publication::{
+        zext_put, zext_put_options_default, zext_put_options_t, zext_retry_t,
+    };
     use wz_capi_pico::result::Z_ERR_GENERIC;
     use wz_capi_pico::{
         z_bytes_copy_from_buf, z_bytes_move, z_owned_bytes_t, z_view_keyexpr_from_str,
@@ -249,24 +250,11 @@ mod tests {
 
     const NONE: zext_retry_t = zext_retry_t {
         attempts: 0,
-        delay_ms: 0,
+        delay_us: 0,
     };
 
-    fn retry(attempts: u32, delay_ms: u32) -> zext_retry_t {
-        zext_retry_t { attempts, delay_ms }
-    }
-
-    /// A retry of all zero states none; a member zero beside one that is set, or past its range,
-    /// and a struct cut short are refused. Turned red by a `retry_refusal` that reads the range
-    /// alone.
-    #[test]
-    fn a_retry_of_all_zero_states_none() {
-        assert_eq!(retry_refusal(true, NONE), None);
-        assert_eq!(retry_refusal(true, retry(255, 65_535)), None);
-        for refused in [retry(0, 1), retry(1, 0), retry(256, 1), retry(1, 65_536)] {
-            assert_eq!(retry_refusal(true, refused), Some(Z_EINVAL), "{refused:?}");
-        }
-        assert_eq!(retry_refusal(false, NONE), Some(Z_EINVAL));
+    fn retry(attempts: u32, delay_us: u32) -> zext_retry_t {
+        zext_retry_t { attempts, delay_us }
     }
 
     /// A code stated under a condition is taken where it holds and refused where it does not, and a
@@ -288,6 +276,10 @@ mod tests {
             ..up
         };
         let stated = Moment { stated: true, ..up };
+        let retried = Moment {
+            retried: true,
+            ..stated
+        };
         let write = |refused, at, rc| WRITE.judge(refused, at, rc).is_ok();
         assert!(write(None, up, Z_OK));
         assert!(!write(None, up, Z_ERR_TRANSPORT_NOT_AVAILABLE));
@@ -301,6 +293,8 @@ mod tests {
         assert!(write(None, chain, Z_ERR_TRANSPORT_TX_FAILED));
         assert!(!write(None, up, ZEXT_ERR_POLICY_OFF));
         assert!(write(None, stated, ZEXT_ERR_POLICY_OFF));
+        assert!(write(None, retried, ZEXT_ERR_BUSY));
+        assert!(!write(None, stated, ZEXT_ERR_BUSY));
         assert!(!write(None, ended, Z_EINVAL));
         assert!(write(Some(Z_EINVAL), ended, Z_EINVAL));
         assert!(!write(Some(Z_EINVAL), ended, Z_ERR_TRANSPORT_NOT_AVAILABLE));
@@ -342,10 +336,11 @@ mod tests {
     }
 
     /// The library answers a put as the table states, before its link is up, on the link and past
-    /// its end: a retry of all zero is the upstream put, sent on the link and refused for want of a
-    /// transport on either side of it, and one out of its range is refused as such throughout.
-    /// Turned red by a door that refuses the zero retry, or that reads the session before its
-    /// options.
+    /// its end: a retry of no attempts is the upstream put, whatever its delay, sent on the link and
+    /// refused for want of a transport on either side of it, a retry of any count and any delay is
+    /// taken, and options cut short are refused as such throughout. Turned red by a door that
+    /// refuses a delay beside no attempts or a count past a byte, or that reads the session before
+    /// its options.
     #[test]
     fn a_put_answers_as_the_table_states_around_its_link() {
         // SAFETY: no declaration is handed in.
@@ -355,21 +350,23 @@ mod tests {
             let at = Moment {
                 link_ended: far.link_ended(),
                 link_up: far.link_up(),
-                stated: stated != NONE,
+                stated: stated.attempts > 0,
+                retried: stated.attempts > 0,
                 chained: chained(1),
             };
-            WRITE.hold("zext_put", retry_refusal(whole, stated), at, rc);
+            WRITE.hold("zext_put", invalid(!whole), at, rc);
             rc
         };
         assert_eq!(judged(&far, NONE, true), Z_ERR_TRANSPORT_NOT_AVAILABLE);
-        assert_eq!(judged(&far, retry(0, 1), true), Z_EINVAL);
+        assert_eq!(judged(&far, NONE, false), Z_EINVAL);
         for _ in 0..4 {
             far.step();
         }
         assert!(far.link_up(), "four steps complete the handshake");
         assert_eq!(judged(&far, NONE, true), Z_OK);
-        assert_eq!(judged(&far, retry(1, 1), true), Z_OK);
-        assert_eq!(judged(&far, retry(0, 1), true), Z_EINVAL);
+        for taken in [retry(1, 1), retry(1, 0), retry(256, 65_536), retry(0, 1)] {
+            assert_eq!(judged(&far, taken, true), Z_OK, "{taken:?}");
+        }
         let cause = zext_link_cause_t {
             struct_size: core::mem::size_of::<zext_link_cause_t>(),
             kind: 0,
@@ -379,7 +376,6 @@ mod tests {
         assert_eq!(far.fail(&cause), Z_OK);
         assert!(far.link_ended() && !far.link_up());
         assert_eq!(judged(&far, NONE, true), Z_ERR_TRANSPORT_NOT_AVAILABLE);
-        assert_eq!(judged(&far, retry(0, 1), true), Z_EINVAL);
         assert_eq!(judged(&far, NONE, false), Z_EINVAL);
         // SAFETY: the session was opened with no declaration.
         unsafe { far.close(&mut []) };

@@ -98,18 +98,20 @@ impl ScoutAnswer {
     /// cannot be bound a moment after the interface was listed leaves the node answering from the
     /// others, the election run on those that bound.
     pub(crate) fn bind(ask: &ScoutAnswerAsk) -> Option<Self> {
-        let named = ask.interface.as_deref().map(crate::scout::named);
-        let sources = match &named {
-            Some(named) => named.clone(),
+        let v6 = ask.group.is_ipv6();
+        let named = ask.interface.as_deref();
+        let interfaces = match named {
+            Some(text) => crate::scout::named(text, v6),
             None => {
-                let mut locals = Vec::new();
+                let mut walked = Vec::new();
                 // A host with no list to walk is heard on no interface: there is nothing to add.
-                wz_runtime_posix::interfaces::walk_multicast_interface_addresses(&mut |local| {
-                    locals.push(IpAddr::V4(local));
+                wz_runtime_posix::interfaces::walk_multicast_interfaces(v6, &mut |interface| {
+                    walked.push(interface);
                 });
-                locals
+                walked
             }
         };
+        let sources: Vec<IpAddr> = interfaces.iter().map(|held| held.address).collect();
         let joins: Vec<Ipv4Addr> = sources
             .iter()
             .filter_map(|source| match source {

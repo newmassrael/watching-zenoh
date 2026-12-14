@@ -331,16 +331,6 @@ impl<T: GroupTransport> GroupSender<T> {
     }
 }
 
-impl<T: GroupTransport> GroupLink<T> {
-    /// Let the transport go if it was opened and is not let go of yet, whether its session ended
-    /// or not: what the holder of the half that sends does once, however often it is asked.
-    pub fn let_go(&mut self) {
-        if self.cell().open.get() {
-            self.close();
-        }
-    }
-}
-
 impl<T: GroupTransport> GroupTransport for GroupLink<T> {
     fn open(&mut self) -> bool {
         let opened = self.cell().transport.borrow_mut().open();
@@ -1442,7 +1432,7 @@ mod tests {
         let _ = push_put(&placed.core, "after");
         assert_eq!(taken(&sent_wire), before, "nothing leaves a lost link");
         let mut held = link;
-        held.let_go();
+        held.close();
         assert!(link.lost(), "a link let go of after its loss stays lost");
 
         let other = wire(8);

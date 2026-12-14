@@ -220,7 +220,7 @@ const DECLARED: &[(&str, &str, &str)] = &[
     ),
     (
         "scripts/size-verdict.sh",
-        "builds the three judged images of a commit and of its merge base through bx, which no lane may call; the builder it runs, capability_cost_gate.py, is selftested in Layer C0",
+        "builds the judged images of a commit and of its merge base through bx, which no lane may call; size_verdict.py --selftest, a Layer C0 leg, runs it over a repository and a bx of its own, which builds nothing",
         "run by an author on its tip and by the main session on a landing candidate",
     ),
     (

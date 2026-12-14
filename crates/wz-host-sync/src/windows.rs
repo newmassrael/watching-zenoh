@@ -7,7 +7,7 @@
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicU32, AtomicU64};
 
-use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
+use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Environment::{FreeEnvironmentStringsA, GetEnvironmentStrings};
 use windows_sys::Win32::System::Memory::{
     VirtualAlloc, VirtualFree, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE,
@@ -20,9 +20,10 @@ use windows_sys::Win32::System::SystemInformation::{
     GetSystemInfo, GetSystemTimePreciseAsFileTime, SYSTEM_INFO,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateThread, GetCurrentProcess, GetCurrentThreadId, GetProcessAffinityMask, Sleep,
-    SwitchToThread, WaitForSingleObject, WaitOnAddress, WakeByAddressAll, WakeByAddressSingle,
-    INFINITE,
+    CreateThread, CreateWaitableTimerExW, GetCurrentProcess, GetCurrentThreadId,
+    GetProcessAffinityMask, SetWaitableTimer, Sleep, SwitchToThread, WaitForSingleObject,
+    WaitOnAddress, WakeByAddressAll, WakeByAddressSingle, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+    INFINITE, TIMER_ALL_ACCESS,
 };
 #[cfg(feature = "thread-names")]
 use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadDescription};
@@ -243,6 +244,40 @@ pub(crate) fn yield_now() {
 /// was asked.
 pub(crate) fn sleep_us(us: u64) {
     sleep_ms(us.div_ceil(1_000));
+}
+
+/// [`sleep_us`], and under a millisecond a timer of high resolution, which `Sleep` would round up
+/// to one; a system that gives none (before Windows 10 1803) is slept on as `sleep_us` sleeps.
+pub(crate) fn sleep_fine_us(us: u32) {
+    if us >= 1_000 || !timed_sleep(us) {
+        sleep_us(u64::from(us));
+    }
+}
+
+/// Sleep `us` microseconds on a timer of this call's own: whether it did. Made by the sleep and
+/// closed with it, so no two threads set one timer, and none outlives a library the program unloads.
+fn timed_sleep(us: u32) -> bool {
+    // SAFETY: no attributes and no name; a refusal is a null handle.
+    let timer = unsafe {
+        CreateWaitableTimerExW(
+            core::ptr::null(),
+            core::ptr::null(),
+            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+            TIMER_ALL_ACCESS,
+        )
+    };
+    if timer.is_null() {
+        return false;
+    }
+    // Hundreds of nanoseconds, below zero for a time from now.
+    let due = -10 * i64::from(us);
+    // SAFETY: the handle is this call's, closed once after its last use, and `due` a live local.
+    unsafe {
+        let slept = SetWaitableTimer(timer, &due, 0, None, core::ptr::null(), 0) != 0
+            && WaitForSingleObject(timer, INFINITE) == WAIT_OBJECT_0;
+        CloseHandle(timer);
+        slept
+    }
 }
 
 /// Fill `buf` from the process's random number generator, `ProcessPrng`

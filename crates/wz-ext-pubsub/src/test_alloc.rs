@@ -30,7 +30,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         ALLOCATIONS.with(|n| n.set(n.get() + 1));
         #[cfg(feature = "engine-host")]
-        if REFUSED.try_with(Cell::get).ok().flatten() == Some(layout) {
+        if refuses(layout) {
             return core::ptr::null_mut();
         }
         // SAFETY: the caller's contract, forwarded.
@@ -39,6 +39,10 @@ unsafe impl GlobalAlloc for CountingAllocator {
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         ALLOCATIONS.with(|n| n.set(n.get() + 1));
+        #[cfg(feature = "engine-host")]
+        if refuses(layout) {
+            return core::ptr::null_mut();
+        }
         // SAFETY: the caller's contract, forwarded.
         unsafe { System.alloc_zeroed(layout) }
     }
@@ -61,6 +65,12 @@ static COUNTING: CountingAllocator = CountingAllocator;
 /// How many allocations the current thread has made.
 pub(crate) fn allocations() -> usize {
     ALLOCATIONS.with(Cell::get)
+}
+
+/// Whether the calling thread is refused an allocation of `layout`.
+#[cfg(feature = "engine-host")]
+fn refuses(layout: Layout) -> bool {
+    REFUSED.try_with(Cell::get).ok().flatten() == Some(layout)
 }
 
 /// `run`'s answer, every allocation of `layout` the calling thread asks for while it runs
