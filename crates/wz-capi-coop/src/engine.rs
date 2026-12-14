@@ -11230,8 +11230,8 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
 /// takes it, read under the take of `state` that decides the write: none where a face the write
 /// may use is up to the node, read as the faces the write is sent to are
 /// (`FaceWires::up_wires_on`), and the write then goes to that face alone, its room or none; else
-/// the one group of `usable`, those the write may use (`None` for every one), that holds the node
-/// at the lowest place, so the node takes it once (`wz_session_core::peer_target::fallback_leg`).
+/// the one of `holders`, the groups the write may use that hold the node, at the lowest place, so
+/// the node takes it once (`wz_session_core::peer_target::fallback_leg`).
 #[cfg(feature = "publish-fallback")]
 fn fallback_group<
     L: CoopLinks + 'static,
@@ -11241,7 +11241,7 @@ fn fallback_group<
     state: &EngineState<L, C, Abi>,
     reach: &Reach<'_>,
     node: wz_session_core::session_zid::SessionZid,
-    usable: Option<filter_scope::GroupPlaces>,
+    holders: Option<filter_scope::GroupPlaces>,
 ) -> filter_scope::GroupPlaces {
     use wz_session_core::peer_target::{fallback_leg, names_node, FallbackLeg};
     // A face up whose peer declared nothing the write's filter counts, or whose gate is closed now,
@@ -11255,15 +11255,9 @@ fn fallback_group<
                 .is_some_and(|peer| names_node(node.as_slice(), peer.as_slice()))
             && place.face.up_wire(place.row).is_some()
     });
-    let holders = state
-        .engine
-        .groups
-        .joins()
-        .filter(|group| usable.is_none_or(|usable| usable.contains(group.at())))
-        .filter(|group| group.holds_member(&node))
-        .map(|group| group.at());
+    let lowest = holders.and_then(|holders| holders.next_from(0));
     let mut only = filter_scope::GroupPlaces::none(0);
-    if let FallbackLeg::Group(at) = fallback_leg(face_up, holders) {
+    if let FallbackLeg::Group(at) = fallback_leg(face_up, lowest) {
         only.insert(at);
     }
     only
@@ -11489,12 +11483,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         C: Clone,
     {
         let faces = &self.faces;
-        let groups = reach.groups(self.engine.groups.joins().map(|group| {
+        let joins = self.engine.groups.joins();
+        // A write that falls back to its groups may go to those that hold its node alone.
+        #[cfg(feature = "publish-fallback")]
+        let node = reach.write_fallback_node();
+        #[cfg(feature = "publish-fallback")]
+        let joins = joins.filter(|group| node.as_ref().is_none_or(|node| group.holds_member(node)));
+        let groups = reach.groups(joins.map(|group| {
             let row = faces.get(group.at()).map(|place| &*place.row);
             (group.at(), group.declarations(), row)
         }));
         #[cfg(feature = "publish-fallback")]
-        if let Some(node) = reach.write_fallback_node() {
+        if let Some(node) = node {
             return Some(fallback_group(self, &reach, node, groups));
         }
         groups

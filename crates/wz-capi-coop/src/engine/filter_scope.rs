@@ -408,14 +408,15 @@ impl<'k> Reach<'k> {
     ) -> Option<GroupPlaces> {
         // A write or a get addressed to one node goes to no group, unless it falls back to those
         // that hold the node: a get's walk of its legs asks each of them alone, and a write goes to
-        // the one of these its fallback picks (`Groups::groups_reached`).
-        let falls_back = self.fallback_node().is_some();
+        // the one of these its fallback picks (`Groups::groups_reached`), which are always named.
         #[cfg(feature = "publish-fallback")]
-        let falls_back = falls_back || self.write_fallback_node().is_some();
-        if self.addresses_a_node() && !falls_back {
+        let names_each = self.write_fallback_node().is_some();
+        #[cfg(not(feature = "publish-fallback"))]
+        let names_each = false;
+        if self.addresses_a_node() && !names_each && self.fallback_node().is_none() {
             return Some(GroupPlaces::none(0));
         }
-        if self.matching.is_none() && link_sets::states_no_set(self.links) {
+        if !names_each && self.matching.is_none() && link_sets::states_no_set(self.links) {
             return None;
         }
         let mut reached = GroupPlaces::none(0);
@@ -582,11 +583,11 @@ mod fallback_tests {
     use wz_session_core::peer_target::NodeFallback;
 
     /// A write addressed to one node that falls back to its groups names that node as its
-    /// fallback's, reaches that node's face alone and may use every group, of which its fallback
-    /// picks the one that holds it; the same write with no fallback names none and reaches no
-    /// group, and a write whose node is its row's states no fallback of its own. Turned red by a
-    /// reach that drops the fallback (`of_publish`), or by `groups` answering it as a write with
-    /// none.
+    /// fallback's, reaches that node's face alone and names each group it walks, those that hold
+    /// the node, of which its fallback picks one; the same write with no fallback names none and
+    /// reaches no group, and a write whose node is its row's states no fallback of its own. Turned
+    /// red by a reach that drops the fallback (`of_publish`), or by `groups` answering it as a write with
+    /// none or as one to every group.
     #[test]
     fn a_write_that_falls_back_names_its_node_and_walks_the_groups() {
         let node = SessionZid::new(&[0xc7, 0xd1]).expect("a zid");
@@ -599,10 +600,9 @@ mod fallback_tests {
         assert_eq!(falls.fallback_node(), None, "no get's fallback");
         assert!(falls.reaches_peer(|| Some(&node)));
         assert!(!falls.reaches_peer(|| Some(&other)));
-        assert!(
-            falls.groups(core::iter::empty()).is_none(),
-            "every group may be the one that holds the node"
-        );
+        let holders = [3, 5].map(|at| (at, GroupDeclarations::Entities, None));
+        let named = falls.groups(holders.into_iter()).expect("each is named");
+        assert_eq!((named.next_from(0), named.len()), (Some(3), 2));
         let held = PublishOptions::put().with_target_peer(node);
         let addressed = Reach::every().of_publish(&held);
         assert_eq!(addressed.write_fallback_node(), None, "CONTROL");
