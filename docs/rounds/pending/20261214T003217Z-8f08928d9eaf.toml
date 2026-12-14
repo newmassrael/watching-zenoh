@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Name only ledger cases in the group declaration row of the size register.
+'''
+changes = '''
+- fix(size): Name only a case of the ledger for the withdrawn writer.
+'''
+verification = '''
+- size_register_gate --check is 0 on the branch; only the register moved.
+'''
+carry = '''
+- none
+'''

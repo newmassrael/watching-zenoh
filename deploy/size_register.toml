@@ -1738,10 +1738,10 @@ design = "docs/size/steps/group-face-kind.md"
 section = "7"
 status = "withdrawn"
 families = ["multicast"]
-cases = ["pico-api-coop-nostd", "pico-default"]
+cases = ["pico-api-coop-nostd"]
 owner = "a388"
-measured = ["pico-api-coop-nostd=+128", "pico-default=+48"]
-reason = "each declaration's encoder was already written once where it is told: one writer over all of them added its dispatch and took nothing out"
+measured = ["pico-api-coop-nostd=+128"]
+reason = "each declaration's encoder was already written once where it is told: one writer over all of them added its dispatch and took nothing out, and the size judge's pdef image, no case of the ledger, grew by 48 B as well"
 
 [[step]]
 id = "GKN-1"
