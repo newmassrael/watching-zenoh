@@ -11921,7 +11921,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if group.holds_no_member() {
                     report.keep_no_member(at);
                 }
-                report.keep_members(at, link_sets::group(at), group.member_ids());
+                report.keep_members(
+                    at,
+                    link_sets::group(at),
+                    GroupFace::member_ids_of(Some(group)),
+                );
             }
         }
     }
@@ -20241,14 +20245,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .placed()
                     .find(|(placed, _)| *placed == at && reached)
                     .map(|(_, group)| group);
+                // The node whose answers alone a get that falls back takes, none where it takes
+                // every member's.
+                let only = reach.answers_only_of();
                 // A group that holds no member reaches nobody, as zenoh-pico's get with no peer does.
                 let finals = group.map_or(0, |group| {
-                    group.finals_of(
-                        query,
-                        remote,
-                        reach.fallback_node(),
-                        reach.takes_every_member(),
-                    )
+                    group.finals_of(query, remote, reach.fallback_node(), only.is_some())
                 });
                 if finals > 0 {
                     let rows = tables_mut(&mut core.app);
@@ -20262,11 +20264,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     // Narrowed to its node's answers before the query is written, so no other
                     // member's reply or Final is taken, unless it takes every member's.
                     #[cfg(feature = "get-to-peer")]
-                    let owed = owed
-                        && reach
-                            .fallback_node()
-                            .filter(|_| !reach.takes_every_member())
-                            .is_none_or(|node| rows.admit_answers_only_of(get, node));
+                    let owed =
+                        owed && only.is_none_or(|node| rows.admit_answers_only_of(get, node));
                     // The key as the session may send it, as a link is sent it (`GetSend::abi`).
                     let literal = WireKey::literal();
                     let sent = sent_wire(tables(&core.app), wire).unwrap_or(&literal);
@@ -20294,7 +20293,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         };
                         reported.note_group_of(
                             link_sets::group(at),
-                            group.into_iter().flat_map(|group| group.member_ids()),
+                            GroupFace::member_ids_of(group),
                             outcome,
                         );
                     }

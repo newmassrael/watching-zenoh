@@ -112,13 +112,9 @@ pub(super) struct Reach<'k> {
     #[cfg(feature = "publish-targets")]
     nodes: Option<TargetNodes<'k>>,
     /// Whether a get addressed to `node` is asked of the groups that hold it where no link reaches
-    /// it (`NodeFallback::falls_back`).
+    /// it, and whose answers it then takes: its node's alone or every member's (`NodeFallback`).
     #[cfg(all(feature = "get-to-peer", feature = "group"))]
-    falls_back: bool,
-    /// Whether a get that falls back takes the answers of every member of the groups it is asked
-    /// of, not its node's alone (`NodeFallback::GroupsEveryMember`).
-    #[cfg(all(feature = "get-to-peer", feature = "group"))]
-    every_member: bool,
+    fallback: wz_session_core::peer_target::NodeFallback,
     /// What the put read of its publisher's gates as it was decided (`link-history-gate`): a
     /// face whose link's gate was closed then is passed over. `None` for a put no gate holds and
     /// for a get; no group is gated.
@@ -141,9 +137,7 @@ impl<'k> Reach<'k> {
             #[cfg(feature = "publish-targets")]
             nodes: None,
             #[cfg(all(feature = "get-to-peer", feature = "group"))]
-            falls_back: false,
-            #[cfg(all(feature = "get-to-peer", feature = "group"))]
-            every_member: false,
+            fallback: wz_session_core::peer_target::NodeFallback::Nothing,
             #[cfg(feature = "link-history-gate")]
             gate: None,
             #[cfg(feature = "publish-fallback")]
@@ -162,9 +156,7 @@ impl<'k> Reach<'k> {
             #[cfg(feature = "publish-targets")]
             nodes: None,
             #[cfg(all(feature = "get-to-peer", feature = "group"))]
-            falls_back: false,
-            #[cfg(all(feature = "get-to-peer", feature = "group"))]
-            every_member: false,
+            fallback: wz_session_core::peer_target::NodeFallback::Nothing,
             #[cfg(feature = "link-history-gate")]
             gate: None,
             #[cfg(feature = "publish-fallback")]
@@ -254,9 +246,7 @@ impl<'k> Reach<'k> {
             Self {
                 node: query.target_peer.or(self.node),
                 #[cfg(feature = "group")]
-                falls_back: query.node_fallback.falls_back(),
-                #[cfg(feature = "group")]
-                every_member: query.node_fallback.takes_every_member(),
+                fallback: query.node_fallback,
                 ..self
             }
         }
@@ -293,7 +283,7 @@ impl<'k> Reach<'k> {
     pub(super) fn fallback_node(self) -> Option<SessionZid> {
         #[cfg(feature = "get-to-peer")]
         {
-            self.node.filter(|_| self.falls_back)
+            self.node.filter(|_| self.fallback.falls_back())
         }
         #[cfg(not(feature = "get-to-peer"))]
         {
@@ -302,19 +292,20 @@ impl<'k> Reach<'k> {
         }
     }
 
-    /// Whether a get that falls back to the groups holding its node takes the answers of every
-    /// member of those groups (`NodeFallback::GroupsEveryMember`), not its node's alone; never in
-    /// a build that asks no addressed get.
+    /// The node whose answers alone a get that falls back to the groups holding it takes
+    /// (`NodeFallback::Groups`): its fallback node (`Self::fallback_node`), `None` where it takes
+    /// every member's answers (`NodeFallback::GroupsEveryMember`) or falls back to no group.
     #[cfg(all(feature = "group", feature = "query"))]
-    pub(super) fn takes_every_member(self) -> bool {
+    pub(super) fn answers_only_of(self) -> Option<SessionZid> {
         #[cfg(feature = "get-to-peer")]
         {
-            self.every_member
+            self.fallback_node()
+                .filter(|_| !self.fallback.takes_every_member())
         }
         #[cfg(not(feature = "get-to-peer"))]
         {
             let _ = self;
-            false
+            None
         }
     }
 
@@ -679,9 +670,9 @@ mod query_fallback_tests {
     use wz_session_core::query_parts::QueryAsk;
 
     /// A get to a node that falls back names that node as its fallback's under either fallback,
-    /// and takes every member's answers only under the every-member one; with no fallback it names
+    /// and takes that node's answers alone under the groups' one only; with no fallback it names
     /// none. Turned red by a reach that drops the every-member fallback (`of_query`), or reads
-    /// the groups' as it.
+    /// the groups' as it (`Reach::answers_only_of`).
     #[test]
     fn a_get_that_falls_back_says_whose_answers_it_takes() {
         let node = SessionZid::new(&[0xc7, 0xe1]).expect("a zid");
@@ -694,19 +685,19 @@ mod query_fallback_tests {
         };
         let none = of(NodeFallback::Nothing);
         assert_eq!(
-            (none.fallback_node(), none.takes_every_member()),
-            (None, false),
+            (none.fallback_node(), none.answers_only_of()),
+            (None, None),
             "CONTROL: no fallback"
         );
         let groups = of(NodeFallback::Groups);
         assert_eq!(
-            (groups.fallback_node(), groups.takes_every_member()),
-            (Some(node), false)
+            (groups.fallback_node(), groups.answers_only_of()),
+            (Some(node), Some(node))
         );
         let every = of(NodeFallback::GroupsEveryMember);
         assert_eq!(
-            (every.fallback_node(), every.takes_every_member()),
-            (Some(node), true)
+            (every.fallback_node(), every.answers_only_of()),
+            (Some(node), None)
         );
     }
 }

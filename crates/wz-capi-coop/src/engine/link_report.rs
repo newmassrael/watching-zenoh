@@ -103,9 +103,36 @@ impl<'r> ReportedLegs<'r> {
         }
     }
 
-    /// Note the leg of the group at place `at`, whose link is `link`, as `outcome`, where its
-    /// members are read as it is decided (a get's, under the session's lock): once for each of
-    /// `members` where the report asks it, and once by the group's slot alone otherwise, or where
+    /// Note one entry for each of `members` by the group's `slot` and the member's identity, as
+    /// a face is noted by its peer, where the report notes a group by its members: the entry the
+    /// first was given (`None` past the report's room) and how many were noted, none for a report
+    /// that notes a group once. The one walk of a group's members, for a get's group as for
+    /// a write's.
+    #[cfg(feature = "group")]
+    #[inline(never)]
+    fn note_members(
+        &self,
+        slot: Option<LinkSlot>,
+        members: impl Iterator<Item = SessionZid>,
+        outcome: LinkOutcome,
+    ) -> (Option<usize>, u16) {
+        let (mut first, mut count) = (None, 0u16);
+        if !self.by_member() {
+            return (first, count);
+        }
+        for member in members {
+            let entry = self.report.note(slot, Some(&member), outcome);
+            if count == 0 {
+                first = entry;
+            }
+            count = count.saturating_add(1);
+        }
+        (first, count)
+    }
+
+    /// Note the leg of the group whose link is `link` as `outcome`, where its members are read as
+    /// it is decided (a get's, under the session's lock): once for each of `members` where the
+    /// report asks it (`Self::note_members`), and once by the group's slot alone otherwise, or where
     /// the group holds no member.
     #[cfg(feature = "group")]
     pub(super) fn note_group_of(
@@ -115,23 +142,16 @@ impl<'r> ReportedLegs<'r> {
         outcome: LinkOutcome,
     ) {
         let slot = slot_of(link);
-        let mut noted = false;
-        if self.by_member() {
-            for member in members {
-                let _ = self.report.note(slot, Some(&member), outcome);
-                noted = true;
-            }
-        }
-        if !noted {
+        if self.note_members(slot, members, outcome).1 == 0 {
             let _ = self.report.note(slot, None, outcome);
         }
     }
 
     /// Note, where the report asks it, one entry for each of `members` of the group at place `at`,
-    /// whose link is `link`, as the take that decides a write reads them: noted dropped, as a
-    /// face is, and settled by the group's leg once it was sent (`Self::note_group`). Nothing for
-    /// a report that notes a group once, for a group that holds no member, nor for a place past the
-    /// ones kept, whose leg notes the group once.
+    /// whose link is `link`, as the take that decides a write reads them (`Self::note_members`):
+    /// noted dropped, as a face is, and settled by the group's leg once it was sent
+    /// (`Self::note_group`). Nothing for a report that notes a group once, for a group that holds
+    /// no member, nor for a place past the ones kept, whose leg notes the group once.
     #[cfg(all(feature = "group", wz_write_reports))]
     pub(super) fn keep_members(
         &self,
@@ -142,20 +162,14 @@ impl<'r> ReportedLegs<'r> {
         let (Some(first), Some(count)) = (self.entries.get(at), self.members.get(at)) else {
             return;
         };
-        if !self.by_member() {
-            return;
-        }
-        let slot = slot_of(link);
-        for member in members {
-            let entry = self.report.note(slot, Some(&member), LinkOutcome::Dropped);
-            if count.get() == 0 {
-                first.set(
-                    entry
-                        .and_then(|entry| u16::try_from(entry).ok())
-                        .unwrap_or(UNNOTED),
-                );
-            }
-            count.set(count.get().saturating_add(1));
+        let (entry, kept) = self.note_members(slot_of(link), members, LinkOutcome::Dropped);
+        if kept > 0 {
+            first.set(
+                entry
+                    .and_then(|entry| u16::try_from(entry).ok())
+                    .unwrap_or(UNNOTED),
+            );
+            count.set(kept);
         }
     }
 

@@ -2632,7 +2632,7 @@ mod asked {
     /// has one entry for each member the group's table holds, by the member's id with the group's
     /// slot, sent. The CONTROL is both members' replies. Turned red by a group noted once whatever
     /// the report asks (`ReportedLegs::note_group_of`), or by members read off no table
-    /// (`GroupFace::member_ids`).
+    /// (`GroupFace::member_ids_of`).
     #[cfg(feature = "link-report")]
     #[test]
     fn a_gets_report_names_each_member_of_its_group_where_asked() {
@@ -2823,8 +2823,8 @@ mod asked {
     /// for every member's answers, is asked of the group and handed the reply of each member,
     /// ending at both members' Finals, the late addressed member's among them. The CONTROL is the
     /// same get falling back to the addressed member alone, which takes its reply alone. Turned
-    /// red by a leg narrowed to its node (`admit_answers_only_of` under
-    /// `Reach::takes_every_member`), or owed the node's Final alone (`GroupFace::finals_of`),
+    /// red by a leg narrowed to its node (`admit_answers_only_of` of `Reach::answers_only_of`),
+    /// or owed the node's Final alone (`GroupFace::finals_of`),
     /// which ends the get before the late member answers.
     #[cfg(feature = "get-to-peer")]
     #[test]

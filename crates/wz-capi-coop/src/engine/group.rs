@@ -143,6 +143,28 @@ type MemberTable = wz_session_core::multicast_dispatch::MulticastDispatcher<
     MemberColumns,
 >;
 
+/// The identities of a group's members, by the id each one's JOIN gave, read off its table row by
+/// row (`GroupFace::member_ids_of`): a member whose id names no session is passed over.
+#[cfg(feature = "link-report")]
+pub(super) struct MemberIds<M>(Option<M>);
+
+#[cfg(feature = "link-report")]
+impl<M: Iterator<Item = wz_session_core::multicast_dispatch::MulticastMember>> Iterator
+    for MemberIds<M>
+{
+    type Item = wz_session_core::session_zid::SessionZid;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let members = self.0.as_mut()?;
+        loop {
+            let member = members.next()?;
+            if let Ok(id) = wz_session_core::session_zid::SessionZid::new(member.peer.as_slice()) {
+                return Some(id);
+            }
+        }
+    }
+}
+
 /// What each row of a group's member table holds past the table's own columns: its member's gates
 /// in a cell, and the buffers its member's fragments rejoin in where they do not rejoin in the
 /// Router of the group's face (`reassembly-router` off, or its policy off): two for each member,
@@ -1967,7 +1989,7 @@ impl<
     /// The Finals the group's members owe `query` asked of it: none where the query
     /// asks no peer (`remote`) or the group asks no queries; for a get that falls back to the
     /// groups holding the node `fallback` names, none where the group does not hold it, and that
-    /// node's one where it does, unless the get takes `every_member`'s answers; else one of each
+    /// node's one where it does and the get takes its answers alone (`narrowed`); else one of each
     /// member the query's target counts.
     #[cfg(feature = "query")]
     pub(super) fn finals_of(
@@ -1975,14 +1997,14 @@ impl<
         query: &wz_session_core::query_parts::QueryAsk<'_>,
         remote: bool,
         fallback: Option<wz_session_core::session_zid::SessionZid>,
-        every_member: bool,
+        narrowed: bool,
     ) -> u16 {
         if !remote || !self.declarations().asks_queries() {
             return 0;
         }
         match fallback {
             Some(node) if !self.holds_member(&node) => 0,
-            Some(_) if !every_member => 1,
+            Some(_) if narrowed => 1,
             _ => u16::try_from(query.remote_finals(self.member_count())).unwrap_or(u16::MAX),
         }
     }
@@ -2003,27 +2025,31 @@ impl<
             })
     }
 
-    /// The identities of the group's members now, by the id each one's JOIN gave, none once its
-    /// session ended: what a report that notes a group by its members names
-    /// (`super::link_report::ReportedLegs::note_group_of`).
+    /// The identities of the members of `group` now, by the id each one's JOIN gave, none where
+    /// there is no group or its session ended: what a report that notes a group by its members
+    /// names (`super::link_report::ReportedLegs::note_members`). One type for a get's group and a
+    /// write's, so the report walks the members in one body.
     #[cfg(feature = "link-report")]
-    pub(super) fn member_ids(
-        &self,
-    ) -> impl Iterator<Item = wz_session_core::session_zid::SessionZid> + '_ {
-        self.table()
-            .filter(|_| !self.has_ended())
-            .into_iter()
-            .flat_map(|table| table.members())
-            .filter_map(|member| {
-                wz_session_core::session_zid::SessionZid::new(member.peer.as_slice()).ok()
-            })
+    pub(super) fn member_ids_of(
+        group: Option<&Self>,
+    ) -> MemberIds<impl Iterator<Item = wz_session_core::multicast_dispatch::MulticastMember> + '_>
+    {
+        MemberIds(
+            group
+                .filter(|group| !group.has_ended())
+                .and_then(Self::table)
+                .map(|table| table.members()),
+        )
     }
 
     /// Whether the group's table holds no member now, while its session stands: a write sent on
     /// it reaches no node, which its report is told (`super::link_report::LinkReason::NoPeer`).
     #[cfg(wz_write_reports)]
     pub(super) fn holds_no_member(&self) -> bool {
-        !self.has_ended() && self.member_ids().next().is_none()
+        !self.has_ended()
+            && self
+                .table()
+                .is_none_or(|table| table.members().next().is_none())
     }
 
     /// Ask the group the query `rid` on `keyexpr`, named to the peers as `wire`, asking what
