@@ -1436,6 +1436,11 @@ pub struct HandshakeFacts {
     /// emit InitAck directly without an inbound parse cycle
     /// (R60, layer3_init_body) continue to work.
     pub inbound_peer_init_caps: Option<PeerInitCaps>,
+    /// The `initial_sn` the peer's admitted OpenSyn or OpenAck announced, which seeded the receive
+    /// gates; read by the gap that may be the peer's first frame since
+    /// (`SessionLinkActions::first_frame_since_open`). Learned on the wire, so let go of with the
+    /// gates.
+    pub peer_initial_sn: Option<u64>,
 }
 
 impl HandshakeFacts {
@@ -4474,6 +4479,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         #[cfg(feature = "session-unicast-accept")]
                         inbound_opensyn_cookie: None::<SessionBytes<COOKIE_MAX>>,
                         inbound_peer_init_caps: None::<PeerInitCaps>,
+                        peer_initial_sn: None,
                         // R311y578 — NOT YET NEGOTIATED. The first admitted Init
                         // seeds it from wz's own announced level and caps it at the
                         // peer's; until then there is no agreed level and the
@@ -9859,8 +9865,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             all(test, feature = "alloc", not(feature = "session-slot"))
         )
     ))]
-    fn seed_rx_sn(&self, facts: &SessionFacts, initial_sn: u64) {
+    fn seed_rx_sn(&self, facts: &mut SessionFacts, initial_sn: u64) {
         self.peer.gates().seed(crate::sn::from_wire(initial_sn));
+        facts.handshake.peer_initial_sn = Some(initial_sn);
         self.peer.read_chains_at(
             facts
                 .handshake
@@ -10880,6 +10887,39 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 sn
             }),
             crate::sn::RxAdmit::Stale
+        )
+    }
+
+    /// Whether a reliable `head` the gate admitted `missing` numbers past its channel is the
+    /// peer's first frame on a streamed link since its Open seeded the gates. A peer may number
+    /// that frame from where its own sending stood rather than from the `initial_sn` its Open
+    /// announced, so the jump loses nothing of this link; a datagram link, a later frame or one
+    /// after a frame of another channel is judged as any gap is.
+    #[cfg(feature = "codec-frame")]
+    pub(crate) fn first_frame_since_open(
+        &self,
+        head: crate::peer_rx::RxHead,
+        missing: u32,
+    ) -> bool {
+        if !self
+            .link
+            .tx
+            .facts()
+            .length_prefixed_for(crate::reliability::Reliability::Reliable)
+        {
+            return false;
+        }
+        let Some(initial_sn) = self.with_facts(|f| f.handshake.peer_initial_sn) else {
+            return false;
+        };
+        let gates = self.peer.gates();
+        let seed = crate::sn::decrement(gates.ring(), crate::sn::from_wire(initial_sn));
+        gates.first_since_seed(
+            seed,
+            head.priority,
+            head.reliable,
+            crate::sn::from_wire(head.sn),
+            missing,
         )
     }
 
@@ -19299,6 +19339,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 // handshake's OpenSyn/OpenAck re-seeds both channels. Its words are cleared here,
                 // beside the capabilities whose ring they judge on.
                 self.peer.gates().clear();
+                f.handshake.peer_initial_sn = None;
                 // And the fragment rule the seed wrote: none until the reopen's Open is admitted.
                 self.peer.read_chains_at(crate::extpatch::NO_PATCH);
                 // §5.21 routing-namespace — the per-session INGRESS correlation is

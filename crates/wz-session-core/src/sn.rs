@@ -817,6 +817,40 @@ impl<W: WordCell> RxConduitWords<W> {
             .admit_judged(self.ring(), reliable, sn)
     }
 
+    /// Whether `sn`, which the gate admitted on the `(priority, reliable)` channel `missing`
+    /// numbers past the one before it, is the first number the gates admitted since they were
+    /// seeded at `seed`: that channel stood at `seed` before it, and every other channel stands
+    /// there still. Read after the admission, on the cold path of a gap, so the frames' path keeps
+    /// no word more.
+    pub fn first_since_seed(
+        &self,
+        seed: Sn,
+        priority: crate::qos::Priority,
+        reliable: bool,
+        sn: Sn,
+        missing: u32,
+    ) -> bool {
+        let distance = sn.wrapping_sub(seed) & self.ring();
+        if distance < 2 || saturating_u32(distance.saturating_sub(1)) != missing {
+            return false;
+        }
+        let moved = self.select(priority);
+        let untouched = |conduit: &RxSnWords<W>| {
+            let row = conduit.row();
+            let here = core::ptr::eq(conduit, moved);
+            ((here && reliable) || row.reliable == Some(seed))
+                && ((here && !reliable) || row.best_effort == Some(seed))
+        };
+        #[cfg(feature = "transport-qos")]
+        {
+            self.conduits.iter().all(untouched)
+        }
+        #[cfg(not(feature = "transport-qos"))]
+        {
+            untouched(&self.conduit)
+        }
+    }
+
     /// The gates as a row, each channel read once: a copy, for a reader of all of them.
     pub fn row(&self) -> RxConduits {
         #[cfg(feature = "transport-qos")]
@@ -1477,6 +1511,62 @@ mod tests {
         words.clear();
         assert_eq!(words.row(), RxConduits::default(), "every channel emptied");
         assert_eq!(words.ring(), mask, "and the ring left");
+    }
+
+    /// A gap is the first number admitted since the seed only while its channel stood at the seed
+    /// before it and every other channel stands there still: the CONTROL is the gap right after
+    /// the seed; a gap after one frame of the same channel, one after a frame of the other
+    /// channel, and a distance other than the one the gate reported are not. Turned red by a read
+    /// that looks at the gap's own channel alone, or at the distance alone.
+    #[test]
+    fn only_the_first_gap_after_the_seed_is_first_since_it() {
+        use crate::qos::Priority;
+        let mask = mask_from_res(0x02);
+        let seeded = || {
+            let words = RxConduitWords::<core::cell::Cell<u64>>::new(mask);
+            words.seed(10);
+            words
+        };
+        let seed = decrement(mask, 10);
+        let words = seeded();
+        assert_eq!(
+            words.admit_judged(Priority::DEFAULT, true, 50),
+            RxAdmit::Gap { missing: 40 }
+        );
+        assert!(
+            words.first_since_seed(seed, Priority::DEFAULT, true, 50, 40),
+            "CONTROL: the first frame after the seed"
+        );
+        assert!(
+            !words.first_since_seed(seed, Priority::DEFAULT, true, 50, 39),
+            "a distance the gate did not report"
+        );
+        let words = seeded();
+        assert_eq!(
+            words.admit_judged(Priority::DEFAULT, true, 10),
+            RxAdmit::Accept
+        );
+        assert_eq!(
+            words.admit_judged(Priority::DEFAULT, true, 50),
+            RxAdmit::Gap { missing: 39 }
+        );
+        assert!(
+            !words.first_since_seed(seed, Priority::DEFAULT, true, 50, 39),
+            "a frame of the channel came before it"
+        );
+        let words = seeded();
+        assert_eq!(
+            words.admit_judged(Priority::DEFAULT, false, 10),
+            RxAdmit::Accept
+        );
+        assert_eq!(
+            words.admit_judged(Priority::DEFAULT, true, 50),
+            RxAdmit::Gap { missing: 40 }
+        );
+        assert!(
+            !words.first_since_seed(seed, Priority::DEFAULT, true, 50, 40),
+            "a frame of the other channel came before it"
+        );
     }
 
     /// The gates judge on the ring they were last set to. Turned red by gates that keep the ring

@@ -361,6 +361,9 @@ struct CountingLink {
     /// The longest best-effort frame the link carries apart from its reliable ones; none for a
     /// link that carries both alike. Read once, where the session is made over the link.
     apart: Option<usize>,
+    /// Whether the link writes a length before each batch, as a stream does. Read once, where the
+    /// session is made over the link.
+    streamed: bool,
 }
 
 impl BoxedLinkDriver for CountingLink {
@@ -405,6 +408,10 @@ impl BoxedLinkDriver for CountingLink {
             .lock()
             .expect("no shape panicked")
             .push(shape);
+    }
+
+    fn batch_length_prefixed(&self) -> bool {
+        self.streamed
     }
 
     fn link_mtu_for(&self, class: Reliability) -> usize {
@@ -492,6 +499,43 @@ fn bundle() -> (
         SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
             .expect("the heap has room");
     (actions, link)
+}
+
+/// A bundle and its link, as [`bundle_gapping`] makes them.
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "codec-open-body",
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
+type GappingBundle = (
+    Arc<SessionLinkActions<PlainRuntime, StillClock>>,
+    Arc<CountingLink>,
+);
+
+/// [`bundle`] over a link that writes a length before each batch where `streamed`, whose session
+/// states `mode` for its `reliable-gap-reconnect`; `None` where the build's domain leaves it out.
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "codec-open-body",
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
+fn bundle_gapping(
+    mode: crate::policy::ReliableGapReconnect,
+    streamed: bool,
+) -> Option<GappingBundle> {
+    let link = Arc::new(CountingLink {
+        streamed,
+        ..CountingLink::default()
+    });
+    let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+    let mut params = params();
+    params.policy.select_reliable_gap_reconnect(mode).ok()?;
+    let actions =
+        SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
+            .expect("the heap has room");
+    Some((actions, link))
 }
 
 /// [`bundle`] whose session states `rule` for its lease (`lease-expiry`).
@@ -9677,6 +9721,118 @@ mod unicast_transport {
             actions.end_cause(),
             LinkCause::new(LinkCauseKind::Timeout, 0)
         );
+    }
+
+    /// Under the `reliable-gap-reconnect` that ends a link at every jump of its reliable channel,
+    /// a peer whose Open announced `initial_sn` 0 and whose first `Frame` is the reliable one at
+    /// 26, as a listener's is on a link dialled to it again when it numbers its frames on from its
+    /// earlier links, keeps a streamed link while its declarations are awaited (the CONTROL), and
+    /// the link ends at the next jump. It ends at that first frame where the link is a datagram
+    /// link, where the peer's declarations are settled, where a reliable frame at the announced
+    /// number or a best-effort one came first, and where the head is a `Fragment`'s. Turned red by
+    /// a first frame that ends the link (`drive::refuse_frame` without
+    /// `SessionLinkActions::first_frame_since_open`), or by an excuse that reads any of the other
+    /// conditions.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-open-body",
+        feature = "alloc",
+        not(feature = "session-slot")
+    ))]
+    #[test]
+    fn a_peers_first_frame_past_its_announced_origin_ends_no_stream_link() {
+        use crate::driver_loop::DriverLoopOutcome;
+        use crate::link::LostCause;
+        use crate::policy::ReliableGapReconnect as Mode;
+        use wz_codecs::wire_const::{FLAG_T_FRAME_R, T_MID_FRAME};
+
+        /// The `initial_sn` the peer's OpenAck announces.
+        const ANNOUNCED: u8 = 0;
+        /// The number of the peer's first reliable frame.
+        const FIRST: u8 = 26;
+        let frame = |sn: u8| [T_MID_FRAME | FLAG_T_FRAME_R, sn];
+        // Whether each of `units`, read in turn on a session made as `streamed` says and set up by
+        // `before`, ended the link at a reliable gap.
+        let ends = |streamed: bool,
+                    before: &dyn Fn(&SessionLinkActions<PlainRuntime, StillClock>),
+                    units: &[&[u8]]| {
+            let (actions, _link) = super::bundle_gapping(Mode::Always, streamed)?;
+            let mut engine = engine(&actions);
+            assert!(actions.admit_open_ack(5, u64::from(ANNOUNCED), Ok(None)));
+            before(&actions);
+            let mut reader = crate::drive::DatagramReader::new();
+            Some(
+                units
+                    .iter()
+                    .map(|unit| {
+                        let mut lost = false;
+                        let _ = crate::drive::dispatch_datagram(
+                            unit,
+                            &*actions,
+                            &mut engine,
+                            &mut reader,
+                            0,
+                            &mut |event: IterationEvent<'_, '_>| {
+                                lost |= matches!(
+                                    event,
+                                    IterationEvent::Poll(DriverLoopOutcome::LinkLost(
+                                        LostCause::ReliableGap
+                                    ))
+                                );
+                            },
+                        );
+                        lost
+                    })
+                    .collect::<alloc::vec::Vec<_>>(),
+            )
+        };
+        let Some(first) = ends(true, &|_| {}, &[&frame(FIRST), &frame(FIRST + 10)]) else {
+            // A build whose domain leaves out the mode that reacts: no gap ends a link there.
+            return;
+        };
+        assert_eq!(
+            first,
+            [false, true],
+            "CONTROL: the first frame is read, the next jump ends the link"
+        );
+        assert_eq!(
+            ends(false, &|_| {}, &[&frame(FIRST)]),
+            Some(alloc::vec![true]),
+            "a datagram link"
+        );
+        assert_eq!(
+            ends(
+                true,
+                &|actions| actions.note_peer_declarations_final(),
+                &[&frame(FIRST)]
+            ),
+            Some(alloc::vec![true]),
+            "the peer's declarations settled"
+        );
+        assert_eq!(
+            ends(true, &|_| {}, &[&frame(ANNOUNCED), &frame(FIRST)]),
+            Some(alloc::vec![false, true]),
+            "a reliable frame at the announced number came first"
+        );
+        assert_eq!(
+            ends(true, &|_| {}, &[&[T_MID_FRAME, ANNOUNCED], &frame(FIRST)]),
+            Some(alloc::vec![false, true]),
+            "a best-effort frame came first"
+        );
+        #[cfg(feature = "reassembly")]
+        {
+            use wz_codecs::wire_const::{FLAG_T_FRAGMENT_M, FLAG_T_FRAGMENT_R, T_MID_FRAGMENT};
+            let fragment = [
+                T_MID_FRAGMENT | FLAG_T_FRAGMENT_R | FLAG_T_FRAGMENT_M,
+                FIRST,
+                0x00,
+            ];
+            assert_eq!(
+                ends(true, &|_| {}, &[&fragment]),
+                Some(alloc::vec![true]),
+                "a fragment"
+            );
+        }
     }
 
     /// A transport message other than a `Frame` that the in-place receive reads (a KeepAlive

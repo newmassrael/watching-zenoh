@@ -919,6 +919,8 @@ enum HeadAdmission {
 struct HeadGates {
     head: crate::peer_rx::RxHead,
     received_ms: u64,
+    /// Whether the head is a `Fragment`'s.
+    fragment: bool,
 }
 
 /// The head of a `Frame` or a `Fragment` read where it lies ([`dispatch_datagram`]), judged for
@@ -943,7 +945,11 @@ fn admit_head_in_place<
     head: HeadGates,
     on_event: &mut F,
 ) -> HeadAdmission {
-    let HeadGates { head, received_ms } = head;
+    let HeadGates {
+        head,
+        received_ms,
+        fragment,
+    } = head;
     // The datagram's bytes were counted when it was read (`account_datagram`); the head is one
     // transport message of it.
     #[cfg(any(feature = "transport-stats", feature = "resource-snapshot"))]
@@ -954,7 +960,7 @@ fn admit_head_in_place<
     if verdict == Some(crate::sn::RxAdmit::Accept) {
         return HeadAdmission::Admitted { follows: true };
     }
-    refuse_frame(actions, engine, head, verdict, on_event)
+    refuse_frame(actions, engine, head, fragment, verdict, on_event)
 }
 
 /// What becomes of a `Frame` or a `Fragment` whose head is not the next on its channel: `verdict`
@@ -967,6 +973,12 @@ fn admit_head_in_place<
 /// (as [`crate::link::LostCause::UnknownPriority`] does) and a supervisor that reopens the
 /// session redoes the declaration sync. The frame that showed the jump is dropped with the link.
 ///
+/// The peer's first `Frame` on a streamed link since its Open, numbered past the Open's
+/// `initial_sn`, passes while its declarations are awaited
+/// ([`SessionLinkActions::first_frame_since_open`]): a peer that numbers its first frame on a new
+/// link from where its own sending stood would otherwise have every link it is dialled on end at
+/// that frame, and every redial with it. A `Fragment` is not excused: its chain is numbered on.
+///
 /// A refusal is reported to `on_event` as the copying path reports it. The path holds no decoded
 /// message, so the engine takes the event of a link that ends at once, before the report.
 #[cfg(feature = "codec-frame")]
@@ -976,6 +988,7 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
     actions: &SessionLinkActions<R, T>,
     engine: &mut SessionEngine<R, T>,
     head: crate::peer_rx::RxHead,
+    fragment: bool,
     verdict: Option<crate::sn::RxAdmit>,
     on_event: &mut F,
 ) -> HeadAdmission {
@@ -995,13 +1008,19 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
         }
         // One judgement of the gate whatever the mode: a gap passes unless the mode reacts to it on
         // the reliable channel.
-        Some(RxAdmit::Gap { .. }) => {
+        Some(RxAdmit::Gap { missing }) => {
             // The mode is the session's, from the snapshot its creator handed it. A build whose
             // domain holds only `off` (upstream's) reads it as a constant, and the test folds away.
             let mode = actions.params.policy.reliable_gap_reconnect();
             if !head.reliable
                 || matches!(mode, Mode::Off)
                 || !crate::sn::reacts_to_gap(mode, actions.peer_declarations_settled())
+            {
+                return HeadAdmission::Admitted { follows: false };
+            }
+            if !fragment
+                && !actions.peer_declarations_settled()
+                && actions.first_frame_since_open(head, missing)
             {
                 return HeadAdmission::Admitted { follows: false };
             }
@@ -1036,6 +1055,7 @@ fn admit_fragment<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
             sn: head.sn,
         },
         received_ms,
+        fragment: true,
     };
     admit_head_in_place(actions, engine, gates, on_event)
 }
@@ -2170,6 +2190,7 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
                 sn,
             },
             received_ms,
+            fragment: false,
         };
         match admit_head_in_place(actions, engine, gates, on_event) {
             HeadAdmission::Admitted { .. } => {}
