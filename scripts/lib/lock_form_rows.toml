@@ -177,7 +177,6 @@
 "class udp-listen" = "wire"
 "class unheld-token-retraction" = "none"
 "class unixpipe-host" = "wire"
-"class window-joins" = "wire"
 "gap accept-cookie send-lock" = ""
 "gap auth-pubkey send-lock" = ""
 "gap auth-usrpwd send-lock" = ""
@@ -242,5 +241,4 @@
 "gap tx-lend-only send-lock" = ""
 "gap udp-listen send-lock" = ""
 "gap unixpipe-host send-lock" = ""
-"gap window-joins face-places" = ""
 "never group-tx-coalesce one-thread" = "it keeps a frame open for the next step of a read on a thread of its own (wz_tx_coalesce)"
