@@ -636,16 +636,15 @@ memory = { floor_mb = 12288, want_mb = 12288 }
 
 # THE NAMED TESTS OF ONE CRATE, ON WINDOWS: `WZ_WIN_TEST="crate=NAME tests=NAME,NAME" bx --command
 # windows-crate-test`, whose every key scripts/lib/windows_crate_test.py holds to what the tree has; it
-# is no command line. The memory is what one crate's tests were read to need there, built from nothing and
-# run: 2,149 MB (wz-runtime-posix and what is beneath it, 2026-12-14), with the room of a sixth. A crate
-# that needs more is ended at it, and bx says what each run took: wz-session-core with every feature took
-# 4,242 MB on Linux, where wz-runtime-posix took 1,085.
+# is no command line. It declares no `memory`, which would promise that the build sizes itself to what it
+# is given: cargo does not, and what a run needs is its crate's, so bx reads it from the runs. Windows
+# kills nothing at a run's limit, it refuses the memory, and a compiler refused it may say only that it
+# found a "metadata stub" of `core`.
 [commands.windows-crate-test]
 platform = "windows"
 run = "python -I scripts/lib/windows_crate_test.py --run"
 network = "allow"
 keep = false
-memory = { floor_mb = 2560, want_mb = 2560 }
 
 # THE SPLIT FORM'S PACKAGE ON WINDOWS, the core library and the one over it: what the Platform workflow's
 # `package-windows` job builds and tests of it on a hosted runner, one width (`WZ_PICO_ARCH`). The package
