@@ -453,12 +453,10 @@ unsafe fn cache_of(
 // one body.
 #[inline(never)]
 fn let_go_of(cache: CacheIn, back: Option<GiveBack>) {
-    match back {
-        None => cache.retract(),
-        Some(back) => {
-            cache.let_go();
-            drop(back);
-        }
+    cache.retract();
+    if let Some(back) = back {
+        cache.let_memory_go();
+        drop(back);
     }
 }
 
@@ -872,7 +870,7 @@ impl Block {
             },
             self.cache.as_ref().map(|cache| &cache.store),
             || self.time.history_stamp(clock),
-            wire,
+            &mut wire,
             |options| {
                 sent = publisher.publish(engine, payload, Some(options));
                 // Whatever the cause, which `sent` keeps: nothing went out, so nothing is kept.
@@ -906,15 +904,12 @@ impl Block {
     #[inline(never)]
     pub(crate) fn retract(&mut self, publisher: &PlainPublisher, engine: &EngineHold) {
         publisher.retract(engine);
-        let cached_key = self.cache.as_mut().and_then(|cache| {
-            let key = cache.key.take();
-            if *cache.key_cached.get_mut() {
-                key
-            } else {
-                drop(key);
-                None
+        // A key no sample took goes with the publisher.
+        if let Some(cache) = &mut self.cache {
+            if !*cache.key_cached.get_mut() {
+                cache.key = None;
             }
-        });
+        }
         if let Some(token) = self.token.take() {
             engine.undeclare_entity(token);
         }
@@ -926,14 +921,15 @@ impl Block {
         if let Some(Cache {
             queryable,
             store,
+            key,
             back,
             ..
         }) = self.cache.take()
         {
             queryable.retract(engine);
             let_go_of(store, back);
+            drop(key);
         }
-        drop(cached_key);
     }
 
     /// The number the next sample takes, `None` for a publisher that numbers none.
@@ -1447,7 +1443,7 @@ mod tests {
                 },
                 None::<&CacheIn>,
                 || Ok(1),
-                PublishOptions::put(),
+                &mut PublishOptions::put(),
                 |options| {
                     *number = options.source_info.as_ref().map(|source| source.sn);
                     Ok(1)
@@ -1480,7 +1476,7 @@ mod tests {
             },
             None::<&CacheIn>,
             || Err(PublishError::TimestampExhausted),
-            PublishOptions::put(),
+            &mut PublishOptions::put(),
             |_| Ok(1),
         );
         assert_eq!(refused, Err(PublishError::TimestampExhausted));
