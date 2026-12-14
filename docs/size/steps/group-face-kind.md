@@ -151,8 +151,10 @@ the lwIP session, `group-face.md` 5, until that session takes the owed rule), `g
 `GroupHost` methods no holder uses after (`offer_held`, `flush_before_close` if the pump's send is
 the wire).
 
-Kept, and why: the member table (`MulticastDispatcher`, zenoh-pico's peer list), the walk of a
-datagram (`multicast_rx`, zenoh-pico's `rx.c`), the session core's one group step
+Kept, and why: of the member table (`MulticastDispatcher`, zenoh-pico's peer list), the member's
+machine and its row alone, until U5-7 moves the machine to the table engine (GKN-5 folds the rest
+into the member's peer row); the walk of a datagram (`multicast_rx`, zenoh-pico's `rx.c`), the
+session core's one group step
 (`group_step::GroupStep`, `lease.c`'s tasks as one due), the JOIN codec, the open of the stack's
 sockets (`open_group`, AD-3's), the table of groups as the subtype table.
 
@@ -230,8 +232,19 @@ twin at `83cff1b351`), in three shares:
 | GKN-1, the open: one placing that makes the group's transport and sends its first JOIN, the stack's join of the sockets kept apart (`arch-api-mcast.md` MC-2) | `TransportState::open_group` | 6,695 | `_z_multicast_transport_create` 593, `_z_multicast_open_peer` 438, `_z_open_udp_multicast` 575, `_z_listen_udp_multicast` 1,454 | about 3,600 |
 | GKN-2, the walk: the group step read against `rx.c` and `lease.c` (`arch-api-mcast.md` MC-3) | `GroupStep::read_one`, `::begin`, `::settle` | 6,009 + 2,359 + 675 | `_z_multicast_handle_transport_message` 3,043, `lease.c` 1,928 | about 4,000 |
 | GKN-3, one locator: the group's endpoint read by the link's one endpoint parse | `parse_group_locator`, `is_group_endpoint`, `opened_group` | 1,712 + 98 + 224 | `_z_endpoint_udp_multicast_valid` 172, `__get_ip_from_iface` 310 | about 1,500 (section 6.2: what folds) |
-| GKN-4, one framer: the group's transmit state framed by the link's `TxWire` walk, not its own | `GroupTxCore::{join_at_once, push_encoded, send_unframed, own_sends}`, `multicast_tx_declaration`, `TxWire::offer` | 1,682 + 448 + 298 | the common `tx.c` | about 2,400 |
-| GKN-5, the member table as zenoh-pico's peer list, and the table of groups laid by the arena's plan | `MulticastDispatcher` (`ingest_join_qos`, `find_by_src`, `depart`, `session_duties`, `judge_rejoin`), `let_go_of_member`, `join_patch`, `OpenHold::group_table` | 2,123 + 217 + 201 + 856 | `rx.c`'s peer entries, `_z_multicast_transport_create`'s list | about 2,900 |
+| GKN-4, one transmit: the group's transmit the link's, with the group's addressing (`api-one-body-per-job.md` 3.4 D4): its transmit state a `TxRoute` over the group's link, as a link's is; the framer is one body already (`send_place.rs` `as_body`, D4a) | `GroupTxCore` (`join_at_once`, `push_encoded`, `send_unframed`, `own_sends`, its counts and its `SendCell`), `TxWire`, the MCU's `LentCore`, `multicast_tx_declaration` | 1,682 + 448 + 298 | the common `tx.c` | about 2,400 |
+| GKN-5, the member table as zenoh-pico's peer list, and the table of groups laid by the arena's plan: (a) the dispatcher's named bodies folded into one body of the member's peer row (D5 of `api-one-body-per-job.md` 3.4 less the machine, which stays in its row until U5-7); (b) the groups' rows taken zeroed with the image, their zero the empty row, so the open writes none (`d5-build-time-open.md` D5-L1) | `MulticastDispatcher` (`ingest_join_qos`, `find_by_src`, `depart`, `session_duties`, `judge_rejoin`), `let_go_of_member`, `join_patch`, `OpenHold::group_table` | 2,123 + 217 + 201 + 856 | `rx.c`'s peer entries, `_z_multicast_transport_create`'s list | about 2,900 |
+
+**Acceptance of GKN-4 and GKN-5, one branch (fixed before the code, 2026-12-14).** Both are judged
+at the branch's finished tip, by the coordinator's measurement, against the main it merged:
+
+- GKN-4: the bodies named in its row gone from every image, no group send left beside the
+  `TxRoute`; `pico-api-coop-nostd` -1,500 to -2,400 B.
+- GKN-5: the named dispatcher bodies, `let_go_of_member`, `join_patch` and the open's store of the
+  groups' rows gone; `pico-api-coop-nostd` -1,000 to -2,900 B.
+- both: `pico-client-coop-nostd` not above its base (it builds no group; GKN-4 changes the shared
+  transmit, so it is read), the MCU multicast images no larger, and the multicast receive Ir
+  (`PICO_CMP_TRANSPORT=multicast bash scripts/pico-compare.sh subprofile`) not above its base.
 
 **The engine's group behaviour this branch keeps (about 4,600 B):** the rejoin's pace and the
 judgement of a refused join (`upkeep_group`, `group_refused`), a member's departure told to the
