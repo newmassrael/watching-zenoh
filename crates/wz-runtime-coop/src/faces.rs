@@ -1310,6 +1310,10 @@ pub struct SiteFacts {
     /// value's index among [`CrossingLinks`]'s.
     #[cfg(all(feature = "listen", feature = "link-settings"))]
     crossing: crate::atomic::AtomicU8,
+    /// How long, in milliseconds, a message that may not be dropped waits for room on the link,
+    /// where one is stated for it, told as it is established: 0 for the session's.
+    #[cfg(feature = "link-times")]
+    send_wait_ms: AtomicU32,
     /// Whether a teller is in (`Self::one_teller`): a debug build's check of the read's rule.
     #[cfg(debug_assertions)]
     telling: crate::atomic::AtomicBool,
@@ -1331,6 +1335,8 @@ impl SiteFacts {
             joins: crate::atomic::AtomicBool::new(false),
             #[cfg(all(feature = "listen", feature = "link-settings"))]
             crossing: crate::atomic::AtomicU8::new(0),
+            #[cfg(feature = "link-times")]
+            send_wait_ms: AtomicU32::new(0),
             #[cfg(debug_assertions)]
             telling: crate::atomic::AtomicBool::new(false),
         }
@@ -1463,6 +1469,27 @@ impl SiteFacts {
         }
     }
 
+    /// Tell how long, in milliseconds, a message that may not be dropped waits for room on the
+    /// link, `None` for the session's: by the holder of the face's read alone, before it tells the
+    /// link established ([`Self::tell`]), whose word a sender to the link reads first. A wait past
+    /// the fact's width is told as the longest it holds.
+    #[cfg(feature = "link-times")]
+    pub fn tell_send_wait(&self, wait_ms: Option<u64>) {
+        let _one = self.one_teller();
+        let wait_ms = wait_ms.map_or(0, |wait_ms| u32::try_from(wait_ms).unwrap_or(u32::MAX));
+        self.send_wait_ms.store(wait_ms, Ordering::Relaxed);
+    }
+
+    /// How long, in milliseconds, a message that may not be dropped waits for room on the link,
+    /// as told ([`Self::tell_send_wait`]); `None` before, and for the session's.
+    #[cfg(feature = "link-times")]
+    pub fn send_wait_ms(&self) -> Option<u64> {
+        match self.send_wait_ms.load(Ordering::Relaxed) {
+            0 => None,
+            wait_ms => Some(u64::from(wait_ms)),
+        }
+    }
+
     /// The count of the link's writes as a writer begins ([`Self::wrote`]).
     #[inline]
     pub fn write_mark(&self) -> WriteMark {
@@ -1524,6 +1551,8 @@ impl SiteFacts {
         self.joins.store(false, Ordering::Relaxed);
         #[cfg(all(feature = "listen", feature = "link-settings"))]
         self.crossing.store(0, Ordering::Relaxed);
+        #[cfg(feature = "link-times")]
+        self.send_wait_ms.store(0, Ordering::Relaxed);
         self.drained
             .store(self.written.load(Ordering::Acquire), Ordering::Release);
     }
@@ -9203,6 +9232,27 @@ mod tests {
         facts.tell_crossing(Some(CrossingLinks::KeepEach));
         facts.clear();
         assert_eq!(facts.crossing(), None, "a cleared place states none");
+    }
+
+    /// The wait for room told for a link is read back, one past the fact's width as the longest it
+    /// holds, and none before it is told or once the place is cleared for its next link. Turned
+    /// red by a wait a cleared place keeps, or one cut to its low bits.
+    #[cfg(feature = "link-times")]
+    #[test]
+    fn the_wait_for_room_told_for_a_link_is_read_back_until_its_place_is_cleared() {
+        let facts = SiteFacts::new();
+        assert_eq!(facts.send_wait_ms(), None, "nothing told");
+        for (told, read) in [
+            (Some(150), Some(150)),
+            (Some(1 << 40), Some(u64::from(u32::MAX))),
+            (None, None),
+        ] {
+            facts.tell_send_wait(told);
+            assert_eq!(facts.send_wait_ms(), read);
+        }
+        facts.tell_send_wait(Some(150));
+        facts.clear();
+        assert_eq!(facts.send_wait_ms(), None, "a cleared place states none");
     }
 
     /// A link's node told twice fails a debug build: it is told once for each link the place is

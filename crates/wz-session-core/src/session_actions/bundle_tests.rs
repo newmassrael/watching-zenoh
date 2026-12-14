@@ -7047,6 +7047,30 @@ mod facts_lock {
         }
     }
 
+    /// A wait for room stated for the link is the one its senders read, none read as the
+    /// session's, and a reopen keeps it. Turned red by `wait_before_close` read off the session's
+    /// parameters alone, or a reopen that clears the stated wait.
+    #[cfg(all(feature = "alloc", feature = "codec-open-body", feature = "link-times"))]
+    #[test]
+    fn a_stated_send_wait_is_the_links_and_kept_by_a_reopen() {
+        let (actions, _link) = bundle();
+        let session =
+            core::time::Duration::from_micros(super::params().tx_queue.wait_before_close_us);
+        assert_eq!(actions.stated_send_wait_us(), None, "the session's");
+        assert_eq!(actions.wait_before_close(), session);
+        actions.state_send_wait(150_000);
+        assert_eq!(actions.stated_send_wait_us(), Some(150_000));
+        assert_eq!(
+            actions.wait_before_close(),
+            core::time::Duration::from_millis(150)
+        );
+        #[cfg(feature = "session-reconnect")]
+        {
+            actions.reset_for_reopen();
+            assert_eq!(actions.stated_send_wait_us(), Some(150_000));
+        }
+    }
+
     /// A link taken on a listener answers the node its InitSyn names by the statement made for
     /// that node: the node's batch bounds the caps the InitAck answers, its lease is the one the
     /// link adopts at most, its keep-alives divide that lease, and its origin and crossing are
@@ -7093,6 +7117,8 @@ mod facts_lock {
             keep_alive: Some(2),
             initial_sn: Some(9),
             crossing,
+            #[cfg(feature = "link-times")]
+            send_ms: Some(6_000),
             ..LinkSettings::default()
         };
         let mut statements = LinkStatements::new();
@@ -7110,6 +7136,12 @@ mod facts_lock {
             "the node's batch bounds the InitAck"
         );
         assert_eq!(actions.adopted_lease_ms(), 4_000, "the node's lease");
+        #[cfg(feature = "link-times")]
+        assert_eq!(
+            actions.stated_send_wait_us(),
+            Some(4_000_000),
+            "the node's wait for room, within the lease the link advertises it"
+        );
         let paced = KeepAliveConf {
             per_lease: 2,
             ..session.keep_alive
@@ -7138,6 +7170,8 @@ mod facts_lock {
             "the session's batch, under the peer's"
         );
         assert_eq!(other.adopted_lease_ms(), session.lease_ms);
+        #[cfg(feature = "link-times")]
+        assert_eq!(other.stated_send_wait_us(), None);
         assert_eq!(other.with_facts(|f| f.handshake.stated_origin()), None);
 
         #[cfg(all(feature = "accept-cookie", not(feature = "tx-lend-only")))]

@@ -4572,8 +4572,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         if told.established && !before.established && actions.multilink_negotiated() {
             facts.tell_joins();
         }
+        // Told before the link is told established, which a send to it reads first.
+        #[cfg(feature = "link-times")]
+        if told.established && !before.established {
+            facts.tell_send_wait(actions.stated_send_wait_us().map(|wait_us| wait_us / 1_000));
+        }
         facts.tell(told);
         moved
+    }
+
+    /// How long, in microseconds, a message that may not be dropped waits for room on the row's
+    /// link, where one is stated for it ([`Self::tell_facts`]), read with no take of its place;
+    /// `None` for the session's and for a group's row, whose own send reads its wait.
+    #[cfg(all(feature = "link-times", wz_send_waits, not(wz_one_link)))]
+    pub(super) fn stated_send_wait_us(&self) -> Option<u64> {
+        let wait_ms = self.site.facts().send_wait_ms()?;
+        Some(wait_ms.saturating_mul(1_000))
     }
 
     /// Drop the pump, when one is written, and what its steps are handed: its deadlines go with
@@ -5032,7 +5046,7 @@ pub(super) struct DirectFace<L: CoopLinks + 'static, C: ClockSource + 'static, A
     /// When the read of the face's link last found it owing answers it had no room for, in the
     /// engine's microseconds, and zero while it owes none (`Session::face_owes`): written by the
     /// holder of its read slot at each walk's end, and read by each send of what is owed, which past
-    /// the engine's `owed_wait_us` from it is settled by the session's expiry policy.
+    /// the link's wait from it (`Session::owed_wait_on`) is settled by the session's expiry policy.
     #[cfg(wz_owes_answers)]
     owed_since_us: AtomicU64,
     /// Whether the read found the wait for room of what the face's link owes spent
@@ -6636,16 +6650,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[cfg(feature = "link-settings")]
-    fn dial_bound_ms(
+    fn life_times(
         &mut self,
         state: &EngineState<L, C, Abi>,
         _at: usize,
         row: usize,
-    ) -> Option<u64> {
+    ) -> wz_session_core::link_settings::LifeTimes {
+        // A group's row dials no endpoint of the session's: its join reads its group's statement,
+        // which states a wait between its tries and no bound of a handshake.
+        #[cfg(all(feature = "group", feature = "link-times"))]
+        if self.group() {
+            let groups = &state.engine.groups;
+            return group_at(&state.faces, groups, self.face.at())
+                .and_then(|group| groups.plan(group.row())?.stated())
+                .map(|stated| stated.life_times())
+                .unwrap_or_default();
+        }
         let transport = &state.engine.transport;
         // The node the dial is made for, as its link's handshake is told it (`dialled_for`).
         let node = dialled_for(Some(&DialEndpoint::Listed(row)), state.engine.found_node());
-        transport.handshake_bound_ms(transport.endpoints.dial_text(row), node.as_ref())
+        transport.life_times(transport.endpoints.dial_text(row), node.as_ref())
     }
 
     #[cfg(feature = "connectivity")]
@@ -12197,7 +12221,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // owes none ends its wait, so the next it owes waits its own.
         #[cfg(wz_owes_answers)]
         let owes = self.owes_of(face) && {
-            let _ = face.mark_owed(now_us, self.owed_wait_us);
+            let _ = face.mark_owed(now_us, self.owed_wait_on(slot));
             self.send_answers_owed();
             self.owes_of(face)
         };
@@ -12343,6 +12367,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(test)]
         self.takes.pump_reads.fetch_add(taken, Ordering::Relaxed);
         let chains_ms = read.rx().chains_due_ms();
+        // The wait of what the link owes, read while the pump is not lent.
+        #[cfg(all(wz_owes_answers, feature = "link-times"))]
+        let owed_wait_us = if self.owes_of(face) {
+            self.owed_wait_on(read)
+        } else {
+            self.owed_wait_us
+        };
+        #[cfg(all(wz_owes_answers, not(feature = "link-times")))]
+        let owed_wait_us = self.owed_wait_us;
         // SAFETY: the records are held exactly while the pump is written in its place, and the
         // walk, which they were handed to, leaves them held.
         let pump = unsafe { read.rx_mut().column.link_mut() };
@@ -12360,7 +12393,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_owes_answers)]
         let owes = self.owes_of(face);
         #[cfg(wz_owes_answers)]
-        let due_us = due_us.min(face.owed_due_us(owes, now_us, self.owed_wait_us));
+        let due_us = due_us.min(face.owed_due_us(owes, now_us, owed_wait_us));
         #[cfg(wz_owes_answers)]
         let stopped = owes && self.reads_stop_for_room(face);
         // A send of what the link owed made past its wait may have asked the session for its
@@ -12624,6 +12657,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_owes_answers)]
     pub(super) fn owes_of(&self, face: &DirectFace<L, C, Abi>) -> bool {
         face.owes.owes() || self.finals_owed_at(face.row)
+    }
+
+    /// How long what the link read by `read` owes waits for its room: as long as its statement
+    /// says where it states one (`SessionLinkActions::stated_send_wait_us`), else the session's.
+    #[cfg(wz_owes_answers)]
+    fn owed_wait_on(&self, read: &RowRead<L, C, Abi>) -> u64 {
+        #[cfg(feature = "link-times")]
+        if let Some(wait_us) =
+            records_of(read).and_then(|records| records.actions.stated_send_wait_us())
+        {
+            return wait_us;
+        }
+        #[cfg(not(feature = "link-times"))]
+        let _ = read;
+        self.owed_wait_us
     }
 
     /// Whether a Final is left unsent in a query's row of place `at` (`FinalHolds::owes_at`).
@@ -13975,6 +14023,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(leg) = face.legs.leg(slot.at()) else {
                 continue;
             };
+            #[cfg(feature = "link-times")]
+            if pass.again.is_some_and(|again| again.leaves(at)) {
+                continue;
+            }
             // A leg that stepped aside for want of room is written at no turn.
             if !face.legs.at_turn(leg) && !face.legs.is_aside(slot.at()) {
                 if left == LegsLeft::None {

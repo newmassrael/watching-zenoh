@@ -755,7 +755,8 @@ impl OpenPersistence {
     /// open returned, at the pace of [`Self::listen`]: the pace as the port's last refusal left it
     /// (`kept`), or counted from now for its first, moved on, and when the try is made; `None`
     /// once the retry is over, at once where the open tries nothing again. A group's joins are
-    /// paced by its row's life, given the same pace (`group_link_times`).
+    /// paced by its row's life, given the same pace (`group_link_times`). `retry`, the waits the
+    /// port's endpoint states, stand in for the pace's.
     // Out of line: a port refused as it is listened on again and one refused while it listens
     // read the one pace.
     #[cfg(feature = "listen")]
@@ -764,9 +765,13 @@ impl OpenPersistence {
         &self,
         kept: Option<RetryPace>,
         now_us: u64,
+        #[cfg(feature = "link-times")] retry: Option<wz_session_core::link_settings::LinkRetry>,
     ) -> Option<(RetryPace, u64)> {
         let mut pace =
             kept.unwrap_or_else(|| RetryPace::from(self.listen, self.listen_pace, now_us));
+        #[cfg(feature = "link-times")]
+        let wait_us = pace.next_wait_us_by(now_us, retry)?;
+        #[cfg(not(feature = "link-times"))]
         let wait_us = pace.next_wait_us(now_us)?;
         Some((pace, now_us.saturating_add(wait_us)))
     }
@@ -5020,14 +5025,41 @@ impl Line {
 #[cfg(all(wz_send_waits, not(wz_one_link)))]
 #[derive(Clone, Copy)]
 pub(crate) struct Again {
-    #[cfg(wz_send_legs)]
+    #[cfg(any(wz_send_legs, feature = "link-times"))]
     faces: DroppedOn,
+    /// Whether the pass is made for `faces` alone (`Self::outside_the_lines`), any other face a
+    /// plan has a leg on left to the next.
+    #[cfg(all(feature = "link-times", wz_plans))]
+    alone: bool,
     #[cfg(wz_behind_waiters)]
     line: Line,
 }
 
 #[cfg(all(wz_send_waits, not(wz_one_link)))]
 impl Again {
+    /// What a pass made for the faces `faces` alone is handed, standing in no line, as a send
+    /// whose wait is spent stands in none.
+    #[cfg(feature = "link-times")]
+    const fn outside_the_lines(faces: DroppedOn) -> Self {
+        Self {
+            faces,
+            #[cfg(wz_plans)]
+            alone: true,
+            #[cfg(wz_behind_waiters)]
+            line: Line {
+                lined: false,
+                ..Line::NEW
+            },
+        }
+    }
+
+    /// Whether a pass made for some faces alone leaves the leg on the face at place `at` to the
+    /// next.
+    #[cfg(all(feature = "link-times", wz_plans))]
+    fn leaves(&self, at: usize) -> bool {
+        self.alone && !self.faces.contains(at)
+    }
+
     /// The faces the pass before found no room on.
     #[cfg(all(
         wz_send_legs,
@@ -5076,6 +5108,8 @@ impl<W: LinkWaits> WaitingOnSet<'_, W> {
     pub(crate) fn stand(&mut self, no_room: &DroppedOn) -> bool {
         let again = self.again.get_or_insert(Again {
             faces: *no_room,
+            #[cfg(all(feature = "link-times", wz_plans))]
+            alone: false,
             line: Line::NEW,
         });
         again.faces = *no_room;
@@ -5117,10 +5151,12 @@ impl WaitingOnSet {
     /// A pass found no room on `no_room`: passed over on none of them.
     pub(crate) fn stand(&mut self, no_room: &DroppedOn) -> bool {
         self.again = Some(Again {
-            #[cfg(wz_send_legs)]
+            #[cfg(any(wz_send_legs, feature = "link-times"))]
             faces: *no_room,
+            #[cfg(all(feature = "link-times", wz_plans))]
+            alone: false,
         });
-        #[cfg(not(wz_send_legs))]
+        #[cfg(not(any(wz_send_legs, feature = "link-times")))]
         let _ = no_room;
         false
     }
@@ -10480,9 +10516,13 @@ impl<
     }
 
     #[cfg(feature = "link-settings")]
-    fn bound_dial(faces: &mut FaceTable<Rec>, at: usize, open_ms: Option<u64>) {
+    fn bound_dial(
+        faces: &mut FaceTable<Rec>,
+        at: usize,
+        times: wz_session_core::link_settings::LifeTimes,
+    ) {
         if let Some(place) = faces.get_mut(at) {
-            place.row.life.bound_dial(open_ms);
+            place.row.life.bound_dial(times);
         }
     }
 
@@ -10580,6 +10620,7 @@ trait LinkPlan<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCall
     #[cfg(any(feature = "listen", feature = "group"))]
     fn listen_retrying<T, E>(
         &mut self,
+        #[cfg(feature = "link-times")] retry: Option<wz_session_core::link_settings::LinkRetry>,
         by_network: impl Fn(&E) -> bool,
         open: impl FnMut(&mut Self) -> Result<T, E>,
     ) -> Result<T, E>;
@@ -10714,7 +10755,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let listened = if behind {
                     self.engine.transport.listen_row(row)
                 } else {
+                    #[cfg(feature = "link-times")]
+                    let retry = {
+                        let transport = &self.engine.transport;
+                        transport
+                            .life_times(transport.endpoints.listen_text(row), None)
+                            .retry
+                    };
                     self.listen_retrying(
+                        #[cfg(feature = "link-times")]
+                        retry,
                         |refused| {
                             matches!(refused, TransportRefusal::Listen(why) if matches!(why.why, Refusal::Link(_)))
                         },
@@ -10747,6 +10797,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(any(feature = "listen", feature = "group"))]
     fn listen_retrying<T, E>(
         &mut self,
+        #[cfg(feature = "link-times")] retry: Option<wz_session_core::link_settings::LinkRetry>,
         by_network: impl Fn(&E) -> bool,
         mut open: impl FnMut(&mut Self) -> Result<T, E>,
     ) -> Result<T, E> {
@@ -10758,7 +10809,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Err(refused) if by_network(&refused) => refused,
                 other => return other,
             };
-            let Some(wait_us) = pace.next_wait_us(waited_us) else {
+            #[cfg(feature = "link-times")]
+            let wait_us = pace.next_wait_us_by(waited_us, retry);
+            #[cfg(not(feature = "link-times"))]
+            let wait_us = pace.next_wait_us(waited_us);
+            let Some(wait_us) = wait_us else {
                 return Err(refused);
             };
             sleep_us(wait_us);
@@ -10855,11 +10910,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return self.judge_ports(refused, false);
         };
         let row = *row;
+        #[cfg(feature = "link-times")]
+        let port_retry = {
+            let transport = &self.engine.transport;
+            transport
+                .life_times(transport.endpoints.listen_text(row), None)
+                .retry
+        };
         let links = &mut self.engine.transport.links;
         let ahead = match retry {
             PortRetry::Behind { now_us } if matches!(why, Refusal::Link(_)) => {
                 let persistence = self.engine.config.persistence;
-                if links.port_refused(row, |kept| persistence.listen_next(kept, now_us)) {
+                if links.port_refused(row, |kept| {
+                    persistence.listen_next(
+                        kept,
+                        now_us,
+                        #[cfg(feature = "link-times")]
+                        port_retry,
+                    )
+                }) {
                     return Ok(());
                 }
                 false
@@ -11292,7 +11361,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
     {
         let id = self.engine.transport.links.next_face_id();
         let held = HeldFace::new(at_place, id);
+        #[cfg(feature = "link-times")]
+        let retry = self
+            .engine
+            .groups
+            .plan(at)
+            .and_then(|plan| plan.stated()?.retry);
         self.listen_retrying(
+            #[cfg(feature = "link-times")]
+            retry,
             // A group on another's port is refused for as long as the other is joined.
             |refused| {
                 matches!(refused, OpenError::Group(why)
@@ -14180,10 +14257,41 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             self.route_faces();
         }
+        #[cfg(feature = "link-times")]
+        let until = if self.settle_first_open() {
+            until
+        } else {
+            OpenUntil::DialBegun
+        };
         self.open_links(until)?;
         #[cfg(feature = "scout-answer")]
         self.begin_answering();
         Ok(())
+    }
+
+    /// Settle how long the open waits for its first link by what its endpoints to dial state
+    /// (`link-times`, `OpenRetry::first_open`), the dial role's life and what the session
+    /// reads of its persistence after the open told it: whether the open waits for one at all. A
+    /// session that looks its node up has no endpoint to read yet, and waits its own.
+    #[cfg(feature = "link-times")]
+    fn settle_first_open(&self) -> bool {
+        let Some(mut held) = self.live() else {
+            return true;
+        };
+        let core = &mut held.0;
+        let transport = &core.engine.transport;
+        let first = core.engine.config.persistence.connect.first_open(
+            (0..transport.endpoints.dials()).map(|row| {
+                transport
+                    .link_settings_for(transport.endpoints.dial_text(row), None)
+                    .and_then(|stated| stated.first_open_ms)
+            }),
+        );
+        core.engine.config.persistence.connect = first.retry;
+        if let Some(place) = core.faces.get_mut(0) {
+            place.row.life.open_for(first.retry);
+        }
+        first.waits
     }
 
     /// Have the session answer the Scouts of its scouting group from now on (`scout-answer`):
