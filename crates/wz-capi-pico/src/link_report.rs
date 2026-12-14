@@ -163,13 +163,18 @@ impl ReportOut {
             return Err(crate::result::Z_EINVAL);
         }
         let at = core::ptr::NonNull::new(at).ok_or(crate::result::Z_ERR_NULL)?;
-        let taken = Self::counting(Some(at));
+        let taken = Self::counting(Some(at), of, by_member);
         taken.count(0, 0);
         Ok(taken)
     }
 
-    /// A report at `at`, no send of it counted yet.
-    const fn counting(at: Option<core::ptr::NonNull<zext_link_report_t>>) -> Self {
+    /// A report at `at` of the operation `of`, noting a group by its members where `by_member`,
+    /// no send of it counted yet.
+    const fn counting(
+        at: Option<core::ptr::NonNull<zext_link_report_t>>,
+        of: ReportOf,
+        by_member: bool,
+    ) -> Self {
         Self {
             at,
             of,
@@ -195,21 +200,34 @@ impl ReportOut {
         (self.made.get(), self.took.get())
     }
 
-    /// The program's report as it stands; where no program handed one, one with no room.
+    /// The program's report as it stands, its fields before `group_entries` read, which every
+    /// program's struct holds (`SizedIn::BASE`), the way of noting groups kept apart
+    /// (`Self::by_member`); where no program handed one, one with no room.
     fn read(&self) -> zext_link_report_t {
-        let Some(at) = self.at else {
-            return zext_link_report_t {
-                struct_size: 0,
-                reserved_size: [0; 8 - core::mem::size_of::<usize>()],
-                entries: core::ptr::null_mut(),
-                capacity: 0,
-                count: 0,
-                past_capacity: 0,
-            };
+        let mut report = zext_link_report_t {
+            struct_size: 0,
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+            entries: core::ptr::null_mut(),
+            capacity: 0,
+            count: 0,
+            past_capacity: 0,
+            group_entries: ZEXT_GROUP_ENTRIES_ONCE,
+            reserved_group_entries: [0; 7],
         };
-        // SAFETY: `of`'s caller's: the report is readable for the whole struct this build reads,
-        // which its `struct_size` covers.
-        unsafe { at.as_ptr().read_unaligned() }
+        let Some(at) = self.at else {
+            return report;
+        };
+        let at = at.as_ptr();
+        // SAFETY: `of`'s caller's: the report is readable for its `struct_size`, which covers
+        // every field up to `group_entries`, the size rule's base.
+        unsafe {
+            report.struct_size = core::ptr::addr_of!((*at).struct_size).read_unaligned();
+            report.entries = core::ptr::addr_of!((*at).entries).read_unaligned();
+            report.capacity = core::ptr::addr_of!((*at).capacity).read_unaligned();
+            report.count = core::ptr::addr_of!((*at).count).read_unaligned();
+            report.past_capacity = core::ptr::addr_of!((*at).past_capacity).read_unaligned();
+        }
+        report
     }
 
     /// Write the counts into the program's report, where one was handed: `count` entries, and
@@ -323,12 +341,13 @@ impl wz_session_core::link_report::LinkReport for ReportOut {
     }
 
     fn tell_reason(&self, entry: usize, reason: wz_session_core::link_report::LinkReason) {
-        if entry >= self.count.get() {
+        let report = self.read();
+        if entry >= report.count {
             return;
         }
         // SAFETY: as `note`'s: `entry` was written, so it lies within the program's array.
         unsafe {
-            core::ptr::addr_of_mut!((*self.entries.add(entry)).reason)
+            core::ptr::addr_of_mut!((*report.entries.add(entry)).reason)
                 .write_unaligned(reason_code(reason));
         }
     }
@@ -632,8 +651,7 @@ mod tests {
         out.tell_reason(1, LinkReason::NoPeer);
         out.tell_reason(3, LinkReason::NoPeer);
         assert_eq!(read(1).1, ZEXT_SEND_REASON_NO_PEER);
-        out.finish();
-        assert_eq!(report.count, 3, "a reason past the room writes nothing");
+        assert_eq!(out.read().count, 3, "a reason past the room writes nothing");
     }
 
     /// The entry and the report have the layout the header declares: an entry of 24 bytes on

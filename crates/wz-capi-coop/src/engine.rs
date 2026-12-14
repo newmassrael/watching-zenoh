@@ -9564,14 +9564,10 @@ struct GetSend<'a> {
     /// Whether the link of the face sent to last had its sends closed once the send returned,
     /// whether it took the request or not, or held no link by a plan's write: the link ended
     /// within the call that sent the request, and its reaching the peer is not known. What that
-    /// face's `Self::told` notes in `cut`.
+    /// face's `Self::told` settles its leg as (`link_report::LinkOutcome::Aborted`), whatever the
+    /// session makes of such a face.
     #[cfg(feature = "link-report")]
     cut_now: core::cell::Cell<bool>,
-    /// The places of the faces whose link's end cut their leg off, whatever the session makes of
-    /// such a face (`Self::ended` holds those it passes over): what the get's report tells of
-    /// them (`link_report::LinkOutcome::Aborted`).
-    #[cfg(feature = "link-report")]
-    cut: core::cell::Cell<registry::LinkLegs>,
     /// The caller's report of the get's sends, where it states one, which `Self::told` settles the
     /// leg of each face in.
     #[cfg(feature = "link-report")]
@@ -9596,10 +9592,6 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
     }
 
     fn told(&self, at: usize, took: bool) {
-        #[cfg(feature = "link-report")]
-        if self.cut_now.replace(false) {
-            note_owed(&self.cut, at);
-        }
         let ended = self.ended_now.replace(false);
         #[cfg(feature = "declaration-refusal-excludes")]
         if self.left_now.replace(false) && !took {
@@ -9611,7 +9603,10 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
         if gated {
             note_owed(&self.answered, at);
         }
-        // A leg its link's gate refused is counted as taken, and nothing of it was sent.
+        // A leg its link's gate refused is counted as taken, and nothing of it was sent. One its
+        // link's end cut off may have reached the peer or not, whether the link took it or not.
+        #[cfg(feature = "link-report")]
+        let cut = self.cut_now.replace(false);
         #[cfg(feature = "link-report")]
         if let Some(report) = self.report {
             #[cfg(not(feature = "interceptors"))]
@@ -9619,7 +9614,9 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
             report.settle(
                 at,
                 if gated {
-                    link_report::LinkOutcome::Refused
+                    link_report::LinkOutcome::Refused(link_report::LinkRefusal::Gate)
+                } else if cut {
+                    link_report::LinkOutcome::Aborted
                 } else if took {
                     link_report::LinkOutcome::Sent
                 } else if ended {
@@ -9645,14 +9642,11 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
     #[cfg(any(wz_plans, any(wz_one_lock, wz_send_lock)))]
     fn told_no_link(&self, at: usize) {
         self.ended_now.set(self.passes_ended.get());
+        // Its link ended between the decision and the write: no link refused it, whatever the
+        // send before this one came to.
         #[cfg(feature = "link-report")]
         self.cut_now.set(true);
         <Self as SendTo<C, D>>::told(self, at, false);
-        // No link refused it, whatever the send before this one came to.
-        #[cfg(feature = "link-report")]
-        if let Some(report) = self.report {
-            report.settle(at, link_report::LinkOutcome::NoRoute);
-        }
     }
 }
 
@@ -9999,15 +9993,19 @@ impl GetSend<'_> {
             #[cfg(feature = "transport-shm")]
             shm: InShm::default(),
             #[cfg(feature = "link-report")]
+            cut_now: core::cell::Cell::new(false),
+            #[cfg(feature = "link-report")]
             report: None,
         }
     }
 }
 
 /// Each face a get's message was told of is settled in the caller's report as its link made of it:
-/// sent where the link took it, dropped where it had no room, refused where it refused it, no
-/// route where it ended under the send; a face never told stays as it was noted. Turned red by a
-/// `told` that settles no report, or one that reads a link that ended as its refusal.
+/// sent where the link took it, dropped where it had no room, refused by its gate where that
+/// refused it, no route where it ended under the send, cut off where its sends were closed once
+/// the send returned though it took it; a face never told stays as it was noted. Turned red by a
+/// `told` that settles no report, one that reads a link that ended as its refusal, a gate's
+/// refusal without its cause, or a cut-off send read as sent.
 #[cfg(all(test, feature = "query", feature = "std", feature = "link-report"))]
 #[test]
 fn a_gets_message_settles_its_report_as_each_link_made_of_it() {
@@ -10015,7 +10013,7 @@ fn a_gets_message_settles_its_report_as_each_link_made_of_it() {
     use wz_session_core::link_restriction::FaceLink;
     let caller = crate::tests::Reported::with_room(8);
     let reported = ReportedLegs::new(&caller);
-    let faces = registry::LEG_FACES.min(5);
+    let faces = registry::LEG_FACES.min(6);
     for at in 0..faces {
         reported.note_face(at, FaceLink::UNNAMED, None, LinkOutcome::Dropped);
     }
@@ -10035,12 +10033,15 @@ fn a_gets_message_settles_its_report_as_each_link_made_of_it() {
     told(2, false);
     send.ended_now.set(true);
     told(3, false);
+    send.cut_now.set(true);
+    told(4, true);
     let outcomes: Vec<_> = caller.entries().iter().map(|entry| entry.2).collect();
     let made = [
         LinkOutcome::Sent,
         LinkOutcome::Dropped,
-        LinkOutcome::Refused,
+        LinkOutcome::Refused(link_report::LinkRefusal::Gate),
         LinkOutcome::NoRoute,
+        LinkOutcome::Aborted,
         LinkOutcome::Dropped,
     ];
     assert_eq!(Some(&outcomes[..]), made.get(..faces), "by place");
@@ -10077,7 +10078,7 @@ fn a_gets_message_notes_only_the_faces_whose_link_took_it() {
 /// is (`face_took`). Turned red by a `told_no_link` that leaves a peer's face unnoted, which
 /// refuses the get for a link the face no longer holds, or that notes a client's face, which
 /// answers its get as one that reached nobody, or by a report of the get that reads the leg as
-/// any link's refusal.
+/// any link's refusal and not as cut off by its link's end.
 #[cfg(all(test, feature = "query", feature = "std", wz_plans))]
 #[test]
 fn a_gets_leg_written_on_no_link_is_passed_over_by_a_peer_alone() {
@@ -10108,7 +10109,7 @@ fn a_gets_leg_written_on_no_link_is_passed_over_by_a_peer_alone() {
             // Why a face before this one was refused says nothing of this one.
             send.refused.set(Some(SendWireError::NoRoom));
             <GetSend<'_> as SendTo<host::Clock, SinkOf<HostLinks>>>::told_no_link(&send, 0);
-            assert_eq!(caller.entries(), [(None, None, LinkOutcome::NoRoute)]);
+            assert_eq!(caller.entries(), [(None, None, LinkOutcome::Aborted)]);
         }
     }
 }
@@ -19980,10 +19981,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             passes_ended: core::cell::Cell::new(false),
             ended_now: core::cell::Cell::new(false),
             ended: core::cell::Cell::new(registry::LinkLegs::NONE),
-            #[cfg(feature = "link-report")]
-            cut_now: core::cell::Cell::new(false),
-            #[cfg(feature = "link-report")]
-            cut: core::cell::Cell::new(registry::LinkLegs::NONE),
             #[cfg(feature = "declaration-refusal-excludes")]
             left_now: core::cell::Cell::new(false),
             #[cfg(feature = "declaration-refusal-excludes")]
@@ -19994,6 +19991,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             answered: core::cell::Cell::new(registry::LinkLegs::NONE),
             #[cfg(feature = "transport-shm")]
             shm: asked_for.shm,
+            #[cfg(feature = "link-report")]
+            cut_now: core::cell::Cell::new(false),
             #[cfg(feature = "link-report")]
             report: reported.as_ref(),
         };

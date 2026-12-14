@@ -190,7 +190,6 @@ impl<'r> ReportedLegs<'r> {
     }
 
     /// The entry the face at place `at` was noted under, where it was noted within the room.
-    #[cfg(any(feature = "threads", wz_write_reports))]
     fn entry_of(&self, at: usize) -> Option<usize> {
         self.entries
             .get(at)
