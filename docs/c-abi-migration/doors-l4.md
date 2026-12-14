@@ -507,9 +507,10 @@ now calls:
 | `advanced_subscriber::host::step` | -144 | +11 | grew |
 | `SampleParts::write_kept` | -149 | +20 | grew |
 
-At `bcc472dc81` the DLL read 104 B more than at `a557518bbc` while the api image read less: the body that judges a key had become short enough for the DLL's build to lay out in its
-callers, each with the refusal's text it then dropped. A judge that answers yes or no is therefore a
-body of its own, out of line, and the text is made only where it is told.
+At `bcc472dc81` the DLL read 104 B more than at `a557518bbc` while the api image read less: the body
+that judges a key had become short enough for the DLL's build to lay out in its callers, each with
+the refusal's text it then dropped. A judge that answers yes or no is therefore a body of its own,
+out of line, and the text is made only where it is told.
 
 `declare_advanced_in` had grown by 538 B at the first tip, and its lines said why: the writer of its
 own `@adv` key had become a short body laid out at both its calls, and the publisher and its cache
