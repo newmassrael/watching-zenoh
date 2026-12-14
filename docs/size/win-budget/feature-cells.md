@@ -649,8 +649,11 @@ keeps the transport as what it is to a driver: a socket.
   the host's socket types as today: its bodies do not change.
 - **R2, the program's waits are the stack's.** A program event (`zext_transport_received`,
   `_event`, `_accepted`) wakes the waker the stack's idle wait registered, as a socket's
-  readiness does; `app_link`'s own waits (`wait_parked`, `OwnerWaits`, `Held::wait_*`, two
-  waker vtables) are not built.
+  readiness does (`BothWaits`, `wake_beside`). `app_link`'s own wait of one link (`wait_parked`)
+  stays: it is the program's links' counterpart of the kernel's poll of one descriptor, and the
+  session's wake has one consumer, so a sender waiting for room cannot park on it. Taking it away
+  changes the ABI's contract (the program handing a blocking wait), outside this door's steps;
+  every wait of a link is one body over it (`until`).
 - **R3, the table under a guard.** `TableLock` hands a guard that lets the lock go when dropped,
   and `AppTransport::with` is a call between the two; each table method is one body called
   directly. No closure is handed through `dyn`, so the 40 closure bodies, vtables and shims and the
@@ -691,9 +694,13 @@ own so the drivers are built once (R1's first half), R2, R4, R6, then R5. R1's s
 program's links one kind inside `IpLinks` with no `EitherLinks`, is measured again after R2: a
 session over the program's transport alone builds no host stack today (no socket, no TLS material
 read), which one kind inside `IpLinks` would make it build, against a glue of about 4 to 6 KB,
-3.3 KB of it the waits R2 takes. Behaviour held by the app transport's door tests
+3.3 KB of it the dispatch of the two stacks' waits, which R2 keeps. Behaviour held by the app transport's door tests
 (`wz-capi-pico` `app_transport_doors`), `wz-runtime-coop`'s app link tests, the table's tests and
 the formal model's traces (`docs/formal/app-transport`).
+
+- **Read after R3 and AT1 (`22c7b1f2c2`, `56583e681f`).** Linux ship -26,532 and -18,252. AT3's
+  four waits are one body in AT1 (`until` over `wait_parked`): their bodies 11,292 to 8,316
+  (-2,976), within AT1's -18,252.
 
 ## 4. Order
 
