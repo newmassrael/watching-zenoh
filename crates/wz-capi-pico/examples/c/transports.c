@@ -14,6 +14,11 @@
  * carry a group). The program takes it from ZEXT_EXAMPLE_GROUP_IFACE, in the form #iface=
  * reads on that host; without it the group is not joined and the program says so.
  *
+ * A datagram pair needs a library that listens on udp/ (the udp-listen capability, stated by
+ * ZEXT_FEATURE_UDP_LISTEN in the library's config.h); a library without it refuses a udp/
+ * endpoint to listen on, as zenoh-pico's own sockets have no such listener, and the program
+ * says the pair was not opened.
+ *
  * The same three configs over a network stack the program supplies, with no socket of the
  * system's, are the example own_transport.c, the guide to plugging in a stack of one's own:
  * it builds against the library with the app-transport capability and carries a burst over a
@@ -187,7 +192,11 @@ static void run_group(const char *iface) {
 
 int main(void) {
     run_pair("tcp");
+#if defined(ZEXT_FEATURE_UDP_LISTEN) && ZEXT_FEATURE_UDP_LISTEN == 1
     run_pair("udp");
+#else
+    printf("%s: the datagram pair was not opened: the library listens on no udp/ endpoint\n", EXAMPLE_NAME);
+#endif
     const char *iface = getenv("ZEXT_EXAMPLE_GROUP_IFACE");
     if (iface != NULL && iface[0] != '\0') {
         run_group(iface);
