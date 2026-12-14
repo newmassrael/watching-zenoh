@@ -12139,6 +12139,21 @@
       "carry_forward_bullets": [
         "A router build that speaks for its sessions (quiet_replays) propagates by its hat and does not pace."
       ]
+    },
+    "Round 5935": {
+      "decision_summary": "A refused write puts no byte on a link: a sim-world test with a dialled peer, a matched publisher and querier, rests the world after each refusal and reads the link's carried bytes and both ends' deliveries, for every documented refusal of zext_put, z_put, zext_delete, the publisher's put and delete, z_querier_get and the query replies, with each door's accepted write as control. The same owned attachment moved twice is Z_OK with the attachment carried once (the ext side takes it, the upstream side reads null), as the contract says. The refusal is judged once, in WriteStatements::admitted and targets_admitted, before the wire; the test turns red if the judgement moves after publish_on_wire_all.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/publication.rs test module publication::sessions::silent."
+      ],
+      "verification_bullets": [
+        "refused_writes_send_nothing 1/1 in the multi-thread form with publication features and sim, and in the cooperative --no-default-features form; clippy --all-targets -D warnings in both; green at origin/main 0f0c255833 as well (no defect: the package withdrew it). Tests only, held by the publication:: legs."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
