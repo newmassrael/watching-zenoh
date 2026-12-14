@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+End a send in its own call where the session read may wait for room, as the pinned zenoh-pico does, and keep the reader that waits for no room as the capability reader-never-waits.
+'''
+changes = '''
+- refactor(query): End a turn of an answer by one search of its row.
+- build(deploy): State what the waiting read costs the release DLL.
+- test(coop): End a link's own wait at the room the clock gives.
+- refactor(coop): Send a put and a get in place by one body.
+- test(coop): Run the sends that end in their call in each lock form.
+- fix(coop): Hand the face's row only where answers are owed.
+- docs(design): State what the pinned zenoh-pico does where links fill.
+- refactor(coop): Let a change's send wait for its link's room.
+- test(coop): Name the capability in the legs of a kept room.
+- test(capi-coop): Name the Push in each leg whose tests put or hear one.
+- fix(coop): Build only what a send that ends in its call uses.
+- test(pico): Run the overlapping sends with the reader that never waits.
+'''
+verification = '''
+- Against a1c47a482d: ship -60 B, nostd -512, pdef -29,818, api -28,706, RAM +0 on all four; 71 session-core query tests and 131/119/90/87 coop tests in four forms; the tree merged with main compiles its tests in three coop forms.
+'''
+carry = '''
+- wz-capi-pico and wz-capi-c suites and the coop clippy of the off form were not rerun on this tip.
+'''
