@@ -794,8 +794,10 @@ fn a_listener_tells_a_peer_whose_establishment_fails_why_where_the_policy_says()
 /// reset, the listener told nothing until its lease of the dialler ends the old link; and the
 /// dialler's sends lost with nothing told to either end, until that lease ends it. The dialler is
 /// a client and a peer, and the listener's `link-takeover` each of its values: on, the old link
-/// goes when the dialler's new one is up; off, at the lease. The CONTROL is the same carry before
-/// the fault. Run under each seed of `SEEDS`, the clock moved 10 ms a turn while the old link
+/// goes when the dialler's new one is up; off, at the lease. The CONTROLs are the same carry
+/// before the fault, and the faces the listener held while the old stream went: two, the old
+/// beside the new, only where the listener was told nothing of the fault and takes no place over;
+/// one wherever it was told, or the link was taken over. Run under each seed of `SEEDS`, the clock moved 10 ms a turn while the old link
 /// goes, every session handed to the world.
 #[test]
 fn a_listener_carries_both_ways_again_after_each_fault_on_its_diallers_stream() {
@@ -864,13 +866,23 @@ fn a_listener_carries_both_ways_again_after_each_fault_on_its_diallers_stream() 
                     };
                     carry("CONTROL: both ways before the fault", b"before");
                     sim.fault_stream_from(host(3), to, fault);
+                    let mut most = 0;
                     sim.turns_with_time(
                         10,
                         "the dialler to dial again and the old stream to go at both ends",
                         || {
+                            most = most.max(listener.faces_up());
                             sim.dialled(host(3), to).made >= 2
                                 && sim.open_stream_ends(host(3), to) == (1, 1)
                         },
+                    );
+                    let held = matches!(fault, StreamFault::DiallerEnd | StreamFault::DiallerReset)
+                        && takeover == LinkTakeover::Off;
+                    assert_eq!(
+                        most,
+                        1 + usize::from(held),
+                        "CONTROL: {run}: the listener holds the old link beside the new one only \
+                         where it was told nothing and takes no place over"
                     );
                     carry("both ways over the new stream", b"after");
                     sim.turns_to_rest();
