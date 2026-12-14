@@ -5028,8 +5028,12 @@ impl<P: Storage> InterestSide<P> {
     /// `aggregate` says, drawing its declaration's id from `subs`, the session's own subscribers:
     /// the id of the row held, the one already held under that id where the peer asks it again
     /// (refreshed rather than stacked, which keeps pico's `(peer, decl_id)` target dedup
-    /// meaningful), or why no row holds it.
+    /// meaningful), or why no row holds it. With `owed`, the row keeps that CURRENT half of the
+    /// Interest owed instead (`Self::owe`): the row that keeps its FUTURE half, or one of its own
+    /// that takes no declaration id and so keeps nothing else.
+    // One body for the row of an Interest's FUTURE half and for one that keeps it owed.
     #[cfg(feature = "interest-future")]
+    #[inline(never)]
     fn keep<L: LocalSubscribers + ?Sized>(
         &mut self,
         keys: &P::Keys,
@@ -5037,12 +5041,45 @@ impl<P: Storage> InterestSide<P> {
         interest_id: u64,
         pattern: Option<&str>,
         aggregate: bool,
+        #[cfg(all(
+            feature = "storage-profile",
+            feature = "declare-subscriber",
+            feature = "interest-future",
+            feature = "declare-undeclare",
+            feature = "carries-interest-answer"
+        ))]
+        owed: Option<OwedCurrent>,
     ) -> Result<u32, Unkept> {
-        if let Some(row) = self
-            .rows_ref(keys)
-            .into_rows()
+        #[cfg(all(
+            feature = "storage-profile",
+            feature = "declare-subscriber",
+            feature = "interest-future",
+            feature = "declare-undeclare",
+            feature = "carries-interest-answer"
+        ))]
+        let owes = owed.is_some();
+        #[cfg(not(all(
+            feature = "storage-profile",
+            feature = "declare-subscriber",
+            feature = "interest-future",
+            feature = "declare-undeclare",
+            feature = "carries-interest-answer"
+        )))]
+        let owes = false;
+        if let Some(row) = Self::rows_mut(&mut self.rows, keys)
+            .iter_mut()
             .find(|row| row.keeps_future() && row.interest_id == interest_id)
         {
+            #[cfg(all(
+                feature = "storage-profile",
+                feature = "declare-subscriber",
+                feature = "interest-future",
+                feature = "declare-undeclare",
+                feature = "carries-interest-answer"
+            ))]
+            if let Some(owed) = owed {
+                row.owed = owed;
+            }
             return Ok(row.aggregate_decl_id);
         }
         // Of the interest side's own policy: the row it is kept in is that side's, and so is
@@ -5086,8 +5123,13 @@ impl<P: Storage> InterestSide<P> {
         if !self.quota.admits_in::<P>(held.saturating_add(1)) {
             return Err(Unkept::Full);
         }
-        let Some(decl_id) = subs.take_entity_id() else {
-            return Err(Unkept::Full);
+        let decl_id = if owes {
+            0
+        } else {
+            let Some(decl_id) = subs.take_entity_id() else {
+                return Err(Unkept::Full);
+            };
+            decl_id
         };
         let stored = Self::rows_mut(&mut self.rows, keys)
             .push(InboundSubInterest {
@@ -5107,11 +5149,13 @@ impl<P: Storage> InterestSide<P> {
                     feature = "declare-undeclare",
                     feature = "carries-interest-answer"
                 ))]
-                owed: OwedCurrent::NONE,
+                owed: owed.unwrap_or(OwedCurrent::NONE),
             })
             .is_ok();
         if !stored {
-            subs.give_back_entity_id(decl_id);
+            if !owes {
+                subs.give_back_entity_id(decl_id);
+            }
             return Err(Unkept::Full);
         }
         Ok(decl_id)
@@ -5151,7 +5195,21 @@ impl<P: Storage> InterestSide<P> {
         }
         // The row is kept FIRST: the CURRENT dump's aggregate declaration is made by the id the
         // row takes, so a CURRENT-only interest needs it too.
-        let decl_id = match self.keep(keys, subs, interest_id, pattern, aggregate) {
+        let decl_id = match self.keep(
+            keys,
+            subs,
+            interest_id,
+            pattern,
+            aggregate,
+            #[cfg(all(
+                feature = "storage-profile",
+                feature = "declare-subscriber",
+                feature = "interest-future",
+                feature = "declare-undeclare",
+                feature = "carries-interest-answer"
+            ))]
+            None,
+        ) {
             Ok(decl_id) => Some(decl_id),
             Err(Unkept::Key) => {
                 // A keyexpr past the bounded field, or with no room where the side keeps its
@@ -5390,50 +5448,25 @@ impl<P: Storage> InterestSide<P> {
 impl<P: Storage> InterestSide<P> {
     /// Keep the CURRENT half of `read` owed from `made_from` on: on the row that keeps its
     /// FUTURE half, or on a row of its own that keeps nothing else, its key kept as a FUTURE row's
-    /// is. One no row can keep, its key finding no room or the side holding its quota, which the
-    /// read of a face that owes an answer stops before (`Self::full`), is counted and answered by
-    /// nothing.
-    fn owe(
+    /// is (`Self::keep`). One no row can keep, its key finding no room or the side holding its
+    /// quota, which the read of a face that owes an answer stops before (`Self::full`), is
+    /// counted and answered by nothing.
+    fn owe<L: LocalSubscribers + ?Sized>(
         &mut self,
         keys: &P::Keys,
+        subs: &mut L,
         read: &LinkInterest<'_>,
         made_from: Option<crate::wire_id::EntityId>,
     ) {
-        let owed = OwedCurrent::of(read, made_from);
-        if let Some(row) = Self::rows_mut(&mut self.rows, keys)
-            .iter_mut()
-            .find(|row| row.keeps_future() && row.interest_id == read.id)
-        {
-            row.owed = owed;
-            return;
-        }
-        let held = self.rows_ref(keys).len();
-        let (text, keyed) = match read.key {
-            LinkKey::Key(key) => (key, true),
-            LinkKey::Every | LinkKey::PastBound => ("**", false),
+        let pattern = match read.key {
+            LinkKey::Key(key) => Some(key),
+            LinkKey::Every | LinkKey::PastBound => None,
         };
-        let keyexpr = if self.quota.admits_in::<P>(held.saturating_add(1))
-            && self.key_quota.admits_in::<P>(text.len())
+        let owed = Some(OwedCurrent::of(read, made_from));
+        if self
+            .keep(keys, subs, read.id, pattern, false, owed)
+            .is_err()
         {
-            keys.key(text).ok()
-        } else {
-            None
-        };
-        let stored = keyexpr.is_some_and(|keyexpr| {
-            Self::rows_mut(&mut self.rows, keys)
-                .push(InboundSubInterest {
-                    interest_id: read.id,
-                    keyexpr,
-                    aggregate: false,
-                    aggregate_decl_id: 0,
-                    keyed,
-                    watermark: 0,
-                    announced: false,
-                    owed,
-                })
-                .is_ok()
-        });
-        if !stored {
             self.refusals.owed_answers = self.refusals.owed_answers.saturating_add(1);
         }
     }
@@ -5791,7 +5824,21 @@ impl<P: Storage> SubscriberPeer<P> {
         };
         // A key past the bound is held by no row, and reaches no subscription.
         let kept = match pattern.filter(|_| keeps && interest.f() && body.su()) {
-            Some(pattern) => match interests.keep(keys, subs, id, pattern, body.ag()) {
+            Some(pattern) => match interests.keep(
+                keys,
+                subs,
+                id,
+                pattern,
+                body.ag(),
+                #[cfg(all(
+                    feature = "storage-profile",
+                    feature = "declare-subscriber",
+                    feature = "interest-future",
+                    feature = "declare-undeclare",
+                    feature = "carries-interest-answer"
+                ))]
+                None,
+            ) {
                 Ok(decl_id) => Some(decl_id),
                 Err(_) => {
                     interests.count_unkept_future();
@@ -5825,7 +5872,7 @@ impl<P: Storage> SubscriberPeer<P> {
                 feature = "declare-undeclare",
                 feature = "carries-interest-answer"
             ))]
-            LinkAnswer::Owed(made_from) => interests.owe(keys, &read, made_from),
+            LinkAnswer::Owed(made_from) => interests.owe(keys, subs, &read, made_from),
         }
     }
 
