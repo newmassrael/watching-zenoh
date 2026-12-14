@@ -11539,6 +11539,21 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5895": {
+      "decision_summary": "A profile without udp/ listen makes the DLL refuse a udp/ listen with -102, as pico does; the example's udp pair now runs only where the build listens on udp/, and a carried profile its build would refuse is refused where it is carried. WZ_PICO_PROFILE_FILE lets the Windows program run take one carried profile.",
+      "changes_bullets": [
+        "crates/wz-capi-pico examples transports.c gated on the udp listen capability; scripts/lib profile_input.abi_refusal, the one header and ABI check that carry, the Windows program run and the package resolve call; pico_upstream_windows_run takes WZ_PICO_PROFILE_FILE."
+      ],
+      "verification_bullets": [
+        "pc3-win, package-multi profile: before the gate (ae86e0f9ad) transports.c FAIL at line 158, udp listener rc -102; after it (abf43fefcd) 8 checks 0 failures, release and debug. profile_input selftest 0 failures, pico_upstream_windows_run selftest 93/93, pico_windows_package selftest and check OK. No Rust changed; no image differs."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
