@@ -897,14 +897,17 @@
 # and read the program's time base. A `#[path]` module, an inline module and a re-export are
 # shapes `ABI_CONTRACT` refuses, so the row is held to `PROSE_ONLY` below.
 "off_axis wz-capi-pico-ext" = "a C ABI library built as a `cdylib` alone, so no Rust consumer can take a dependency on it and name a path; its exports are the doors of `wz-capi-pico`'s own files, which that package's row holds to `ABI_CONTRACT`, and `additional_view_tests` in that crate holds what it imports of the core to the core's declarations"
+"off_axis wz-capi-pico-ext connectivity" = ""
 "off_axis wz-capi-pico-ext e2e-receiver" = ""
 "off_axis wz-capi-pico-ext e2e-sender" = ""
 "off_axis wz-capi-pico-ext e2e-supervision" = ""
 "off_axis wz-capi-pico-ext event-ring" = ""
 "off_axis wz-capi-pico-ext instance-key" = ""
+"off_axis wz-capi-pico-ext link-peer" = ""
 "off_axis wz-capi-pico-ext message-catalog" = ""
 "off_axis wz-capi-pico-ext message-payload" = ""
 "off_axis wz-capi-pico-ext proto-text" = ""
+"off_axis wz-capi-pico-ext publication-options" = ""
 "off_axis wz-capi-pico-ext replay-cache" = ""
 "off_axis wz-capi-pico-ext time-base" = ""
 "off_axis wz-capi-pico-ext transfer-endpoint" = ""
