@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The vacated-entities test asks the zext write doors only where a build has them, so a build without publication-options or publish-retry builds its tests without an unused mutation.
+'''
+changes = '''
+crates/wz-capi-pico/src/vacated_entities.rs: the base doors and the zext doors are chained, the zext ones under their features.
+'''
+verification = '''
+Size against bfdc490f84: nostd 0, pdef 0, api 0, ship 0.
+'''
+carry = '''
+none
+'''
