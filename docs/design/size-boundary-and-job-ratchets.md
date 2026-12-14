@@ -275,7 +275,10 @@ only moves down, and ceilings per family of the doors job. They are one mechanis
   liveliness 1,000, connectivity lines 800, advanced lines 2,400, other 948; 31,798 together) are
   what the steps aim at, below today's bytes (query and get read about 13,400). As ceilings they
   would fail the tree they were read from, so they are the twin's `targets`, printed beside each
-  family and never graded. The families' ceilings are today's readings, which no explain report
+  family and never graded. A target is zenoh-pico's bytes, so a rule that moves zenoh-pico's
+  bytes moves the target with them: its open of a session, 2,269 B on the twin, took the session
+  family's target to 4,519 (34,067 together), the doors job's to 42,302 and the session job's to
+  52,722. The families' ceilings are today's readings, which no explain report
   holds per family: they start unfilled and are set from `--measure`, as the `heap` rows are.
 - **Not taken.** A lock's take and release at each call site (section 1.2's fourth row): zenoh-pico
   charges the call to every caller, wz's in-line take is `wz_host_sync`'s lines in `system`. No
