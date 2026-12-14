@@ -2258,9 +2258,11 @@
 "wz-capi-coop:tests::handshake_axes:::11e4169d negotiated-axes" = ""
 
 # Two closes that wait for the session's threads asked at once on two threads (`held-close`): one
-# closes it, and the session is marked closing after both.
-"wz-capi-coop:tests::held_close:::7f5c1497" = "wz-capi-coop|hook|tests::held_close::|"
-"wz-capi-coop:tests::held_close:::7f5c1497 held-close" = ""
+# closes it, and the session is marked closing after both, under each schedule the model checker
+# searches (`model`).
+"wz-capi-coop:tests::held_close:::e007d0b8" = "wz-capi-coop|hook|tests::held_close::|"
+"wz-capi-coop:tests::held_close:::e007d0b8 held-close" = ""
+"wz-capi-coop:tests::held_close:::e007d0b8 model" = ""
 
 # A publisher gated on each link by its history (`link-history-gate`), in the world: the links
 # that come up after the gate, opened by an answer over the link or by the wait, and a put the

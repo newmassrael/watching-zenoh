@@ -23,9 +23,9 @@ const LISTENER_AT: SocketAddr = SocketAddr::new(SESSION_HOST, 7447);
 /// The host the dialling session opens its link from.
 const DIALLER_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
 
-/// A peer of the world that listens at [`LISTENER_AT`] and dials nothing. `tune` states what a
-/// test changes.
-fn listening(sim: &Sim, tune: impl FnOnce(&mut CoopConfig)) -> HandedSession {
+/// The config of a peer of the world that listens at [`LISTENER_AT`] and dials nothing. `tune`
+/// states what a test changes.
+fn listener_config(tune: impl FnOnce(&mut CoopConfig)) -> CoopConfig {
     let mut config = CoopConfig {
         whatami: WhatAmI::Peer,
         zid: config_zid(0xa1),
@@ -33,7 +33,12 @@ fn listening(sim: &Sim, tune: impl FnOnce(&mut CoopConfig)) -> HandedSession {
         ..client_config()
     };
     tune(&mut config);
-    sim.open_handed(SESSION_HOST, config)
+    config
+}
+
+/// A peer of the world that listens at [`LISTENER_AT`] and dials nothing, handed to the world.
+fn listening(sim: &Sim, tune: impl FnOnce(&mut CoopConfig)) -> HandedSession {
+    sim.open_handed(SESSION_HOST, listener_config(tune))
 }
 
 /// A session of the world that dials the listener as zid `id`, a client unless `tune` says
@@ -141,66 +146,69 @@ fn links_lost_count_each_link_that_came_up_and_went() {
 /// A link lost before a turn of the session's declarations was made over it is counted among the
 /// links lost and not among those whose peer was being told: the mark is off as the link comes up
 /// and on once its first turn was made, the session holding no declaration at all, and the loss
-/// reads it. The CONTROL is the first link, marked, which both counts take. No step of a read
+/// reads it. The CONTROL is the first link, marked, which both counts take. No turn of the world
 /// leaves a moment between the two for a loss, so the second link is put back to it. Turned red by
 /// a mark set as the handshake ends, or only where a declaration was sent, or a loss that counts
 /// every link.
-#[cfg(all(feature = "threads", feature = "link-loss-detail"))]
+#[cfg(feature = "link-loss-detail")]
 #[test]
 fn declared_links_lost_are_those_whose_peer_was_being_told() {
-    use crate::tests::{config, open_with, until, CatchAll, Command, Router};
-    use crate::EngineHold;
     use std::sync::{Arc, Mutex};
-    use wz_capi_port::{PeerLists, SessionApi};
+    use wz_capi_port::{SessionApi, SessionDrive};
 
-    let first = Router::start(CatchAll::None);
-    let port = first.port;
-    let engine = open_with(CoopConfig {
-        redial_ms: core::num::NonZeroU64::new(50),
-        open_timeout_ms: 300,
-        ..config(&first)
+    use crate::EngineHold;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let engine = sim.open_ip_on(SESSION_HOST, listener_config(|_| {}));
+        let session = EngineHold::downgrade(&engine);
+        let listener = sim.hand(engine);
+        let lost = || {
+            let counts = SessionApi::session_link_counts(&*listener);
+            (counts.links_lost, counts.declared_links_lost)
+        };
+        assert_eq!(lost(), (Some(0), Some(0)), "seed {seed:#x}");
+        let first = dialling(&sim, 0xc1, |_| {});
+        sim.turns_until("the first link to come up", || {
+            synced(&listener) && synced(&first)
+        });
+        SessionDrive::close(&*first);
+        sim.turns_until("the listener to lose the first link", || {
+            facts(&listener).is_none()
+        });
+        assert_eq!(
+            lost(),
+            (Some(1), Some(1)),
+            "CONTROL, seed {seed:#x}: a link told the session's declarations"
+        );
+        let at_once = Arc::new(Mutex::new(None));
+        *listener
+            .takes
+            .after_bring_up
+            .lock()
+            .expect("no test hook panicked") = Some(Box::new({
+            let at_once = at_once.clone();
+            move || {
+                let read = session.upgrade().and_then(|it| it.declared_to_peer());
+                *at_once.lock().expect("no reader panicked") = read;
+            }
+        }));
+        let second = dialling(&sim, 0xc3, |_| {});
+        sim.turns_until("a turn over the second link", || {
+            listener.declared_to_peer() == Some(true)
+        });
+        assert_eq!(
+            *at_once.lock().expect("no reader panicked"),
+            Some(false),
+            "seed {seed:#x}: up, and no turn made over it yet"
+        );
+        listener.forget_declared_to();
+        SessionDrive::close(&*second);
+        sim.turns_until("the listener to lose the second link", || {
+            facts(&listener).is_none()
+        });
+        assert_eq!(lost(), (Some(2), Some(1)), "seed {seed:#x}");
     });
-    let lost = || {
-        let counts = SessionApi::session_link_counts(&*engine);
-        (counts.links_lost, counts.declared_links_lost)
-    };
-    let gone = || engine.peer_identities().is_empty();
-    assert_eq!(lost(), (Some(0), Some(0)));
-    let at_once = Arc::new(Mutex::new(None));
-    let session = EngineHold::downgrade(&engine);
-    *engine
-        .takes
-        .after_bring_up
-        .lock()
-        .expect("no test hook panicked") = Some(Box::new({
-        let at_once = at_once.clone();
-        move || {
-            let read = session.upgrade().and_then(|it| it.declared_to_peer());
-            *at_once.lock().expect("no reader panicked") = read;
-        }
-    }));
-    first.send(Command::Close);
-    drop(first);
-    until(&engine, "the first link to be lost", gone);
-    assert_eq!(
-        lost(),
-        (Some(1), Some(1)),
-        "CONTROL: a link told the session's declarations"
-    );
-    let second = Router::start_on(port, CatchAll::None);
-    until(&engine, "a turn over the second link", || {
-        engine.declared_to_peer() == Some(true)
-    });
-    assert_eq!(
-        *at_once.lock().expect("no reader panicked"),
-        Some(false),
-        "up, and no turn made over it yet"
-    );
-    engine.forget_declared_to();
-    second.send(Command::Close);
-    drop(second);
-    until(&engine, "the second link to be lost", gone);
-    assert_eq!(lost(), (Some(2), Some(1)));
 }
 
 /// Two peers end their declarations with the `DeclareFinal` of the initial interest, so each reads

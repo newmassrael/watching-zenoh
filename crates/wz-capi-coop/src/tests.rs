@@ -7351,8 +7351,9 @@ mod declare_on_use;
 mod dial_in_flight;
 // What the program lets go of on a session a step ended, before its close.
 mod ended_session;
-// Two closes that keep their session closing, asked at once on two threads.
-#[cfg(all(feature = "held-close", feature = "threads"))]
+// Two closes that wait for their session's threads, asked at once on two threads of the model
+// checker's run.
+#[cfg(all(feature = "held-close", feature = "threads", feature = "model"))]
 mod held_close;
 // The keep-alives of a session sent beside its read.
 #[cfg(all(feature = "push", feature = "lease-beside-read"))]
