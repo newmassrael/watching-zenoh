@@ -1767,6 +1767,9 @@ fn behind_a_wait_on(
         config.max_faces = 4;
         // Each message written as it is sent, so a link whose room is withheld owes its stream
         // and a blocking put waits on that stream's room; the session kept past an expiry.
+        // A lane holds one batch, as a link of the arena does whatever its queue says, so the
+        // fills find no room where a link has lanes of its own (`link-pipeline`) too.
+        config.tx_queue.sizes = [1; wz_session_core::qos::Priority::NUM];
         config.tx_queue.batching = false;
         config.tx_queue.no_progress_us = None;
         config.tx_queue.expiry_keeps_session = true;

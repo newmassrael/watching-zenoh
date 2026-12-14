@@ -1377,11 +1377,18 @@ fn a_link_takes_no_row_that_another_links_unsent_finals_hold() {
         let sim = Sim::new(seed);
         let first = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
         let second = sim.tcp_stand_in(SECOND_AT, 0xc8, CatchAll::None);
+        let base = sim.config();
         let engine = sim.open_ip(CoopConfig {
             zid: config_zid(0xf9),
             limits: lowered(|l| l.select_max_pending_finals(Quota::at_most(ROWS as usize))),
             endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-            ..sim.config()
+            // A lane of one batch, as a link of the arena holds whatever its queue says: the first
+            // link's Finals find no room behind it where a link has lanes of its own too.
+            tx_queue: wz_session_core::session_init_params::TxQueueConf {
+                sizes: [1; wz_session_core::qos::Priority::NUM],
+                ..base.tx_queue
+            },
+            ..base
         });
         engine
             .attach_face(&format!("tcp/{SECOND_AT}"))
@@ -2035,6 +2042,8 @@ fn what_a_link_owes_past_its_wait_for_room_is_settled_by_the_expiry_policy() {
                 zid: config_zid(0xf3),
                 endpoints: vec![format!("tcp/{STAND_IN_AT}")],
                 tx_queue: TxQueueConf {
+                    // The one frame a link of the arena keeps, kept by a lane of its own too.
+                    sizes: [1; wz_session_core::qos::Priority::NUM],
                     wait_before_close_us: WAIT_US,
                     expiry_keeps_session: keeps,
                     ..base.tx_queue

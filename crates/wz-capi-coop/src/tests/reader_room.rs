@@ -52,9 +52,11 @@ fn blocking() -> PublishOptions<'static> {
 
 /// pico's queue profile, as the release library opens its sessions, whose expiry keeps the
 /// session when `keeps` and closes it otherwise, as upstream's does, the whole wait
-/// [`CLOSE_WAIT_US`].
+/// [`CLOSE_WAIT_US`]. A lane holds one batch, as a link of the arena does whatever its queue says,
+/// so the [`COUNT`] answers fill a link with lanes of its own (`link-pipeline`) too.
 fn queue(keeps: bool) -> TxQueueConf {
     TxQueueConf {
+        sizes: [1; wz_session_core::qos::Priority::NUM],
         wait_before_close_us: CLOSE_WAIT_US,
         expiry_keeps_session: keeps,
         ..TxQueueConf::pico_of_snapshot(

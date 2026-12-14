@@ -210,7 +210,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     for ReplyTo<'_, L, C, Abi>
 {
     fn stage_reply(&mut self, parts: ReplyParts<'_>) -> Result<(), ReplyError> {
-        self.engine.send_reply(self.answer, parts)
+        self.engine.send_reply(self.answer, &parts)
     }
 }
 

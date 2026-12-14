@@ -319,14 +319,16 @@ unsafe extern "C" fn on_share_drop(context: *mut c_void) {
     drop(Arc::from_raw(context.cast_const().cast::<Shared>()));
 }
 
-/// Why `text` is no key a put names; `None` for one it does.
-fn unputtable(text: &str) -> Option<&'static str> {
-    if text.is_empty() {
-        Some("is empty")
-    } else if text.contains('*') {
-        Some("holds a wildcard, which no put names")
-    } else {
-        None
+/// The key `text` names for a put, or why it names none.
+///
+/// # Safety
+/// `text` is a NUL-terminated C string, which outlives the key.
+unsafe fn putting_key<'a>(text: *const c_char) -> Result<&'a str, &'static str> {
+    match utf8_arg(text) {
+        None => Err("is not UTF-8"),
+        Some("") => Err("is empty"),
+        Some(key) if key.contains('*') => Err("holds a wildcard, which no put names"),
+        Some(key) => Ok(key),
     }
 }
 
@@ -431,18 +433,13 @@ pub unsafe extern "C" fn zext_transfer_endpoint_bind(
             if key.is_null() {
                 return Z_ERR_NULL;
             }
-            let Some(key) = utf8_arg(*key) else {
-                write_refusal(
-                    refusal,
-                    &sentence!["the key of channel ", at, " is not UTF-8"],
-                );
-                return Z_EINVAL;
-            };
-            if let Some(why) = unputtable(key) {
-                write_refusal(refusal, &sentence!["the key of channel ", at, " ", why]);
-                return Z_EINVAL;
+            match putting_key(*key) {
+                Ok(key) => text.extend_from_slice(key.as_bytes()),
+                Err(why) => {
+                    write_refusal(refusal, &sentence!["the key of channel ", at, " ", why]);
+                    return Z_EINVAL;
+                }
             }
-            text.extend_from_slice(key.as_bytes());
             text.push(0);
         }
         if to_node && !facts.targeted_publication {

@@ -412,9 +412,10 @@ struct NetState {
     withheld_datagrams: BTreeSet<SocketAddr>,
     /// The peers whose withheld room takes one write more (`room_for_one_write`).
     one_write: BTreeSet<SocketAddr>,
-    /// The peers whose withheld room takes one write more once the clock reaches the time beside
-    /// each (`Sim::room_for_one_write_at`), not reached yet.
-    rooms_at: Vec<(u64, SocketAddr)>,
+    /// The peers whose withheld room is given once the clock reaches the time beside each, not
+    /// reached yet, and whether for good (`Sim::room_again_at`) or for one write more
+    /// (`Sim::room_for_one_write_at`).
+    rooms_at: Vec<(u64, SocketAddr, bool)>,
     /// The peers whose streams take at most the bytes beside each in their next write, and nothing
     /// after it (`Sim::cut_the_next_write`).
     cuts: BTreeMap<SocketAddr, usize>,
@@ -970,21 +971,27 @@ impl Net {
 
     /// Spend `us` of the world's clock: what a wait for room that finds none takes, as a host's
     /// wait on a full stream takes its whole bound. A room given on the clock
-    /// (`Sim::room_for_one_write_at`) whose time the clock reaches is given.
+    /// (`Sim::room_again_at`, `Sim::room_for_one_write_at`) whose time the clock reaches is given.
     fn spend_us(&self, us: u64) {
         uncounted(|| {
             let mut state = self.state();
             state.clock.advance_us(us);
             let now = state.clock.now_us();
             let mut given = Vec::new();
-            state.rooms_at.retain(|&(at, peer)| {
+            state.rooms_at.retain(|&(at, peer, lasts)| {
                 let due = at <= now;
                 if due {
-                    given.push(peer);
+                    given.push((peer, lasts));
                 }
                 !due
             });
-            state.one_write.extend(given);
+            for (peer, lasts) in given {
+                if lasts {
+                    state.withheld.remove(&peer);
+                } else {
+                    state.one_write.insert(peer);
+                }
+            }
         });
     }
 
@@ -1006,8 +1013,8 @@ impl Net {
             state
                 .rooms_at
                 .iter()
-                .filter(|(at, peer)| *at <= until && peers.contains(peer))
-                .map(|&(at, _)| at.saturating_sub(state.clock.now_us()))
+                .filter(|(at, peer, _)| *at <= until && peers.contains(peer))
+                .map(|&(at, ..)| at.saturating_sub(state.clock.now_us()))
                 .min()
         });
         self.spend_us(first.unwrap_or(us));
@@ -3511,17 +3518,24 @@ impl Sim {
         feature = "listen"
     ))]
     pub(super) fn room_for_one_write_at(&self, peer: SocketAddr, at_us: u64) {
-        self.net.state().rooms_at.push((at_us, peer));
+        self.net.state().rooms_at.push((at_us, peer, false));
     }
 
-    /// How many rooms given on the clock ([`Self::room_for_one_write_at`]) the clock has not
-    /// reached yet.
-    #[cfg(all(
-        any(
-            feature = "push",
-            all(wz_send_lock, feature = "listen", feature = "query")
-        ),
-        feature = "listen"
+    /// Give the streams to `peer`, whose room is withheld, their room back once the world's clock
+    /// reaches `at_us`, as [`room_again`] gives it, as a peer that reads again then: a wait for
+    /// room on a stream to it ends there. What a test gives a send whose wait it reads off the
+    /// clock: room given beside the wait ([`Self::beside_withheld_room`]) is there before the wait
+    /// spends anything, so a session that waits its whole bound at once spends none.
+    #[cfg(feature = "push")]
+    pub(super) fn room_again_at(&self, peer: SocketAddr, at_us: u64) {
+        self.net.state().rooms_at.push((at_us, peer, true));
+    }
+
+    /// How many rooms given on the clock ([`Self::room_again_at`],
+    /// [`Self::room_for_one_write_at`]) the clock has not reached yet.
+    #[cfg(any(
+        feature = "push",
+        all(wz_send_lock, feature = "listen", feature = "query")
     ))]
     pub(super) fn rooms_on_the_clock(&self) -> usize {
         self.net.state().rooms_at.len()
@@ -4212,22 +4226,18 @@ impl StandIn {
     }
 
     /// Whether the stand-in's session read the Close of the session under test, rather than the end
-    /// of its stream alone.
+    /// of its stream alone: what it recorded of its end ([`Seen::read_a_close`]), as its actions
+    /// go with its task.
     #[cfg(feature = "push")]
     pub(super) fn read_a_close(&self) -> bool {
-        use wz_session_core::transport_refusal::HandshakeLoss;
-        matches!(
-            &*self.inner.link.borrow(),
-            StandInLink::Running(running)
-                if running.session.actions.handshake_loss() == HandshakeLoss::ClosedByPeer
-        )
+        self.seen(|seen| seen.read_a_close)
     }
 
     /// Whether the stand-in's session has ended: over a datagram link, by the session's Close alone,
     /// as the stand-in's own lease is counted on the clock the test moves.
     pub(super) fn ended(&self) -> bool {
         match &*self.inner.link.borrow() {
-            StandInLink::Running(running) => running.ended(),
+            StandInLink::Running(running) => running.session.ended(),
             #[cfg(any(
                 feature = "queryable",
                 all(feature = "declaration-refusal-excludes", feature = "query"),
@@ -4386,11 +4396,6 @@ impl RunningStandIn {
         }
     }
 
-    /// Whether the session has ended: its task, the one its local set runs, is over.
-    fn ended(&self) -> bool {
-        self.session.local.live_local_task_count() == 0
-    }
-
     /// Whether the session's next pass has nothing to take but what the network brings: its link
     /// holds no input, and nothing was asked of it from outside its loop.
     fn idle(&self) -> bool {
@@ -4488,7 +4493,7 @@ impl StandInInner {
             return true;
         }
         match &*self.link.borrow() {
-            StandInLink::Running(running) if running.ended() => true,
+            StandInLink::Running(running) if running.session.ended() => true,
             StandInLink::Running(running) => {
                 running.idle() && !self.net.state().waiting_at(self.at)
             }
@@ -4985,6 +4990,38 @@ fn a_stand_in_carries_out_the_commands_of_the_host_stand_in() {
 
         router.send(Command::Close);
         sim.steps_until_closed(&engine, "the session to end with its link");
+        let _after = sim.stand_in(CatchAll::None);
+    });
+}
+
+/// A command given to a stand-in whose session ended says nothing: the push after the session's
+/// Close moves nothing on the network, and a close lets the stand-in's end go all the same, so a
+/// stand-in made after it binds its address. The stand-in keeps that it read the Close once its
+/// session, which read it, is gone. CONTROL: the push moves the network while the session stands.
+/// Turned red by a command carried out through the actions of a session that ended, and by a
+/// close that keeps the end.
+#[test]
+#[cfg(feature = "push")]
+fn a_command_given_to_a_stand_in_whose_session_ended_says_nothing() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        sim.rest(&engine);
+        let moves = sim.net.moves();
+        router.push("demo/late", b"heard");
+        sim.rest(&engine);
+        assert!(sim.net.moves() > moves, "CONTROL: a push moves the network");
+        assert!(!router.read_a_close(), "CONTROL: no Close was read");
+
+        SessionDrive::close(&*engine);
+        sim.turns_to_rest();
+        assert!(router.ended() && router.read_a_close());
+        let moves = sim.net.moves();
+        router.push("demo/late", b"unheard");
+        sim.turns_to_rest();
+        assert_eq!(sim.net.moves(), moves, "nothing is sent");
+        router.send(Command::Close);
         let _after = sim.stand_in(CatchAll::None);
     });
 }

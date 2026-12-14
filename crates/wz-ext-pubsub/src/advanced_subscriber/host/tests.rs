@@ -176,7 +176,7 @@ pub(crate) struct Script {
     #[cfg(feature = "link-history-gate")]
     tells_faces: AtomicBool,
     #[cfg(feature = "link-history-gate")]
-    faces: Mutex<Option<wz_session_core::face::FaceEventSink>>,
+    faces: Mutex<Option<wz_session_core::face::FaceRowSink>>,
     /// The peers the session holds, which [`SessionApi::next_peer`] lists.
     #[cfg(feature = "link-history-gate")]
     peers: Mutex<Vec<SessionZid>>,
@@ -935,7 +935,7 @@ impl wz_capi_port::SessionApi for Script {
     }
 
     #[cfg(feature = "link-history-gate")]
-    fn watch_faces(&self, sink: wz_session_core::face::FaceEventSink) -> Result<u64, Refusal> {
+    fn watch_face_rows(&self, sink: wz_session_core::face::FaceRowSink) -> Result<u64, Refusal> {
         if !self.tells_faces.load(Ordering::SeqCst) {
             return Err(Refusal::NotBuilt);
         }
@@ -5136,7 +5136,9 @@ fn a_source_row_zeroed_runs_no_job_and_hands_back_the_one_it_ran() {
 #[cfg(feature = "link-history-gate")]
 mod link_gates {
     use super::*;
-    use wz_session_core::face::{FaceEventKind, FaceLinks, FaceSnapshot};
+    use wz_session_core::face::{
+        FaceEventKind, FaceLinkRow, FaceLinks, FaceSnapshot, LinkTexts, NumberedRow,
+    };
 
     /// The node whose identity is the one byte `byte`.
     fn node(byte: u8) -> SessionZid {
@@ -5145,9 +5147,14 @@ mod link_gates {
 
     impl Script {
         /// Tell the watch of the faces that the face of `node` came up or went, a group's member's
-        /// where `multicast`.
+        /// where `multicast`, by the one row of a face with no link.
         fn face(&self, kind: FaceEventKind, node: SessionZid, multicast: bool) {
-            let face = FaceSnapshot {
+            self.row(kind, Self::row_of(node, multicast));
+        }
+
+        /// The one row of the face of `node`.
+        fn row_of(node: SessionZid, multicast: bool) -> FaceLinkRow {
+            FaceLinkRow::of_face_alone(&FaceSnapshot {
                 zid: node.to_padded(),
                 whatami: 1,
                 is_qos: false,
@@ -5155,9 +5162,18 @@ mod link_gates {
                 is_shm: false,
                 links: FaceLinks::new(),
                 closed_whole: false,
-            };
+            })
+        }
+
+        /// Tell the watch of the faces `row`, of a face that came up or went.
+        fn row(&self, kind: FaceEventKind, row: FaceLinkRow) {
             let sink = self.faces.lock().unwrap().clone();
-            sink.expect("the faces are watched").tell(kind, &face);
+            let told = NumberedRow {
+                at: 0,
+                row,
+                texts: LinkTexts::none(),
+            };
+            sink.expect("the faces are watched").tell(kind, &told);
         }
 
         /// What get `get` was addressed to, zero-padded as `peer_target::names_node` compares a
@@ -5323,6 +5339,31 @@ mod link_gates {
         let (_subscriber, _delivered, _misses) = gating(&script);
         script.face(FaceEventKind::Up, node(0x0D), true);
         assert_eq!(script.get_count(), 1);
+    }
+
+    /// A face of two links is told by two rows and is one arrival: its history is asked once, at the
+    /// last of them, though a get asked at the first would have ended between the two. Turned red
+    /// by a row that is not its face's last read in `links::tell_face`.
+    #[test]
+    fn a_face_told_by_two_rows_is_met_once() {
+        let script = Script::new(1);
+        let (_subscriber, _delivered, _misses) = gating(&script);
+        let first = FaceLinkRow {
+            links: 2,
+            ..Script::row_of(node(0x0B), false)
+        };
+        script.row(FaceEventKind::Up, first);
+        assert_eq!(script.get_count(), 1, "the face has another row");
+        script.row(FaceEventKind::Up, FaceLinkRow { link: 1, ..first });
+        assert_eq!(script.get_count(), 2);
+        script.end_leg(1, 0);
+        script.row(FaceEventKind::Down, first);
+        let mut live = script.callback(0);
+        over(&mut live, &sample(5, 15), node(0x0B));
+        assert_eq!(script.get_count(), 2, "the face goes with its last row");
+        script.row(FaceEventKind::Down, FaceLinkRow { link: 1, ..first });
+        over(&mut live, &sample(6, 16), node(0x0B));
+        assert_eq!(script.get_count(), 3, "the link is unknown again");
     }
 
     /// Turned red by the watch stopped after the subscription, or not at all (`face_watch` not

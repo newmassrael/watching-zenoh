@@ -349,8 +349,7 @@ pub fn parse_group_locator(endpoint: &str) -> Result<GroupLocator, GroupLocatorE
 
 /// Whether every `key=value` of `metadata` is one a group's link keeps.
 fn kept_metadata(metadata: &str) -> Result<(), GroupLocatorError> {
-    let kept =
-        pairs(metadata).all(|pair| pair == Ok((RELIABILITY_KEY, BEST_EFFORT)) || pair == Err(""));
+    let kept = pairs(metadata).all(|pair| pair == Ok((RELIABILITY_KEY, BEST_EFFORT)));
     if kept {
         Ok(())
     } else {

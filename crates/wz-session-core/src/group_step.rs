@@ -936,7 +936,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         &'s mut self,
         begun: Begun<'b>,
         most: NonZeroUsize,
-        parts: StepParts<'p, 't, L, H, Q, MAX_PEERS, G, W2>,
+        parts: &'s mut StepParts<'p, 't, L, H, Q, MAX_PEERS, G, W2>,
         stats: &'s R,
     ) -> StepReads<'s, 'b, 'p, 't, W, P, L, H, Q, R, MAX_PEERS, G, W2>
     where
@@ -1005,7 +1005,7 @@ pub struct StepReads<
 > {
     step: &'s mut GroupStep<W, P>,
     begun: Begun<'b>,
-    parts: StepParts<'p, 't, L, H, Q, MAX_PEERS, G, W2>,
+    parts: &'s mut StepParts<'p, 't, L, H, Q, MAX_PEERS, G, W2>,
     stats: &'s R,
     most: NonZeroUsize,
     read: usize,
@@ -1028,7 +1028,7 @@ where
     pub fn settle<E: EventSink + ?Sized>(&mut self, events: &mut E) {
         let read_to_bound = self.read == self.most.get();
         self.step
-            .settle(self.begun, read_to_bound, &mut self.parts, events);
+            .settle(self.begun, read_to_bound, self.parts, events);
     }
 }
 
@@ -1127,10 +1127,7 @@ where
     // receive.
     #[inline(never)]
     fn take<F: EventSink>(&mut self, sink: &mut F) -> bool {
-        match self
-            .step
-            .read_one(self.begun, &mut self.parts, sink, self.stats)
-        {
+        match self.step.read_one(self.begun, self.parts, sink, self.stats) {
             ReadOne::Walked => {
                 self.read = self.read.saturating_add(1);
                 true
@@ -1581,7 +1578,7 @@ mod tests {
             Ok(begun) => begun,
             Err(outcome) => return Some(outcome),
         };
-        let mut reads = step.reads(begun, most, parts, &());
+        let mut reads = step.reads(begun, most, &mut parts, &());
         FaceRead::over(&mut reads).walk(ReadInput::Resume, now_ms, hand);
         reads.settle(hand);
         None
@@ -1755,7 +1752,7 @@ mod tests {
         let begun = step
             .begin(&mine, 0, &mut parts, &(), Held::of(&mut reader.hand).hold())
             .expect("the step begins");
-        let mut reads = step.reads(begun, most, parts, &());
+        let mut reads = step.reads(begun, most, &mut parts, &());
         reads.run(reader, 0, deadline_us);
         reads.settle(&mut reader.hand);
     }
@@ -1952,7 +1949,7 @@ mod tests {
             let begun = step
                 .begin(&mine, 0, &mut parts, &(), Held::of(&mut reader.hand).hold())
                 .expect("the step begins");
-            let mut reads = step.reads(begun, NonZeroUsize::MIN, parts, &());
+            let mut reads = step.reads(begun, NonZeroUsize::MIN, &mut parts, &());
             reads.run(&mut reader, 0, 100);
             reads.settle(&mut reader.hand);
             assert_eq!(wire.waits.len(), waits, "stops inside: {stops}");

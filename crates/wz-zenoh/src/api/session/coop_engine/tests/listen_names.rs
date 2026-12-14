@@ -13,7 +13,7 @@
 //
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 // Modified by newmassrael in 2026 for watching-zenoh. Derived from zenoh 1.10.2, file
-// zenoh/tests/liveliness.rs (https://github.com/eclipse-zenoh/zenoh, tag 1.10.2). This is a partial
+// tests/liveliness.rs (https://github.com/eclipse-zenoh/zenoh, tag 1.10.2). This is a partial
 // derivative and a modified one: what is here are this crate's own tests of an endpoint to listen on that names its host
 // on the cooperative engine, over the cases of upstream's file.
 

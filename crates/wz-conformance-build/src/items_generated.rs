@@ -25,6 +25,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("timestamping", &["core", "c"]),
     ("scout", &["core", "pico", "c"]),
     ("peer", &["core", "pico", "c"]),
+    ("peer-scouting", &["core", "c"]),
     ("multicast-transport", &["core", "pico", "c"]),
     ("multicast-declarations", &["core", "pico"]),
     ("raweth-transport", &["core", "pico"]),

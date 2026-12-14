@@ -16,6 +16,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::reliability::Reliability;
+use wz_session_core::session_init_params::TxQueueConf;
 use wz_session_core::wire_dialect::WireDialect;
 use wz_session_core::WhatAmI;
 
@@ -47,14 +48,21 @@ fn put(engine: &IpEngine, n: usize) -> Result<usize, FanoutError> {
 }
 
 /// A session of `dialect` as `whatami`, dialling the world's stand-in over TCP, at rest after
-/// its open, and the stand-in, which keeps what it is sent.
+/// its open, and the stand-in, which keeps what it is sent. A lane of its links holds one batch, as
+/// a link of the arena does whatever its queue says, so each put waits for the one before it where a
+/// link has lanes of its own (`link-pipeline`) too.
 fn opened(sim: &Sim, dialect: WireDialect, whatami: WhatAmI) -> (StandIn, EngineHold<IpEngine>) {
     let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+    let base = sim.config();
     let engine = sim.open_ip(
         CoopConfig {
             whatami,
             endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-            ..sim.config()
+            tx_queue: TxQueueConf {
+                sizes: [1; wz_session_core::qos::Priority::NUM],
+                ..base.tx_queue
+            },
+            ..base
         }
         .spoken_in(dialect),
     );

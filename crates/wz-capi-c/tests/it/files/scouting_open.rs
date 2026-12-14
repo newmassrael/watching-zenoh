@@ -26,7 +26,7 @@
 //! `wz-integration-tests/tests/zenoh_c_scouting_twice_and_diff.rs`; this file holds the rows
 //! where no oracle is needed, so a lane without one still reads them.
 
-#![cfg(all(feature = "peer", feature = "scout"))]
+#![cfg(feature = "peer-scouting")]
 
 use crate::opened::Opened;
 use std::ffi::{c_void, CString};
