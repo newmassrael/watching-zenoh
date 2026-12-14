@@ -300,7 +300,7 @@ pub(crate) fn begin_frame(
     parent_flags: u8,
     ext_qos: Option<Priority>,
 ) -> Result<(), CodecError> {
-    // The codec writes the header on the stack through a sink it calls directly, and the header
+    // The codec lays the header out on the stack over the session's one sink, and the header
     // lands in `buf` in one write, whole or not at all: written into `buf` itself, each of its
     // bytes was a call through the buffer's table.
     let mut head = [0u8; frame_head::FRAME_HEAD_ROOM];
@@ -1642,14 +1642,16 @@ pub fn write_fragment_head(
     drop_marker: bool,
     ext_qos: Option<Priority>,
 ) -> Result<(), CodecError> {
-    write_fragment_head_to(
+    // Laid out over the session's one sink and stored by its one store: a buffer that hands out
+    // no window (a count of the transmit buffer) is written in turn.
+    crate::lent_layout::store_tx(
         &mut TxSink::new(buf),
-        sn,
-        reliable,
-        more,
-        first,
-        drop_marker,
-        ext_qos,
+        true,
+        &|out: &mut crate::lent_layout::Layout<'_>| {
+            let Ok(()) =
+                write_fragment_head_to(out, sn, reliable, more, first, drop_marker, ext_qos);
+            Ok(())
+        },
     )
 }
 
