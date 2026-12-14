@@ -3518,6 +3518,9 @@ struct Lead {
     task: Option<usize>,
     /// Whether it is the read's first, which resumes the kept set (`KeptWaits::resume`).
     resumes: bool,
+    /// Whether the faces of a pass the kept set served are stepped in the seat
+    /// (`Session::stays_seated`).
+    stays: bool,
 }
 
 /// The pass a read led (`Session::lead`), as the give-back of its claims tells the reader's
@@ -6296,13 +6299,17 @@ impl SeatCalls {
     }
 
     /// Whether any call is left.
-    #[cfg(wz_owners)]
+    #[cfg(wz_leaders)]
     fn any(&self) -> bool {
         #[cfg(feature = "liveliness")]
         if self.lost_tokens {
             return true;
         }
-        self.gets_ended || self.matching || self.jobs_due_ms.is_some()
+        #[cfg(wz_owners)]
+        let gets_ended = self.gets_ended;
+        #[cfg(not(wz_owners))]
+        let gets_ended = self.gets_ended.is_some();
+        gets_ended || self.matching || self.jobs_due_ms.is_some()
     }
 
     /// These calls and `more`, each made once, the jobs by the later reading.
@@ -7368,6 +7375,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// again on its kept set (`Self::turn_rows`), and one whose run is over reads nothing
     /// (`Self::run_over`); any other read returns once its pass is done, as zenoh-pico's
     /// `zp_read` does.
+    ///
+    /// The one reader of a session keeps its seat from a pass the kept set served to the next
+    /// (`Self::stays_seated`), the faces stepped in it, so a message it reads sits and stands up
+    /// for no read that could lead. It stands up before the calls a pass left: one of them may
+    /// close the session, whose rows a close from outside a step lets go itself.
     #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
     #[inline(never)]
     fn lead_read(&self, most_us: u64, task: Option<usize>) -> Result<(), SessionClosed> {
@@ -7381,10 +7393,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut claims = Claims::new(&self.claim_room);
         // What each pass's own entry left to call (`Self::session_turn`).
         let mut left = SeatCalls::default();
+        let mut stayed = None;
         loop {
             let led = {
-                let Some(mut seat) = self.sit_to_read(most_us) else {
-                    return self.read_nothing();
+                let mut seat = match stayed.take() {
+                    Some(seat) => seat,
+                    None => match self.sit_to_read(most_us) {
+                        Some(seat) => seat,
+                        None => return self.read_nothing(),
+                    },
                 };
                 if self.run_over(task) {
                     return self.read_nothing();
@@ -7395,8 +7412,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     most_us,
                     task,
                     resumes,
+                    stays: self.stays_seated(),
                 };
-                self.lead(&mut seat, lead, &mut ready, &mut claims, &mut left)
+                let led = self.lead(&mut seat, lead, &mut ready, &mut claims, &mut left);
+                if let ControlFlow::Continue((reading, _, true)) = &led {
+                    if lead.stays && reading.kept && !left.any() {
+                        resumes = false;
+                        stayed = Some(seat);
+                        continue;
+                    }
+                }
+                led
             };
             resumes = false;
             let (read, again) = match led {
@@ -7447,6 +7473,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             most_us,
             task: run,
             resumes,
+            stays,
         } = lead;
         let task = run.is_some();
         // A row given back while another read sat in the seat told the kept set nothing of its
@@ -7478,7 +7505,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             own.kept.passes = own.kept.passes.saturating_add(1);
             #[cfg(test)]
             self.takes.kept_turns.fetch_add(1, Ordering::Relaxed);
-            self.claim_kept(&mut own.kept, &mut own.lent, &pass, claims);
+            if stays {
+                self.step_kept(&mut own.kept, &pass);
+                self.settle_pass(Some(pass.now_us));
+            } else {
+                self.claim_kept(&mut own.kept, &mut own.lent, &pass, claims);
+            }
             wait
         } else {
             own.kept.begin_pass(self.direct.moves());
@@ -7625,6 +7657,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         ))
     }
 
+    /// Whether the faces of a pass the kept set served are stepped in the seat: the session has
+    /// one reader (`seat::SoleRead`) and no read waits for the seat. While one does (the read task
+    /// of a run begun as another ends), each pass is led as by a reader among others and its
+    /// faces stepped with the seat free, so that read sits by the end of the turn. Only such a
+    /// pass: one gathered whole turns a group's row, which a close leaves itself in the seat
+    /// (`Self::leave_group_rows`), and no kept set names a group.
+    #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
+    #[inline(always)]
+    fn stays_seated(&self) -> bool {
+        self.sole_reader && !self.follows()
+    }
+
+    /// The face of an entry the kept set owns (`KeptWaits::owns`), reached by its row with no look,
+    /// and whether the pass `pass`, which the set served, is to step it: its entry was found ready
+    /// or it holds input. `None` where the row is no longer as the set left it (taken, at rest or
+    /// of another kind), which turns the next pass whole.
+    #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
+    #[inline(always)]
+    fn kept_face(
+        &self,
+        (on, at): (WaitOn, usize),
+        pass: &QuietPass<'_>,
+    ) -> Option<(&DirectFace<L, C, Abi>, bool)> {
+        #[cfg(test)]
+        self.takes.quiet_steps.fetch_add(1, Ordering::Relaxed);
+        let face = self
+            .direct
+            .get(at)
+            .filter(|face| face.read.marks.kind() == RowKind::Face && !face.read.marks.rests())?;
+        #[cfg(test)]
+        let owed = self.owes_every_face(pass);
+        #[cfg(not(test))]
+        let owed = false;
+        let ready =
+            owed || pass.every || face.site.facts().read().holds_input || pass.ready.contains(&on);
+        Some((face, ready))
+    }
+
     /// The claims of a pass the kept set served (`PassReading::kept`): each face the set owns
     /// (`KeptWaits::owns`) reached by its row, with no walk of the rows, and claimed in `claims`
     /// and lent in `lent` where its entry was found ready or it holds input, as
@@ -7651,25 +7721,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .filter(move |own| own.1 >= from)
             .chain(kept.owns().iter().filter(move |own| own.1 < from));
         for &(on, at) in owns {
-            #[cfg(test)]
-            self.takes.quiet_steps.fetch_add(1, Ordering::Relaxed);
-            let Some(face) = self
-                .direct
-                .get(at)
-                .filter(|face| face.read.marks.kind() == RowKind::Face && !face.read.marks.rests())
-            else {
+            let Some((face, ready)) = self.kept_face((on, at), pass) else {
                 whole = true;
                 continue;
             };
-            #[cfg(test)]
-            let owed = self.owes_every_face(pass);
-            #[cfg(not(test))]
-            let owed = false;
-            if !(owed
-                || pass.every
-                || face.site.facts().read().holds_input
-                || pass.ready.contains(&on))
-            {
+            if !ready {
                 continue;
             }
             if self.leaves_to_follower(claims) {
@@ -9201,6 +9257,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             read = read.and_then(|()| self.read_nothing());
         }
         (read, again)
+    }
+
+    /// The faces of the pass `pass`, which the kept set `kept` served, stepped by the read in the
+    /// seat (`Self::stays_seated`), as `Self::turn_rows` steps them in a build whose reads never
+    /// lead. One no longer found as the set left it, whose slot another taker than a read holds, or
+    /// whose step ended its pump, turns the next pass whole.
+    #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
+    #[inline(always)]
+    fn step_kept(&self, kept: &mut KeptWaits, pass: &QuietPass<'_>) {
+        let (owns, mut turned) = kept.owns_turned();
+        for &own in owns {
+            let Some((face, ready)) = self.kept_face(own, pass) else {
+                turned.whole();
+                continue;
+            };
+            if !ready {
+                continue;
+            }
+            let Some(mut held) = face.try_slot() else {
+                turned.whole();
+                continue;
+            };
+            #[cfg(test)]
+            self.takes.read_slot_takes.fetch_add(1, Ordering::Relaxed);
+            #[cfg(test)]
+            let _stepping = RowStepping::enter(&self.takes, face.at());
+            self.walk(face, &mut held.0, pass.now_us, pass.now_ms);
+            // A step that ended the pump or moved the link's session made the life due at once
+            // (`Self::walk`).
+            if pass.now_us >= face.read.due.life_us() {
+                turned.whole();
+            }
+        }
     }
 
     /// A read's whole walk of the rows (`Self::turn_rows`), `wait` what the read's wait found:
@@ -15714,6 +15803,50 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let _ = self.legs_after_take(&Counted(&legs), fan, reached);
         legs.get()
+    }
+
+    /// Whether a reader sits in the session's seat with the session's lock free, read by a try of
+    /// that lock, so a caller is answered while another thread holds it.
+    #[cfg(all(
+        test,
+        feature = "std",
+        wz_leaders,
+        feature = "listen",
+        feature = "query",
+        feature = "queryable"
+    ))]
+    pub(crate) fn seat_is_taken_with_the_lock_free(&self) -> bool {
+        self.try_lock()
+            .is_some_and(|core| core.0.engine.seat.seated())
+    }
+
+    /// Sit in the seat once it is free, as the read task of a run begun does, and stand up.
+    #[cfg(all(
+        test,
+        feature = "std",
+        wz_leaders,
+        feature = "listen",
+        feature = "query",
+        feature = "queryable"
+    ))]
+    pub(crate) fn sit_once_free(&self) {
+        drop(self.seat.sit_while(self, || true));
+    }
+
+    /// Whether no face's send place is held now: a try of each finds no holder.
+    #[cfg(all(
+        test,
+        feature = "std",
+        wz_leaders,
+        feature = "listen",
+        feature = "query",
+        feature = "queryable"
+    ))]
+    pub(crate) fn send_places_are_free(&self) -> bool {
+        self.direct.iter().all(|face| {
+            let tried = face.site.try_lend_under(PlaceKey::unlocked(), |_| ());
+            !matches!(tried, Lend::Held)
+        })
     }
 
     /// Whether the one link's send place is free now: a try of it finds no holder.

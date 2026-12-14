@@ -4517,6 +4517,58 @@ mod build_default_tests {
         }
     }
 
+    /// Whether a session opened through the C ABI, its config as `state` leaves it, has one reader.
+    #[cfg(all(feature = "peer", feature = "link-tcp"))]
+    fn opened_has_one_reader(
+        state: impl FnOnce(*mut crate::abi::z_loaned_config_t),
+    ) -> Option<bool> {
+        use crate::session::{
+            listening_on_loopback_with, session_handle, z_session_drop, z_session_loan,
+            z_session_move,
+        };
+        let mut session = listening_on_loopback_with(state);
+        // SAFETY: the session is open and live until its drop, once, below.
+        unsafe {
+            let one = session_handle(z_session_loan(&session))
+                .map(|handle| handle.drive.engine_ref().has_one_reader());
+            z_session_drop(z_session_move(&mut session));
+            one
+        }
+    }
+
+    /// A program that states nothing opens a session with one reader, zenoh-pico's read task, in a
+    /// build that carries the reads that lead and follow each other as in one that does not: what
+    /// the receive path of such a program is measured as. The session of one that states
+    /// `concurrent-reads` on reads as it asks, which is the CONTROL. Turned red by an open whose
+    /// session does not read as its policy says.
+    #[cfg(all(feature = "peer", feature = "link-tcp"))]
+    #[test]
+    fn a_session_that_states_nothing_is_opened_with_one_reader() {
+        if !ConcurrentReads::STATED {
+            assert_eq!(opened_has_one_reader(|_| {}), Some(true));
+        }
+        #[cfg(all(
+            feature = "config-policy",
+            feature = "concurrent-reads",
+            feature = "face-send-places"
+        ))]
+        assert_eq!(
+            opened_has_one_reader(|config| {
+                // SAFETY: the config is live, and the texts are static.
+                let stated = unsafe {
+                    super::zext_config_set_policy(
+                        config,
+                        c"concurrent-reads".as_ptr(),
+                        c"on".as_ptr(),
+                    )
+                };
+                assert_eq!(stated, crate::result::Z_OK, "the build's domain holds it");
+            }),
+            Some(false),
+            "CONTROL: a session asked for more has more"
+        );
+    }
+
     /// Without the doors a config holds nothing of its policies.
     #[cfg(not(feature = "config-policy"))]
     #[test]
