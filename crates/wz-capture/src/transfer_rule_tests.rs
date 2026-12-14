@@ -92,7 +92,8 @@ fn a_transfer_is_declared_and_reads_back_as_it_was_written() {
     assert_eq!(found.rule.index, 2);
     let binding = found.binding;
     let channel = &binding.protocol.channels()[binding.channel];
-    assert_eq!((channel.name(), channel.to()), ("pieces", To::Node));
+    let name = binding.protocol.channel_name(binding.channel);
+    assert_eq!((name, channel.to()), ("pieces", To::Node));
     let keys = binding.keys.as_ref().expect("a key table");
     assert_eq!(keys.key(258), Some("demo/map"));
     let used = map.transfer_definitions_of(found.id);
