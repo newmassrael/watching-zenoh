@@ -807,7 +807,7 @@ impl WindowsWaits {
             .port
             .as_ref()
             .map_err(|code| LinksRefused::NoWait { code: *code })?;
-        let _ = keep;
+        keep().map_err(|code| LinksRefused::NoWait { code })?;
         port.keep_slots(links)
     }
 

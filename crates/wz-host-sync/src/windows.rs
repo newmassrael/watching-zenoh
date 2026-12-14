@@ -311,7 +311,7 @@ impl Waiter {
                 });
             }
         }
-        for place in 0..handled.min(0) {
+        for place in 0..handled.min(WAITERS_A_RUN) {
             // SAFETY: written above, not yet published.
             if let Err(code) = unsafe { &*first.add(place) }.with_handles(make) {
                 for made in 0..place {
@@ -498,10 +498,7 @@ unsafe fn spawn_with(
     arg: *mut c_void,
     bind: fn() -> Result<ThreadWaiter, u32>,
 ) -> Option<(Thread, usize)> {
-    let waiter = match bind() {
-        Ok(waiter) => waiter,
-        Err(_) => ThreadWaiter::bound().ok()?,
-    };
+    let waiter = bind().ok()?;
     waiter.0.start.store(arg, Ordering::Release);
     let mut id = 0u32;
     // SAFETY: the entry takes the waiter, kept for the process's life, as its parameter.
