@@ -247,7 +247,7 @@ unsafe fn put_exactly(publisher: &z_owned_session_t, hits: &Arc<AtomicUsize>, n:
 /// `tcp/[::]:7447`, a port a second router or a running daemon on the host holds. The router's row
 /// STATES an empty `listen/endpoints`, which is what "nothing to listen on" means to the real
 /// library and keeps this row off a port it does not own. A session hears its own puts only where
-/// the build carries `local-subscriber`. The cooperative engine starts a router with nothing to
+/// the build carries `local-subscriber`. The engine starts a router with nothing to
 /// open under its `listen-in-background` policy alone, as zenoh's does; a build without that
 /// policy ends the open, as zenoh-pico's does (the test below).
 #[cfg(feature = "local-subscriber")]
@@ -257,7 +257,7 @@ fn a_peer_or_router_with_no_endpoint_opens_alone_and_hears_itself() {
     // (`a_router_is_refused_by_a_build_without_the_router_node`).
     let modes: &[&str] = if cfg!(all(
         feature = "router-node",
-        any(feature = "engine-tokio", feature = "listen-in-background")
+        feature = "listen-in-background"
     )) {
         &["peer", "router"]
     } else {
@@ -286,17 +286,13 @@ fn a_peer_or_router_with_no_endpoint_opens_alone_and_hears_itself() {
     }
 }
 
-/// A router with nothing to listen on, dial or scout, in a cooperative build without the
+/// A router with nothing to listen on, dial or scout, in a build without the
 /// `listen-in-background` policy, ends its open with `Z_ENETWORK`, as zenoh-pico's open fails when
 /// it is left with nothing to open (`vendor/zenoh-pico/src/net/session.c` @
 /// `_Z_ERROR("Failed to establish primary transport via listen or connect locators");`): it is not
 /// opened as a router no node can reach. Turned red by an open that starts it alone without the
 /// policy.
-#[cfg(all(
-    feature = "router-node",
-    not(feature = "engine-tokio"),
-    not(feature = "listen-in-background")
-))]
+#[cfg(all(feature = "router-node", not(feature = "listen-in-background")))]
 #[test]
 fn a_router_with_nothing_to_open_ends_its_open_without_listen_in_background() {
     let mut config = stated("router", None, None);
@@ -310,8 +306,7 @@ fn a_router_with_nothing_to_open_ends_its_open_without_listen_in_background() {
 
 /// A build without `router-node` has no router to open: `mode: "router"` is refused as a role the
 /// build does not carry (`Z_EINVAL`), and is not opened as a session that announces the role and
-/// forwards nothing. Only a cooperative build lacks the node: the tokio engine runs it alone. A
-/// peer of the same document opens. Turned red by a router's open that returns `Z_OK`.
+/// forwards nothing. A peer of the same document opens. Turned red by a router's open that returns `Z_OK`.
 #[cfg(not(feature = "router-node"))]
 #[test]
 fn a_router_is_refused_by_a_build_without_the_router_node() {

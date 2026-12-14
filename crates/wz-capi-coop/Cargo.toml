@@ -822,6 +822,12 @@ handshake-regions = [
 # lets the link go, the session core's feature of the same name, as zenoh-pico's lease task does.
 # Without it the expiry ends the link with nothing on the wire, as zenoh's receive task does.
 lease-expiry-close = ["wz-session-core/lease-expiry-close"]
+# `close-tells-peers`: sessions that tell each link's peer their end
+# (`TxQueueConf::tells_its_end`, as zenoh's dialect does) in a build whose links hold one record
+# (`tx-lend-only` with one conduit): a Close sent while the stream holds part of a frame is written
+# behind it, the runtime's feature of the same name. A build without it ends such a stream with no
+# Close; one whose links hold several records has room for it either way.
+close-tells-peers = ["wz-runtime-coop/close-tells-peers"]
 # `ext-body-rules`: the rules of an extension chain's admission zenoh-pico's reader does not have,
 # the session core's feature of the same name: the reserved encoding refused, a timestamp stack
 # read, a zid held to an id, a suffix to UTF-8, a schema to 255 bytes and the bytes a body's fields

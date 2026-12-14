@@ -42,11 +42,9 @@
 //!
 //! ## The session model is shared, not copied
 //!
-//! Everything below the ABI — the face registry, the declaration SSOT replayed
-//! per face, the drive thread and its race-free close — is
-//! `wz_capi_core`, the same code the zenoh-pico ABI runs on. Two
-//! ABIs, one model; see that crate's docs for why duplicating it was the worse
-//! option.
+//! Everything below the ABI — the session's faces, its declarations replayed
+//! onto each face, and its drive — is the cooperative engine (`wz_capi_coop`),
+//! the same engine the zenoh-pico ABI runs on. Two ABIs, one model.
 
 // zenoh-c's type names are snake_case (`z_sample_kind_t`,
 // `z_closure_sample_callback_t`); reproducing the ABI names VERBATIM is the
@@ -58,26 +56,13 @@
 // being enforced.
 #![allow(non_camel_case_types)]
 
-// A session runs on an engine (docs/design/tokio-engine-exit.md, T3), so a build that names
-// neither has no `z_open` to give; it is refused here, by name, rather than by the unresolved
+// A session runs on the cooperative engine (docs/design/tokio-engine-exit.md, T3), so a build
+// without it has no `z_open` to give; it is refused here, by name, rather than by the unresolved
 // crates of the engine the doors would have reached.
-#[cfg(not(any(feature = "engine-tokio", feature = "os-host")))]
+#[cfg(not(feature = "os-host"))]
 compile_error!(
-    "wz-capi-c: a build needs an engine to run its sessions: `engine-tokio` for the session on \
-     its own threads and runtime, `os-host` for the one the program's calls step on its host"
-);
-// A library has one engine (docs/c-abi-engine-and-memory.md, E1 and E3).
-#[cfg(all(feature = "engine-tokio", feature = "os-host"))]
-compile_error!(
-    "wz-capi-c: a build has one engine, and this one names both `engine-tokio` and `os-host`"
-);
-// The tokio engine is the router node's until the router's swap (docs/design/tokio-engine-exit.md,
-// T6): a client or a peer runs on the cooperative engine, as `deploy/wz-config.toml`'s `[engine]`
-// chooses it, so a tokio build without the node is one nothing ships.
-#[cfg(all(feature = "engine-tokio", not(feature = "router-node")))]
-compile_error!(
-    "wz-capi-c: `engine-tokio` runs the router node (`router-node`) alone; a client or a peer \
-     runs on the cooperative engine (`os-host`)"
+    "wz-capi-c: a build needs the engine its sessions run on: `os-host`, the cooperative engine \
+     the program's calls step on its host"
 );
 // The cooperative engine's `serial/` links open the host's serial lines, which `wz-runtime-posix`
 // opens as ttys on Linux, Android and macOS and as COM ports on Windows
@@ -97,7 +82,7 @@ compile_error!(
 compile_error!(
     "wz-capi-c: `transport_serial` on the cooperative engine (`os-host`) opens the host's serial \
      lines, which `wz-runtime-posix` opens on Linux, Android, macOS and Windows only: drop the \
-     feature from this library, or build the tokio engine's"
+     feature from this library"
 );
 // Its `unixpipe/` links open the host's named FIFOs, on Linux, Android and macOS
 // (`wz_capi_coop::host_unixpipe`). Another Unix host is refused by name; on a host with no named
@@ -112,7 +97,7 @@ compile_error!(
 compile_error!(
     "wz-capi-c: `transport_unixpipe` on the cooperative engine (`os-host`) opens the host's \
      named FIFOs, which `wz-runtime-posix` opens on Linux, Android and macOS only: drop the \
-     feature from this library, or build the tokio engine's"
+     feature from this library"
 );
 // The policies over a TLS link's certificate material are read only where a tls/ or quic/ link
 // is: a build that names them with neither would let a document select a value nothing reads.
@@ -123,31 +108,6 @@ compile_error!(
 compile_error!(
     "wz-capi-c: `tls-material-at-link` and `tls-empty-roots-refused` are what a TLS link \
      provides, and this build names none: add `transport_tls` or `transport_quic`, or drop them"
-);
-
-// The program's transport, the application's drive and its step run on the cooperative engine
-// alone: the tokio engine's runtime holds its sockets and threads to itself, so a build of either
-// door set on it is refused here, by name, rather than by doors it would carry out otherwise than
-// they state (`deploy/wz-config.toml`, `coop_only_abis`).
-#[cfg(all(feature = "app-transport", feature = "engine-tokio"))]
-compile_error!(
-    "wz-capi-c: `app-transport` opens sessions over the program's transport on the cooperative \
-     engine (`os-host`) alone; the tokio engine (`engine-tokio`) does not carry it"
-);
-#[cfg(all(feature = "reassembly-router", feature = "engine-tokio"))]
-compile_error!(
-    "wz-capi-c: `reassembly-router` chooses the cooperative engine's (`os-host`) reassembly stage; \
-     the tokio engine (`engine-tokio`) rejoins its links' messages in a Router of its own"
-);
-#[cfg(all(feature = "config-drive", feature = "engine-tokio"))]
-compile_error!(
-    "wz-capi-c: `config-drive` lets the application drive a session on the cooperative engine \
-     (`os-host`) alone; the tokio engine (`engine-tokio`) drives its sessions on its runtime"
-);
-#[cfg(all(feature = "session-step", feature = "engine-tokio"))]
-compile_error!(
-    "wz-capi-c: `session-step` steps a session on the cooperative engine (`os-host`) alone; the \
-     tokio engine (`engine-tokio`) runs its sessions on threads of its own, with no step to make"
 );
 
 pub mod abi;

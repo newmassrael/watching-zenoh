@@ -65,7 +65,6 @@
 #[cfg(feature = "alloc")]
 mod parts;
 mod receiving;
-mod runs;
 mod sending;
 #[cfg(all(test, feature = "alloc"))]
 mod tests;
@@ -98,7 +97,7 @@ use core::ptr::addr_of_mut;
 use wz_session_core::transfer_procedure::PeerState;
 
 use crate::transfer_message::{
-    self, AbortReason, Class, Message, NoMessage, OfferResult, Role, To, TransferPlan,
+    self, AbortReason, Class, Message, NoMessage, Numbers, OfferResult, Role, To, TransferPlan,
 };
 use crate::transfer_options::{fit, Fit};
 
@@ -120,8 +119,8 @@ pub struct Storage<'s, 'w> {
     pub messages: &'s mut [Option<MessageSlot<'w>>],
     /// One for each receiver of each of them.
     pub receivers: &'s mut [Option<ReceiverSlot>],
-    /// One for each message being received at once.
-    pub places: &'s mut [Option<PlaceSlot>],
+    /// One for each message being received at once; what they hold is let go of.
+    pub places: &'s mut [PlaceSlot],
     /// The bytes of the messages being received, shared out evenly between the places.
     pub room: &'s mut [u8],
 }
@@ -405,7 +404,7 @@ enum Owed {
     Piece(usize, Option<usize>),
 }
 
-/// A sample written: its class, the node it is put to, and its length.
+/// A message written: its class, the node it is for, and its length.
 type Written = (Class, Option<Node>, usize);
 
 /// A node that takes part in a transfer protocol.
@@ -414,7 +413,7 @@ pub struct Endpoint<'s, 'w> {
     options: Options,
     messages: &'s mut [Option<MessageSlot<'w>>],
     receivers: &'s mut [Option<ReceiverSlot>],
-    places: &'s mut [Option<PlaceSlot>],
+    places: &'s mut [PlaceSlot],
     room: &'s mut [u8],
     place_bytes: usize,
     /// The most bytes of a message a piece carries.
@@ -496,7 +495,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
         } = admitted;
         messages.fill_with(|| None);
         receivers.fill_with(|| None);
-        places.fill_with(|| Some(PlaceSlot::new()));
+        places.fill_with(PlaceSlot::default);
         let place_bytes = room.len().checked_div(places.len()).unwrap_or(0);
         let quiet = match options.continues || options.lease_ms == 0 {
             true => Quiet::Over,
@@ -564,7 +563,8 @@ impl<'s, 'w> Endpoint<'s, 'w> {
         now_ms: u64,
     ) -> Result<(), NoMessage> {
         self.tell_time(now_ms);
-        let message = transfer_message::read(&self.plan, channel, payload)?;
+        let mut message = Message::NONE;
+        transfer_message::read_into(&self.plan, channel, payload, &mut message)?;
         let version = message.role(Role::Version);
         if message.class == Class::Piece && (version.is_none() || version == self.plan.version) {
             if self.is_for_me(&message) {
@@ -604,34 +604,24 @@ impl<'s, 'w> Endpoint<'s, 'w> {
             }
             return;
         }
+        let answers = matches!(
+            message.class,
+            Class::Answer | Class::EndAnswer | Class::Abort
+        );
+        // A word on a transfer heard in the quiet time may be on one of a former endpoint's.
+        if answers
+            && sends != Some(false)
+            && self.hears()
+            && self.receiver_says(message, from, now_ms)
+        {
+            return;
+        }
         match message.class {
             Class::Offer if for_me => self.offered(message, from, now_ms),
             Class::End if for_me => self.asked_for_end(message, from, now_ms),
-            // A word on a transfer heard in the quiet time may be on one of a former endpoint's.
-            Class::Answer if sends != Some(false) && self.hears() => {
-                self.answered(message, from, now_ms)
-            }
-            Class::EndAnswer if sends != Some(false) && self.hears() => self.ended(message),
-            Class::Abort => self.aborted(message, from, now_ms, sends, for_me),
-            _ => {}
-        }
-    }
-
-    /// A transfer is given up by the other side of it.
-    fn aborted(
-        &mut self,
-        message: &Message<'_>,
-        from: Option<Node>,
-        now_ms: u64,
-        sends: Option<bool>,
-        for_me: bool,
-    ) {
-        let sent = sends != Some(false) && self.hears() && self.receiver_aborted(message, from);
-        match sends {
-            _ if sent => {}
             // It names this node its sender, and a node never hears its own puts.
-            Some(true) => self.aborted_unknown(message, from),
-            _ if for_me => self.sender_aborted(message, from, now_ms),
+            Class::Abort if sends == Some(true) => self.aborted_unknown(message, from),
+            Class::Abort if for_me => self.sender_aborted(message, from, now_ms),
             _ => {}
         }
     }
@@ -664,7 +654,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
     #[inline(never)]
     pub fn next_due_ms(&self) -> Option<u64> {
         let receivers = (0..self.receivers.len()).filter_map(|at| self.receiver_wakes(at));
-        let places = self.places.iter().flatten().filter_map(PlaceSlot::due_ms);
+        let places = self.places.iter().filter_map(PlaceSlot::due_ms);
         let waits = self.messages.iter().any(Option::is_some);
         let quiet = match self.quiet {
             Quiet::Unbegun if waits => Some(0),
@@ -703,19 +693,23 @@ impl<'s, 'w> Endpoint<'s, 'w> {
         if out.len() < self.sample_bytes() {
             return None;
         }
-        let (owed, class, node, len) = loop {
+        let (owed, (class, node, len), channel, to) = loop {
             let owed = self.owed()?;
-            match self.write(owed, out) {
-                Some((class, node, len)) => break (owed, class, node, len),
-                None => self.give_up_on(owed),
+            let written = self.write(owed, out);
+            let row = written.and_then(|(class, ..)| self.plan.class(class));
+            match (written, row) {
+                // What goes to a node is put to one the program knows.
+                (Some(written), Some(row)) if row.to == To::Key || written.1.is_some() => {
+                    break (owed, written, usize::from(row.channel), row.to)
+                }
+                _ => self.give_up_on(owed),
             }
         };
         self.written = Some(owed);
-        let row = self.plan.class(class)?;
         Some(Put {
             class,
-            channel: usize::from(row.channel),
-            to: row.to,
+            channel,
+            to,
             node,
             bytes: out.get(..len)?,
         })
@@ -749,16 +743,32 @@ impl<'s, 'w> Endpoint<'s, 'w> {
     /// Write `owed` into `out`.
     #[inline]
     fn write(&self, owed: Owed, out: &mut [u8]) -> Option<Written> {
-        let (class, node, len) = match owed {
-            Owed::Reply => self.write_reply(out),
-            Owed::Said(at, class) => self.write_said(at, class, out),
-            Owed::Piece(at, to) => self.write_piece(at, to, out),
-        }?;
-        let row = self.plan.class(class)?;
-        (row.to == To::Key || node.is_some()).then_some((class, node, len))
+        let mut numbers = Numbers::NONE;
+        let mut chunk: &[u8] = &[];
+        let (class, node, numbers) = match owed {
+            Owed::Reply => {
+                let reply = self.replies[0].as_ref()?;
+                (reply.class, reply.node, &reply.numbers)
+            }
+            Owed::Said(of, class) => {
+                let node = self.say(of, class, &mut numbers)?;
+                (class, Some(node), &numbers)
+            }
+            Owed::Piece(at, to) => {
+                let (next, node) = self.say_piece(at, to, &mut numbers)?;
+                chunk = next;
+                (Class::Piece, node, &numbers)
+            }
+        };
+        let header = transfer_message::write(&self.plan, class, numbers, out)?;
+        let end = header.checked_add(chunk.len())?;
+        out.get_mut(header..end)?.copy_from_slice(chunk);
+        Some((class, node, end))
     }
 
     /// Let `owed` go, which cannot be written.
+    // Out of line: what is owed can be written but for a number that outgrew its place.
+    #[inline(never)]
     fn give_up_on(&mut self, owed: Owed) {
         match owed {
             Owed::Reply => self.replied(),
@@ -770,8 +780,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
     /// What came of a message since it was last asked.
     #[inline]
     pub fn next_event(&mut self) -> Option<Event> {
-        let tells = |slot: &Option<PlaceSlot>| slot.as_ref().is_some_and(PlaceSlot::tells);
-        match self.places.iter().position(tells) {
+        match self.places.iter().position(PlaceSlot::tells) {
             Some(at) => self.place_event(at),
             None => self.message_event(),
         }

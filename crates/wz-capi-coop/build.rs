@@ -184,6 +184,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_face_set_reads)");
     println!("cargo:rustc-check-cfg=cfg(wz_room_asks)");
     println!("cargo:rustc-check-cfg=cfg(wz_session_tries)");
+    println!("cargo:rustc-check-cfg=cfg(wz_held_waits)");
     println!("cargo:rustc-check-cfg=cfg(wz_program_writes)");
     println!("cargo:rustc-check-cfg=cfg(wz_filter_matches)");
     println!("cargo:rustc-check-cfg=cfg(wz_row_reaches)");
@@ -488,9 +489,17 @@ fn main() {
     if send_waits || one_link || in_place || owes_answers {
         println!("cargo:rustc-cfg=wz_blocking_waits");
     }
+    // A droppable publish that finds the session, or its face's place, held by another send asks
+    // the faces for room (`tx-held-wait`): not where one thread runs the one link, whose send no
+    // other holds anything from.
+    if set("CARGO_FEATURE_TX_HELD_WAIT") && !one_link {
+        println!("cargo:rustc-cfg=wz_held_waits");
+    }
     // A try of the session's lock that waits for nothing (`Session::try_lock`): a put's take
-    // where another thread may hold the session, and the one-lock form's look at a QUIC stack.
-    if pushes || (one_lock && takes_faces && set("CARGO_FEATURE_QUIC")) {
+    // where another send may hold the session and no send lock is tried before it, and the
+    // one-lock form's look at a QUIC stack.
+    if (pushes && !send_lock && !one_link) || (one_lock && takes_faces && set("CARGO_FEATURE_QUIC"))
+    {
         println!("cargo:rustc-cfg=wz_session_tries");
     }
     // The program's own writes, a put and a get: each names a key of the program's (`sent_wire`)
@@ -515,11 +524,15 @@ fn main() {
     {
         println!("cargo:rustc-cfg=wz_reach_asks_peer");
     }
-    // The session's state taken for a send under its lock (`Session::live_to_send`): a put's, each
-    // send of a form that sends under that lock (`Session::live_on_link`), and the transport's
-    // counters, read under the same hold.
+    // The session's state taken for a send under its lock (`Session::live_to_send`): a put's where
+    // another send may hold the session, each send of a form that sends under that lock
+    // (`Session::live_on_link`), and the transport's counters, read under the same hold.
     let one_send_place = takes_faces && !face_places;
-    if pushes || one_send_place || (face_places && !plans) || set("CARGO_FEATURE_TRANSPORT_STATS") {
+    if (pushes && !one_link)
+        || one_send_place
+        || (face_places && !plans)
+        || set("CARGO_FEATURE_TRANSPORT_STATS")
+    {
         println!("cargo:rustc-cfg=wz_live_sends");
     }
     // The faces a reach takes, read before the legs are written apart from the take
@@ -539,10 +552,10 @@ fn main() {
     if pushes || set("CARGO_FEATURE_PUBLISH_TARGET") || set("CARGO_FEATURE_KEY_MATCHING_LISTENER") {
         println!("cargo:rustc-cfg=wz_walks_face_sets");
     }
-    // A set of the session's faces a write names (`DroppedOn`): a send that may wait for room,
-    // one written face by face after the take that decides it, and every write where each face
-    // keeps its own place.
-    if send_waits || send_legs || face_places {
+    // A set of the session's faces a write names (`DroppedOn`): a send that may wait for room with
+    // nothing held, one written face by face after the take that decides it, and every write where
+    // each face keeps its own place.
+    if ((send_waits || send_legs) && !one_link) || face_places {
         println!("cargo:rustc-cfg=wz_face_sets");
     }
     // The set of a face looked up for a dispatch to lend (`registry::face_set`): what a Push, a

@@ -9,7 +9,7 @@
 use core::num::NonZeroUsize;
 
 use crate::layout_table::written_max;
-use crate::transfer_plan::{Class, ClassPlan, PieceSize, Role, TransferPlan};
+use crate::transfer_plan::{Class, PieceSize, Role, TransferPlan};
 
 /// How an endpoint conducts its transfers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,7 +142,18 @@ pub struct Fit {
 #[inline(never)]
 pub fn fit(plan: &TransferPlan<'_>, options: &Options, sends: bool) -> Result<Fit, NewRefused> {
     let piece = plan.class(Class::Piece).ok_or(NewRefused::NoPiece)?;
-    let piece_bytes = piece_bytes(plan, piece, options)?;
+    // Every sample is one put: a message said whole, or a piece's header and its chunk.
+    let (header, said) = (written_max(piece.layout), said_max(plan));
+    let room = match options.put_bytes {
+        0 => usize::MAX,
+        put if header < put && said <= put => put - header,
+        _ => return Err(NewRefused::PutBytes),
+    };
+    // A piece that carries no byte is refused, so every count of pieces after this divides by a
+    // size that is not zero.
+    let piece_bytes = piece_bytes(plan, options, room)
+        .and_then(NonZeroUsize::new)
+        .ok_or(NewRefused::PieceBytes)?;
     if options.stall_ms == 0 {
         return Err(NewRefused::StallMs);
     }
@@ -166,78 +177,51 @@ pub fn fit(plan: &TransferPlan<'_>, options: &Options, sends: bool) -> Result<Fi
     if sends && piece_bytes.get() == usize::MAX {
         return Err(NewRefused::NoPieceBytes);
     }
+    // What sends nothing puts no piece.
+    let put = match sends {
+        true => header.saturating_add(piece_bytes.get()),
+        false => 0,
+    };
     Ok(Fit {
         piece_bytes,
-        sample_bytes: sample_bytes(plan, sends.then_some(piece_bytes)),
+        sample_bytes: said.max(put),
     })
 }
 
-/// How many bytes a sample has at most of an endpoint whose pieces carry `sent` bytes, or that
-/// sends nothing and so puts no piece.
-fn sample_bytes(plan: &TransferPlan<'_>, sent: Option<NonZeroUsize>) -> usize {
+/// How many bytes the longest message of `plan`'s protocol that is no piece takes.
+fn said_max(plan: &TransferPlan<'_>) -> usize {
     let mut most = 0;
-    for (class, row) in Class::ALL.into_iter().zip(&plan.classes) {
-        let chunk = match (class, sent) {
-            (Class::Piece, None) => continue,
-            (Class::Piece, Some(sent)) => sent.get(),
-            _ => 0,
-        };
-        if let Some(row) = row {
-            most = most.max(written_max(row.layout).saturating_add(chunk));
+    for class in Class::ALL {
+        if let Some(row) = plan.class(class).filter(|_| class != Class::Piece) {
+            most = most.max(written_max(row.layout));
         }
     }
     most
 }
 
-/// The most bytes of a message one piece of `plan`'s protocol carries, `piece` its row, as
-/// `options` asks; `usize::MAX` when nothing bounds it. A piece that carries no byte is refused
-/// here, so every count of pieces after it divides by a size that is not zero.
-fn piece_bytes(
-    plan: &TransferPlan<'_>,
-    piece: &ClassPlan<'_>,
-    options: &Options,
-) -> Result<NonZeroUsize, NewRefused> {
-    piece_bytes_asked(plan, piece, options)
-        .and_then(|bytes| NonZeroUsize::new(bytes).ok_or(NewRefused::PieceBytes))
-}
-
-/// [`piece_bytes`], before a size of no bytes is refused.
-fn piece_bytes_asked(
-    plan: &TransferPlan<'_>,
-    piece: &ClassPlan<'_>,
-    options: &Options,
-) -> Result<usize, NewRefused> {
-    // Every sample is one put: a message said whole, or a piece's header and its chunk.
-    let header = written_max(piece.layout);
-    let said = |class: Class| plan.class(class).map_or(0, |row| written_max(row.layout));
-    let mut others = Class::ALL
-        .into_iter()
-        .filter(|class| *class != Class::Piece);
-    let room = match options.put_bytes {
-        0 => usize::MAX,
-        put if header < put && others.all(|class| said(class) <= put) => put - header,
-        _ => return Err(NewRefused::PutBytes),
-    };
+/// The most bytes of a message one piece of `plan`'s protocol carries, where a sample has `room`
+/// for that many, as `options` asks; `usize::MAX` when nothing bounds it, and `None` when it
+/// cannot be what is asked.
+fn piece_bytes(plan: &TransferPlan<'_>, options: &Options, room: usize) -> Option<usize> {
     // A piece is no longer than its chunk's length can say, nor than an offer or an answer can.
-    let cell = |class: Class, role: Role| {
-        let row = plan.class(class).map(|row| row.roles);
-        let cell = row.and_then(|roles| roles.cell(role));
-        usize::try_from(cell.map_or(u64::MAX, |cell| cell.max_value())).unwrap_or(usize::MAX)
-    };
-    let most = room
-        .min(cell(Class::Piece, Role::ChunkBytes))
-        .min(cell(Class::Offer, Role::PieceBytes))
-        .min(cell(Class::Answer, Role::PieceBytes));
-    match (plan.piece_size, options.piece_bytes) {
-        (Some(PieceSize::Bytes(stated)), asked) => {
-            let stated = usize::try_from(stated.get()).unwrap_or(usize::MAX);
-            match stated <= most && (asked == 0 || asked == stated) {
-                true => Ok(stated),
-                false => Err(NewRefused::PieceBytes),
-            }
+    let mut most = room;
+    for (class, role) in [
+        (Class::Piece, Role::ChunkBytes),
+        (Class::Offer, Role::PieceBytes),
+        (Class::Answer, Role::PieceBytes),
+    ] {
+        if let Some(cell) = plan.class(class).and_then(|row| row.roles.cell(role)) {
+            most = most.min(usize::try_from(cell.max_value()).unwrap_or(usize::MAX));
         }
-        (_, 0) => Ok(most),
-        (_, asked) if asked <= most => Ok(asked),
-        _ => Err(NewRefused::PieceBytes),
     }
+    let asked = options.piece_bytes;
+    let bytes = match plan.piece_size {
+        Some(PieceSize::Bytes(stated)) => {
+            let stated = usize::try_from(stated.get()).unwrap_or(usize::MAX);
+            (asked == 0 || asked == stated).then_some(stated)?
+        }
+        _ if asked == 0 => most,
+        _ => asked,
+    };
+    (bytes <= most).then_some(bytes)
 }

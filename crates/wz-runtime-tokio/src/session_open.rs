@@ -5211,8 +5211,11 @@ pub(crate) async fn drive_open_loop_within(
         // deadline for the current state (per-phase keys re-arm on entry;
         // the Opening children share one whole-handshake bound, as do the
         // Accepting children).
-        let armed_deadline =
-            deadline_tracker.poll(engine.get_current_state(), clock.now_monotonic_ms());
+        let armed_deadline = deadline_tracker.poll_link(
+            engine.get_current_state(),
+            clock.now_monotonic_ms(),
+            &actions,
+        );
         // R311il — race the cancel-safe inbound poll against a `tick_interval_ms`
         // cadence; on each wake, raise the armed handshake timeout event once
         // its spec-sourced window has elapsed (host deadline-sweep — the

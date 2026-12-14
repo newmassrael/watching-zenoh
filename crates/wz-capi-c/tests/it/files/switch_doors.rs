@@ -16,16 +16,13 @@
 //! What a statement of nothing does is the same in every build, and is what the first leg holds:
 //! the door answers what the `z_*` function answers, and the same samples arrive.
 
-// A session that listens and delivers to its own entities: a build with `peer`, whose tokio
-// engine delivers to its own subscribers and queryables and whose cooperative engine does under
-// `local-subscriber` and `local-queryable`.
+// A session that listens and delivers to its own entities: a build with `peer`, whose engine
+// delivers to its own subscribers and queryables under `local-subscriber` and `local-queryable`.
 #![cfg(all(
     feature = "switch-doors",
     feature = "peer",
-    any(
-        feature = "engine-tokio",
-        all(feature = "local-subscriber", feature = "local-queryable")
-    )
+    feature = "local-subscriber",
+    feature = "local-queryable"
 ))]
 
 use crate::opened::Opened;

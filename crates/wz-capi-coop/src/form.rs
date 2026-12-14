@@ -336,7 +336,7 @@ unsafe impl ConfinedOwner for UnderCoreLock {
     // Where one thread runs the dial role's one link, nothing runs beside a send, and where every
     // send ends in its call (`wz_in_place`) none holds what the read needs: the link waits for its
     // room in place, within the message's deadline, as zenoh-pico's send waits in its socket's
-    // write (`Session::on_dial_unheld`).
+    // write (`Session::on_dial`).
     const LINKS_WAIT_FOR_ROOM: bool = cfg!(wz_links_wait);
     // Every place of such a runtime is reached under the session's lock too, so its lock is the
     // flag of one holder at a time.

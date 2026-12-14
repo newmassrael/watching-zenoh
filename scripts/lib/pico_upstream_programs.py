@@ -3286,15 +3286,6 @@ def export_pico(into: pathlib.Path, pico: pathlib.Path = PICO) -> pathlib.Path:
     return into
 
 
-# A switch the reference is built with otherwise than the declaration answers, because at the pinned
-# version zenoh-pico is wrong with it on in a way its own programs find: with `Z_FEATURE_RX_CACHE` a
-# sample received before any matching subscriber caches the empty lookup, a subscriber registered
-# after it does not invalidate the cache, and `z_api_advanced_pubsub_test`'s history cases receive
-# nothing (eclipse-zenoh/zenoh-pico PR 1243, open at 1.10.2). Its default and its own CI build have it
-# off, and the reference is the program's judge, so it is built as zenoh-pico is right. wz keeps its
-# receive memo (`MatchMemo`) on, so a pass of the library there is also the case pico gets wrong.
-REFERENCE_CORRECTIONS = {"Z_FEATURE_RX_CACHE": 0}
-
 # zenoh-pico's GNUmakefile: what its `make` builds, which upstream's CI builds every test script's
 # programs with (`.github/workflows/ci.yml`, `integration.yaml`).
 MAKEFILE = PICO / "GNUmakefile"
@@ -3584,7 +3575,7 @@ def reference_library(host, features: list[str], target: str, scratch: pathlib.P
         enabled = wz_config.enabled_features(table, features)
     except KeyError as err:
         raise Refusal(f"the library names a feature this tree's wz-capi-pico does not have: {err}") from None
-    switches = {**wz_config.pico_reference(wz_config.load_decl(), enabled, target), **REFERENCE_CORRECTIONS}
+    switches = wz_config.pico_reference(wz_config.load_decl(), enabled, target)
     tls_prefix = tls() if switches.get("Z_FEATURE_LINK_TLS") == 1 else None
     src = export_pico(scratch / "pico-src")
     build = scratch / "pico-build"
@@ -8146,9 +8137,15 @@ def selftest() -> int:
            and {PROGRAMS[sc.subject.program].name for sc in SCENARIOS
                 if sc.scouts and PROGRAMS[sc.subject.program].set == "tests"}
            == {"z_multi_pubsub_test", "z_multi_queryable_test"})
-    config_in = (PICO / "include" / "zenoh-pico" / "config.h.in").read_text(encoding="utf-8")
-    expect("every correction of the reference names a switch zenoh-pico's config has",
-           all(f"#define {name} @{name}@" in config_in for name in REFERENCE_CORRECTIONS))
+    # At 1.10.2 zenoh-pico with this cache on answers a key from a lookup older than a subscriber
+    # registered after it, and `z_api_advanced_pubsub_test`'s history cases receive nothing
+    # (eclipse-zenoh/zenoh-pico PR 1243): the judge of the programs is built without it.
+    decl = wz_config.load_decl()
+    pico_table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
+    expect("the reference is built without the receive cache zenoh-pico leaves off",
+           all(wz_config.pico_reference(decl, wz_config.enabled_features(pico_table, named), target)
+               .get("Z_FEATURE_RX_CACHE", 0) == 0
+               for named in (["default"], ["default", "advanced"]) for target in (None, "x86_64-pc-windows-msvc")))
     expect("a Hello is read as zenoh-pico renders a router, \"Router\"",
            missing_witnesses(scout, {"subject": hello.replace('"Router"', '"Peer"')}, 7447) != [])
     expect("the programs that listen on a loopback port of their text are scenarios of their own, each saying the "

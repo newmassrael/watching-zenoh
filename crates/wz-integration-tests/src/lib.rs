@@ -390,6 +390,9 @@ pub mod common {
     /// not one a running node lets be written: upstream's words
     /// (`zenoh/src/net/runtime/adminspace.rs` @ `error!("Error inserting conf value {} : {} - {}"`
     /// over `zenoh/src/api/config.rs` @ `fn ensure_config_key_is_dynamically_writable`).
+    // barrier-producer: crates/wz-zenoh/src/api/runtime_admin.rs @ "Error inserting conf value {} : {} - {}" for "Error inserting conf value "
+    // barrier-producer: crates/wz-zenoh/src/api/runtime_admin.rs @ "Error inserting conf value {} : {} - {}" for " - Error inserting conf value "
+    // barrier-producer: crates/wz-zenoh/src/api/config.rs @ "Error inserting conf value {} : updating config is only supported for keys starting with `plugins/`" for " : updating config is only supported for keys starting with `plugins/`"
     pub fn config_write_refusal(root: &str, key: &str, value: &str) -> String {
         format!(
             "Error inserting conf value {root}/config/{key} : {value} - Error inserting conf value \

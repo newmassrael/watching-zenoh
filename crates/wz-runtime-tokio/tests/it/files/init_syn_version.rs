@@ -35,10 +35,11 @@ use wz_runtime_tokio::session_fsm_unicast::{
 };
 use wz_runtime_tokio::session_glue::{
     new_session_actions, new_session_engine, poll_and_dispatch_one, BoxedLinkDriver, CloseReason,
-    DriverLoopOutcome,
+    DriverLoopOutcome, SessionInitParams,
 };
 use wz_runtime_tokio::{LinkEvent, RxFrame};
 use wz_runtime_tokio_test_support::{
+    close_the_peer_reads, fixture_params_of_each_establishment_failure,
     fixture_session_init_params, LifecycleRecordingDriver, QueueDriver,
 };
 use wz_session_core::inbound::{parse_inbound, InboundFrame};
@@ -66,11 +67,11 @@ struct Answer {
     state: S,
 }
 
-async fn acceptor_answers(init_syn_wire: Vec<u8>) -> Answer {
+async fn acceptor_answers(params: SessionInitParams, init_syn_wire: Vec<u8>) -> Answer {
     let driver = Arc::new(LifecycleRecordingDriver::default());
     let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = driver.clone();
-    let actions = new_session_actions(outbound, fixture_session_init_params(), TokioTime::new())
-        .expect("the heap has room");
+    let actions =
+        new_session_actions(outbound, params, TokioTime::new()).expect("the heap has room");
     let mut engine = new_session_engine(&actions);
     engine.initialize().unwrap_or_else(|never| match never {});
     engine.process_event(E::InboundStart);
@@ -107,8 +108,16 @@ async fn acceptor_answers(init_syn_wire: Vec<u8>) -> Answer {
 /// 0x05 is the internal test profile this workspace used to announce.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_init_syn_of_another_version_is_closed_invalid_and_not_answered() {
-    for version in [0x00, 0x05, 0x08, 0x0a, 0xff] {
-        let answer = acceptor_answers(init_syn_of_version(version)).await;
+    for (version, (failure, params)) in
+        [0x00, 0x05, 0x08, 0x0a, 0xff]
+            .into_iter()
+            .flat_map(|version| {
+                fixture_params_of_each_establishment_failure()
+                    .into_iter()
+                    .map(move |params| (version, params))
+            })
+    {
+        let answer = acceptor_answers(params, init_syn_of_version(version)).await;
         assert!(
             matches!(
                 answer.outcome,
@@ -119,8 +128,8 @@ async fn an_init_syn_of_another_version_is_closed_invalid_and_not_answered() {
         );
         assert_eq!(
             answer.close_reason,
-            Some(CloseReason::Invalid as u8),
-            "{version:#04x}: a version refusal is a BODY refusal, so INVALID"
+            close_the_peer_reads(failure, CloseReason::Invalid),
+            "{version:#04x} {failure:?}: a version refusal is a BODY refusal, so INVALID"
         );
         assert_eq!(
             answer.init_ack_version, None,
@@ -139,7 +148,11 @@ async fn an_init_syn_of_another_version_is_closed_invalid_and_not_answered() {
 /// acceptor that refused every InitSyn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_init_syn_of_the_protocol_version_is_answered_in_it() {
-    let answer = acceptor_answers(init_syn_of_version(PROTOCOL_VERSION)).await;
+    let answer = acceptor_answers(
+        fixture_session_init_params(),
+        init_syn_of_version(PROTOCOL_VERSION),
+    )
+    .await;
     assert!(
         matches!(answer.outcome, DriverLoopOutcome::AdvancedFsm),
         "{:?}",

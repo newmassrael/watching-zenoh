@@ -632,6 +632,32 @@ pub const ZENOH_LIMITS_STATED_BY: &str = "DEP_WZ_SESSION_CORE_LIMITS_ZENOH";
 /// environment name and that value.
 pub const ZENOH_LIMITS: &[(&str, u64)] = &[("WZ_LIMIT_PICO_UNICAST_BATCH_BYTES", 65535)];
 
+/// The name the session core states by whether it serves the pico ABI alone (`1`) or not (`0`),
+/// as a crate that depends on it directly reads it.
+pub const PICO_LIMITS_STATED_BY: &str = "DEP_WZ_SESSION_CORE_LIMITS_PICO";
+/// Each limit zenoh-pico bounds itself, whose default is that bound in such a core: its
+/// environment name and that value.
+pub const PICO_LIMITS: &[(&str, u64)] = &[
+    ("WZ_LIMIT_MAX_TASKS", 11),
+    ("WZ_LIMIT_MAX_FACES", 10),
+    ("WZ_LIMIT_MAX_ACCEPT_PENDING", 1),
+    ("WZ_LIMIT_RX_POOL_BUFFERS", 2),
+    ("WZ_LIMIT_APP_LINK_QUEUE_BYTES", 2050),
+    ("WZ_LIMIT_UDP_PORT_SLOTS", 10),
+];
+
+/// Each limit derived from others, the environment names of those, and the `each` and `plus` of
+/// its floor: with none stated it is at least the widest of them times `each`, plus `plus`.
+pub const LIMIT_FLOORS: &[(&str, &[&str], u64, u64)] = &[(
+    "WZ_LIMIT_APP_LINK_QUEUE_BYTES",
+    &[
+        "WZ_LIMIT_PICO_UNICAST_BATCH_BYTES",
+        "WZ_LIMIT_PICO_MULTICAST_BATCH_BYTES",
+    ],
+    1,
+    2,
+)];
+
 /// Each limit whose default is its own in a build for a platform with no operating system,
 /// as the session core compiles it on such a target: its environment name and that value.
 pub const NO_OS_LIMITS: &[(&str, u64)] = &[("WZ_LIMIT_MAX_LOCATOR_LEN", 64)];
@@ -1109,6 +1135,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "close-with-reason",
     ),
     (
+        "establishment-failure",
+        "WZ_POLICY_ESTABLISHMENT_FAILURE",
+        &["close-with-reason", "fin"],
+        "close-with-reason",
+    ),
+    (
         "link-activation",
         "WZ_POLICY_LINK_ACTIVATION",
         &["at-open", "at-first-run"],
@@ -1176,6 +1208,11 @@ pub const ORIGINALS: &[(&str, &str)] =
 /// environment name, the original and that value.
 pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_TX_EXPIRY_KEEPS_SESSION", "zenoh-pico", "on"),
+    (
+        "WZ_POLICY_MULTICAST_LINK_REQUIRES_IFACE",
+        "zenoh-pico",
+        "on",
+    ),
     ("WZ_POLICY_CROSSING_LINKS", "zenoh-pico", "keep-each"),
     ("WZ_POLICY_HANDSHAKE_COOKIE", "zenoh-pico", "fixed"),
     ("WZ_POLICY_HELD_PUBLISH_DROP", "zenoh-pico", "every-face"),
@@ -1216,11 +1253,9 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_REDECLARED_KEY_ANNOUNCE", "zenoh-pico", "again"),
     ("WZ_POLICY_REPLY_ERR_KEY", "zenoh-pico", "empty"),
     ("WZ_POLICY_LINK_REFUSAL", "zenoh-pico", "fin"),
+    ("WZ_POLICY_ESTABLISHMENT_FAILURE", "zenoh-pico", "fin"),
     ("WZ_POLICY_LEASE_EXPIRY", "zenoh-pico", "once-a-lease"),
 ];
 
 /// The variable that forces the rule an allowance the build does not state follows.
 pub const POLICY_DOMAINS_ENV: &str = "WZ_POLICY_DOMAINS";
-/// The feature that puts a zenoh-c build on the cooperative engine; a build without it
-/// runs on the tokio one.
-pub const C_COOP_ENGINE_FEATURE: &str = "os-host";
