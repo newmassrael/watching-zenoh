@@ -378,7 +378,9 @@ impl ReadOptions {
     unsafe fn with_report(mut self, at: *mut crate::link_report::zext_link_report_t) -> Self {
         if self.refused == Z_OK && !at.is_null() {
             // SAFETY: the caller's.
-            match unsafe { crate::link_report::ReportOut::of(at) } {
+            match unsafe {
+                crate::link_report::ReportOut::of(at, crate::link_report::ReportOf::Get)
+            } {
                 Ok(report) => self.report = Some(report),
                 Err(code) => self.refused = code,
             }

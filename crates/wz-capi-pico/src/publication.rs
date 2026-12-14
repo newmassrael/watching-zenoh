@@ -1401,7 +1401,12 @@ impl WriteStatements {
                 // SAFETY: the caller's: a report of `struct_size` writable bytes whose entries are
                 // `capacity` writable entries.
                 (None, false) => {
-                    match unsafe { crate::link_report::ReportOut::of(members.link_report) } {
+                    match unsafe {
+                        crate::link_report::ReportOut::of(
+                            members.link_report,
+                            crate::link_report::ReportOf::Write,
+                        )
+                    } {
                         Ok(read) => (Some(read), None),
                         Err(code) => (None, Some(code)),
                     }
@@ -3339,12 +3344,13 @@ mod tests {
             report.outcome
         };
         let listed = |links: &[LinkOutcome], sent| outcome(ZEXT_TARGETS_REACHED, links, sent);
-        use LinkOutcome::{Dropped, NoRoute, Refused, Sent as Took};
+        use LinkOutcome::{Dropped, NoRoute, Sent as Took};
+        let refused = LinkOutcome::Refused(wz_session_core::link_report::LinkRefusal::TooLarge);
         assert_eq!(listed(&[Took, Took], Ok(0)), ZEXT_SEND_SENT);
         assert_eq!(listed(&[Took, Dropped], Ok(0)), ZEXT_SEND_PARTIAL);
         assert_eq!(listed(&[NoRoute, Took], Ok(0)), ZEXT_SEND_PARTIAL);
         assert_eq!(
-            listed(&[Took, Refused], Err(FanoutError::ExceedsCapacity)),
+            listed(&[Took, refused], Err(FanoutError::ExceedsCapacity)),
             ZEXT_SEND_PARTIAL
         );
         assert_eq!(listed(&[Dropped, Dropped], Ok(0)), ZEXT_SEND_DROPPED);
@@ -3355,7 +3361,7 @@ mod tests {
         );
         assert_eq!(listed(&[], Ok(1)), ZEXT_SEND_SENT, "its own alone");
         assert_eq!(
-            listed(&[Refused], Err(FanoutError::ExceedsCapacity)),
+            listed(&[refused], Err(FanoutError::ExceedsCapacity)),
             ZEXT_SEND_REFUSED
         );
         let unreached = wz_capi_port::StatementNotHonoured::NodesUnreached;

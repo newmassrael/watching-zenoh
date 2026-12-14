@@ -13,15 +13,17 @@
 pub const ZEXT_LINK_SLOT_NONE: u8 = u8::MAX;
 
 /// What became of one send on one link or group: the link's slot, as `zext_link_set_t` numbers
-/// it, what became of the send (a `ZEXT_SEND_*` value) and the node at the link's far end, all
-/// zero for a group or a peer that named none.
+/// it, what became of the send (a `ZEXT_SEND_*` value), the code the operation answers for a send
+/// that came to it, and the node at the link's far end, all zero for a group or a peer that named
+/// none.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct zext_link_outcome_t {
     pub slot: u8,
     pub outcome: u8,
+    pub result: crate::result::ZResult,
     /// Written zero.
-    pub reserved: [u8; 6],
+    pub reserved: [u8; 5],
     pub node: crate::zid::z_id_t,
 }
 
@@ -50,10 +52,23 @@ unsafe impl crate::sized_in::SizedIn for zext_link_report_t {
     const BASE: usize = core::mem::size_of::<Self>();
 }
 
+/// The operation a report is of: an entry's code is the one that operation answers for a send
+/// that came to the entry's outcome.
+#[cfg(feature = "link-report")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReportOf {
+    /// A get (`zext_get`).
+    Get,
+    /// A put or a delete (`zext_put` and its kin, `publication-fallback`).
+    #[cfg(feature = "publication-fallback")]
+    Write,
+}
+
 /// A program's report read at the door, the entries it noted counted on the door's frame.
 #[cfg(feature = "link-report")]
 pub(crate) struct ReportOut {
     at: *mut zext_link_report_t,
+    of: ReportOf,
     entries: *mut zext_link_outcome_t,
     capacity: usize,
     count: core::cell::Cell<usize>,
@@ -91,13 +106,17 @@ impl core::fmt::Debug for ReportOut {
 
 #[cfg(feature = "link-report")]
 impl ReportOut {
-    /// The program's report at `at`, read under the size rule: its codes, `ZEXT_ERR_UNSUPPORTED`
-    /// for a reserved byte set and `Z_EINVAL` for a NULL array with room. Nothing is written.
+    /// The program's report at `at` of the operation `of`, read under the size rule: its codes,
+    /// `ZEXT_ERR_UNSUPPORTED` for a reserved byte set and `Z_EINVAL` for a NULL array with room.
+    /// Nothing is written.
     ///
     /// # Safety
     /// `at` points at a report of its `struct_size`, and its `entries` at `capacity` entries,
     /// both writable for as long as the [`ReportOut`] is used. No alignment is assumed.
-    pub(crate) unsafe fn of(at: *mut zext_link_report_t) -> Result<Self, crate::result::ZResult> {
+    pub(crate) unsafe fn of(
+        at: *mut zext_link_report_t,
+        of: ReportOf,
+    ) -> Result<Self, crate::result::ZResult> {
         // SAFETY: the caller's.
         let read = unsafe { crate::sized_in::read_in(at.cast_const()) }?;
         if read.reserved_size.iter().any(|byte| *byte != 0) {
@@ -108,6 +127,7 @@ impl ReportOut {
         }
         Ok(Self {
             at,
+            of,
             entries: read.entries,
             capacity: read.capacity,
             count: core::cell::Cell::new(0),
@@ -123,6 +143,7 @@ impl ReportOut {
     pub(crate) const fn unread() -> Self {
         Self {
             at: core::ptr::null_mut(),
+            of: ReportOf::Write,
             entries: core::ptr::null_mut(),
             capacity: 0,
             count: core::cell::Cell::new(0),
@@ -164,7 +185,36 @@ fn outcome_code(outcome: wz_session_core::link_report::LinkOutcome) -> u8 {
         LinkOutcome::Sent => crate::publication::ZEXT_SEND_SENT,
         LinkOutcome::NoRoute => crate::publication::ZEXT_SEND_NO_ROUTE,
         LinkOutcome::Dropped => crate::publication::ZEXT_SEND_DROPPED,
-        LinkOutcome::Refused => crate::publication::ZEXT_SEND_REFUSED,
+        LinkOutcome::Refused(_) => crate::publication::ZEXT_SEND_REFUSED,
+    }
+}
+
+/// The code the operation `of` answers for a send that came to `outcome`, as its door answers
+/// it for the whole operation: a get's request no link took is pico's send on a transport that is
+/// not there (`crate::refusal::refusal_code`, `Door::Get`), a write's drop pico's failed send
+/// (`crate::pubsub`'s `publish_code`), a link gone either's transport that is not there, a
+/// message too large for the codec the generic error at both doors, and a statement the link
+/// cannot carry out wz's `ZEXT_ERR_UNSUPPORTED`. A gate's refusal and one with no cause kept have
+/// no pico code, pico having neither, and hold the generic error.
+#[cfg(feature = "link-report")]
+fn outcome_result(
+    outcome: wz_session_core::link_report::LinkOutcome,
+    of: ReportOf,
+) -> crate::result::ZResult {
+    use crate::result::{ZEXT_ERR_UNSUPPORTED, Z_ERR_GENERIC, Z_ERR_TRANSPORT_NOT_AVAILABLE, Z_OK};
+    use wz_session_core::link_report::{LinkOutcome, LinkRefusal};
+    match outcome {
+        LinkOutcome::Sent => Z_OK,
+        LinkOutcome::NoRoute => Z_ERR_TRANSPORT_NOT_AVAILABLE,
+        LinkOutcome::Dropped => match of {
+            ReportOf::Get => Z_ERR_TRANSPORT_NOT_AVAILABLE,
+            #[cfg(feature = "publication-fallback")]
+            ReportOf::Write => crate::result::Z_ERR_TRANSPORT_TX_FAILED,
+        },
+        LinkOutcome::Refused(LinkRefusal::Unsupported) => ZEXT_ERR_UNSUPPORTED,
+        LinkOutcome::Refused(LinkRefusal::TooLarge | LinkRefusal::Gate | LinkRefusal::Unstated) => {
+            Z_ERR_GENERIC
+        }
     }
 }
 
@@ -184,7 +234,8 @@ impl wz_session_core::link_report::LinkReport for ReportOut {
         let entry = zext_link_outcome_t {
             slot: slot.map_or(ZEXT_LINK_SLOT_NONE, |slot| slot.get()),
             outcome: outcome_code(outcome),
-            reserved: [0; 6],
+            result: outcome_result(outcome, self.of),
+            reserved: [0; 5],
             node: node.map_or_else(crate::zid::z_id_t::empty, |node| {
                 crate::zid::z_id_t::from_wire(node.as_slice())
             }),
@@ -205,8 +256,9 @@ impl wz_session_core::link_report::LinkReport for ReportOut {
         }
         // SAFETY: as `note`'s: `entry` was written, so it lies within the program's array.
         unsafe {
-            core::ptr::addr_of_mut!((*self.entries.add(entry)).outcome)
-                .write_unaligned(outcome_code(outcome));
+            let at = self.entries.add(entry);
+            core::ptr::addr_of_mut!((*at).outcome).write_unaligned(outcome_code(outcome));
+            core::ptr::addr_of_mut!((*at).result).write_unaligned(outcome_result(outcome, self.of));
         }
     }
 }
@@ -214,14 +266,15 @@ impl wz_session_core::link_report::LinkReport for ReportOut {
 #[cfg(all(test, feature = "link-report"))]
 mod tests {
     use super::*;
-    use wz_session_core::link_report::{LinkOutcome, LinkReport};
+    use wz_session_core::link_report::{LinkOutcome, LinkRefusal, LinkReport};
     use wz_session_core::link_restriction::LinkSlot;
     use wz_session_core::session_zid::SessionZid;
 
     const BLANK: zext_link_outcome_t = zext_link_outcome_t {
         slot: 0xee,
         outcome: 0xee,
-        reserved: [0xee; 6],
+        result: 0x6e,
+        reserved: [0xee; 5],
         node: crate::zid::z_id_t { id: [0xee; 16] },
     };
 
@@ -246,7 +299,8 @@ mod tests {
         let mut entries = [BLANK; 3];
         let mut report = report_of(entries.as_mut_ptr(), 2);
         // SAFETY: `report` and its entries stand for the test.
-        let out = unsafe { ReportOut::of(&mut report) }.expect("a report of two entries");
+        let out =
+            unsafe { ReportOut::of(&mut report, ReportOf::Get) }.expect("a report of two entries");
         let peer = SessionZid::from_array([3; 16]);
         assert_eq!(
             out.note(LinkSlot::new(2), Some(&peer), LinkOutcome::Sent),
@@ -256,8 +310,11 @@ mod tests {
             out.note(LinkSlot::new(33), None, LinkOutcome::Dropped),
             Some(1)
         );
-        assert_eq!(out.note(None, None, LinkOutcome::Refused), PAST_ROOM);
-        out.settle(0, LinkOutcome::Refused);
+        assert_eq!(
+            out.note(None, None, LinkOutcome::Refused(LinkRefusal::Gate)),
+            PAST_ROOM
+        );
+        out.settle(0, LinkOutcome::Refused(LinkRefusal::TooLarge));
         out.settle(2, LinkOutcome::Sent);
         assert_eq!(report.count, 7, "nothing counted before finish");
         out.finish();
@@ -265,12 +322,18 @@ mod tests {
         let [first, second, third] = entries;
         assert_eq!(
             (first.slot, first.outcome, first.reserved, first.node.id),
-            (2, crate::publication::ZEXT_SEND_REFUSED, [0; 6], [3; 16])
+            (2, crate::publication::ZEXT_SEND_REFUSED, [0; 5], [3; 16])
+        );
+        assert_eq!(
+            first.result,
+            crate::result::Z_ERR_GENERIC,
+            "the settled outcome's code"
         );
         assert_eq!(
             (second.slot, second.outcome, second.node.id),
             (33, crate::publication::ZEXT_SEND_DROPPED, [0; 16])
         );
+        assert_eq!(second.result, crate::result::Z_ERR_TRANSPORT_NOT_AVAILABLE);
         assert_eq!(
             (third.slot, third.outcome),
             (0xee, 0xee),
@@ -286,14 +349,14 @@ mod tests {
         let mut report = report_of(core::ptr::null_mut(), 1);
         // SAFETY: as above; the refusals read the struct alone.
         assert_eq!(
-            unsafe { ReportOut::of(&mut report) }.err(),
+            unsafe { ReportOut::of(&mut report, ReportOf::Get) }.err(),
             Some(crate::result::Z_EINVAL)
         );
         report.capacity = 0;
         report.struct_size -= 1;
         // SAFETY: as above.
         assert_eq!(
-            unsafe { ReportOut::of(&mut report) }.err(),
+            unsafe { ReportOut::of(&mut report, ReportOf::Get) }.err(),
             Some(crate::result::Z_EINVAL)
         );
         report.struct_size += 1;
@@ -304,13 +367,14 @@ mod tests {
         if report.reserved_size.iter().any(|byte| *byte != 0) {
             // SAFETY: as above.
             assert_eq!(
-                unsafe { ReportOut::of(&mut report) }.err(),
+                unsafe { ReportOut::of(&mut report, ReportOf::Get) }.err(),
                 Some(crate::result::ZEXT_ERR_UNSUPPORTED)
             );
             report.reserved_size = [0; 8 - core::mem::size_of::<usize>()];
         }
         // SAFETY: as above.
-        let out = unsafe { ReportOut::of(&mut report) }.expect("CONTROL: no room, no array");
+        let out = unsafe { ReportOut::of(&mut report, ReportOf::Get) }
+            .expect("CONTROL: no room, no array");
         let past = out.note(None, None, LinkOutcome::Dropped);
         assert_eq!(past, PAST_ROOM);
         // A send past the room is settled as any is, where the write is answered by how many took it.
@@ -324,6 +388,45 @@ mod tests {
         assert_eq!((report.count, report.past_capacity), (0, 1));
     }
 
+    /// Each entry holds the code its operation answers for a send that came to its outcome: a get's
+    /// drop is a transport that is not there, a write's a failed send, a link gone either's
+    /// transport that is not there, and a refusal the code of its cause. Turned red by a code read
+    /// off the outcome alone where a get and a write answer apart, or a refusal's cause left out.
+    #[test]
+    fn an_entrys_code_is_the_one_its_operation_answers_for_its_outcome() {
+        use crate::result::{
+            ZEXT_ERR_UNSUPPORTED, Z_ERR_GENERIC, Z_ERR_TRANSPORT_NOT_AVAILABLE, Z_OK,
+        };
+        let get = |outcome| outcome_result(outcome, ReportOf::Get);
+        assert_eq!(get(LinkOutcome::Sent), Z_OK);
+        assert_eq!(get(LinkOutcome::NoRoute), Z_ERR_TRANSPORT_NOT_AVAILABLE);
+        assert_eq!(get(LinkOutcome::Dropped), Z_ERR_TRANSPORT_NOT_AVAILABLE);
+        assert_eq!(
+            get(LinkOutcome::Refused(LinkRefusal::TooLarge)),
+            Z_ERR_GENERIC
+        );
+        assert_eq!(
+            get(LinkOutcome::Refused(LinkRefusal::Unsupported)),
+            ZEXT_ERR_UNSUPPORTED
+        );
+        assert_eq!(get(LinkOutcome::Refused(LinkRefusal::Gate)), Z_ERR_GENERIC);
+        #[cfg(feature = "publication-fallback")]
+        {
+            let write = |outcome| outcome_result(outcome, ReportOf::Write);
+            assert_eq!(write(LinkOutcome::Sent), Z_OK);
+            assert_eq!(
+                write(LinkOutcome::Dropped),
+                crate::result::Z_ERR_TRANSPORT_TX_FAILED,
+                "a write's drop is pico's failed send"
+            );
+            assert_eq!(write(LinkOutcome::NoRoute), Z_ERR_TRANSPORT_NOT_AVAILABLE);
+            assert_eq!(
+                write(LinkOutcome::Refused(LinkRefusal::Unsupported)),
+                ZEXT_ERR_UNSUPPORTED
+            );
+        }
+    }
+
     /// The entry and the report have the layout the header declares: an entry of 24 bytes on
     /// every target, its node at 8, and a report sized by its first field whose members past
     /// `struct_size` start at 8 on every target, with no byte a C compiler pads. Turned red by a
@@ -334,7 +437,8 @@ mod tests {
         use core::mem::{align_of, offset_of, size_of};
         assert_eq!(offset_of!(zext_link_outcome_t, slot), 0);
         assert_eq!(offset_of!(zext_link_outcome_t, outcome), 1);
-        assert_eq!(offset_of!(zext_link_outcome_t, reserved), 2);
+        assert_eq!(offset_of!(zext_link_outcome_t, result), 2);
+        assert_eq!(offset_of!(zext_link_outcome_t, reserved), 3);
         assert_eq!(offset_of!(zext_link_outcome_t, node), 8);
         assert_eq!(size_of::<zext_link_outcome_t>(), 24);
         assert_eq!(align_of::<zext_link_outcome_t>(), 1);
@@ -459,7 +563,8 @@ mod world_tests {
         let mut entries = [zext_link_outcome_t {
             slot: 0xee,
             outcome: 0xee,
-            reserved: [0xee; 6],
+            result: 0x6e,
+            reserved: [0xee; 5],
             node: crate::zid::z_id_t { id: [0xee; 16] },
         }];
         let mut report = zext_link_report_t {
@@ -475,8 +580,8 @@ mod world_tests {
         assert_eq!((report.count, report.past_capacity), (1, 0));
         let [entry] = entries;
         assert_eq!(
-            (entry.slot, entry.outcome, entry.reserved),
-            (0, crate::publication::ZEXT_SEND_SENT, [0; 6])
+            (entry.slot, entry.outcome, entry.result, entry.reserved),
+            (0, crate::publication::ZEXT_SEND_SENT, Z_OK, [0; 5])
         );
         assert_eq!(entry.node.id, peer.id, "the listening session, by its id");
         world.turns_until("CONTROL: the get to end", || {

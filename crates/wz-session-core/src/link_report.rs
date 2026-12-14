@@ -25,8 +25,24 @@ pub enum LinkOutcome {
     NoRoute,
     /// The link had no room for it, or the operation's row on the face had none: nothing sent.
     Dropped,
-    /// The link refused it, or its egress gate did: nothing sent.
-    Refused,
+    /// The link refused it, or its egress gate did, for the cause named: nothing sent.
+    Refused(LinkRefusal),
+}
+
+/// Why a link refused a send: what the engine read off the refusal, so the caller can be told the
+/// code the operation answers for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkRefusal {
+    /// The message is larger than the bounded codec of the build or the reassembly cap of the
+    /// profile: no link of the session could carry it.
+    TooLarge,
+    /// The link's egress gate refused it.
+    Gate,
+    /// The link cannot carry it out as the operation states it: a retried chain of fragments longer
+    /// than the link's queue, or a message the build writes no codec for.
+    Unsupported,
+    /// The link refused it and the engine kept no cause.
+    Unstated,
 }
 
 /// A report of what became of each send of one operation, link by link.
@@ -104,12 +120,16 @@ mod tests {
         let group = report.note(LinkSlot::new(32), None, LinkOutcome::Sent);
         assert_eq!((first, group), (Some(0), Some(1)));
         assert_eq!(report.note(None, None, LinkOutcome::Sent), None);
-        report.settle(0, LinkOutcome::Refused);
+        report.settle(0, LinkOutcome::Refused(LinkRefusal::Gate));
         let held = two.entries.lock().unwrap();
         let (entries, _, past) = &*held;
         assert_eq!(
             entries[0],
-            Some((LinkSlot::new(1), Some(node), LinkOutcome::Refused))
+            Some((
+                LinkSlot::new(1),
+                Some(node),
+                LinkOutcome::Refused(LinkRefusal::Gate)
+            ))
         );
         assert_eq!(
             entries[1],

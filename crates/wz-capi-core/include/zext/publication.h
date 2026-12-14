@@ -323,11 +323,21 @@ typedef struct zext_send_report_t {
  * link was gone; _DROPPED, the link had no room; _REFUSED, the link or its
  * egress gate refused it. node: the zenoh id of the node at the link's far
  * end, all zero for a group or a peer that named none. reserved is written
- * zero. Since revision @abi-revision(get-link-report). */
+ * zero. Since revision @abi-revision(get-link-report).
+ *
+ * result: the code the operation answers for a send that came to outcome, as
+ * its door answers it for the whole operation: Z_OK for _SENT;
+ * ZEXT_ERR_TRANSPORT_NOT_AVAILABLE for _NO_ROUTE, and for a get's _DROPPED;
+ * ZEXT_ERR_TRANSPORT_TX_FAILED for a write's _DROPPED; for _REFUSED,
+ * ZEXT_ERR_UNSUPPORTED where the link cannot carry the send out as stated
+ * and ZEXT_ERR_GENERIC otherwise (a message too large, the egress gate's, a
+ * cause not kept). Written zero by a library before revision
+ * @abi-revision(link-outcome-result), whose byte it was reserved. */
 typedef struct zext_link_outcome_t {
   uint8_t slot;
   zext_send_outcome_t outcome;
-  uint8_t reserved[6];
+  z_result_t result;
+  uint8_t reserved[5];
   z_id_t node;
 } zext_link_outcome_t;
 

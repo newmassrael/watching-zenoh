@@ -19930,7 +19930,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             if let (Some(reported), Some((link, node))) = (reported.as_ref(), named)
                             {
                                 let outcome = if gated {
-                                    link_report::LinkOutcome::Refused
+                                    link_report::LinkOutcome::Refused(
+                                        link_report::LinkRefusal::Gate,
+                                    )
                                 } else {
                                     link_report::LinkOutcome::Sent
                                 };
@@ -20033,14 +20035,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let gated = send.answered.get().owes(at);
                 #[cfg(not(feature = "interceptors"))]
                 let gated = false;
+                // The cause of a refusal here is the last link's to refuse, which another link
+                // may have been: none is told.
                 let outcome = if gated {
-                    link_report::LinkOutcome::Refused
+                    link_report::LinkOutcome::Refused(link_report::LinkRefusal::Gate)
                 } else if took.owes(at) {
                     link_report::LinkOutcome::Sent
                 } else if link_ended.owes(at) {
                     link_report::LinkOutcome::NoRoute
                 } else {
-                    link_report::LinkOutcome::Refused
+                    link_report::LinkOutcome::Refused(link_report::LinkRefusal::Unstated)
                 };
                 reported.settle(at, outcome);
             }

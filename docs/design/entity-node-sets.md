@@ -172,7 +172,8 @@ wz chooses the group by the node it holds.
 ## 5. F5: the link report
 
 ```text
-zext_link_outcome_t { uint8_t slot; zext_send_outcome_t outcome; uint8_t reserved[6]; z_id_t node; }
+zext_link_outcome_t { uint8_t slot; zext_send_outcome_t outcome; z_result_t result;
+                      uint8_t reserved[5]; z_id_t node; }
 zext_link_report_t  { size_t struct_size; [reserved_size]; zext_link_outcome_t *entries;
                       size_t capacity; size_t count; size_t past_capacity; }
 ```
@@ -181,6 +182,11 @@ zext_link_report_t  { size_t struct_size; [reserved_size]; zext_link_outcome_t *
   group is one entry with its slot and an all-zero node.
 - `count` is the entries written; `past_capacity` the links that had no room
   in the array. Nothing is allocated.
+- `result` is the code the operation answers for a send that came to the
+  entry's outcome: the engine names why a link refused a send
+  (`LinkRefusal`), and the door maps outcome and cause to the code it answers
+  the whole get or write with (`outcome_result`), a get's drop and a write's
+  apart.
 - Read from the column of each face's outcome the get's send already keeps
   (`GetSend::told`), and the put's per-face fan-out result.
 - A write's report (`link_report` past the fallback in the write's options,

@@ -12,8 +12,8 @@
 //! place or past its wait, reads as a send that did not leave. A group is noted once its leg was
 //! written or not, by its slot alone: no one node answers for a group.
 
-pub(super) use wz_session_core::link_report::LinkOutcome;
 use wz_session_core::link_report::LinkReport;
+pub(super) use wz_session_core::link_report::{LinkOutcome, LinkRefusal};
 use wz_session_core::link_restriction::{FaceLink, LinkSlot};
 use wz_session_core::send_wire_error::SendWireError;
 use wz_session_core::session_zid::SessionZid;
@@ -98,24 +98,28 @@ fn slot_of(link: FaceLink) -> Option<LinkSlot> {
 
 /// What one send of a write's leg on a face or a group came to: `took` where the link or the
 /// group took it; otherwise what the send answered the write, a link that was down passed over as
-/// no failure (`leg_outcome`), a refusal of its size or of a chain no retry begins
-/// (`FanoutError::RetriedChain`, of a list alone, whose retry is reported) the link's own refusal, and every other failure a send that did
-/// not leave for want of room or time.
+/// no failure (`leg_outcome`), a refusal of its size the link's refusal of a message too large, a
+/// chain no retry begins (`FanoutError::RetriedChain`, of a list alone, whose retry is reported)
+/// one it cannot carry out as stated, and every other failure a send that did not leave for want
+/// of room or time.
 #[cfg(wz_write_reports)]
 pub(super) fn of_leg(took: bool, sent: &Result<usize, wz_capi_port::FanoutError>) -> LinkOutcome {
     use wz_capi_port::FanoutError;
     match (took, sent) {
         (true, _) => LinkOutcome::Sent,
         (false, Ok(_)) => LinkOutcome::NoRoute,
-        (false, Err(FanoutError::ExceedsCapacity)) => LinkOutcome::Refused,
+        (false, Err(FanoutError::ExceedsCapacity)) => LinkOutcome::Refused(LinkRefusal::TooLarge),
         #[cfg(feature = "publish-reached-targets")]
-        (false, Err(FanoutError::RetriedChain)) => LinkOutcome::Refused,
+        (false, Err(FanoutError::RetriedChain)) => LinkOutcome::Refused(LinkRefusal::Unsupported),
         (false, Err(_)) => LinkOutcome::Dropped,
     }
 }
 
 /// What a send its link refused for `why` came to: a link already gone is no route, a send the
-/// link had no room for or gave up waiting on is dropped, and every other refusal is the link's.
+/// link had no room for or gave up waiting on is dropped, and every other refusal is the link's,
+/// by its cause: a message past the codec's bound or the reassembly cap too large, one the build
+/// writes no codec for or the link cannot carry unsupported, its egress gate's, and any other with
+/// no cause kept.
 pub(super) fn refused(why: Option<SendWireError>) -> LinkOutcome {
     match why {
         Some(SendWireError::TransportUnavailable) => LinkOutcome::NoRoute,
@@ -125,7 +129,14 @@ pub(super) fn refused(why: Option<SendWireError>) -> LinkOutcome {
             | SendWireError::Expired
             | SendWireError::FragmentTxBudgetExhausted,
         ) => LinkOutcome::Dropped,
-        _ => LinkOutcome::Refused,
+        Some(SendWireError::Codec(_) | SendWireError::ExceedsReassemblyCap) => {
+            LinkOutcome::Refused(LinkRefusal::TooLarge)
+        }
+        Some(SendWireError::FeatureDisabled | SendWireError::UnsupportedVariant) => {
+            LinkOutcome::Refused(LinkRefusal::Unsupported)
+        }
+        Some(SendWireError::EgressRefused) => LinkOutcome::Refused(LinkRefusal::Gate),
+        _ => LinkOutcome::Refused(LinkRefusal::Unstated),
     }
 }
 
@@ -197,12 +208,35 @@ mod tests {
         assert_eq!(refused(Some(SendWireError::NoRoom)), LinkOutcome::Dropped);
         assert_eq!(
             refused(Some(SendWireError::EgressRefused)),
-            LinkOutcome::Refused
+            LinkOutcome::Refused(LinkRefusal::Gate)
         );
         assert_eq!(
             refused(None),
-            LinkOutcome::Refused,
+            LinkOutcome::Refused(LinkRefusal::Unstated),
             "CONTROL: no cause kept"
+        );
+    }
+
+    /// A refusal is told by its cause: a message past the reassembly cap is too large, one the
+    /// build writes no codec for is unsupported, and the gate's is the gate's. Turned red by a
+    /// cause read as another, or every refusal folded into one with no cause.
+    #[test]
+    fn a_refusal_is_noted_by_its_cause() {
+        assert_eq!(
+            refused(Some(SendWireError::ExceedsReassemblyCap)),
+            LinkOutcome::Refused(LinkRefusal::TooLarge)
+        );
+        assert_eq!(
+            refused(Some(SendWireError::FeatureDisabled)),
+            LinkOutcome::Refused(LinkRefusal::Unsupported)
+        );
+        assert_eq!(
+            refused(Some(SendWireError::UnsupportedVariant)),
+            LinkOutcome::Refused(LinkRefusal::Unsupported)
+        );
+        assert_eq!(
+            refused(Some(SendWireError::EgressRefused)),
+            LinkOutcome::Refused(LinkRefusal::Gate)
         );
     }
 
@@ -219,11 +253,11 @@ mod tests {
         let reported = ReportedLegs::new(&two);
         reported.note_face(last, FaceLink::UNNAMED, None, LinkOutcome::Sent);
         reported.note_face(0, FaceLink::UNNAMED, None, LinkOutcome::Sent);
-        reported.settle(0, LinkOutcome::Refused);
+        reported.settle(0, LinkOutcome::Refused(LinkRefusal::Unstated));
         assert_eq!(two.entry(0).map(|entry| entry.2), Some(LinkOutcome::Sent));
         assert_eq!(
             two.entry(1).map(|entry| entry.2),
-            Some(LinkOutcome::Refused)
+            Some(LinkOutcome::Refused(LinkRefusal::Unstated))
         );
         // The report is full: a place noted now is past its room.
         let later = ReportedLegs::new(&two);
@@ -236,15 +270,15 @@ mod tests {
         later.settle(0, LinkOutcome::Dropped);
         assert_eq!(
             two.entry(1).map(|entry| entry.2),
-            Some(LinkOutcome::Refused),
+            Some(LinkOutcome::Refused(LinkRefusal::Unstated)),
             "a place noted past the room settles nothing"
         );
     }
 
     /// A write's leg reads as what its link made of it: taken is sent whatever the write was
-    /// answered, a link down is no route, a refusal of its size is the link's refusal, and a drop
-    /// for want of room or time is a drop. Turned red by a leg the link took read by the write's
-    /// answer, or by a link down read as a drop.
+    /// answered, a link down is no route, a refusal of its size is the link's refusal of a message
+    /// too large, and a drop for want of room or time is a drop. Turned red by a leg the link took
+    /// read by the write's answer, a link down read as a drop, or a refusal given another cause.
     #[cfg(wz_write_reports)]
     #[test]
     fn a_writes_leg_reads_as_what_its_link_made_of_it() {
@@ -266,12 +300,12 @@ mod tests {
         );
         assert_eq!(
             of_leg(false, &Err(FanoutError::ExceedsCapacity)),
-            LinkOutcome::Refused
+            LinkOutcome::Refused(LinkRefusal::TooLarge)
         );
         #[cfg(feature = "publish-reached-targets")]
         assert_eq!(
             of_leg(false, &Err(FanoutError::RetriedChain)),
-            LinkOutcome::Refused
+            LinkOutcome::Refused(LinkRefusal::Unsupported)
         );
     }
 }
