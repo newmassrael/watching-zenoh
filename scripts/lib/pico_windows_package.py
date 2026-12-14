@@ -7528,6 +7528,46 @@ def selftest() -> int:
            and SINGLE_THREAD_EXAMPLE not in shipped_multi and shipped_single == [SINGLE_THREAD_EXAMPLE]
            and all(path.is_file() for path in shipped_multi + shipped_single)
            and set(PAIRED_EXAMPLES) == {SINGLE_THREAD_EXAMPLE.name})
+    # A package carries the examples its build compiles and no other. Each states the capabilities
+    # whose functions it calls (` * requires: <id>`, one a line), which the headers it is compiled
+    # against declare those functions under; a build without one of them leaves it out and its notes
+    # say why, and the package's check refuses a shipped example its statement does not cover.
+    expect("every program a package may carry states exactly the capabilities whose functions it calls, and "
+           "a file a program reads needs none the program does not state",
+           example_requirement_findings(statement_decl) == [])
+    trimmed = built_statement([THREAD_SWITCH, "multicast-transport", "time-base", "session-step", "app-transport",
+                               "config-document", "config-policy", "query", "queryable"])
+    trimmed_shipped, trimmed_left = build_examples(True, trimmed)
+    expect("a build without end-to-end protection, supervision, instances and the replay cache leaves out "
+           "the examples of them, each with the capabilities it lacks, and carries the rest",
+           trimmed_left == {"e2e.c": ["e2e-receiver", "e2e-sender"],
+                            "history.c": ["e2e-receiver", "e2e-sender", "replay-cache"],
+                            "keyed.c": ["instance-key"], "supervision.c": ["e2e-supervision"]}
+           and sorted(path.name for path in trimmed_shipped)
+           == sorted(path.name for path in shipped_multi
+                     if path.name not in ("e2e.c", "history.c", "keyed.c", "supervision.c")))
+    expect("a build of every capability the examples call leaves none out",
+           build_examples(True, built_statement(
+               [THREAD_SWITCH, "time-base", "session-step", "app-transport", "config-document", "config-policy",
+                "query", "queryable", "e2e-sender", "e2e-receiver", "e2e-supervision", "instance-key",
+                "replay-cache"]))[1] == {})
+    expect("the single-threaded arm's example needs nothing a build of that arm may lack",
+           build_examples(False, built_statement([])) == ([SINGLE_THREAD_EXAMPLE], {}))
+    trimmed_notes = release_notes(release_notes_template(True, licensing), {**lean_facts, "statement": trimmed})
+    expect("the notes of a build that leaves examples out name each with what the build lacks of it",
+           "`e2e.c` (`e2e-receiver`, `e2e-sender`)" in trimmed_notes
+           and "`keyed.c` (`instance-key`)" in trimmed_notes and "`periodic.c`" in trimmed_notes)
+    with tempfile.TemporaryDirectory() as tmp:
+        carried = pathlib.Path(tmp)
+        (carried / "examples").mkdir()
+        shutil.copy(EXAMPLES_DIR / "e2e.c", carried / "examples" / "e2e.c")
+        shutil.copy(EXAMPLES_DIR / "periodic.c", carried / "examples" / "periodic.c")
+        found = example_findings(carried, trimmed)
+        expect("a package that carries an example of a capability its statement lacks is refused, by the "
+               "example and the capability",
+               len(found) == 1 and "examples/e2e.c" in found[0] and "`e2e-sender`" in found[0])
+        expect("a package whose statement covers every example it carries is not",
+               example_findings(carried, built_statement([THREAD_SWITCH, "e2e-sender", "e2e-receiver"])) == [])
     single_source = SINGLE_THREAD_EXAMPLE.read_text(encoding="utf-8")
     expect("the roles the single-threaded example is run in are the ones its source takes, and it is "
            "a program of that arm",
