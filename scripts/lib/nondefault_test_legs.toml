@@ -1575,6 +1575,20 @@
 "wz-capi-coop:tests::app_listen:::400d993a app-transport" = ""
 "wz-capi-coop:tests::app_listen:::400d993a listen" = ""
 
+# The same module of a session with groups and no link planned beside one
+# (`multicast-beside-unicast` off): a session of one group is then lent one row of its stack's
+# links, which a join that failed leaves before the group is joined again.
+"wz-capi-coop:tests::app_listen:::45a9d8b9" = "wz-capi-coop|hook|tests::app_listen::|"
+"wz-capi-coop:tests::app_listen:::45a9d8b9 -default" = ""
+"wz-capi-coop:tests::app_listen:::45a9d8b9 app-transport" = ""
+"wz-capi-coop:tests::app_listen:::45a9d8b9 group" = ""
+"wz-capi-coop:tests::app_listen:::45a9d8b9 listen" = ""
+"wz-capi-coop:tests::app_listen:::45a9d8b9 query" = ""
+"wz-capi-coop:tests::app_listen:::45a9d8b9 queryable" = ""
+"wz-capi-coop:tests::app_listen:::45a9d8b9 std" = ""
+"wz-capi-coop:tests::app_listen:::45a9d8b9 threads" = ""
+"wz-capi-coop:tests::app_listen:::45a9d8b9 window-joins" = ""
+
 # A listen locator tried once behind the open, and a connection past `accept_pending` closed at
 # once, each under its policy and waited for under the policy off (`listen-in-background`,
 # `accept-pending-close`).

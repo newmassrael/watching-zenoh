@@ -463,34 +463,56 @@ Two parts have no body in zenoh-pico and stay, so every other job has to pay for
 | LD-4 | R3 and R2 in the open: the session placed from its request where the request lies | this branch |
 | LD-5 | R2 in the publisher's declaration: one body for the plain, the advanced and the beacon publisher | this branch |
 | LD-6 | R4 in the advanced publish: an admitted sample kept or withdrawn at one end. R5: the five chunks of an `@adv` key by one walk, and a source named once. R1: a kept sample and a kept query written in their place | this branch |
+| LD-7 | R2 and R4 in the advanced publisher's declaration: what it holds of its cache waits in one place, let go of at one way out; its own key by one body. A pool's share walked by a call a step, and a key judged yes or no with no refusal's text | this branch |
+| LD-8 | R3 in the rest: the put's options, a get's question and a cache's sample lent to the body that reads them; a miss listener's record handed out once; a fraction of a second written by one body for the query's text and the time range's. R5: a key judged yes or no asks nothing of the body that names its refusal | this branch |
 
 The branch is measured at its tip, and a step that leaves an image larger is undone.
 
 ### 11.6 What was measured
 
-`0a879dd1d5` against its base `7018e3b413`, flash: the api image -5,465 B, the default -1,228, the
-client -464; RAM the same in the three. That is 5,465 of the 7,940 B the targets of 11.3 take back.
-**2,475 B are left, so the step stays open.** By the count of 11.1 the doors read about 137,675 B
-against zenoh-pico's 135,263 B.
+| tip | base | api | default | client |
+|---|---|---:|---:|---:|
+| `0a879dd1d5` (LD-1 to LD-6) | `7018e3b413` | -5,465 | -1,228 | -464 |
+| `2ca2378001` (LD-7 too) | `8e94dc5bee` | -7,145 | -1,132 | -464 |
+| `73a05d3e2e` (LD-8 too) | `8e94dc5bee` | -8,466 | -1,132 | -464 |
 
-In the api image, by body:
+Flash; RAM is the same in the three images at each. The release DLL reads -8,792 B at
+`73a05d3e2e` against `8e94dc5bee`, its RAM the same.
+
+The targets of 11.3 take back 7,940 B in the api image, and **the tip takes back 8,466 B, so the
+step is met there**. Of them 8,184 B are lines 11.1 counts (the door crates' bodies, and the
+engine's `declare_filtered`), so by that count the doors read 134,956 B against zenoh-pico's
+135,263 B, 307 B under. The sum is met and not each target: what one body is short of, another gave.
+The count was made in the api image alone. The doors of the default and the client image are not
+paired by the work yet; the register keeps that as `left-doors-small`.
+
+In the api image at `73a05d3e2e`, each target with the bodies taken out of it and the shared ones it
+now calls:
 
 | body | target | measured | |
 |---|---:|---:|---|
-| the publisher's declaration | -689 | about -1,117 | met |
-| `get::get_family` | -746 | -862 | met |
-| `Block::publish`, with the one put's end it now calls | -275 | -707 | met |
-| `pico_time_range::age_seconds_text` | -1,332 | -1,098 | short |
-| `advanced::declare_subscriber_state` | -1,819 | -700 | short |
-| `session::place_session`, with the body taken out of it | -811 | -467 | short |
-| the three retracts | -313 | about -86 | short |
-| `advanced::detect_publishers_on` | -106 | -63 | short |
+| `Block::publish`, with the one put's end | -275 | -1,096 | met |
+| the publisher's declaration | -689 | -1,192 | met |
+| the three retracts, with `let_go_of`, `end_kept` and the turn they run in | -313 | -377 | met |
+| `plans::parse_pico_adv_key`, with `last_chunk` and `c_strtoul` | -214 | -400 | met |
+| `advanced::detect_publishers_on` | -106 | -143 | met |
+| `get::get_family`, with `session_source`, `session_get` and `Getting::ask` | -746 | -743 | short |
+| `pico_time_range::age_seconds_text` | -1,332 | -1,226 | short |
+| `advanced::declare_subscriber_state` | -1,819 | -1,593 | short |
+| `session::place_session`, with `place_requested` | -811 | -459 | short |
+| `advanced::declare_advanced_in`, with `write_own_key` and `key_copy` | -578 | -312 | short |
 | `z_owned_query_t::keep_copy` | -236 | -29 | short |
-| `plans::parse_pico_adv_key`, with the two bodies taken out of it | -214 | -20 | short |
 | `QueryMarshal::reply`, `RowCall::keep` | -169 | -6 | short |
 | `session::open_request`, `z_scout` | -359 | 0 | not begun |
 | `advanced_subscriber::host::step` | -144 | +11 | grew |
 | `SampleParts::write_kept` | -149 | +20 | grew |
-| `advanced::declare_advanced_in` | -578 | +538 | grew |
 
-The last is the first to take up: no part of it is undone yet.
+At `bcc472dc81` the DLL read 104 B more than at `a557518bbc` while the api image read less: the body
+that judges a key had become short enough for the DLL's build to lay out in its callers, each with
+the refusal's text it then dropped. A judge that answers yes or no is therefore a body of its own,
+out of line, and the text is made only where it is told.
+
+`declare_advanced_in` had grown by 538 B at the first tip, and its lines said why: the writer of its
+own `@adv` key had become a short body laid out at both its calls, and the publisher and its cache
+came back as one value in a `Result`, taken apart and moved again, with the cache let go of at each
+refusal. LD-7 writes the key by one body and lets the cache go at one way out.

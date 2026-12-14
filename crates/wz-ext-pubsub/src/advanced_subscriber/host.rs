@@ -101,7 +101,7 @@ use crate::advanced_cache::CacheMemoryAt;
 use crate::advanced_contract::AdvancedContract;
 use crate::prelude::*;
 
-use super::miss_listeners::{ListenerName, MissCallback, MissListeners};
+use super::miss_listeners::{ListenerName, MissCallback, MissListeners, NONE_TAKEN};
 
 /// Why declaring an advanced subscriber on an engine failed.
 #[derive(Debug, PartialEq, Eq)]
@@ -941,10 +941,10 @@ impl<E: SubscriberHost> Rows<E> {
         if let Some(row) = self.subscriber.take() {
             // The listeners first, while the row stands to walk them: from another thread the
             // turn waits for a walk calling one; from inside one, its call lets it go.
-            let mut taken = None;
+            let mut taken = NONE_TAKEN;
             in_turn(engine, row, |shared| {
                 // SAFETY: in the column's turn, which alone reads and writes the table.
-                taken = Some(unsafe { shared.listeners.retract_all() });
+                unsafe { shared.listeners.retract_all(&mut taken) };
             });
             drop(taken);
             found = first_not_ended(found, engine.undeclare_entity(row));

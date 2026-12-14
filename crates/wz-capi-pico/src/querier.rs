@@ -608,6 +608,12 @@ pub(crate) unsafe fn get_through(
     if handle.filter.holds_back(engine) {
         return Err(Z_OK);
     }
+    let asks = crate::get::Asks::Query {
+        shape: handle.shape.get(),
+        // A get's own encoding wins; without one the value is sent with the encoding the querier
+        // was declared with.
+        fallback: handle.encoding.as_ref(),
+    };
     let source = GetSource {
         engine,
         keyexpr: handle.keyexpr(),
@@ -616,12 +622,7 @@ pub(crate) unsafe fn get_through(
         wire: unsafe {
             crate::keyexpr::wire_key_of(handle.loan.as_ptr().cast(), EngineHold::as_ref(engine))
         },
-        asks: crate::get::Asks::Query {
-            shape: handle.shape.get(),
-            // A get's own encoding wins; without one the value is sent with the encoding the
-            // querier was declared with.
-            fallback: handle.encoding.as_ref(),
-        },
+        asks: &asks,
         asked_for: crate::get::GetFor {
             owner: Some(handle.owner()),
             target_peer: None,

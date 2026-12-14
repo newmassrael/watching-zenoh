@@ -58,7 +58,7 @@ impl OutboundKeyGate {
     /// declaration step reads it whatever profile they are compiled under.
     #[cfg(feature = "storage-profile")]
     pub fn refuses(self, key: &str) -> bool {
-        self.judge(key).is_err()
+        self.judges() && !crate::keyexpr_canon::is_outbound_pico_safe(key)
     }
 
     /// Whether this gate refuses `key`: never, in a build that judges no key ([`Self::judges`]).

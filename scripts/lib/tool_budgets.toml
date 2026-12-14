@@ -871,8 +871,8 @@ where = "local"
 mem_mb = 128
 where = "local"
 
-# Analyses whole trees, in the workers a derivation starts (dll_lanes.py), as many as fit the room
-# beside it (_forked).
+# Analyses whole trees, in the workers a derivation starts (dll_lanes.py) or for a tool that holds
+# the rows alone (postsubmit.LaneReader), as many as fit the room beside it (_forked).
 [tool."lane_digest.py"]
 mem_mb = 3072
 where = "local"

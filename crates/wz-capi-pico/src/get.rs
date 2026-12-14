@@ -1599,7 +1599,7 @@ pub(crate) struct GetSource<'a> {
     pub(crate) engine: &'a EngineHold,
     pub(crate) keyexpr: &'a str,
     pub(crate) wire: WireKey,
-    pub(crate) asks: Asks<'a>,
+    pub(crate) asks: &'a Asks<'a>,
     pub(crate) asked_for: GetFor,
 }
 
@@ -1691,7 +1691,7 @@ pub(crate) unsafe fn get_family(
                 shape: GetShape::of(options.cast(), &GET_SHAPE),
                 fallback: None,
             };
-            session_get(on, asks, closure, &mut get)
+            session_get(on, &asks, closure, &mut get)
         }
         GetFrom::Querier { querier, .. } => {
             crate::querier::get_through(*querier, closure, &mut get)
@@ -1730,7 +1730,7 @@ impl Getting<'_> {
         let token = self.moved.token.take().map(TokenRef::shared);
         let mut request;
         // The set a snapshot is asked on: a query carries its own.
-        let (kind, of, snapshot_links) = match &source.asks {
+        let (kind, of, snapshot_links) = match source.asks {
             Asks::Query { shape, fallback } => {
                 // A get on a session the application drives while no link of it is up is refused and
                 // counted, as a put is (`wz_capi_coop::Session::write_unlinked`).
@@ -1830,7 +1830,7 @@ impl Getting<'_> {
 /// The session and the key of `on` are null or live loans.
 pub(crate) unsafe fn session_get(
     on: &OnSession,
-    asks: Asks<'_>,
+    asks: &Asks<'_>,
     closure: CReplyClosure,
     get: &mut Getting<'_>,
 ) -> Result<ZResult, ZResult> {

@@ -597,3 +597,7 @@ change = "I2ca90c8440bf13d02219eb72a549651d23562697"
 [[landed]]
 step = "text-2"
 change = "Ib32d5ee60f7c47cfec5c4745e29fe3fcf455e444"
+
+[[landed]]
+step = "left-doors"
+change = "I6ce19f6ba9c663568974a34c7998501f891100c7"
