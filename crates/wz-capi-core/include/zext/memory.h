@@ -754,10 +754,10 @@ zext_session_get_memory_row(const z_loaned_session_t *session, size_t index,
  * (ADVANCED_SUBSCRIBER_PENDING_BYTES); a program can lend one subscriber
  * bytes of its own for them instead, sized for that subscriber, with the same
  * choice of what full bytes do with a new sample. Part of the unstable
- * surface, in a library built with the advanced capability; the doors that
- * take lent bytes and the types they read are present only in a build with
- * the advanced-lent-storage capability too, off by default as zenoh-pico has
- * no such door.
+ * surface, in a library built with the advanced capability; the functions
+ * that take lent bytes and the types they read are present only in a build
+ * with the advanced-lent-storage capability too, off by default as
+ * zenoh-pico has no such function.
  *
  * LENT BYTES. A program lends them in the storage member of the options it
  * hands zext_declare_advanced_publisher or zext_declare_advanced_subscriber.
