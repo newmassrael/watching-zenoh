@@ -20,9 +20,10 @@
 #include <string.h>
 
 /* The number `text` holds after `prefix`: 1, with the number in *out, when `text` is `prefix`
- * then a decimal number that fits an int, an optional '-' and digits, and nothing after it; 0,
- * with *out left as it was, for any other text. */
-static inline int ex_number_after(const char *text, const char *prefix, int *out) {
+ * then a decimal number that fits an int, an optional '-' and digits, then the character `ends`
+ * ('\0' where the number ends the text, any other where the sender writes more after it); 0, with
+ * *out left as it was, for any other text. The end is the caller's, as the sender's format is. */
+static inline int ex_number_after(const char *text, const char *prefix, char ends, int *out) {
     size_t at = strlen(prefix);
     if (strncmp(text, prefix, at) != 0) return 0;
     const char *digits = text + at;
@@ -31,7 +32,7 @@ static inline int ex_number_after(const char *text, const char *prefix, int *out
     char *end = NULL;
     errno = 0;
     long value = strtol(digits, &end, 10);
-    if (*end != '\0' || errno == ERANGE) return 0;
+    if (*end != ends || errno == ERANGE) return 0;
 #if LONG_MAX > INT_MAX
     if (value < INT_MIN || value > INT_MAX) return 0;
 #endif

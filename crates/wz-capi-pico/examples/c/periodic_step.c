@@ -117,7 +117,7 @@ static void on_sample(z_loaned_sample_t *sample, void *arg) {
     char seen[32];
     ex_payload_text(z_sample_payload(sample), seen, sizeof seen);
     int seq = -1;
-    if (ex_number_after(seen, "tick-", &seq)) {
+    if (ex_number_after(seen, "tick-", '\0', &seq)) {
         if (seq != received) in_order = 0;
         received++;
     } else {

@@ -241,7 +241,7 @@ static void on_sample(z_loaned_sample_t *sample, void *arg) {
     z_mutex_lock(z_mutex_loan_mut(&heard.lock));
     heard.count++;
     int seq = -1;
-    if (ex_number_after(text, "seq-", &seq)) {
+    if (ex_number_after(text, "seq-", '\0', &seq)) {
         if (seq != heard.next_seq) heard.in_order = 0;
         heard.next_seq = seq + 1;
     }
