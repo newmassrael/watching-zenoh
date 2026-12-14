@@ -290,7 +290,7 @@ What shrinks those bytes is not in this job: the number of holds (a take and a r
 
 | step | change | deletes | est. B (image) | waits on |
 |---|---|---|---:|---|
-| SY-1 | the counting rule: a take's or a release's call and a cell's access counted in the job of the body it lies in, as zenoh-pico's are by its header; the system job keeps the lock's, the cell's and the host's own bodies | none | 0 (moves 8,337 B out of the system job; 6,580 of 14,917 stay against 4,399) | the owner's ruling, with C3 |
+| SY-1 | the counting rule: a take's or a release's call and a cell's access counted in the job of the code it is inlined into, on both sides by one rule (the `sites` of the ledger's `jobs`: `wz_host_sync`'s wrappers and guards, `runtime_cell`; zenoh-pico's `session/utils.h` and `collections/atomic.h`); the system job keeps the lock's, the cell's and the host's own bodies left out of line | none | 0 (moves the inlined part of 8,337 B out of the system job; read at the commit that moves the ceilings) | none: a counting rule, not C3 |
 | SY-2 | the holds of the session's operations fewer | holds | counted where SY-1 places it | `one-message-paths.md` R2, LR-6 |
 | SY-3 | the panic report and the C heap's shims | none: the report is the no_std library's contract, and its form as parts was measured larger and withdrawn (`docs/size/steps/panic-report-parts.md` 6) | 0 | none |
 

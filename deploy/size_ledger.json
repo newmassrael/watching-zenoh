@@ -123,6 +123,7 @@
         {"id": "advanced", "title": "advanced lines in doors"}
       ]
     },
+    "sites": {"wz": "^wz_host_sync(::in_place)?$|^wz_session_core::runtime_cell$", "pico": "^include/zenoh-pico/(session/utils|collections/atomic)\\.h$"},
     "wz": [
       {"job": "machines", "owner": "^sce_rust_runtime|session_fsm"},
       {"job": "advanced", "owner": "wz_ext_pubsub|advanced|time_range|wz_node_time|last_timestamp|ntp64|timestamp_visibility"},
