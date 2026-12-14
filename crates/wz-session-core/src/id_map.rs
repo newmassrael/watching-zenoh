@@ -559,6 +559,45 @@ pub trait PeerIds<V, H>: Default {
         unsafe { self.lend_ref(keys, slot) }.find(id)
     }
 
+    /// The ids and their values, the table lent `keys` for its slot `slot` for this walk alone, as
+    /// [`IdRead::into_entries`] of the table [`Self::lend_ref`] lends hands them out. A table
+    /// whose rows lie apart from it starts the walk in one call, the read of its space among it.
+    ///
+    /// # Safety
+    /// As [`Self::lend`]'s.
+    unsafe fn entries_lent<'a>(
+        &'a self,
+        keys: &'a H,
+        slot: crate::row_pool::PeerSlot,
+    ) -> impl Iterator<Item = (u64, &'a V)> + 'a
+    where
+        V: 'a,
+        H: 'a,
+    {
+        // SAFETY: the caller's.
+        unsafe { self.lend_ref(keys, slot) }.into_entries()
+    }
+
+    /// How many ids are bound, as [`IdRead::count`] of the table [`Self::lend_ref`] lends
+    /// answers: a table that keeps its count beside its rows reads no space for it.
+    ///
+    /// # Safety
+    /// As [`Self::lend`]'s.
+    unsafe fn count_lent(&self, keys: &H, slot: crate::row_pool::PeerSlot) -> usize {
+        // SAFETY: the caller's.
+        unsafe { self.lend_ref(keys, slot) }.count()
+    }
+
+    /// How many NEW ids were refused, as [`IdRead::refusals`] of the table [`Self::lend_ref`]
+    /// lends answers, read as [`Self::count_lent`] reads its count.
+    ///
+    /// # Safety
+    /// As [`Self::lend`]'s.
+    unsafe fn refusals_lent(&self, keys: &H, slot: crate::row_pool::PeerSlot) -> u32 {
+        // SAFETY: the caller's.
+        unsafe { self.lend_ref(keys, slot) }.refusals()
+    }
+
     /// Bind `id` to `value` in the table lent `keys` for its slot `slot` for this bind alone:
     /// what [`IdMap::bind_within`] of the table [`Self::lend`] lends answers. A table whose rows
     /// lie apart from it binds in one call, the read of its space among it.
@@ -742,6 +781,37 @@ impl<V, const N: usize> PeerIds<V, crate::key_arena::LentKeys> for PooledIdMap<V
     {
         // SAFETY: as `lend`'s.
         unsafe { self.rows.get_lent_id(keys, slot, id) }
+    }
+
+    #[inline]
+    unsafe fn entries_lent<'a>(
+        &'a self,
+        keys: &'a crate::key_arena::LentKeys,
+        slot: crate::row_pool::PeerSlot,
+    ) -> impl Iterator<Item = (u64, &'a V)> + 'a
+    where
+        V: 'a,
+    {
+        // SAFETY: as `lend`'s.
+        unsafe { self.rows.iter_lent(keys, slot) }
+    }
+
+    #[inline]
+    unsafe fn count_lent(
+        &self,
+        _: &crate::key_arena::LentKeys,
+        _: crate::row_pool::PeerSlot,
+    ) -> usize {
+        self.count()
+    }
+
+    #[inline]
+    unsafe fn refusals_lent(
+        &self,
+        _: &crate::key_arena::LentKeys,
+        _: crate::row_pool::PeerSlot,
+    ) -> u32 {
+        self.refusals()
     }
 
     #[inline]
@@ -1103,7 +1173,8 @@ impl<V, const N: usize> PeerIds<V, crate::on_use::BudgetKeys> for CountedIdMap<V
 }
 
 /// A table of values by a peer's ids beside the handle of the owner that holds it and the slot it
-/// names, to read: the table is lent the handle ([`PeerIds::lend_ref`]) at each read.
+/// names, to read: each read lends the table the handle for itself alone
+/// ([`PeerIds::find_lent`], [`PeerIds::entries_lent`]).
 ///
 /// What a type that is passed on with a shorter borrow holds in place of [`PeerIds::Ref`]
 /// (`crate::wireexpr_resolve::MappingSpaces`, handed to a resolver whose buffer lives shorter
@@ -1133,15 +1204,6 @@ impl<'a, T: 'a, H: 'a> PairedIds<'a, T, H> {
     pub unsafe fn new(table: &'a T, keys: &'a H, slot: crate::row_pool::PeerSlot) -> Self {
         Self { table, keys, slot }
     }
-
-    /// The table lent the handle, to read.
-    pub fn lend<V: 'a>(self) -> <T as PeerIds<V, H>>::Ref<'a>
-    where
-        T: PeerIds<V, H>,
-    {
-        // SAFETY: the pairing the caller of `Self::new` promised for `'a`.
-        unsafe { <T as PeerIds<V, H>>::lend_ref(self.table, self.keys, self.slot) }
-    }
 }
 
 impl<'a, V: 'a, T: PeerIds<V, H> + 'a, H: 'a> IdRead<'a, V> for PairedIds<'a, T, H> {
@@ -1151,15 +1213,18 @@ impl<'a, V: 'a, T: PeerIds<V, H> + 'a, H: 'a> IdRead<'a, V> for PairedIds<'a, T,
     }
 
     fn count(&self) -> usize {
-        self.lend::<V>().count()
+        // SAFETY: as `find`'s.
+        unsafe { <T as PeerIds<V, H>>::count_lent(self.table, self.keys, self.slot) }
     }
 
     fn into_entries(self) -> impl Iterator<Item = (u64, &'a V)> + 'a {
-        self.lend::<V>().into_entries()
+        // SAFETY: as `find`'s.
+        unsafe { <T as PeerIds<V, H>>::entries_lent(self.table, self.keys, self.slot) }
     }
 
     fn refusals(&self) -> u32 {
-        self.lend::<V>().refusals()
+        // SAFETY: as `find`'s.
+        unsafe { <T as PeerIds<V, H>>::refusals_lent(self.table, self.keys, self.slot) }
     }
 }
 
@@ -1538,40 +1603,28 @@ impl DeclaredAliases<Static> {
 
 #[cfg(feature = "alloc")]
 impl<P: Storage> DeclaredAliases<P> {
-    /// The aliases lent `keys` for their slot `slot`, to record and forget.
+    /// The id the application was told the keyexpr of `id` under, if `id` is an alias, the aliases
+    /// lent `keys` for their slot `slot` for this read alone ([`AliasTable::told_lent`]).
     ///
     /// # Safety
-    /// As [`AliasTable::lend`]'s: `keys` is the handle of the owner that holds these aliases,
-    /// and `slot` the one their rows lie in.
+    /// As [`AliasTable::told_lent`]'s: `keys` is the handle of the owner that holds these
+    /// aliases, and `slot` the one their rows lie in.
     #[inline]
-    pub unsafe fn lend<'a>(
-        &'a mut self,
-        keys: &'a P::Keys,
+    pub unsafe fn told_lent(
+        &self,
+        keys: &P::Keys,
         slot: crate::row_pool::PeerSlot,
-    ) -> LentAliases<'a, P> {
+        id: u64,
+    ) -> Option<u64> {
         // SAFETY: the caller's contract.
-        LentAliases(unsafe { AliasTable::lend(&mut self.0, keys, slot) })
-    }
-
-    /// The aliases lent `keys` for their slot `slot`, to read.
-    ///
-    /// # Safety
-    /// As [`Self::lend`]'s.
-    #[inline]
-    pub unsafe fn lend_ref<'a>(
-        &'a self,
-        keys: &'a P::Keys,
-        slot: crate::row_pool::PeerSlot,
-    ) -> LentAliasesRef<'a, P> {
-        // SAFETY: the caller's contract.
-        LentAliasesRef(unsafe { AliasTable::lend_ref(&self.0, keys, slot) })
+        unsafe { AliasTable::told_lent(&self.0, keys, slot, id) }
     }
 
     /// Record that `id` repeats a keyexpr the application was told under `told`, the aliases lent
     /// `keys` for their slot `slot` for this record alone ([`AliasTable::insert_lent`]).
     ///
     /// # Safety
-    /// As [`Self::lend`]'s.
+    /// As [`Self::told_lent`]'s.
     #[inline]
     pub unsafe fn insert_lent(
         &mut self,
@@ -1588,7 +1641,7 @@ impl<P: Storage> DeclaredAliases<P> {
     /// id it stood for if it was an alias ([`AliasTable::remove_lent`]).
     ///
     /// # Safety
-    /// As [`Self::lend`]'s.
+    /// As [`Self::told_lent`]'s.
     #[inline]
     pub unsafe fn remove_lent(
         &mut self,
@@ -1600,12 +1653,40 @@ impl<P: Storage> DeclaredAliases<P> {
         unsafe { AliasTable::remove_lent(&mut self.0, keys, slot, id) }
     }
 
+    /// Forget every alias, the aliases lent `keys` for their slot `slot` for this alone, each row
+    /// given back ([`AliasTable::clear_lent`]).
+    ///
+    /// # Safety
+    /// As [`Self::told_lent`]'s.
+    #[inline]
+    pub unsafe fn clear_lent(&mut self, keys: &P::Keys, slot: crate::row_pool::PeerSlot) {
+        // SAFETY: the caller's contract.
+        unsafe { AliasTable::clear_lent(&mut self.0, keys, slot) }
+    }
+
+    /// Take the memory of the aliases' rows now, where they take it at their first alias:
+    /// `false` where the allocator refuses it. Asked before a repeat is bound, so a repeat whose
+    /// alias would find no row is refused before anything of it is kept
+    /// ([`AliasTable::take_rows_lent`]).
+    ///
+    /// # Safety
+    /// As [`Self::told_lent`]'s.
+    #[inline]
+    pub unsafe fn take_rows_lent(
+        &mut self,
+        keys: &P::Keys,
+        slot: crate::row_pool::PeerSlot,
+    ) -> bool {
+        // SAFETY: the caller's contract.
+        unsafe { AliasTable::take_rows_lent(&mut self.0, keys, slot) }
+    }
+
     /// Give every row the aliases hold in the space `keys` names for `slot` back, through it: what
     /// their owner does before it changes its keys or goes. Aliases that keep their rows themselves
     /// keep them.
     ///
     /// # Safety
-    /// As [`Self::lend`]'s.
+    /// As [`Self::told_lent`]'s.
     #[inline]
     pub unsafe fn release(&mut self, keys: &P::Keys, slot: crate::row_pool::PeerSlot) {
         // SAFETY: the caller's contract.
@@ -1614,100 +1695,54 @@ impl<P: Storage> DeclaredAliases<P> {
 }
 
 /// The rows of a peer's aliases as a policy keeps them (`Storage::Aliases`), lent the owner's
-/// handle `H` (the policy's [`Storage::Keys`]) for each operation, as the policy's other tables
-/// of a peer are: what answers [`AliasRows`] and [`AliasRead`] is the lent table.
+/// handle `H` (the policy's [`Storage::Keys`]) for each operation alone, as the policy's other
+/// tables of a peer are by their one-call operations ([`PeerIds::find_lent`]): no lend outlives
+/// the operation it was made for.
 #[cfg(feature = "alloc")]
 pub trait AliasTable<H>: Default {
-    /// The aliases lent the handle, to record and forget.
-    type Mut<'a>: AliasRows
-    where
-        Self: 'a,
-        H: 'a;
-    /// The aliases lent the handle, to read: what they answer holds for the lend.
-    type Ref<'a>: AliasRead<'a>
-    where
-        Self: 'a,
-        H: 'a;
-
-    /// The aliases lent `keys` for their slot `slot`, to record and forget.
+    /// The id the application was told the keyexpr of `id` under, if `id` is an alias.
     ///
     /// # Safety
     /// `keys` is the handle of the owner that holds these aliases, and `slot` the one their rows
     /// lie in: the owner lends each of its tables the one space of its kind.
-    unsafe fn lend<'a>(&'a mut self, keys: &'a H, slot: crate::row_pool::PeerSlot)
-        -> Self::Mut<'a>;
+    unsafe fn told_lent(&self, keys: &H, slot: crate::row_pool::PeerSlot, id: u64) -> Option<u64>;
 
-    /// The aliases lent `keys` for their slot `slot`, to read.
+    /// Record that `id` repeats a keyexpr the application was told under `told`, in the row of
+    /// `id` where it is an alias already.
     ///
     /// # Safety
-    /// As [`Self::lend`]'s.
-    unsafe fn lend_ref<'a>(&'a self, keys: &'a H, slot: crate::row_pool::PeerSlot)
-        -> Self::Ref<'a>;
+    /// As [`Self::told_lent`]'s.
+    unsafe fn insert_lent(&mut self, keys: &H, slot: crate::row_pool::PeerSlot, id: u64, told: u64);
 
-    /// Give back the rows the aliases hold where they lie apart from them, through `keys`.
+    /// Forget `id`, returning the id it stood for if it was an alias.
     ///
     /// # Safety
-    /// As [`Self::lend`]'s.
-    unsafe fn release(&mut self, keys: &H, slot: crate::row_pool::PeerSlot);
-
-    /// Record that `id` repeats a keyexpr the application was told under `told`, the aliases
-    /// lent `keys` for this record alone: what [`AliasRows::insert`] of the aliases
-    /// [`Self::lend`] lends does, in one call where their rows lie apart from them.
-    ///
-    /// # Safety
-    /// As [`Self::lend`]'s.
-    unsafe fn insert_lent(
-        &mut self,
-        keys: &H,
-        slot: crate::row_pool::PeerSlot,
-        id: u64,
-        told: u64,
-    ) {
-        // SAFETY: the caller's.
-        unsafe { self.lend(keys, slot) }.insert(id, told);
-    }
-
-    /// Forget `id`, the aliases lent `keys` for this alone, returning the id it stood for if it
-    /// was an alias: what [`AliasRows::remove`] of the aliases [`Self::lend`] lends answers.
-    ///
-    /// # Safety
-    /// As [`Self::lend`]'s.
+    /// As [`Self::told_lent`]'s.
     unsafe fn remove_lent(
         &mut self,
         keys: &H,
         slot: crate::row_pool::PeerSlot,
         id: u64,
-    ) -> Option<u64> {
-        // SAFETY: the caller's.
-        unsafe { self.lend(keys, slot) }.remove(id)
-    }
-}
-
-/// A peer's aliases lent their owner's handle, to record and forget.
-#[cfg(feature = "alloc")]
-pub trait AliasRows {
-    /// The id the application was told the keyexpr of `id` under, if `id` is an alias.
-    fn told_as(&self, id: u64) -> Option<u64>;
-
-    /// Record that `id` repeats a keyexpr the application was told under `told`.
-    fn insert(&mut self, id: u64, told: u64);
-
-    /// Forget `id`, returning the id it stood for if it was an alias.
-    fn remove(&mut self, id: u64) -> Option<u64>;
+    ) -> Option<u64>;
 
     /// Forget every alias, each row given back.
-    fn clear(&mut self);
+    ///
+    /// # Safety
+    /// As [`Self::told_lent`]'s.
+    unsafe fn clear_lent(&mut self, keys: &H, slot: crate::row_pool::PeerSlot);
 
     /// Take the memory of the aliases' rows now, where they take it at their first alias:
     /// `false` where the allocator refuses it.
-    fn take_rows(&mut self) -> bool;
-}
+    ///
+    /// # Safety
+    /// As [`Self::told_lent`]'s.
+    unsafe fn take_rows_lent(&mut self, keys: &H, slot: crate::row_pool::PeerSlot) -> bool;
 
-/// A peer's aliases lent their owner's handle for `'a`, to read.
-#[cfg(feature = "alloc")]
-pub trait AliasRead<'a>: Copy {
-    /// The id the application was told the keyexpr of `id` under, if `id` is an alias.
-    fn told_as(self, id: u64) -> Option<u64>;
+    /// Give back the rows the aliases hold where they lie apart from them, through `keys`.
+    ///
+    /// # Safety
+    /// As [`Self::told_lent`]'s.
+    unsafe fn release(&mut self, keys: &H, slot: crate::row_pool::PeerSlot);
 }
 
 /// Aliases kept as the policy's sequence of a peer's rows (`Storage::Pooled`), `(id, told)`
@@ -1716,95 +1751,69 @@ pub trait AliasRead<'a>: Copy {
 #[derive(Default)]
 pub struct SeqAliases<S>(S);
 
-/// The lent form of [`SeqAliases`]: the policy's lent sequence, to write or to read.
-#[cfg(feature = "alloc")]
-#[derive(Clone, Copy)]
-pub struct SeqAliasesLent<M>(M);
-
 #[cfg(feature = "alloc")]
 impl<S: crate::row_pool::PeerSeq<(u64, u64), H>, H> AliasTable<H> for SeqAliases<S> {
-    type Mut<'a>
-        = SeqAliasesLent<S::Mut<'a>>
-    where
-        Self: 'a,
-        H: 'a;
-    type Ref<'a>
-        = SeqAliasesLent<S::Ref<'a>>
-    where
-        Self: 'a,
-        H: 'a;
+    #[inline]
+    unsafe fn told_lent(&self, keys: &H, slot: crate::row_pool::PeerSlot, id: u64) -> Option<u64> {
+        // SAFETY: the caller's contract.
+        let rows = unsafe { S::lend_ref(&self.0, keys, slot) };
+        crate::row_pool::RowRead::into_rows(rows)
+            .find(|(held, _)| *held == id)
+            .map(|(_, told)| *told)
+    }
 
     #[inline]
-    unsafe fn lend<'a>(
-        &'a mut self,
-        keys: &'a H,
+    unsafe fn insert_lent(
+        &mut self,
+        keys: &H,
         slot: crate::row_pool::PeerSlot,
-    ) -> Self::Mut<'a> {
+        id: u64,
+        told: u64,
+    ) {
         // SAFETY: the caller's contract.
-        SeqAliasesLent(unsafe { S::lend(&mut self.0, keys, slot) })
-    }
-
-    #[inline]
-    unsafe fn lend_ref<'a>(
-        &'a self,
-        keys: &'a H,
-        slot: crate::row_pool::PeerSlot,
-    ) -> Self::Ref<'a> {
-        // SAFETY: the caller's contract.
-        SeqAliasesLent(unsafe { S::lend_ref(&self.0, keys, slot) })
-    }
-
-    #[inline]
-    unsafe fn release(&mut self, keys: &H, slot: crate::row_pool::PeerSlot) {
-        // SAFETY: the caller's contract.
-        unsafe { S::release(&mut self.0, keys, slot) }
-    }
-}
-
-/// The id the alias `id` stood for among `rows`, if `id` is one.
-#[cfg(feature = "alloc")]
-fn told_among<'r>(mut rows: impl Iterator<Item = &'r (u64, u64)>, id: u64) -> Option<u64> {
-    rows.find(|(held, _)| *held == id).map(|(_, told)| *told)
-}
-
-#[cfg(feature = "alloc")]
-impl<M: RowList<(u64, u64)>> AliasRows for SeqAliasesLent<M> {
-    fn told_as(&self, id: u64) -> Option<u64> {
-        told_among(RowList::iter(&self.0), id)
-    }
-
-    fn insert(&mut self, id: u64, told: u64) {
+        let mut rows = unsafe { S::lend(&mut self.0, keys, slot) };
         // The search's borrow ends with its statement: the iterator of a pooled list is a value
         // whose drop would hold the list through the arms of a `match` on it.
-        let held = RowList::iter_mut(&mut self.0).find(|(held, _)| *held == id);
+        let held = RowList::iter_mut(&mut rows).find(|(held, _)| *held == id);
         if let Some(row) = held {
             row.1 = told;
             return;
         }
-        let kept = RowList::push(&mut self.0, (id, told));
+        let kept = RowList::push(&mut rows, (id, told));
         debug_assert!(
             kept.is_ok(),
             "an alias is an id of the peer's declarations, which hold no more"
         );
     }
 
-    fn remove(&mut self, id: u64) -> Option<u64> {
-        RowList::remove_first(&mut self.0, |(held, _)| *held == id).map(|(_, told)| told)
+    #[inline]
+    unsafe fn remove_lent(
+        &mut self,
+        keys: &H,
+        slot: crate::row_pool::PeerSlot,
+        id: u64,
+    ) -> Option<u64> {
+        // SAFETY: the caller's contract.
+        let mut rows = unsafe { S::lend(&mut self.0, keys, slot) };
+        RowList::remove_first(&mut rows, |(held, _)| *held == id).map(|(_, told)| told)
     }
 
-    fn clear(&mut self) {
-        RowList::clear(&mut self.0);
+    #[inline]
+    unsafe fn clear_lent(&mut self, keys: &H, slot: crate::row_pool::PeerSlot) {
+        // SAFETY: the caller's contract.
+        RowList::clear(&mut unsafe { S::lend(&mut self.0, keys, slot) });
     }
 
-    fn take_rows(&mut self) -> bool {
-        RowList::take_rows(&mut self.0)
+    #[inline]
+    unsafe fn take_rows_lent(&mut self, keys: &H, slot: crate::row_pool::PeerSlot) -> bool {
+        // SAFETY: the caller's contract.
+        RowList::take_rows(&mut unsafe { S::lend(&mut self.0, keys, slot) })
     }
-}
 
-#[cfg(feature = "alloc")]
-impl<'a, R: crate::row_pool::RowRead<'a, (u64, u64)>> AliasRead<'a> for SeqAliasesLent<R> {
-    fn told_as(self, id: u64) -> Option<u64> {
-        told_among(crate::row_pool::RowRead::into_rows(self.0), id)
+    #[inline]
+    unsafe fn release(&mut self, keys: &H, slot: crate::row_pool::PeerSlot) {
+        // SAFETY: the caller's contract.
+        unsafe { S::release(&mut self.0, keys, slot) }
     }
 }
 
@@ -1817,33 +1826,36 @@ pub struct IdAliases(PooledIdMap<u64, { caps::MAX_REMOTE_DECLS }>);
 
 #[cfg(all(feature = "alloc", feature = "peer-row-pools"))]
 impl AliasTable<crate::key_arena::LentKeys> for IdAliases {
-    type Mut<'a>
-        = LentIds<'a, u64, { caps::MAX_REMOTE_DECLS }>
-    where
-        Self: 'a;
-    type Ref<'a>
-        = LentIdsRef<'a, u64, { caps::MAX_REMOTE_DECLS }>
-    where
-        Self: 'a;
-
     #[inline]
-    unsafe fn lend<'a>(
-        &'a mut self,
-        keys: &'a crate::key_arena::LentKeys,
+    unsafe fn told_lent(
+        &self,
+        keys: &crate::key_arena::LentKeys,
         slot: crate::row_pool::PeerSlot,
-    ) -> Self::Mut<'a> {
+        id: u64,
+    ) -> Option<u64> {
         // SAFETY: the caller's contract.
-        unsafe { PeerIds::lend(&mut self.0, keys, slot) }
+        unsafe { PeerIds::find_lent(&self.0, keys, slot, id) }.copied()
     }
 
     #[inline]
-    unsafe fn lend_ref<'a>(
-        &'a self,
-        keys: &'a crate::key_arena::LentKeys,
+    unsafe fn clear_lent(
+        &mut self,
+        keys: &crate::key_arena::LentKeys,
         slot: crate::row_pool::PeerSlot,
-    ) -> Self::Ref<'a> {
+    ) {
         // SAFETY: the caller's contract.
-        unsafe { PeerIds::lend_ref(&self.0, keys, slot) }
+        unsafe { PeerIds::<u64, crate::key_arena::LentKeys>::reset_lent(&mut self.0, keys, slot) }
+    }
+
+    /// The pool was lent at the session's open, so the rows have their memory whether or not one
+    /// is free: `true`, no space read for it.
+    #[inline]
+    unsafe fn take_rows_lent(
+        &mut self,
+        _: &crate::key_arena::LentKeys,
+        _: crate::row_pool::PeerSlot,
+    ) -> bool {
+        true
     }
 
     #[inline]
@@ -1884,88 +1896,6 @@ impl AliasTable<crate::key_arena::LentKeys> for IdAliases {
     }
 }
 
-#[cfg(all(feature = "alloc", feature = "peer-row-pools"))]
-impl<const N: usize> AliasRows for LentIds<'_, u64, N> {
-    fn told_as(&self, id: u64) -> Option<u64> {
-        IdMap::find(self, id).copied()
-    }
-
-    fn insert(&mut self, id: u64, told: u64) {
-        let kept = IdMap::bind(self, id, told);
-        debug_assert!(
-            kept.is_ok(),
-            "an alias is an id of the peer's declarations, which hold no more"
-        );
-    }
-
-    fn remove(&mut self, id: u64) -> Option<u64> {
-        IdMap::unbind(self, id)
-    }
-
-    fn clear(&mut self) {
-        IdMap::reset(self);
-    }
-
-    /// The pool was lent at the session's open, so the rows have their memory whether or not one
-    /// is free: `true`.
-    fn take_rows(&mut self) -> bool {
-        true
-    }
-}
-
-#[cfg(all(feature = "alloc", feature = "peer-row-pools"))]
-impl<'a, const N: usize> AliasRead<'a> for LentIdsRef<'a, u64, N> {
-    fn told_as(self, id: u64) -> Option<u64> {
-        IdRead::find(&self, id).copied()
-    }
-}
-
-/// [`DeclaredAliases`] lent its owner's handle, to record and forget ([`DeclaredAliases::lend`]).
-#[cfg(feature = "alloc")]
-pub struct LentAliases<'a, P: Storage>(<P::Aliases as AliasTable<P::Keys>>::Mut<'a>);
-
-/// [`DeclaredAliases`] lent its owner's handle, to read ([`DeclaredAliases::lend_ref`]).
-#[cfg(feature = "alloc")]
-pub struct LentAliasesRef<'a, P: Storage>(<P::Aliases as AliasTable<P::Keys>>::Ref<'a>);
-
-#[cfg(feature = "alloc")]
-impl<P: Storage> LentAliases<'_, P> {
-    /// The id the application was told the keyexpr of `id` under, if `id` is an alias.
-    pub fn told_as(&self, id: u64) -> Option<u64> {
-        AliasRows::told_as(&self.0, id)
-    }
-
-    /// Record that `id` repeats a keyexpr the application was told under `told`.
-    pub fn insert(&mut self, id: u64, told: u64) {
-        AliasRows::insert(&mut self.0, id, told);
-    }
-
-    /// Forget `id`, returning the id it stood for if it was an alias.
-    pub fn remove(&mut self, id: u64) -> Option<u64> {
-        AliasRows::remove(&mut self.0, id)
-    }
-
-    /// Forget every alias, each row given back.
-    pub fn clear(&mut self) {
-        AliasRows::clear(&mut self.0);
-    }
-
-    /// Take the memory of the aliases' rows now, where they take it at their first alias:
-    /// `false` where the allocator refuses it. Asked before a repeat is bound, so a repeat whose
-    /// alias would find no row is refused before anything of it is kept.
-    pub fn take_rows(&mut self) -> bool {
-        AliasRows::take_rows(&mut self.0)
-    }
-}
-
-#[cfg(feature = "alloc")]
-impl<P: Storage> LentAliasesRef<'_, P> {
-    /// The id the application was told the keyexpr of `id` under, if `id` is an alias.
-    pub fn told_as(&self, id: u64) -> Option<u64> {
-        AliasRead::told_as(self.0, id)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1981,35 +1911,32 @@ mod tests {
         let ids = caps::MAX_REMOTE_DECLS as u64;
         let mut table = DeclaredAliases::<Static>::new_static();
         let keys = crate::bounded::InlineKeys;
-        {
-            // SAFETY: the static policy keeps its rows itself and is lent no space.
-            let mut aliases = unsafe { table.lend(&keys, PeerSlot::SubRepeats) };
-            for id in 0..ids {
-                aliases.insert(id, id + 100);
-            }
-            assert_eq!(aliases.told_as(0), Some(100));
-            assert_eq!(
-                aliases.told_as(ids - 1),
-                Some(ids + 99),
-                "the last one is kept"
-            );
-            aliases.insert(0, 7);
-            assert_eq!(aliases.told_as(0), Some(7), "a repeat rebinds its row");
-            assert_eq!(aliases.remove(0), Some(7));
-            assert_eq!(aliases.told_as(0), None);
+        let slot = PeerSlot::SubRepeats;
+        // SAFETY: here and below, the static policy keeps its rows itself and is lent no space.
+        assert!(unsafe { table.take_rows_lent(&keys, slot) }, "inline rows");
+        for id in 0..ids {
+            // SAFETY: as above.
+            unsafe { table.insert_lent(&keys, slot, id, id + 100) };
         }
         // SAFETY: as above.
-        let read = unsafe { table.lend_ref(&keys, PeerSlot::SubRepeats) };
+        let told =
+            |table: &DeclaredAliases<Static>, id| unsafe { table.told_lent(&keys, slot, id) };
+        assert_eq!(told(&table, 0), Some(100));
         assert_eq!(
-            read.told_as(1),
-            Some(101),
-            "a reader sees what was recorded"
+            told(&table, ids - 1),
+            Some(ids + 99),
+            "the last one is kept"
         );
         // SAFETY: as above.
-        unsafe { table.lend(&keys, PeerSlot::SubRepeats) }.clear();
+        unsafe { table.insert_lent(&keys, slot, 0, 7) };
+        assert_eq!(told(&table, 0), Some(7), "a repeat rebinds its row");
         // SAFETY: as above.
-        let read = unsafe { table.lend_ref(&keys, PeerSlot::SubRepeats) };
-        assert_eq!(read.told_as(1), None);
+        assert_eq!(unsafe { table.remove_lent(&keys, slot, 0) }, Some(7));
+        assert_eq!(told(&table, 0), None);
+        assert_eq!(told(&table, 1), Some(101), "the others are kept");
+        // SAFETY: as above.
+        unsafe { table.clear_lent(&keys, slot) };
+        assert_eq!(told(&table, 1), None);
     }
 
     /// One block of an arena's memory in a test, aligned as an arena's spans start.
@@ -2045,29 +1972,14 @@ mod tests {
     fn lent_aliases_need_no_arena_without_pools() {
         let mut table = DeclaredAliases::<crate::bounded::Lent>::default();
         let keys = crate::key_arena::LentKeys::default();
-        // SAFETY: without `peer-row-pools` the aliases keep their rows inline: no space is lent.
-        let mut aliases = unsafe { table.lend(&keys, crate::row_pool::PeerSlot::SubRepeats) };
-        aliases.insert(3, 1);
-        assert_eq!(aliases.told_as(3), Some(1));
-        assert_eq!(aliases.remove(3), Some(1));
-    }
-
-    /// The aliases of a peer whose tables are lent keep their rows in the session's pool: one is
-    /// recorded, read and forgotten there, and its row goes back with it.
-    #[cfg(all(feature = "alloc", feature = "peer-row-pools"))]
-    #[test]
-    fn lent_aliases_keep_their_rows_in_the_sessions_pool() {
-        let pool = pool_of::<crate::row_pool::Keyed<u64>>(2);
-        let space = pool.space();
-        let mut table = DeclaredAliases::<crate::bounded::Lent>::default();
-        let mut aliases = LentAliases::<crate::bounded::Lent>(lent_ids(&mut table.0 .0, &space));
-        assert!(aliases.take_rows(), "a lent pool has its memory");
-        aliases.insert(3, 1);
-        aliases.insert(3, 2);
-        assert_eq!(aliases.told_as(3), Some(2), "a repeat rebinds its row");
-        assert_eq!(pool.counts().used, 1, "in one row of the pool");
-        assert_eq!(aliases.remove(3), Some(2));
-        assert_eq!(pool.counts().used, 0, "the row went back");
+        let slot = crate::row_pool::PeerSlot::SubRepeats;
+        // SAFETY: here and below, without `peer-row-pools` the aliases keep their rows inline: no
+        // space is lent.
+        unsafe { table.insert_lent(&keys, slot, 3, 1) };
+        // SAFETY: as above.
+        assert_eq!(unsafe { table.told_lent(&keys, slot, 3) }, Some(1));
+        // SAFETY: as above.
+        assert_eq!(unsafe { table.remove_lent(&keys, slot, 3) }, Some(1));
     }
 
     /// `table` lent `space`: the one place these tests pair a table with its space.

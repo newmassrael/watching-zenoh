@@ -144,7 +144,7 @@ mod os_host {
     pub(crate) type Datagram = wz_runtime_posix::host::UdpSocket;
 
     /// The socket a scouting window asks each interface by and a group is joined on.
-    #[cfg(feature = "scout")]
+    #[cfg(any(feature = "scout", feature = "multicast-transport"))]
     pub(crate) type Multicast = wz_runtime_posix::host::UdpSocket;
 }
 

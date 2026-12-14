@@ -1081,7 +1081,7 @@ class Slot:
             return Reading(1, f"cargo metadata names no package {leg.pkg}\n")
         inside = str(self.target) + os.sep
         dylib = [p for p in linked if p.startswith(inside)]
-        dylib += [str(self.profile / "deps"), str(self.profile), *self.facts.sysroot_libs]
+        dylib += [str(self.profile), *self.facts.sysroot_libs]
         parts: list[tuple[int, str, str, list[str]]] = []
         base = self.env_with(leg.env)
         for exe in selected(leg, exes, pkg["id"]):

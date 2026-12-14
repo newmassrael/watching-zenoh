@@ -112,13 +112,13 @@ three planes of its own no pico switch has. Read from `vendor/zenoh-pico/cmake/f
 | `LINK_WS`, `LINK_SERIAL`, `LINK_TLS`, `RAWETH_TRANSPORT` | 0 | maps | `transport-link-ws`, `-serial`, `-tls`, `raweth-transport` | 0 | 0 |
 | `LOCAL_SUBSCRIBER`, `LOCAL_QUERYABLE`, `MULTICAST_DECLARATIONS`, `ADMIN_SPACE` | 0 | maps | `local-subscriber`, `local-queryable`, `multicast-declarations`, `admin-space` | 0 | 0 |
 | `PUBLICATION`, `SUBSCRIPTION`, `INTEREST`, `FRAGMENTATION`, `ENCODING_VALUES`, `LINK_TCP`, `UNICAST_TRANSPORT`, `TCP_NODELAY`, `SESSION_CHECK`, `BATCHING`, `MATCHING`, `AUTO_RECONNECT` | 1 | always | in every build | 1 | 1 |
-| `RX_CACHE` | 0 | always | the match memo, in every build | 1 | 1 |
+| `RX_CACHE` | 0 | n/a | none: the pico library's sessions keep no receive cache | 0 | 0 |
 | `LINK_BLUETOOTH`, `LINK_SERIAL_USB` | 0 | never | none | 0 | 0 |
 | `BATCH_TX_MUTEX`, `BATCH_PEER_MUTEX` | 0 | n/a | none: pico's own locking | 0 | 0 |
 | no switch | | | `config-policy`, `conformance-digest`, `device-requires` (wz's own planes) | off | on |
 
-So the preset is pico's default build on every switch but `RX_CACHE`, which wz holds in every
-build, and the crate default is it plus the six rows that differ. The one declaration of the preset
+So the preset is pico's default build on every switch, and the crate default is it plus the six
+rows that differ. The one declaration of the preset
 is `deploy/wz-config.toml` (`upstream_on`, `upstream_off`), emitted as
 `configs/zenoh-pico_defconfig` and resolved by `wz_config.pico_bench_configuration`; the perf
 matrix (`perf_matrix.py reference` and `wz-arm`, `wz_config.preset_named_features`), the instruction
@@ -233,6 +233,7 @@ share.
 | A2 the open's stack | 28 | `assemble` and `lend_session` build `SessionLent` and the plan in their frames and return them by value. The plan's list of rows (`ArenaPlan::rows`, `ARENA_ROWS` rows of 24 bytes), which only a report reads, is left out of the open's plan: `OpenPlan` is `ArenaPlan<0>`, which lays out every sum and every layer's rows and lists none, so `lend_session`'s frame holds no table of rows and its walk writes none (text falls with the stores); a region's plan is taken on without its list (`ArenaPlan::take_on`). A build without `runtime-plan` lists no rows in any plan, so it has none of this and opens by int206's path (section 5.1.1). The values the open builds in its frames and moves (`Core` in `assemble`, `SessionLent` out of `lend_session`) stay: writing them field by field where they live cost text in the sessions lane, so only a value whose bytes are measured to dominate a frame is a candidate | the list **landed in this lane**, the frames read again on the merged build (`objdump -d`, as section 5.1 counted them) |
 | A3 `.bss` | 16 | the words every critical section writes laid beside the first thread record, the one the read thread's spawn takes: `wz_host_sync::process_section`, a reentrant lock in one 128-byte-aligned static with the records (`ProcessWords`), which `wz_runtime_coop::cs::host_sys` enters, so the two writes lie on one page; the scout window's buffer and the callback table stay where the linker puts them, and R0 reads whether either is written | **landed in this lane**, R0 reads it |
 | A4 the read thread's malloc arena | -12 | none | a win |
+| A5 the room of the calls a message pins | 0 | `pin_and_call` holds the calls a message pinned (`PinnedSubscribers`, 808 bytes on x86-64 at the preset's bound) while they are made, so the room lies under every deep chain that ends in a callback, the open's among them. The shape tried keeps each call as the place of its row in the tables (a `u16`) in the place of a pointer to it, about 216 bytes by count, its frame not read | **not taken**: with the frames of the query path already lowered, `pico-client-coop-nostd` grows by 160 bytes of text, and `pico-default` by 176 for this change alone (`pin_walk` 49, `call_pinned` 48, `DirectSink::request` 39, `pin_and_call` 33). It is also unsound by shape: a place means nothing without its tables, so every maker of the calls has to say which tables they stand on before the first is made, and the compiler does not ask for it; the router's two makers that did not say it crashed in their tests. A smaller room has to carry the tables in the type of the calls, so that a walk with none does not compile |
 
 #### 5.1.1 A1: the rows of R5's report, largest first
 

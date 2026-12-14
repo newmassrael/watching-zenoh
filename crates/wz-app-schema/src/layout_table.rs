@@ -139,7 +139,7 @@ pub struct Cell {
     pub field: u8,
     /// The lowest bit.
     pub lsb: u8,
-    /// How many bits, 1 to 64.
+    /// How many bits, 1 to 64, the last of them one of the field's.
     pub width: u8,
 }
 
@@ -147,12 +147,7 @@ impl Cell {
     /// The bits of the field's value the cell owns.
     #[inline]
     pub const fn mask(self) -> u64 {
-        let ones = if self.width >= 64 {
-            u64::MAX
-        } else {
-            (1u64 << self.width) - 1
-        };
-        ones << self.lsb
+        self.max_value() << self.lsb
     }
 
     /// Whether two cells own a bit in common.
@@ -163,7 +158,11 @@ impl Cell {
     /// The largest value the cell holds.
     #[inline]
     pub const fn max_value(self) -> u64 {
-        self.mask() >> self.lsb
+        if self.width >= 64 {
+            u64::MAX
+        } else {
+            (1u64 << self.width) - 1
+        }
     }
 }
 
@@ -206,6 +205,229 @@ pub fn written_max(layout: Layout<'_>) -> usize {
 /// How many bytes `value` takes as a varint.
 fn varint_bytes(value: u64) -> usize {
     (64 - (value | 1).leading_zeros() as usize).div_ceil(7)
+}
+
+/// Why bytes are not a message of a layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unread {
+    /// They are fewer than the header, or end inside a field.
+    Short,
+    /// They are not protobuf.
+    Malformed,
+    /// A field holds another value than the one the layout fixes.
+    Fixed,
+}
+
+impl Unread {
+    /// The word a machine reads for this reason.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Short => "short",
+            Self::Malformed => "malformed",
+            Self::Fixed => "fixed_value",
+        }
+    }
+}
+
+/// The value of every field of one message, by the field's place in its layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Values([u64; MAX_FIELDS]);
+
+impl Values {
+    /// What `cell` holds; 0 for a field no layout has.
+    #[inline]
+    pub fn get(&self, cell: Cell) -> u64 {
+        (self.field(usize::from(cell.field)) >> cell.lsb) & cell.max_value()
+    }
+
+    /// Put `value` in `cell`, leaving the rest of its field as it is. `false`, with nothing
+    /// changed, when the cell does not hold a value that large.
+    #[must_use]
+    #[inline]
+    pub fn set(&mut self, cell: Cell, value: u64) -> bool {
+        if value > cell.max_value() {
+            return false;
+        }
+        match self.0.get_mut(usize::from(cell.field)) {
+            Some(field) => {
+                *field = (*field & !cell.mask()) | (value << cell.lsb);
+                true
+            }
+            None => false,
+        }
+    }
+
+    #[inline]
+    fn field(&self, index: usize) -> u64 {
+        self.0.get(index).copied().unwrap_or(0)
+    }
+
+    #[inline]
+    fn put(&mut self, index: usize, value: u64) {
+        if let Some(field) = self.0.get_mut(index) {
+            *field = value;
+        }
+    }
+}
+
+/// Read `payload` by `layout` into `values`, all of them 0 before, and answer the bytes after a
+/// record's header (none after a protobuf message, whose fields are all of it). Refused, `values`
+/// hold what was read until then.
+// The values are the caller's: handed back, every message paid for moving all of them.
+#[inline]
+pub fn read<'p>(
+    layout: Layout<'_>,
+    payload: &'p [u8],
+    values: &mut Values,
+) -> Result<&'p [u8], Unread> {
+    match layout {
+        Layout::Record {
+            header_bytes,
+            fields,
+        } => {
+            let (header, body) = payload
+                .split_at_checked(header_bytes)
+                .ok_or(Unread::Short)?;
+            for (index, field) in fields.iter().enumerate() {
+                let bytes = header
+                    .get(field.offset..field.offset + field.bytes)
+                    .ok_or(Unread::Short)?;
+                let value = field.order.read(bytes);
+                if field.equals.is_some_and(|wanted| wanted != value) {
+                    return Err(Unread::Fixed);
+                }
+                values.put(index, value);
+            }
+            Ok(body)
+        }
+        Layout::Protobuf { fields } => read_numbered(fields, payload, values).map(|()| &[][..]),
+    }
+}
+
+/// Write `values` into the start of `out` by `layout` and answer how many bytes that took, or
+/// `None` when they do not fit. A field the layout fixes is written as it is fixed, and a protobuf
+/// field that holds 0 is left out.
+#[inline]
+pub fn write(layout: Layout<'_>, values: &Values, out: &mut [u8]) -> Option<usize> {
+    match layout {
+        Layout::Record {
+            header_bytes,
+            fields,
+        } => {
+            let header = out.get_mut(..header_bytes)?;
+            for (index, field) in fields.iter().enumerate() {
+                let bytes = header.get_mut(field.offset..field.offset + field.bytes)?;
+                let value = field.equals.unwrap_or_else(|| values.field(index));
+                field.order.write(bytes, value);
+            }
+            Some(header_bytes)
+        }
+        Layout::Protobuf { fields } => write_numbered(fields, values, out),
+    }
+}
+
+// The walks of a protobuf message are out of line: a piece is a record, so none is met on the way
+// of one, and each owner of an endpoint inlined every varint of them.
+
+/// The protobuf message whose `fields` hold `values`, into the start of `out`: how many bytes.
+#[inline(never)]
+fn write_numbered(fields: &[NumberedField], values: &Values, out: &mut [u8]) -> Option<usize> {
+    let mut at = 0;
+    for (index, field) in fields.iter().enumerate() {
+        let value = field.equals.unwrap_or_else(|| values.field(index));
+        if value == 0 {
+            continue;
+        }
+        let tag = (u64::from(field.number) << 3) | field.wire.tag();
+        put_varint(out, &mut at, tag)?;
+        match field.wire {
+            Wire::Varint => put_varint(out, &mut at, value)?,
+            Wire::Fixed32 => put_bytes(out, &mut at, &(value as u32).to_le_bytes())?,
+            Wire::Fixed64 => put_bytes(out, &mut at, &value.to_le_bytes())?,
+        }
+    }
+    Some(at)
+}
+
+/// The protobuf message `rest`, every field it has walked: the ones listed are kept (the last copy
+/// of one stands) and the others are passed over. Refused when one listed does not hold the value
+/// it is fixed to.
+#[inline(never)]
+fn read_numbered(
+    fields: &[NumberedField],
+    mut rest: &[u8],
+    values: &mut Values,
+) -> Result<(), Unread> {
+    while !rest.is_empty() {
+        let tag = take_varint(&mut rest)?;
+        let (number, wire) = (tag >> 3, tag & 7);
+        if number == 0 {
+            return Err(Unread::Malformed);
+        }
+        let value = match wire {
+            // A run of bytes is passed over by its length.
+            0 | 2 => take_varint(&mut rest)?,
+            1 => Order::Little.read(take(&mut rest, 8)?),
+            5 => Order::Little.read(take(&mut rest, 4)?),
+            _ => return Err(Unread::Malformed),
+        };
+        if wire == 2 {
+            take(
+                &mut rest,
+                usize::try_from(value).map_err(|_| Unread::Short)?,
+            )?;
+            continue;
+        }
+        let listed = |f: &NumberedField| u64::from(f.number) == number && f.wire.tag() == wire;
+        if let Some(index) = fields.iter().position(listed) {
+            values.put(index, value);
+        }
+    }
+    let holds = |(index, f): (usize, &NumberedField)| {
+        f.equals.is_none_or(|wanted| values.field(index) == wanted)
+    };
+    match fields.iter().enumerate().all(holds) {
+        true => Ok(()),
+        false => Err(Unread::Fixed),
+    }
+}
+
+#[inline]
+fn take<'p>(rest: &mut &'p [u8], len: usize) -> Result<&'p [u8], Unread> {
+    let (taken, after) = rest.split_at_checked(len).ok_or(Unread::Short)?;
+    *rest = after;
+    Ok(taken)
+}
+
+fn take_varint(rest: &mut &[u8]) -> Result<u64, Unread> {
+    let mut value = 0u64;
+    for shift in (0..64).step_by(7) {
+        let byte = take(rest, 1)?.first().copied().unwrap_or(0);
+        // The tenth byte holds the one bit left of 64.
+        if shift == 63 && byte > 1 {
+            return Err(Unread::Malformed);
+        }
+        value |= u64::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return Ok(value);
+        }
+    }
+    Err(Unread::Malformed)
+}
+
+fn put_bytes(out: &mut [u8], at: &mut usize, bytes: &[u8]) -> Option<()> {
+    let end = at.checked_add(bytes.len())?;
+    out.get_mut(*at..end)?.copy_from_slice(bytes);
+    *at = end;
+    Some(())
+}
+
+fn put_varint(out: &mut [u8], at: &mut usize, mut value: u64) -> Option<()> {
+    while value >= 0x80 {
+        put_bytes(out, at, &[value as u8 | 0x80])?;
+        value >>= 7;
+    }
+    put_bytes(out, at, &[value as u8])
 }
 
 #[cfg(test)]

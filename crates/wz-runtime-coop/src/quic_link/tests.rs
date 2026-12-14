@@ -12,7 +12,9 @@ use core::cell::{Cell, RefCell};
 use core::ffi::c_int;
 use core::net::Ipv4Addr;
 
-use wz_session_core::link::{LinkDropCause, LinkEndsText, LinkRoom, LinkSendOutcome, RoomWait};
+use wz_session_core::link::{
+    LinkDropCause, LinkEndsText, LinkRoom, LinkSendOutcome, LostCause, RoomWait,
+};
 use wz_session_core::locator::{QuicCarriage, QuicStreamChoice, QuicStreams};
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
@@ -52,6 +54,8 @@ struct TestConnection {
     /// Whether the stream takes nothing now, and whether a send apart fails.
     full: Rc<Cell<bool>>,
     apart_fails: Rc<Cell<bool>>,
+    /// Whether the connection ended, which its reads give once nothing is left to read.
+    ended: Rc<Cell<bool>>,
     /// When the connection's next timer falls due.
     due: Rc<Cell<Option<u64>>>,
 }
@@ -118,7 +122,7 @@ impl StreamSocket for TestConnection {
     fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, ()> {
         let mut queue = self.inbound.borrow_mut();
         if queue.is_empty() {
-            return Ok(None);
+            return Ok(self.ended.get().then_some(0));
         }
         let read = buf.len().min(queue.len());
         for (slot, byte) in buf.iter_mut().zip(queue.drain(..read)) {
@@ -156,6 +160,7 @@ struct Host {
     sent_apart: Apart,
     full: Rc<Cell<bool>>,
     apart_fails: Rc<Cell<bool>>,
+    ended: Rc<Cell<bool>>,
     due: Rc<Cell<Option<u64>>>,
     /// When the host's listeners' endpoints next come due, which they report.
     listener_due: Rc<Cell<Option<u64>>>,
@@ -241,6 +246,7 @@ impl QuicOpen for TestOpen {
                 sent_apart: Apart::default(),
                 full: Rc::default(),
                 apart_fails: Rc::default(),
+                ended: Rc::default(),
                 due: Rc::default(),
             });
         }
@@ -257,6 +263,7 @@ impl QuicOpen for TestOpen {
             sent_apart: Rc::clone(&self.0.sent_apart),
             full: Rc::clone(&self.0.full),
             apart_fails: Rc::clone(&self.0.apart_fails),
+            ended: Rc::clone(&self.0.ended),
             due: Rc::clone(&self.0.due),
         })
     }
@@ -755,8 +762,10 @@ fn a_listener_reports_its_endpoints_next_timer() {
     assert_eq!(listener.step_due_ms(), Some(9));
 }
 
-/// A send apart the connection fails ends the link, as the failed write of a stream does. Turned
-/// red by a failure the link swallows.
+/// A send apart the connection fails ends what the link writes, and the link once its receive meets
+/// the connection's end, for that failure and not for the end, as the failed write of a stream
+/// does. Turned red by a failure the link swallows, or one that ends the link with what its peer
+/// sent unread.
 #[test]
 fn a_failed_send_apart_ends_the_link() {
     let open = TestOpen::default();
@@ -766,11 +775,19 @@ fn a_failed_send_apart_ends_the_link() {
         send_frame(&dialled, Priority::Data, Reliability::BestEffort, b"be"),
         LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
     );
-    assert!(dialled.pump().lost().is_some());
     assert_eq!(
         send_frame(&dialled, Priority::Data, Reliability::Reliable, b"rel"),
-        LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
+        LinkSendOutcome::Dropped(LinkDropCause::WriterGone),
+        "nothing more is written"
     );
+    assert_eq!(
+        dialled.pump().lost(),
+        None,
+        "the receive has not met the connection's end"
+    );
+    open.0.ended.set(true);
+    assert!(!dialled.pump().recv_with(&mut |_| {}));
+    assert_eq!(dialled.pump().lost(), Some(LostCause::OsError(0)));
 }
 
 /// A second listener on an address is the host's refusal, and a dial no listener answers is

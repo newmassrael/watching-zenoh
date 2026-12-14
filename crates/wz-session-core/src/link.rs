@@ -1367,7 +1367,22 @@ pub trait BoxedLinkDriver {
     }
 
     fn open_blocking(&self);
+
+    /// Close the link beside the other links of its session, as the session's machine lets go of it:
+    /// what it holds is written, waiting no
+    /// longer than its close's wait for a stream that takes nothing, its stream ends behind it, and
+    /// its peer's end is not waited for. The thread that closes it reads the session's other links, so
+    /// each of them goes unread for as long as this takes, and the peer may be the one whose silence
+    /// ended the link.
     fn close_blocking(&self);
+
+    /// [`Self::close_blocking`] where no other link is read by the thread that ends this one: the
+    /// link waits, within its linger, for the peer to have every byte and to end its
+    /// own stream. The provided form is a link whose close waits for no peer. A driver that WRAPS
+    /// another must forward this.
+    fn close_lingering(&self) {
+        self.close_blocking();
+    }
 
     /// The largest single frame this link can carry, in bytes — the wz
     /// analogue of zenoh-pico's per-link `zl->_mtu` (set by the link's
@@ -1678,9 +1693,13 @@ pub trait BoxedLinkDriver {
     /// whose storage has no room for it once what it holds is written as far as its wire takes it
     /// writes none: a wire that takes nothing is the unresponsive link upstream writes no Close on
     /// (`io/zenoh-transport/src/unicast/universal/tx.rs` @
-    /// `// Do not enqueue a Close frame on an unresponsive pipeline:`). Upstream's Close leaves behind
-    /// every batch staged before it, the more urgent conduits' too: its transmit pipeline pulls the
-    /// most urgent conduit that holds a batch first, and the Close waits in the least urgent
+    /// `// Do not enqueue a Close frame on an unresponsive pipeline:`). Storage of one record
+    /// (`tx_ring::RING_RECORDS`) has no room behind any frame its wire took part of: where the
+    /// build's sessions tell their end (`close-tells-peers` of the engine), the link's close writes
+    /// the Close once that frame is written, if the wire takes the frame before the close gives up.
+    /// Upstream's Close leaves behind every batch staged before it, the more urgent conduits' too:
+    /// its transmit pipeline pulls the most urgent conduit that holds a batch first, and the Close
+    /// waits in the least urgent
     /// (`io/zenoh-transport/src/common/pipeline.rs` @ `while let Some(prio) = self.status.get_pending() {`).
     /// `at_once` marks a link taken down at once.
     ///

@@ -10,7 +10,8 @@ use wz_session_core::transfer_procedure::{
     Peer, PeerEvent, PeerState, Sending, SendingEvent, SendingState,
 };
 
-use super::{End, Endpoint, Event, Node, Outcome, Owed, Receiver, SendRefused, Slots, Written};
+use super::receiving::offer_of;
+use super::{End, Endpoint, Event, Node, Outcome, Owed, Receiver, SendRefused, Slots};
 use crate::transfer_message::{
     self, Answered, Class, IdCount, Message, Numbers, OfferResult, PieceSize, Role, To,
 };
@@ -66,21 +67,26 @@ pub struct ReceiverSlot {
 
 impl ReceiverSlot {
     /// The class of message it is owed.
+    #[inline]
     fn owed_class(&self) -> Option<Class> {
-        [
-            (Peer::SEND_ABORT, Class::Abort),
-            (Peer::SEND_OFFER, Class::Offer),
-            (Peer::ASK_END, Class::End),
-        ]
-        .into_iter()
-        .find_map(|(duty, class)| self.owed.has(duty).then_some(class))
+        if self.owed.has(Peer::SEND_ABORT) {
+            Some(Class::Abort)
+        } else if self.owed.has(Peer::SEND_OFFER) {
+            Some(Class::Offer)
+        } else if self.owed.has(Peer::ASK_END) {
+            Some(Class::End)
+        } else {
+            None
+        }
     }
 
+    #[inline]
     fn takes_pieces(&self) -> bool {
         self.peer.state() == PeerState::Accepted
     }
 
     /// What the session made of a put to it, at `now_ms`.
+    #[inline]
     fn put(&mut self, outcome: Outcome, now_ms: u64) {
         match outcome {
             Outcome::Later => {
@@ -116,10 +122,35 @@ struct Standing {
     took: usize,
 }
 
+/// Whether the transfer of a receiver in `state` no longer awaits its answer to the offer, nor has
+/// had it.
+const fn has_moved_on(state: PeerState) -> bool {
+    !matches!(
+        state,
+        PeerState::Offering
+            | PeerState::Accepted
+            | PeerState::Releasing
+            | PeerState::Released
+            | PeerState::Sent
+            | PeerState::Unconfirmed
+    )
+}
+
+/// What the pieces of a message come to.
+enum Next {
+    /// One is put, to this receiver or to the key's subscribers.
+    Piece(Option<usize>),
+    /// The receivers left to put the round's piece to came to their end, stalled or gone.
+    RoundOver,
+    /// None is to be put now.
+    Nothing,
+}
+
 impl<'w> Endpoint<'_, 'w> {
     /// Send `whole`, the message its protocol knows by `target` and, where its messages state one,
     /// the instance of it `key` names, to the receivers `to`, and answer the number its events name
     /// it by. The endpoint reads `whole` until [`Event::Over`].
+    #[inline(never)]
     pub fn send(
         &mut self,
         whole: &'w [u8],
@@ -210,6 +241,7 @@ impl<'w> Endpoint<'_, 'w> {
 
     /// Give up the message `handle`, telling its receivers `reason`. `false` when none is called
     /// that or it is over.
+    #[inline(never)]
     pub fn cancel(&mut self, handle: u32, reason: u64) -> bool {
         let called = |slot: &Option<MessageSlot<'_>>| {
             let is = |m: &MessageSlot<'_>| m.handle == handle;
@@ -228,11 +260,7 @@ impl<'w> Endpoint<'_, 'w> {
 
     /// Give up the message at `at`.
     pub(super) fn cancel_at(&mut self, at: usize) {
-        for of in 0..self.receivers.len() {
-            if self.is_of(of, at) {
-                self.drive(of, PeerEvent::MessageCancelled);
-            }
-        }
+        self.drive_all(at, PeerEvent::MessageCancelled);
         self.review(at);
     }
 
@@ -245,17 +273,17 @@ impl<'w> Endpoint<'_, 'w> {
         message.offset = last.saturating_mul(message.piece.get());
         let mut of_message = (0..self.receivers.len()).filter(|of| self.is_of(*of, at));
         let fits = of_message.all(|of| {
-            let said = |class| {
-                let mut numbers = Numbers::NONE;
-                self.plan.class(class).is_none()
-                    || self.say(of, class, &mut numbers).is_some()
-                        && transfer_message::fits(&self.plan, class, &numbers)
-            };
-            let mut numbers = Numbers::NONE;
-            said(Class::Offer)
-                && said(Class::End)
-                && self.say_piece(at, Some(of), &mut numbers).is_some()
-                && transfer_message::fits(&self.plan, Class::Piece, &numbers)
+            [Class::Offer, Class::End, Class::Piece]
+                .iter()
+                .all(|class| {
+                    let mut numbers = Numbers::NONE;
+                    let said = match class {
+                        Class::Piece => self.say_piece(at, Some(of), &mut numbers).is_some(),
+                        _ => self.say(of, *class, &mut numbers).is_some(),
+                    };
+                    self.plan.class(*class).is_none()
+                        || (said && transfer_message::fits(&self.plan, *class, &numbers))
+                })
         });
         if let Some(message) = self.messages.held_mut(at) {
             message.offset = 0;
@@ -264,11 +292,13 @@ impl<'w> Endpoint<'_, 'w> {
     }
 
     /// Whether the receiver at `of` is one of the message at `at`.
+    #[inline]
     fn is_of(&self, of: usize, at: usize) -> bool {
         self.receivers.held(of).is_some_and(|r| r.message == at)
     }
 
     /// The receivers of the message at `at`.
+    #[inline]
     fn receivers_of(&self, at: usize) -> impl Iterator<Item = (usize, &ReceiverSlot)> + '_ {
         let slots = self.receivers.iter().enumerate();
         slots.filter_map(move |(of, slot)| {
@@ -298,7 +328,18 @@ impl<'w> Endpoint<'_, 'w> {
         }
     }
 
+    /// Tell the machine of every receiver of the message at `at` that `event` happened.
+    #[inline(never)]
+    fn drive_all(&mut self, at: usize, event: PeerEvent) {
+        for of in 0..self.receivers.len() {
+            if self.is_of(of, at) {
+                self.drive(of, event);
+            }
+        }
+    }
+
     /// Tell the machine of the receiver at `of` that `event` happened.
+    #[inline(never)]
     fn drive(&mut self, of: usize, event: PeerEvent) {
         let Some(receiver) = self.receivers.held_mut(of) else {
             return;
@@ -316,6 +357,7 @@ impl<'w> Endpoint<'_, 'w> {
     }
 
     /// Bring the message at `at` to where its receivers are.
+    #[inline(never)]
     fn review(&mut self, at: usize) {
         while let Some(event) = self.comes_to(at) {
             let Some(message) = self.messages.held_mut(at) else {
@@ -407,11 +449,7 @@ impl<'w> Endpoint<'_, 'w> {
 
     /// Start the pieces of the message at `at`, for the receivers that took it.
     fn begin_pieces(&mut self, at: usize) {
-        for of in 0..self.receivers.len() {
-            if self.is_of(of, at) {
-                self.drive(of, PeerEvent::TransferMoving);
-            }
-        }
+        self.drive_all(at, PeerEvent::TransferMoving);
         let taken = self.receivers_of(at).filter(|(_, r)| r.takes_pieces());
         let least = taken.filter_map(|(_, r)| r.piece).min();
         let piece = match (self.plan.piece_size, least) {
@@ -435,14 +473,11 @@ impl<'w> Endpoint<'_, 'w> {
             Some(_) => PeerEvent::ReleaseDue,
             None => PeerEvent::ReleaseNone,
         };
-        for of in 0..self.receivers.len() {
-            if self.is_of(of, at) {
-                self.drive(of, event);
-            }
-        }
+        self.drive_all(at, event);
     }
 
     /// The message to say to a receiver next.
+    #[inline]
     pub(super) fn owed_to_receivers(&self) -> Option<Owed> {
         let mut slots = self.receivers.iter().enumerate();
         slots.find_map(|(of, slot)| {
@@ -453,34 +488,57 @@ impl<'w> Endpoint<'_, 'w> {
 
     /// The piece to put next, of the messages in turn; none of one whose next piece goes to a
     /// receiver that waits.
+    #[inline]
     pub(super) fn owed_piece(&mut self) -> Option<Owed> {
-        let count = self.messages.len();
         let to_node = self.plan.class(Class::Piece)?.to == To::Node;
-        for at in (0..count).filter(|_| to_node) {
-            let moving = self
-                .messages
-                .held(at)
-                .is_some_and(|m| m.sending.state() == SendingState::Moving);
-            // A round whose last receivers came to their end, stalled or gone, is over.
-            let takes = self.receivers_of(at).any(|(_, r)| r.takes_pieces());
-            if moving && takes && self.next_receiver(at).is_none() {
-                self.end_round(at);
-                self.review(at);
+        let mut at = self.turn;
+        let mut left = self.messages.len();
+        while left != 0 {
+            if at >= self.messages.len() {
+                at = 0;
+            }
+            match self.next_of(at, to_node) {
+                Next::Piece(to) => return Some(Owed::Piece(at, to)),
+                // The message is looked at again, at its next round or past its pieces.
+                Next::RoundOver => {
+                    self.end_round(at);
+                    continue;
+                }
+                Next::Nothing => {}
+            }
+            at += 1;
+            left -= 1;
+        }
+        None
+    }
+
+    /// What the pieces of the message at `at` come to, put `to_node` or to the key.
+    #[inline]
+    fn next_of(&self, at: usize, to_node: bool) -> Next {
+        let moving = |m: &&MessageSlot<'_>| m.sending.state() == SendingState::Moving;
+        let Some(message) = self.messages.held(at).filter(moving) else {
+            return Next::Nothing;
+        };
+        let mut takes = false;
+        for (of, receiver) in self.receivers_of(at) {
+            if !receiver.takes_pieces() {
+                continue;
+            }
+            takes = true;
+            // To the key, a piece is put once for all of them; to a node, to the first not served.
+            let served = to_node && of < message.cursor;
+            if !served && receiver.waits {
+                return Next::Nothing;
+            }
+            if !served && to_node {
+                return Next::Piece(Some(of));
             }
         }
-        (0..count).map(|n| (self.turn + n) % count).find_map(|at| {
-            let message = self.messages.held(at)?;
-            if message.sending.state() != SendingState::Moving {
-                return None;
-            }
-            let to = match to_node {
-                true => Some(self.next_receiver(at)?),
-                false => None,
-            };
-            let mut takes = self.receivers_of(at).filter(|(_, r)| r.takes_pieces());
-            let waits = takes.any(|(of, r)| r.waits && to.is_none_or(|to| to == of));
-            (!waits).then_some(Owed::Piece(at, to))
-        })
+        match (to_node, takes) {
+            (false, _) => Next::Piece(None),
+            (true, true) => Next::RoundOver,
+            (true, false) => Next::Nothing,
+        }
     }
 
     /// The receiver at `of` may be put to again.
@@ -492,6 +550,7 @@ impl<'w> Endpoint<'_, 'w> {
 
     /// The receiver the next piece of the message at `at` is put to: the first that takes pieces
     /// and has not had it.
+    #[inline]
     fn next_receiver(&self, at: usize) -> Option<usize> {
         let cursor = self.messages.held(at)?.cursor;
         let mut takes = self.receivers_of(at).filter(|(_, r)| r.takes_pieces());
@@ -511,7 +570,7 @@ impl<'w> Endpoint<'_, 'w> {
 
     /// Let `numbers` say what a message of `class` to the receiver at `of` says, and answer its
     /// node.
-    fn say(&self, of: usize, class: Class, numbers: &mut Numbers) -> Option<Node> {
+    pub(super) fn say(&self, of: usize, class: Class, numbers: &mut Numbers) -> Option<Node> {
         let receiver = self.receivers.held(of)?;
         let message = self.messages.held(receiver.message)?;
         let moved = match class {
@@ -528,18 +587,11 @@ impl<'w> Endpoint<'_, 'w> {
         Some(receiver.node)
     }
 
-    /// Write the message of `class` to the receiver at `of`.
-    pub(super) fn write_said(&self, of: usize, class: Class, out: &mut [u8]) -> Option<Written> {
-        let mut numbers = Numbers::NONE;
-        let node = self.say(of, class, &mut numbers)?;
-        let len = transfer_message::write(&self.plan, class, &numbers, out)?;
-        Some((class, Some(node), len))
-    }
-
     /// Let `numbers` say what the next piece of the message at `at` says, and answer its chunk and
     /// the node it is put to, where it is one.
     // The numbers are the caller's: handed back by value, every piece paid for moving them twice.
-    fn say_piece(
+    #[inline]
+    pub(super) fn say_piece(
         &self,
         at: usize,
         to: Option<usize>,
@@ -559,21 +611,6 @@ impl<'w> Endpoint<'_, 'w> {
         Some((chunk, receiver.map(|r| r.node)))
     }
 
-    /// Write the next piece of the message at `at`.
-    pub(super) fn write_piece(
-        &self,
-        at: usize,
-        to: Option<usize>,
-        out: &mut [u8],
-    ) -> Option<Written> {
-        let mut numbers = Numbers::NONE;
-        let (chunk, node) = self.say_piece(at, to, &mut numbers)?;
-        let header = transfer_message::write(&self.plan, Class::Piece, &numbers, out)?;
-        let end = header.checked_add(chunk.len())?;
-        out.get_mut(header..end)?.copy_from_slice(chunk);
-        Some((Class::Piece, node, end))
-    }
-
     /// Whether a message of `class` names its receiver: one that does not is said to all of them.
     fn names_receiver(&self, class: Class) -> bool {
         let named = |row: &transfer_message::ClassPlan<'_>| {
@@ -583,6 +620,7 @@ impl<'w> Endpoint<'_, 'w> {
     }
 
     /// The message of `class` to the receiver at `of` was put.
+    #[inline(never)]
     pub(super) fn said(&mut self, of: usize, class: Class, outcome: Outcome, now_ms: u64) {
         let Some(at) = self.receivers.held(of).map(|r| r.message) else {
             return;
@@ -647,6 +685,7 @@ impl<'w> Endpoint<'_, 'w> {
     }
 
     /// The next piece of the message at `at` was put, to the receiver `to` or to the key.
+    #[inline]
     pub(super) fn piece_put(
         &mut self,
         at: usize,
@@ -680,11 +719,15 @@ impl<'w> Endpoint<'_, 'w> {
         if to.is_none() || self.next_receiver(at).is_none() {
             self.end_round(at);
         }
-        self.review(at);
+        // Of a piece the session took, no receiver comes to anything else.
+        if outcome == Outcome::Unreachable {
+            self.review(at);
+        }
     }
 
     /// Every receiver of the message at `at` that takes pieces has had the one at its offset: the
     /// next starts a round of its own, or the pieces are all sent.
+    #[inline]
     fn end_round(&mut self, at: usize) {
         let Some(message) = self.messages.held_mut(at) else {
             return;
@@ -693,14 +736,21 @@ impl<'w> Endpoint<'_, 'w> {
         message.offset = message.offset.saturating_add(message.piece.get());
         if message.offset >= message.whole.len() {
             message.offset = message.whole.len();
-            if message
-                .sending
-                .drive(SendingEvent::PiecesSent)
-                .has(Sending::BEGIN_RELEASE)
-            {
-                self.begin_release(at);
-            }
+            self.pieces_sent(at);
         }
+    }
+
+    /// Every receiver of the message at `at` has had its last piece.
+    #[inline(never)]
+    fn pieces_sent(&mut self, at: usize) {
+        let Some(message) = self.messages.held_mut(at) else {
+            return;
+        };
+        let asked = message.sending.drive(SendingEvent::PiecesSent);
+        if asked.has(Sending::BEGIN_RELEASE) {
+            self.begin_release(at);
+        }
+        self.review(at);
     }
 
     /// The receiver at `of` has waited long enough for what it waits for, or not.
@@ -789,51 +839,66 @@ impl<'w> Endpoint<'_, 'w> {
         }
     }
 
-    /// A receiver answers an offer.
-    pub(super) fn answered(&mut self, message: &Message<'_>, from: Option<Node>, now_ms: u64) {
-        let result = message.role(Role::Result);
-        let answer = result.and_then(|value| self.plan.result_of(value));
-        let said = self.plan.answered(Class::Answer, result);
-        let accepted = said == Some(Answered::Accepted);
-        let number = message.role(Role::Receiver);
+    /// A receiver answers an offer or an end, or gives a transfer up. `false` when the message is
+    /// of no receiver of a transfer this node sends.
+    pub(super) fn receiver_says(
+        &mut self,
+        message: &Message<'_>,
+        from: Option<Node>,
+        now_ms: u64,
+    ) -> bool {
+        let by = message
+            .role(Role::Receiver)
+            .or(message.role(Role::Initiator));
         let sent = self.sent_as(message);
-        let of = sent.and_then(|at| self.receiver_called(at, number));
-        let Some(receiver) = of.and_then(|of| self.receivers.held_mut(of)) else {
-            // It took a transfer that has moved on without it.
+        let of = sent.and_then(|at| self.receiver_called(at, by));
+        let receiver = of.and_then(|of| Some((of, self.receivers.held_mut(of)?)));
+        let result = message.role(Role::Result);
+        let said = self.plan.answered(message.class, result);
+        let accepted = said == Some(Answered::Accepted);
+        let state = receiver.as_ref().map(|(_, receiver)| receiver.peer.state());
+        // It took a transfer that has moved on without it.
+        if message.class == Class::Answer && state.is_none_or(has_moved_on) {
+            let node = from.or(receiver.map(|(_, receiver)| receiver.node));
             if accepted && (sent.is_some() || message.role(Role::Sender).is_some()) {
-                self.turn_away(message, from, sent.is_some());
+                self.turn_away(message, node, sent.is_some());
             }
-            return;
-        };
-        match receiver.peer.state() {
-            PeerState::Offering => {}
-            PeerState::Accepted
-            | PeerState::Releasing
-            | PeerState::Released
-            | PeerState::Sent
-            | PeerState::Unconfirmed => return,
-            _ => {
-                let node = from.or(Some(receiver.node));
-                if accepted {
-                    self.turn_away(message, node, true);
-                }
-                return;
-            }
+            return true;
         }
-        receiver.result = result;
-        receiver.answer = answer;
-        let at = receiver.message;
-        let event = if accepted {
-            receiver.piece = message.role(Role::PieceBytes).filter(|bytes| *bytes != 0);
-            PeerEvent::AnswerAccepted
-        } else if said == Some(Answered::Busy) && receiver.busy < self.options.busy_retries {
-            receiver.busy += 1;
-            PeerEvent::AnswerBusy
-        } else {
-            PeerEvent::PeerRefused
+        let Some((of, receiver)) = receiver else {
+            return false;
         };
-        let Some(of) = of else {
-            return;
+        let (at, number) = (receiver.message, receiver.number);
+        let node = from.unwrap_or(receiver.node);
+        let event = match (message.class, receiver.peer.state()) {
+            (Class::Answer, PeerState::Offering) => {
+                receiver.result = result;
+                receiver.answer = result.and_then(|value| self.plan.result_of(value));
+                if accepted {
+                    receiver.piece = message.role(Role::PieceBytes).filter(|bytes| *bytes != 0);
+                    PeerEvent::AnswerAccepted
+                } else if said == Some(Answered::Busy) && receiver.busy < self.options.busy_retries
+                {
+                    receiver.busy += 1;
+                    PeerEvent::AnswerBusy
+                } else {
+                    PeerEvent::PeerRefused
+                }
+            }
+            (Class::EndAnswer, PeerState::Releasing) => {
+                receiver.result = result.or(receiver.result);
+                match accepted {
+                    true => PeerEvent::EndConfirmed,
+                    false => PeerEvent::PeerRefused,
+                }
+            }
+            (Class::Abort, _) => {
+                if !receiver.peer.is_over() {
+                    receiver.result = message.role(Role::Reason).or(receiver.result);
+                }
+                PeerEvent::PeerAborted
+            }
+            _ => return true,
         };
         self.drive(of, event);
         if event == PeerEvent::AnswerBusy {
@@ -844,7 +909,12 @@ impl<'w> Endpoint<'_, 'w> {
                 receiver.due = Some(now_ms.saturating_add(wait));
             }
         }
+        if event == PeerEvent::PeerAborted {
+            let result = self.plan.result(OfferResult::Accepted).unwrap_or(0);
+            self.say_as_sender(message, Class::AbortAnswer, number, Some(node), result);
+        }
         self.review(at);
+        true
     }
 
     /// Tell a receiver that took a transfer which no longer awaits it that it is given up, unless
@@ -869,13 +939,9 @@ impl<'w> Endpoint<'_, 'w> {
         node: Option<Node>,
         result: u64,
     ) {
-        let mut numbers = Numbers::NONE;
-        for role in [Role::Id, Role::Target, Role::Key] {
-            numbers.set(role, message.numbers.or_zero(role));
-        }
+        let mut numbers = self.answer(&offer_of(message), result, None);
         numbers.set(Role::Sender, self.options.me);
         numbers.set(Role::Receiver, receiver);
-        numbers.set(Role::Result, result);
         self.reply(class, node, numbers);
     }
 
@@ -889,85 +955,54 @@ impl<'w> Endpoint<'_, 'w> {
         self.say_as_sender(message, Class::AbortAnswer, by.unwrap_or(0), from, result);
     }
 
-    /// A receiver says whether it has the message.
-    pub(super) fn ended(&mut self, message: &Message<'_>) {
-        let Some(at) = self.sent_as(message) else {
-            return;
-        };
-        let Some(of) = self.receiver_called(at, message.role(Role::Receiver)) else {
-            return;
-        };
-        let result = message.role(Role::Result);
-        let event = match self.plan.answered(Class::EndAnswer, result) {
-            Some(Answered::Accepted) => PeerEvent::EndConfirmed,
-            _ => PeerEvent::PeerRefused,
-        };
-        let Some(receiver) = self.receivers.held_mut(of) else {
-            return;
-        };
-        if receiver.peer.state() != PeerState::Releasing {
-            return;
-        }
-        receiver.result = result.or(receiver.result);
-        self.drive(of, event);
-        self.review(at);
-    }
-
-    /// A receiver gives a transfer up. `false` when it is none this node sends.
-    pub(super) fn receiver_aborted(&mut self, message: &Message<'_>, from: Option<Node>) -> bool {
-        let Some(at) = self.sent_as(message) else {
-            return false;
-        };
-        let by = message
-            .role(Role::Receiver)
-            .or(message.role(Role::Initiator));
-        let Some(of) = self.receiver_called(at, by) else {
-            return false;
-        };
-        let reason = message.role(Role::Reason);
-        let Some(receiver) = self.receivers.held_mut(of) else {
-            return false;
-        };
-        let (number, node) = (receiver.number, from.unwrap_or(receiver.node));
-        if !receiver.peer.is_over() {
-            receiver.result = reason.or(receiver.result);
-        }
-        self.drive(of, PeerEvent::PeerAborted);
-        let result = self.plan.result(OfferResult::Accepted).unwrap_or(0);
-        self.say_as_sender(message, Class::AbortAnswer, number, Some(node), result);
-        self.review(at);
-        true
-    }
-
     /// What came of a message sent, that the program was not told.
+    #[inline]
     pub(super) fn message_event(&mut self) -> Option<Event> {
-        let confirms = self.plan.class(Class::EndAnswer).is_some();
-        for slot in self.receivers.iter_mut().flatten() {
-            let Some(end) = End::of(slot.peer.state()).filter(|_| !slot.told) else {
-                continue;
-            };
-            let end = match end {
-                End::Unconfirmed if !confirms => End::Sent,
-                end => end,
-            };
-            let message = self.messages.held(slot.message)?.handle;
-            slot.told = true;
-            return Some(Event::ReceiverEnded {
-                message,
-                receiver: slot.number,
-                end,
-                result: slot.result,
-                answer: slot.answer,
-            });
+        let ended = |slot: &Option<ReceiverSlot>| {
+            slot.as_ref().is_some_and(|r| !r.told && r.peer.is_over())
+        };
+        if let Some(of) = self.receivers.iter().position(ended) {
+            return self.receiver_event(of);
         }
+        let over = |slot: &Option<MessageSlot<'_>>| {
+            slot.as_ref()
+                .is_some_and(|m| m.sending.state() == SendingState::Over)
+        };
+        match self.messages.iter().any(over) {
+            true => self.over_event(),
+            false => None,
+        }
+    }
+
+    /// How the receiver at `of`, which has come to its end, came out.
+    #[inline(never)]
+    fn receiver_event(&mut self, of: usize) -> Option<Event> {
+        let confirms = self.plan.class(Class::EndAnswer).is_some();
+        let slot = self.receivers.held_mut(of)?;
+        let end = match End::of(slot.peer.state())? {
+            End::Unconfirmed if !confirms => End::Sent,
+            end => end,
+        };
+        let message = self.messages.held(slot.message)?.handle;
+        slot.told = true;
+        Some(Event::ReceiverEnded {
+            message,
+            receiver: slot.number,
+            end,
+            result: slot.result,
+            answer: slot.answer,
+        })
+    }
+
+    /// The first message that is over, and of whose receivers none is owed a last word.
+    #[inline(never)]
+    fn over_event(&mut self) -> Option<Event> {
         let at = (0..self.messages.len()).find(|at| {
-            let over = self
-                .messages
-                .held(*at)
-                .is_some_and(|m| m.sending.state() == SendingState::Over);
-            over && self
-                .receivers_of(*at)
-                .all(|(_, r)| r.owed_class().is_none())
+            let message = self.messages.held(*at);
+            message.is_some_and(|m| m.sending.state() == SendingState::Over)
+                && self
+                    .receivers_of(*at)
+                    .all(|(_, r)| r.owed_class().is_none())
         })?;
         let message = self.messages.held(at)?.handle;
         self.forget(at);

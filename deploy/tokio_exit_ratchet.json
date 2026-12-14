@@ -3,18 +3,12 @@
   "schema": "wz-tokio-exit-ratchet/1",
   "dependents": {
     "wz-capi-core": {
-      "wz-capi-c": [
-        "normal"
-      ],
       "zenoh": [
         "normal"
       ]
     },
     "wz-runtime-tokio": {
       "wz": [
-        "normal"
-      ],
-      "wz-capi-c": [
         "normal"
       ],
       "wz-capi-core": [
@@ -37,55 +31,8 @@
       "forward": []
     },
     "wz-capi-c": {
-      "activate": [
-        "default",
-        "engine-tokio"
-      ],
-      "forward": [
-        "accept-pending-close",
-        "access-acl-multicast",
-        "advanced",
-        "auth_pubkey",
-        "auth_usrpwd",
-        "clock-source",
-        "event-ring",
-        "gossip",
-        "group",
-        "identity-make",
-        "interceptors",
-        "interest-answer",
-        "interest-future",
-        "link-admission",
-        "link-udp",
-        "listen-in-background",
-        "liveliness",
-        "liveliness-get",
-        "local-queryable",
-        "multicast-transport",
-        "peer",
-        "query",
-        "queryable",
-        "resource-snapshot",
-        "router-node",
-        "scout",
-        "serialize-quota",
-        "shared-key-ids",
-        "stats",
-        "switch-doors",
-        "time-base",
-        "timestamping",
-        "transport_compression",
-        "transport_multilink",
-        "transport_quic",
-        "transport_quic_datagram",
-        "transport_serial",
-        "transport_tls",
-        "transport_unixpipe",
-        "transport_unixsock-stream",
-        "transport_vsock",
-        "transport_ws",
-        "zenoh-c-shared-memory"
-      ]
+      "activate": [],
+      "forward": []
     },
     "zenoh": {
       "activate": [

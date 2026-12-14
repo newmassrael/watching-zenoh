@@ -762,6 +762,25 @@ ROUTER_NODE = r"drive::router_node::"
 # cooperative build without the feature does not instantiate. The witness names the cooperative
 # face as its first argument, so the tokio engine's router, the same type over its own face, is not.
 COOP_ROUTER = r"\bwz_router_core::router_forward::FaceRouter<wz_capi_coop::engine::router_role::CoopFace<"
+# Forbidden patterns whose last control was a case on the tokio engine, each with why: the
+# router's swap (docs/design/t5-router-on-coop.md, R11) moved the last of them, capic-router-node,
+# capic-default and capic-default-ext, onto the cooperative engine, so no case can link what
+# these name and none is their control. Each stays forbidden, the guard that turns red if what it
+# names comes back into an image, and keeps its example (`v0_names`), so a pattern no symbol could
+# match is still found. A pattern leaves this table in the commit that makes a case its control.
+CONTROL_LEFT: dict[str, str] = {
+    TOKIO_ENGINE: "the tokio engine's own crates",
+    ROUTER_NODE: "the tokio engine's router node behind a session handle",
+    ACCEPT: "the tokio engine's accept loop",
+    RESPONDER: "the tokio engine's answer to Scouts",
+    SCOUTING: "the tokio engine's scouting",
+    GOSSIP: "the tokio engine's gossip plane",
+    MULTICAST: "the tokio engine's multicast transport",
+    KECCAK: "zenoh's derivation of the initial sequence number, which the tokio engine linked",
+    LOG_FACADE: "the `log` facade of the tokio engine's runtime",
+    STD_RUNTIME: "`std`'s backtrace runtime, which the tokio engine's image linked",
+    HEAP_ABORT: "`std`'s allocator abort, which the tokio engine's image linked",
+}
 # The sans-I/O gossip core both engines run (`wz-router-core`'s `gossip`), held as its table over
 # a store of rows (`gossip::rows::GossipTable`, 708f21c070), which a build with `gossip` holds and
 # one without it does not link.
@@ -1562,7 +1581,7 @@ CASES: tuple[Case, ...] = (
          # 2026-11-21 -- the fifth PoC set, as pico-client-coop's note says: +8,788 on one host.
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,195,275 hosted, +9,544 on one machine.
-         "os-host,link-udp,link-tcp,peer", 1_208_400,
+         "os-host,link-udp,link-tcp,peer,scout", 1_208_400,
          # The listening role without `accept-cookie`, as the zenoh-pico preset's peer listens:
          # each accept held with an empty cookie, so no cookie codec and no MAC is linked.
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
@@ -1645,7 +1664,7 @@ CASES: tuple[Case, ...] = (
     # one machine.
     # 2026-11-23 -- one session drive, dial and open for every caller, as pico-client's note of
     # this day says: -28,336 on one machine; the budget moves by it and keeps its headroom.
-    Case("pico-peer", "wz-capi-pico", "libwz_capi_pico.so", PICO_BASE + ",link-tcp,peer", 3_218_864,
+    Case("pico-peer", "wz-capi-pico", "libwz_capi_pico.so", PICO_BASE + ",link-tcp,peer,scout", 3_218_864,
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 3,241,530 hosted, +2,124 on one machine.
          # 2026-11-25 -- the crate's default and the pico base name the cooperative engine (P1 of
@@ -1657,7 +1676,7 @@ CASES: tuple[Case, ...] = (
                  *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN),
          **NOSTD_FORM,
-         note="peer implies scout and with it the UDP group"),
+         note="the peer, with the scout zenoh-pico's own build has beside it"),
     # The crate's default: zenoh-pico's own default build and nothing beyond it (owner, 2026-12-07;
     # `wz_config.default_build_findings` holds the manifest to it), so the case is that bundle
     # like for like and is held to WIN as the client and peer cases are.
@@ -1813,7 +1832,12 @@ CASES: tuple[Case, ...] = (
     # receive lane on a queue of the SCE document, the send gate's atomics and the dial of the
     # tcp and tls links begun without waiting. Not taken apart by symbol. Chosen with those
     # changes; the budget is that reading.
-    Case("capic-router-node", "wz-capi-c", "libwz_capi_c.so", "engine-tokio,router-node", 6_404_412,
+    # 2026-12-12 -- the router's swap (docs/design/t5-router-on-coop.md, R11) moved the case onto
+    # the cooperative engine, the build that stood beside it as capic-router-node-coop: the session
+    # itself routes between its faces. The budget stays the tokio engine's last reading, a ceiling
+    # and not a reading, until the first reading on the cooperative engine sets it.
+    Case("capic-router-node", "wz-capi-c", "libwz_capi_c.so",
+         "os-host,router-node,peer-scouting", 6_404_412,
          # 2026-11-22, alias -- an aliased Put fanned out to clients is encoded once and its key re-
          # written per face in place (`LeafPush`, `docs/router-fanout-cost.md` row 6): 6,449,020 on
          # the fleet (+1,432 over the budget, router builds only; the pico and MCU cases held at main's).
@@ -1838,28 +1862,15 @@ CASES: tuple[Case, ...] = (
          # (`crates/wz-runtime-tokio/tests/router_hot_path_cost.rs`); the budget moves by that
          # growth and keeps its headroom.
          # What the declaration says the capability implies (`deploy/wz-config.toml`): the peer
-         # role and the scouting and UDP link under it, and the multicast transport.
-         # The tokio engine's own marks, which capic-client required while a client ran on that engine:
-         # zenoh's derivation of the initial sequence number, the runtime's `log` facade, and `std`'s
-         # runtime and allocator abort. It is the control of each until the router's swap.
-         require=(ROUTER_NODE, ACCEPT, RESPONDER, SCOUTING, UDP, MULTICAST, TOKIO_ENGINE, KECCAK,
-                  LOG_FACADE, STD_RUNTIME, HEAP_ABORT),
-         note="router-node: the C ABI that opens a router, and a peer or client that keeps its "
-              "south apart, as the router data plane"),
-    # The same capability on the cooperative engine (docs/design/t5-router-on-coop.md, R8d): the
-    # session itself routes between its faces, the twin that stands beside capic-router-node in the
-    # router's swap (`deploy/engine_swap_perf.json`) until the swap's cells move the default. Not
-    # read yet: its budget is capic-router-node's, as a ceiling and not a reading, since the node
-    # on the cooperative engine is to replace the tokio engine's and must not be larger than it.
-    # The first reading sets the budget it grows from.
-    Case("capic-router-node-coop", "wz-capi-c", "libwz_capi_c.so", "os-host,router-node",
-         6_404_412,
+         # role and the scouting and UDP link under it, timestamps and the multicast transport.
          forbid=(TOKIO_ENGINE, ROUTER_NODE, *COOP_REMOVED),
-         require=(COOP_ENGINE, COOP_ROUTER),
-         note="router-node on the cooperative engine: the C ABI that opens a router as a session "
-              "of the engine its program steps, its budget capic-router-node's until read"),
+         require=(COOP_ENGINE, COOP_ROUTER, COOP_SCOUT, COOP_LISTEN, UDP),
+         note="router-node: the C ABI that opens a router as a session of the engine its program "
+              "steps, and a peer or client that keeps its south apart, as the router data plane"),
     # The crate's default: zenoh-c's own default build and nothing beyond it (owner, 2026-12-07;
-    # `wz_config.default_build_findings` holds the manifest to it), on the tokio engine.
+    # `wz_config.default_build_findings` holds the manifest to it), on the cooperative engine since
+    # the router's swap (docs/design/t5-router-on-coop.md, R11). The budget stays the tokio
+    # engine's reading, a ceiling, until the first reading on the cooperative engine sets it.
     Case("capic-default", "wz-capi-c", "libwz_capi_c.so", None,
          # 2026-12-08 -- set from its first reading at `79fcd320b2` (GNU ld 2.42), 10,469,152,
          # by `budget_for`; hosted run of `e940ec1b2a` read 10,463,780.
@@ -1867,9 +1878,10 @@ CASES: tuple[Case, ...] = (
          # No extension of wz's is on: no door that judges a configuration (`config-verdict`), and
          # no advanced plane, which zenoh-c's own default build leaves off, so neither side's arms
          # of its rules nor the subscriber's job from its declaration is linked.
-         forbid=(PICO_ADV_ARMS, ADVANCED, ZENOH_ADV_ARMS, PERIODIC_AT_DECLARE, CONFIG_VERDICT),
-         require=(ROUTER_NODE, ACCEPT, RESPONDER, SCOUTING, GOSSIP, UDP, CLOCK, MULTICAST,
-                  ACCEPT_HANDSHAKE, COOKIE_MAC),
+         forbid=(PICO_ADV_ARMS, ADVANCED, ZENOH_ADV_ARMS, PERIODIC_AT_DECLARE, CONFIG_VERDICT,
+                 TOKIO_ENGINE, ROUTER_NODE, *COOP_REMOVED),
+         require=(COOP_ENGINE, COOP_ROUTER, COOP_SCOUT, COOP_LISTEN, GOSSIP_CORE, COOP_GROUP, UDP,
+                  CLOCK, ACCEPT_HANDSHAKE, COOKIE_MAC),
          # 714 exports: the config surface (`wz_capi_c_config_honoured_count`,
          # `wz_capi_c_config_honoured`, `wz_capi_c_config_disposition`) is behind the default-off
          # `config-surface` (a break), 717 before; the layout report (`wz_capi_c_layout`,
@@ -2019,9 +2031,9 @@ CASES: tuple[Case, ...] = (
          11_336_200,
          # zenoh's arms of the advanced rules and none of zenoh-pico's: the door hands zenoh's.
          # The subscriber's one job from its declaration, which this build hands.
-         forbid=(PICO_ADV_ARMS,),
-         require=(ROUTER_NODE, ACCEPT, RESPONDER, SCOUTING, GOSSIP, UDP, CLOCK, ADVANCED,
-                  MULTICAST, ACCEPT_HANDSHAKE, COOKIE_MAC, CONFIG_VERDICT, ZENOH_ADV_ARMS,
+         forbid=(PICO_ADV_ARMS, TOKIO_ENGINE, ROUTER_NODE, *COOP_REMOVED),
+         require=(COOP_ENGINE, COOP_ROUTER, COOP_SCOUT, COOP_LISTEN, GOSSIP_CORE, COOP_GROUP, UDP,
+                  CLOCK, ADVANCED, ACCEPT_HANDSHAKE, COOKIE_MAC, CONFIG_VERDICT, ZENOH_ADV_ARMS,
                   PERIODIC_AT_DECLARE),
          exports=833,
          note="833 exports with the config surface's three doors behind the default-off "
@@ -2068,10 +2080,9 @@ CASES: tuple[Case, ...] = (
               "one commit: the budget moves to the hosted reading of `d46109c70a` and 3,500, "
               "rounded up to the hundred"),
     # The zenoh-c ABI's cases without the router node, on the cooperative engine
-    # (docs/design/tokio-engine-exit.md, T6): `deploy/wz-config.toml`'s `[engine]` gives every
-    # build without `router-node` `os-host`, and the tokio engine refuses such a build
-    # (`src/lib.rs`). Each stood beside its tokio partner, under the name with `-coop`, until the
-    # client and peer swap moved them (`deploy/engine_swap_perf.json`). Each budget is what its
+    # (docs/design/tokio-engine-exit.md, T6), the zenoh-c ABI's one engine since the router's swap.
+    # Each stood beside its tokio partner, under the name with `-coop`, until the client and peer
+    # swap moved them (`deploy/engine_swap_perf.json`). Each budget is what its
     # first reading set (`budget_for`), read on one build host on 2026-12-06: capic-client
     # 1,422,561, capic-client-small 1,297,430, capic-scout 1,477,889, capic-peer 1,646,023 and
     # capic-default-lean 5,936,993.
@@ -2097,12 +2108,12 @@ CASES: tuple[Case, ...] = (
          forbid=(TOKIO_ENGINE, ROUTER_NODE, COOP_LISTEN, ADVANCED, *COOP_REMOVED),
          require=(COOP_ENGINE, COOP_SCOUT),
          note="the scouting client of the C ABI on the cooperative engine"),
-    Case("capic-peer", "wz-capi-c", "libwz_capi_c.so", "os-host,peer", 1_730_300,
+    Case("capic-peer", "wz-capi-c", "libwz_capi_c.so", "os-host,peer-scouting", 1_730_300,
          forbid=(TOKIO_ENGINE, ROUTER_NODE, ADVANCED, GOSSIP_CORE, COOP_GROUP, *COOP_REMOVED),
          require=(COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, UDP),
-         note="the peer of the C ABI on the cooperative engine"),
+         note="the peer of the C ABI on the cooperative engine, scouting as zenoh's does"),
     Case("capic-default-lean", "wz-capi-c", "libwz_capi_c.so",
-         "os-host,link-udp,timestamping,peer,scout,query,queryable,liveliness,liveliness-get,advanced,"
+         "os-host,link-udp,timestamping,peer,scout,peer-scouting,query,queryable,liveliness,liveliness-get,advanced,"
          "group,gossip,transport_tls,transport_quic,transport_quic_datagram,transport_ws,"
          "transport_unixsock-stream,transport_multilink,auth_pubkey,e2e-sender,config-verdict,"
          "transport_compression,auth_usrpwd,interceptors,multicast-transport",
@@ -4724,10 +4735,13 @@ def cmd_selftest() -> int:
     required = {p for c in CASES for p in c.require}
     forbidden = {p for c in CASES for p in c.forbid}
     expect("every forbidden pattern is required of a build that has the plane, names why "
-           "its control is not yet in the table, or was removed from the source",
-           forbidden <= required | set(CONTROL_PENDING) | set(REMOVED))
+           "its control is not yet in the table or left it, or was removed from the source",
+           forbidden <= required | set(CONTROL_PENDING) | set(CONTROL_LEFT) | set(REMOVED))
     expect("a pattern whose control is in the table no longer waits for one",
            not (set(CONTROL_PENDING) & required))
+    expect("a pattern whose control left is required of no case and forbidden by one",
+           not (set(CONTROL_LEFT) & (required | set(CONTROL_PENDING) | set(REMOVED)))
+           and set(CONTROL_LEFT) <= forbidden)
     # A name removed from the source has no control: it is forbidden in every build of the engine
     # it was removed from, the case its step was counted in among them, and required of none.
     by_id = {c.id: c for c in CASES}
@@ -4865,7 +4879,8 @@ def cmd_selftest() -> int:
            not [s for _, s in v0_names if "<impl " in s or LEGACY_HASH.search(s)])
     expect("a patterned plane's own symbol matches its pattern",
            not [s for p, s in v0_names if not re.search(p, s)])
-    named = ({p for c in CASES for p in (*c.forbid, *c.require)} | set(REMOVED) | set(CONTROL_PENDING))
+    named = ({p for c in CASES for p in (*c.forbid, *c.require)} | set(REMOVED) | set(CONTROL_PENDING)
+             | set(CONTROL_LEFT))
     expect("every symbol pattern matches a v0 example of its own",
            not [p for p in named if not any(q == p and re.search(p, s) for q, s in v0_names)])
     expect("a removed name matches neither the body that replaced it nor a namesake",
@@ -5101,15 +5116,16 @@ def cmd_selftest() -> int:
            and stated_digest(by_id["capic-client"], case_features(by_id["capic-client"]), {})
            != stated_digest(by_id["pico-client"], case_features(by_id["pico-client"]), {}))
     coop_client = case_features(by_id["capic-client"])
-    expect("a zenoh-c case on the cooperative engine is stated with the zenoh preset's limits its "
-           "session core is built with, and one on the tokio engine without them",
+    expect("a zenoh-c case is stated with the zenoh preset's limits its session core is built with, "
+           "the router's among them, and a pico case without them",
            core_statement(by_id["capic-client"], coop_client)
            == {wz_config.ZENOH_LIMITS_STATED_BY: "1"}
            and stated_digest(by_id["capic-client"], coop_client, {})
            == wz_config.env_statement(wz_config.load_decl(), "c", sorted(coop_client),
                                       {wz_config.ZENOH_LIMITS_STATED_BY: "1"}, {})["digest"]
            and core_statement(by_id["capic-router-node"],
-                              case_features(by_id["capic-router-node"])) == {}
+                              case_features(by_id["capic-router-node"]))
+           == {wz_config.ZENOH_LIMITS_STATED_BY: "1"}
            and core_statement(by_id["pico-client-coop-nostd"],
                               case_features(by_id["pico-client-coop-nostd"])) == {})
     nostd_case = by_id["pico-client-coop-nostd"]

@@ -1706,28 +1706,33 @@ def isolated_files() -> set[str]:
     return ISOLATED_FILES | {n for n in os.environ.get("Z8_ISOLATE", "").split(",") if n}
 
 
+def listed_tests(base: list[str], cwd: pathlib.Path, env: dict[str, str] | None) -> str:
+    """What the test program of `base` lists: a `<test>: test` line for each test."""
+    return subprocess.run(
+        [*base, "--", "--list", "--format", "terse"], cwd=cwd, env=env, capture_output=True, text=True
+    ).stdout
+
+
 def isolated_run(
-    base: list[str], cwd: pathlib.Path, log: pathlib.Path, bound: int, env: dict[str, str] | None = None,
-    runner: Callable[..., int | None] = run,
+    base: list[str], cwd: pathlib.Path, log: pathlib.Path, bound: int, env: dict[str, str] | None,
+    listing: str, runner: Callable[..., int | None], now: Callable[[], float],
 ) -> int | None:
-    """Run each test of a file in its own process; the logs are joined, the status is the worst.
+    """Run each test `listing` names (`listed_tests`) in its own process by `runner` (`run`); the logs
+    are joined, the status is the worst. `now` is the clock in seconds the bound is read on.
 
     `bound` is for the whole file. `None` when it ran out. A test past `TEST_BOUND_S` is written as a
     failure, in the words the harness of a file writes one, and the file goes on."""
-    listing = subprocess.run(
-        [*base, "--", "--list", "--format", "terse"], cwd=cwd, env=env, capture_output=True, text=True
-    )
-    tests = re.findall(r"^(\S+): test$", listing.stdout, re.M)
+    tests = re.findall(r"^(\S+): test$", listing, re.M)
     # A flake is measured by running the same tests again and again: `Z8_ONLY` keeps the tests
     # whose name contains it (one scenario module, say `scenario7::`), `Z8_REPEAT` runs each that
     # many times. Both default to the whole file once, which is what the table of outcomes reads.
     only = os.environ.get("Z8_ONLY", "")
     tests = [t for t in tests if only in t] * int(os.environ.get("Z8_REPEAT", "1"))
-    deadline = time.monotonic() + bound
+    deadline = now() + bound
     status: int | None = 0
     with log.open("w", encoding="utf-8") as fh:
         for test in tests:
-            left = int(deadline - time.monotonic())
+            left = int(deadline - now())
             if left <= 0:
                 return None
             bounded = min(left, TEST_BOUND_S)
@@ -1877,7 +1882,7 @@ def measure_row(name: str, build: Build, report: pathlib.Path) -> str:
     if rc != 0:
         return f"{name}\tno-compile\t{' | '.join(first_errors(clog))}"
     if name in isolated_files():
-        rc = isolated_run(base, cwd, rlog, run_bound(name), env)
+        rc = isolated_run(base, cwd, rlog, run_bound(name), env, listed_tests(base, cwd, env), run, time.monotonic)
     else:
         rc = run([*base, "--", "--test-threads=1"], cwd, rlog, run_bound(name), env)
         for test, wrote in failure_texts(rlog.read_text(encoding="utf-8", errors="replace")):
@@ -2004,11 +2009,13 @@ def selftest_one_hung_test() -> None:
     and the tests behind it are judged. Turned red by a file that stops at the test that hung, or by
     a hung test that leaves no failure in the counts."""
     ran: list[tuple[str, int]] = []
+    clock = [0.0]
 
     def runner(cmd: list[str], _cwd: pathlib.Path, log: pathlib.Path, bound: int, _env: object) -> int | None:
         test = cmd[cmd.index("--exact") + 1]
         ran.append((test, bound))
         if test == "m::hangs":
+            clock[0] += bound
             log.write_text("running 1 test\ntest m::hangs ... waiting\n", encoding="utf-8")
             return None
         log.write_text(f"running 1 test\ntest {test} ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored\n",
@@ -2017,12 +2024,15 @@ def selftest_one_hung_test() -> None:
 
     with tempfile.TemporaryDirectory() as made:
         here = pathlib.Path(made)
-        listing = here / "listing.py"
-        listing.write_text('print("m::first: test\\nm::hangs: test\\nm::last: test")\n', encoding="utf-8")
+        listing = "m::first: test\nm::hangs: test\nm::last: test\n"
         log = here / "file.run.log"
-        base = [sys.executable, str(listing)]
+        base = ["cargo", "test"]
+
+        def isolated(bound: int) -> int | None:
+            return isolated_run(base, here, log, bound, None, listing, runner, lambda: clock[0])
+
         with contextlib.redirect_stdout(io.StringIO()) as told:
-            status = isolated_run(base, here, log, 10 * TEST_BOUND_S, None, runner)
+            status = isolated(10 * TEST_BOUND_S)
         text = log.read_text(encoding="utf-8")
         assert [t for t, _ in ran] == ["m::first", "m::hangs", "m::last"], ran
         assert all(bound <= TEST_BOUND_S for _, bound in ran), ran
@@ -2031,11 +2041,11 @@ def selftest_one_hung_test() -> None:
         assert "failed run of m::hangs" in told.getvalue(), told.getvalue()
         # The bound of the whole file still ends it: a test cut by what is left of that is no verdict.
         with contextlib.redirect_stdout(io.StringIO()):
-            assert isolated_run(base, here, log, 5, None, runner) is None
+            assert isolated(5) is None
     whole = ("running 2 tests\ntest a ... FAILED\n\nfailures:\n\n---- a stdout ----\n"
-             "thread 'a' panicked at x.rs:1:2:\nboom\n\n---- b stdout ----\nsaid\n\n"
+             "thread 'a' panicked at src/x.rs:1:2:\nboom\n\n---- b stdout ----\nsaid\n\n"
              "failures:\n    a\n    b\n\ntest result: FAILED. 0 passed; 2 failed; 0 ignored\n")
-    assert failure_texts(whole) == [("a", "thread 'a' panicked at x.rs:1:2:\nboom"), ("b", "said")], failure_texts(whole)
+    assert failure_texts(whole) == [("a", "thread 'a' panicked at src/x.rs:1:2:\nboom"), ("b", "said")], failure_texts(whole)
     assert failure_texts("test result: ok. 1 passed; 0 failed; 0 ignored\n") == []
 
 

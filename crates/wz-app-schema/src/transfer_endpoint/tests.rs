@@ -138,10 +138,15 @@ fn endpoint(
     let storage = Storage {
         messages: (0..messages).map(|_| None).collect::<Vec<_>>().leak(),
         receivers: (0..messages * 4).map(|_| None).collect::<Vec<_>>().leak(),
-        places: (0..places).map(|_| None).collect::<Vec<_>>().leak(),
+        places: no_places(places).leak(),
         room: vec![0; places * place_bytes].leak(),
     };
     Endpoint::new(plan, options, storage).expect("an endpoint")
+}
+
+/// `count` places of no transfer.
+fn no_places(count: usize) -> Vec<PlaceSlot> {
+    (0..count).map(|_| PlaceSlot::default()).collect()
 }
 
 /// What the endpoints of a test are made with: each the first of its node, whose ids no former
@@ -1602,8 +1607,27 @@ fn sample_bytes(
 fn an_endpoint_is_made_in_place_only_of_what_was_judged_fit() {
     let mut messages: Vec<Option<MessageSlot<'_>>> = (0..1).map(|_| None).collect();
     let mut receivers: Vec<Option<ReceiverSlot>> = (0..4).map(|_| None).collect();
-    let mut places: Vec<Option<PlaceSlot>> = (0..2).map(|_| None).collect();
+    let mut places = no_places(2);
     let mut room = vec![0u8; 64];
+    // What an endpoint before these left in a place shows who lays the places out.
+    let waiting = |places: &[PlaceSlot]| places.iter().filter_map(PlaceSlot::due_ms).count();
+    let storage = Storage {
+        messages: &mut messages,
+        receivers: &mut receivers,
+        places: &mut places,
+        room: &mut room,
+    };
+    let decides = Options {
+        decides: true,
+        ..options(2)
+    };
+    let mut former = Endpoint::new(plan(ASKED), decides, storage).expect("fit");
+    let said = offered(&former.plan, 1);
+    let channel = former.plan.class(Class::Offer).expect("an offer").channel;
+    former
+        .receive(usize::from(channel), &said, Some(node(1)), 0)
+        .expect("an offer");
+    assert_eq!(waiting(&places), 1);
     let stalled = Options {
         stall_ms: 0,
         ..options(1)
@@ -1616,10 +1640,7 @@ fn an_endpoint_is_made_in_place_only_of_what_was_judged_fit() {
     };
     let refused = Endpoint::fit(plan(ASKED), stalled, storage).err();
     assert_eq!(refused, Some(NewRefused::StallMs));
-    assert!(
-        places.iter().all(Option::is_none),
-        "a refusal writes nothing"
-    );
+    assert_eq!(waiting(&places), 1, "a refusal writes nothing");
     let storage = Storage {
         messages: &mut messages,
         receivers: &mut receivers,
@@ -1632,10 +1653,7 @@ fn an_endpoint_is_made_in_place_only_of_what_was_judged_fit() {
     let by_value = endpoint(plan(ASKED), options(1), 1, (2, 32));
     assert_eq!(made.sample_bytes(), by_value.sample_bytes());
     assert_eq!(made.place_bytes, 32);
-    assert!(
-        places.iter().all(Option::is_some),
-        "the places are laid out"
-    );
+    assert_eq!(waiting(&places), 0, "the places are laid out");
 }
 
 #[test]
@@ -2423,7 +2441,7 @@ fn a_time_to_judge_of_none_is_refused() {
         let storage = Storage {
             messages: &mut [],
             receivers: &mut [],
-            places: vec![None].leak(),
+            places: no_places(1).leak(),
             room: vec![0; 200].leak(),
         };
         Endpoint::new(plan, options, storage).err()
@@ -2449,7 +2467,7 @@ fn a_sender_that_asks_past_the_lease_is_refused() {
         let storage = Storage {
             messages: &mut [],
             receivers: &mut [],
-            places: vec![None].leak(),
+            places: no_places(1).leak(),
             room: vec![0; 200].leak(),
         };
         Endpoint::new(plan, options, storage).err()
@@ -2478,7 +2496,7 @@ fn a_time_to_judge_past_the_lease_is_refused() {
         let storage = Storage {
             messages: &mut [],
             receivers: &mut [],
-            places: vec![None].leak(),
+            places: no_places(1).leak(),
             room: vec![0; 200].leak(),
         };
         Endpoint::new(plan, options, storage).err()
@@ -2777,7 +2795,7 @@ fn a_time_to_judge_a_message_of_none_is_refused() {
         let storage = Storage {
             messages: &mut [],
             receivers: &mut [],
-            places: vec![None].leak(),
+            places: no_places(1).leak(),
             room: vec![0; 200].leak(),
         };
         Endpoint::new(plan, options, storage).err()
@@ -2801,4 +2819,31 @@ fn a_place_past_the_table_reads_as_an_empty_one() {
     }
     assert_eq!(table, [Some(7), None, Some(10)]);
     assert_eq!(table.held_mut(usize::MAX), None);
+}
+
+/// The parts read from a text are the protocol it describes and as many slots as asked for, which
+/// an endpoint moves a message through; a text that is no protocol is refused as its reader refuses
+/// it. Turned red by a count given to another table, or a plan of another protocol.
+#[test]
+fn an_endpoint_is_made_of_parts_read_from_a_text() {
+    let mut parts = Parts::read(ASKED, 1, 2, 3).expect("a protocol");
+    let mut room = [0u8; 3 * 8];
+    let (plan, storage) = parts.lend(&mut room);
+    let held = (
+        storage.messages.len(),
+        storage.receivers.len(),
+        storage.places.len(),
+        storage.room.len(),
+    );
+    assert_eq!(held, (1, 2, 3, 24));
+    let mut endpoint = Endpoint::new(plan, options(7), storage).expect("an endpoint");
+    let sent = endpoint.send(b"whole", 1, None, &receivers(&[8, 9]));
+    assert_eq!(sent, Ok(0));
+    let more = endpoint.send(b"whole", 2, None, &receivers(&[8]));
+    assert_eq!(more, Err(SendRefused::NoRoom), "one message at once");
+    parts.release();
+
+    let refused = |text| Parts::read(text, 1, 1, 1).err();
+    assert_eq!(refused("{}"), TransferProtocol::parse("{}").err());
+    assert!(refused("{}").is_some());
 }

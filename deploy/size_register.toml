@@ -1732,6 +1732,18 @@ estimate = [2300, 4619]
 deletes = ["StepReader", "GroupHand", "AwaitedGroup", "AwaitedReads", "AwaitedRun", "AwaitedWalk", "run_awaited", "read_awaited"]
 
 [[step]]
+id = "group-declare-writer"
+title = "one out-of-line writer of every declaration a group is told"
+design = "docs/size/steps/group-face-kind.md"
+section = "7"
+status = "withdrawn"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd", "pico-default"]
+owner = "a388"
+measured = ["pico-api-coop-nostd=+128", "pico-default=+48"]
+reason = "each declaration's encoder was already written once where it is told: one writer over all of them added its dispatch and took nothing out"
+
+[[step]]
 id = "GKN-1"
 title = "a group's open read against zenoh-pico's by line: one selector, no copies"
 design = "docs/size/steps/group-face-kind.md"
@@ -2291,6 +2303,83 @@ cases = ["pico-client-coop-nostd", "pico-api-coop-nostd"]
 owner = "rxcpu"
 measured = ["pico-client-coop-nostd=+1901", "pico-api-coop-nostd=+2134"]
 
+# The release DLL's capabilities (no case of the size ledger: its code section, 1,767,921 bytes before
+# them, is judged by the image `ship` of scripts/size-verdict.sh): together 27,805 bytes less,
+# 768 of them reached by two steps and counted once.
+[[step]]
+id = "cap-D"
+title = "the subscriber's gate watches faces by their rows, and a key dictionary is judged once: 5,225 B of the release DLL"
+design = "docs/size/win-budget/release-dll-capabilities-2026-12-14.md"
+section = "2"
+status = "branch"
+branch = "ship-caps-1216"
+change = "I3ada41b60236db7754d6b4fb2ce31b13c3c3f8a0"
+measured = ["pico-client-coop-nostd=+0", "pico-api-coop-nostd=+0"]
+families = ["advanced", "rest"]
+cases = ["*"]
+owner = "ship-caps-1216"
+
+[[step]]
+id = "cap-A"
+title = "the write doors' options read by one body: 6,052 B of the release DLL"
+design = "docs/size/win-budget/release-dll-capabilities-2026-12-14.md"
+section = "2"
+status = "branch"
+branch = "ship-caps-1216"
+change = "I68ee0cff889988100da254d1bfcb443a451f717c"
+measured = ["pico-client-coop-nostd=+0", "pico-api-coop-nostd=-16"]
+families = ["publish-tx"]
+cases = ["*"]
+owner = "ship-caps-1216"
+
+[[step]]
+id = "cap-B"
+title = "the faces a put goes to picked in one place, its gates asked there: 3,458 B of the release DLL"
+design = "docs/size/win-budget/release-dll-capabilities-2026-12-14.md"
+section = "2"
+status = "branch"
+branch = "ship-caps-b-1217"
+change = "I724c6320c21784750df39c5eda8033cbdb82cff4"
+measured = ["pico-client-coop-nostd=+0", "pico-api-coop-nostd=+0"]
+families = ["publish-tx", "peers"]
+cases = ["*"]
+owner = "ship-caps-1216"
+
+[[step]]
+id = "cap-E"
+title = "the faces of a promised put walked by one body for its asking and its sending"
+design = "docs/size/win-budget/release-dll-capabilities-2026-12-14.md"
+section = "2"
+status = "branch"
+branch = "ship-caps-e-1217"
+change = "I5f3ed4e89af26c670f7225f0253cb35cee9e62eb"
+measured = ["pico-client-coop-nostd=+0", "pico-api-coop-nostd=+0"]
+after = ["cap-B"]
+families = ["publish-tx"]
+cases = ["*"]
+owner = "ship-caps-1216"
+
+[[step]]
+id = "cap-C"
+title = "a publisher's gate kept on the face's record: 1,865 B of the release DLL"
+design = "docs/size/win-budget/release-dll-capabilities-2026-12-14.md"
+section = "2"
+status = "not-started"
+after = ["cap-B"]
+families = ["advanced", "peers"]
+cases = ["*"]
+owner = "ship-caps-1216"
+
+[[step]]
+id = "cap-F"
+title = "the document's lists of rows read by one body, and a key named on a link by one door: 3,883 B of the release DLL"
+design = "docs/size/win-budget/release-dll-capabilities-2026-12-14.md"
+section = "2"
+status = "not-started"
+families = ["rest", "declare"]
+cases = ["*"]
+owner = "ship-caps-1216"
+
 # ---- documents: every file under docs/size ----
 
 [[step]]
@@ -2332,6 +2421,19 @@ status = "not-started"
 families = ["lease"]
 cases = ["*"]
 owner = "unowned"
+
+[[step]]
+id = "text-1"
+title = "an address, a row's texts, a span's pairs and an asking socket one body each"
+design = "docs/size/steps/step-choice.md"
+section = "4"
+status = "branch"
+branch = "size-scout-text-1214"
+change = "I8d455598389e77e0eb555208aedc85794ed09e99"
+families = ["text", "scouting", "interfaces"]
+cases = ["pico-client-coop-nostd", "pico-api-coop-nostd"]
+owner = "a27f"
+measured = ["pico-client-coop-nostd=-16", "pico-api-coop-nostd=-1680"]
 
 [[step]]
 id = "left-scouting"
@@ -2430,6 +2532,19 @@ owner = "a27f"
 after = ["LR-1"]
 # The ceiling, every cold copy a call of 20 B, and a fifth of it.
 estimate = [250, 1270]
+
+[[step]]
+id = "site-R1"
+title = "each step's sink handed the row the turn found, not finding it again by its place"
+design = "docs/size/steps/face-site-lends.md"
+section = "4"
+status = "branch"
+branch = "row-once-main-1216"
+change = "I79ff0f8eff71fbbb9c00f2071e02f04f94415bb6"
+families = ["read-turn", "inbound", "query"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "cp-f2"
+measured = ["pico-api-coop-nostd=-1088", "pico-client-coop-nostd=+0"]
 
 [[step]]
 id = "left-platform"
@@ -2549,7 +2664,7 @@ about = "Codec parity: the codec job at zenoh-pico's bytes"
 
 [[document]]
 path = "docs/size/steps/face-site-lends.md"
-about = "the key's naming and the site's lends read by line, and the waker's take in one body"
+about = "the key's naming and the site's lends read by line, the waker's take in one body, a step's row handed to its sink"
 
 [[document]]
 path = "docs/size/steps/fixed-socket-calls.md"
@@ -2674,6 +2789,10 @@ about = "Size: the language area, what each feature adds to it, and why"
 [[document]]
 path = "docs/size/win-budget/release-dll-2026-11-25.md"
 about = "the shipped DLL by crate and feature, read from its PDB, and its first step"
+
+[[document]]
+path = "docs/size/win-budget/release-dll-capabilities-2026-12-14.md"
+about = "the release DLL by capability, each linked out of it alone, and the six steps that take it back"
 
 [[document]]
 path = "docs/size/win-budget/rss.md"

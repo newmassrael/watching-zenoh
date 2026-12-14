@@ -8,9 +8,9 @@
 //! the same plain data ([`TransferPlan`]), so neither means other bytes than the other. Nothing
 //! allocates.
 
-pub use wz_app_schema::transfer_plan::*;
+pub use crate::transfer_plan::*;
 
-use crate::message_layout::{self, Cell, Layout, Unread, Values};
+use crate::layout_table::{self, Cell, Layout, Unread, Values};
 
 /// The numbers of one message, each by the role it plays: those a message read states, and those
 /// one to be written is given. A protocol places each where its classes have a field for it, so the
@@ -98,6 +98,13 @@ pub struct Message<'p> {
 }
 
 impl Message<'_> {
+    /// A message that says nothing, to be read into.
+    pub const NONE: Self = Self {
+        class: Class::Offer,
+        numbers: Numbers::NONE,
+        chunk: &[],
+    };
+
     /// The number that plays `role`, when the protocol gives its class one.
     #[inline]
     pub const fn role(&self, role: Role) -> Option<u64> {
@@ -106,45 +113,58 @@ impl Message<'_> {
 }
 
 /// Read `payload` as a message of the channel at `channel` in `plan`'s protocol.
+#[inline]
 pub fn read<'p>(
     plan: &TransferPlan<'_>,
     channel: usize,
     payload: &'p [u8],
 ) -> Result<Message<'p>, NoMessage> {
-    let rows = Class::ALL.into_iter().filter_map(|class| {
-        let row = plan.class(class)?;
-        (usize::from(row.channel) == channel).then_some((class, row))
-    });
+    let mut message = Message::NONE;
+    read_into(plan, channel, payload, &mut message)?;
+    Ok(message)
+}
+
+/// [`read`] into `message`, one that says nothing: where it is refused, it is not to be read.
+// The message is the caller's: handed back, every payload paid for moving all its numbers.
+#[inline]
+pub fn read_into<'p>(
+    plan: &TransferPlan<'_>,
+    channel: usize,
+    payload: &'p [u8],
+    message: &mut Message<'p>,
+) -> Result<(), NoMessage> {
+    let rows = plan.carried_by(channel);
     let (_, first) = rows.clone().next().ok_or(NoMessage::NoClass)?;
     read_by(
         first.layout,
         rows.map(|(class, row)| (class, row.when, row.roles)),
         payload,
+        message,
     )
 }
 
-/// Read `payload` by `layout` as a message of the first of `rows` whose values it holds: each a
-/// class, the values that make a message one of it, and where its numbers stand.
-pub(crate) fn read_by<'t, 'p>(
+/// Read `payload` by `layout` into `message`, one that says nothing, as a message of the first of
+/// `rows` whose values it holds: each a class, the values that make a message one of it, and where
+/// its numbers stand.
+#[inline]
+pub fn read_by<'t, 'p>(
     layout: Layout<'_>,
     mut rows: impl Iterator<Item = (Class, &'t [(Cell, u64)], &'t Roles)>,
     payload: &'p [u8],
-) -> Result<Message<'p>, NoMessage> {
-    let (values, chunk) = message_layout::read(layout, payload).map_err(NoMessage::Unread)?;
+    message: &mut Message<'p>,
+) -> Result<(), NoMessage> {
+    let mut values = Values::default();
+    message.chunk = layout_table::read(layout, payload, &mut values).map_err(NoMessage::Unread)?;
     let (class, _, roles) = rows
         .find(|(_, when, _)| when.iter().all(|(cell, v)| values.get(*cell) == *v))
         .ok_or(NoMessage::NoClass)?;
-    let mut numbers = Numbers::NONE;
+    message.class = class;
     for (role, cell) in roles.placed() {
-        numbers.set(role, values.get(cell));
+        message.numbers.set(role, values.get(cell));
     }
-    match numbers.get(Role::ChunkBytes) {
-        Some(said) if said != chunk.len() as u64 => Err(NoMessage::LengthMismatch),
-        _ => Ok(Message {
-            class,
-            numbers,
-            chunk,
-        }),
+    match message.role(Role::ChunkBytes) {
+        Some(said) if said != message.chunk.len() as u64 => Err(NoMessage::LengthMismatch),
+        _ => Ok(()),
     }
 }
 
@@ -152,25 +172,28 @@ pub(crate) fn read_by<'t, 'p>(
 /// bytes that took; a piece's chunk follows them. `None` when the protocol has no such message, a
 /// number does not fit its place or the message does not fit `out`. A role the class does not have
 /// a place for is left out.
+#[inline]
 pub fn write(
     plan: &TransferPlan<'_>,
     class: Class,
     given: &Numbers,
     out: &mut [u8],
 ) -> Option<usize> {
-    let values = values_of(plan, class, given)?;
-    message_layout::write(plan.class(class)?.layout, &values, out)
+    let mut values = Values::default();
+    say(plan, class, given, &mut values)?;
+    layout_table::write(plan.class(class)?.layout, &values, out)
 }
 
 /// Whether every number of `given` fits its place in a message of `class`, which the protocol has.
 pub fn fits(plan: &TransferPlan<'_>, class: Class, given: &Numbers) -> bool {
-    values_of(plan, class, given).is_some()
+    say(plan, class, given, &mut Values::default()).is_some()
 }
 
-/// The fields of a message of `class` with the numbers `given`.
-fn values_of(plan: &TransferPlan<'_>, class: Class, given: &Numbers) -> Option<Values> {
+/// Let `values`, all of them 0 before, be the fields of a message of `class` with the numbers
+/// `given`; `None` when the protocol has no such message or a number does not fit its place.
+#[inline]
+fn say(plan: &TransferPlan<'_>, class: Class, given: &Numbers, values: &mut Values) -> Option<()> {
     let row = plan.class(class)?;
-    let mut values = Values::default();
     for (cell, value) in row.when {
         if !values.set(*cell, *value) {
             return None;
@@ -182,7 +205,7 @@ fn values_of(plan: &TransferPlan<'_>, class: Class, given: &Numbers) -> Option<V
             return None;
         }
     }
-    Some(values)
+    Some(())
 }
 
 /// Why a piece stands nowhere in its message.
@@ -220,6 +243,7 @@ pub struct Cut {
 
 impl Cut {
     /// Why a message of `total` bytes is not one the protocol moves.
+    #[inline]
     pub const fn bad_total(&self, total: u64) -> Option<NoPlace> {
         if total == 0 {
             Some(NoPlace::EmptyTotal)
@@ -231,6 +255,7 @@ impl Cut {
     }
 
     /// Where the piece `message` starts in its message, in bytes.
+    #[inline]
     pub fn place(&self, message: &Message<'_>) -> Result<u64, NoPlace> {
         let length = message.chunk.len() as u64;
         if let Some(why) = self.total.and_then(|total| self.bad_total(total)) {

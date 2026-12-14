@@ -50,8 +50,8 @@ named only as a build-dependency.
 | 8 | `engine` |  | `wz-session-mcu`, `wz-session-lwip`, `wz-capi-coop`, `wz-runtime-tokio`, `wz-capi-core` |
 | 9 | `preset` |  | `zenoh-collections`, `zenoh-buffers`, `zenoh-keyexpr`, `zenoh-macros`, `zenoh-protocol`, `zenoh-codec`, `zenoh-runtime`, `zenoh-core`, `zenoh-shm`, `zenoh-sync`, `zenoh-task`, `zenoh-util`, `zenoh-config`, `zenoh`, `zenoh-ext` |
 | 10 | `abi` |  | `wz-capi-c`, `wz-capi-pico` |
-| 11 | `application` |  | `wz`, `wz-rest`, `wz-storage-host`, `wz-mesh-client`, `wz-analyze`, `wz-replay`, `wz-ap-demo-app`, `wz-switchboard-example` |
-| 12 | `artifact` | chooses | `wz-capi-pico-lib`, `wz-capi-pico-ext`, `wz-capi-dissect`, `wz-capi-replay`, `wz-plugin-example`, `wz-volume-example`, `wz-ap-demo` |
+| 11 | `application` |  | `wz`, `wz-rest`, `wz-storage-host`, `wz-mesh-client`, `wz-analyze`, `wz-ap-demo-app`, `wz-switchboard-example` |
+| 12 | `artifact` | chooses | `wz-capi-pico-lib`, `wz-capi-pico-ext`, `wz-capi-dissect`, `wz-capi-replay`, `wz-replay`, `wz-plugin-example`, `wz-volume-example`, `wz-ap-demo` |
 | 13 | `test` | chooses | `wz-codecs-test-support`, `wz-session-core-test-support`, `wz-runtime-tokio-test-support`, `wz-host-test-support`, `wz-packet-fixtures`, `wz-session-wire-fixtures`, `wz-integration-tests`, `wz-host-interop-tests`, `wz-runtime-tokio-multicast-tests`, `wz-mcu-session-acceptor`, `wz-mcu-multicast-e2e`, `wz-e2e-harness`, `wz-e2e-pubsub`, `wz-e2e-queryable`, `wz-e2e-zget`, `wz-e2e-liveliness`, `wz-e2e-liveliness-token`, `wz-e2e-declare-observer`, `wz-e2e-silent-peer`, `wz-e2e-admin-probe`, `wz-conformance-suite` |
 | 14 | `tool` | build-only | `wz-cdylib-build`, `wz-codegen-build`, `wz-conformance-build`, `wz-switchboard-codegen` |
 
@@ -86,7 +86,7 @@ with the item that repays them. A row whose finding is gone fails as STALE, so t
 | R1 | UNFILLED | 1 | `wz-capi-c` with `identity-make`, tokio form: the door's file reader (`wz-runtime-posix::file`) links the cooperative runtime, whose section nothing fills | repaid: the reader is `wz-host-file`, in the host layer, and the door names it |
 | D1 | CHOSEN-BELOW | 3 | `single-context` is a crate feature, turned on by `wz-capi-coop`'s and `wz-capi-pico`'s defaults and by `wz-mesh-client`'s choice of the engine: the statement holds for every runtime of the program, not only the engine's | the section a type of each runtime (`sync.rs`'s `LockKind` gains it, chosen by the runtime's owner), and the feature removed |
 | D2 | UPWARD, RUNTIME | 4 | `wz-shm-host` stands on `zenoh-shm` and `zenoh-core`, which link tokio through `zenoh-runtime`; with shared memory on, `wz-runtime-coop` links tokio | a segment layer below the engines that names no runtime |
-| T | EXCLUSIVE | 8 | `engine-tokio` against `os-host` and the coop-only doors of `wz-capi-c`; `runtime-tokio` against the MCU platforms of `wz` | the tokio exit (its lane owns `wz-runtime-tokio`, `wz-capi-core` and `engine-tokio`) |
+| T | EXCLUSIVE | 3 | `runtime-tokio` against the MCU platforms of `wz` | the tokio exit (its lane owns `wz-runtime-tokio`, `wz-capi-core` and `engine-tokio`) |
 | D3 | EXCLUSIVE | 2 | `wz-capi-c`'s `os-host` refuses `transport_serial` and `transport_unixpipe` | the cooperative engine carrying the two links |
 | D4 | EXCLUSIVE | 11 | `wz-capi-pico` carries its program's selections (host or Zephyr, the threads arm of its header, the TLS backend) and what Zephyr cannot carry as refusals | the platform a port the artifact fills; a capability a platform lacks refused by the build key at the artifact |
 | D5 | EXCLUSIVE | 1 | `wz-tls-mbedtls`'s heap and session-slot forms | the slot form a type its caller chooses |

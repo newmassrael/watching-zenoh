@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The PARTS of an endpoint from the heap: the protocol read from its description and the slots of
+//! the messages it holds at once, for an owner that makes an endpoint of a text.
+//!
+//! An endpoint allocates nothing and borrows these. They are made once, when it is, and let go
+//! once, after it, so both are built here for size rather than in each owner.
+
+use alloc::boxed::Box;
+
+use super::{MessageSlot, PlaceSlot, ReceiverSlot, Storage};
+use crate::json_doc::DocError;
+use crate::transfer_plan::TransferPlan;
+use crate::transfer_protocol::TransferProtocol;
+
+/// What an endpoint borrows but the room of the messages it receives.
+pub struct Parts<'w> {
+    /// The protocol its plan is of.
+    pub protocol: TransferProtocol,
+    messages: Box<[Option<MessageSlot<'w>>]>,
+    receivers: Box<[Option<ReceiverSlot>]>,
+    places: Box<[PlaceSlot]>,
+}
+
+impl<'w> Parts<'w> {
+    /// The protocol `text` describes, and slots for as many messages sent, receivers of them and
+    /// messages received at once.
+    #[inline(never)]
+    pub fn read(
+        text: &str,
+        messages: usize,
+        receivers: usize,
+        places: usize,
+    ) -> Result<Box<Self>, DocError> {
+        Ok(Box::new(Self {
+            protocol: TransferProtocol::parse(text)?,
+            messages: empty(messages),
+            receivers: empty(receivers),
+            places: (0..places).map(|_| PlaceSlot::default()).collect(),
+        }))
+    }
+
+    /// The plan and the storage of an endpoint whose messages received lie in `room`.
+    pub fn lend<'s>(&'s mut self, room: &'s mut [u8]) -> (TransferPlan<'s>, Storage<'s, 'w>) {
+        let storage = Storage {
+            messages: &mut self.messages,
+            receivers: &mut self.receivers,
+            places: &mut self.places,
+            room,
+        };
+        (self.protocol.plan(), storage)
+    }
+
+    /// Let the parts go: their drop, one body here.
+    #[inline(never)]
+    pub fn release(self: Box<Self>) {}
+}
+
+/// `count` empty slots.
+fn empty<T>(count: usize) -> Box<[Option<T>]> {
+    (0..count).map(|_| None).collect()
+}

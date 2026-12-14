@@ -337,6 +337,8 @@ struct CountingLink {
     opened: AtomicUsize,
     /// How many times the session closed the link.
     closed: AtomicUsize,
+    /// How many of those closes waited for the peer's end.
+    lingered: AtomicUsize,
     /// How many writes the session handed the link.
     written: AtomicUsize,
     /// How many times the session asked the link to leave its frames to its writer.
@@ -383,6 +385,11 @@ impl BoxedLinkDriver for CountingLink {
 
     fn close_blocking(&self) {
         self.closed.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn close_lingering(&self) {
+        self.lingered.fetch_add(1, Ordering::SeqCst);
+        self.close_blocking();
     }
 
     fn tx_writer_only(&self) {
@@ -505,6 +512,58 @@ fn bundle_with_lease_expiry(
         SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
             .expect("the heap has room");
     (actions, link)
+}
+
+/// A link whose establishment failed is held in `Closing` for the time its peer is given to read
+/// the Close it was sent, and one that was sent none (`establishment-failure = fin`) for no time:
+/// its `Closing` is due at the reading that finds it. Neither value moves the bound of a step of the
+/// handshake, nor the hold of a link that reached a session, whose Close goes out under both.
+/// Turned red by a `fin` whose link waits its hold out (`HandshakeDeadlineTracker::poll_link`), and
+/// by one that drops the hold of an established session's link (`ends_establishment_silently`).
+#[test]
+fn a_silent_end_of_a_failed_establishment_is_held_for_no_time() {
+    use crate::policy::EstablishmentFailure;
+    use crate::session_fsm_unicast::{
+        SessionFsmUnicastEvent as Event, SessionFsmUnicastState as State,
+    };
+    use crate::session_timeouts::{HandshakeDeadlineTracker, SessionTimeouts};
+    const NOW_MS: u64 = 1_000;
+    for (value, failed_due_ms) in [
+        (EstablishmentFailure::CloseWithReason, 1_101),
+        (EstablishmentFailure::Fin, NOW_MS),
+    ] {
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(CountingLink::default());
+        let mut params = params();
+        params
+            .policy
+            .select_establishment_failure(value)
+            .expect("policy-selection keeps every value in the test build's domain");
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
+                .expect("the heap has room");
+        let due = |state| {
+            HandshakeDeadlineTracker::new(SessionTimeouts::spec_defaults())
+                .poll_link(state, NOW_MS, &actions)
+        };
+        assert_eq!(
+            due(State::Closing),
+            Some((failed_due_ms, Event::ClosingTimeout)),
+            "{value:?}: a link that reached no session"
+        );
+        assert_eq!(
+            due(State::SentInitSyn),
+            Some((11_001, Event::InitAckTimeout)),
+            "{value:?}: a step of the handshake"
+        );
+        actions
+            .link
+            .set_establish_phase(super::EstablishPhase::Established);
+        assert_eq!(
+            due(State::Closing),
+            Some((1_101, Event::ClosingTimeout)),
+            "{value:?}: a link that reached one"
+        );
+    }
 }
 
 /// [`bundle`] whose session tells the peer of each link's end with a Close where `tells` says so
@@ -1712,6 +1771,34 @@ fn a_link_is_told_it_ends_once_and_only_while_it_takes_sends() {
     );
 }
 
+/// A link ended by its holder is closed waiting for its peer's end, and one ended beside the other
+/// links of its session, which the caller may be the thread that reads, is told the same Close and
+/// closed without that wait. Turned red by an end beside others that lingers
+/// (`SessionLinkActions::end_link_beside_others`), or a holder's end that does not
+/// (`SessionLinkActions::end_link`).
+#[cfg(feature = "codec-close")]
+#[test]
+fn only_a_link_ended_alone_waits_for_its_peers_end() {
+    for (beside, lingered) in [(false, 1), (true, 0)] {
+        let (actions, link) = bundle();
+        actions.enter_established();
+        if beside {
+            actions.end_link_beside_others(crate::close_reason::CloseReason::Generic);
+        } else {
+            actions.end_link(crate::close_reason::CloseReason::Generic);
+        }
+        assert_eq!(closes_written(&link), 1, "beside {beside}: told once");
+        assert_eq!(
+            (
+                link.closed.load(Ordering::SeqCst),
+                link.lingered.load(Ordering::SeqCst)
+            ),
+            (1, lingered),
+            "beside {beside}"
+        );
+    }
+}
+
 /// A link whose session says nothing at its end (`TxQueueConf::tells_its_end`) is handed no
 /// Close when it is told it ends, nor by the end that drains it after, and its send gate closes
 /// all the same, so no data frame opens on it behind the end. The CONTROL is a link left as it
@@ -2833,6 +2920,47 @@ mod egress_gate {
             "a try is asked whole"
         );
         assert_eq!(written(&link), before, "and nothing of it is written");
+    }
+
+    /// A pass of a put whose Push is a chain of fragments asks its gate once and sends the chain in
+    /// the same call (`PushAsk::Pass`), under a gate that admits one message whole. The CONTROL is
+    /// the same Push offered, which no offer begins: nothing written, the gate asked whole all the
+    /// same. Turned red by a pass that leaves the chain to its caller, or that asks the gate whole
+    /// again for it (refused, nothing written).
+    #[cfg(feature = "transport-fragmentation")]
+    #[test]
+    fn a_pass_of_a_chain_asks_its_gate_once_and_sends_it() {
+        use crate::session_actions::{Probed, PushAsk, PushParts};
+        let (actions, link) = established_bundle();
+        let none = crate::metadata::PushMetadata::default();
+        let value = alloc::vec![7u8; 70_000];
+        let parts = PushParts {
+            kind: crate::sample::SampleKind::Put,
+            value: &value,
+            meta: &none,
+            head: None,
+        };
+        let key = NamedKey::literal("lab/a").expect("a key");
+
+        for (how, answer) in [
+            (PushAsk::Offer(EgressAsk::Admission), Probed::Chain),
+            (PushAsk::Pass, Probed::Sent),
+        ] {
+            let asked_whole = Arc::new(AtomicUsize::new(0));
+            actions.set_egress_gate(Some(one_message(&asked_whole)));
+            let before = written(&link);
+            assert_eq!(
+                actions.push_as(key, parts, SEND, how),
+                Some(Ok(answer)),
+                "{how:?}"
+            );
+            assert_eq!(asked_whole.load(Ordering::SeqCst), 1, "{how:?}: asked once");
+            assert_eq!(
+                written(&link) > before,
+                how == PushAsk::Pass,
+                "{how:?}: written by the pass alone"
+            );
+        }
     }
 
     /// A Push its sender asks the link's room for is judged as the gate answers it, asked as the
@@ -6107,6 +6235,8 @@ mod staged_replies {
     use crate::reply_stage::{PartsBody, PartsKind, ReplyParts};
     use crate::response_sink::ResponseSink as _;
     use crate::sample::QosLevel;
+    #[cfg(all(feature = "query-reply-err", feature = "pubsub-encoding"))]
+    use crate::session_actions::SentReply;
 
     fn staged<'a>(keyexpr: &'a str, responder: Option<(&'a [u8], u32)>) -> ReplyParts<'a> {
         ReplyParts {
@@ -6242,7 +6372,7 @@ mod staged_replies {
         let (actions, _link) = established_bundle();
         let mut out = [0u8; 512];
         let written = actions
-            .write_reply_parts(refused, &mut out)
+            .write_reply_parts(&refused, SentReply::Own, &mut out)
             .expect("the Err in its place is written");
         assert_eq!(
             actions.unwritable_replies(),
@@ -6253,9 +6383,10 @@ mod staged_replies {
         let mut control_out = [0u8; 512];
         let err = control
             .write_reply_parts(
-                refused
+                &refused
                     .err_in_place()
                     .expect("an Err stands in a reply's place"),
+                SentReply::Own,
                 &mut control_out,
             )
             .expect("CONTROL: the Err is written");
@@ -6267,43 +6398,70 @@ mod staged_replies {
         );
         let mut small = [0u8; 4];
         assert_eq!(
-            control.write_reply_parts(staged("demo/asked", Some((&[1, 2, 3, 4], 5))), &mut small),
+            control.write_reply_parts(
+                &staged("demo/asked", Some((&[1, 2, 3, 4], 5))),
+                SentReply::Own,
+                &mut small
+            ),
             None,
             "a reply past the bytes it is handed"
         );
         assert_eq!(control.unwritable_replies(), 0, "is not counted");
     }
 
-    /// A send answers the parts that went to the link: the reply's own, the Err in the place of a
+    /// The Err in a reply's place is written for a sender that holds it in the bytes the Err of the
+    /// same envelope is written as, and counted nowhere, as the send that put it there counted the
+    /// reply.
+    ///
+    /// Turned red by a `write_reply_parts` that counts a reply whose Err went to the link.
+    #[cfg(all(feature = "query-reply-err", feature = "pubsub-encoding"))]
+    #[test]
+    fn a_held_err_in_place_is_written_and_not_counted_again() {
+        let schema = [b's'; 300];
+        let refused = past_its_schema(&schema);
+        let err = refused
+            .err_in_place()
+            .expect("an Err stands in a reply's place");
+        let (actions, _link) = established_bundle();
+        let (mut out, mut control_out) = ([0u8; 512], [0u8; 512]);
+        let written = actions
+            .write_reply_parts(&refused, SentReply::ErrInPlace, &mut out)
+            .expect("the Err in its place is written");
+        let control = actions
+            .write_reply_parts(&err, SentReply::Own, &mut control_out)
+            .expect("CONTROL: the Err is written");
+        assert_eq!(
+            out[..written.len],
+            control_out[..control.len],
+            "the Err of the reply's envelope"
+        );
+        assert_eq!(actions.unwritable_replies(), 0, "and nothing is counted");
+    }
+
+    /// A send names what went to the link: the reply's own parts, the Err in the place of a
     /// reply whose own bytes it could not write, or none where the Err could not be written either,
     /// that reply counted once. What a caller holding a reply for its link holds.
     ///
-    /// Turned red by a `send_reply_or_err` that answers the refused reply's own parts, or counts a
+    /// Turned red by a `send_reply_or_err` that names the refused reply's own parts, or counts a
     /// reply and its Err twice.
     #[cfg(all(feature = "query-reply-err", feature = "pubsub-encoding"))]
     #[test]
-    fn a_send_answers_the_parts_that_went_to_the_link() {
+    fn a_send_names_what_went_to_the_link() {
         let schema = [b's'; 300];
         let (actions, _link) = established_bundle();
-        let taken = actions.send_reply_or_err(staged("demo/asked", Some((&[1, 2, 3, 4], 5))));
-        assert!(
-            matches!(taken.map(|parts| parts.kind), Some(PartsKind::Reply { .. })),
+        assert_eq!(
+            actions.send_reply_or_err(&staged("demo/asked", Some((&[1, 2, 3, 4], 5)))),
+            Some(SentReply::Own),
             "a reply it writes goes as its own"
         );
-        let in_place = actions
-            .send_reply_or_err(past_its_schema(&schema))
-            .map(|parts| parts.kind);
-        assert!(
-            matches!(
-                in_place,
-                Some(PartsKind::Err { payload, .. }) if payload == ReplyParts::UNWRITABLE_PAYLOAD
-            ),
+        assert_eq!(
+            actions.send_reply_or_err(&past_its_schema(&schema)),
+            Some(SentReply::ErrInPlace),
             "the Err goes in the place of a reply it cannot write"
         );
-        assert!(
-            actions
-                .send_reply_or_err(staged("demo/asked", Some((&[], 1))))
-                .is_none(),
+        assert_eq!(
+            actions.send_reply_or_err(&staged("demo/asked", Some((&[], 1)))),
+            None,
             "neither the reply of no identity nor its Err"
         );
         assert_eq!(actions.unwritable_replies(), 2, "each counted once");
@@ -13281,9 +13439,8 @@ mod stray_init {
 
 /// A JOIN and a transport OAM, which a unicast session has no use for, as zenoh's established
 /// receive reads them (`io/zenoh-transport/src/unicast/universal/rx.rs` @
-/// `"Transport: {}. Message handling not implemented: {:?}",`): one read whole on an established
-/// session is read past, and one that does not decode, or that reaches the establishment, ends the
-/// link for a framing error.
+/// `Message handling`): one read whole on an established session is read past, and one that does not
+/// decode, or that reaches the establishment, ends the link for a framing error.
 // Asked for no handshake codec: a build that reads none reads these messages by the same rule.
 #[cfg(all(
     wz_frame_admission,

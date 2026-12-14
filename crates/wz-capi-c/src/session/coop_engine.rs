@@ -34,8 +34,7 @@ use crate::result::{ZResult, Z_EINVAL, Z_ENETWORK, Z_OK};
 /// dials them (`link-udp`), `tls/` and `ws/` ones over the same streams where the build has them,
 /// `quic/` ones over its UDP sockets where the build has them (`transport_quic`),
 /// on a POSIX host `unixsock-stream/` ones where the build has them (`transport_unixsock-stream`),
-/// and on Linux `vsock/` ones (`transport_vsock`): the doors that would carry another link are the
-/// tokio engine's until they move onto the port. They are `wz-runtime-posix`'s by the names it
+/// and on Linux `vsock/` ones (`transport_vsock`). They are `wz-runtime-posix`'s by the names it
 /// gives them on either host (`wz_runtime_posix::host`): a POSIX host's sockets, clock and kernel
 /// random source, or Winsock's, the performance counter and the system's generator.
 mod host {
@@ -58,8 +57,8 @@ mod host {
     /// The host's `tcp/` dial, which a `tls/` link's secure channel runs over too.
     pub(super) type TcpDial = wz_runtime_posix::host::TcpDial;
     /// [`Counted`], joining the UDP multicast groups a session listens on where the build joins
-    /// them (`multicast-transport`), under the session's two link policies, as the tokio engine's
-    /// group sockets are; without it a listened group is refused at the open.
+    /// them (`multicast-transport`), under the session's two link policies; without it a listened
+    /// group is refused at the open.
     #[cfg(feature = "multicast-transport")]
     pub(super) type Joined = <Counted as wz_capi_coop::ComposedLinks>::WithGroups<
         wz_capi_coop::host_group::HostGroups<Multicast>,
@@ -208,8 +207,7 @@ const CARRIED_SECURE: &[wz_capi_coop::secure_material::Secure] =
 /// where its open makes the subsystem when asked; and, where it also holds the session's provider
 /// (that arm with the unstable API), the copy of a large put, query value and reply
 /// (`crate::shm::Promotion`), so that the list of messages a copy is made for is acted on whole
-/// there. The doors that copy are the ones the tokio engine's session copies through, so the two
-/// engines reach the same keys. It hosts no plugin.
+/// there. It hosts no plugin.
 #[cfg(feature = "config-surface")]
 pub(crate) const SESSION_REACH: wz_open_plan::open_plan::SessionReach =
     wz_open_plan::open_plan::SessionReach {
@@ -463,9 +461,9 @@ const READ_WAIT_MS: u32 = 100;
 /// What the slot of a session holds: the engine's drive of the session, which closes it when it
 /// is dropped.
 pub(crate) struct SessionHandle {
-    /// What the session finds and is found by for its life (`peer`): declared before the drive,
+    /// What the session finds for its life (`peer-scouting`): declared before the drive,
     /// so its threads, which hold the engine, end before the drive lets the session go.
-    #[cfg(feature = "peer")]
+    #[cfg(feature = "peer-scouting")]
     _scouted: Option<scouted::Scouted>,
     /// The session's keep-alives, sent beside its read; stopped before the drive, which is
     /// dropped after it, closes the session. `None` for a session whose read sends them.
@@ -561,14 +559,13 @@ impl SessionHandle {
     }
 
     /// The policies the session runs under, as its open resolved them: what a door admits a
-    /// statement a policy governs by, as the tokio engine's session answers it.
+    /// statement a policy governs by.
     #[cfg(any(feature = "switch-doors", feature = "rx-callback-offload"))]
     pub(crate) fn session_policy(&self) -> &wz_session_core::policy::SessionPolicy {
         &self.policy
     }
 
-    /// The session's own provider of shared memory, as the tokio engine's session answers it:
-    /// every session has one, which its configuration may leave disabled.
+    /// The session's own provider of shared memory: every session has one, which its configuration may leave disabled.
     #[cfg(all(
         feature = "zenoh-c-shared-memory",
         not(feature = "zenoh-c-no-unstable-api")
@@ -607,8 +604,8 @@ impl SessionHandle {
         self.defaults.query_timeout_ms()
     }
 
-    /// The limits the session runs under, as its open resolved them, as the tokio engine's session
-    /// answers them: an offloaded subscriber's lane is held to them.
+    /// The limits the session runs under, as its open resolved them: an offloaded subscriber's
+    /// lane is held to them.
     #[cfg(feature = "rx-callback-offload")]
     pub(crate) fn session_limits(&self) -> &wz_session_core::limits::SessionLimits {
         &self.limits
@@ -684,7 +681,7 @@ pub unsafe fn info_locators(session: *const crate::abi::z_loaned_session_t) -> O
 /// where the caller stated no time and the clock stamps the session's data: one time for every leg
 /// of the publication, as upstream's session gives a put or a delete its time before it routes it
 /// (`zenoh/src/api/session.rs` @ `let timestamp = timestamp.or_else(|| self.0.runtime.new_timestamp());`).
-/// The stamping policy applies, as it does to the tokio engine's session.
+/// The stamping policy applies.
 pub(crate) fn own_publication<'o, 'a>(
     engine: &Engine,
     options: &'o PublishOptions<'a>,
@@ -744,7 +741,7 @@ pub(crate) fn survey(
 }
 
 /// [`open`], the session reading shared memory through `storage` and advertising its protocols,
-/// as the tokio engine's does: `z_open_with_custom_shm_clients`.
+/// which `z_open_with_custom_shm_clients` is.
 ///
 /// # Safety
 /// As `z_open`.
@@ -808,7 +805,7 @@ enum NotOpened {
     ReadTask,
     /// The session's scouting could not take the thread it connects on, as zenoh's open fails on a
     /// scouting socket it cannot bind.
-    #[cfg(feature = "peer")]
+    #[cfg(feature = "peer-scouting")]
     Scouting,
     /// The client storage the program gave lists more protocols than an auth segment has slots
     /// for, which upstream's `AuthUnicast::new` refuses.
@@ -833,7 +830,7 @@ enum NotOpened {
 }
 
 impl NotOpened {
-    /// The refusal in zenoh-c's two codes, as the tokio engine's are: a session that could not be
+    /// The refusal in zenoh-c's two codes: a session that could not be
     /// established (no endpoint, none reached, a port or a group not opened, what the host would
     /// not give it to run on, a read task that did not start) is `Z_ENETWORK`, and a setting the
     /// open cannot honour (a key the engine does not carry, a zid, a width, a limit, a key form,
@@ -846,8 +843,7 @@ impl NotOpened {
             }
             // A capability the document asks of the links and this build does not carry is a
             // setting the open cannot honour, refused before anything is dialled, as is one the
-            // node asks of the router that it does not carry yet, as the tokio node refuses it,
-            // and a key of an endpoint's config its links would drop.
+            // node asks of the router that it does not carry yet, and a key of an endpoint's config its links would drop.
             Self::Planned(
                 PlanNotOpened::Arena(_)
                 | PlanNotOpened::NotInBuild(_)
@@ -876,7 +872,7 @@ impl NotOpened {
             // give what it runs on.
             #[cfg(feature = "queryable")]
             Self::AdminSpace => Z_ENETWORK,
-            #[cfg(feature = "peer")]
+            #[cfg(feature = "peer-scouting")]
             Self::Scouting => Z_ENETWORK,
             #[cfg(any(feature = "app-transport", feature = "config-drive"))]
             Self::Refused(code) => *code,
@@ -889,7 +885,7 @@ impl NotOpened {
             // zenoh-c answers `Z_ENETWORK` for, as it answers every open that failed
             // (`src/session.rs` @ `result::Z_ENETWORK`): the socket of its scouting group (upstream's
             // multicast bind), the entropy of its multilink key, its auth segment.
-            #[cfg(feature = "peer")]
+            #[cfg(feature = "peer-scouting")]
             Self::Engine(OpenError::ScoutAnswer) => Z_ENETWORK,
             #[cfg(feature = "transport_multilink")]
             Self::Engine(OpenError::MultiLinkKey) => Z_ENETWORK,
@@ -1101,7 +1097,7 @@ fn open_keeping(
 /// What a session finds over the host's sockets for its life, the engine's own
 /// (`wz_capi_coop::scout::scouted`): the faces to the nodes its scouting finds where it
 /// autoconnects, and the start window its open is held for, on this host's sockets and clock.
-#[cfg(feature = "peer")]
+#[cfg(feature = "peer-scouting")]
 mod scouted {
     pub(super) use wz_capi_coop::scout::scouted::{Scouted, ScoutedPlan};
     use wz_session_core::policy::SessionPolicy;
@@ -1170,7 +1166,12 @@ impl ConfigKeeps {
     /// a scout, whose search and start window run on threads and the wall clock of their own.
     #[cfg(any(feature = "app-transport", feature = "config-drive"))]
     fn refuses(&self, plan: &OpenPlan) -> Option<ZResult> {
-        let scouts = plan.scouting.is_some();
+        // A build of peers that use their group for nothing (`peer` without `peer-scouting`) plans a
+        // peer's scouting that neither asks nor answers.
+        let scouts = plan
+            .scouting
+            .as_ref()
+            .is_some_and(|scouting| scouting.scouts() || scouting.answers);
         #[cfg(feature = "app-transport")]
         if self.transport.is_some() {
             let listened = plan
@@ -1270,8 +1271,7 @@ fn open_planned(
     ))]
     let shm_keys = plan.shm;
     let choices = CoopChoices {
-        // zenoh's own bounded queue and waits: the plan's snapshots, as the tokio engine's open
-        // takes them.
+        // zenoh's own bounded queue and waits: the plan's snapshots.
         tx_queue: TxQueueConf::of_snapshot(&plan.session_policy, &plan.session_limits),
         // A step of a session the application drives waits for nothing beyond the bound it is
         // given, the application waiting on its own host instead.
@@ -1285,7 +1285,7 @@ fn open_planned(
         // zenoh's wire, where zenoh and zenoh-pico write an act apart.
         wire_dialect: wz_session_core::wire_dialect::WireDialect::Zenoh,
         // zenoh's session tells its own liveliness subscribers its own tokens and answers its own
-        // liveliness gets with them, as the tokio engine's open states it; a build without the
+        // liveliness gets with them; a build without the
         // liveliness plane has no token to tell.
         #[cfg(feature = "liveliness")]
         liveliness_to_self: Some(wz_capi_coop::LivelinessToSelf),
@@ -1294,8 +1294,10 @@ fn open_planned(
         clock_moves,
         lease_beside_read: lease,
     };
-    #[cfg(feature = "peer")]
+    #[cfg(feature = "peer-scouting")]
     let scouting = scouted::ScoutedPlan::of(&plan);
+    #[cfg(all(feature = "peer", not(feature = "peer-scouting")))]
+    let start_window = wz_capi_coop::start_window::StartWindow::of(&plan);
     // The mode the document states for the FIFOs of every `unixpipe/` link, which the links are
     // made with below once the plan is the open's.
     #[cfg(all(feature = "transport_unixpipe", unix))]
@@ -1355,8 +1357,8 @@ fn open_planned(
         not(feature = "zenoh-c-no-unstable-api")
     )))]
     let _ = shm_clients;
-    // The process's shared-memory subsystem made now where the document asks for it then, as the
-    // tokio engine's open makes it (`transport/shared_memory/mode`).
+    // The process's shared-memory subsystem made now where the document asks for it then
+    // (`transport/shared_memory/mode`).
     #[cfg(feature = "zenoh-c-shared-memory")]
     if defaults.shm_init == wz_open_plan::session_defaults::ShmInit::Init {
         wz_shm_host::shm_buffer::init();
@@ -1370,7 +1372,7 @@ fn open_planned(
     let key_ids = wz_capi_coop::OpenKeyIds::none();
     #[cfg(any(feature = "switch-doors", feature = "rx-callback-offload"))]
     let opened_policy = policy;
-    #[cfg(feature = "peer")]
+    #[cfg(feature = "peer-scouting")]
     let scouting_policy = policy;
     let links = host::links(&policy, link_socket_buffers.tcp());
     // The `tls/` links' secure channel over the host's streams, for the dial and the listen. A
@@ -1519,8 +1521,8 @@ fn open_planned(
             .map_err(NotOpened::Engine)?
     };
     let drive = Session::into_drive(engine);
-    // The session declares its subscribers and publishers under the document's aggregates, as
-    // the tokio engine's session is handed them, before the program can declare anything.
+    // The session declares its subscribers and publishers under the document's aggregates, before
+    // the program can declare anything.
     if !drive
         .engine_ref()
         .set_declaration_aggregation(defaults.aggregation.clone())
@@ -1539,7 +1541,7 @@ fn open_planned(
     }
     // A session the application drives was refused a scout, and holds no start window on the
     // host's clock: what it finds is what its steps bring up.
-    #[cfg(feature = "peer")]
+    #[cfg(feature = "peer-scouting")]
     let scouted = if reads {
         Some(scouted::start(
             scouting,
@@ -1549,6 +1551,11 @@ fn open_planned(
     } else {
         None
     };
+    // A peer that looks for nobody is held for its window alone.
+    #[cfg(all(feature = "peer", not(feature = "peer-scouting")))]
+    if reads {
+        start_window.hold(drive.engine_hold());
+    }
     // The keep-alives start with the read, beside it, where the session sends them there.
     let lease = lease
         .map(|_| drive.start_lease_task().ok_or(NotOpened::LeaseTask))
@@ -1560,7 +1567,7 @@ fn open_planned(
     #[cfg(all(feature = "queryable", feature = "local-queryable"))]
     declare_session_admin(drive.engine_hold(), &drive.zid());
     Ok(SessionHandle {
-        #[cfg(feature = "peer")]
+        #[cfg(feature = "peer-scouting")]
         _scouted: scouted,
         lease,
         drive,
@@ -2015,7 +2022,7 @@ mod tests {
     /// established, as zenoh's open fails on its multicast bind: Linux binds no link-local IPv6
     /// group that names no interface. Turned red by a refusal read as a setting the open cannot
     /// honour (`Z_EINVAL`), which zenoh-c never answers for an open that failed.
-    #[cfg(all(feature = "peer", target_os = "linux"))]
+    #[cfg(all(feature = "peer-scouting", target_os = "linux"))]
     #[test]
     fn a_peer_whose_scouting_group_the_host_refuses_could_not_be_established() {
         let address = format!("\"[ff02::231]:{}\"", wz_host_test_support::free_port());
@@ -2044,7 +2051,7 @@ mod tests {
     /// autoconnect names only routers: it finds nobody it connects to and its open waits the delay
     /// out. Turned red by a peer that answers no Scout, one that connects to nothing it finds, or
     /// an open that returns before its start condition or its delay.
-    #[cfg(feature = "peer")]
+    #[cfg(feature = "peer-scouting")]
     #[test]
     fn a_peer_connects_to_the_peer_that_answers_its_scout() {
         use std::time::{Duration, Instant};
@@ -2214,10 +2221,10 @@ mod tests {
         };
     }
 
-    /// A peer of a build that answers Scouts (`peer`) is found on its scouting group, as zenoh's
+    /// A peer of a build that answers Scouts (`peer-scouting`) is found on its scouting group, as zenoh's
     /// peer is: a client with no endpoint to dial that scouts the group opens to it. Turned red by
     /// a session that leaves its group unanswered, whose client's lookup waits out its timeout.
-    #[cfg(feature = "peer")]
+    #[cfg(feature = "peer-scouting")]
     #[test]
     fn a_client_finds_a_peer_that_answers_its_scouting_group() {
         a_client_scouts_for_a_peer("239.255.77.34", "5000", |code, found| {
@@ -2227,12 +2234,75 @@ mod tests {
         });
     }
 
+    /// A peer of a build without `peer-scouting` answers nobody on its scouting group, though the
+    /// build's own scout asks there: a client that scouts the group the peer states finds no node
+    /// and its open fails once its time is up. The CONTROL is the test above, the same two opens of
+    /// a build whose peer answers. Turned red by a peer that answers with its scouting left out.
+    #[cfg(all(feature = "peer", feature = "scout", not(feature = "peer-scouting")))]
+    #[test]
+    fn a_peer_without_its_scouting_is_found_by_no_client() {
+        a_client_scouts_for_a_peer("239.255.77.35", "300", |code, found| {
+            assert_eq!(code, Z_OK, "the peer opens");
+            assert!(found.is_err(), "a client found a peer that answers nobody");
+        });
+    }
+
+    /// A peer of a build without `peer-scouting` uses its scouting group for nothing, whatever its
+    /// document says: it opens on a group the host would refuse its bind (Linux binds no link-local
+    /// IPv6 group that names no interface), where a peer that scouts fails its open, and a peer
+    /// that dials it reaches it. The start window is the role's still: the dialling peer's open
+    /// returns once that node is reached, well within its `scouting/delay`, and one that dials a
+    /// port nobody listens on (the CONTROL) waits the delay out. Turned red by a peer that binds
+    /// its group, or by a window that went with the scouting.
+    #[cfg(all(feature = "peer", not(feature = "peer-scouting"), target_os = "linux"))]
+    #[test]
+    fn a_peer_without_its_scouting_listens_dials_and_holds_its_window() {
+        use std::time::{Duration, Instant};
+
+        let group = format!("\"[ff02::231]:{}\"", wz_host_test_support::free_port());
+        // A listener on the loopback in every peer: one that holds none waits for its dial in front.
+        let peer = |connect: &str, listen: &str, delay: &str| {
+            open_config(
+                stating(&[
+                    ("mode", "\"peer\""),
+                    ("connect/endpoints", connect),
+                    ("listen/endpoints", listen),
+                    ("scouting/multicast/enabled", "true"),
+                    ("scouting/multicast/address", group.as_str()),
+                    ("scouting/delay", delay),
+                ]),
+                NO_SHM_CLIENTS,
+            )
+        };
+        let any = "[\"tcp/127.0.0.1:0\"]";
+        let at = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
+        let nobody = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
+
+        let started = Instant::now();
+        let alone = peer(&nobody, any, "300").expect("CONTROL opens");
+        assert!(
+            started.elapsed() >= Duration::from_millis(299),
+            "CONTROL: an open with nobody to reach returned before its delay"
+        );
+        assert!(alone.peer_identities().is_empty(), "CONTROL");
+
+        let listening = peer("[]", &at, "0").expect("the listening peer opens");
+        let started = Instant::now();
+        let dialling = peer(&at, any, "5000").expect("the dialling peer opens");
+        assert!(
+            started.elapsed() < Duration::from_millis(5000),
+            "the open waited out its delay with its node reached"
+        );
+        assert_eq!(dialling.peer_identities().len(), 1);
+        drop(listening);
+    }
+
     /// A client that found its node by scouting and loses it looks again under the
     /// `lookup-after-loss` policy, and opens a face to the node that answers next; with the policy
     /// off it stays without a node, as zenoh's client does, while that node answers all along (the
     /// CONTROL, read first). Turned red by a client that looks again with the policy off, or one
     /// that does not with it on.
-    #[cfg(feature = "peer")]
+    #[cfg(feature = "peer-scouting")]
     #[test]
     fn a_client_looks_again_once_it_lost_its_node_under_the_policy() {
         use std::time::{Duration, Instant};
@@ -2367,7 +2437,7 @@ mod tests {
         );
         assert_eq!(NotOpened::Engine(OpenError::HeapRefused).code(), Z_ENETWORK);
         assert_eq!(NotOpened::ReadTask.code(), Z_ENETWORK);
-        #[cfg(feature = "peer")]
+        #[cfg(feature = "peer-scouting")]
         assert_eq!(NotOpened::Engine(OpenError::ScoutAnswer).code(), Z_ENETWORK);
         #[cfg(feature = "transport_multilink")]
         assert_eq!(
@@ -3340,9 +3410,7 @@ mod tests {
         let held = unsafe {
             crate::publisher::publisher_handle(crate::publisher::z_publisher_loan(publisher))
         };
-        let Some(crate::publisher::PublisherHandle::Registry(state)) = held else {
-            panic!("a publisher of the engine");
-        };
+        let state = held.expect("a declared publisher");
         match state.put_plain(b"v") {
             Some(sent) => {
                 sent.expect("a put to no one is sent");
@@ -5405,11 +5473,12 @@ mod tests {
     }
 
     /// A session's own subscriber of its space is told a transport, and its link, put when a
-    /// client comes, under the keys the space answers them by, and the transport alone deleted when
-    /// the client closes its session, as upstream's session publishes its transport and link events
-    /// and deletes no link of a transport the peer closes whole. Turned red by a session that
-    /// tells no change, one told under another key, a departure told as a put, or the link of a
-    /// transport closed whole told deleted.
+    /// client comes, under the keys the space answers them by, and the link and then the transport
+    /// deleted when the client closes its session: the client's Close names its link alone, as
+    /// zenoh's does, so the peer loses the link and the transport with its last link, as upstream's
+    /// session publishes the two. Turned red by a session that tells no change, one told under
+    /// another key, a departure told as a put, a Close that names the session, or a transport told
+    /// deleted before its link.
     #[cfg(all(
         feature = "queryable",
         feature = "local-queryable",
@@ -5481,8 +5550,6 @@ mod tests {
             }
             assert!(holds(true), "{:?}", told.lock().unwrap());
             z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
-            // A link's delete is told before the delete of its transport, so once the transport's
-            // is told, a link's would be too.
             let gone = || {
                 told.lock()
                     .unwrap()
@@ -5494,15 +5561,18 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
             assert!(gone(), "{:?}", told.lock().unwrap());
-            assert!(
-                !told
-                    .lock()
-                    .unwrap()
+            {
+                let told = told.lock().unwrap();
+                let deleted: Vec<&str> = told
                     .iter()
-                    .any(|(key, kind)| key.starts_with(&link) && !*kind),
-                "a transport closed whole deletes no link: {:?}",
-                told.lock().unwrap()
-            );
+                    .filter(|(_, put)| !*put)
+                    .map(|(key, _)| key.as_str())
+                    .collect();
+                assert!(
+                    matches!(deleted[..], [first, last] if first.starts_with(&link) && last == transport),
+                    "the link's delete and then its transport's: {told:?}"
+                );
+            }
             assert_eq!(
                 crate::sub::z_undeclare_subscriber(
                     (&mut subscriber as *mut z_owned_subscriber_t)
@@ -6302,8 +6372,7 @@ mod tests {
         0
     }
 
-    /// A clock the program registers is the clock of a node that holds one, as the tokio engine's
-    /// is: `z_timestamp_new` on a session whose role stamps gives the registered clock's time. The
+    /// A clock the program registers is the clock of a node that holds one: `z_timestamp_new` on a session whose role stamps gives the registered clock's time. The
     /// CONTROL is a client, whose role holds no clock and which zenoh gives the system's time
     /// (`zenoh/src/api/session.rs` @ `Called when the runtime is not initialized with an HLC.`).
     /// The clock is registered before either session is opened, since a clock never goes back from
@@ -6954,8 +7023,8 @@ mod tests {
         }
     }
 
-    /// A session opened from a config given a time base runs on the program's time, as the tokio
-    /// engine's session does: the engine's clock stands still while the wall clock runs, and
+    /// A session opened from a config given a time base runs on the program's time: the engine's
+    /// clock stands still while the wall clock runs, and
     /// moves exactly as far as the program's time does. CONTROL: a session given none runs on
     /// the host's clock, which the wall clock moves. Turned red by an open that leaves a session
     /// on the host's clock beside a time base.
@@ -7035,9 +7104,9 @@ mod tests {
         }
     }
 
-    /// A build with `stats` counts on the cooperative engine's links, as zenoh's transport does
-    /// with its `stats`: a client that put to a peer has counted what it sent, and the peer what it
-    /// received. Turned red by a build whose `stats` reaches only the tokio engine's links.
+    /// A build with `stats` counts on the engine's links, as zenoh's transport does with its
+    /// `stats`: a client that put to a peer has counted what it sent, and the peer what it
+    /// received. Turned red by a build whose `stats` does not reach the engine's links.
     #[cfg(all(feature = "peer", feature = "stats"))]
     #[test]
     fn a_session_counts_what_its_links_sent_and_received() {
@@ -8657,8 +8726,8 @@ mod tests {
 
     /// The switch doors' statements on a session opened as a router, which this engine opens as a
     /// node whatever its south (`OpenPlan::node_role`): the session routes between its own
-    /// faces, so a stated set of links or a stated target is carried as on any session, where the
-    /// tokio engine's node refuses each (`switch_doors::node_tests`). The session states the two
+    /// faces, so a stated set of links or a stated target is carried as on any session. The session
+    /// states the two
     /// policies on, and the bodies are handed statements those policies admitted. The
     /// all-or-none form and a retry are left out: whether a build carries them is its face
     /// places' (`wz_capi_coop::CARRIES_ATOMIC_TX`, `CARRIES_ADMISSION_RETRY`), not the
@@ -9998,7 +10067,7 @@ mod tests {
     /// A build without `transport_tls` and `transport_quic` has no reader of the
     /// `transport/link/tls` keys: a peer told to listen on `tls/` with the certificate and key
     /// that open it in a build with the feature is refused by those keys, a setting the open cannot
-    /// honour, as the tokio engine's build without the links refuses them, and nothing is bound.
+    /// honour, and nothing is bound.
     /// Turned red by a build that reads the material without either feature, or one that opens with
     /// none of the links it was told to listen on.
     #[cfg(all(

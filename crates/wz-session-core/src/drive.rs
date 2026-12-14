@@ -215,8 +215,9 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     // session (the batch size only under the pico rule the ABI
     // states, `WiderInitAckBatch::Refuse`; zenoh adopts the
     // smaller batch) — `framing.error` drives Closing with
-    // `CloseReason::Invalid` (wire Close(INVALID)) and the
-    // typed outcome surfaces the reason to the open loop.
+    // `CloseReason::Invalid`, which `establishment-failure` says
+    // whether the peer reads, and the typed outcome surfaces the
+    // reason to the open loop.
     // Unlike the silent-drop admissions below, the reject must
     // advance the FSM: hanging until the handshake timeout
     // would mislabel a non-conforming peer as a silent one.
@@ -1984,9 +1985,8 @@ fn read_control_in_place<R: SessionRuntime, T: TimeSource>(
 
 /// Whether an established session reads on past `message`, a JOIN or a transport OAM whose chain is
 /// admissible, as zenoh's does (`io/zenoh-transport/src/unicast/universal/rx.rs` @
-/// `"Transport: {}. Message handling not implemented: {:?}",`): it has no use for either and neither
-/// ends the link. The machine's state is asked, as the establishment takes one message a step and
-/// refuses any other.
+/// `Message handling`): it has no use for either and neither ends the link. The machine's state is
+/// asked, as the establishment takes one message a step and refuses any other.
 #[cfg(feature = "codec-frame")]
 fn unicast_reads_past<R: SessionRuntime, T: TimeSource>(
     message: &crate::inbound::ControlRead<'_>,

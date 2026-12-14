@@ -270,7 +270,7 @@ needed_by = ["--layer Bc"]
 # THE RUST RELEASE the pinned upstream zenoh and zenoh-c declare, which the upstream oracles are
 # built with: `scripts/build-zenohd.sh` builds zenohd and its examples with `cargo +<release>`, and
 # `scripts/install-zenoh-c-arm.sh` runs zenoh-c's CMake build in a checkout whose
-# rust-toolchain.toml names it. It is not the tree's own release (rust-toolchain.toml), which is the
+# rust-toolchain.toml names it. It is not the tree's own release (`rust-pinned` below), which is the
 # only one bx makes whole for a run (bx RFC 0069), so a machine without it failed those lanes with
 # "toolchain <release> not installed".
 #
@@ -298,6 +298,26 @@ prefix_link = "~/.rustup/toolchains/{version}-x86_64-unknown-linux-gnu"
 install = "RUSTUP_HOME={scratch}/rh CARGO_HOME={scratch}/ch bash scripts/install-rust-toolchain.sh {version} {prefix}"
 install_inputs = ["scripts/install-rust-toolchain.sh"]
 needed_by = ["--layer C1bp", "--layer C1cc", "--layer C1cd", "--layer C1ce", "--layer C1cq", "--layer C1sp", "--layer C1st", "--layer E10", "--layer E11", "--layer E12", "--layer E13", "--layer E13c", "--layer E14", "--layer E15", "--layer E16", "--layer E17", "--layer E18", "--layer E2", "--layer E5z", "--layer E6", "--layer E6b", "--layer E6e", "--layer E6f", "--layer E6g", "--layer E6h", "--layer E6i", "--layer E6j", "--layer E7", "--layer E7b", "--layer E7b2", "--layer E7c", "--layer E7g", "--layer E8", "--layer E8t", "--layer E9", "--layer Epico", "--layer Ero", "--layer Ewire", "--layer Ewirez", "--layer M", "--layer P", "--layer Qa", "--layer Qza", "--layer Qzp", "--layer Z"]
+
+# THIS TREE'S OWN RELEASE, whole. Every cargo a run starts here reads rust-toolchain.toml, and rustup
+# installs what the toolchain at its place lacks of that file's components and targets. The place is
+# the machine's: another repository of the fleet declares the same release there with its own, shorter
+# list, bx's link to that sealed entry stands where rustup would write, and the install ends in
+# "Invalid cross-device link" (2026-12-13: every cargo of this tree, on three build machines). So the
+# release is declared here as well, and a run finds at that path the entry of its own declaration
+# (bx RFC 0002, 9.3), which lacks nothing.
+#
+# The components and targets are not written here: the install reads them from rust-toolchain.toml,
+# which is an install input, so a target added there is an entry of its own that the machines are
+# given before a run needs it. No `needed_by`: any run of this tree may start a cargo.
+[platform.linux.tools.rust-pinned]
+version_file = "rust-toolchain.toml"
+version_pattern = '^channel = "([0-9]+\.[0-9]+\.[0-9]+)"'
+path = "~/.rustup/toolchains/{version}-x86_64-unknown-linux-gnu/bin/rustc"
+check = "rustc {version}"
+prefix_link = "~/.rustup/toolchains/{version}-x86_64-unknown-linux-gnu"
+install = "RUSTUP_HOME={scratch}/rh CARGO_HOME={scratch}/ch bash scripts/install-rust-toolchain.sh {version} {prefix} rust-toolchain.toml"
+install_inputs = ["scripts/install-rust-toolchain.sh", "rust-toolchain.toml"]
 
 [platform.linux.tools.mnemosyne-cli]
 version_file    = "mnemosyne.toml"
@@ -570,14 +590,33 @@ keep = false
 # each core, which took 4.2 GB there.
 memory = { floor_mb = 8192, want_mb = 16384 }
 
-# The release's Windows size rows, every blank one of a width in one run. WZ_PICO_ARCH is x64 or x86;
-# the rows to write are in report/summary.md, and a run that finds a blank row ends 1.
+# The release DLL's Windows size row, one command for each threading arm a release ships: the package and
+# zenoh-pico built as its same build, and nothing else. WZ_PICO_ARCH is x64 or x86; the row to write is
+# in report/summary.md, and a run that finds a blank row ends 1.
 [commands.pico-size-windows]
 platform = "windows"
 run = "python -I scripts/lib/pico_upstream_windows_run.py --run-size build/pico-size-windows"
 artifacts = ["build/pico-size-windows/report"]
 network = "allow"
 keep = false
+
+[commands.pico-size-windows-st]
+platform = "windows"
+run = "python -I scripts/lib/pico_upstream_windows_run.py --run-size build/pico-size-windows-st --profile host-peer-ext-admin-st"
+artifacts = ["build/pico-size-windows-st/report"]
+network = "allow"
+keep = false
+
+# The rest of a width's rows: the like-for-like library and each door and behaviour over it, about a
+# hundred libraries, each one rustc of about 1 GB, so the memory asked is what decides how many are
+# built at once. Below the floor it would build fewer than seven at a time.
+[commands.pico-size-features-windows]
+platform = "windows"
+run = "python -I scripts/lib/pico_upstream_windows_run.py --run-size-features build/pico-size-features-windows"
+artifacts = ["build/pico-size-features-windows/report"]
+network = "allow"
+keep = false
+memory = { floor_mb = 8192, want_mb = 20480 }
 
 [commands.pico-upstream-windows-measure]
 platform = "windows"
@@ -789,26 +828,6 @@ alone_starve_cycles = 4
 [commands.pico-parity-c]
 run = "bash scripts/pico-compare.sh parity c 24"
 artifacts = ["target/pico-compare/last/parity-c"]
-alone = true
-only_on = ["measure"]
-capabilities = ["quiet-measurement"]
-alone_uncovered = { wait_s = 900 }
-alone_quiet_within = "15m"
-alone_on_starve = "retry"
-alone_starve_backoff = "15m"
-alone_starve_cycles = 4
-
-# The router's engine swap (docs/design/tokio-engine-exit.md, A5): the cells of the router swap of
-# deploy/engine_swap_perf.json, read off the router pair of the AP matrix with a router node of each
-# engine in place of zenohd and the wz router (`ap_matrix.py run --router-engines`), both on the
-# document the matrix gives its routers and checked to have read it. The cells land in the run's
-# engine_swap.json, which `engine_swap_perf_gate.py --fill` puts in the table, and the command prints
-# that file into its log too, since a run placed on a build machine leaves its files there. It names no CPUs: the
-# client, server and router sides are derived from the machine's topology by the one rule
-# (scripts/host-bench/cpu_layout.py, plan routed), a machine no tier of it fits is refused before the
-# build, and the reading records the layout. It holds the machine as the measurements above do.
-[commands.ap-router-engines]
-run = "R=target/ap-matrix/router-engines/$(date -u +%Y%m%dT%H%M%SZ) && python3 -I scripts/host-bench/ap_matrix.py run --router-engines --cells 'router/fanout/r1/1,router/fanout/r1/16,router/thr/r1/8,router/multihop/r2/8,router/scaling/r1/*,router/heap/r1/1024' --run $R; rc=$? && cat $R/engine_swap.json && exit $rc"
 alone = true
 only_on = ["measure"]
 capabilities = ["quiet-measurement"]

@@ -33,7 +33,7 @@ use crate::erased_socket::{PlacedSockets, SocketFault};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::WaitOn;
 use crate::session_drive::{CloseTurn, OnUnit, SessionDatagramLink};
-use crate::stream_link::StreamFlow;
+use crate::stream_link::{StreamFlow, LOOKS_LINGERING};
 use crate::udp_link::DatagramFlow;
 
 /// The discriminant of [`LinkBody::Datagram`].
@@ -557,9 +557,24 @@ impl<
         on_flow!(self, flow => flow.open_blocking())
     }
 
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // Inlined, as `close_lingering` is: each has one caller, `SessionLinkActions`'s carry of the
+    // machine's intents and its end of one link.
+    #[inline(always)]
     fn close_blocking(&self) {
-        on_flow!(self, flow => flow.close_blocking())
+        match self {
+            LinkBody::Datagram(flow) => flow.close_blocking(),
+            LinkBody::Stream(flow) => flow.close_blocking(0),
+            LinkBody::Added(link) => link.close_blocking(),
+        }
+    }
+
+    #[inline(always)]
+    fn close_lingering(&self) {
+        match self {
+            LinkBody::Datagram(flow) => flow.close_blocking(),
+            LinkBody::Stream(flow) => flow.close_blocking(LOOKS_LINGERING),
+            LinkBody::Added(link) => link.close_lingering(),
+        }
     }
 
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]

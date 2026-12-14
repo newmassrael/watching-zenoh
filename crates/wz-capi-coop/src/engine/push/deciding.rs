@@ -30,14 +30,16 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     Fresh<'a, L, C, Abi>
 {
     /// [`Session::live`], for a put decided before anything else reads it.
-    #[cfg(not(wz_one_link))]
     #[inline(always)]
     pub(in crate::engine) fn live(session: &'a Session<L, C, Abi>) -> Option<Self> {
         session.live().map(Self)
     }
 
     /// [`Session::live_to_publish`], for a put decided before anything else reads it: the take is
-    /// made one where it is taken, so the answer is the one that function builds.
+    /// made one where it is taken, so the answer is the one that function builds. Where the faces
+    /// share a send lock, and where one thread runs the one link, the put holds that first, and
+    /// takes the session after it ([`Self::live`]).
+    #[cfg(not(any(wz_send_lock, wz_one_link)))]
     #[inline(always)]
     pub(in crate::engine) fn to_publish(
         session: &'a Session<L, C, Abi>,
@@ -84,9 +86,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session); a group the session joined is sent it the general way, which no plan counts.
     ///
     /// A publish to a set of nodes is judged here, once, by its target over the faces up that its
-    /// links and its destination admit (`wz_session_core::peer_target::Target::faces`), `own` the
-    /// session's own node: a set unreached is sent to none (`Answer::NodesUnreached`), so no face
-    /// is sent it before every node is found.
+    /// links and its destination admit (`wz_session_core::peer_target::Target::unreached`), `own`
+    /// the session's own node: a set unreached is sent to none (`Answer::NodesUnreached`), so no
+    /// face is sent it before every node is found.
     // Out of line in every build: each take that decides a put calls it, and a call is nothing
     // beside the take of the session it is made under. Where each face's leg is sent apart the
     // four legs that decide a put (a face's, the take of its own and the groups' two) would each
@@ -110,94 +112,82 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A plan sends to every face, so a put whose filter sends it only to the faces whose peers
         // declared a match (`write-filter-scope = link`) is not planned and not sent from a plan.
         // A plan sends to every face, too, so a publisher limited to a set is not planned either.
-        let plans = match (put.by, row) {
-            (PutBy::Plain { given: None, .. }, Some(row))
-                if key.matching.is_none()
-                    && link_sets::states_no_set(row.links())
-                    && key.ungated() =>
-            {
-                #[cfg(feature = "group")]
-                let groups_left = !core.engine.groups.joins().next().is_some();
-                #[cfg(not(feature = "group"))]
-                let groups_left = true;
-                if groups_left {
-                    if let Some(planned) = row.planned_put(key.keyexpr) {
-                        return PutGoes::Sent(put.decided(
-                            key,
-                            PutFacts::Plain(planned.params()),
-                            Some(planned.head()),
-                            Some(planned),
-                            false,
-                        ));
+        // What the record is made from, read in one place, so it is written once whichever way the
+        // put goes: its facts, the head it is written from, its plan while that stands, and
+        // whether it plans its way.
+        let (facts, head, planned, plans) = 'found: {
+            let plans = match (put.by, row) {
+                (PutBy::Plain { given: None, .. }, Some(row))
+                    if key.matching.is_none()
+                        && link_sets::states_no_set(row.links())
+                        && key.ungated() =>
+                {
+                    #[cfg(feature = "group")]
+                    let groups_left = !core.engine.groups.joins().next().is_some();
+                    #[cfg(not(feature = "group"))]
+                    let groups_left = true;
+                    if groups_left {
+                        if let Some(planned) = row.planned_put(key.keyexpr) {
+                            break 'found (
+                                PutFacts::Plain(planned.params()),
+                                Some(planned.head()),
+                                Some(planned),
+                                false,
+                            );
+                        }
                     }
+                    groups_left
                 }
-                groups_left
-            }
-            _ => false,
-        };
-        // The way the row keeps, read once: what a bare put is sent from, and the head any plain
-        // Put of the filter's entity is written from, one with options among them.
-        let way = row.and_then(|row| row.plain());
-        let head = way.and_then(|way| way.head);
-        let params = match put.by {
-            PutBy::Options(opts) => {
-                #[cfg(feature = "publish-targets")]
-                if opts.target_nodes().is_some() {
-                    let reach = Reach::new(statements::of_put(put.links(), key.links), None);
-                    let remote = opts.allowed_destination.allows_remote();
-                    // A group is no one node's link, and reaches none.
-                    // A node whose link's gate is closed is not reached now.
-                    #[cfg(feature = "link-history-gate")]
-                    let gate = key.gate;
-                    let up = || {
-                        let up = core
-                            .faces
-                            .placed()
-                            .filter(move |(_, place)| {
-                                remote
-                                    && reach.face(place.row)
-                                    && place.face.up_wire(place.row).is_some()
-                            })
-                            .map(|(at, place)| {
-                                let facts = place.face.facts(place.row);
-                                (at, facts.and_then(|facts| facts.peer.as_ref()))
-                            });
-                        #[cfg(feature = "link-history-gate")]
-                        let up = up
-                            .filter(move |(_, peer)| core.engine.history_gates.passes(gate, *peer));
-                        up.map(|(at, peer)| (at, peer.map(SessionZid::as_slice)))
-                    };
-                    let own = own.under(opts.allowed_destination);
-                    if opts.target().faces(own, up, |_| {}).unreached() {
-                        return PutGoes::Unsent(Answer::NodesUnreached);
+                _ => false,
+            };
+            // The way the row keeps, read once: what a bare put is sent from, and the head any plain
+            // Put of the filter's entity is written from, one with options among them.
+            let way = row.and_then(|row| row.plain());
+            let head = way.and_then(|way| way.head);
+            let params = match put.by {
+                PutBy::Options(opts) => {
+                    #[cfg(feature = "publish-targets")]
+                    if opts.target_nodes().is_some() {
+                        // A group is no one node's link, and reaches none. A node whose link's gate is
+                        // closed is not reached now.
+                        let reach = key
+                            .reach_of(Reach::new(statements::of_put(put.links(), key.links), None));
+                        let remote = opts.allowed_destination.allows_remote();
+                        let own = own.under(opts.allowed_destination);
+                        if opts.target().unreached(own, |node| {
+                            remote && core.up_wires_on(reach.to_nodes(node)).next().is_some()
+                        }) {
+                            return PutGoes::Unsent(Answer::NodesUnreached);
+                        }
                     }
+                    break 'found (PutFacts::Options(opts), head, None, false);
                 }
-                return PutGoes::Sent(put.decided(key, PutFacts::Options(opts), head, None, false));
+                PutBy::Plain {
+                    given: Some(params),
+                    ..
+                } => params,
+                PutBy::Plain { given: None, rides } => match way {
+                    Some(way) => {
+                        // The caller states how the put rides from the declaration the way was kept
+                        // from: a statement that disagrees would have judged its take by another way.
+                        debug_assert_eq!(
+                            face_send::droppable(rides.reliable, rides.congestion),
+                            face_send::droppable(
+                                way.params.reliable,
+                                way.params.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
+                            ),
+                            "a bare put rides as the way its filter's row keeps"
+                        );
+                        way.params
+                    }
+                    None => return PutGoes::Unsent(Answer::NotPlain),
+                },
+            };
+            if !params.destination.allows_remote() {
+                return PutGoes::Unsent(Answer::Through(key.keyexpr));
             }
-            PutBy::Plain {
-                given: Some(params),
-                ..
-            } => params,
-            PutBy::Plain { given: None, rides } => match way {
-                Some(way) => {
-                    // The caller states how the put rides from the declaration the way was kept
-                    // from: a statement that disagrees would have judged its take by another way.
-                    debug_assert_eq!(
-                        face_send::droppable(rides.reliable, rides.congestion),
-                        face_send::droppable(
-                            way.params.reliable,
-                            way.params.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
-                        ),
-                        "a bare put rides as the way its filter's row keeps"
-                    );
-                    way.params
-                }
-                None => return PutGoes::Unsent(Answer::NotPlain),
-            },
+            (PutFacts::Plain(params), head, None, plans)
         };
-        if !params.destination.allows_remote() {
-            return PutGoes::Unsent(Answer::Through(key.keyexpr));
-        }
-        PutGoes::Sent(put.decided(key, PutFacts::Plain(params), head, None, plans))
+        PutGoes::Sent(put.decided(key, facts, head, planned, plans))
     }
 }

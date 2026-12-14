@@ -146,7 +146,10 @@ pub trait LinkReadiness {
     /// [`SessionDatagramLink::write_owed_now`].
     fn fact_write_owed_now(&self);
 
-    /// [`SessionDatagramLink::close_turn`].
+    /// [`SessionDatagramLink::close_turn`], taken by the drain of a session's links side by side
+    /// alone: a build whose every table holds one face has no drain
+    /// (`crate::faces::FacePlaces::closes_side_by_side`), and no entry here for it.
+    #[cfg(any(test, feature = "listen", feature = "group"))]
     fn fact_close_turn(&self, now_us: u64) -> CloseTurn;
 
     /// [`SessionDatagramLink::step_due_ms`].
@@ -163,6 +166,7 @@ impl<T: SessionDatagramLink> LinkReadiness for T {
         self.write_owed_now();
     }
 
+    #[cfg(any(test, feature = "listen", feature = "group"))]
     fn fact_close_turn(&self, now_us: u64) -> CloseTurn {
         self.close_turn(now_us)
     }

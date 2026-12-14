@@ -33,8 +33,8 @@ use wz_session_core::sentence;
 use wz_session_core::text_out::Hex;
 
 use crate::crc_table::width_mask;
-use crate::e2e_profile::{read_field_head, read_name, read_split};
-use crate::json_doc::{optional, Entries, Pointer, Refused};
+use crate::e2e_profile::{read_new_name, read_split, read_width};
+use crate::json_doc::{Members, Pointer, Refused};
 use crate::layout_table::{Cell, Layout, NumberedField, Order, RecordField, Wire, MAX_FIELDS};
 use crate::refusal;
 
@@ -50,6 +50,43 @@ enum Form {
     Protobuf(Vec<NumberedField>),
 }
 
+impl Form {
+    /// Read where the number of one more field, `field`, stands, and how many bytes it has.
+    #[inline(never)]
+    fn read_field(&mut self, field: &Members<'_>) -> Result<usize, Refused> {
+        Ok(match self {
+            Self::Protobuf(fields) => {
+                let number = read_number(field, fields)?;
+                let wire = read_wire(field)?;
+                let bytes = usize::from(wire.bits() / 8);
+                let equals = read_equals(field, bytes)?;
+                fields.push(NumberedField {
+                    number,
+                    wire,
+                    equals,
+                });
+                bytes
+            }
+            Self::Record {
+                header_bytes,
+                fields,
+            } => {
+                let bytes = read_width(field)?;
+                let order = read_order(field)?;
+                let equals = read_equals(field, bytes)?;
+                fields.push(RecordField {
+                    offset: *header_bytes,
+                    bytes,
+                    order,
+                    equals,
+                });
+                *header_bytes += bytes;
+                bytes
+            }
+        })
+    }
+}
+
 /// A layout read from a document: its table, and what its cells are called.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MessageLayout {
@@ -58,15 +95,95 @@ pub struct MessageLayout {
 }
 
 impl MessageLayout {
+    /// A layout of no field, to be read into.
+    pub(crate) const EMPTY: Self = Self {
+        form: Form::Protobuf(Vec::new()),
+        names: Vec::new(),
+    };
+
     /// Read the layout `value`, which stands at `path`.
     pub fn read(value: &Json5Value, path: &Pointer<'_>) -> Result<Self, Refused> {
-        let entries = path.object(value)?;
-        path.check_keys(entries, "record, protobuf")?;
-        match (optional(entries, "record"), optional(entries, "protobuf")) {
-            (Some(fields), None) => read_record(fields, &path.key("record")),
-            (None, Some(fields)) => read_protobuf(fields, &path.key("protobuf")),
-            _ => Err(path.refuse("a layout is either a `record` or a `protobuf` message")),
+        let mut made = Self::EMPTY;
+        made.read_in(value, path)?;
+        Ok(made)
+    }
+
+    /// Read the layout `value`, which stands at `path`, into this one, which has nothing yet: a
+    /// protobuf message's fields are numbered, a fixed header's are not.
+    // Filled where it stays, so a refusal lets go of it in one place and not at every step.
+    #[inline(never)]
+    pub(crate) fn read_in(
+        &mut self,
+        value: &Json5Value,
+        path: &Pointer<'_>,
+    ) -> Result<(), Refused> {
+        let forms = path.members(value, "record, protobuf")?;
+        let (key, stated, list) = match (forms.get("record"), forms.get("protobuf")) {
+            (Some(list), None) => {
+                self.form = Form::Record {
+                    header_bytes: 0,
+                    fields: Vec::new(),
+                };
+                ("record", "name, bytes, order, equals, split", list)
+            }
+            (None, Some(list)) => ("protobuf", "name, number, wire, equals, split", list),
+            _ => return Err(path.refuse("a layout is either a `record` or a `protobuf` message")),
+        };
+        let path = path.key(key);
+        let items = path.array(list)?;
+        path.check_count(items.len(), MAX_FIELDS, "a layout", "fields")?;
+        for (index, item) in items.iter().enumerate() {
+            let here = path.index(index);
+            let field = here.members(item, stated)?;
+            let name = read_new_name(&field, &|name| self.cell(name).is_some())?;
+            let bytes = self.form.read_field(&field)?;
+            self.name_cells(name, index, bytes, &field)?;
         }
+        Ok(())
+    }
+
+    /// Call the field at `index`, `bytes` wide, `name`, and each part its `split` states by the
+    /// two names joined. A field with a fixed value is one value and has no parts.
+    #[inline(never)]
+    fn name_cells(
+        &mut self,
+        name: String,
+        index: usize,
+        bytes: usize,
+        stated: &Members<'_>,
+    ) -> Result<(), Refused> {
+        let (field, width) = (index as u8, (bytes * 8) as u8);
+        let whole = Cell {
+            field,
+            lsb: 0,
+            width,
+        };
+        let first = self.names.len();
+        self.names.push((name, whole));
+        let Some(split) = stated.get("split") else {
+            return Ok(());
+        };
+        let split_at = stated.key("split");
+        if self.is_fixed(whole) {
+            let why = "` holds a fixed value (`equals`), so it has no parts";
+            let name = &self.names[first].0;
+            return Err(split_at.refuse_named("the field `", name, why));
+        }
+        let parts = read_split(split, &split_at, width, "name, lsb, width")?;
+        for (i, part) in parts.iter().enumerate() {
+            let full = sentence![self.names[first].0, ".", part.name];
+            if self.cell(&full).is_some() {
+                let at = split_at.index(i);
+                return Err(at.refuse_named("two fields are called `", &full, "`"));
+            }
+            let cell = Cell {
+                field,
+                lsb: part.lsb,
+                width: part.width,
+            };
+            self.names.push((full, cell));
+        }
+        Ok(())
     }
 
     /// The table a reader and a writer run by.
@@ -97,8 +214,14 @@ impl MessageLayout {
     /// The cell called by the string `value` at `path`, refused there when there is none.
     pub fn cell_at(&self, value: &Json5Value, path: &Pointer<'_>) -> Result<Cell, Refused> {
         let name = path.read_string(value)?;
+        self.cell_called(name, path)
+    }
+
+    /// The cell called `name`, refused at `path` when there is none.
+    #[inline(never)]
+    pub(crate) fn cell_called(&self, name: &str, path: &Pointer<'_>) -> Result<Cell, Refused> {
         self.cell(name)
-            .ok_or_else(|| refusal![path, "no field is called `", name, "`"])
+            .ok_or_else(|| path.refuse_named("no field is called `", name, "`"))
     }
 
     /// Whether `cell` stands in a field that holds a fixed value.
@@ -121,30 +244,22 @@ impl MessageLayout {
     }
 }
 
-/// The byte order `entries`, at `here`, states: big when it states none.
-pub(crate) fn read_order(entries: &Entries, here: &Pointer<'_>) -> Result<Order, Refused> {
-    let Some(value) = optional(entries, "order") else {
-        return Ok(Order::Big);
-    };
-    let at = here.key("order");
+/// The byte order `field` states: big when it states none.
+pub(crate) fn read_order(field: &Members<'_>) -> Result<Order, Refused> {
     let not = "a byte order: write \"big\" or \"little\"";
-    Ok(match at.choose(value, "big, little", not)? {
+    Ok(match field.choice("order", "big, little", not)? {
         0 => Order::Big,
         _ => Order::Little,
     })
 }
 
-/// The value `entries`, at `here`, holds a field of `bytes` bytes to.
-pub(crate) fn read_equals(
-    entries: &Entries,
-    here: &Pointer<'_>,
-    bytes: usize,
-) -> Result<Option<u64>, Refused> {
-    let Some(value) = optional(entries, "equals") else {
+/// The value `field` holds its `bytes` bytes to.
+pub(crate) fn read_equals(field: &Members<'_>, bytes: usize) -> Result<Option<u64>, Refused> {
+    if field.get("equals").is_none() {
         return Ok(None);
-    };
-    let at = here.key("equals");
-    let wanted = at.read_uint(value)?;
+    }
+    let at = field.key("equals");
+    let wanted = field.uint("equals")?;
     if wanted & !width_mask((bytes * 8) as u8) != 0 {
         return Err(refusal![
             at,
@@ -157,178 +272,23 @@ pub(crate) fn read_equals(
     Ok(Some(wanted))
 }
 
-/// The fields of a list at `path`, as many as a layout has.
-fn items<'v>(value: &'v Json5Value, path: &Pointer<'_>) -> Result<&'v [Json5Value], Refused> {
-    let items = path.array(value)?;
-    if items.is_empty() || items.len() > MAX_FIELDS {
-        return Err(refusal![
-            path,
-            "a layout has 1 to ",
-            MAX_FIELDS,
-            " fields, this one has ",
-            items.len()
-        ]);
+/// The field number `field` states, which none of `earlier` has.
+fn read_number(field: &Members<'_>, earlier: &[NumberedField]) -> Result<u32, Refused> {
+    let at = field.key("number");
+    let number = at.check_range(field.uint("number")?, MAX_NUMBER, "a field number is", "")? as u32;
+    match earlier.iter().any(|f| f.number == number) {
+        true => Err(at.refuse("two fields have this number")),
+        false => Ok(number),
     }
-    Ok(items)
 }
 
-fn called(names: &[(String, Cell)], name: &str) -> bool {
-    names.iter().any(|(n, _)| n == name)
-}
-
-/// Call the field at `index`, `bits` wide, `name`, and each part its `split` states by the two
-/// names joined. A field with a fixed value is one value and has no parts.
-fn name_cells(
-    names: &mut Vec<(String, Cell)>,
-    name: String,
-    index: usize,
-    bits: u8,
-    fixed: bool,
-    entries: &Entries,
-    here: &Pointer<'_>,
-) -> Result<(), Refused> {
-    let field = index as u8;
-    let split_at = here.key("split");
-    let parts = match optional(entries, "split") {
-        None => Vec::new(),
-        Some(_) if fixed => {
-            return Err(refusal![
-                split_at,
-                "the field `",
-                name,
-                "` holds a fixed value (`equals`), so it has no parts"
-            ])
-        }
-        Some(value) => read_split(value, &split_at, bits, "name, lsb, width")?,
-    };
-    names.push((
-        name.clone(),
-        Cell {
-            field,
-            lsb: 0,
-            width: bits,
-        },
-    ));
-    for (i, part) in parts.into_iter().enumerate() {
-        let full = sentence![name, ".", part.name];
-        if called(names, &full) {
-            return Err(refusal![
-                split_at.index(i),
-                "two fields are called `",
-                full,
-                "`"
-            ]);
-        }
-        names.push((
-            full,
-            Cell {
-                field,
-                lsb: part.lsb,
-                width: part.width,
-            },
-        ));
-    }
-    Ok(())
-}
-
-fn read_record(value: &Json5Value, path: &Pointer<'_>) -> Result<MessageLayout, Refused> {
-    let mut names = Vec::new();
-    let mut fields = Vec::new();
-    let mut offset = 0usize;
-    for (index, item) in items(value, path)?.iter().enumerate() {
-        let here = path.index(index);
-        let entries = here.object(item)?;
-        here.check_keys(entries, "name, bytes, order, equals, split")?;
-        let (name, bytes) = read_field_head(&here, entries, &|name| called(&names, name))?;
-        let order = read_order(entries, &here)?;
-        let equals = read_equals(entries, &here, bytes)?;
-        let bits = (bytes * 8) as u8;
-        name_cells(
-            &mut names,
-            name,
-            index,
-            bits,
-            equals.is_some(),
-            entries,
-            &here,
-        )?;
-        fields.push(RecordField {
-            offset,
-            bytes,
-            order,
-            equals,
-        });
-        offset += bytes;
-    }
-    Ok(MessageLayout {
-        form: Form::Record {
-            header_bytes: offset,
-            fields,
-        },
-        names,
-    })
-}
-
-fn read_protobuf(value: &Json5Value, path: &Pointer<'_>) -> Result<MessageLayout, Refused> {
-    let mut names = Vec::new();
-    let mut fields: Vec<NumberedField> = Vec::new();
-    for (index, item) in items(value, path)?.iter().enumerate() {
-        let here = path.index(index);
-        let entries = here.object(item)?;
-        here.check_keys(entries, "name, number, wire, equals, split")?;
-        let name_at = here.key("name");
-        let name = read_name(&name_at, here.required(entries, "name")?)?;
-        if called(&names, &name) {
-            return Err(refusal![name_at, "two fields are called `", name, "`"]);
-        }
-        let number_at = here.key("number");
-        let number = number_at.read_uint(here.required(entries, "number")?)?;
-        if number == 0 || number > MAX_NUMBER {
-            return Err(refusal![
-                number_at,
-                "a field number is 1 to ",
-                MAX_NUMBER,
-                ", this one is ",
-                number
-            ]);
-        }
-        let number = number as u32;
-        if fields.iter().any(|f| f.number == number) {
-            return Err(number_at.refuse("two fields have this number"));
-        }
-        let wire = read_wire(entries, &here)?;
-        let bits = wire.bits();
-        let equals = read_equals(entries, &here, usize::from(bits / 8))?;
-        name_cells(
-            &mut names,
-            name,
-            index,
-            bits,
-            equals.is_some(),
-            entries,
-            &here,
-        )?;
-        fields.push(NumberedField {
-            number,
-            wire,
-            equals,
-        });
-    }
-    Ok(MessageLayout {
-        form: Form::Protobuf(fields),
-        names,
-    })
-}
-
-fn read_wire(entries: &Entries, here: &Pointer<'_>) -> Result<Wire, Refused> {
-    let Some(value) = optional(entries, "wire") else {
-        return Ok(Wire::Varint);
-    };
-    let at = here.key("wire");
+fn read_wire(field: &Members<'_>) -> Result<Wire, Refused> {
     let not = "how a number is written: write \"varint\", \"fixed32\" or \"fixed64\"";
-    Ok(match at.choose(value, "varint, fixed32, fixed64", not)? {
-        0 => Wire::Varint,
-        1 => Wire::Fixed32,
-        _ => Wire::Fixed64,
-    })
+    Ok(
+        match field.choice("wire", "varint, fixed32, fixed64", not)? {
+            0 => Wire::Varint,
+            1 => Wire::Fixed32,
+            _ => Wire::Fixed64,
+        },
+    )
 }

@@ -92,9 +92,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-app-frame/src/message_payload.rs` | S11 | |
 | `crates/wz-app-frame/src/message_payload_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-app-frame/src/proto_decode.rs` | S11 | |
-| `crates/wz-app-frame/src/proto_descriptor.rs` | S11 | |
 | `crates/wz-app-frame/src/proto_descriptor_tests.rs` | excluded: test | Test-only file by its name. |
-| `crates/wz-app-frame/src/proto_nanopb.rs` | S11 | |
 | `crates/wz-app-frame/src/proto_range.rs` | S11 | |
 | `crates/wz-app-frame/src/proto_write.rs` | S11 | |
 | `crates/wz-app-frame/src/proto_write_tests.rs` | excluded: test | Test-only file by its name. |
@@ -103,12 +101,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-app-frame/src/segment_chain.rs` | S11 | |
 | `crates/wz-app-frame/src/segment_profile.rs` | S10 | |
 | `crates/wz-app-frame/src/segment_sender.rs` | S10 | |
-| `crates/wz-app-frame/src/transfer_endpoint.rs` | S11 | |
-| `crates/wz-app-frame/src/transfer_endpoint/receiving.rs` | S11 | |
-| `crates/wz-app-frame/src/transfer_endpoint/runs.rs` | S11 | |
-| `crates/wz-app-frame/src/transfer_endpoint/sending.rs` | S11 | |
-| `crates/wz-app-frame/src/transfer_endpoint/tests.rs` | excluded: test | Test-only file by its name. |
-| `crates/wz-app-frame/src/transfer_message.rs` | S11 | |
 | `crates/wz-app-frame/src/transfer_protocol.rs` | S11 | |
 | `crates/wz-app-frame/src/transfer_protocol_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-app-frame/src/transfer_reassembly.rs` | S11 | |
@@ -123,11 +115,21 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-app-schema/src/lib.rs` | S11 | |
 | `crates/wz-app-schema/src/message_catalog_table.rs` | S11 | |
 | `crates/wz-app-schema/src/message_layout.rs` | S11 | |
+| `crates/wz-app-schema/src/piece_runs.rs` | S11 | |
+| `crates/wz-app-schema/src/proto_descriptor.rs` | S11 | |
 | `crates/wz-app-schema/src/proto_lex.rs` | S11 | |
+| `crates/wz-app-schema/src/proto_nanopb.rs` | S11 | |
 | `crates/wz-app-schema/src/proto_parse.rs` | S11 | |
 | `crates/wz-app-schema/src/proto_schema.rs` | S11 | |
 | `crates/wz-app-schema/src/proto_types.rs` | S11 | |
+| `crates/wz-app-schema/src/proto_wire.rs` | S11 | |
 | `crates/wz-app-schema/src/segment_profile.rs` | S10 | |
+| `crates/wz-app-schema/src/transfer_endpoint.rs` | S11 | |
+| `crates/wz-app-schema/src/transfer_endpoint/parts.rs` | S11 | |
+| `crates/wz-app-schema/src/transfer_endpoint/receiving.rs` | S11 | |
+| `crates/wz-app-schema/src/transfer_endpoint/sending.rs` | S11 | |
+| `crates/wz-app-schema/src/transfer_endpoint/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-app-schema/src/transfer_message.rs` | S11 | |
 | `crates/wz-app-schema/src/transfer_options.rs` | S11 | |
 | `crates/wz-app-schema/src/transfer_plan.rs` | S11 | |
 | `crates/wz-app-schema/src/transfer_protocol.rs` | S11 | |
@@ -193,7 +195,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-c/src/session/coop_engine/tests/one_transport.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-c/src/session/coop_engine/tests/reply_replier.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-c/src/session/quiet_peer.rs` | excluded: test | The quiet session the doors' unit tests declare on, reached only by `#[cfg(all(test, feature = "peer"))] mod quiet_peer` (`session.rs:63`). |
-| `crates/wz-capi-c/src/session/tokio_engine.rs` | S8 | |
 | `crates/wz-capi-c/src/session_step.rs` | S8 | |
 | `crates/wz-capi-c/src/shm.rs` | S8 | |
 | `crates/wz-capi-c/src/sim_world.rs` | excluded: test | The simulated world of the unit tests: sessions over a transport the program supplies, driven by the application and stepped from the test's thread; compiled only under `#[cfg(test)]` (`lib.rs`). |
@@ -317,6 +318,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/scout_port.rs` | S7 | |
 | `crates/wz-capi-coop/src/scout_port/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/secure_material.rs` | S7 | |
+| `crates/wz-capi-coop/src/start_window.rs` | S7 | |
 | `crates/wz-capi-coop/src/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/access_rules.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/access_rules_host.rs` | excluded: test | Test-only file by its name. |
@@ -362,6 +364,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/declare_on_use.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/dial_in_flight.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/direct_receive.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/driven.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/driven_host.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/ended_session.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/entity_tables.rs` | excluded: test | Test-only file by its name. |
@@ -1301,6 +1304,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/facilities.rs` | S3 | |
 | `crates/wz-session-core/src/feature_bits_generated.rs` | S3 | |
 | `crates/wz-session-core/src/filter_verdicts.rs` | S2 | |
+| `crates/wz-session-core/src/filter_verdicts/held.rs` | S2 | |
 | `crates/wz-session-core/src/foreign_version.rs` | S10 | |
 | `crates/wz-session-core/src/fragment_pacing.rs` | S1 | |
 | `crates/wz-session-core/src/frame_encode.rs` | S1 | |
@@ -1312,6 +1316,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/handshake_bound.rs` | S1 | |
 | `crates/wz-session-core/src/handshake_sieve.rs` | S1 | |
 | `crates/wz-session-core/src/promise_word.rs` | S1 | |
+| `crates/wz-session-core/src/promises.rs` | S1 | |
 | `crates/wz-session-core/src/send_place.rs` | S1 | |
 | `crates/wz-session-core/src/group_hold.rs` | S1 | |
 | `crates/wz-session-core/src/group_step.rs` | S1 | |

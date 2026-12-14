@@ -319,7 +319,7 @@ fn read_priority(entries: &Entries) -> Result<Option<u8>, DocError> {
 
 fn read_flag(entries: &Entries, key: &str, default: Option<bool>) -> Result<bool, DocError> {
     match (optional(entries, key), default) {
-        (Some(v), _) => read_bool(v, &child("", key)),
+        (Some(v), _) => read_bool(v, &child("", key)).map_err(DocError::from),
         (None, Some(d)) => Ok(d),
         (None, None) => Err(invalid("", format!("the key `{key}` is required"))),
     }

@@ -79,8 +79,15 @@ pub(crate) fn host_links(local: impl Into<std::net::IpAddr>, dial: host::TcpDial
 
 /// The common name of the subject of the server certificate of [`tls_material`].
 #[cfg(all(
-    any(feature = "tls-rustls", feature = "tls-mbedtls"),
-    feature = "listen"
+    feature = "push",
+    feature = "listen",
+    any(
+        feature = "quic",
+        all(
+            feature = "threads",
+            any(feature = "tls-rustls", feature = "tls-mbedtls")
+        )
+    )
 ))]
 pub(crate) const SERVER_COMMON_NAME: &str = "router.example";
 
@@ -88,8 +95,15 @@ pub(crate) const SERVER_COMMON_NAME: &str = "router.example";
 /// authority, and the chain and key of a server it issued for 127.0.0.1, named
 /// [`SERVER_COMMON_NAME`], which a dial of that address checks.
 #[cfg(all(
-    any(feature = "tls-rustls", feature = "tls-mbedtls"),
-    feature = "listen"
+    feature = "push",
+    feature = "listen",
+    any(
+        feature = "quic",
+        all(
+            feature = "threads",
+            any(feature = "tls-rustls", feature = "tls-mbedtls")
+        )
+    )
 ))]
 pub(crate) fn tls_material() -> wz_platform::tls_material::CapiTlsConfig {
     tls_material_ending(None)
@@ -98,8 +112,15 @@ pub(crate) fn tls_material() -> wz_platform::tls_material::CapiTlsConfig {
 /// [`tls_material`] whose server's certificate ends at the Unix second `ends_at`, when one is
 /// given: with none, at the date the issuer gives a certificate it is told none for.
 #[cfg(all(
-    any(feature = "tls-rustls", feature = "tls-mbedtls"),
-    feature = "listen"
+    feature = "push",
+    feature = "listen",
+    any(
+        feature = "quic",
+        all(
+            feature = "threads",
+            any(feature = "tls-rustls", feature = "tls-mbedtls")
+        )
+    )
 ))]
 pub(crate) fn tls_material_ending(
     ends_at: Option<u64>,
@@ -388,7 +409,7 @@ enum Command {
     QueryBatch(wz_session_core::wire_id::RequestId, u8, &'static str),
     /// In one batch window, so that one frame carries all three: push on the key `.0`, ask a
     /// query of request id `.1` on the key `.2`, and push on `.0` again.
-    #[cfg(feature = "queryable")]
+    #[cfg(all(feature = "push", feature = "queryable"))]
     QueryBetweenPushes(
         &'static str,
         wz_session_core::wire_id::RequestId,
@@ -499,6 +520,18 @@ enum Command {
     HoldCache(&'static [u8]),
 }
 
+impl Command {
+    /// Whether the stand-in stops once it did the command, its end let go of.
+    fn ends_the_stand_in(&self) -> bool {
+        match self {
+            Self::Close => true,
+            #[cfg(all(feature = "push", feature = "listen"))]
+            Self::DeclaredPutThenClose(..) => true,
+            _ => false,
+        }
+    }
+}
+
 /// The name [`Seen::declaration_order`] gives the declaration `body`: its kind, as zenoh names it,
 /// and `other` for a kind no test of the order reads.
 #[cfg(all(
@@ -524,6 +557,10 @@ fn declaration_kind(body: &wz_codecs::declare::DeclareViewVariant<'_>) -> &'stat
 #[derive(Default)]
 struct Seen {
     declares: usize,
+    /// Whether the router's session read a Close of its peer, rather than the end of its link
+    /// alone.
+    #[cfg(feature = "push")]
+    read_a_close: bool,
     /// The id of each subscriber the router was declared, in the order the declarations arrived.
     subscribers: Vec<u64>,
     /// The id of each queryable the router was declared, in the order the declarations arrived.
@@ -1127,6 +1164,8 @@ impl<C: ClockSource + 'static> StandInSession<C> {
         let (echoed, echo_sink) = (echo.clone(), actions.clone());
         let mut dispatch = dispatch_to(observer, actions.clone());
         let counted = seen.clone();
+        #[cfg(feature = "push")]
+        let closing = actions.clone();
         let task = spawn_owned_session(
             &local,
             link,
@@ -1139,6 +1178,14 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 max_iters: None,
             },
             move |event| {
+                // Read here and not once the session ended: its actions go with its task.
+                #[cfg(feature = "push")]
+                if matches!(event, IterationEvent::Poll(_))
+                    && closing.handshake_loss()
+                        == wz_session_core::transport_refusal::HandshakeLoss::ClosedByPeer
+                {
+                    counted.lock().unwrap().read_a_close = true;
+                }
                 // The records the router's session reads where their frame lies, counted by kind.
                 if let IterationEvent::InPlace(record) = event {
                     let mut seen = counted.lock().unwrap();
@@ -1463,8 +1510,18 @@ impl<C: ClockSource + 'static> StandInSession<C> {
         self.local.run_until_idle();
     }
 
-    /// Do what `command` says: whether the stand-in goes on, which a close ends.
+    /// Whether the session has ended: its task, the one its local set runs, is over, and the
+    /// actions `Self::actions` names went with it.
+    fn ended(&self) -> bool {
+        self.local.live_local_task_count() == 0
+    }
+
+    /// Do what `command` says: whether the stand-in goes on, which a close ends. One given after
+    /// the session ended says nothing, with nobody left to hear it.
     fn apply(&self, command: Command) -> bool {
+        if self.ended() {
+            return !command.ends_the_stand_in();
+        }
         match command {
             Command::DeclareSubscriber(id, key) => {
                 let _ = self.actions.send_declare_subscriber(
@@ -1860,7 +1917,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 }
                 let _ = self.actions.batch_stop();
             }
-            #[cfg(feature = "queryable")]
+            #[cfg(all(feature = "push", feature = "queryable"))]
             Command::QueryBetweenPushes(pushed, rid, asked) => {
                 let _ = self.actions.batch_start();
                 let _ = self.actions.send_push_literal(pushed, b"before", true);
@@ -2291,19 +2348,8 @@ fn open_with_policy(
 }
 
 /// The policies of a session that admits its links (`link-admission` on), which upstream leaves
-/// off. Its users are `one_face`, the listener's tests of `one_thread` and `multilink_join`.
-#[cfg(all(
-    feature = "link-admission",
-    any(
-        not(feature = "threads"),
-        all(feature = "query", feature = "queryable"),
-        all(
-            feature = "transport-multilink",
-            feature = "listen",
-            feature = "connectivity"
-        )
-    )
-))]
+/// off.
+#[cfg(feature = "link-admission")]
 fn admitting() -> wz_session_core::policy::SessionPolicy {
     let mut policy = wz_session_core::policy::SessionPolicy::defaults();
     policy
@@ -7095,6 +7141,19 @@ mod group_rules;
 mod held_keys;
 #[cfg(feature = "group-host")]
 mod host_group;
+// A session over the host's links driven as a program of its build drives it (`Driven`).
+#[cfg(all(
+    feature = "push",
+    feature = "listen",
+    any(
+        feature = "quic",
+        all(
+            any(feature = "serial-host", feature = "unixpipe-host"),
+            target_os = "linux"
+        )
+    )
+))]
+mod driven;
 // Two sessions over a QUIC connection of the host's loopback, streamed and of datagrams alone.
 #[cfg(all(feature = "push", all(feature = "quic", feature = "listen")))]
 mod host_quic;

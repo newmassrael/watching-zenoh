@@ -16,7 +16,7 @@ use crate::bounded::{Profile, Static, Storage};
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 use crate::id_map::key_text_within;
 #[cfg(feature = "storage-profile")]
-use crate::id_map::{IdRead, PeerDeclaration, PeerDeclarations, PeerIds};
+use crate::id_map::{IdRead, PairedIds, PeerDeclaration, PeerDeclarations, PeerIds};
 #[cfg(feature = "storage-profile")]
 use crate::row_pool::PeerSlot;
 
@@ -844,8 +844,9 @@ impl<P: Storage> RemoteDeclPeer<P> {
             );
         }
         #[cfg(feature = "alloc")]
-        if let Some(mut aliases) = Self::aliases_mut(&mut self.aliases, keys, kind) {
-            aliases.clear();
+        if let (Some(at), Some(slot)) = (kind.tabled(), kind.repeats()) {
+            // SAFETY: as `declared_ref`'s.
+            unsafe { self.aliases.of_mut(at).clear_lent(keys, slot) };
         }
         self.changed(kind);
         dropped
@@ -899,6 +900,11 @@ impl<P: Storage> RemoteDeclPeer<P> {
     }
 }
 
+/// A peer's declarations of one kind beside the keys of its tables, lent them at each read
+/// ([`PairedIds`]).
+#[cfg(feature = "storage-profile")]
+pub(super) type DeclaredRows<'a, P> = PairedIds<'a, PeerDeclarations<P>, <P as Storage>::Keys>;
+
 /// The peer's tables lent the space its keys name for the kind's slots: the one place a view of
 /// each is made. A table and the keys are borrowed apart, so the peer's other fields stay usable
 /// beside a view.
@@ -916,50 +922,23 @@ impl<P: Storage> RemoteDeclPeer<P> {
         unsafe { PeerIds::find_lent(declared.of(kind), keys, kind.rows(), id) }
     }
 
-    /// The declarations of `kind` lent their space, to read.
+    /// The declarations of `kind` beside the keys that name their space, to read: each read lends
+    /// them their space for itself alone.
     fn declared_ref<'a>(
         declared: &'a ByKind<PeerDeclarations<P>>,
         keys: &'a P::Keys,
         kind: DeclKind,
-    ) -> <PeerDeclarations<P> as PeerIds<PeerDeclaration<P>, P::Keys>>::Ref<'a> {
+    ) -> DeclaredRows<'a, P> {
         // SAFETY: the table's rows lie only in the space its keys name for its kind's slot, the
         // owner is passed that kind on every call, and the owner of the keys gives every row back
         // through the old keys before it changes them, so the keys lend the table the space its
         // rows lie in.
-        unsafe { PeerIds::lend_ref(declared.of(kind), keys, kind.rows()) }
-    }
-
-    /// The repeats of `kind` lent their space, to record and forget.
-    #[cfg(feature = "alloc")]
-    fn aliases_mut<'a>(
-        aliases: &'a mut ByTabled<crate::id_map::DeclaredAliases<P>>,
-        keys: &'a P::Keys,
-        kind: DeclKind,
-    ) -> Option<crate::id_map::LentAliases<'a, P>> {
-        let (at, slot) = (kind.tabled()?, kind.repeats()?);
-        // SAFETY: as `declared_ref`'s.
-        Some(unsafe { aliases.of_mut(at).lend(keys, slot) })
-    }
-
-    /// The repeats of `kind` lent their space, to read.
-    #[cfg(all(feature = "alloc", feature = "codec-declare"))]
-    fn aliases_ref<'a>(
-        aliases: &'a ByTabled<crate::id_map::DeclaredAliases<P>>,
-        keys: &'a P::Keys,
-        kind: DeclKind,
-    ) -> Option<crate::id_map::LentAliasesRef<'a, P>> {
-        let (at, slot) = (kind.tabled()?, kind.repeats()?);
-        // SAFETY: as `declared_ref`'s.
-        Some(unsafe { aliases.of(at).lend_ref(keys, slot) })
+        unsafe { PairedIds::new(declared.of(kind), keys, kind.rows()) }
     }
 
     /// The rows of `kind`, to read: what a kind that keeps its own rule over them (the tokens')
     /// reads them through.
-    pub(super) fn rows<'a>(
-        &'a self,
-        keys: &'a P::Keys,
-        kind: DeclKind,
-    ) -> <PeerDeclarations<P> as PeerIds<PeerDeclaration<P>, P::Keys>>::Ref<'a> {
+    pub(super) fn rows<'a>(&'a self, keys: &'a P::Keys, kind: DeclKind) -> DeclaredRows<'a, P> {
         Self::declared_ref(&self.declared, keys, kind)
     }
 
@@ -986,6 +965,26 @@ impl<P: Storage> RemoteDeclPeer<P> {
                 kind.rows(),
             );
         }
+    }
+
+    /// The id the application was told the entity of `id` under, if `id` repeats one; none for a
+    /// kind that keeps no repeats.
+    #[cfg(all(feature = "alloc", feature = "codec-declare"))]
+    fn alias_told(&self, keys: &P::Keys, kind: DeclKind, id: u64) -> Option<u64> {
+        let (at, slot) = (kind.tabled()?, kind.repeats()?);
+        // SAFETY: as `declared_ref`'s.
+        unsafe { self.aliases.of(at).told_lent(keys, slot, id) }
+    }
+
+    /// Whether the rows of the repeats of `kind` have their memory, taken now where they take it at
+    /// their first repeat; `false` for a kind that keeps no repeats.
+    #[cfg(all(feature = "alloc", feature = "codec-declare"))]
+    fn alias_rows_taken(&mut self, keys: &P::Keys, kind: DeclKind) -> bool {
+        let (Some(at), Some(slot)) = (kind.tabled(), kind.repeats()) else {
+            return false;
+        };
+        // SAFETY: as `declared_ref`'s.
+        unsafe { self.aliases.of_mut(at).take_rows_lent(keys, slot) }
     }
 
     /// Record that `id` of `kind` repeats an entity the application was told of under `told`;
@@ -1602,10 +1601,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         // find no memory for is refused before anything of it is kept, as a declaration the
         // table has no room for, so no id stands that the application was not told of.
         #[cfg(feature = "alloc")]
-        if told_as.is_some_and(|told| told != id)
-            && !RemoteDeclPeer::<Q>::aliases_mut(&mut peer.aliases, keys, kind)
-                .is_some_and(|mut aliases| aliases.take_rows())
-        {
+        if told_as.is_some_and(|told| told != id) && !peer.alias_rows_taken(keys, kind) {
             peer.count_refused(keys, kind);
             return self.missed(kind, peer, keys, local_matching);
         }

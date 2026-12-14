@@ -282,8 +282,8 @@ MANIFEST_FEATURES = {
 # a type's footprint. The ones zenoh-c turns on by default are on in the default here too; the
 # others are off in both.
 CAPABILITY_FEATURES = frozenset({
-    "peer", "scout", "query", "queryable", "liveliness", "liveliness-get", "advanced", "group",
-    "gossip", "link-udp", "timestamping",
+    "peer", "scout", "peer-scouting", "query", "queryable", "liveliness", "liveliness-get",
+    "advanced", "group", "gossip", "link-udp", "timestamping",
     "auth_pubkey", "transport_multilink", "transport_quic", "transport_quic_datagram",
     "transport_tls", "transport_unixsock-stream", "transport_ws",
     "transport_serial", "transport_unixpipe", "transport_vsock", "stats",
@@ -331,6 +331,9 @@ CAPABILITY_FEATURES = frozenset({
     # and no type, so no footprint moves; off in the default and in every arm, as zenoh-c makes no
     # table of keys at build time.
     "static-key-ids",
+    # The engine's threads named by their role: what the host shows of a thread, no door and no
+    # type, so no footprint moves. On in the default, as zenoh-c's runtime names its threads.
+    "thread-names",
     # A time base the program supplies (`wz_capi_c_time_base_*`): wz-own doors and the structs they
     # take, no zenoh-c type; a config holds it beside its document, which no footprint carries.
     # Off in the default and in every arm.
@@ -400,11 +403,11 @@ CAPABILITY_FEATURES = frozenset({
     "lease-expiry-close",
 })
 
-# The manifest features that select the ENGINE a build's sessions run on, one a build (a build
-# naming both, or neither, is refused by name in `src/lib.rs`): `engine-tokio` and `os-host`. The
-# engine runs behind the same doors and the same types on every arm, so neither moves an axis; the
-# default names `engine-tokio`, and that leaves the default at the origin of both axes.
-ENGINE_FEATURES = frozenset({"engine-tokio", "os-host"})
+# The manifest feature that selects the ENGINE a build's sessions run on, the cooperative one, the
+# crate's one engine (a build without it is refused by name in `src/lib.rs`): `os-host`. The
+# engine runs behind the same doors and the same types on every arm, so it moves no axis; the
+# default names it, and that leaves the default at the origin of both axes.
+ENGINE_FEATURES = frozenset({"os-host"})
 
 CAPI_C_MANIFEST = "crates/wz-capi-c/Cargo.toml"
 

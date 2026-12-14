@@ -49,12 +49,12 @@
 //! | `message_catalog_table` | a deployment's message catalog as static tables, for an image that links it (`wz-app-schema`'s) | always |
 //! | `message_catalog` | a message catalog read (by `wz-app-schema`'s reader) and judged against its profiles, and the senders, receivers and supervision rows made from it | `alloc` |
 //! | `proto_types` | the type tables a linked schema is, whichever reader made them (`wz-app-schema`'s) | `proto` |
-//! | `proto_descriptor` | the `FileDescriptorSet` `protoc` compiles a schema into, read into those tables by the typed reader | `proto` |
+//! | `proto_descriptor` | the `FileDescriptorSet` `protoc` compiles a schema into, read into those tables (`wz-app-schema`'s) | `proto` |
 //! | `proto_schema` | the `.proto` schema reader: files read, imports resolved, names linked, the field tree walked (`wz-app-schema`'s) | `proto-text` |
 //! | `proto_decode` | a protobuf payload read by the types its schema gives it | `proto` |
 //! | `message_payload` | one message set and read field by field at paths, its protobuf bytes encoded and decoded | `message-payload` |
 //! | `proto_lex`, `proto_parse` | the tokenizer and the parser behind the schema reader (`wz-app-schema`'s) | `proto-text` |
-//! | `proto_nanopb` | the nanopb options a schema states, merged as nanopb's generator merges them, and the largest size a message encodes to | `proto` |
+//! | `proto_nanopb` | the nanopb options a schema states, merged as nanopb's generator merges them, and the largest size a message encodes to (`wz-app-schema`'s) | `proto` |
 //! | `proto_range` | the integers a field may hold: by its type, or narrowed by the nanopb `int_size` in force | `proto` |
 //! | `proto_write` | the one writer of protobuf wire bytes: tags, scalars, presence, packing, map entries, and the range a writer holds an integer to | `proto` |
 //! | `instance_key` | the instance of a message a sample is, read from payload fields; a stream and a last value per instance | `instance-key` |
@@ -130,7 +130,7 @@ mod message_payload_tests;
 #[cfg(feature = "proto")]
 pub mod proto_decode;
 #[cfg(feature = "proto")]
-pub mod proto_descriptor;
+pub use wz_app_schema::proto_descriptor;
 // The descriptor reader against the text reader on one schema, and its refusals.
 #[cfg(all(test, feature = "proto"))]
 mod proto_descriptor_tests;
@@ -139,7 +139,7 @@ mod proto_descriptor_tests;
 #[cfg(feature = "proto-text")]
 pub use wz_app_schema::proto_lex;
 #[cfg(feature = "proto")]
-pub mod proto_nanopb;
+pub use wz_app_schema::proto_nanopb;
 #[cfg(feature = "proto-text")]
 pub use wz_app_schema::proto_parse;
 #[cfg(feature = "proto")]
@@ -173,9 +173,11 @@ pub mod segment_profile;
 pub mod segment_sender;
 #[cfg(feature = "alloc")]
 pub use wz_app_schema::key_table;
+// The node of a transfer runs mostly a few times for a message of many pieces, so it is built for
+// size beside the schema's readers; what a piece runs is built where it is called.
 #[cfg(feature = "transfer-endpoint")]
-pub mod transfer_endpoint;
-pub mod transfer_message;
+pub use wz_app_schema::transfer_endpoint;
+pub use wz_app_schema::transfer_message;
 #[cfg(feature = "alloc")]
 pub mod transfer_protocol;
 // The model tests of the transfer protocols: their refusals, and unlike protocols in one language.

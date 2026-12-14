@@ -29,7 +29,7 @@ use alloc::string::String;
 
 use crate::bounded::{CapacityFull, KeyBacking, KeyMaker, KeyUnkept, Profile, Storage};
 use crate::caps;
-use crate::id_map::{IdMap, IdRead, KeyText, PeerIds};
+use crate::id_map::{KeyText, PeerIds};
 use crate::row_pool::PeerSlot;
 use crate::wire_id::ExprId;
 use crate::wireexpr_resolve::{KeyexprOut, OwnMappingSpace};
@@ -84,8 +84,14 @@ impl<P: Storage> DeclaredKeyexprs<P> {
     /// `literal` in its place, as a peer that is told an id again takes the later key.
     pub fn record(&mut self, id: ExprId, literal: &str) -> Result<(), KeyexprUnrecorded> {
         let key = self.keys.key(literal).map_err(KeyexprUnrecorded::Key)?;
-        let mut ids = lent_ids!(&mut self.ids, &self.keys, lend);
-        match ids.bind(u64::from(id), key) {
+        match lent_ids!(
+            &mut self.ids,
+            &self.keys,
+            bind_lent,
+            u64::from(id),
+            key,
+            |_| true
+        ) {
             Ok(_) => Ok(()),
             Err(CapacityFull(_)) => Err(KeyexprUnrecorded::TableFull),
         }
@@ -93,9 +99,7 @@ impl<P: Storage> DeclaredKeyexprs<P> {
 
     /// Forget the declaration under `id`: whether there was one. Its key is let go of with it.
     pub fn forget(&mut self, id: ExprId) -> bool {
-        lent_ids!(&mut self.ids, &self.keys, lend)
-            .unbind(u64::from(id))
-            .is_some()
+        lent_ids!(&mut self.ids, &self.keys, unbind_lent, u64::from(id)).is_some()
     }
 
     /// The key expression the session declared under `id`.
@@ -105,7 +109,7 @@ impl<P: Storage> DeclaredKeyexprs<P> {
 
     /// How many declarations are recorded.
     pub fn len(&self) -> usize {
-        lent_ids!(&self.ids, &self.keys, lend_ref).count()
+        lent_ids!(&self.ids, &self.keys, count_lent)
     }
 
     /// Whether none is.

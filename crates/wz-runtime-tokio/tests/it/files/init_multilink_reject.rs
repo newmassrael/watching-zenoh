@@ -31,10 +31,11 @@ use wz_runtime_tokio::session_fsm_unicast::{
 };
 use wz_runtime_tokio::session_glue::{
     new_session_actions, new_session_engine, poll_and_dispatch_one, BoxedLinkDriver, CloseReason,
-    DriverLoopOutcome,
+    DriverLoopOutcome, SessionInitParams,
 };
 use wz_runtime_tokio::{LinkEvent, RxFrame};
 use wz_runtime_tokio_test_support::{
+    close_the_peer_reads, fixture_params_of_each_establishment_failure,
     fixture_session_init_params, LifecycleRecordingDriver, QueueDriver,
 };
 use wz_session_core::auth_dispatch::{AuthError, AuthSubExt};
@@ -53,11 +54,11 @@ struct Answer {
     answered: bool,
 }
 
-async fn multilink_acceptor_answers(init_syn_wire: Vec<u8>) -> Answer {
+async fn multilink_acceptor_answers(params: SessionInitParams, init_syn_wire: Vec<u8>) -> Answer {
     let driver = Arc::new(LifecycleRecordingDriver::default());
     let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = driver.clone();
-    let actions = new_session_actions(outbound, fixture_session_init_params(), TokioTime::new())
-        .expect("the heap has room");
+    let actions =
+        new_session_actions(outbound, params, TokioTime::new()).expect("the heap has room");
     // The dispatch an accept seam that negotiates multilink installs; without
     // it the `0x4` extension is not read at all and nothing could be refused.
     actions.install_multilink_dispatch(accept_multilink_dispatch());
@@ -108,32 +109,39 @@ fn an_initiator_key_body() -> Vec<u8> {
 
 /// A `0x4` body that names a modulus five bytes long and carries none of them
 /// is not a key: the responder cannot read it, the dispatch names the decode
-/// failure, the acceptor does not answer, and the Close it sends says GENERIC.
+/// failure, the acceptor does not answer, it records GENERIC, and the Close it
+/// sends, under an `establishment-failure` that sends one, says so.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unreadable_multilink_key_closes_generic_on_the_wire() {
-    let answer = multilink_acceptor_answers(craft_initsyn_wire_with_multilink(&[0x05])).await;
-    assert!(
-        matches!(
-            answer.outcome,
-            DriverLoopOutcome::AuthRejected(AuthError::Decode)
-        ),
-        "a multilink key the responder cannot read must surface \
-         AuthRejected(Decode); got {:?}",
-        answer.outcome
-    );
-    assert_eq!(answer.state, S::Closing);
-    assert!(!answer.answered, "a refused InitSyn is not answered");
-    assert_eq!(
-        answer.recorded,
-        Some(CloseReason::Generic),
-        "a multilink reject is an establishment-EXTENSION failure, so it \
-         closes GENERIC rather than the body family's INVALID"
-    );
-    assert_eq!(
-        answer.close_byte,
-        Some(CloseReason::Generic as u8),
-        "the byte the peer reads must be GENERIC"
-    );
+    for (failure, params) in fixture_params_of_each_establishment_failure() {
+        let answer =
+            multilink_acceptor_answers(params, craft_initsyn_wire_with_multilink(&[0x05])).await;
+        assert!(
+            matches!(
+                answer.outcome,
+                DriverLoopOutcome::AuthRejected(AuthError::Decode)
+            ),
+            "{failure:?}: a multilink key the responder cannot read must surface \
+             AuthRejected(Decode); got {:?}",
+            answer.outcome
+        );
+        assert_eq!(answer.state, S::Closing, "{failure:?}");
+        assert!(
+            !answer.answered,
+            "{failure:?}: a refused InitSyn is not answered"
+        );
+        assert_eq!(
+            answer.recorded,
+            Some(CloseReason::Generic),
+            "{failure:?}: a multilink reject is an establishment-EXTENSION failure, so it \
+             closes GENERIC rather than the body family's INVALID"
+        );
+        assert_eq!(
+            answer.close_byte,
+            close_the_peer_reads(failure, CloseReason::Generic),
+            "{failure:?}: the byte the peer reads must be GENERIC"
+        );
+    }
 }
 
 /// The control: the same InitSyn carrying the key a wz initiator offers is
@@ -142,9 +150,11 @@ async fn an_unreadable_multilink_key_closes_generic_on_the_wire() {
 /// extension.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_readable_multilink_key_is_answered() {
-    let answer =
-        multilink_acceptor_answers(craft_initsyn_wire_with_multilink(&an_initiator_key_body()))
-            .await;
+    let answer = multilink_acceptor_answers(
+        fixture_session_init_params(),
+        craft_initsyn_wire_with_multilink(&an_initiator_key_body()),
+    )
+    .await;
     assert!(
         !matches!(answer.outcome, DriverLoopOutcome::AuthRejected(_)),
         "a readable multilink key must not be refused; got {:?}",

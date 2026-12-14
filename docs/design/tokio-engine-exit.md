@@ -159,7 +159,7 @@ yet are built by step T0, before any engine code moves.
 | 7 | the WebSocket, serial, unixpipe and raw Ethernet links | the runtime's pipelines | drivers of the cooperative runtime (`wz-runtime-coop/Cargo.toml:271`, `:263`, `:277`, `:285`) that pico already selects (`wz-capi-pico/Cargo.toml:1421`, `:1428`, `:1379`) | `wz-capi-c` forwards `transport_ws`, `transport_serial`, `transport_unixpipe` to the tokio engine only (`Cargo.toml:291`, `:305`, `:306`) |
 | 8 | the application link and the switchboard | `transport-link-app` (`wz-runtime-tokio/Cargo.toml:1078`), `switchboard` (`:1760`) | `app-transport` (`wz-capi-coop/Cargo.toml:578`), `switchboard` (`wz-runtime-coop/Cargo.toml:391`) | `wz-ap-demo`'s switchboard runs on the tokio one (`src/runner.rs`); its app machine `wz-ap-demo-app` names the session core alone |
 
-### 1.4 What retires with the engine (7)
+### 1.4 What retires with the engine (8)
 
 - `rx-busy-poll` (`wz-capi-core/Cargo.toml:603`), read from `WZ_CAPI_RX_BUSY_POLL_US` at
   `src/drive.rs:5247`. Named by `wz-capi-c` (`Cargo.toml:451`) and by pico's opt-in
@@ -186,6 +186,16 @@ yet are built by step T0, before any engine code moves.
   of the way through a chain (`wz-capi-coop/src/tests/group.rs` @ `mod cut {`), so the zenohd leg
   that set the budget (`wz_fragment_tx_zenohd_interop.rs`) retires and the foreign witness of the
   marker moves to a group member of a stock zenohd on that path.
+- The `admin-read` key of the tokio hosts' configuration space
+  (`wz-runtime-tokio/src/session/admin_space.rs` @
+  `AdminConfigWriteOutcome::Apply(AdminConfigWrite::AdminReadPermit(read)) => {`), which sets the
+  node's read permission from outside. It is not carried over, on purpose: a client that holds the
+  write permission alone would grant itself the read one, which upstream's node refuses with every
+  key outside `plugins/` (`zenoh/src/api/config.rs` @
+  `fn ensure_config_key_is_dynamically_writable`), and the cooperative engine's node refuses the same
+  way. The key, its intent in `wz-admin` and the legs that drive it go with the engine. A need to
+  change the read permission of a running node would be a feature of its own, off by default, under a
+  permission of its own.
 
 The decision record already retires the first two (`docs/c-abi-engine-and-memory.md:142-144`, and P3
 at `:241-256`).
@@ -204,7 +214,7 @@ ratchet counts them (A6); the tables above do not.
 
 ### 1.6 Counts
 
-- 21 capabilities with no cooperative form (1.2), 8 with a part of one (1.3), 7 knobs that retire (1.4).
+- 21 capabilities with no cooperative form (1.2), 8 with a part of one (1.3), 8 knobs that retire (1.4).
 - Features that reach the tokio crates:
   - `wz-capi-pico`: 7 of 122 (`engine-tokio`, `gossip`, `serial-drive-own-thread`, `rx-busy-poll`,
     `transport-link-quic`, `transport-link-tls`, `pinning-lock`), and 111 more that forward to it
@@ -425,6 +435,8 @@ T2e is in: `wz-capi-pico` names no `engine-tokio` and has no `wz-capi-core` depe
 T3 is in: every door family of `wz-capi-c` (open, put and subscribe, get and query, liveliness, matching, advanced, scouting, the configuration doors, and the group) reaches its session through the port on `os-host`, and each `wz_runtime_tokio` or `wz_capi_core` name left in `crates/wz-capi-c/src` (53 at `e306507458`, from 281 and 172 at the base) is a comment, a test, or sits behind `engine-tokio`, which T6 deletes, or behind `wz_tokio_node`, the tokio router node, which the router's swap deletes. The families moved in `18fd28852e` (open), `681ebb2f01` (put and subscribe), `fcefdfc485` and `9343c0013b` (get, querier and queryable), `06a6cbd08e` and `749e928a1f` (liveliness), `6df59f7cd1` (matching), `d4e2af2d23` (advanced), `5295aa7a86` (scouting) and `4133ec5ca1` (configuration). The open plan's cooperative factory is `CoopBuild` (`wz-capi-coop/src/open_plan.rs`), and each tokio size case of the zenoh-c ABI has its cooperative twin beside it (`capic-client-coop`, `capic-client-small-coop`, `capic-scout-coop`, `capic-peer-coop`, `capic-default-lean-coop`, `capic-router-node-coop`). The 43 features of `wz-capi-c` on the exit ratchet's `forward` list reach the tokio engine by the weak form alone and go with its dependency at T6; its `activate` list holds `default` and `engine-tokio`, no capability.
 
 T6 is in for the client and peer builds: a zenoh-c build without `router-node` runs on `os-host`, and `wz-capi-c` refuses `engine-tokio` without `router-node` by name (`src/lib.rs`). `wz_config.py` chooses a zenoh-c build's engine by its router node (`[engine]` in `deploy/wz-config.toml`); the size cases `capic-client`, `capic-client-small`, `capic-scout`, `capic-peer` and `capic-default-lean` are the cooperative builds under their old names, and `capic-router-node` is the one tokio case of the zenoh-c ABI left, with `capic-router-node-coop` beside it until the router's swap. The swap's cells were all won on the measuring host before the move, and the engine pair (`parity c-engines`) and its board went with the tokio client build. A library without `router-node` refuses `mode: "router"` (`Z_EINVAL`) by the open plan's `refuse_unrouted_router`, the rule `wz-zenoh` applies on both engines. What T6 leaves is the router's (`docs/design/t5-router-on-coop.md`, "What the router's swap still owes").
+
+The router's swap is in: `wz-capi-c` has one engine, `os-host`, its default names it, and a build without it is refused by name (`src/lib.rs`). `engine-tokio`, `session/tokio_engine.rs` and the `wz_tokio_node` items are gone with the crate's `wz-capi-core` and `wz-runtime-tokio` dependencies, `deploy/wz-config.toml` has no `[engine]` rule and no `coop_only_abis`, and `wz_config.py` states the cooperative engine for every zenoh-c build. `capic-router-node`, `capic-default` and `capic-default-ext` are graded on `os-host` and `capic-router-node-coop` is gone; the patterns only the tokio engine's image linked stay forbidden with no case to control them (`CONTROL_LEFT`, `scripts/lib/capability_cost_gate.py`). The swap waits for the router's cells read whole (`deploy/engine_swap_perf.json`), which `engine_swap_perf_gate.py` holds.
 
 **`wz-capi-core` is deleted by T7**, which comes after the router's swap. `wz-runtime-tokio` is deleted by T9, down to the driver crate.
 
@@ -1025,13 +1037,10 @@ cooperative engine (`wz_config.py --default-on-engine c coop`). What still waits
 - C1cc runs its C consumers and every interop leg on the drop-in built on the cooperative
   engine (`scripts/run-ci.sh`, `_runci_build_capi_c_for_oracle C1cc coop`), the session-roles
   legs (a router opened), the scouting and gossip legs (a router found, a hub's introductions)
-  and the node-clock leg (a router's clock) among them, and rebuilds the manifest's default, the
-  tokio one, at its end for the lanes after it.
-- C1cc's unit tests and clippy legs still build the manifest's default, the tokio one, until the
-  default moves with the router.
+  and the node-clock leg (a router's clock) among them.
 - `capic-router-node`, `capic-default` and `statement-capic-shm-arm` hold `router-node`: they
-  move at the router's swap. `capic-router-node-coop`, the same capability on `os-host`, stands
-  beside `capic-router-node` until then (a build marked `beside` in the router's swap).
+  moved at the router's swap, which took `capic-router-node-coop`, the build that stood beside
+  `capic-router-node`, in its place.
 - `capic-client`, `capic-client-small`, `capic-scout`, `capic-peer` and `capic-default-lean`
   are built on `os-host`: their tokio forms went at T6 and their cooperative twins took their
   names. A build of `wz-capi-c` with `engine-tokio` and without `router-node` is refused by name
@@ -1482,7 +1491,7 @@ uses. Every other row starts now.
 | demo-peer-modes | `--peer` and `--client-node` on the cooperative engine | in part: `--coop-engine` beside either runs one zenoh session of the node's role, listening on every endpoint of its list and dialling every `--connect` one, with `--zid`, `--publish`, `--subscribe`, `--unsubscribe-after-data`, the carried tuning, `--timestamping` and the connect phase (`coop_mesh.rs`); every other flag of the tokio mesh is refused by name (`UNCARRIED_FLAGS`, the start window's two, `--peer-mode linkstate`), each the rest of this row | no |
 | demo-storage-host | `--storage-host` on the cooperative engine over `wz-storage-host`, the hot reload with it | done: `--coop-engine --storage-host` opens one peer node that hosts its admin space under the flags' permits and starts the storage manager on it as a plugin (`coop_storage_host.rs`); a storage added without a volume is placed on the filesystem volume `--storage-host-dir` roots, or in memory without it (`place_unnamed_storages`); the tokio host's flags this one has no part for (`--storage-gc-*`, `--storage-volume*`, the aggregates) are refused by name with the document key that states the same; Layer E13c runs E13's legs 1 to 4 on it, on a demo built with `engine-coop` and `storage-backend-filesystem`, since the AP-full one turns on `api-compat-rust` and so the tokio engine | no |
 | plugin-plane-coop | a node of the cooperative engine acts on its document's `plugins` section: the open keeps it for the session that hosts plugins (`SessionReach::plugin_host`), a plugin the application starts (`Session::start_plugin`) is handed its document and each later write of it, and the storage manager is one (`StorageManagerPlugin`) | done: under `plugin-dynamic-loading` the node loads the plugins its section names from libraries (a plugin's `__path__`, or its name in `plugins_loading/search_dirs` when `plugins_loading/enabled` is on) as it opens and at each later change of the section, 3.7 (b)'s plugins manager (`wz-zenoh`'s `api::loader`); the tokio host's `--plugin`, `--plugins-loading` and `--plugin-search-dirs` are gone with its library plane, and the cooperative storage host takes the two keys in `--cfg` | no |
-| integration-storage-rest | `wz-integration-tests`' storage and REST targets on the cooperative engine | done: the REST legs serve a `wz-zenoh` session already (`wz_rest_zenohd_interop`); each storage host leg of Layers E6h, E6i and E6j stands twice, its `coop_engine` form on `--coop-engine --storage-host` with the demo built `engine-coop,zenoh-config`, reading upstream's words where the node's are upstream's (the `memory` volume, the plugin `Started` throughout, `adminspace/permissions/read`) and a client's GET where the node logs no line; the forms are written and their first run is the lanes' | no |
+| integration-storage-rest | `wz-integration-tests`' storage and REST targets on the cooperative engine | done: the REST legs serve a `wz-zenoh` session already (`wz_rest_zenohd_interop`); each storage host leg of Layers E6h, E6i and E6j stands twice, its `coop_engine` form on `--coop-engine --storage-host` with the demo built `engine-coop,zenoh-config`, reading upstream's words where the node's are upstream's (the `memory` volume, the plugin `Started` throughout, the refusal of a write of `adminspace/permissions/read`, which the tokio host takes by its own `admin-read` key, 1.4) | no |
 | test-support-split | the test support's engine-free fixtures (`tls-fixtures` and the like) apart from its tokio harness, so a consumer that reads only fixtures names no `wz-runtime-tokio` | done: the fixtures are `wz-host-test-support`'s, which `wz-runtime-tokio-test-support` re-exports, and `zenoh`, `wz-zenoh-ext` and `wz-host-interop-tests`, which read only them, take that crate; those that read the session fixtures or the group as well keep the tokio one until their tests leave the tokio engine | no |
 | demo-router-modes | `--router` and `--router-hat` on the cooperative router, beside the tokio ones; the tokio router run goes with the router's swap | T5 to stand twice; the swap (decision 5) to delete | the deletion |
 | tool-replay | `wz-replay`'s live half on the zenoh API over the cooperative engine: a peer with a fixed id that dials its destination once, listens on nothing and fails its open when the destination does not answer, its puts blocking on a full queue | done: `live.rs` opens the session from the configuration it writes (`replay_config`), and its live leg's peer is a session of the same API whose subscriber is the witness | no |

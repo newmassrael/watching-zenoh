@@ -166,14 +166,13 @@ members = ["wz-capi-c", "wz-capi-pico"]
 
 [[layer]]
 name = "application"
-about = "What composes the stack for a use: the facade crate, the REST bridge, a hosted storage, the analyzer and the replayer, the demo application."
+about = "What composes the stack for a use: the facade crate, the REST bridge, a hosted storage, the analyzer, the demo application."
 members = [
   "wz",
   "wz-rest",
   "wz-storage-host",
   "wz-mesh-client",
   "wz-analyze",
-  "wz-replay",
   "wz-ap-demo-app",
   "wz-switchboard-example",
 ]
@@ -181,11 +180,14 @@ members = [
 [[layer]]
 name = "artifact"
 about = "The programs and the shipped libraries: a program's last crate, which alone fills its hooks."
+# wz-replay is a program with a library: whatever names the library is a program's last crate too, so
+# the engine its default features choose is no choice made below a program.
 members = [
   "wz-capi-pico-lib",
   "wz-capi-pico-ext",
   "wz-capi-dissect",
   "wz-capi-replay",
+  "wz-replay",
   "wz-plugin-example",
   "wz-volume-example",
   "wz-ap-demo",
@@ -257,6 +259,10 @@ on = ["wz-session-mcu"]
 [[peer]]
 crate = "wz-capi-core"
 on = ["wz-runtime-tokio"]
+
+[[peer]]
+crate = "wz-capi-replay"
+on = ["wz-replay"]
 
 [[peer]]
 crate = "wz-capture"
@@ -335,10 +341,6 @@ on = [
   "wz-router-core",
   "wz-routing-graph",
 ]
-
-[[peer]]
-crate = "wz-replay"
-on = ["wz", "wz-analyze"]
 
 [[peer]]
 crate = "wz-router-core"
@@ -814,31 +816,6 @@ why = "D2: the shared-memory host layer stands on the zenoh family's segment cra
 
 [[accepted]]
 rule = "EXCLUSIVE"
-subject = "wz-capi-c: app-transport | engine-tokio"
-why = "Paid by the tokio exit: the engine-tokio selection and what it refuses leave with the tokio engine."
-
-[[accepted]]
-rule = "EXCLUSIVE"
-subject = "wz-capi-c: config-drive | engine-tokio"
-why = "Paid by the tokio exit: the engine-tokio selection and what it refuses leave with the tokio engine."
-
-[[accepted]]
-rule = "EXCLUSIVE"
-subject = "wz-capi-c: engine-tokio | os-host"
-why = "Paid by the tokio exit: the engine-tokio selection and what it refuses leave with the tokio engine."
-
-[[accepted]]
-rule = "EXCLUSIVE"
-subject = "wz-capi-c: engine-tokio | reassembly-router"
-why = "Paid by the tokio exit: the engine-tokio selection and what it refuses leave with the tokio engine."
-
-[[accepted]]
-rule = "EXCLUSIVE"
-subject = "wz-capi-c: engine-tokio | session-step"
-why = "Paid by the tokio exit: the engine-tokio selection and what it refuses leave with the tokio engine."
-
-[[accepted]]
-rule = "EXCLUSIVE"
 subject = "wz-capi-c: os-host | transport_serial"
 why = "D3: the cooperative engine of the zenoh-c library has no serial or unixpipe link, so the selection refuses them. Repaid when the engine carries the link and the feature only adds."
 
@@ -865,6 +842,11 @@ why = "D4: the pico library carries its program's selections (the host or Zephyr
 [[accepted]]
 rule = "EXCLUSIVE"
 subject = "wz-capi-pico: os-host | transport-link-quic"
+why = "D4: the pico library carries its program's selections (the host or Zephyr, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
+
+[[accepted]]
+rule = "EXCLUSIVE"
+subject = "wz-capi-pico: os-zephyr | peer"
 why = "D4: the pico library carries its program's selections (the host or Zephyr, the threads arm of its header, the TLS backend) as features, and what a platform cannot carry as a refusal. Repaid when the platform is a port the artifact fills and a capability absent on it is refused by the build key at the artifact."
 
 [[accepted]]

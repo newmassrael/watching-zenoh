@@ -561,3 +561,27 @@ commit = "ecd184278a"
 [[landed]]
 step = "LR-1"
 change = "I2a70c799fb567cc10fbb82a15b9284ec1764d364"
+
+[[landed]]
+step = "cap-A"
+change = "I68ee0cff889988100da254d1bfcb443a451f717c"
+
+[[landed]]
+step = "cap-B"
+change = "I724c6320c21784750df39c5eda8033cbdb82cff4"
+
+[[landed]]
+step = "cap-D"
+change = "I3ada41b60236db7754d6b4fb2ce31b13c3c3f8a0"
+
+[[landed]]
+step = "text-1"
+change = "I8d455598389e77e0eb555208aedc85794ed09e99"
+
+[[landed]]
+step = "site-R1"
+change = "I79ff0f8eff71fbbb9c00f2071e02f04f94415bb6"
+
+[[landed]]
+step = "cap-E"
+change = "I5f3ed4e89af26c670f7225f0253cb35cee9e62eb"
