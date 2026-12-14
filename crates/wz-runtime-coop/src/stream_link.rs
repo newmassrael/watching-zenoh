@@ -1169,6 +1169,60 @@ enum Unwrap {
     Serial(FrameThrough),
 }
 
+/// The unit a link reads through, between the receives that read it. Whether there is one is asked
+/// by a flag of its own: the state of one ([`Through`]) is many words, and a link whose session is
+/// open asks at every receive and reads none.
+#[cfg(feature = "handshake-sieve")]
+struct ReadingThrough {
+    on: Cell<bool>,
+    unit: Cell<Option<Through>>,
+    /// How many times the unit's state was read, which the tests count.
+    #[cfg(test)]
+    looked: Cell<usize>,
+}
+
+#[cfg(feature = "handshake-sieve")]
+impl ReadingThrough {
+    /// No unit read through.
+    const fn none() -> Self {
+        Self {
+            on: Cell::new(false),
+            unit: Cell::new(None),
+            #[cfg(test)]
+            looked: Cell::new(0),
+        }
+    }
+
+    /// Whether the link reads a unit through.
+    #[inline(always)]
+    fn is_on(&self) -> bool {
+        self.on.get()
+    }
+
+    /// The unit the link reads through.
+    fn unit(&self) -> Option<Through> {
+        #[cfg(test)]
+        self.looked.set(self.looked.get() + 1);
+        if self.on.get() {
+            self.unit.get()
+        } else {
+            None
+        }
+    }
+
+    /// The link reads `unit` through.
+    fn keep(&self, unit: Through) {
+        self.unit.set(Some(unit));
+        self.on.set(true);
+    }
+
+    /// The unit was passed over, or refused.
+    #[inline(always)]
+    fn end(&self) {
+        self.on.set(false);
+    }
+}
+
 #[cfg(feature = "handshake-sieve")]
 impl Through {
     /// Where the unit's bytes start, from the unit's start: behind its length, or its first
@@ -1858,10 +1912,10 @@ struct RxHalf<C: CellFlag> {
     /// ([`SessionDatagramLink::keep`]): it then stays at the front, lent again by the next receive.
     keeping: Cell<bool>,
     /// The handshake message the link reads through while its unit is longer than the buffer
-    /// ([`Through`]), between the receives that read it, until it is passed over; `None` for
+    /// ([`Through`]), between the receives that read it, until it is passed over; none for
     /// any other unit.
     #[cfg(feature = "handshake-sieve")]
-    through: Cell<Option<Through>>,
+    through: ReadingThrough,
     /// Whether a handshake message longer than the buffer is read through or ends the link
     /// ([`StreamFlow::read_handshakes_through`]).
     #[cfg(feature = "handshake-sieve")]
@@ -2377,7 +2431,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 switches: Cell::new(0),
                 keeping: Cell::new(false),
                 #[cfg(feature = "handshake-sieve")]
-                through: Cell::new(None),
+                through: ReadingThrough::none(),
                 #[cfg(feature = "handshake-sieve")]
                 reads_through: true,
             });
@@ -2518,12 +2572,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         // unit's, which the sieve would take for its own.
         // The receive moved the unit to the front of the buffer before it reads for the rest.
         #[cfg(feature = "handshake-sieve")]
-        if let Some(through) = self.rx.through.get() {
-            let taken = through.at().saturating_add(usize::from(through.kept));
-            let tail = bytes.get(taken..held).unwrap_or_default();
-            return held
-                .saturating_add(through.owed(tail).max(1))
-                .min(bytes.len());
+        if self.rx.through.is_on() {
+            return self.room_through(bytes, held);
         }
         #[cfg(feature = "session-unicast-accept")]
         if pooled && held > 0 {
@@ -2602,7 +2652,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                         start = start.wrapping_add(used);
                         self.framing.passed();
                         #[cfg(feature = "handshake-sieve")]
-                        self.rx.through.set(None);
+                        self.rx.through.end();
                     }
                     lent = true;
                 }
@@ -2691,17 +2741,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                         // A read fills at most the room after `held`.
                         Ok(Some(n)) => {
                             held = held.wrapping_add(n);
-                            // A unit read through takes what was read into what stays of it, and
-                            // the front answers from that.
                             #[cfg(feature = "handshake-sieve")]
-                            if let Some(through) = self.rx.through.get() {
-                                unit = match self.through_step(through, bytes, start, held) {
-                                    Ok(now) => {
-                                        held = now;
-                                        self.front_of(bytes, start, held, !lent)
-                                    }
-                                    Err(answer) => answer,
-                                };
+                            if self.rx.through.is_on() {
+                                unit = self.read_through(bytes, start, &mut held, !lent);
                                 continue;
                             }
                         }
@@ -2757,7 +2799,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let posted =
             self.socket.completes_into_buffer() && self.socket.posted_read() != PostedRead::None;
         #[cfg(feature = "handshake-sieve")]
-        let sifting = self.rx.through.get().is_some();
+        let sifting = self.rx.through.is_on();
         #[cfg(not(feature = "handshake-sieve"))]
         let sifting = false;
         if !buf.is_kept() || sifting || posted || unread > len {
@@ -2866,7 +2908,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         start: usize,
         held: usize,
     ) -> Result<usize, Front> {
-        self.rx.through.set(None);
+        self.rx.through.end();
         let len = held.saturating_sub(start);
         let room = bytes.len();
         let region = bytes
@@ -2898,8 +2940,74 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if (whole && !through.sieve.done()) || (!whole && now >= room) {
             return Err(refused);
         }
-        self.rx.through.set(Some(through));
+        self.rx.through.keep(through);
         Ok(now)
+    }
+
+    /// Where the room a read fills ends while a unit is read through: at the unit's end, as the
+    /// bytes behind it are the next unit's, which the sieve would take for its own. The receive
+    /// moved the unit to the front of the buffer before it reads for the rest.
+    // The arms of a unit read through are out of line and cold: the receive they were inlined into
+    // is every message's, and only a handshake is read through.
+    #[cfg(feature = "handshake-sieve")]
+    #[cold]
+    #[inline(never)]
+    fn room_through(&self, bytes: &[u8], held: usize) -> usize {
+        let owed = self.rx.through.unit().map_or(1, |through| {
+            let taken = through.at().saturating_add(usize::from(through.kept));
+            through
+                .owed(bytes.get(taken..held).unwrap_or_default())
+                .max(1)
+        });
+        held.saturating_add(owed).min(bytes.len())
+    }
+
+    /// What was read of the unit read through, to `held`, taken into what stays of it, and the
+    /// front it leaves, `held` moved to where what the buffer holds of it ends then.
+    #[cfg(feature = "handshake-sieve")]
+    #[cold]
+    #[inline(never)]
+    fn read_through(
+        &self,
+        bytes: &mut [u8],
+        start: usize,
+        held: &mut usize,
+        consume: bool,
+    ) -> Front {
+        if let Some(through) = self.rx.through.unit() {
+            match self.through_step(through, bytes, start, *held) {
+                Ok(now) => *held = now,
+                Err(answer) => return answer,
+            }
+        }
+        self.front_of(bytes, start, *held, consume)
+    }
+
+    /// The front of `held`, the bytes the buffer holds of the unit read through: the batch of what
+    /// stays of it once the framing read it whole, and until then the part of one.
+    #[cfg(feature = "handshake-sieve")]
+    #[cold]
+    #[inline(never)]
+    fn front_through(&self, held: &[u8]) -> Front {
+        let Some(through) = self.rx.through.unit() else {
+            return Front::Partial {
+                need: held.len().saturating_add(1),
+            };
+        };
+        let at = through.at();
+        let kept = usize::from(through.kept);
+        if through.ended() {
+            Front::Batch {
+                at,
+                len: kept,
+                used: at.saturating_add(kept),
+            }
+        } else {
+            let tail = held.get(at.saturating_add(kept)..).unwrap_or_default();
+            Front::Partial {
+                need: held.len().saturating_add(through.owed(tail).max(1)),
+            }
+        }
     }
 
     /// The unit at the front of what the buffer holds from `start` to `held`, as the framing reads
@@ -2910,24 +3018,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         #[cfg(test)]
         self.rx.fronts.set(self.rx.fronts.get() + 1);
         let held = bytes.get_mut(start..held).unwrap_or_default();
-        // A unit read through is the batch of what stays of it once the framing read it whole,
-        // and until then the part of one.
         #[cfg(feature = "handshake-sieve")]
-        if let Some(through) = self.rx.through.get() {
-            let at = through.at();
-            let kept = usize::from(through.kept);
-            return if through.ended() {
-                Front::Batch {
-                    at,
-                    len: kept,
-                    used: at.saturating_add(kept),
-                }
-            } else {
-                let tail = held.get(at.saturating_add(kept)..).unwrap_or_default();
-                Front::Partial {
-                    need: held.len().saturating_add(through.owed(tail).max(1)),
-                }
-            };
+        if self.rx.through.is_on() {
+            return self.front_through(held);
         }
         #[cfg(feature = "transport-lowlatency")]
         if self.is_lean() {
@@ -5414,6 +5507,41 @@ mod tests {
         queue(&link, &batch(&frame));
         assert_eq!(received(&link), None);
         assert_eq!(link.lost(), Some(LostCause::PeerClosed));
+    }
+
+    /// A receive of a batch that fits the buffer, whole or in parts, reads nothing of the state of
+    /// a unit read through, before the link read one and after. The CONTROL is the handshake
+    /// longer than the buffer, whose receives read it. Turned red by a receive that asks the state
+    /// itself whether there is such a unit (`ReadingThrough::is_on`).
+    #[cfg(feature = "handshake-sieve")]
+    #[test]
+    fn a_batch_that_fits_is_received_with_no_look_at_the_state_of_a_unit_read_through() {
+        let looks = |link: &StreamFlow, stream: &[u8], piece: usize| {
+            for part in stream.chunks(piece) {
+                queue(link, part);
+            }
+            let before = link.rx.through.looked.get();
+            let got = received(link);
+            (got, link.rx.through.looked.get() - before)
+        };
+        let (wire, without) = init_syn_with_auth();
+        for piece in [64, 1] {
+            let link = link();
+            let fits = (Some(b"fits".to_vec()), 0);
+            assert_eq!(
+                looks(&link, &batch(b"fits"), piece),
+                fits,
+                "pieces of {piece}"
+            );
+            let (got, read) = looks(&link, &batch(&wire), piece);
+            assert_eq!(got, Some(without.clone()), "pieces of {piece}");
+            assert!(read > 0, "CONTROL: pieces of {piece}");
+            assert_eq!(
+                looks(&link, &batch(b"fits"), piece),
+                fits,
+                "pieces of {piece}"
+            );
+        }
     }
 
     /// A handshake message longer than the buffer ends the link as any unit past it does, and
