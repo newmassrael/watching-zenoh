@@ -2474,15 +2474,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let reached = self.faces_reached(&core.0, reach);
         #[cfg(wz_write_reports)]
-        let leg = match reported.as_ref() {
-            Some(report) => {
-                core.0.note_reached(report, &reached);
-                LinkLeg {
-                    report: Some(report),
-                    ..leg
-                }
-            }
-            None => leg,
+        if let Some(report) = &reported {
+            core.0.note_reached(report, &reached);
+        }
+        #[cfg(wz_write_reports)]
+        let leg = LinkLeg {
+            report: reported.as_ref(),
+            ..leg
         };
         // The groups' rows are sent a leg here only where groups lie beside the links, and then
         // only a put named on its key (`group_put`, below).
@@ -2755,15 +2753,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         };
         #[cfg(wz_write_reports)]
-        let leg = match reported.as_ref() {
-            Some(report) => {
-                core.0.note_reached(report, &reached);
-                LinkLeg {
-                    report: Some(report),
-                    ..leg
-                }
-            }
-            None => leg,
+        if let Some(report) = &reported {
+            core.0.note_reached(report, &reached);
+        }
+        #[cfg(wz_write_reports)]
+        let leg = LinkLeg {
+            report: reported.as_ref(),
+            ..leg
         };
         if *plans {
             Self::keep_plan(&core.0, put, leg.named, tx);

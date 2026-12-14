@@ -84,6 +84,8 @@ impl ReportOut {
     /// # Safety
     /// `at` points at a report of its `struct_size`, and its `entries` at `capacity` entries,
     /// both writable for as long as the [`ReportOut`] is used. No alignment is assumed.
+    // Out of line: the get's door and the writes' read a report by this one body.
+    #[inline(never)]
     pub(crate) unsafe fn of(at: *mut zext_link_report_t) -> Result<Self, crate::result::ZResult> {
         // SAFETY: the caller's.
         let read = unsafe { crate::sized_in::read_in(at.cast_const()) }?;

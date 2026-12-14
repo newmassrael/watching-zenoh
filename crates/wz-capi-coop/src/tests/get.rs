@@ -73,7 +73,7 @@ pub(super) fn remote_get() -> QueryOptions {
 
 /// What a get's report noted of one send: its link's slot, its peer, and what became of it.
 #[cfg(feature = "link-report")]
-pub(super) type Noted = (
+pub(crate) type Noted = (
     Option<wz_session_core::link_restriction::LinkSlot>,
     Option<wz_session_core::session_zid::SessionZid>,
     wz_session_core::link_report::LinkOutcome,
@@ -83,14 +83,14 @@ pub(super) type Noted = (
 /// array would be, and the count of the sends past that room.
 #[cfg(feature = "link-report")]
 #[derive(Debug)]
-pub(super) struct Reported {
+pub(crate) struct Reported {
     room: usize,
     noted: Mutex<(Vec<Noted>, usize)>,
 }
 
 #[cfg(feature = "link-report")]
 impl Reported {
-    pub(super) fn with_room(room: usize) -> Self {
+    pub(crate) fn with_room(room: usize) -> Self {
         Self {
             room,
             noted: Mutex::new((Vec::new(), 0)),
@@ -98,7 +98,7 @@ impl Reported {
     }
 
     /// The entries noted, in the order they were.
-    pub(super) fn entries(&self) -> Vec<Noted> {
+    pub(crate) fn entries(&self) -> Vec<Noted> {
         self.noted.lock().unwrap().0.clone()
     }
 
@@ -414,6 +414,31 @@ fn a_gets_report_names_its_face_by_its_peer_and_counts_a_send_past_its_room() {
         sim.reads_until(&engine, "CONTROL: the second get to end", || ended(&leg));
         assert!(full.entries().is_empty(), "nothing noted past the room");
         assert_eq!(full.past_room(), 1, "the send past the room is counted");
+    });
+}
+
+/// A leg is noted before it is sent, by the peer of the face it is of, as a send its link has not
+/// taken: dropped while the link is up, and at a place that holds no face as a send with no route,
+/// named by no slot and no peer. Turned red by a leg noted as sent before it is, or by a place of
+/// no link noted as one that may take it (`FaceWires::note_leg`).
+#[cfg(feature = "link-report")]
+#[test]
+fn a_leg_is_noted_by_its_face_before_its_link_made_anything_of_it() {
+    use wz_session_core::link_report::LinkOutcome;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
+        let reported = Reported::with_room(2);
+        engine.note_legs_by_place(&reported);
+        let entries = reported.entries();
+        assert_eq!(entries.len(), 2, "the one face, then no face: {entries:?}");
+        assert_eq!(
+            (entries[0].1, entries[0].2),
+            (super::config_zid(super::ROUTER_ZID), LinkOutcome::Dropped),
+            "the face's link is up and was handed nothing"
+        );
+        assert_eq!(entries[1], (None, None, LinkOutcome::NoRoute));
+        assert_eq!(reported.past_room(), 0);
     });
 }
 

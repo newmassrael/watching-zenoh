@@ -3,14 +3,13 @@
 
 //! A get's or a write's report of its sends, link by link (`link-report`). Each face the call is
 //! sent to is noted as its leg is decided, by its link's slot and its peer's identity, read under
-//! the decision's hold. Where the build writes its sends after that hold, from a plan or under the
-//! send lock, and for every write, whose legs are sent once the take that decided them let the
-//! session go, the write knows a face by its place alone, so each entry is kept by the face's place
-//! and settled once the write came to it: a get's from the columns the issue reads after the write
-//! (`GetSend::told`), a write's by its leg (`LinkLeg::settle`). A write's face is noted dropped as
-//! its leg is decided, so one whose leg was never handed its link, behind another holder of its
-//! place or past its wait, reads as a send that did not leave. A group is noted once its leg was
-//! written or not, by its slot alone: no one node answers for a group.
+//! the decision's hold (`FaceWires::note_leg`), as a send not made: dropped while its link is up.
+//! A leg sent after that hold knows its face by its place alone, so each entry is kept by the
+//! face's place and settled by the send of the leg, in the hold or after it: a get's as its message
+//! is told the face (`GetSend::told`), a write's by its leg (`LinkLeg::settle`). A leg never handed
+//! its link, behind another holder of its place, past its wait or with no room in the plan, so
+//! reads as a send that did not leave. A group is noted once its leg was written or not, by its
+//! slot alone: no one node answers for a group.
 
 pub(super) use wz_session_core::link_report::LinkOutcome;
 use wz_session_core::link_report::LinkReport;
@@ -19,15 +18,13 @@ use wz_session_core::send_wire_error::SendWireError;
 use wz_session_core::session_zid::SessionZid;
 
 /// The index of no entry: a place not noted, or noted past the report's room.
-#[cfg(any(feature = "threads", wz_write_reports))]
 const UNNOTED: u16 = u16::MAX;
 
-/// The caller's report of one get or one write, and, where a write after the hold settles them, the
-/// entry each face's place was noted under. Noted and settled through a shared borrow, as the
-/// report itself is (`LinkReport`): a write's legs and its groups' hold the one report at once.
+/// The caller's report of one get or one write, and the entry each face's place was noted under.
+/// Noted and settled through a shared borrow, as the report itself is (`LinkReport`): a write's
+/// legs and its groups' hold the one report at once.
 pub(super) struct ReportedLegs<'r> {
     report: &'r dyn LinkReport,
-    #[cfg(any(feature = "threads", wz_write_reports))]
     entries: [core::cell::Cell<u16>; super::registry::LEG_FACES],
 }
 
@@ -35,7 +32,6 @@ impl<'r> ReportedLegs<'r> {
     pub(super) fn new(report: &'r dyn LinkReport) -> Self {
         Self {
             report,
-            #[cfg(any(feature = "threads", wz_write_reports))]
             entries: [const { core::cell::Cell::new(UNNOTED) }; super::registry::LEG_FACES],
         }
     }
@@ -50,7 +46,6 @@ impl<'r> ReportedLegs<'r> {
         outcome: LinkOutcome,
     ) {
         let entry = self.report.note(slot_of(link), node, outcome);
-        #[cfg(any(feature = "threads", wz_write_reports))]
         if let Some(kept) = self.entries.get(at) {
             kept.set(
                 entry
@@ -58,8 +53,6 @@ impl<'r> ReportedLegs<'r> {
                     .unwrap_or(UNNOTED),
             );
         }
-        #[cfg(not(any(feature = "threads", wz_write_reports)))]
-        let _ = (at, entry);
     }
 
     /// Note the leg of the group whose link is `link` as `outcome`.
@@ -68,9 +61,10 @@ impl<'r> ReportedLegs<'r> {
         let _ = self.report.note(slot_of(link), None, outcome);
     }
 
-    /// The send of the face at place `at` came to `outcome` at the plan's write, or at the write
-    /// of a put's leg. A place never noted, or noted past the report's room, settles nothing.
-    #[cfg(any(feature = "threads", wz_write_reports))]
+    /// The send of the face at place `at` came to `outcome`, as its leg was written. A place
+    /// never noted, or noted past the report's room, settles nothing.
+    // Out of line: a get settles a leg at each place it may end, and a write at its own.
+    #[inline(never)]
     pub(super) fn settle(&self, at: usize, outcome: LinkOutcome) {
         if let Some(entry) = self
             .entries
@@ -207,10 +201,8 @@ mod tests {
     /// were noted in, and a place noted past the report's room settles nothing. Turned red by an
     /// entry kept by the order of the notes rather than by the place, or by a place noted past the
     /// room settling the entry another note took.
-    #[cfg(any(feature = "threads", wz_write_reports))]
     #[test]
     fn the_write_settles_the_entry_its_face_was_noted_under() {
-        // A build that writes plans holds two places at least: the dial role's and another.
         let last = super::super::registry::LEG_FACES - 1;
         let two = Two::default();
         let reported = ReportedLegs::new(&two);

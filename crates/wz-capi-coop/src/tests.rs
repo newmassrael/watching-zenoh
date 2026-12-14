@@ -7058,6 +7058,8 @@ mod link_facts_host;
 mod filter_scope;
 #[cfg(feature = "query")]
 mod get;
+#[cfg(feature = "link-report")]
+pub(crate) use get::Reported;
 // A peer's gossip: two peers that each dial a third come to hold a face to each other.
 #[cfg(all(feature = "push", feature = "gossip"))]
 mod gossip;
