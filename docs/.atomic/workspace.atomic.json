@@ -11202,6 +11202,52 @@
       "carry_forward_bullets": [
         "heap +385 over its ceiling is real growth, attributed by line next; codec +929 was red before."
       ]
+    },
+    "Round 5873": {
+      "decision_summary": "The pico package's release notes and examples are derived from its build statement: the notes name only what the build carries, and an example ships only when the build has the capabilities it declares.",
+      "changes_bullets": [
+        "RELEASE-NOTES.md build parts written from the statement (carries, examples, checked, limits); hand-written profile, extension and README section references removed.",
+        "Each example declares its required capabilities; the package carries only examples whose capabilities the build has; package findings check references, declarations and config.h-off calls."
+      ],
+      "verification_bullets": [
+        "pico_windows_package.py --selftest OK on each tip (FAIL 10 and NameError on the test commits before the fixes); --check OK over four staging forms; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The first real Windows package built from this tip runs config_off_findings and reference_findings on a real zip; the consumer reads the generated notes there."
+      ]
+    },
+    "Round 5874": {
+      "decision_summary": "Both stacks' sessions are handed links of one type: the app-transport link and the host stack's links meet in one link type instead of a pump of either kind (AT1, first step).",
+      "changes_bullets": [
+        "either_links.rs: EitherPump removed; sessions on both stacks take links of one type; main's lend/read_on on EitherPump folded into the one type and its lend assertion moved to the new test."
+      ],
+      "verification_bullets": [
+        "size-verdict --base 99efd05f83: nostd/pdef/api +0, ship -18,252 (text -15,568, rodata -2,684), RAM +0; cargo check in 7 forms, named tests (runtime-coop 72, pico 21+23, capi-coop 33), clippy -D warnings per crate, 16 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "AT1 rest: take EitherLinks out from around the engine body (program link as one kind of the host stack), then AT3 and CD1."
+      ]
+    },
+    "Round 5875": {
+      "decision_summary": "Declarations are counted in one doors/declare family on both sides: pico's declare functions and wz's one declare body pair by export name and body, instead of sitting in pubsub, other, keyexpr and liveliness.",
+      "changes_bullets": [
+        "deploy/size_ledger.json: doors/declare rows for pico and wz; ceilings moved by the bytes moved only, family sums kept (api 57,659, client 26,341)."
+      ],
+      "verification_bullets": [
+        "size_ledger_gate --explain on 9b6c2f6877 for case-pico-api-coop-nostd and case-pico-client-coop-nostd; 14 static gates rc 0 on the rule and ceiling commits."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Over-ceiling debts unchanged by this move: api payload 115 and connectivity 18; client other 646, pubsub 3, payload, session, advanced, doors. D-P2 pays payload next."
+      ]
     }
   },
   "inventory_entries": {
