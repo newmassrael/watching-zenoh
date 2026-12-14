@@ -4961,9 +4961,10 @@ impl RoomTable {
     /// is not of `set`, and into the line of each it is not in yet. A line out of every one
     /// (`Line::lined`) is counted out of all it counts in, and one that would count past
     /// [`LINE_SENDS`] on a face goes out of every line, so it waits outside them. A place let go
-    /// of since holds none of its counts, nor one a later face took. Answers whether the send is
-    /// passed over on every face of `set` for a wait ahead of it (`Line::behind_at`), and
-    /// whether a send stands in the line of any face now.
+    /// of since holds none of its counts, nor one a later face took. Where no send is ahead of it,
+    /// its generation is served once it looked at the link since the last such stand (`FaceLine`).
+    /// Answers whether the send is passed over on every face of `set` for a wait ahead of it
+    /// (`Line::behind_at`), and whether a send stands in the line of any face now.
     ///
     /// One walk of the table: every change of a send's lines is this one.
     #[cfg(wz_behind_waiters)]
@@ -4991,14 +4992,17 @@ impl RoomTable {
                         None => full = true,
                     }
                 }
-                if asked {
-                    if place.line.holds_back(own) {
-                        behind = behind.saturating_add(1);
-                    } else if let Some(second) = own {
-                        // It looked and found no room: its generation is the one served.
+                let held = asked && place.line.holds_back(own);
+                if held {
+                    behind = behind.saturating_add(1);
+                } else if let Some(second) = own.filter(|_| asked) {
+                    // It looked and found no room, or looks next with no sleeper beside it: its
+                    // generation is the one served.
+                    if line.clear.contains(at) || *place.line.count(second) == 1 {
                         place.line.joins = !second;
                     }
                 }
+                line.clear.set(at, asked && !held);
                 lined |= place.line.counts();
             }
             if !full {
@@ -5088,12 +5092,16 @@ pub(crate) const LINE_SENDS: LineCount = LineCount::MAX;
 /// no send in, nor past its own wait, at whose end it leaves every line
 /// (`WaitingOnSet::leave_every_line`).
 ///
-/// The other generation is served once a send of it found no room (`RoomTable::stand`), and not as
-/// the served one empties: until then its sends sleep the tick they were passed over for, on a link
-/// that may have room, and hold back no send. Held back by those alone, the sends of threads that
-/// put one after another would each sleep a tick behind the others', for as long as they put. A
-/// send that comes meanwhile and finds no room joins that generation, so the room its sends are owed
-/// is taken ahead of them for that one tick at most.
+/// The other generation is served once a send of it looked at the link and found no room
+/// (`RoomTable::stand`), and not as the served one empties: until then its sends sleep the tick they
+/// were passed over for, on a link that may have room, and hold back no send. Held back by those
+/// alone, the sends of threads that put one after another would each sleep a tick behind the
+/// others', for as long as they put. A stand alone does not say that its send looked: the send may
+/// have been passed over for one that left before the stand. The line says it, under the table's
+/// lock: a send that stood with none ahead of it looks before it stands again
+/// (`Line::clear`), and one its generation counts alone looks next, with no sleeper beside it. A
+/// send that comes meanwhile joins that generation, so the room its sends are owed is taken ahead of
+/// them for those ticks at most.
 #[cfg(wz_behind_waiters)]
 #[derive(Clone, Copy, Default)]
 pub(crate) struct FaceLine {
@@ -5163,6 +5171,9 @@ pub(crate) struct Line {
     joined: DroppedOn,
     /// Of those, the faces where it counts in the second generation.
     second: DroppedOn,
+    /// The faces where its last stand found no send ahead of it: its pass since then looked at their
+    /// links, as no send is served ahead of one in the generation that comes next.
+    clear: DroppedOn,
     /// The table's mark when it first stood in the lines, `None` until it does: a place whose
     /// face came later holds none of its counts.
     mark: Option<u64>,
@@ -5177,6 +5188,7 @@ impl Line {
     const NEW: Self = Self {
         joined: DroppedOn::none(0),
         second: DroppedOn::none(0),
+        clear: DroppedOn::none(0),
         mark: None,
         lined: true,
     };

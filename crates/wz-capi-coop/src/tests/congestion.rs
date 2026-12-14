@@ -793,10 +793,15 @@ fn a_generation_asleep_on_its_turn_holds_back_no_later_send() {
     let mut beside = waiting_on(&rooms, &only(0));
     assert_eq!(
         rooms.line_of(0),
-        (0, 2, true),
-        "a send that finds none meanwhile joins it"
+        (0, 2, false),
+        "a send that comes meanwhile joins it"
     );
     assert!(!beside.stand(&only(0)) && !asleep.stand(&only(0)));
+    assert_eq!(
+        rooms.line_of(0),
+        (0, 2, true),
+        "which is served once that send looked and found no room"
+    );
     assert!(
         rooms.behind(0, None),
         "and a later one is held back from then on"
