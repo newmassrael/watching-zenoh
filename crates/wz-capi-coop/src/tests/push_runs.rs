@@ -173,6 +173,62 @@ fn each_push_after_the_first_on_a_key_is_handed_as_a_repeat() {
     });
 }
 
+/// The takes of the session's lock that handing the Pushes of one frame on one key made: those of
+/// the Pushes a record's dispatch handed, each under a take of its own, and those a run made
+/// (`repeats`), beside the repeats it handed.
+#[cfg(feature = "std")]
+fn takes_of_a_frame(
+    sim: &Sim,
+    router: &super::sim::StandIn,
+    engine: &IpEngine,
+    count: impl Fn() -> usize,
+    n: u8,
+) -> (usize, usize) {
+    let takes = &engine.takes;
+    let (pushes, ran) = (takes.pushes_handed.load(Ordering::SeqCst), repeats(engine));
+    let heard = count();
+    takes.live_sites.lock().unwrap().clear();
+    takes.track_sites.store(true, Ordering::SeqCst);
+    router.send(Command::PushBatch("demo/x", n));
+    sim.reads_until(engine, "the frame", || count() == heard + usize::from(n));
+    takes.track_sites.store(false, Ordering::SeqCst);
+    let of_runs: usize = std::mem::take(&mut *takes.live_sites.lock().unwrap())
+        .into_iter()
+        .filter(|((file, _), _)| file.ends_with("repeats.rs"))
+        .map(|(_, took)| took)
+        .sum();
+    let pushes = takes.pushes_handed.load(Ordering::SeqCst) - pushes;
+    (pushes + of_runs, repeats(engine) - ran)
+}
+
+/// A frame of Pushes on one key takes the session's lock once, for its first Push, read whole and
+/// kept; the repeats after it begin their calls with nothing of the session held, and a frame whose
+/// first Push repeats one kept takes it none. The CONTROL is that the repeats were handed. Turned
+/// red by a run that begins its call under the session's lock (`Session::begin_repeat`).
+#[cfg(feature = "std")]
+#[test]
+fn a_frame_of_pushes_takes_the_sessions_lock_for_its_first_alone() {
+    const N: u8 = 16;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let heard = Heard::default();
+        hear(&engine, &heard, b'a', "demo/**");
+        let count = || heard.lock().unwrap().len();
+        let (took, ran) = takes_of_a_frame(&sim, &router, &engine, count, N);
+        assert_eq!(
+            ran,
+            usize::from(N) - 1,
+            "CONTROL: all but the first are repeats"
+        );
+        assert_eq!(took, 1, "the first Push's take alone");
+        let (took, ran) = takes_of_a_frame(&sim, &router, &engine, count, N);
+        assert_eq!(ran, usize::from(N), "CONTROL: each is a repeat");
+        assert_eq!(took, 0, "a frame of repeats takes none");
+    });
+}
+
 /// A key two subscribers hear is kept for neither: each Push on it is read. Turned red by a Push
 /// kept with the first of its calls.
 #[test]
@@ -285,8 +341,9 @@ fn declare_churned(churn: &Arc<Churn>) {
 /// the runs of Pushes handed to them, while a steady one of another key is handed its own: each
 /// Push is heard by the steady one once, in order, and no call of a churned one begins after its
 /// undeclaration returned. The CONTROL is that churned ones were handed samples, and that repeats
-/// were. Turned red by a call begun on a row with the count of the rows not asked under the
-/// session (`Session::begin_repeat`), or by a run that calls a row after the count moved.
+/// were. Turned red by a call begun on a row with the count of the rows asked before the read was
+/// counted in as its reader (`Session::begin_repeat`), by a row told gone that does not wait for
+/// the readers counted in (`RowsMoved`), or by a run that calls a row after the count moved.
 #[test]
 fn a_run_calls_no_subscriber_after_its_undeclaration_returned() {
     const BATCHES: usize = 20;
