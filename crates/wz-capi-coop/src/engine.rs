@@ -3385,11 +3385,11 @@ pub(crate) struct Takes {
     #[cfg(feature = "push")]
     pub(crate) planned: core::sync::atomic::AtomicUsize,
     /// Of those, the sends appended to the frame a link held open in the program's batch window
-    /// (`LinkLeg::joins`), which a build that does not name `window-joins` makes none of.
+    /// (`LinkLeg::in_one_step`), which a build that does not name `window-joins` makes none of.
     #[cfg(wz_prepared_puts)]
     pub(crate) joined: core::sync::atomic::AtomicUsize,
     /// Of those, the sends written and handed over in one step on a link at rest
-    /// (`LinkLeg::sends_at_rest`), which only the form of each face's own place makes, over links
+    /// (`LinkLeg::in_one_step`), which only the form of each face's own place makes, over links
     /// that lend their one ring record.
     #[cfg(wz_prepared_puts)]
     pub(crate) at_rest: core::sync::atomic::AtomicUsize,

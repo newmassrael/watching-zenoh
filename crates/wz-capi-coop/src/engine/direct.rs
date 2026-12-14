@@ -3944,22 +3944,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> sup
     }
 }
 
-/// How a pass of a publish's faces' legs takes each face's send place
-/// (`Session::walk_face_legs`).
-#[cfg(wz_face_places)]
-#[derive(Clone, Copy)]
-pub(super) enum LegPlaces {
-    /// Waited for.
-    Waited,
-    /// Tried, the publish dropped on a face another sender holds as its queue profile drops it.
-    Tried,
-    /// Tried until a leg is sent, and waited for on every face after it: a publish judged on all
-    /// of its faces together (`held-publish-drop = every-face`) that found the others free
-    /// (`Session::held_past_first`), and goes to none where the one it is sent on first drops it.
-    #[cfg(wz_drops_whole)]
-    FirstTried,
-}
-
 /// A publish's send on a row, a face's or a group's, marked on the row (`DirectFace::put_holds`)
 /// for as long as this lives, which the publish makes inside its hold of the row's send place.
 /// Both writes are made under that hold, whose let-go orders the clear before the next holder's
@@ -14190,32 +14174,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         again: Option<&DroppedOn>,
         leg: &mut impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError>,
     ) -> Result<usize, FanoutError> {
-        let places = if droppable {
-            LegPlaces::Tried
-        } else {
-            LegPlaces::Waited
-        };
-        self.walk_face_legs(places, reached, again, leg)
+        self.walk_face_legs(droppable, false, reached, again, leg)
     }
 
-    /// [`Self::on_face_legs`], each face's send place taken as `places` says.
+    /// [`Self::on_face_legs`], a droppable publish judged on all of its faces together where
+    /// `whole` (`held-publish-drop = every-face`): its first face is judged by the try its own leg
+    /// is sent under, the publish sent to none where that drops it, and the place of each face
+    /// after it is waited for, as it was judged before (`Self::held_past_first`).
     #[cfg(wz_face_places)]
     #[inline(always)]
     pub(super) fn walk_face_legs(
         &self,
-        places: LegPlaces,
+        droppable: bool,
+        whole: bool,
         reached: &DroppedOn,
         again: Option<&DroppedOn>,
         leg: &mut impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError>,
     ) -> Result<usize, FanoutError> {
-        let mut tries = !matches!(places, LegPlaces::Waited);
+        let mut tries = droppable;
         let mut outcome = Ok(0);
         // A face a blocking send waits on for its room is passed over by a droppable leg before
         // its place is taken (`BehindWaiters`): the room the
         // wait is for is not given to the droppable send that happens to look first.
         #[cfg(wz_behind_waiters)]
-        let mut behind =
-            BehindWaiters::new(matches!(places, LegPlaces::Tried), self.wait_before_drop_us);
+        let mut behind = BehindWaiters::new(droppable && !whole, self.wait_before_drop_us);
         for (at, face) in self.direct.walked_at() {
             if !face.reached_by(reached, at) || again.is_some_and(|again| !again.contains(at)) {
                 continue;
@@ -14227,24 +14209,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(test, any(feature = "push", all(feature = "listen", wz_face_places))))]
             self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
             let sent = match self.face_leg(tries, face, at, reached, leg) {
-                Ok(sent) => {
-                    // Every face after the first sent the put was judged to take it.
-                    #[cfg(wz_drops_whole)]
-                    if matches!(places, LegPlaces::FirstTried) && sent.is_some() {
-                        tries = false;
-                    }
+                Ok(None) => continue,
+                Ok(Some(sent)) => {
+                    tries = droppable && !whole;
                     sent
                 }
                 Err(told) => {
                     let dropped = self.dropped_on_face(told);
-                    #[cfg(wz_drops_whole)]
-                    if matches!(places, LegPlaces::FirstTried) {
+                    if whole {
                         return dropped;
                     }
-                    Some(dropped)
+                    dropped
                 }
             };
-            if let Some(Err(error)) = sent {
+            if let Err(error) = sent {
                 outcome = Err(error);
             }
         }
@@ -14263,7 +14241,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the session (`BehindWaiters::judges_whole`), else each face the take that read `reached`
     /// found up, past the first, judged by a try of its send place, as a droppable leg's first pass
     /// tries it (`Self::on_face_legs`), and nothing sent on any. The first is judged last, by the
-    /// try its own leg is sent under (`LegPlaces::FirstTried`), so a publish to one face takes that
+    /// try its own leg is sent under (`Self::walk_face_legs`), so a publish to one face takes that
     /// face's place once. `Some` of whether the caller is told where it is dropped, on every face,
     /// counted once; `None` where every face past the first takes it.
     #[cfg(all(wz_face_places, wz_drops_whole))]
@@ -14275,11 +14253,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } else {
             Some(self.direct.walked_at())
         };
-        let reached_now = walked
-            .into_iter()
-            .flatten()
-            .filter(|(at, face)| face.reached_by(reached, *at));
-        for (at, face) in reached_now.skip(1) {
+        let mut first = true;
+        for (at, face) in walked.into_iter().flatten() {
+            if !face.reached_by(reached, at) || core::mem::take(&mut first) {
+                continue;
+            }
             #[cfg(all(test, any(feature = "push", all(feature = "listen", wz_face_places))))]
             self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
             while let Lend::Held = face.site.try_lend(|_| ()) {

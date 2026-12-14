@@ -2850,10 +2850,10 @@ pub struct SendAs {
 }
 
 /// Whether the links of this build take a put at rest in one step
-/// ([`SessionLinkActions::send_push_at_rest`]): where each lends its one ring record. Every other
-/// build's send answers `false`.
+/// ([`SessionLinkActions::push_in_one_step`]): a build of `rest-puts` whose links each lend their
+/// one ring record.
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
-pub const PUSHES_AT_REST: bool = cfg!(wz_ring_place);
+pub const PUSHES_AT_REST: bool = cfg!(wz_rest_puts);
 
 /// What a send that does not wait for a slot did
 /// ([`SessionLinkActions::try_send_push_qos`], [`SessionLinkActions::offer_push_qos`]).
@@ -14362,66 +14362,61 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         joined
     }
 
-    /// The Put `parts` hold, on `key`, sent as one frame on a conduit at rest: whether it was. At
-    /// rest the conduit has no frame open, no window and nothing kept to go first, and its link has
-    /// room now, so the frame is written from its publisher's head into the bytes the link lends
-    /// and leaves in the same call, with none of what a send asks to learn that. `false`, with
-    /// nothing written and no number taken, for every put that is more than that, which
+    /// The Put `parts` hold, on `key`, sent in one step: whether it was. Inside the window its
+    /// caller opened (`windowed`) it is appended to the frame its conduit holds open, as
+    /// [`Self::join_push_qos`] appends it. Outside one it is sent as one frame on a conduit at rest:
+    /// no frame is open there, no window, and nothing is kept to go first, and the link has room
+    /// now, so the frame is written from its publisher's head into the bytes the link lends and
+    /// leaves in the same call, with none of what a send asks to learn that. `false`, with nothing
+    /// written and no number taken, for every put that is more than that, which
     /// [`Self::send_push_qos`] or [`Self::probe_push_qos`] then sends as any: one that finds the
     /// conduit held or not at rest, or its link without room, one past the link's batch, one not
     /// written from a head, one its link's gate or key rewriting reads, one of the control conduit
-    /// or the lean transport, and one its link is not up for; in a build whose links lend no ring
-    /// record, every put. A put so sent is counted as a send of the same parts is once pushed.
+    /// or the lean transport, and one its link is not up for; and in a build that sends no put at
+    /// rest so ([`PUSHES_AT_REST`]), every put outside a window. A put so sent is counted as a send
+    /// of the same parts is once pushed.
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
-    pub fn send_push_at_rest(
+    #[inline(always)]
+    pub fn push_in_one_step(
         &self,
         key: crate::named_key::NamedKey<'_>,
         parts: PushParts<'_>,
         send: SendAs,
+        windowed: bool,
     ) -> bool {
-        #[cfg(not(wz_ring_place))]
+        #[cfg(all(not(wz_rest_puts), feature = "transport-batching"))]
         {
-            let _ = (key, parts, send);
+            windowed && self.join_push_qos(key, parts, send)
+        }
+        #[cfg(all(not(wz_rest_puts), not(feature = "transport-batching")))]
+        {
+            let _ = (key, parts, send, windowed);
             false
         }
-        #[cfg(wz_ring_place)]
+        #[cfg(wz_rest_puts)]
         {
-            // A message of the control conduit fences its link (`Self::dispatch_network_message_in`).
-            if send.priority == Priority::Control || !self.sends_open() {
+            if !self.sends_open() {
                 return false;
             }
-            #[cfg(feature = "transport-lowlatency")]
-            if self.is_lowlatency() {
-                return false;
-            }
-            let wire_reliability =
-                crate::reliability::Reliability::from_reliable_bool(send.reliable);
-            let Some(limits) = self.negotiated_tx_limits_for(wire_reliability) else {
-                return false;
-            };
             let Some(head) = self.one_step_head(key, &parts) else {
                 return false;
             };
-            let priority = self.conduit_priority(send.priority);
-            let droppable = crate::transport_tx::Outbound::publication(
-                priority,
-                send.reliable,
-                head.qos(),
-                crate::transport_tx::size_hint(|| 0),
-            )
-            .droppable()
-                && crate::runtime_cell::FlagCell::load(&self.drops_for_room, Ordering::Relaxed);
-            let ask = if droppable {
-                crate::link::RoomWait::Drop { wait_us: 0 }
+            let at_rest = if windowed {
+                if send.express {
+                    return false;
+                }
+                None
             } else {
-                crate::link::RoomWait::Block { wait_us: 0 }
+                let Some(ask) = self.rest_ask(head.qos(), send) else {
+                    return false;
+                };
+                Some(ask)
             };
-            let sent = self.route().push_at_rest(
-                (priority, send.reliable),
-                limits,
-                ask,
-                (head, parts.value),
-            );
+            let priority = self.conduit_priority(send.priority);
+            let write = |sink: &mut crate::tx_buf::TxSink<'_>| head.write(sink, parts.value);
+            let sent =
+                self.route()
+                    .one_step((priority, send.reliable), at_rest, as_encoder(&write));
             if sent {
                 self.pushed_in_one_step(key, parts.value, priority, send.reliable);
             }
@@ -14429,14 +14424,54 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
+    /// What a Put of `qos` sent as `send` says asks of its link where it is sent on a conduit at
+    /// rest ([`Self::push_in_one_step`]): the frame's budget and number ring, and the kind of wait
+    /// it would make, which waits for nothing there. `None` for a put no conduit at rest takes: one
+    /// of the control conduit, which fences its link (`Self::dispatch_network_message_in`), one of
+    /// the lean transport, and one sent before the link's limits settled.
+    #[cfg(wz_rest_puts)]
+    #[inline(always)]
+    fn rest_ask(
+        &self,
+        qos: crate::sample::QosLevel,
+        send: SendAs,
+    ) -> Option<((usize, crate::sn::Sn), crate::link::RoomWait)> {
+        if send.priority == Priority::Control {
+            return None;
+        }
+        #[cfg(feature = "transport-lowlatency")]
+        if self.is_lowlatency() {
+            return None;
+        }
+        let limits = self.negotiated_tx_limits_for(
+            crate::reliability::Reliability::from_reliable_bool(send.reliable),
+        )?;
+        let droppable = crate::transport_tx::Outbound::publication(
+            send.priority,
+            send.reliable,
+            qos,
+            crate::transport_tx::size_hint(|| 0),
+        )
+        .droppable()
+            && crate::runtime_cell::FlagCell::load(&self.drops_for_room, Ordering::Relaxed);
+        Some((
+            limits,
+            if droppable {
+                crate::link::RoomWait::Drop { wait_us: 0 }
+            } else {
+                crate::link::RoomWait::Block { wait_us: 0 }
+            },
+        ))
+    }
+
     /// The head the Put `parts` hold on `key` is written from where it may be sent in one step
-    /// ([`Self::join_push_qos`], [`Self::send_push_at_rest`]): `None` for a Push not written from
+    /// ([`Self::join_push_qos`], [`Self::push_in_one_step`]): `None` for a Push not written from
     /// its publisher's head, and for every Push while the session judges or rewrites what it
     /// sends, or defers it.
     #[cfg(all(
         feature = "codec-push",
         feature = "alloc",
-        any(feature = "transport-batching", wz_ring_place)
+        any(feature = "transport-batching", wz_rest_puts)
     ))]
     #[inline(always)]
     fn one_step_head<'p>(
@@ -14470,7 +14505,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(all(
         feature = "codec-push",
         feature = "alloc",
-        any(feature = "transport-batching", wz_ring_place)
+        any(feature = "transport-batching", wz_rest_puts)
     ))]
     #[inline(always)]
     fn pushed_in_one_step(
@@ -14489,15 +14524,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// The network counters' count of a Put sent in one step ([`Self::join_push_qos`],
-    /// [`Self::send_push_at_rest`]): what a send of the same parts counts once it is pushed (`Self::send_push_at`'s class, and
-    /// `Self::dispatch_network_message_in` as it pushes), so a build that counts sends the same
-    /// frames as one that does not. Its payload is observed, and the message counted in the
+    /// [`Self::push_in_one_step`]): what a send of the same parts counts once it is pushed
+    /// (`Self::send_push_at`'s class, and `Self::dispatch_network_message_in` as it pushes), so a
+    /// build that counts sends the same frames as one that does not. Its payload is observed, and the message counted in the
     /// session's family and on the link its conduit is routed to.
     #[cfg(all(
         feature = "transport-stats",
         feature = "codec-push",
         feature = "alloc",
-        any(feature = "transport-batching", wz_ring_place)
+        any(feature = "transport-batching", wz_rest_puts)
     ))]
     fn count_one_step_push(
         &self,

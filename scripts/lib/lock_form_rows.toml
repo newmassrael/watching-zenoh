@@ -125,6 +125,7 @@
 "class region-name" = "wire"
 "class remote-declaration-watch" = "none"
 "class resource-snapshot" = "none"
+"class rest-puts" = "wire"
 "class retry-schedule" = "none"
 "class router" = "none"
 "class routing-namespace" = "none"

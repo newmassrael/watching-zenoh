@@ -1126,7 +1126,7 @@ fn joined(engine: &IpEngine) -> usize {
 /// network's messages as in one that does not: there each put of the window is counted once, the
 /// joined ones as the one that opened the frame. A build without the switch joins none, each put
 /// sent as any send is. CONTROL: the puts before the window and after it join none. Turned red by
-/// a put that asks the link as any send does while a frame is open (`LinkLeg::joins`), by one
+/// a put that asks the link as any send does while a frame is open (`LinkLeg::in_one_step`), by one
 /// that joins a frame outside a window or in a build without the switch, by a build whose counters
 /// keep a put from joining, or by a joined put the counters miss
 /// (`SessionLinkActions::count_one_step_push`), in each form that sends a prepared put, each face's
@@ -1180,7 +1180,7 @@ fn a_prepared_put_joins_the_frame_a_window_holds_open_where_the_build_names_it()
 /// window and after it alike; a put of the window is not, as the window decides how it rides, and
 /// no put is in any other form. Each is counted once by a build that counts
 /// the network's messages. CONTROL: every put is written from its publisher's head. Turned red by
-/// a put at rest sent as any send is (`LinkLeg::sends_at_rest`), by one of a window sent beside
+/// a put at rest sent as any send is (`LinkLeg::in_one_step`), by one of a window sent beside
 /// the window's frame, by one whose number is not the next of its channel, which the router's
 /// order of numbers then drops, or by one the counters miss.
 #[cfg(wz_prepared_puts)]

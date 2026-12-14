@@ -464,7 +464,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> LegAfterTake<C, D> for LinkL
     /// Settled in the put's report as the send it stands for, where the put states one.
     #[cfg(wz_window_joins)]
     fn joins_window(&self, at: usize, actions: &LinkActions<C, D>) -> bool {
-        let joined = self.joins(actions);
+        let joined = self.in_one_step(actions, true);
         #[cfg(wz_write_reports)]
         if joined {
             self.settle_fate(at, LegFate::Took, &Ok(0));
@@ -541,37 +541,26 @@ impl LinkLeg<'_> {
         (key, parts)
     }
 
-    /// Append the put to the frame the link of `actions` holds open in the program's batch window
-    /// (`SessionLinkActions::join_push_qos`): whether it was, with nothing asked of the link and
-    /// nothing written to it. A put the link is not handed the bytes of is the send's after this.
-    #[cfg(wz_window_joins)]
-    pub(in crate::engine) fn joins<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    /// Send the put to the link of `actions` in one step (`SessionLinkActions::push_in_one_step`):
+    /// whether it was. Where `windowed` it is appended to the frame the link holds open in the
+    /// program's batch window, with nothing asked of the link and nothing written to it; elsewhere
+    /// a link at rest takes it as a frame of its own, written from its publisher's head and handed
+    /// over in the same call. `false`, with nothing sent, for every put that is more than that, a
+    /// put of shared memory among them, which is the send's after this.
+    // Out of line where a pass tries it at two points (`Session::legs_unheld`).
+    #[cfg(any(wz_window_joins, wz_rest_puts))]
+    #[cfg_attr(wz_rest_puts, inline(never))]
+    pub(in crate::engine) fn in_one_step<C: ClockSource + 'static, D: ?Sized + DynSink>(
         &self,
         actions: &LinkActions<C, D>,
+        windowed: bool,
     ) -> bool {
         #[cfg(feature = "transport-shm")]
         if self.put.shm.is_some() {
             return false;
         }
         let (key, parts) = self.push_on(actions);
-        actions.join_push_qos(key, parts, self.put.send)
-    }
-
-    /// Whether the link of `actions`, at rest, took the put in one step, written from its
-    /// publisher's head and handed over in the same call
-    /// (`SessionLinkActions::send_push_at_rest`). `false`, with nothing sent, for every put that is
-    /// more than that, a put of shared memory among them.
-    #[cfg(wz_rest_puts)]
-    pub(in crate::engine) fn sends_at_rest<C: ClockSource + 'static, D: ?Sized + DynSink>(
-        &self,
-        actions: &LinkActions<C, D>,
-    ) -> bool {
-        #[cfg(feature = "transport-shm")]
-        if self.put.shm.is_some() {
-            return false;
-        }
-        let (key, parts) = self.push_on(actions);
-        actions.send_push_at_rest(key, parts, self.put.send)
+        actions.push_in_one_step(key, parts, self.put.send, windowed)
     }
 
     /// Offer the put to the link of `actions` without waiting for room of any kind
@@ -2985,7 +2974,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     // A frame the face's link holds open in the program's batch window takes the
                     // leg with nothing asked of the link, so with none of what a pass asks it.
                     #[cfg(wz_window_joins)]
-                    if self.joined_window(windowed, || leg.joins(&alone.actions), Some(wait)) {
+                    if self.joined_window(
+                        windowed,
+                        || leg.in_one_step(&alone.actions, true),
+                        Some(wait),
+                    ) {
                         #[cfg(wz_write_reports)]
                         leg.settle_fate(tx.leg_place().unwrap_or(0), LegFate::Took, &Ok(0));
                         return Ok(0);
@@ -2998,7 +2991,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     // A link at rest takes the leg whole, so with no chain for a sender to come
                     // back to: only a first pass asks, as a later one may hold room promised it.
                     #[cfg(wz_rest_puts)]
-                    if again.is_none() && leg.sends_at_rest(&alone.actions) {
+                    if again.is_none() && leg.in_one_step(&alone.actions, false) {
                         #[cfg(test)]
                         {
                             self.takes.planned.fetch_add(1, Ordering::Relaxed);
@@ -3031,7 +3024,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // each further face's place is waited for, so no face drops it behind a sender that
                 // took a place since.
                 #[cfg(wz_drops_whole)]
-                let places = if first_droppable && self.drops_whole() {
+                let whole = first_droppable && self.drops_whole();
+                #[cfg(wz_drops_whole)]
+                if whole {
                     if let Some(told) = self.held_past_first(reached) {
                         return if told {
                             Err(FanoutError::HeldConduit)
@@ -3049,19 +3044,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     {
                         run();
                     }
-                    direct::LegPlaces::FirstTried
-                } else if first_droppable {
-                    direct::LegPlaces::Tried
-                } else {
-                    direct::LegPlaces::Waited
-                };
+                }
                 #[cfg(not(wz_drops_whole))]
-                let places = if first_droppable {
-                    direct::LegPlaces::Tried
-                } else {
-                    direct::LegPlaces::Waited
-                };
-                let pass = self.walk_face_legs(places, reached, again.map(Again::faces), &mut on);
+                let whole = false;
+                let pass = self.walk_face_legs(
+                    first_droppable,
+                    whole,
+                    reached,
+                    again.map(Again::faces),
+                    &mut on,
+                );
                 if pass.is_err() {
                     outcome = pass;
                 }
@@ -3075,7 +3067,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Whether a frame its face's link holds open in the program's batch window took the leg
-    /// `joins` appends to it (`LinkLeg::joins`), tried only where `windowed`, and the leg's
+    /// `joins` appends to it (`LinkLeg::in_one_step`), tried only where `windowed`, and the leg's
     /// `wait` told so: the one step a leg sent after its take makes on a face before it asks the
     /// link anything, under each face's own place (`Self::legs_unheld`) as under the session's
     /// send lock (`Self::legs_after_take`). A leg so taken was asked nothing of what a pass

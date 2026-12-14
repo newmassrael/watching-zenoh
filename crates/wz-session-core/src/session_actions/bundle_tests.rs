@@ -14564,22 +14564,29 @@ mod ring_lend {
     }
 
     /// The head of a plain Put on declaration 5.
+    #[cfg(wz_rest_puts)]
     fn head() -> crate::lent_push::PutHead {
         crate::lent_push::PutHead::new(5, crate::sample::QosLevel::DEFAULT)
             .expect("a declaration's head")
     }
 
     /// The Put of [`head`] carrying `value`, sent in one step on `reliable`'s channel.
+    #[cfg(wz_rest_puts)]
     fn at_rest(group: &GroupTx<PlainRuntime>, reliable: bool, value: &[u8]) -> bool {
-        group.route().push_at_rest(
+        let put = head();
+        let write = |sink: &mut crate::tx_buf::TxSink<'_>| put.write(sink, value);
+        group.route().one_step(
             (Priority::DEFAULT, reliable),
-            (1024, crate::sn::mask_from_res(2)),
-            RoomWait::Drop { wait_us: 0 },
-            (&head(), value),
+            Some((
+                (1024, crate::sn::mask_from_res(2)),
+                RoomWait::Drop { wait_us: 0 },
+            )),
+            &write,
         )
     }
 
     /// The same Put, pushed as any message is.
+    #[cfg(wz_rest_puts)]
     fn pushed(group: &GroupTx<PlainRuntime>, reliable: bool, value: &[u8]) -> bool {
         use crate::transport_tx::{ConduitTake, FrameEmit, PushOn, Pushed};
         let put = head();
@@ -14614,6 +14621,7 @@ mod ring_lend {
     /// written in its link's record, and its record is neither kept on the link nor given back.
     /// Turned red by a frame of another header, number or body, by a number not taken once the
     /// frame was handed over, or by a frame the counts miss.
+    #[cfg(wz_rest_puts)]
     #[test]
     fn a_put_sent_at_rest_is_the_frame_a_push_of_it_writes() {
         let values: [(bool, &[u8]); 4] = [
@@ -14654,6 +14662,7 @@ mod ring_lend {
     /// no number is taken, so the next frame is the channel's first. Turned red by a put that
     /// waits for a held conduit, that keeps or sends a record it has no room for, or that takes
     /// its number before its frame is handed over.
+    #[cfg(wz_rest_puts)]
     #[test]
     fn a_put_with_no_room_at_rest_takes_no_number_and_holds_nothing() {
         let link = Ring::new(LinkRoom::Congested);

@@ -281,6 +281,18 @@ fn main() {
         println!("cargo:rustc-cfg=wz_ring_place");
     }
 
+    // Whether a Put written from its publisher's head is sent in one step on a conduit at rest
+    // (`SessionLinkActions::push_in_one_step`), where `rest-puts` is named: over links that each
+    // lend their one ring record, which the step writes and hands over in one call.
+    println!("cargo:rustc-check-cfg=cfg(wz_rest_puts)");
+    if ring_place
+        && session_unicast
+        && on("CARGO_FEATURE_CODEC_PUSH")
+        && on("CARGO_FEATURE_REST_PUTS")
+    {
+        println!("cargo:rustc-cfg=wz_rest_puts");
+    }
+
     // A frame sent whole is written and handed over in one call of its lender, so a lent slot needs
     // no record that outlives the call. A ring's record is recorded with one store, so there a frame
     // is claimed as a batch is and the place has one way to send.
