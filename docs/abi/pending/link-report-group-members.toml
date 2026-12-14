@@ -1,0 +1,9 @@
+summary = '''
+A link report may note a group's send once for each member (link-report): zext_link_report_t gains
+group_entries, ZEXT_GROUP_ENTRIES_ONCE or ZEXT_GROUP_ENTRIES_PER_MEMBER, and under the second a
+group the get or the write was sent to is one entry for each member its table holds as the send is
+decided, each with the group's slot, the member's zenoh id and the group's outcome and result, so a
+group whose send failed names every member it did not reach. The struct's base ends where the member
+begins, so a program built before it notes each group once.
+'''
+change = "addition"

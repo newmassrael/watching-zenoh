@@ -1406,6 +1406,90 @@ fn a_put_joined_to_a_windows_frame_settles_its_report_as_sent() {
     });
 }
 
+/// A put's send that its link's end cut off is settled in its report as cut off, told no reason,
+/// while a put whose link ended within its call answers the program as with the link up. Three
+/// puts: the first with the link whole (the CONTROL: sent, no reason); the second once the link's
+/// writer is lost (`Sim::lose_writes_to`), whose leg's own write in its call is dropped and
+/// closes the face's gate; the third, whose leg finds the link's sends closed. Turned red by a leg
+/// settled as sent although its link ended within the call that sent it (`LinkLeg::settle_on`
+/// reading the link's sends only for a send it took nothing of), by a leg that settles a send its
+/// link took nothing of with its sends closed as any other, or by a put
+/// whose answer changes once its link ended within it.
+#[cfg(wz_write_reports)]
+#[test]
+fn a_puts_send_its_links_end_cut_off_is_reported_aborted() {
+    use std::sync::Mutex;
+    use wz_session_core::link_report::{LinkOutcome, LinkReason, LinkReport};
+
+    /// The outcomes of a put's sends, in the order the engine noted them, and each reason told.
+    #[derive(Debug, Default)]
+    struct Told(Mutex<Vec<(LinkOutcome, Option<LinkReason>)>>);
+
+    impl LinkReport for Told {
+        fn note(
+            &self,
+            _slot: Option<wz_session_core::link_restriction::LinkSlot>,
+            _node: Option<&wz_session_core::session_zid::SessionZid>,
+            outcome: LinkOutcome,
+        ) -> Option<usize> {
+            let mut noted = self.0.lock().unwrap();
+            noted.push((outcome, None));
+            Some(noted.len() - 1)
+        }
+
+        fn settle(&self, entry: usize, outcome: LinkOutcome) {
+            self.0.lock().unwrap()[entry].0 = outcome;
+        }
+
+        fn tell_reason(&self, entry: usize, reason: LinkReason) {
+            self.0.lock().unwrap()[entry].1 = Some(reason);
+        }
+    }
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        router.send(Command::DeclareSubscriber(1, "demo/**"));
+        sim.rest(&engine);
+        let put = |report: &Told| {
+            engine.publish_on_wire_all(
+                "demo/c/x",
+                &WireKey::literal(),
+                b"v",
+                &PublishOptions::put().with_link_report(report),
+            )
+        };
+        let whole = Told::default();
+        let answered = put(&whole);
+        assert_eq!(
+            whole.0.lock().unwrap().as_slice(),
+            [(LinkOutcome::Sent, None)],
+            "CONTROL: seed {seed:#x}: the put on the whole link"
+        );
+        sim.rest(&engine);
+        sim.lose_writes_to(super::sim::STAND_IN_AT);
+        let within = Told::default();
+        assert_eq!(
+            put(&within),
+            answered,
+            "seed {seed:#x}: the put its link ended within answers as with the link up"
+        );
+        assert_eq!(
+            within.0.lock().unwrap().as_slice(),
+            [(LinkOutcome::Aborted, None)],
+            "seed {seed:#x}: the put's send, its link ended within its call"
+        );
+        let after = Told::default();
+        let _ = put(&after);
+        assert_eq!(
+            after.0.lock().unwrap().as_slice(),
+            [(LinkOutcome::Aborted, None)],
+            "seed {seed:#x}: the put's send, its link's sends closed before it"
+        );
+    });
+}
+
 /// How often a put looked its write filter's row up since the open.
 fn filter_rows(engine: &IpEngine) -> usize {
     engine.filter_rows()

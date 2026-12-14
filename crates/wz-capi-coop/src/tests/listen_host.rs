@@ -4916,10 +4916,10 @@ fn a_gets_report_names_the_link_that_refused_its_send_and_the_link_that_took_it(
     let entries = reported.entries();
     assert_eq!(entries.len(), 2, "one entry for each face: {entries:?}");
     assert_eq!(reported.past_room(), 0);
-    let of = |outcome| {
+    let of = |outcome: fn(&LinkOutcome) -> bool| {
         entries
             .iter()
-            .filter(|entry| entry.2 == outcome)
+            .filter(|entry| outcome(&entry.2))
             .map(|entry| entry.1)
             .collect::<Vec<_>>()
     };
@@ -4929,12 +4929,12 @@ fn a_gets_report_names_the_link_that_refused_its_send_and_the_link_that_took_it(
         .position(|asked| asked.load(Ordering::SeqCst) == 0)
         .expect("one peer was asked nothing");
     assert_eq!(
-        of(LinkOutcome::Refused),
+        of(|outcome| matches!(outcome, LinkOutcome::Refused(_))),
         vec![config_zid(ids[refused_peer])],
         "the refusing link, by its peer"
     );
     assert_eq!(
-        of(LinkOutcome::Sent),
+        of(|outcome| *outcome == LinkOutcome::Sent),
         vec![config_zid(ids[1 - refused_peer])],
         "the link that took the send, by its peer"
     );

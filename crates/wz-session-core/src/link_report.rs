@@ -23,16 +23,46 @@ pub enum LinkOutcome {
     Sent,
     /// The link was gone when its send was made: nothing sent.
     NoRoute,
+    /// The link was up when the operation was decided for it and ended within the call that sent
+    /// it, or before: the send was cut off by the link's end, and whether it reached the peer is
+    /// not known. A caller that reads no more than whether a route took it reads it as
+    /// [`Self::NoRoute`].
+    Aborted,
     /// The link had no room for it, or the operation's row on the face had none: nothing sent.
     Dropped,
-    /// The link refused it, or its egress gate did: nothing sent.
-    Refused,
+    /// The link refused it, or its egress gate did, for the cause named: nothing sent.
+    Refused(LinkRefusal),
+}
+
+/// Why a link refused a send: what the engine read off the refusal, so the caller can be told the
+/// code the operation answers for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkRefusal {
+    /// The message is larger than the bounded codec of the build or the reassembly cap of the
+    /// profile: no link of the session could carry it.
+    TooLarge,
+    /// The link's egress gate refused it.
+    Gate,
+    /// The link cannot carry it out as the operation states it: a retried chain of fragments longer
+    /// than the link's queue, or a message the build writes no codec for.
+    Unsupported,
+    /// The link refused it and the engine kept no cause.
+    Unstated,
+}
+
+/// Why a send came to its outcome, where the engine judged more of the place it was sent to than
+/// the outcome says. A send the engine judged nothing more of is told no reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkReason {
+    /// The group held no member when its send was decided: no node was there to take it.
+    NoPeer,
 }
 
 /// A report of what became of each send of one operation, link by link.
 ///
 /// The engine notes one entry for each face or group a send was decided for: a face by its link's
-/// slot and the node at its far end, a group by its slot alone. A send whose end the engine learns
+/// slot and the node at its far end, a group by its slot alone, or, where the report asks it
+/// (`Self::by_member`), by its slot and each member's identity. A send whose end the engine learns
 /// only later (written after the decision) is noted as decided and settled once its end is known,
 /// so the entry holds the last outcome. Both take `&self`: the report is filled while the
 /// operation's own state is borrowed. `Sync`, as the options that lend it are sent and shared by
@@ -50,6 +80,19 @@ pub trait LinkReport: core::fmt::Debug + Sync {
 
     /// The send of entry `entry`, which `Self::note` answered, came to `outcome`.
     fn settle(&self, entry: usize, outcome: LinkOutcome);
+
+    /// Whether a group's send is noted once for each member its table holds as the send is
+    /// decided, by the member's identity, rather than once by the group's slot alone. A group that
+    /// holds no member is noted once either way.
+    fn by_member(&self) -> bool {
+        false
+    }
+
+    /// Tell entry `entry`, which `Self::note` answered, why its send came to its last outcome.
+    /// Nothing by default: a report that keeps no reason has the outcome alone.
+    fn tell_reason(&self, entry: usize, reason: LinkReason) {
+        let _ = (entry, reason);
+    }
 }
 
 #[cfg(test)]
@@ -100,16 +143,24 @@ mod tests {
         let two = Two::default();
         let report: &dyn LinkReport = &two;
         let node = SessionZid::from_array([0xc1]);
+        assert!(!report.by_member(), "a group once unless the report asks");
+        // A report that keeps no reason is told one through the provided method, which changes
+        // nothing of it.
+        report.tell_reason(0, LinkReason::NoPeer);
         let first = report.note(LinkSlot::new(1), Some(&node), LinkOutcome::Sent);
         let group = report.note(LinkSlot::new(32), None, LinkOutcome::Sent);
         assert_eq!((first, group), (Some(0), Some(1)));
         assert_eq!(report.note(None, None, LinkOutcome::Sent), None);
-        report.settle(0, LinkOutcome::Refused);
+        report.settle(0, LinkOutcome::Refused(LinkRefusal::Gate));
         let held = two.entries.lock().unwrap();
         let (entries, _, past) = &*held;
         assert_eq!(
             entries[0],
-            Some((LinkSlot::new(1), Some(node), LinkOutcome::Refused))
+            Some((
+                LinkSlot::new(1),
+                Some(node),
+                LinkOutcome::Refused(LinkRefusal::Gate)
+            ))
         );
         assert_eq!(
             entries[1],

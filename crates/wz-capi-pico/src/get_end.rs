@@ -93,6 +93,15 @@ pub const ZEXT_GET_FALLBACK_NONE: u8 = 0;
     feature = "switch-doors"
 ))]
 pub const ZEXT_GET_FALLBACK_GROUP: u8 = 1;
+/// `fallback`: a destination no link reaches is asked of each group whose members include it, as
+/// under `ZEXT_GET_FALLBACK_GROUP`, and the replies and Finals of every member of those groups are
+/// taken (`get-to-peer`).
+#[cfg(any(
+    feature = "get-options",
+    feature = "get-to-peer",
+    feature = "switch-doors"
+))]
+pub const ZEXT_GET_FALLBACK_GROUP_EVERY_MEMBER: u8 = 2;
 
 /// What a wz door adds to its upstream twin's one body of a get (`crate::get::get_family`):
 /// where the get's end is told (`get-options`), and a refusal of the door's own read before the get
@@ -328,6 +337,11 @@ impl zext_get_options_t {
             {
                 Ok(NodeFallback::Groups)
             }
+            ZEXT_GET_FALLBACK_GROUP_EVERY_MEMBER
+                if cfg!(feature = "get-to-peer") && !self.destination.is_null() =>
+            {
+                Ok(NodeFallback::GroupsEveryMember)
+            }
             _ => Err(crate::result::ZEXT_ERR_UNSUPPORTED),
         }
     }
@@ -485,7 +499,7 @@ pub unsafe extern "C" fn zext_get(
         // Read once nothing else refused the options, so a get refused for them writes no count.
         #[cfg(feature = "link-report")]
         let report = if refused == Z_OK && !asked.report.is_null() {
-            crate::link_report::ReportOut::of(asked.report)
+            crate::link_report::ReportOut::of(asked.report, crate::link_report::ReportOf::Get)
                 .map_err(|code| refused = code)
                 .ok()
         } else {
@@ -835,6 +849,8 @@ mod members {
             capacity: 1,
             count: 7,
             past_capacity: 7,
+            group_entries: 0,
+            reserved_group_entries: [0; 7],
         };
         let ext = zext_get_options_t {
             report: &mut report,
@@ -861,11 +877,11 @@ mod members {
         assert_eq!((report.count, report.past_capacity), (7, 7));
     }
 
-    /// The groups' fallback is read with a destination in a build that addresses gets, and
+    /// Each groups' fallback is read with a destination in a build that addresses gets, and
     /// refused with the options without a destination, in a build that cannot address one, and as
-    /// any value past the two; none with a destination is the CONTROL. Turned red by
-    /// `fallback_asked` taking the groups' fallback without a destination, or refusing it with one
-    /// under `get-to-peer`.
+    /// any value past the three; none with a destination is the CONTROL. Turned red by
+    /// `fallback_asked` taking a groups' fallback without a destination, refusing it with one
+    /// under `get-to-peer`, or reading the every-member one as the node's alone.
     #[test]
     fn the_groups_fallback_is_read_only_with_a_destination() {
         use crate::result::ZEXT_ERR_UNSUPPORTED;
@@ -896,12 +912,26 @@ mod members {
             "the groups' with a destination"
         );
         assert_eq!(
-            read(ZEXT_GET_FALLBACK_GROUP, core::ptr::null()),
-            Err(ZEXT_ERR_UNSUPPORTED),
-            "no destination to fall back from"
+            read(ZEXT_GET_FALLBACK_GROUP_EVERY_MEMBER, &node),
+            if cfg!(feature = "get-to-peer") {
+                Ok(NodeFallback::GroupsEveryMember)
+            } else {
+                Err(ZEXT_ERR_UNSUPPORTED)
+            },
+            "every member's with a destination"
         );
+        for fallback in [
+            ZEXT_GET_FALLBACK_GROUP,
+            ZEXT_GET_FALLBACK_GROUP_EVERY_MEMBER,
+        ] {
+            assert_eq!(
+                read(fallback, core::ptr::null()),
+                Err(ZEXT_ERR_UNSUPPORTED),
+                "no destination to fall back from: {fallback}"
+            );
+        }
         assert_eq!(
-            read(ZEXT_GET_FALLBACK_GROUP + 1, &node),
+            read(ZEXT_GET_FALLBACK_GROUP_EVERY_MEMBER + 1, &node),
             Err(ZEXT_ERR_UNSUPPORTED)
         );
     }
