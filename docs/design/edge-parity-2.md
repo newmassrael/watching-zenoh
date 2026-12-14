@@ -789,3 +789,51 @@ connected and the link written into its cell, each once and each with one caller
 left, `dial_step` into `dial::begin` with one walk over the plan's target, read +240 nostd and
 +273 api: `dial_step` gives 310 back and `begin`, of one caller and one instantiation, grows by 658. The
 step is withdrawn; the two tests of (a) are in.
+
+### 8.14 The posix sockets read by line (lane peers-job-w, 2026-12-14)
+
+3.3 gave the posix sockets 1,712 B and no step. That figure counted only the bodies named for the
+posix crate, as listed on 2026-12-07. This reading counts every line of `wz_runtime_posix::net`,
+`::stream` and `::resolve` wherever it was inlined:
+`size_ledger_gate.py --explain --lines 'PosixUdpSocket|PosixTcp|posix::net' pico-api-coop-nostd`
+at `9cb130d8cc`. The total is 5,133 B. zenoh-pico's counterparts in the same case are
+`tcp_posix.c` 1,562, `udp_posix.c` 1,497, `system/unix/network.c` 444 (`_z_socket_set_blocking`,
+`_z_socket_close`, `_z_socket_wait_readable`) and the two `address.c` 509, which come to 4,012.
+
+| part | lines (at `9cb130d8cc`) | wz B | zenoh-pico's part |
+|---|---|---:|---|
+| the opens: datagram bind, stream connect, listen, accept, flags | `net.rs` 504-600, 880-920; `stream.rs` 92-330, 405-477 | 1,659 | `_z_*_posix_open`, `_listen`, `_accept`, `_z_socket_set_blocking` |
+| the waits: the runtime's poll, the writer's wait for room, the wake from another thread | `net.rs` 150-480, 1137-1146; `stream.rs` 539-555 | 1,022 | `_z_socket_wait_readable` |
+| the reads and writes | `net.rs` 921-1190; `stream.rs` 486-622 | 750 | `_z_*_posix_read`, `_read_exact`, `_write` |
+| the address in two forms: `RawAddr::of` 139, `name_of` 182, `socket_addr_at` 111, `RawAddr::empty` 45, `call_at` 74 | `net.rs` 600-760, 843-879 | 585 | none: the endpoint keeps `getaddrinfo`'s `addrinfo` |
+| the resolve | `resolve.rs`; `net.rs` 760-842 | 531 | `_z_*_posix_endpoint_init`, `_clear` |
+| the closes | `net.rs` 1205; `stream.rs` 482, 627 | 258 | `_z_*_posix_close`, `_z_socket_close` |
+| `errno()`, inlined at each failed call | `net.rs` 449-502 | 251 | `errno` at fewer sites |
+| no line, and the rest | | 77 | |
+
+Most of the difference, about 1,100 B, is behaviour that zenoh-pico does not have. A stream here
+never blocks a send: `poll_writable` 179 and the writer's wait in `StreamFlow` are a wait for room,
+where zenoh-pico blocks in `send`. A session's other threads wake the runtime's poll (`PosixWaits`,
+`fd_waker_*`, about 175), where zenoh-pico's read task waits out a timeout. Every connection reads
+its two ends from the kernel once it is made (`learn_ends`, `stream.rs` 128-133, inlined into the
+connect, the accept and `connected`), because a link's locators name its real port. None of this is
+an excess of shape.
+
+One part is shape: the address in two forms, 585 B. The stacks' contract
+(`DatagramSocket`, `StreamSocket` of `wz-runtime-coop`) speaks `core::net::SocketAddr`, so the
+host stack converts at every call that names an address: `call_at` and `send_to` towards the
+kernel, `name_of` and the datagram receive back from it, and `socket_addr_at` for each answer of
+the resolve.
+
+**PX1, the host's address kept in the kernel's form (not started).** The posix stack holds and
+compares a peer as the `sockaddr` the kernel gave it. A `SocketAddr` is made only where a locator
+is written: a link's ends, and the source of a datagram when its link is told apart. This needs an
+address type the contract leaves to the stack, so the step is a change of `wz-runtime-coop`'s
+socket traits and of every stack that implements them, not of the posix crate alone. Estimate
+-300 / -450 B: `RawAddr::of` and the conversion at the receive go, one conversion stays for the
+locator. Prerequisites: none. It is registered behind the larger steps of the links job (u3 8.5 J,
+the counting step, and LK3b), since it is a contract change for less than a tenth of the job's
+excess.
+
+What stays, said plainly: the opens, the reads and writes, the resolve and the closes, 3,198 B,
+are at zenoh-pico's: its parts less `network.c` come to 3,568.

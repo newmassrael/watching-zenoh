@@ -1357,6 +1357,17 @@ owner = "sessionsback"
 measured = ["pico-client-coop-nostd=+175", "pico-client-coop-nostd-on-use=+178", "pico-peer-coop=+365"]
 
 [[step]]
+id = "edge-PX1"
+title = "the host's address kept in the kernel's form"
+design = "docs/design/edge-parity-2.md"
+section = "8.14"
+status = "not-started"
+families = ["links"]
+cases = ["*"]
+owner = "peers-job"
+estimate = [300, 450]
+
+[[step]]
 id = "edge-AV2"
 title = "a miss listener a row of the place"
 design = "docs/design/edge-parity-2.md"
