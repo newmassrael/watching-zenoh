@@ -50,9 +50,19 @@ unsafe impl crate::sized_in::SizedIn for zext_link_report_t {
     const BASE: usize = core::mem::size_of::<Self>();
 }
 
-/// A program's report a door read and found it can fill, where it lies.
+/// What counts the sends of one get or write: a program's report a door read and found it can
+/// fill, where it lies, which holds its own counts.
 #[cfg(feature = "link-report")]
-pub(crate) struct ReportOut(core::ptr::NonNull<zext_link_report_t>);
+pub(crate) struct ReportOut {
+    /// None where no program handed one (`ReportOut::unread`).
+    at: Option<core::ptr::NonNull<zext_link_report_t>>,
+    /// The sends noted, with a program's report or without one.
+    #[cfg(feature = "publication-reached-targets")]
+    made: core::cell::Cell<usize>,
+    /// The sends settled as taken by their links, those past the array's room among them.
+    #[cfg(feature = "publication-reached-targets")]
+    took: core::cell::Cell<usize>,
+}
 
 /// What a note past the array's room answers: no entry, or, where a write to a list of nodes is
 /// answered by how many of its links took it, an index past every entry, under which the engine
@@ -101,21 +111,60 @@ impl ReportOut {
             return Err(crate::result::Z_EINVAL);
         }
         let at = core::ptr::NonNull::new(at).ok_or(crate::result::Z_ERR_NULL)?;
-        let taken = Self(at);
+        let taken = Self::counting(Some(at));
         taken.count(0, 0);
         Ok(taken)
     }
 
-    /// The program's report as it stands.
-    fn read(&self) -> zext_link_report_t {
-        // SAFETY: `of`'s caller's: the report is readable for the whole struct this build reads,
-        // which its `struct_size` covers.
-        unsafe { self.0.as_ptr().read_unaligned() }
+    /// A report at `at`, no send of it counted yet.
+    const fn counting(at: Option<core::ptr::NonNull<zext_link_report_t>>) -> Self {
+        Self {
+            at,
+            #[cfg(feature = "publication-reached-targets")]
+            made: core::cell::Cell::new(0),
+            #[cfg(feature = "publication-reached-targets")]
+            took: core::cell::Cell::new(0),
+        }
     }
 
-    /// Write the counts into the program's report: `count` entries, and `past` sends past them.
+    /// A report of no program's, with no room for an entry: what counts the sends of a write to a
+    /// list whose program handed none.
+    #[cfg(feature = "publication-reached-targets")]
+    pub(crate) const fn unread() -> Self {
+        Self::counting(None)
+    }
+
+    /// How many sends were noted, and how many of them were settled as taken: a write's faces are
+    /// each noted as its leg is decided and settled once its link took it.
+    #[cfg(feature = "publication-reached-targets")]
+    pub(crate) fn sends(&self) -> (usize, usize) {
+        (self.made.get(), self.took.get())
+    }
+
+    /// The program's report as it stands; where no program handed one, one with no room.
+    fn read(&self) -> zext_link_report_t {
+        let Some(at) = self.at else {
+            return zext_link_report_t {
+                struct_size: 0,
+                reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+                entries: core::ptr::null_mut(),
+                capacity: 0,
+                count: 0,
+                past_capacity: 0,
+            };
+        };
+        // SAFETY: `of`'s caller's: the report is readable for the whole struct this build reads,
+        // which its `struct_size` covers.
+        unsafe { at.as_ptr().read_unaligned() }
+    }
+
+    /// Write the counts into the program's report, where one was handed: `count` entries, and
+    /// `past` sends past them.
     fn count(&self, count: usize, past: usize) {
-        let at = self.0.as_ptr();
+        let Some(at) = self.at else {
+            return;
+        };
+        let at = at.as_ptr();
         // SAFETY: as `read`'s, the report writable as well.
         unsafe {
             core::ptr::addr_of_mut!((*at).count).write_unaligned(count);
@@ -144,11 +193,13 @@ impl wz_session_core::link_report::LinkReport for ReportOut {
         node: Option<&wz_session_core::session_zid::SessionZid>,
         outcome: wz_session_core::link_report::LinkOutcome,
     ) -> Option<usize> {
+        #[cfg(feature = "publication-reached-targets")]
+        self.made.set(self.made.get().saturating_add(1));
         let report = self.read();
         let at = report.count;
         if at >= report.capacity {
             self.count(at, report.past_capacity.saturating_add(1));
-            return None;
+            return PAST_ROOM;
         }
         let entry = zext_link_outcome_t {
             slot: slot.map_or(ZEXT_LINK_SLOT_NONE, |slot| slot.get()),
@@ -165,6 +216,10 @@ impl wz_session_core::link_report::LinkReport for ReportOut {
     }
 
     fn settle(&self, entry: usize, outcome: wz_session_core::link_report::LinkOutcome) {
+        #[cfg(feature = "publication-reached-targets")]
+        if outcome == wz_session_core::link_report::LinkOutcome::Sent {
+            self.took.set(self.took.get().saturating_add(1));
+        }
         let report = self.read();
         if entry >= report.count {
             return;
@@ -278,9 +333,33 @@ mod tests {
         }
         // SAFETY: as above.
         let out = unsafe { ReportOut::of(&mut report) }.expect("CONTROL: no room, no array");
-        assert_eq!(out.note(None, None, LinkOutcome::Sent), None);
+        let past = out.note(None, None, LinkOutcome::Dropped);
+        assert_eq!(past, PAST_ROOM);
+        // A send past the room is settled as any is, where the write is answered by how many took it.
+        #[cfg(feature = "publication-reached-targets")]
+        {
+            assert_eq!(out.sends(), (1, 0));
+            out.settle(past.expect("an index to settle"), LinkOutcome::Sent);
+            assert_eq!(out.sends(), (1, 1));
+        }
         let read = out.read();
         assert_eq!((read.count, read.past_capacity), (0, 1));
+    }
+
+    /// A report no program handed keeps no entry and counts its sends: each noted, those past the
+    /// room as any are, and those their links took. Turned red by a report that reads a program's
+    /// struct where none was handed, or one that counts only the sends it has an entry for.
+    #[cfg(feature = "publication-reached-targets")]
+    #[test]
+    fn a_report_no_program_handed_counts_its_sends_alone() {
+        let out = ReportOut::unread();
+        assert_eq!(out.sends(), (0, 0));
+        let first = out.note(LinkSlot::new(0), None, LinkOutcome::Dropped);
+        let second = out.note(LinkSlot::new(1), None, LinkOutcome::Dropped);
+        assert_eq!((first, second), (PAST_ROOM, PAST_ROOM));
+        out.settle(first.expect("an index to settle"), LinkOutcome::Sent);
+        out.settle(second.expect("an index to settle"), LinkOutcome::Dropped);
+        assert_eq!(out.sends(), (2, 1), "one of the two was taken");
     }
 
     /// The entry and the report have the layout the header declares: an entry of 24 bytes on

@@ -9820,18 +9820,18 @@ impl GetSend<'_> {
             request: None,
             rid: core::cell::Cell::new(7),
             refused: core::cell::Cell::new(None),
-            took: core::cell::Cell::new(registry::GetColumn::NONE),
+            took: core::cell::Cell::new(registry::LinkLegs::NONE),
             passes_ended: core::cell::Cell::new(passes_ended),
             ended_now: core::cell::Cell::new(false),
-            ended: core::cell::Cell::new(registry::GetColumn::NONE),
+            ended: core::cell::Cell::new(registry::LinkLegs::NONE),
             #[cfg(feature = "declaration-refusal-excludes")]
             left_now: core::cell::Cell::new(false),
             #[cfg(feature = "declaration-refusal-excludes")]
-            left: core::cell::Cell::new(registry::GetColumn::NONE),
+            left: core::cell::Cell::new(registry::LinkLegs::NONE),
             #[cfg(feature = "interceptors")]
             answered_now: core::cell::Cell::new(false),
             #[cfg(feature = "interceptors")]
-            answered: core::cell::Cell::new(registry::GetColumn::NONE),
+            answered: core::cell::Cell::new(registry::LinkLegs::NONE),
             #[cfg(feature = "transport-shm")]
             shm: InShm::default(),
             #[cfg(feature = "link-report")]
@@ -20001,22 +20001,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 while let Some(at) = next(from) {
                     from = at.saturating_add(1);
                     let _ = tables_mut(&mut core.app).owe_leg(get, at, leg);
-                    #[cfg(any(feature = "link-report", not(wz_request_after_take)))]
-                    let place = core.faces.place(at);
-                    // The face as the report names it, read before its leg is sent: its link's slot and
-                    // its peer.
+                    // Noted before its leg is sent, and settled as its link makes of it (`GetSend::told`).
                     #[cfg(feature = "link-report")]
-                    let named = reported.as_ref().map(|_| {
-                        let link = place.as_ref().map_or(
-                            wz_session_core::link_restriction::FaceLink::UNNAMED,
-                            |place| link_sets::face_link(place.row),
-                        );
-                        let node = place
-                            .as_ref()
-                            .and_then(|place| place.face.facts(place.row))
-                            .and_then(|facts| facts.peer);
-                        (link, node)
-                    });
+                    if let Some(reported) = &reported {
+                        core.note_leg(reported, at);
+                    }
+                    #[cfg(not(wz_request_after_take))]
+                    let place = core.faces.place(at);
                     #[cfg(not(wz_request_after_take))]
                     let wire = place.and_then(|place| place.face.up_wire(place.row));
                     #[cfg(not(any(wz_one_lock, wz_request_after_take)))]
@@ -20042,42 +20033,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         // Planned, or taken by its link where the build writes no plan.
                         Some(true) => {
                             let _ = planned.owe(at, leg);
-                            // A leg its link's egress gate refused is answered once the issue's other
-                            // legs were asked: no Final of it will come.
-                            #[cfg(all(feature = "link-report", feature = "interceptors"))]
-                            let gated = send.answered.get().owes(at);
-                            #[cfg(all(feature = "link-report", not(feature = "interceptors")))]
-                            let gated = false;
-                            // Final where the build writes in the hold; settled at the write where it
-                            // writes after it.
-                            #[cfg(feature = "link-report")]
-                            if let (Some(reported), Some((link, node))) = (reported.as_ref(), named)
-                            {
-                                let outcome = if gated {
-                                    link_report::LinkOutcome::Refused
-                                } else {
-                                    link_report::LinkOutcome::Sent
-                                };
-                                reported.note_face(at, link, node.as_ref(), outcome);
-                            }
                         }
                         // Refused now, or no room in the plan: nothing goes out, and the leg is taken
                         // back, the get's end read once the issue's other legs were asked.
                         took => {
-                            // No room in the plan, a link gone under the send, or the link's own
-                            // refusal: nothing went out on this face.
-                            #[cfg(feature = "link-report")]
-                            if let (Some(reported), Some((link, node))) = (reported.as_ref(), named)
-                            {
-                                let outcome = match took {
-                                    None => link_report::LinkOutcome::Dropped,
-                                    Some(_) if send.ended.get().owes(at) => {
-                                        link_report::LinkOutcome::NoRoute
-                                    }
-                                    Some(_) => link_report::refused(send.refused.get()),
-                                };
-                                reported.note_face(at, link, node.as_ref(), outcome);
-                            }
                             // A link that refused the leg as it was sent leaves the view, as one that
                             // refused it at a plan's write does; a stream that ended is left to its
                             // receive, the leg alone taken back.
@@ -20145,30 +20104,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Each face whose link took its leg is a leg issued.
         let took = send.took.get();
         issued = issued.saturating_add(took.places_owing());
-        // Each leg of the plan settled in the report as its write came to it: refused by its
-        // link's egress gate, taken, passed over with its link gone, or refused by its link.
-        #[cfg(all(feature = "link-report", feature = "threads"))]
-        if let Some(reported) = &reported {
-            let link_ended = send.ended.get();
-            let mut from = 0;
-            while let Some(at) = planned.next_owed(from) {
-                from = at.saturating_add(1);
-                #[cfg(feature = "interceptors")]
-                let gated = send.answered.get().owes(at);
-                #[cfg(not(feature = "interceptors"))]
-                let gated = false;
-                let outcome = if gated {
-                    link_report::LinkOutcome::Refused
-                } else if took.owes(at) {
-                    link_report::LinkOutcome::Sent
-                } else if link_ended.owes(at) {
-                    link_report::LinkOutcome::NoRoute
-                } else {
-                    link_report::LinkOutcome::Refused
-                };
-                reported.settle(at, outcome);
-            }
-        }
         // What the links left is settled in one hold, taken where a leg is left to settle: a leg the
         // write reported no link took (`GetSend::told`), or one its egress gate answered, is taken
         // back; the groups are asked; and the get's end is read once. Where every leg went out to a

@@ -635,8 +635,8 @@ struct Stated {
 #[cfg(feature = "publication-options")]
 impl Stated {
     /// What `members`, options this build reads whole, state: `ZEXT_ERR_UNSUPPORTED` for a QoS
-    /// bit or a fallback this build does not know, `Z_EINVAL` for a value out of its range and for
-    /// a node stated beside a set of them.
+    /// bit, a fallback or a way to send to a set this build does not know, `Z_EINVAL` for a value
+    /// out of its range and for a node stated beside a set of them.
     ///
     /// # Safety
     /// The destination of `members` is null or a readable id, and its set null or that many.
@@ -656,9 +656,23 @@ impl Stated {
             Some(id) => Some(node_of(id)?),
             None => None,
         };
+        // Read before the set it says how to read: another value states nothing this build sends.
+        #[cfg(feature = "publication-reached-targets")]
+        let reached = match members.targets_mode {
+            ZEXT_TARGETS_ALL_OR_NONE => false,
+            ZEXT_TARGETS_REACHED => true,
+            _ => return Err(ZEXT_ERR_UNSUPPORTED),
+        };
         // SAFETY: the caller's: null or `target_count` readable ids.
         #[cfg(feature = "publication-targets")]
-        let targets = unsafe { Targets::of(members.targets, members.target_count) }?;
+        let targets = unsafe {
+            Targets::of(
+                members.targets,
+                members.target_count,
+                #[cfg(feature = "publication-reached-targets")]
+                reached,
+            )
+        }?;
         // One node and a set of them name the write's reach twice.
         #[cfg(feature = "publication-targets")]
         if destination.is_some() && targets.is_some() {
@@ -1484,6 +1498,12 @@ impl WriteStatements {
             // SAFETY: the caller's.
             self.link_report =
                 Some(unsafe { crate::link_report::ReportOut::of(members.link_report) }?);
+        }
+        // A list is answered by what each of its links made of the write, which its report counts
+        // whether or not the program handed one.
+        #[cfg(feature = "publication-reached-targets")]
+        if self.link_report.is_none() && members.targets_mode == ZEXT_TARGETS_REACHED {
+            self.link_report = Some(crate::link_report::ReportOut::unread());
         }
         Ok(())
     }
