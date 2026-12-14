@@ -814,6 +814,42 @@ fn a_generation_asleep_on_its_turn_holds_back_no_later_send() {
     assert_eq!(counted(&rooms, 0), (0, 0), "no send is left counted");
 }
 
+/// A send passed over for the one ahead, which left before the send stood in the line, has looked at
+/// no link: its stand serves no generation that counts a send asleep, so a later send is held back
+/// by none. The steps are those of two threads in the one order that shows it: the question that
+/// finds the send ahead, that send's end, the stand. CONTROL: once the send stood with none ahead
+/// and stands again, it looked between the two and found no room, and a later send is held back.
+/// Turned red by a generation served as a send joins it behind another (`RoomTable::stand`).
+#[cfg(wz_behind_waiters)]
+#[cfg(any(feature = "listen", feature = "group"))]
+#[test]
+fn a_send_passed_over_that_stands_once_the_one_ahead_left_has_no_sleeper_served() {
+    let answers = Answers::default();
+    let rooms = rooms(&answers);
+    rooms.hold(0, answers.face(10, false));
+    let ahead = waiting_on(&rooms, &only(0));
+    assert!(
+        rooms.behind(0, None),
+        "the send's first pass is passed over for the one ahead"
+    );
+    let asleep = waiting_on(&rooms, &only(0));
+    drop(ahead);
+    let mut passed_over = waiting_on(&rooms, &only(0));
+    assert_eq!(counted(&rooms, 0), (0, 2), "it stands beside the sleeper");
+    assert!(
+        !rooms.behind(0, None),
+        "and neither, having looked at no link, holds back a later send"
+    );
+    assert!(!passed_over.stand(&only(0)), "no send is ahead of it");
+    assert!(
+        rooms.behind(0, None),
+        "CONTROL: a send that looked and found no room holds back a later one"
+    );
+    drop(passed_over);
+    drop(asleep);
+    assert_eq!(counted(&rooms, 0), (0, 0), "no send is left counted");
+}
+
 /// A send asks the lines of the faces with no read of the table of rooms where no send stands in
 /// any line, and reads the table where one does. No send waits: a send in no line is behind none
 /// and no face is waited on, with the table not read; a send waits on the first face (the
@@ -3130,14 +3166,10 @@ mod stalled_link {
             let (from, held_back) = (passes(), put());
             next_pass_or_end(&publisher, &held_back, from, bound);
             let passed_over = passes() > from;
+            let asleep = publisher.waits_in_line(0);
             drop(ahead);
             assert_eq!(held_back.join().expect("it ends"), Ok(0));
             assert!(passed_over, "CONTROL: passed over for the send ahead");
-            // The line stands as its sends leave it, no send of another thread's in it: one that
-            // looks at the link in the generation whose turn came has it served.
-            let ahead = publisher.waits_in_line(0);
-            let asleep = publisher.waits_in_line(0);
-            drop(ahead);
             let (from, later) = (passes(), put());
             next_pass_or_end(&publisher, &later, from, bound);
             let passed_over = passes() > from;
