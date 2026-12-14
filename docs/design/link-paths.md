@@ -53,16 +53,29 @@ names, and every node, before anything is bound or dialled.
 |---|---|---|
 | `handshake_ms` | a link | how long a dialled link's dial and handshake, or a taken link's handshake, may take; the session's `open_timeout` and `accept_timeout` where unstated |
 | `crossing` | a link | `keep-each` or `tie-by-zid` for a link and one that went the other way to the same node: the session's `crossing-links` where unstated; the order two zids are tied by stays the session's `link-tie-order`, which both ends must read alike |
+| `send_ms` | a link, a group | how long a message that may not be dropped waits for room on it, at most the lease the link advertises; the session's wait where unstated. A message sent on several links waits on each for that link's own |
+| `retry` | a link, a group | the first and the longest of the waits between two tries of the endpoint, each twice the last: a lost link's dial, a port that could not be taken, a group that could not be joined; the build's pace where unstated |
+| `init_phase_ms`, `open_phase_ms` | a link | how long each of the two exchanges of the handshake may take, counted from its own start; the whole handshake's bound alone where unstated |
+| `first_open_ms` | a dialled link | how long the session's open waits for its first link: the longest of the endpoints it dials, the session's wait standing for one that states none, and no wait at all where each states 0 |
+| `group_keep_alive` | a group | how many keep-alives it sends in one lease, whatever its preset; a member of its own since `keep_alive`, published before it, is refused for a group |
 
 A node's statement is a link's: no carrier (the stack is chosen before the node is known), no
-beacon interval and no member cap. A crossing pair is one dialled link and one taken link; the
+beacon interval, no member cap, no group's keep-alives and no wait of the open for its first
+link (read before any link names its node). A crossing pair is one dialled link and one taken link; the
 two are judged against each other only where each reads `tie-by-zid`, its own statement or the
 session's: a link that reads `keep-each` judges no other link and is the rival of none. Both
 ends of a pair then decide alike where they state alike, as the session-wide rule already asks
 of them; a rule that judged the pair by one side's statement alone would let the two ends read
 the pair by different links' statements.
 
-The bound of a dial is read when the dial is asked for (`FaceIo::dial_bound_ms`): each dial of
+Every member of time refuses 0, which states nothing, but `first_open_ms`, whose 0 is a wait for
+none: the open returns with its first dial begun and the session dials on behind it without end.
+`handshake_ms` bounds the whole of a dialled link, its dial and its handshake together, so no
+member bounds the dial alone. An exchange's bound past the whole is never reached and is no
+refusal, as no other relation between two members of time is one but the send wait's to the
+lease, which a waiting write would otherwise outlive.
+
+The bound of a dial is read when the dial is asked for (`FaceIo::life_times`): each dial of
 a walk over several endpoints carries its own endpoint's bound, and the handshake machine of the
 link is held to the same bound in either role (`SessionTimeouts::opening_ms` and
 `accepting_inactivity_ms`), so the life and the machine never disagree on when it is over.
