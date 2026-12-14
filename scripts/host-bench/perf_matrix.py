@@ -117,14 +117,17 @@ committed rows.
         are refused unless they were built with frame pointers (its reference.json, `frame_pointer_refusal`),
         the chain the shim names a block's callers by.
     perf_matrix.py run --bin-dir DIR --run DIR [--reps 3] [--sizes 8,64,1024] [--transports ...]
-                       [--batching off,on] [--workloads rtt,thr] [--client-cpus CPUS] [--server-cpus CPUS]
+                       [--batching off,on] [--workloads rtt,thr[,reserve]] [--links 1,10,limit]
+                       [--client-cpus CPUS] [--server-cpus CPUS]
                        [--pings 20000] [--warmup-ms 3000] [--window-s 5] [--timeout-ms 100]
                        [--reference-record FILE] [--external-record FILE] [--base-record FILE]
                        [--trace-text DIR | --fault-trace DIR | --heap-shim FILE [--heap-sites]]
                        [--arms ARM,...] [--run-text-record FILE]
                        [--cells CELL,... | --only-debts RESULT] [--sequential]
         the matrix; DIR (--bin-dir) holds perf_probe_P, perf_probe_W, perf_probe_Wapp and perf_probe_Wudp, and perf_probe_X
-        when the external record says arm X was built. With --base-record FILE (the reference.json of the build
+        when the external record says arm X was built (and perf_probe_Xapp when it says arm X is a library of wz's
+        with the program's transport, `program_transport`, as arm X of a package of wz's is).
+        With --base-record FILE (the reference.json of the build
         before, with its `commit`: `scripts/pico-compare.sh perf-base-arms`) it also holds perf_probe_B, perf_probe_Bapp
         and perf_probe_Budp, and arm B runs in every repetition beside P and W (`rotation`), its record under
         `base_package`; a build before on another engine or standard library is refused (`base_refusal`), and the
@@ -236,7 +239,8 @@ topology; `cpu_layout.py idle` reads which CPUs are busy), in peer mode:
   * multicast  both listen on the group udp/224.0.0.224:<port>#iface=lo;
   * program    wz only (perf_probe_Wapp, built with the `app-transport` capability): every link goes
                over a transport the program supplies, an AF_UNIX stream of its own (perf_probe.c, -T);
-               the pico API has no such door, so arms P and X record the cell as not applicable.
+               the pico API has no such door, so arm P records the cell as not applicable, and arm X too
+               unless it is a library of wz's with that transport and its probe (perf_probe_Xapp).
 
 The client side of every cell declares its publisher a second after its open, as upstream's z_pub_thr
 does, and on tcp, udp and the program transport puts nothing it counts until that publisher matches the
@@ -265,8 +269,29 @@ pico ABI opens its tables at; the selftest counts the roles' declarations agains
          that rate, and a reference (REFERENCE_ARMS) that lost such puts is read again at paced rates
          (perf_probe.c -r) bisected to the highest it delivers whole (`no_drop_rate`), the cell keeping its
          saturating run's loss beside the figures (`no_drop`); wz losing one stays a lost repetition.
+  * reserve  asked by --workloads alone, on tcp and the program transport with batching off: a listener
+         (perf_probe.c listen), then as many dialling sessions as the cell's size, each a process of its own
+         on the client side. Its size is the links the listener is to hold: each point of --links, a count or
+         `limit`, the most links the build of each arm but P listens for (`perf_probe limit`: its config.h's
+         ZEXT_LIMIT_MAX_FACES, or Z_LISTEN_MAX_CONNECTION_NB for a zenoh-pico; a wz arm's header states the limits
+         its library was built under, `built_header_env`), recorded as `reserve`. An arm whose build listens for
+         fewer records the cell as not applicable, so W over P is read only where both hold the links. Figures:
+         the address space the listener held and what the host charges against its commit limit, at its open
+         (vsz_kib_open, commit_kib_open) and with the links up (vsz_kib, commit_kib), each less the stacks of the
+         threads the probe's program transport runs (its acceptor and a reader for each link, the harness's and
+         not the library's: LISTEN_HARNESS); its resident set at both (resident_kib_open, resident_kib), which
+         shows what of a reservation the links touched; the threads of the library at both (library_threads_open,
+         library_threads: the process's, less its main thread and the harness's), on Linux; and its peak RSS and
+         the peak its host keeps of its address space. No clock gives these, so a reserve cell stands on a busy
+         host (UNTIMED_WORKLOADS, `run_stands`), its share recorded, and a measured lane of reserve cells alone
+         is not refused for a host that is not quiet.
 
-A cell is VALID only when the pinned CPUs were used by nothing else while it ran (nodrop.py's rule: their
+Every role prints on its usage line the peak of its address space its host keeps: VmPeak on Linux
+(vsz_peak_kib) and the peak of the private commit on Windows (commit_peak_kib); a cell carries each side's and
+their sum where both sides printed it. Like every figure past GATED, they are read in the summary and its W over
+P, and held by no row of a table.
+
+A timed cell is VALID only when the pinned CPUs were used by nothing else while it ran (nodrop.py's rule: their
 busy time less the CPU of the two processes, over the CPU seconds the cell had, at most 10 percent); a
 disturbed cell is run again, up to six times, and a cell disturbed in all six is run once more after the
 last repetition (`second_pass` in its record), since a shared host is busy in stretches. A cell whose
@@ -282,7 +307,8 @@ LEGACY.
 
 The run directory holds `cells.jsonl` (one line per cell, written as it ends), `perf.json` (the record,
 the metrics and which way each is better, every cell, and the summary: per transport, batching, workload
-and size, the median of each figure over the measured repetitions of each arm and W over P), `report.txt`
+and size, the median of each figure over the measured repetitions of each arm and W over P, and X over P where the
+run has arm X), `report.txt`
 (the summary as text) and each program's output.
 
 ARM X is a library of the pico API that this repository does not hold: a shared library and its headers
@@ -357,6 +383,20 @@ import sequential_rates  # noqa: E402  (Wald's test, which decides how many repe
 SCHEMA = "wz-pico-perf/1"
 TRANSPORTS = ("tcp", "udp", "multicast", "program")
 WORKLOADS = ("rtt", "thr")
+#: What a listening session reserves of the host, at its open and with a number of links up (perf_probe.c listen and
+#: dial): a workload of its own, run only when --workloads names it, whose cell's size is the links it holds
+#: (`reserve_points`), with batching off, on the transports a peer accepts links on.
+RESERVE = "reserve"
+RESERVE_TRANSPORTS = ("tcp", "program")
+#: Every workload a run may name.
+ALL_WORKLOADS = (*WORKLOADS, RESERVE)
+#: The workloads whose figures no clock gives, so a busy host does not disturb them (`run_stands`).
+UNTIMED_WORKLOADS = (RESERVE,)
+#: The links the reserve cells hold unless --links says otherwise: one, ten, and the most the build of each arm but
+#: the reference admits (`limit`).
+DEFAULT_LINKS = "1,10,limit"
+#: The seconds a listener is given to list its links past PEER_WAIT_S, for each one (perf_probe.c LINK_WAIT_MS).
+LINK_WAIT_S = 0.1
 #: P zenoh-pico as the same build, W wz, X an external library of the pico API (when the environment names one).
 ARMS = ("P", "W", "X")
 #: The package before the one measured, which a step's run on Windows carries beside arm W (`windows-plan` with
@@ -411,13 +451,16 @@ W_UDP_WITHOUT_LISTENER = ("arm W's udp build has no udp/ listener (wz-capi-pico'
                           "refuses a udp/ endpoint to listen on (its open fails with -102)")
 
 
-def not_applicable(w_udp_features, b_udp_features=None) -> dict[tuple[str, str], str]:
+def not_applicable(w_udp_features, b_udp_features=None, x_program: bool = False) -> dict[tuple[str, str], str]:
     """The cells an arm has no such transport for, and why, for a run whose arm W runs its udp cells on a build
     with `w_udp_features` (the wz-capi-pico features that build turns on, as cargo resolves them; the record's
     `wz_udp_features`): NOT_APPLICABLE, and arm W's udp cells when that build has no udp/ listener
     (UDP_LISTENER_FEATURE). With `b_udp_features`, those of the build before's udp build (arm B), its udp cells
-    likewise."""
+    likewise. With `x_program`, arm X is a library of wz's that carries the program's transport, with a probe over
+    it (the record's `program_transport`, EXTERNAL_PROGRAM), so its program cells are run."""
     absent = dict(NOT_APPLICABLE)
+    if x_program:
+        del absent[("X", "program")]
     if UDP_LISTENER_FEATURE not in set(w_udp_features):
         absent[("W", "udp")] = W_UDP_WITHOUT_LISTENER
     if b_udp_features is not None and UDP_LISTENER_FEATURE not in set(b_udp_features):
@@ -435,6 +478,10 @@ METRICS = {
     "cpu_ns_per_msg_pub": "lower", "cpu_ns_per_msg_sub": "lower", "cpu_ns_per_msg": "lower",
     "cpu_user_s_client": "lower", "cpu_sys_s_client": "lower", "cpu_user_s_server": "lower",
     "cpu_sys_s_server": "lower", "rss_kib_client": "lower", "rss_kib_server": "lower", "rss_kib": "lower",
+    "vsz_peak_kib_client": "lower", "vsz_peak_kib_server": "lower", "vsz_peak_kib": "lower",
+    "commit_peak_kib_client": "lower", "commit_peak_kib_server": "lower", "commit_peak_kib": "lower",
+    "vsz_kib_open": "lower", "commit_kib_open": "lower", "vsz_kib": "lower", "commit_kib": "lower",
+    "resident_kib_open": "lower", "resident_kib": "lower", "library_threads_open": "lower", "library_threads": "lower",
 }
 
 #: The heap blocks a cell's sides obtained per message of their roles' windows, when the run preloads the heap shim
@@ -467,6 +514,17 @@ SUB_END_KEYS = ("total", "last_growth_ns", "peers")
 SUB_MARK_KEYS = ("pub_sent", "received_before_end")
 #: The last line of a role that ran (perf_probe.c): the program's own peak resident set.
 USAGE_KEYS = ("peak_rss_kib",)
+#: The peaks of the address space that line carries beside it, each on the host that keeps it: VmPeak on Linux, the
+#: peak of the private commit on Windows.
+USAGE_PEAK_KEYS = ("vsz_peak_kib", "commit_peak_kib")
+#: The line a listener prints of what it reserves of the host, at its open (links=0) and with its links up, and the
+#: one it prints in place of the second when fewer came (perf_probe.c listen).
+LISTEN_KEYS = ("links", "vsz_kib", "commit_kib")
+LISTEN_SHORT_KEYS = ("reached", "of")
+#: What the program's transport of the probe holds itself (its threads and their stacks) beside that line: the
+#: harness's, taken off the figures so they are the library's (`reserve_figures`). A probe on a transport of the
+#: library's own runs no such thread and prints 0.
+LISTEN_HARNESS = (("vsz_kib", "harness_vsz_kib"), ("commit_kib", "harness_commit_kib"))
 #: How that line starts. Every role prints it as it ends, so it says nothing of why a role ended.
 USAGE_PREFIX = "perf_probe usage "
 #: The lines a probe prints of its resident set by mapping, when PERF_SMAPS=1 asks (perf_probe.c).
@@ -595,6 +653,9 @@ class Usage:
     smaps: dict | None = None
     #: The heap blocks its role's window obtained and the messages it counted there (`heap_of`), under the shim.
     heap: dict | None = None
+    #: The peaks of its address space it printed (USAGE_PEAK_KEYS), None for one its host keeps no peak of.
+    vsz_peak_kib: int | None = None
+    commit_peak_kib: int | None = None
     #: What it reserved was made of (`reserve_map`), when the run asked with PERF_RESERVE_MAP=1.
     reserved: dict | None = None
 
@@ -604,6 +665,63 @@ def peak_rss_kib(text: str) -> int | None:
     none (it was killed, or /proc gave it no figure)."""
     found = fields(text, "usage", USAGE_KEYS)
     return None if found is None else int(found["peak_rss_kib"])
+
+
+def usage_peak(text: str, key: str) -> int | None:
+    """The peak of the address space, one of USAGE_PEAK_KEYS, a program printed on its usage line, or None when it
+    printed none."""
+    found = fields(text, "usage", (key,))
+    return None if found is None or not found[key].isdigit() else int(found[key])
+
+
+def listen_lines(text: str) -> dict[int, dict[str, str]]:
+    """What a listener printed of what it reserves (LISTEN_KEYS), by the links it held: 0 for its open."""
+    held: dict[int, dict[str, str]] = {}
+    prefix = "perf_probe listen "
+    for line in text.splitlines():
+        if not line.startswith(prefix):
+            continue
+        words = dict(w.split("=", 1) for w in line[len(prefix):].split() if "=" in w)
+        if all(k in words and words[k].isdigit() for k in LISTEN_KEYS):
+            held[int(words["links"])] = words
+    return held
+
+
+def said_count(said: Mapping[str, str], key: str, absent: int | None = None) -> int | None:
+    """The count a listen line said for `key`, or `absent` where it said none (a host that does not count it, or
+    a probe that prints no such word)."""
+    word = said.get(key)
+    return int(word) if word is not None and word.isdigit() else absent
+
+
+def reserve_figures(text: str, links: int, server: Usage) -> dict:
+    """The figures of a reserve cell from what its listener printed: what the process reserved at the open and with
+    `links` links up, less what the harness's own threads hold (LISTEN_HARNESS), its resident set and the threads
+    of the library where the host counts them, and its peaks. Raises Lost when it printed no open, or listed fewer
+    links."""
+    held = listen_lines(text)
+    if 0 not in held:
+        raise Lost(f"the listener said nothing of its open; it said: {last_words(text)}")
+    if links not in held:
+        short = fields(text, "listen", LISTEN_SHORT_KEYS)
+        raise Lost(f"the listener listed {short['reached']} of {short['of']} link(s)" if short is not None
+                   else f"the listener did not list {links} link(s); it said: {last_words(text)}")
+    figures: dict = {"rss_kib_server": server.rss_kib}
+    for suffix, said in (("_open", held[0]), ("", held[links])):
+        # Less the stacks of the harness's own threads, so a figure grows with a link by the library alone.
+        for key, harness in LISTEN_HARNESS:
+            figures[f"{key}{suffix}"] = int(said[key]) - said_count(said, harness, 0)
+        resident = said_count(said, "rss_kib")
+        if resident is not None:
+            figures[f"resident_kib{suffix}"] = resident
+        threads = said_count(said, "threads")
+        if threads is not None:
+            # The process's threads less its main thread and the harness's: the library's own.
+            figures[f"library_threads{suffix}"] = threads - 1 - said_count(said, "harness_threads", 0)
+    for key, peak in (("vsz_peak_kib", server.vsz_peak_kib), ("commit_peak_kib", server.commit_peak_kib)):
+        if peak is not None:
+            figures[f"{key}_server"] = peak
+    return figures
 
 
 def heap_of(text: str) -> dict | None:
@@ -1144,7 +1262,9 @@ def usage_of(proc: Process) -> Usage:
     child is not that figure: Linux keeps the resident set a process had before its exec as a floor of it,
     and the child is a copy of this runner until it executes the program."""
     text = proc.text()
-    said = (peak_rss_kib(text), smaps_of(text), heap_of(text), reserve_map(text))
+    rss, smaps, heap = peak_rss_kib(text), smaps_of(text), heap_of(text)
+    vsz, commit = (usage_peak(text, key) for key in USAGE_PEAK_KEYS)
+    said = (rss, smaps, heap, vsz, commit, reserve_map(text))
     if proc.rusage is None:
         return Usage(0.0, 0.0, *said)
     return Usage(proc.rusage.ru_utime, proc.rusage.ru_stime, *said)
@@ -1155,6 +1275,11 @@ def process_figures(client: Usage, server: Usage) -> dict:
     figures = {"cpu_user_s_client": client.user_s, "cpu_sys_s_client": client.sys_s,
                "cpu_user_s_server": server.user_s, "cpu_sys_s_server": server.sys_s,
                "rss_kib_client": client.rss_kib, "rss_kib_server": server.rss_kib, "rss_kib": both}
+    # A peak only where both sides printed it: a host keeps one of the two, and a library before the line none.
+    for key, c, s in (("vsz_peak_kib", client.vsz_peak_kib, server.vsz_peak_kib),
+                      ("commit_peak_kib", client.commit_peak_kib, server.commit_peak_kib)):
+        if c is not None and s is not None:
+            figures.update({f"{key}_client": c, f"{key}_server": s, key: c + s})
     figures.update(smaps_figures(client.smaps, server.smaps))
     figures.update(heap_figures(client.heap, server.heap))
     figures.update({f"reserve_map_{side}": usage.reserved for side, usage in (("client", client), ("server", server))
@@ -1343,7 +1468,7 @@ PROBE_SOURCE = HERE / "perf_probe.c"
 WZ_PROBE_SWITCH = "PERF_WZ_ARM"
 PROBE_LIMITS_MACRO = "PERF_SESSION_LIMITS"
 #: The roles of the probe (`run_<role>` in perf_probe.c).
-PROBE_ROLES = ("ping", "pong", "pub", "sub")
+PROBE_ROLES = ("ping", "pong", "pub", "sub", "listen", "dial")
 
 
 def probe_session_limits(source: str) -> dict[str, int]:
@@ -1461,17 +1586,19 @@ def summarize(cells: list[dict]) -> list[dict]:
                "w_over_p": median_ratios(arms, "P")}
         if "X" in arms:
             row["w_over_x"] = median_ratios(arms, "X")
+            # Arm X may be a package of wz's (`program_transport`), whose own step over the reference is read too.
+            row["x_over_p"] = median_ratios(arms, "P", "X")
         if BASE_ARM in arms:
             row["w_over_b"] = median_ratios(arms, BASE_ARM)
         rows.append(row)
     return rows
 
 
-def median_ratios(arms: dict, ref: str) -> dict[str, float]:
-    """W's median over the reference's, for each figure both have."""
+def median_ratios(arms: dict, ref: str, arm: str = "W") -> dict[str, float]:
+    """`arm`'s median over the reference's, for each figure both have."""
     ratio = {}
-    if ref in arms and "W" in arms:
-        for n, w in arms["W"]["median"].items():
+    if ref in arms and arm in arms:
+        for n, w in arms[arm]["median"].items():
             r = arms[ref]["median"].get(n)
             if r:
                 ratio[n] = w / r
@@ -1483,8 +1610,9 @@ def report_lines(rows: list[dict]) -> list[str]:
     and W over X when the run has arm X, and B's and W over B when it has the package before (BASE_ARM)."""
     out = []
     for row in rows:
+        unit = "link(s)" if row["workload"] == RESERVE else "B"
         out.append(f"{row['transport']} batching={'on' if row['batching'] else 'off'} {row['workload']} "
-                   f"{row['size']} B")
+                   f"{row['size']} {unit}")
         arms = row["arms"]
         for arm in (*ARMS, BASE_ARM):
             if arm in arms:
@@ -1504,6 +1632,7 @@ def report_lines(rows: list[dict]) -> list[str]:
             if "w_over_x" in row:
                 x = shown(arms.get("X", {}).get("median", {}).get(n), ".4g")
                 line += f"  X {x:>12}  W/X {shown(row['w_over_x'].get(n), '.3f'):>7}"
+                line += f"  X/P {shown(row.get('x_over_p', {}).get(n), '.3f'):>7}"
             if "w_over_b" in row:
                 b = shown(arms.get(BASE_ARM, {}).get("median", {}).get(n), ".4g")
                 line += f"  B {b:>12}  W/B {shown(row['w_over_b'].get(n), '.3f'):>7}"
@@ -1529,13 +1658,15 @@ def await_line(proc: Process, role: str, keys: tuple[str, ...], seconds: float) 
         time.sleep(0.05)
 
 
-def run_stands(foreign: float, traced: bool) -> bool:
+def run_stands(foreign: float, traced: bool, times: bool = True) -> bool:
     """Whether a run's result stands, given the share of the pinned CPUs something else used. A timed run
     stands only on quiet CPUs: its figures are what a cell judges. A run under --trace-text stands at once:
     nothing judges its figures (a traced run is refused as a result), and what it is for, the functions each
     process executed, a busy host does not change; running it again would only repeat the trace, each time
-    under callgrind, and the run-text pass would outlast its job's time on any shared host."""
-    return traced or foreign <= FOREIGN_LIMIT
+    under callgrind, and the run-text pass would outlast its job's time on any shared host. A run that times
+    nothing (`times` false: UNTIMED_WORKLOADS, what a process holds of the host's memory) stands at once too:
+    what another program does on the CPUs does not change what this one reserves."""
+    return traced or not times or foreign <= FOREIGN_LIMIT
 
 
 def under_tracer(args: argparse.Namespace) -> bool:
@@ -1615,10 +1746,13 @@ class Phases:
 
 
 class Matrix:
-    def __init__(self, args: argparse.Namespace, run: pathlib.Path, absent: dict[tuple[str, str], str]):
+    def __init__(self, args: argparse.Namespace, run: pathlib.Path, absent: dict[tuple[str, str], str],
+                 limits: Mapping[str, int] | None = None):
         self.args = args
         self.run = run
         self.absent = absent
+        # The most links each arm's build listens for (`probe_limit`), which a reserve cell past it cannot hold.
+        self.limits = dict(limits or {})
         self.cpus = sorted(set(cpu_list(args.client_cpus)) | set(cpu_list(args.server_cpus)))
         self.serial = 0
         self.faulted = 0
@@ -1658,12 +1792,13 @@ class Matrix:
         if why is not None:
             raise Lost(f"{role} was not ready: {why}; it said: {last_words(proc.text())}")
 
-    def timed(self, body, quiet_losses: tuple[type, ...] = ()) -> tuple[dict, float]:
+    def timed(self, body, quiet_losses: tuple[type, ...] = (), times: bool = True) -> tuple[dict, float]:
         """Run `body` until it gave figures while the pinned CPUs were used by nothing else (up to six
         runs): the figures and the share of those CPUs something else used. A Lost from the body ends the
         cell at once, but for one of `quiet_losses` (each carrying its run's processes as `procs`), which
         stands only when the pinned CPUs were quiet too and is run again as a disturbed run otherwise.
-        Under --trace-text the first run stands whatever the share (run_stands says why)."""
+        Under --trace-text, and for a body that times nothing (`times` false), the first run stands whatever
+        the share (run_stands says why); the share is still recorded."""
         shares = []
         for _ in range(MAX_RUNS):
             busy0, wall0 = busy_seconds(self.cpus), time.monotonic()
@@ -1675,7 +1810,7 @@ class Matrix:
             wall = time.monotonic() - wall0
             own = sum(p.own_seconds() for p in procs)
             foreign = max(0.0, busy_seconds(self.cpus) - busy0 - own) / (wall * len(self.cpus))
-            if run_stands(foreign, under_tracer(self.args)):
+            if run_stands(foreign, under_tracer(self.args), times):
                 if failed is not None:
                     raise failed
                 return figures, foreign
@@ -1795,6 +1930,40 @@ class Matrix:
         # A paced run's verdict on its rate stands only on a quiet host, as its figures do.
         return self.timed(body, (Undelivered, NotOffered) if rate else ())
 
+    def reserve(self, binary: str, transport: str, links: int, tag: str) -> tuple[dict, float]:
+        """A reserve cell: a listener (perf_probe listen) and `links` sessions that dial it, each a process of its own,
+        read for what the listener reserved of the host at its open and once it listed the links."""
+        deadline = READY_S + PEER_WAIT_S + LINK_WAIT_S * links + 30
+
+        def body():
+            watch = self.stopwatch()
+            server, client, bound = self.place(transport)
+            # A dialler waits for its peer and declares nothing, so it waits for no match (-M).
+            client = [word for word in client if word != "-M"]
+            listener = self.start(binary, "listen", ["-m", "peer", *server, "-k", str(links)], "server", tag)
+            dials: list[Process] = []
+            try:
+                self.await_server(listener, "listen", bound)
+                watch.mark("ready")
+                for index in range(links):
+                    dials.append(self.start(binary, "dial", ["-m", "peer", *client], "client", f"{tag}-d{index}"))
+                ends = time.monotonic() + deadline
+                while time.monotonic() < ends and not listener.reap(0):
+                    text = listener.text()
+                    if links in listen_lines(text) or fields(text, "listen", LISTEN_SHORT_KEYS) is not None:
+                        break
+                    time.sleep(0.05)
+                watch.mark("client")
+            finally:
+                for dial in dials:
+                    dial.stop()
+                listener.stop()
+                watch.mark("teardown")
+            return reserve_figures(listener.text(), links, usage_of(listener)), [listener, *dials]
+
+        # What the listener holds of memory, which no clock gives: it stands on a busy host.
+        return self.timed(body, times=RESERVE not in UNTIMED_WORKLOADS)
+
     def thr_whole(self, arm: str, binary: str, transport: str, batching: bool, size: int,
                   tag: str) -> tuple[dict, float, dict]:
         """A throughput cell read as RFC 2544 reads throughput, the highest offered rate delivered whole. A run
@@ -1825,8 +1994,9 @@ class Matrix:
         cell = {"arm": arm, "transport": transport, "batching": batching, "workload": workload, "size": size,
                 "rep": rep}
         binary = binary_name(arm, transport, self.absent)
-        if binary is None:
-            cell.update(status="not-applicable", why=self.absent[(arm, transport)], figures={})
+        why = cell_not_applicable(arm, transport, workload, size, self.absent, self.limits)
+        if binary is None or why is not None:
+            cell.update(status="not-applicable", why=why, figures={})
             return cell
         tag = f"r{rep}-{arm}-{transport}-{'b' if batching else 'n'}-{workload}-{size}"
         self.runs = []
@@ -1835,6 +2005,9 @@ class Matrix:
             if workload == "rtt":
                 figures, foreign = self.rtt(binary, transport, batching, size, tag)
                 notes: dict = {}
+            elif workload == RESERVE:
+                figures, foreign = self.reserve(binary, transport, size, tag)
+                notes = {}
             else:
                 figures, foreign, notes = self.thr_whole(arm, binary, transport, batching, size, tag)
             cell.update(status="measured", figures=figures, foreign_share=foreign, **notes)
@@ -1847,6 +2020,19 @@ class Matrix:
         cell["timing"] = {"wall_s": (time.monotonic_ns() - started) / 1e9,
                           "runs": [watch.record() for watch in self.runs]}
         return cell
+
+
+def cell_not_applicable(arm: str, transport: str, workload: str, size: int,
+                        absent: Mapping[tuple[str, str], str], limits: Mapping[str, int]) -> str | None:
+    """Why a cell is run for no arm's build, or None for one it is run: the arm has no program for the transport
+    (`absent`), or a reserve cell holds more links than the arm's build listens for (`limits`, 0 for no limit read).
+    Decided before any process starts, so a run past an arm's limit costs nothing."""
+    if (arm, transport) in absent:
+        return absent[(arm, transport)]
+    limit = limits.get(arm, 0)
+    if workload == RESERVE and 0 < limit < size:
+        return f"the arm's build listens for at most {limit} link(s), and the cell holds {size}"
+    return None
 
 
 def first_line(cmd: list[str], cwd: pathlib.Path | None = None) -> str:
@@ -1929,13 +2115,14 @@ def cell_key(cell: tuple[str, str, str, int]) -> str:
 def cell_order(cell: tuple[str, str, str, int]) -> tuple:
     """The order the matrix runs its cells in: by transport, batching, size, then workload."""
     transport, batching, workload, size = cell
-    return TRANSPORTS.index(transport), BATCHING_WORDS.index(batching), size, WORKLOADS.index(workload)
+    return TRANSPORTS.index(transport), BATCHING_WORDS.index(batching), size, ALL_WORKLOADS.index(workload)
 
 
 def parse_cells(words: str) -> list[tuple[str, str, str, int]]:
     """The cells a comma list of cell keys names (`run --cells`), each as (transport, batching, workload, size),
     in the order the matrix runs them and a key named twice once. A key of another shape, a transport, batching
-    or workload the matrix has not, a size under 8 bytes and a list that names no cell are refused (Refused)."""
+    or workload the matrix has not, a size under 8 bytes (a reserve cell's size is its links, at least one) and a
+    list that names no cell are refused (Refused)."""
     named = set()
     for word in (w.strip() for w in words.split(",")):
         if not word:
@@ -1948,9 +2135,12 @@ def parse_cells(words: str) -> list[tuple[str, str, str, int]]:
             raise Refused(f"`{word}`: `{transport}` is no transport of the matrix ({', '.join(TRANSPORTS)})")
         if batching not in BATCHING_WORDS:
             raise Refused(f"`{word}`: batching is `off` or `on`, not `{batching}`")
-        if workload not in WORKLOADS:
-            raise Refused(f"`{word}`: `{workload}` is no workload of the matrix ({', '.join(WORKLOADS)})")
-        if not size.isdigit() or int(size) < 8:
+        if workload not in ALL_WORKLOADS:
+            raise Refused(f"`{word}`: `{workload}` is no workload of the matrix ({', '.join(ALL_WORKLOADS)})")
+        if workload == RESERVE:
+            if not size.isdigit() or int(size) < 1:
+                raise Refused(f"`{word}`: a reserve cell's size is the links it holds, at least one")
+        elif not size.isdigit() or int(size) < 8:
             raise Refused(f"`{word}`: a size is a payload of at least 8 bytes (the round trip's sequence number)")
         named.add((transport, batching, workload, int(size)))
     if not named:
@@ -1986,14 +2176,22 @@ def debt_cells(doc: object) -> list[tuple[str, str, str, int]]:
 
 
 def chosen_cells(transports: list[str], batchings: list[str], workloads: list[str], sizes: list[int],
-                 selected: list[tuple[str, str, str, int]] | None,
-                 by: str) -> tuple[list[tuple[str, str, str, int]], list[tuple[str, str, str, int]]]:
+                 selected: list[tuple[str, str, str, int]] | None, by: str,
+                 points: list[int] | tuple[int, ...] = ()) -> tuple[list[tuple[str, str, str, int]],
+                                                                    list[tuple[str, str, str, int]]]:
     """The cells a run measures, in the order the matrix runs them, and the selected cells the axes left out.
-    Without a selection it is the product of the axes. A selection (`selected`) narrows that product: the cells
+    Without a selection it is the product of the axes: each message workload at each size, and the reserve workload
+    at each of `points`, its links, on RESERVE_TRANSPORTS with batching off. A selection (`selected`) narrows that
+    product: the cells
     named by `--cells` (`by` "cells") must each lie inside the axes, a cell outside them being refused, since a
     caller who names a cell asks for it; the debts of an earlier run (`by` "only-debts") are narrowed by the
     axes, which is how a caller re-measures the debts of one transport, and those left out are returned."""
-    product = [(t, b, w, s) for t in transports for b in batchings for s in sizes for w in workloads]
+    product = []
+    for t in transports:
+        for b in batchings:
+            product += [(t, b, w, s) for s in sizes for w in workloads if w != RESERVE]
+            if b == "off" and RESERVE in workloads and t in RESERVE_TRANSPORTS:
+                product += [(t, b, RESERVE, n) for n in points]
     if selected is None:
         return product, []
     inside = set(product)
@@ -2005,18 +2203,62 @@ def chosen_cells(transports: list[str], batchings: list[str], workloads: list[st
     return [cell for cell in product if cell in wanted], outside
 
 
+def reserve_points(words: str, limits: Mapping[str, int]) -> list[int]:
+    """The links the reserve cells hold (--links), in order and each once: each count the list names, and for the word
+    `limit` the most each arm of `limits` admits (perf_probe limit), an arm whose build states no limit (0) adding
+    none. A word that is neither, a count under one, and a list that names no point are refused (Refused)."""
+    points = set()
+    for word in (w.strip() for w in words.split(",")):
+        if not word:
+            continue
+        if word == "limit":
+            points.update(n for n in limits.values() if n > 0)
+        elif word.isdigit() and int(word) >= 1:
+            points.add(int(word))
+        else:
+            raise Refused(f"`{word}` is no point of --links: a count of links, at least one, or `limit`")
+    if not points:
+        raise Refused("--links names no point")
+    return sorted(points)
+
+
+def limit_of(text: str) -> int | None:
+    """The most links a probe's library listens for, from what `perf_probe limit` printed; None when it printed
+    no such line."""
+    found = fields(text, "limit", ("links",))
+    return None if found is None or not found["links"].isdigit() else int(found["links"])
+
+
+def probe_limit(probe: pathlib.Path) -> int:
+    """The most links the library `probe` is built against listens for (`perf_probe limit`, which opens nothing).
+    Refused when the probe is missing, failed or printed no limit."""
+    try:
+        done = subprocess.run([str(probe), "limit"], capture_output=True, text=True, timeout=30, check=False)
+    except OSError as why:
+        raise Refused(f"{probe.name} did not run: {why}") from None
+    except subprocess.TimeoutExpired:
+        raise Refused(f"{probe.name} limit did not end in 30 s") from None
+    found = limit_of(done.stdout)
+    if done.returncode != 0 or found is None:
+        raise Refused(f"{probe.name} limit gave no limit (exit {done.returncode}): {last_words(done.stdout)}")
+    return found
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     transports = [t for t in args.transports.split(",") if t]
     workloads = [w for w in args.workloads.split(",") if w]
     batchings = [b for b in args.batching.split(",") if b]
     sizes = [int(s) for s in args.sizes.split(",") if s]
-    unknown = ([t for t in transports if t not in TRANSPORTS] + [w for w in workloads if w not in WORKLOADS]
+    unknown = ([t for t in transports if t not in TRANSPORTS] + [w for w in workloads if w not in ALL_WORKLOADS]
                + [b for b in batchings if b not in BATCHING_WORDS])
     if unknown or not (transports and workloads and batchings and sizes):
         print(f"perf-matrix: unknown or empty selection {unknown}", flush=True)
         return 64
     if min(sizes) < 8:
         print("perf-matrix: a payload is at least 8 bytes (the round trip's sequence number)", flush=True)
+        return 64
+    if RESERVE in workloads and "off" not in batchings:
+        print("perf-matrix: the reserve cells run with batching off, which --batching leaves out", flush=True)
         return 64
     selected, by = None, ""
     if args.cells:
@@ -2036,18 +2278,6 @@ def cmd_run(args: argparse.Namespace) -> int:
         if not selected:
             print(f"perf-matrix: {args.only_debts} has no cell that is not WIN; nothing to measure again", flush=True)
             return 0
-    try:
-        chosen, left_out = chosen_cells(transports, batchings, workloads, sizes, selected, by)
-    except Refused as why:
-        print(f"perf-matrix: --cells refused: {why}", flush=True)
-        return 64
-    if left_out:
-        print(f"perf-matrix: {len(left_out)} debt(s) of {args.only_debts} lie outside the axes and are not measured: "
-              f"{', '.join(map(cell_key, left_out))}", flush=True)
-    if not chosen:
-        print(f"perf-matrix: every debt of {args.only_debts} lies outside the axes; nothing to measure", flush=True)
-        return 0
-    transports = [t for t in transports if any(cell[0] == t for cell in chosen)]
     try:
         layout = cpu_layout.resolve("pair", {"client": args.client_cpus, "server": args.server_cpus},
                                     {"client": "--client-cpus", "server": "--server-cpus"})
@@ -2074,13 +2304,38 @@ def cmd_run(args: argparse.Namespace) -> int:
         if why:
             print(f"perf-matrix: NOT-MEASURED, the build before (--base-record) {why}", flush=True)
             return 2
-    absent = not_applicable(w_udp_features, before.get("wz_udp_features") if before is not None else None)
+    absent = not_applicable(w_udp_features, before.get("wz_udp_features") if before is not None else None,
+                            record["external"].get("program_transport") is True)
     try:
         arms = traced_arms(run_arms(record["external"], before is not None),
                            [a for a in args.arms.split(",") if a], under_tracer(args))
     except Refused as why:
         print(f"perf-matrix: {why}", flush=True)
         return 64
+    # The reserve cells' links are read from the arms' builds (`limit`), so the cells are chosen once the arms are
+    # known; arm P's limit makes its cells past it not applicable (`Matrix.cell`), never a point.
+    points: list[int] = []
+    if RESERVE in workloads:
+        try:
+            limits = {arm: probe_limit(pathlib.Path(args.bin_dir) / name) for arm in arms
+                      if (name := binary_name(arm, "tcp", absent)) is not None}
+            points = reserve_points(args.links, {arm: n for arm, n in limits.items() if arm != "P"})
+        except Refused as why:
+            print(f"perf-matrix: NOT-MEASURED, the reserve cells' links were not had: {why}", flush=True)
+            return 2
+        record["reserve"] = {"limits": limits, "points": points}
+    try:
+        chosen, left_out = chosen_cells(transports, batchings, workloads, sizes, selected, by, points)
+    except Refused as why:
+        print(f"perf-matrix: --cells refused: {why}", flush=True)
+        return 64
+    if left_out:
+        print(f"perf-matrix: {len(left_out)} debt(s) of {args.only_debts} lie outside the axes and are not measured: "
+              f"{', '.join(map(cell_key, left_out))}", flush=True)
+    if not chosen:
+        print(f"perf-matrix: every debt of {args.only_debts} lies outside the axes; nothing to measure", flush=True)
+        return 0
+    transports = [t for t in transports if any(cell[0] == t for cell in chosen)]
     if args.run_text_record:
         try:
             record["run_text"] = json.loads(pathlib.Path(args.run_text_record).read_text(encoding="utf-8"))
@@ -2156,7 +2411,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(f"perf-matrix: host {'quiet' if quiet['quiet'] else 'NOT quiet'}: the pinned CPUs idle for "
               f"{quiet['seconds']:g} s, the busiest {quiet['busy_share_max'] * 100:.3f}% "
               f"(limit {quiet['limit'] * 100:.3f}%)", flush=True)
-        if args.sequential and not quiet["quiet"]:
+        if args.sequential and not quiet["quiet"] and any(cell[2] not in UNTIMED_WORKLOADS for cell in chosen):
             print("perf-matrix: NOT-MEASURED, the host is not quiet: a pinned CPU was busy "
                   f"{quiet['busy_share_max'] * 100:.3f}% with nothing of the run on it; a measured lane measures "
                   "nothing on it", flush=True)
@@ -2173,7 +2428,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         record["selection"] = {"by": by, "cells": [cell_key(cell) for cell in chosen]}
         if by == "only-debts":
             record["selection"]["debts_of"] = str(args.only_debts)
-    matrix = Matrix(args, run, absent)
+    matrix = Matrix(args, run, absent, (record.get("reserve") or {}).get("limits") or {})
     plan = [(rep, transport, batching, size, workload, arm)
             for rep in range(1, reps + 1)
             for transport, batching, workload, size in chosen
@@ -2200,7 +2455,8 @@ def cmd_run(args: argparse.Namespace) -> int:
             shown = cell.get("why") or ", ".join(
                 f"{k} {v:.4g}" for k, v in sorted(numbers(cell["figures"]).items())
                 if k in ("rtt_p50_us", "rtt_p99_us", "msgs_per_s", "cpu_ns_per_msg", "cpu_ns_per_msg_sub",
-                         *HEAP_FIGURES))
+                         "vsz_kib_open", "commit_kib_open", "vsz_kib", "commit_kib", "resident_kib",
+                         "library_threads", *HEAP_FIGURES))
             print(f"  {'again ' if again else ''}r{rep} {arm} {transport} batching={batching} {workload} {size} B: "
                   f"{cell['status']}: {shown}", flush=True)
             return cell
@@ -2388,6 +2644,16 @@ def cmd_reference(out: pathlib.Path, engine: str, stdlib: str, frame_pointers: b
     return 0
 
 
+def built_header_env(environ: Mapping[str, str], built_limits: tuple[str, ...] | list[str]) -> dict[str, str]:
+    """The environment a wz arm's config.h is rendered in: `environ` less every limit and policy it states, and the
+    ones the arm's library was built under (`built_limits`, its build's NAME=value words, its ABI's own preset),
+    so the header states the values the library holds (ZEXT_LIMIT_MAX_FACES among them, which `probe_limit` reads)
+    and not a build of the crate's defaults."""
+    import capability_cost_gate as cost
+
+    return cost.limit_env(environ, dict(word.partition("=")[::2] for word in built_limits))
+
+
 def cmd_wz_arm(out: pathlib.Path, arm: str, engine: str, stdlib: str, asked: list[str], first: bool = False,
                run_text_list: pathlib.Path | None = None, frame_pointers: bool = False) -> int:
     """Arm `arm`, wz-capi-pico-lib: zenoh-pico's preset on `engine` with `stdlib` and the capabilities `asked`,
@@ -2414,7 +2680,6 @@ def cmd_wz_arm(out: pathlib.Path, arm: str, engine: str, stdlib: str, asked: lis
     try:
         kconf = wz_config.pico_bench_configuration()
         named = wz_config.preset_named_features(engine, asked, table, stdlib, decl, kconf)
-        header = wz_config.pico_config_header(decl, wz_config.enabled_features(table, named), dict(os.environ))
         case = bench_case(arm, engine, stdlib, named)
         if first:
             case = cost.first_link(case)
@@ -2424,6 +2689,8 @@ def cmd_wz_arm(out: pathlib.Path, arm: str, engine: str, stdlib: str, asked: lis
             env = frame_pointer_env(env)
             target_dir = cost.case_target(case).with_name(f"{case.id}-frame-pointers")
         plan = cost.case_build(case, env, run_text_list=run_text_list, target_dir=target_dir)
+        header = wz_config.pico_config_header(decl, wz_config.enabled_features(table, named),
+                                              built_header_env(os.environ, plan.limits))
     except (wz_config.PresetError, KeyError, ValueError, OSError, Refused) as error:
         print(f"perf-matrix: NOT-MEASURED, arm {arm}: {error}", flush=True)
         return 2
@@ -2851,6 +3118,9 @@ def cmd_preset_arm(out: pathlib.Path, original: str, stdlib: str, turn_on: tuple
 EXTERNAL_LIB = "WZ_PERF_EXTERNAL_LIB"
 EXTERNAL_INCLUDE = "WZ_PERF_EXTERNAL_INCLUDE"
 EXTERNAL_NAME = "WZ_PERF_EXTERNAL_NAME"
+#: Set to 1 when arm X is a library of wz's with the program's transport (app-transport) and its probe over that
+#: transport, perf_probe_Xapp, was built against it (scripts/pico-compare.sh perf_package_arm).
+EXTERNAL_PROGRAM = "WZ_PERF_EXTERNAL_PROGRAM"
 #: The table of W over X, which holds the deployment's figures and so lives outside the repository.
 EXTERNAL_TABLE = "WZ_PERF_EXTERNAL_TABLE"
 
@@ -2871,7 +3141,8 @@ def external_record(env: dict[str, str], why: str) -> dict:
     lib = pathlib.Path(env[EXTERNAL_LIB]).resolve()
     config = pathlib.Path(env[EXTERNAL_INCLUDE]).resolve() / "zenoh-pico" / "config.h"
     return {"status": "built", "name": env.get(EXTERNAL_NAME) or "unnamed", "library": str(lib),
-            "library_sha256": sha256_of(lib), "config_h": str(config), "config_h_sha256": sha256_of(config)}
+            "library_sha256": sha256_of(lib), "config_h": str(config), "config_h_sha256": sha256_of(config),
+            "program_transport": env.get(EXTERNAL_PROGRAM) == "1"}
 
 
 def base_refusal(before: object, record: dict) -> str:
@@ -4605,6 +4876,109 @@ def cmd_selftest() -> int:
     unsaid = process_figures(Usage(1.0, 0.5, None), server)
     expect("a side that printed no peak RSS leaves the cell's sum out and keeps the other side's",
            unsaid["rss_kib"] is None and unsaid["rss_kib_client"] is None and unsaid["rss_kib_server"] == 6000)
+
+    peaks = "perf_probe usage peak_rss_kib=3100 vsz_peak_kib=90000\n"
+    expect("a usage line's peak of the address space is read where its host keeps one, and none where not",
+           usage_peak(peaks, "vsz_peak_kib") == 90000 and usage_peak(peaks, "commit_peak_kib") is None
+           and peak_rss_kib(peaks) == 3100 and usage_peak("perf_probe usage peak_rss_kib=1\n", "vsz_peak_kib") is None)
+    both_peaks = process_figures(Usage(1.0, 0.5, 4000, None, None, 70000, None),
+                                 Usage(0.25, 0.125, 6000, None, None, 90000, 5000))
+    expect("a peak of the address space is each side's and their sum where both printed it, and left out where one "
+           "did not",
+           both_peaks["vsz_peak_kib"] == 160000 and both_peaks["vsz_peak_kib_server"] == 90000
+           and not any(n.startswith("commit_peak") for n in both_peaks)
+           and all(METRICS[n] == "lower" for n in ("vsz_peak_kib", "commit_peak_kib", "vsz_kib", "commit_kib",
+                                                   "vsz_kib_open", "commit_kib_open")))
+    listened = ("perf_probe listen links=0 vsz_kib=20000 commit_kib=8000\n"
+                "perf_probe listen links=10 vsz_kib=26000 commit_kib=9500\n"
+                "perf_probe usage peak_rss_kib=4000 vsz_peak_kib=26500\n")
+    held = reserve_figures(listened, 10, Usage(0.0, 0.0, 4000, None, None, 26500, None))
+    expect("a reserve cell reads what its listener reserved at its open and with its links up, and its peaks",
+           held == {"vsz_kib_open": 20000, "commit_kib_open": 8000, "vsz_kib": 26000, "commit_kib": 9500,
+                    "rss_kib_server": 4000, "vsz_peak_kib_server": 26500}
+           and sorted(listen_lines(listened)) == [0, 10], held)
+    harnessed = ("perf_probe listen links=0 vsz_kib=33440 commit_kib=28820 rss_kib=5000 harness_threads=1 "
+                 "harness_vsz_kib=8196 harness_commit_kib=8192 threads=4\n"
+                 "perf_probe listen links=10 vsz_kib=248000 commit_kib=112300 rss_kib=7000 harness_threads=11 "
+                 "harness_vsz_kib=90156 harness_commit_kib=90112 threads=14\n")
+    netted = reserve_figures(harnessed, 10, Usage(0.0, 0.0, 7000))
+    expect("a reserve cell's figures are the library's: less the stacks of the harness's own threads, with the "
+           "resident set and the threads neither the main thread nor the harness runs",
+           netted == {"vsz_kib_open": 25244, "commit_kib_open": 20628, "vsz_kib": 157844, "commit_kib": 22188,
+                      "resident_kib_open": 5000, "resident_kib": 7000, "library_threads_open": 2,
+                      "library_threads": 2, "rss_kib_server": 7000}
+           and all(METRICS[n] == "lower" for n in netted if n != "rss_kib_server"), netted)
+    expect("a figure grows with a link by the library alone, the harness's reader stack taken off",
+           netted["commit_kib"] - netted["commit_kib_open"] == (112300 - 90112) - (28820 - 8192))
+    expect("a run that times nothing stands on a busy host, a timed one does not",
+           run_stands(0.9, False, times=False) and not run_stands(0.9, False)
+           and set(UNTIMED_WORKLOADS) == {RESERVE} and not set(UNTIMED_WORKLOADS) & set(WORKLOADS))
+    ticks = iter(range(0, 10_000, 100))
+    kept_busy = globals()["busy_seconds"]
+    globals()["busy_seconds"] = lambda cpus: float(next(ticks))
+    try:
+        with tempfile.TemporaryDirectory() as scratch:
+            busy = Matrix(argparse.Namespace(client_cpus="0", server_cpus="1", trace_text="", fault_trace="",
+                                             heap_shim=""), pathlib.Path(scratch), {})
+            runs = []
+
+            def held_once():
+                runs.append(1)
+                time.sleep(0.001)
+                return {"vsz_kib": 1}, []
+
+            stood, share = busy.timed(held_once, times=False)
+    finally:
+        globals()["busy_seconds"] = kept_busy
+    expect("a reserve cell is not run again on a busy host: its first run stands and its share is recorded",
+           stood == {"vsz_kib": 1} and len(runs) == 1 and share > FOREIGN_LIMIT, (runs, share))
+    header_env = built_header_env({"PATH": "/bin", "WZ_LIMIT_MAX_FACES": "1000", "WZ_POLICY_X": "on"},
+                                  ("WZ_LIMIT_MAX_FACES=10", "WZ_LIMIT_MAX_ACCEPT_PENDING=1"))
+    expect("a wz arm's header is rendered under the limits its library was built under, not the shell's",
+           header_env == {"PATH": "/bin", "WZ_LIMIT_MAX_FACES": "10", "WZ_LIMIT_MAX_ACCEPT_PENDING": "1"}, header_env)
+    expect("a listener that listed fewer links, or said nothing of its open, loses the cell",
+           lost(lambda: reserve_figures("perf_probe listen links=0 vsz_kib=1 commit_kib=1\n"
+                                        "perf_probe listen reached=7 of=10\n", 10, Usage(0.0, 0.0, None)))
+           and lost(lambda: reserve_figures("perf_probe listen links=10 vsz_kib=1 commit_kib=1\n", 10,
+                                            Usage(0.0, 0.0, None)))
+           and lost(lambda: reserve_figures("perf_probe listen links=0 vsz_kib=1 commit_kib=1\n", 1,
+                                            Usage(0.0, 0.0, None))))
+    expect("the reserve cells hold each count --links names and the limit of each arm but the reference, in order "
+           "and each once",
+           reserve_points("10,1,limit", {"W": 10, "X": 1000}) == [1, 10, 1000]
+           and reserve_points("1,limit", {"W": 0}) == [1] and reserve_points("5", {}) == [5])
+    expect("a point of --links that is no count of at least one or the word limit, and a list of none, are refused",
+           refused_call(lambda: reserve_points("0", {})) and refused_call(lambda: reserve_points("ten", {}))
+           and refused_call(lambda: reserve_points("limit", {"W": 0})) and refused_call(lambda: reserve_points("", {})))
+    expect("a probe's limit is read from its line, and a probe that printed none has none",
+           limit_of("perf_probe limit links=10\n") == 10 and limit_of("perf_probe ping round_trips=1\n") is None)
+    reserved, _ = chosen_cells(["tcp", "multicast", "program"], ["off", "on"], ["rtt", "reserve"], [8], None, "",
+                               [1, 10])
+    expect("the reserve cells are asked by --workloads, on the streams a peer accepts links on, with batching off, "
+           "after the message cells of their transport and batching",
+           [c for c in reserved if c[2] == RESERVE] == [("tcp", "off", RESERVE, 1), ("tcp", "off", RESERVE, 10),
+                                                       ("program", "off", RESERVE, 1),
+                                                       ("program", "off", RESERVE, 10)]
+           and reserved[:3] == [("tcp", "off", "rtt", 8), ("tcp", "off", RESERVE, 1), ("tcp", "off", RESERVE, 10)]
+           and chosen_cells(["tcp"], ["on"], ["reserve"], [8], None, "", [1])[0] == []
+           and chosen_cells(["tcp"], ["off"], ["rtt"], [8], None, "", [1])[0] == [("tcp", "off", "rtt", 8)],
+           reserved)
+    expect("a reserve cell is named by its links, at least one",
+           parse_cells("tcp/off/reserve/1") == [("tcp", "off", RESERVE, 1)]
+           and refused_call(lambda: parse_cells("tcp/off/reserve/0"))
+           and refused_call(lambda: parse_cells("tcp/off/rtt/1")))
+    expect("arm X runs the program's transport only when its record says its library carries it",
+           ("X", "program") in not_applicable(["udp-listen"])
+           and ("X", "program") not in not_applicable(["udp-listen"], None, True)
+           and ("P", "program") in not_applicable(["udp-listen"], None, True))
+    absent, limits = not_applicable(["udp-listen"]), {"P": 10}
+    past = cell_not_applicable("P", "tcp", RESERVE, 100, absent, limits)
+    expect("a reserve cell past the links an arm's build listens for is not applicable to that arm, run for none",
+           past is not None and "at most 10 link(s)" in past
+           and cell_not_applicable("P", "tcp", RESERVE, 10, absent, limits) is None
+           and cell_not_applicable("P", "tcp", "rtt", 100, absent, limits) is None
+           and cell_not_applicable("W", "tcp", RESERVE, 100, absent, limits) is None
+           and cell_not_applicable("P", "program", RESERVE, 1, absent, limits) == absent[("P", "program")], past)
     smaps_text = ("perf_probe sub received=500\n"
                   "perf_probe smaps rollup rss_kib=3000 pss_kib=1800 anonymous_kib=700 private_dirty_kib=800 "
                   "private_clean_kib=10 shared_clean_kib=2000 shared_dirty_kib=0\n"
@@ -5388,11 +5762,16 @@ def cmd_selftest() -> int:
                built["status"] == "built" and built["name"] == "unnamed"
                and built["library_sha256"] == hashlib.sha256(b"x").hexdigest()
                and built["config_h_sha256"] == hashlib.sha256(b"#define Z_FEATURE_BATCHING 1\n").hexdigest())
+        carried = external_record({EXTERNAL_LIB: str(base / "libx.so"), EXTERNAL_INCLUDE: str(base / "inc"),
+                                   EXTERNAL_PROGRAM: "1"}, "")
+        expect("arm X records whether its probe over the program's transport was built, and it was not unless said",
+               built["program_transport"] is False and carried["program_transport"] is True)
     with_x = summarize([cell("P", "measured", 1, 100.0), cell("W", "measured", 1, 300.0),
                         cell("X", "measured", 1, 150.0)])
-    expect("a run with arm X has W over X beside W over P, and its report shows both",
+    expect("a run with arm X has W over X beside W over P, and X over P, and its report shows them",
            with_x[0]["w_over_p"]["msgs_per_s"] == 3.0 and with_x[0]["w_over_x"]["msgs_per_s"] == 2.0
-           and any("W/X" in line for line in report_lines(with_x)))
+           and with_x[0]["x_over_p"]["msgs_per_s"] == 1.5
+           and any("W/X" in line and "X/P" in line for line in report_lines(with_x)))
     expect("a run without arm X has no W over X", "w_over_x" not in rows[0])
 
     # -- the gate ---------------------------------------------------------------------------------------
@@ -6526,6 +6905,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--transports", default=",".join(TRANSPORTS))
     parser.add_argument("--batching", default="off,on")
     parser.add_argument("--workloads", default=",".join(WORKLOADS))
+    parser.add_argument("--links", default=DEFAULT_LINKS)
     parser.add_argument("--client-cpus", default="", help="the client side's CPUs; unset, derived (cpu_layout.py)")
     parser.add_argument("--server-cpus", default="", help="the server side's CPUs; unset, derived (cpu_layout.py)")
     parser.add_argument("--pings", type=int, default=20000)

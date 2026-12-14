@@ -264,6 +264,46 @@ fn a_handle_the_entry_does_not_give_is_refused_by_name() {
     );
 }
 
+/// A message's profile read once makes both of its ends, which share that reading rather than
+/// read the profile again, and the ends refuse what `sender` and `receiver` refuse. Turned red
+/// by an end made under a profile read again (`Catalog::protected` ignoring the one given).
+#[test]
+fn a_profile_read_once_makes_both_ends_of_a_message() {
+    let catalog = synthetic();
+    let options = SenderOptions::default();
+    let slots = LIMITS.sender_slots;
+    let profile = catalog.protection_profile(POSE).expect("POSE is protected");
+    let sender = catalog
+        .sender_under(&profile, POSE, NORTH, options)
+        .expect("NORTH publishes POSE");
+    let receiver = catalog
+        .receiver_under(&profile, POSE, SOUTH, slots)
+        .expect("SOUTH subscribes to POSE");
+    assert!(core::ptr::eq(sender.profile(), &*profile));
+    assert!(core::ptr::eq(receiver.profile(), &*profile));
+    assert_eq!(alloc::sync::Arc::strong_count(&profile), 3);
+    assert_eq!(
+        catalog.protection_profile(MAP).unwrap_err(),
+        HandleError::Unprotected
+    );
+    assert_eq!(
+        catalog.protection_profile(9).unwrap_err(),
+        HandleError::NoSuchMessage
+    );
+    assert_eq!(
+        catalog
+            .sender_under(&profile, POSE, SOUTH, options)
+            .unwrap_err(),
+        HandleError::NotPublisher
+    );
+    assert_eq!(
+        catalog
+            .receiver_under(&profile, POSE, NORTH, slots)
+            .unwrap_err(),
+        HandleError::NotSubscriber
+    );
+}
+
 /// Two publishers whose sender identities the profile derives from their addresses, bound to a
 /// receiver's slots by the catalog, and a third node that receives and supervises.
 const SENDERS: &str = r#"{
