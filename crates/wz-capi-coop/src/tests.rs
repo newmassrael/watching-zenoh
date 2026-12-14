@@ -7749,6 +7749,14 @@ mod crossing_links;
     feature = "threads"
 ))]
 mod glare;
+// Three peers that each listen and dial the other two dial each endpoint they state once.
+#[cfg(all(
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+mod peer_dials;
 // One face to a node is the link admission's (`link-admission`); without it each link is a face.
 #[cfg(all(
     feature = "link-admission",

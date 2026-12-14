@@ -331,6 +331,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/entity_change.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/handshake_axes.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/path_lease.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/peer_dials.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/promised_put_heap.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/session_counts.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/south_bound.rs` | excluded: test | Test-only file by its name. |
@@ -653,6 +654,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/supervision.rs` | S7 | |
 | `crates/wz-capi-pico/src/sync.rs` | S7 | |
 | `crates/wz-capi-pico/src/test_heap.rs` | excluded: test | The allocator of the unit tests, which counts and refuses allocations a test asks it to; compiled only under `#[cfg(test)]` (`lib.rs`). |
+| `crates/wz-capi-pico/src/three_peers_dial_once_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-pico/src/time_base.rs` | S12 | |
 | `crates/wz-capi-pico/src/tls_config.rs` | S7 | |
 | `crates/wz-capi-pico/src/tls_memory.rs` | S7 | |

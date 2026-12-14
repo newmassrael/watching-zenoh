@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A peer starts no dial once its session's close has begun, and reads a cut from a node its session already holds as held elsewhere. Session::begins_dials, in one place, reads the closing mark z_close sets in every build (no session-state), and both dial paths ask it: the face's redial refuses with SessionClosed and records why, and dial_face adds no face. LinkSupervisor::cut_reads_node reads a cut on a face beside the dial role, from a node the session holds, as HeldElsewhere, so the face leaves with its link and is not dialled again. Upstream does the same in its close: zenoh's runtime close ends the connector tasks before it closes the transports, and zenoh-pico's _z_session_close stops the runtime first and marks a peer it added done; the lane's commits cite them. Residue, a defect fix: ship +1,008 (dial_besides +811, look +129), nostd +96, pdef +16, api +32.
+'''
+changes = '''
+wz-capi-coop: Session::begins_dials, engine/direct.rs redial refusal, engine/faces_added.rs dial_face; wz-runtime-coop: faces.rs cut_reads_node; tests/peer_dials.rs three tests and two deterministic-world rules in tests/sim.rs; wz-capi-pico: three_peers_dial_once_tests moved into the library with a system row; logic census rows.
+'''
+verification = '''
+Red first in the deterministic world, features listen,query,queryable,threads,push,link-admission (no session-state, no close-keep-closing): a peer whose close began dialled 2 -> 10 (control without close redials), and in keep-each a->c began 9 dials, 8 answered; both green after. The regression test that a node not held is dialled again is green. Release-derived coop features peer_dials 6/6. coop modules ran 90 with link-admission and 85 without, runtime-coop faces::tests 116 and 120, pico three_peers 3/3; clippy -D warnings in five forms. Merged with main d01b3b5c3d at 49ca7ee67f: begins_dials reads the one closing mark (Session::closing, set by close, close_if_settled, hold_close and begin_closing); peer_dials 6/6 and held_close two_closes_at_once 1/1 on the merge tip. Size 5ad64e7f33 against abaee162c0: nostd +96, pdef +16, api +32, ship +1,008.
+'''
+carry = '''
+dial_besides grew 811 B in the release DLL with the closing check; the lane takes it back.
+'''
