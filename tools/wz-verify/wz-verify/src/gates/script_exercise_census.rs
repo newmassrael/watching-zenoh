@@ -219,6 +219,11 @@ const DECLARED: &[(&str, &str, &str)] = &[
         "run by hand through bx when a size case's bytes are read by line",
     ),
     (
+        "scripts/size-verdict.sh",
+        "builds the judged images of a commit and of its merge base through bx, which no lane may call; size_verdict.py --selftest, a Layer C0 leg, runs it over a repository and a bx of its own, which builds nothing",
+        "run by an author on its tip and by the main session on a landing candidate",
+    ),
+    (
         "scripts/sweep-target.sh",
         "reaps the build artefacts no gate touches from a checkout's target directory",
         "run by hand, and by scripts/round-runner.sh between rounds",
