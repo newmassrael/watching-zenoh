@@ -703,9 +703,16 @@ read), which one kind inside `IpLinks` would make it build, against a glue of ab
 (`wz-capi-pico` `app_transport_doors`), `wz-runtime-coop`'s app link tests, the table's tests and
 the formal model's traces (`docs/formal/app-transport`).
 
-- **Read after R3 and AT1 (`22c7b1f2c2`, `56583e681f`).** Linux ship -26,532 and -18,252. AT3's
-  four waits are one body in AT1 (`until` over `wait_parked`): their bodies 11,292 to 8,316
-  (-2,976), within AT1's -18,252.
+- **Read after R3 and AT1 (`22c7b1f2c2`, `56583e681f`).** The release DLL (x64, `ship`) -26,532
+  and -18,252. AT3's four waits are one body in AT1 (`until` over `wait_parked`): their bodies
+  11,292 to 8,316 (-2,976), within AT1's -18,252.
+- **R1's second half, read again after R2 (`edd7412c6f`, the x64 release DLL).** The two stacks'
+  glue is 4,718 bytes of bodies of their own: the waits' dispatch 3,729 (`EitherWaits` `wait` 956,
+  `clone` 423, `wake` 396, `wait_ready` 270, `hold_links` 68; `BothWaits::wait_sorted` 971;
+  `EitherLinks::waits` 645) and the dial, the ports, the rows and the queues 989. Not taken: one
+  kind inside `IpLinks` would make a session over the program's transport alone build the host's
+  stack, and a session over both (`link-settings`) still dispatches its waits between the two.
+  Next is R4.
 
 ## 4. Order
 
