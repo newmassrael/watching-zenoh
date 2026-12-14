@@ -390,24 +390,6 @@ impl CellPlace {
         lsb: 0,
         largest: 0,
     };
-
-    /// Why `value`, stated of the cell's `part`, which lies here, is not expected: the part
-    /// takes no expected value, or `value` is above its largest.
-    // Out of line and cold: a refusal is built in one place, not at each part a frame states.
-    #[cold]
-    #[inline(never)]
-    fn refusal(&self, part: &'static str, value: u64) -> CellRefused {
-        match self.refused {
-            Some(NoPlace::Unnamed) => CellRefused::NoPart { part },
-            Some(NoPlace::Derived) => CellRefused::Derived { part },
-            Some(NoPlace::NotJudged) => CellRefused::NotJudged { part },
-            None => CellRefused::DoesNotFit {
-                part,
-                value,
-                max: self.largest,
-            },
-        }
-    }
 }
 
 /// The row of the part `at` of the cell's `field`, whose judged bits are `mask`.
@@ -599,15 +581,17 @@ impl Receiver {
             #[cfg(feature = "replay")]
             baseline_crc: None,
         };
-        let (streams, bound, by_sender): (Vec<Stream>, bool, bool) = match plan.table {
-            Table::Indexed(streams) => ((0..streams).map(|_| fresh(None)).collect(), false, false),
-            Table::Free(slots) => ((0..slots).map(|_| fresh(None)).collect(), false, true),
-            Table::Bound(list) => (
-                list.iter().map(|&identity| fresh(Some(identity))).collect(),
-                true,
-                true,
-            ),
+        // One collect for every keying, so the judge each stream is made with is built by one
+        // body rather than one copy for each keying.
+        let (slots, bound_list, by_sender): (usize, &[u64], bool) = match &plan.table {
+            Table::Indexed(streams) => (*streams, &[], false),
+            Table::Free(slots) => (*slots, &[], true),
+            Table::Bound(list) => (list.len(), list.as_slice(), true),
         };
+        let bound = matches!(plan.table, Table::Bound(_));
+        let streams: Vec<Stream> = (0..slots)
+            .map(|slot| fresh(bound_list.get(slot).copied()))
+            .collect();
         Ok(Self {
             profile,
             expected_ident: plan.expected_ident,
@@ -937,8 +921,18 @@ impl Receiver {
                 continue;
             };
             let place = field.map_or(CellPlace::UNNAMED, |field| cell_place(field, mask, at));
-            if place.refused.is_some() || value > place.largest {
-                return Err(place.refusal(part, value));
+            match place.refused {
+                Some(NoPlace::Unnamed) => return Err(CellRefused::NoPart { part }),
+                Some(NoPlace::Derived) => return Err(CellRefused::Derived { part }),
+                Some(NoPlace::NotJudged) => return Err(CellRefused::NotJudged { part }),
+                None if value > place.largest => {
+                    return Err(CellRefused::DoesNotFit {
+                        part,
+                        value,
+                        max: place.largest,
+                    })
+                }
+                None => {}
             }
             stated.clear |= place.clear;
             stated.value |= value << place.lsb;
