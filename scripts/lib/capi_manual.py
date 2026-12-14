@@ -94,6 +94,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from wz_config import read_decl_toml  # noqa: E402
 import abi_register  # noqa: E402  (the register's reader, and what a revision says to a reader)
+import capi_abi_baseline_gate  # noqa: E402  (the header rule of a feature guard, one rule for both)
 import capi_headers  # noqa: E402  (a header as a package ships it, each note's revision written in)
 import shipped_names  # noqa: E402  (the words of the core's design no shipped text says)
 
@@ -561,6 +562,33 @@ def documentation_findings(headers: list[Header], rel: str) -> list[str]:
         out.append(f"{rel}/{shown}:{line}: {name} has no comment (one above its block, one after "
                    "it on its line, or its handle family's above its owned type)")
     return out
+
+
+def decl_kind(decl: Decl) -> str:
+    """What a declaration of a header declares: a macro, a type, a function or another declaration."""
+    text = " ".join(strip_c_comments(decl.code).split())
+    if text.startswith("#"):
+        return "macro"
+    if re.match(r"(?:typedef|struct|union|enum)\b", text):
+        return "type"
+    return "function" if "(" in text else "declaration"
+
+
+def guard_rule_findings(headers: list[Header]) -> list[str]:
+    """The ABI baseline's rule that only a function stands under a ZEXT_FEATURE_* guard
+    (`capi_abi_baseline_gate.guard_findings`), asked of the shipped headers' text with no compiler:
+    the baseline asks it of the declarations one probe compiles, so an arm whose probes leave a
+    capability off, or a host no lane builds before the landing, met it only after."""
+    decls, code = [], {}
+    for header in headers:
+        path = str(header.path)
+        code[path] = capi_abi_baseline_gate.split_comments(header.text.split("\n"))[0]
+        for unit in header.units:
+            for decl in unit.decls:
+                kind = decl_kind(decl)
+                if kind != "macro":
+                    decls += [(kind, name, path, decl.line) for name in decl.names]
+    return capi_abi_baseline_gate.guard_findings(decls, code)
 
 
 # The document the rules' ids are the headings of ('### E2. ...'): an id a comment names bare, with
@@ -1864,6 +1892,7 @@ def export_document(root: Path) -> tuple[dict, list[str]]:
     findings += documentation_findings(headers, INCLUDE.as_posix())
     config = config_facts(root)
     findings += vocabulary_findings(headers, config, INCLUDE.as_posix(), rule_ids(root))
+    findings += guard_rule_findings(headers)
     revisions = [] if register is None else [
         dict(row, summary=abi_register.shown_summary(register, row["revision"])) for row in register["revisions"]]
     last = revisions[-1] if revisions else {}
@@ -2409,6 +2438,25 @@ def selftest() -> int:
                has(found, "zext/a.h:", "zext_thing_bare has no comment"), found)
         found = findings_with(a_path, FIXTURE_A.replace("/* A handle, opaque.", "/* A handle, see below."))
         expect("a comment's change is no finding of the English", found == [], found)
+
+        def guards(text: str) -> list[str]:
+            units, _ = parse_header(text, "zext/a.h", "ref-a")
+            return guard_rule_findings([Header("zext/a.h", a_path, "ref-a", units, text)])
+
+        found = guards(FIXTURE_A.replace(
+            "#endif /* INCLUDE_ZEXT_A_H */",
+            "#if defined(ZEXT_FEATURE_THING) && ZEXT_FEATURE_THING == 1\n"
+            "/* A limit of a thing. */\n#define ZEXT_THING_LIMIT 4\n"
+            "/* A thing's kind. */\ntypedef uint8_t zext_thing_kind_t;\n"
+            "/* Whether a thing has a kind. */\n#define ZEXT_HAS_THING_KIND 1\n#endif\n\n"
+            "#endif /* INCLUDE_ZEXT_A_H */"))
+        expect("RED: a macro and a type under a feature guard are each a finding",
+               has(found, "a.h:", "macro ZEXT_THING_LIMIT stands under", "ZEXT_FEATURE_THING")
+               and has(found, "a.h:", "type zext_thing_kind_t stands under"), found)
+        expect("a function and a capability macro under one are not",
+               not has(found, "zext_thing_open") and not has(found, "ZEXT_HAS_THING_KIND"), found)
+        expect("CONTROL: a guard that holds a function alone is no finding", guards(FIXTURE_A) == [],
+               guards(FIXTURE_A))
         index = book / "en" / "index.md"
         for bad, needle in (("Call " + BT + "zext_nothing" + BT + ".", "names zext_nothing"),
                             ("Call " + BT + "zext_none_*" + BT + ".", "a prefix of nothing"),
