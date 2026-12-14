@@ -160,6 +160,7 @@ capabilities! {
     155 "window-joins"
     156 "reader-never-waits"
     157 "link-times"
+    158 "publication-reached-targets"
 }
 
 retired_capabilities! {
