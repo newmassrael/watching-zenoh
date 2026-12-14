@@ -10835,6 +10835,21 @@
       "carry_forward_bullets": [
         "The nondefault leg of this form is read by its lane after the landing."
       ]
+    },
+    "Round 5853": {
+      "decision_summary": "Compile the additional-door library where the sized read is built, so a build of the sender with it links again.",
+      "changes_bullets": [
+        "fix(capi-pico-ext): State the cfg the sized read is compiled by."
+      ],
+      "verification_bullets": [
+        "cargo clippy of every target green with the sender, with eight features together and by default; the sender form did not compile before."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
