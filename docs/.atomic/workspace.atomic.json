@@ -12199,6 +12199,21 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5939": {
+      "decision_summary": "A commit that changes a shipped header is judged by the checks that grade those headers before it enters the tree: pre-commit Check 16 runs, only when a commit stages crates/*/include/, deploy/capi-reference* or a module that judges them, capi_manual.py --check and pico_windows_package.py --check on the index's tree (git write-tree), unpacked by scripts/lib/tree_run.py so the commit's own copy of each check reads exactly what it carries. Both ran only as Layer C0 legs after a landing, which is how three uncommented types and a refused word in shipped headers reached main. When vendor/zenoh-pico is not at the staged gitlink the package check says so (rc 3) and leaves it to Layer C0, as Check 15 does for a missing gate binary.",
+      "changes_bullets": [
+        ".githooks/pre-commit Check 16; scripts/lib/tree_run.py with selftest; scripts/run-ci.sh tree_run.selftest leg; docs/deterministic-tests/python-system-layer.tsv row."
+      ],
+      "verification_bullets": [
+        "Red: the hook refused this change on a tree without the header comments (capi_manual 3 findings); green on the comment commit and at 68ac96dbd1 with tree_run holding its memory (the reference holds; package check OK). tree_run.py --selftest 17 arms; peak RSS of the selftest 20,572 KB, so both budget rows are the file's minimums (512, 128); 14 static gates rc 0; hook time 16 s -> 18 s."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Whether hook_graded_surface_gate grades Check 16 as index-content is read on the landing."
+      ]
     }
   },
   "inventory_entries": {
