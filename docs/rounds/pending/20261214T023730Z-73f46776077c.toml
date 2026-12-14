@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Tell a publisher which of its named targets a put reached, and answer a spent retry with the failure its list passed.
+'''
+changes = '''
+- test(capi-coop): Answer a spent retry by a failure it went past.
+- fix(wz-config): Write the statement vectors of the merged tree again.
+- test(capi-pico): Count the heap of eight more release capabilities.
+- test(session-core): Read a list's faces as the write's walk does.
+- chore(test-sets): Write the C1cn shards for the merged legs again.
+- build(configs): Turn publication-reached-targets on in the release.
+- feat(capi-pico): Address one write to the nodes of a list reached.
+- feat(capi-coop): Send a put to the nodes of its list that are reached.
+- feat(session-core): Let a set of nodes be the ones reached alone.
+'''
+verification = '''
+- 12 and 12 list tests, 8 with the switch off, 30 and 5 C ABI tests and the zero-allocation test green, clippy of four forms and 16 static gates green; 242 families of the release profile allocate nothing after open; the release DLL is +32 B like for like and +2,288 B for the report it turns on.
+'''
+carry = '''
+- Two capabilities of the release profile, key-wire-forms and link-tcp, have no family in the no-heap layer yet.
+'''

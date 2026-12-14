@@ -737,6 +737,7 @@
 "off_axis wz-capi-pico proto-text" = ""
 "off_axis wz-capi-pico publication-fallback" = ""
 "off_axis wz-capi-pico publication-options" = ""
+"off_axis wz-capi-pico publication-reached-targets" = ""
 
 # `publish-retry` gates, beside `publication-options`, the write doors of
 # `pub mod publication` (`zext_put`, `zext_delete`, `zext_publisher_put`,

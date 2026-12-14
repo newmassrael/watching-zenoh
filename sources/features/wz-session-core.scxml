@@ -155,6 +155,7 @@
   <sce:feature name="pool-monitor"/>
   <sce:feature name="process-runtime"/>
   <sce:feature name="publish-fallback" requires="publish-statements"/>
+  <sce:feature name="publish-reached-targets" requires="publish-targets"/>
   <sce:feature name="publish-statements"/>
   <sce:feature name="publish-targets" requires="publish-statements"/>
   <sce:feature name="pubsub-attachment" requires="attachment-bytes"/>

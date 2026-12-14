@@ -372,6 +372,12 @@ publish-statements = []
 # restricts a write by its locality alone; turned on through `wz-capi-port`'s `publish-targets`,
 # whose refusals of a set name it, so the two are on together wherever the port is built.
 publish-targets = ["publish-statements"]
+# `publish-reached-targets`: the nodes a publish names may be a list, of which it goes to those reached
+# and passes the others over (`peer_target::TargetNodes::reached`), an empty list and a node named
+# twice among them. Without it every such publish goes to all of its nodes or none, as
+# `TargetNodes::all_or_none` says in every build, and an engine's code of a list is none. Off by
+# default.
+publish-reached-targets = ["publish-targets"]
 
 # `room-promises`: a frame whose room its sender holds a promise of (a reserved send,
 # `BoxedLinkDriver::try_reserve_rooms_for`) is lent through the link's lend of promised room
