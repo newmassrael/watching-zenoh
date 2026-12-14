@@ -278,7 +278,9 @@ only moves down, and ceilings per family of the doors job. They are one mechanis
   family and never graded. A target is zenoh-pico's bytes, so a rule that moves zenoh-pico's
   bytes moves the target with them: its open of a session, 2,269 B on the twin, took the session
   family's target to 4,519 (34,067 together), the doors job's to 42,302 and the session job's to
-  52,722. The families' ceilings are today's readings, which no explain report
+  52,722; the 467 B the advanced family no longer takes went to pubsub (152), payload values (138)
+  and ownership (177), which moved those targets to 4,252, 9,988 and 3,877 and advanced lines' to
+  1,933. The families' ceilings are today's readings, which no explain report
   holds per family: they start unfilled and are set from `--measure`, as the `heap` rows are.
 - **Not taken.** A lock's take and release at each call site (section 1.2's fourth row): zenoh-pico
   charges the call to every caller, wz's in-line take is `wz_host_sync`'s lines in `system`. No
