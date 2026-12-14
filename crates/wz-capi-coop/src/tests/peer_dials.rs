@@ -347,3 +347,49 @@ fn a_closing_peer_dials_nothing_as_its_links_end() {
         }
     });
 }
+
+/// A node whose close has begun dials none of its endpoints as the sessions with the two others
+/// end, the others closing while its own close is still under way: a closing session begins no
+/// dial, whatever its faces' lives ask, as zenoh's runtime ends its connectors before it closes
+/// anything (`zenoh/src/net/runtime/mod.rs` @ `self.task_controller.terminate_all_async().await;`)
+/// and zenoh-pico's close stops its runtime first (`vendor/zenoh-pico/src/session/utils.c` @
+/// `_Z_RETURN_IF_ERR(_z_runtime_stop(&zn->_runtime));`). CONTROL: a node whose close has not
+/// begun dials an endpoint again once the session with its node ended. Turned red by a dial begun
+/// past the mark of the close (`Session::begins_dials`).
+#[test]
+fn a_peer_whose_close_began_dials_no_endpoint_as_its_sessions_end() {
+    each_seed(|seed| {
+        for (named, policy) in policies() {
+            for answer in [Answer::Whole, Answer::Cut] {
+                for closing in [false, true] {
+                    let sim = Sim::new(seed);
+                    let mut nodes = open_first_dials_unanswered(&sim, policy, 0, 100, answer);
+                    let before = first_nodes_dials(&sim);
+                    if closing {
+                        nodes[0].mark_closing();
+                    }
+                    for other in &nodes[1..] {
+                        other.close();
+                    }
+                    nodes.truncate(1);
+                    let since = sim.clock().now_us();
+                    sim.turns_with_time(10, "the ends to be watched", || {
+                        sim.clock().now_us() - since >= WATCHED_US
+                    });
+                    let after = first_nodes_dials(&sim);
+                    drop(nodes);
+                    let dialled_again = before
+                        .iter()
+                        .zip(&after)
+                        .any(|(before, after)| after.begun > before.begun);
+                    assert_eq!(
+                        dialled_again, !closing,
+                        "seed {seed:#x}, {named}, {answer:?}, closing {closing}: the first \
+                         node's dials of the second and the third before the others closed and \
+                         after: {before:?}, {after:?}"
+                    );
+                }
+            }
+        }
+    });
+}
