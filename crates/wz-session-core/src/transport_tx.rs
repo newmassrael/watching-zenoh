@@ -1678,7 +1678,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         // own, sent outside the data's room), written where it lies and committed from there.
         #[cfg(wz_ring_place)]
         {
-            match self.send_on_ring(link, reliability, priority, want, None, write) {
+            match self.send_on_ring(link, reliability, priority, want, None, &write) {
                 Ok(_) => Lend::Sent,
                 Err(None) => Lend::NoSlot,
                 Err(Some(why)) => Lend::Refused(why),
@@ -1741,7 +1741,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         priority: crate::qos::Priority,
         want: usize,
         ask: Option<crate::link::RoomWait>,
-        write: &dyn LentWrite,
+        write: &dyn RecordWrite,
     ) -> Result<(bool, usize), Option<sce_forge_runtime::codec::CodecError>> {
         let Some(driver) = link.hold() else {
             return Err(None);
@@ -1755,13 +1755,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         if asked {
             record = record.held_to(want);
         }
-        // Written through the buffer the send places write their batches with, so a build has
-        // one writer of lent bytes.
-        let mut frame = crate::tx_buf::SliceTxBuf::new(record.bytes_mut());
-        let written = write
-            .write_lent(&mut crate::tx_buf::EncodeBuf::from(&mut frame))
-            .map(|()| crate::tx_buf::TxBuf::len(&frame));
-        let len = match written {
+        let len = match write.write_record(record.bytes_mut()) {
             Ok(len) => len,
             Err(why) => {
                 crate::link::BoxedLinkDriver::ring_abort(&*driver, record);
@@ -2012,7 +2006,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         &self,
         lane: (Priority, bool),
         at_rest: Option<((usize, crate::sn::Sn), crate::link::RoomWait)>,
-        body: &dyn crate::tx_buf::WireWrite,
+        put: (&crate::lent_push::PutHead, &[u8]),
     ) -> bool {
         let conduits = &self.tx.conduits;
         #[cfg(feature = "transport-batching")]
@@ -2031,10 +2025,16 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 let _sender = SenderInside::mark(conduits.sender_flag(lane.0));
                 match at_rest {
                     Some((limits, ask)) => {
-                        self.send_at_rest(&mut batch.place, lane, limits, ask, body)
+                        self.send_at_rest(&mut batch.place, lane, limits, ask, put)
                     }
                     #[cfg(feature = "transport-batching")]
-                    None => batch.place.join(&LinkWire::new(self), lane.0, lane.1, body),
+                    None => {
+                        let (head, value) = put;
+                        let body = |sink: &mut crate::tx_buf::TxSink<'_>| head.write(sink, value);
+                        batch
+                            .place
+                            .join(&LinkWire::new(self), lane.0, lane.1, &body)
+                    }
                     #[cfg(not(feature = "transport-batching"))]
                     None => false,
                 }
@@ -2055,7 +2055,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         lane: (Priority, bool),
         (budget, sn_mask): (usize, crate::sn::Sn),
         ask: crate::link::RoomWait,
-        body: &dyn crate::tx_buf::WireWrite,
+        put: (&crate::lent_push::PutHead, &[u8]),
     ) -> bool {
         // A compressed batch is copied out of its bytes before it leaves.
         #[cfg(feature = "transport-compression")]
@@ -2066,7 +2066,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         let Some(frame) = place.rest_frame(lane) else {
             return false;
         };
-        let write = lent_write(|buf| frame.write(buf, body));
+        let write = RestPut { frame, put };
         let reliability = crate::reliability::Reliability::from_reliable_bool(lane.1);
         let Ok((sent, len)) =
             self.send_on_ring(self.own, reliability, lane.0, budget, Some(ask), &write)
@@ -3207,14 +3207,11 @@ pub(crate) enum Lend<E> {
 /// handed over as a trait object so the lend is one body whatever the message. A trait of its
 /// own and not `dyn Fn`: a closure's `dyn Fn` table also holds its `FnOnce` shim, which
 /// carries a second copy of the writer's body.
-#[cfg(any(
-    wz_rest_puts,
-    all(
-        feature = "tx-lend-only",
-        feature = "session-unicast",
-        any(feature = "codec-init-body", feature = "codec-open-body"),
-        any(feature = "session-unicast-open", feature = "session-unicast-accept")
-    )
+#[cfg(all(
+    feature = "tx-lend-only",
+    feature = "session-unicast",
+    any(feature = "codec-init-body", feature = "codec-open-body"),
+    any(feature = "session-unicast-open", feature = "session-unicast-accept")
 ))]
 pub(crate) trait LentWrite {
     /// Write the message into `buf`, or refuse it.
@@ -3224,14 +3221,11 @@ pub(crate) trait LentWrite {
     ) -> Result<(), sce_forge_runtime::codec::CodecError>;
 }
 
-#[cfg(any(
-    wz_rest_puts,
-    all(
-        feature = "tx-lend-only",
-        feature = "session-unicast",
-        any(feature = "codec-init-body", feature = "codec-open-body"),
-        any(feature = "session-unicast-open", feature = "session-unicast-accept")
-    )
+#[cfg(all(
+    feature = "tx-lend-only",
+    feature = "session-unicast",
+    any(feature = "codec-init-body", feature = "codec-open-body"),
+    any(feature = "session-unicast-open", feature = "session-unicast-accept")
 ))]
 impl<F> LentWrite for F
 where
@@ -3245,16 +3239,60 @@ where
     }
 }
 
-/// `write` as a [`LentWrite`]: a closure handed to a lend is written here, where its argument's
-/// type comes from the bound, and not where a `dyn LentWrite` is expected, which names none.
+/// What writes one frame into the record a link's ring lends (`TxRoute::send_on_ring`), handed over
+/// as a trait object so the send is one body whatever the frame.
 #[cfg(any(
     wz_rest_puts,
     all(
-        feature = "tx-lend-only",
-        feature = "session-unicast",
+        wz_ring_place,
         any(feature = "codec-init-body", feature = "codec-open-body"),
         any(feature = "session-unicast-open", feature = "session-unicast-accept")
     )
+))]
+trait RecordWrite {
+    /// Write the frame into `room`, the record's bytes: how many of them it is, or why it is
+    /// refused.
+    fn write_record(&self, room: &mut [u8]) -> Result<usize, sce_forge_runtime::codec::CodecError>;
+}
+
+/// A control message, written through the buffer the send places write their batches with, so a
+/// build has one writer of it.
+#[cfg(all(
+    wz_ring_place,
+    feature = "session-unicast",
+    any(feature = "codec-init-body", feature = "codec-open-body"),
+    any(feature = "session-unicast-open", feature = "session-unicast-accept")
+))]
+impl RecordWrite for &dyn LentWrite {
+    fn write_record(&self, room: &mut [u8]) -> Result<usize, sce_forge_runtime::codec::CodecError> {
+        let mut frame = crate::tx_buf::SliceTxBuf::new(room);
+        self.write_lent(&mut crate::tx_buf::EncodeBuf::from(&mut frame))?;
+        Ok(crate::tx_buf::TxBuf::len(&frame))
+    }
+}
+
+/// The frame a put at rest is (`TxRoute::send_at_rest`): the place's next, carrying the Put of a
+/// publisher's head and its payload.
+#[cfg(wz_rest_puts)]
+struct RestPut<'p> {
+    frame: crate::send_place::RestFrame,
+    put: (&'p crate::lent_push::PutHead, &'p [u8]),
+}
+
+#[cfg(wz_rest_puts)]
+impl RecordWrite for RestPut<'_> {
+    fn write_record(&self, room: &mut [u8]) -> Result<usize, sce_forge_runtime::codec::CodecError> {
+        self.frame.write(room, self.put)
+    }
+}
+
+/// `write` as a [`LentWrite`]: a closure handed to a lend is written here, where its argument's
+/// type comes from the bound, and not where a `dyn LentWrite` is expected, which names none.
+#[cfg(all(
+    feature = "tx-lend-only",
+    feature = "session-unicast",
+    any(feature = "codec-init-body", feature = "codec-open-body"),
+    any(feature = "session-unicast-open", feature = "session-unicast-accept")
 ))]
 pub(crate) fn lent_write<F>(write: F) -> F
 where

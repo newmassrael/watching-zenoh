@@ -554,21 +554,58 @@ pub(crate) struct RestFrame {
 
 #[cfg(wz_rest_puts)]
 impl RestFrame {
-    /// The frame carrying `body`, into `buf`: the bytes a push of `body` writes.
+    /// Frame `sn` of `reliable`'s channel on the default conduit.
+    #[cfg(test)]
+    pub(crate) fn numbered(sn: Sn, reliable: bool) -> Self {
+        let priority = Priority::DEFAULT;
+        Self {
+            lane: Lane { priority, reliable },
+            sn,
+        }
+    }
+
+    /// The frame carrying the Put of `head` and `value`, into `room`, the bytes a link lent: how
+    /// many it is, the bytes a push of the Put writes.
+    ///
+    /// The room of all that comes before the payload is asked once, for the longest there is, so
+    /// each store of it lands in the link's bytes with no copy and no length read again.
+    ///
+    /// # Errors
+    ///
+    /// `BufferOverflow` for a room the frame or the longest of what comes before a payload does not
+    /// fit, and `LengthOutOfRange` for a payload past the protocol's length. What was written of
+    /// `room` is then no frame.
+    #[inline(always)]
     pub(crate) fn write(
         &self,
-        buf: &mut EncodeBuf<'_>,
-        body: &dyn WireWrite,
-    ) -> Result<(), CodecError> {
-        begin_frame(
-            buf,
+        room: &mut [u8],
+        (head, value): (&crate::lent_push::PutHead, &[u8]),
+    ) -> Result<usize, CodecError> {
+        let front: &mut [u8; REST_FRONT] =
+            room.first_chunk_mut().ok_or(CodecError::BufferOverflow)?;
+        let at = crate::frame_encode::frame_head::lay_frame_head(
+            front,
             crate::sn::to_wire(self.sn),
             frame_flags(self.lane.reliable),
             ext_qos(self.lane.priority),
         )?;
-        body.write_body(&mut TxSink::new(buf))
+        let put = front
+            .get_mut(at..)
+            .and_then(<[u8]>::first_chunk_mut)
+            .ok_or(CodecError::BufferOverflow)?;
+        let payload = at.saturating_add(head.write_front(put, value)?);
+        let end = payload.saturating_add(value.len());
+        room.get_mut(payload..end)
+            .ok_or(CodecError::BufferOverflow)?
+            .copy_from_slice(value);
+        Ok(end)
     }
 }
+
+/// The most bytes a [`RestFrame`] writes before its payload.
+#[cfg(wz_rest_puts)]
+pub(crate) const REST_FRONT: usize =
+    crate::frame_encode::frame_head::FRAME_HEAD_ROOM + crate::lent_push::PUT_ROOM;
 
 /// The lane of a frame or fragment the batch holds, and its number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

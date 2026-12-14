@@ -298,7 +298,7 @@ fn main() {
     // lend their one ring record, which the step writes and hands over in one call.
     println!("cargo:rustc-check-cfg=cfg(wz_rest_puts)");
     if ring_place
-        && session_unicast
+        && unicast_runtime_items
         && on("CARGO_FEATURE_CODEC_PUSH")
         && on("CARGO_FEATURE_REST_PUTS")
     {

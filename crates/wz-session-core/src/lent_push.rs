@@ -714,7 +714,7 @@ const PUT_HEAD_ROOM: usize = 8;
 /// The room a [`PutHead`] and the length of a payload take together: the head's eight bytes and
 /// the room an integer is encoded in, which a `u32`'s five bytes fill only in part.
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
-const PUT_ROOM: usize = PUT_HEAD_ROOM + wz_codecs::vle::VLE_LEN;
+pub(crate) const PUT_ROOM: usize = PUT_HEAD_ROOM + wz_codecs::vle::VLE_LEN;
 
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
 impl PutHead {
@@ -816,11 +816,31 @@ impl PutHead {
     where
         CodecError: From<S::Error>,
     {
+        let mut out = [0u8; PUT_ROOM];
+        let front = self.write_front(&mut out, value)?;
+        sink.write_bytes(out.get(..front).unwrap_or(&out))?;
+        sink.write_bytes(value)?;
+        Ok(())
+    }
+
+    /// What the Put carrying `value` starts with, the head and the payload's length, into the
+    /// first bytes of `out`: how many they are. The bytes of `out` after them are not kept.
+    ///
+    /// # Errors
+    ///
+    /// `LengthOutOfRange`, with nothing written, for a payload past the protocol's `u32` length.
+    #[inline(always)]
+    pub(crate) fn write_front(
+        &self,
+        out: &mut [u8; PUT_ROOM],
+        value: &[u8],
+    ) -> Result<usize, CodecError> {
         let length = u32::try_from(value.len()).map_err(|_| CodecError::LengthOutOfRange)?;
         let head_len = usize::from(self.len);
-        let mut out = [0u8; PUT_ROOM];
-        if let (Some(to), Some(from)) = (out.get_mut(..head_len), self.bytes.get(..head_len)) {
-            to.copy_from_slice(from);
+        // All eight bytes are stored, which is one store, and the length lies over those past the
+        // head.
+        if let Some(to) = out.first_chunk_mut() {
+            *to = self.bytes;
         }
         let length_len = out
             .get_mut(head_len..)
@@ -828,12 +848,7 @@ impl PutHead {
             .map_or(0, |rest| {
                 wz_codecs::vle::encode_zint(rest, u64::from(length))
             });
-        sink.write_bytes(
-            out.get(..head_len.saturating_add(length_len))
-                .unwrap_or(&out),
-        )?;
-        sink.write_bytes(value)?;
-        Ok(())
+        Ok(head_len.saturating_add(length_len))
     }
 }
 

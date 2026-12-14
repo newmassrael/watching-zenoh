@@ -14422,10 +14422,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 Some(ask)
             };
             let priority = self.conduit_priority(send.priority);
-            let write = |sink: &mut crate::tx_buf::TxSink<'_>| head.write(sink, parts.value);
             let sent =
                 self.route()
-                    .one_step((priority, send.reliable), at_rest, as_encoder(&write));
+                    .one_step((priority, send.reliable), at_rest, (head, parts.value));
             if sent {
                 self.pushed_in_one_step(key, parts.value, priority, send.reliable);
             }

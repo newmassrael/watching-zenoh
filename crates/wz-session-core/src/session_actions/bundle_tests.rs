@@ -14625,15 +14625,13 @@ mod ring_lend {
     /// The Put of [`head`] carrying `value`, sent in one step on `reliable`'s channel.
     #[cfg(wz_rest_puts)]
     fn at_rest(group: &GroupTx<PlainRuntime>, reliable: bool, value: &[u8]) -> bool {
-        let put = head();
-        let write = |sink: &mut crate::tx_buf::TxSink<'_>| put.write(sink, value);
         group.route().one_step(
             (Priority::DEFAULT, reliable),
             Some((
                 (1024, crate::sn::mask_from_res(2)),
                 RoomWait::Drop { wait_us: 0 },
             )),
-            &write,
+            (&head(), value),
         )
     }
 
@@ -14707,6 +14705,51 @@ mod ring_lend {
         assert_eq!(frames([true; 4]), pushes, "every put in one step");
         assert_eq!(frames([true, false, false, true]), pushes);
         assert_eq!(frames([false, true, true, false]), pushes);
+    }
+
+    /// The frame a put at rest writes in its link's bytes is the Frame header of its number and
+    /// channel and the Put its head writes, at each length of the number's and of the payload
+    /// length's encoding, and a room one byte short of the frame, or of the longest front a frame
+    /// has, is refused. Turned red by a front laid at another place than the bytes before it end,
+    /// or by a frame written past its room.
+    #[cfg(wz_rest_puts)]
+    #[test]
+    fn a_frame_at_rest_is_its_header_and_the_put_at_every_length() {
+        use crate::frame_encode::{frame_flags, write_frame_head};
+        use crate::send_place::{RestFrame, REST_FRONT};
+        use crate::tx_buf::{SliceTxBuf, TxBuf, TxSink};
+        let put = head();
+        for sn in [0, 0x7F, 0x80, 0x3FFF, 0x4000, 0x0FFF_FFFF] {
+            for (reliable, len) in [
+                (true, 0),
+                (false, 8),
+                (true, 127),
+                (false, 128),
+                (true, 300),
+            ] {
+                let value = std::vec![0xA5u8; len];
+                let mut wanted = [0u8; 400];
+                let mut wanted = SliceTxBuf::new(&mut wanted);
+                let mut sink = TxSink::over(&mut wanted);
+                write_frame_head(
+                    &mut sink,
+                    crate::sn::to_wire(sn),
+                    frame_flags(reliable),
+                    None,
+                )
+                .expect("a header");
+                put.write(&mut sink, &value).expect("a put");
+                let frame = RestFrame::numbered(sn, reliable);
+                let mut room = [0xEEu8; 400];
+                assert_eq!(frame.write(&mut room, (&put, &value)), Ok(wanted.len()));
+                assert_eq!(&room[..wanted.len()], wanted.as_slice(), "{sn:#x}, {len}");
+                let least = wanted.len().max(REST_FRONT);
+                for (room_len, fits) in [(least, true), (least - 1, false)] {
+                    let written = frame.write(&mut room[..room_len], (&put, &value));
+                    assert_eq!(written.is_ok(), fits, "{sn:#x}, {len}, in {room_len}");
+                }
+            }
+        }
     }
 
     /// A put that finds its link without room, its conduit held, or its frame past the link's
