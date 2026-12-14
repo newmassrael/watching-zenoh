@@ -1,8 +1,0 @@
-summary = '''
-A get addressed to one node no link reaches may fall back to the groups holding it and take every
-member's answers (get-to-peer): ZEXT_GET_FALLBACK_GROUP_EVERY_MEMBER asks each joined group whose
-members include the destination, as ZEXT_GET_FALLBACK_GROUP does, and takes the replies and the
-final of every member of those groups, not the destination's alone. A link that reaches the
-destination is asked instead, and a session that joins no group refuses it.
-'''
-change = "addition"

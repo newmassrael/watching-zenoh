@@ -11779,6 +11779,21 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5911": {
+      "decision_summary": "A link report now tells each entry its operation's code and why its send ended (no peer, aborted when the link ended within the call or a client's get), notes a group once for each member, and lets a get's group fallback take every member's answer. A send cut off by its link's end is its own outcome, and a group's members are walked by row through one non-generic body. Residue ship +1180 is the content of these report features (per-member entries, result and reason bytes, the every-member get fallback, the aborted outcome on put and get legs); nostd, pdef and api are 0.",
+      "changes_bullets": [
+        "wz-capi-pico link_report: operation code, reason byte, per-member group entries, ZEXT_GET_FALLBACK_GROUP_EVERY_MEMBER; wz-capi-coop link_report: LinkOutcome::Aborted, note_members over &dyn MemberIds, holds_member by row; wz-session-core MulticastDispatcher::member_zid_at; tests for cut-off sends, group member reports and the every-member fallback."
+      ],
+      "verification_bullets": [
+        "Lane runs on 453a73b0c3 (merge of main 04c9adea9f): wz-capi-coop link-report forms 16 pass and one-lock 8 pass; wz-capi-pico link-report 6 pass; wz-session-core session-multicast 2 pass; clippy -D warnings in coop 3 forms, pico and session-core. Size 453a73b0c3 against 04c9adea9f: nostd 0, pdef 0, api 0, ship +1180."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {

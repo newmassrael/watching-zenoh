@@ -1,9 +1,0 @@
-summary = '''
-Each entry of a link report (zext_link_outcome_t, link-report) holds result, the code the get or the
-write answers for a send that came to the entry's outcome, in a byte that was reserved: Z_OK for a
-send taken, the transport-not-available code for a link gone and for a get's send that found no
-room, the failed-send code for a write's, ZEXT_ERR_UNSUPPORTED for a send the link cannot carry out
-as stated and the generic error for every other refusal. The layout is unchanged; a library before
-it writes the byte zero.
-'''
-change = "addition"
