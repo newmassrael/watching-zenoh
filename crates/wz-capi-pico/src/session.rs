@@ -3410,19 +3410,16 @@ fn stated_dials<'v, 'a>(
     stated: impl Iterator<Item = &'a str>,
     views: &'v mut DialViews<'a>,
 ) -> (&'v [&'a str], wz_capi_coop::open_source::Counted) {
-    let mut written: usize = 0;
     let counted = wz_capi_coop::open_source::Counted::of(stated.inspect(|&text| {
-        if let Some(view) = views.get_mut(written) {
-            *view = text;
-            written = written.saturating_add(1);
-        }
+        // A dial past the region's rows has no view; the count still holds it.
+        let _ = views.push(text);
     }));
-    (views.get(..written).unwrap_or_default(), counted)
+    (views, counted)
 }
 
 #[cfg(test)]
 mod unicast_endpoint_tests {
-    use super::{stated_dials, unicast_endpoints, REGION_DIALS};
+    use super::{stated_dials, unicast_endpoints, DialViews, REGION_DIALS};
     use wz_capi_coop::open_source::EndpointTextList;
     use wz_session_core::locator_directory::LocatorText;
 
@@ -3452,7 +3449,7 @@ mod unicast_endpoint_tests {
     /// them. Turned red by a dial list of the first stated endpoint alone.
     #[test]
     fn every_stated_dial_is_dialled_in_the_order_read() {
-        let mut views = [""; REGION_DIALS];
+        let mut views = DialViews::new_static();
         let stated = ["tcp/10.0.0.3:7447", "tcp/10.0.0.2:7447"];
         let (dial, counted) = stated_dials(stated.iter().copied(), &mut views);
         assert_eq!(dial, &stated[..stated.len().min(REGION_DIALS)]);
@@ -3468,10 +3465,10 @@ mod unicast_endpoint_tests {
     /// the views do (the walk of `stated_dials` cut at the region's rows).
     #[test]
     fn the_stated_dials_past_the_regions_rows_are_left_out_of_the_views() {
-        let mut views = [""; REGION_DIALS];
         let stated: Vec<String> = (0..=REGION_DIALS)
             .map(|at| format!("udp/10.0.0.{at}:7447"))
             .collect();
+        let mut views = DialViews::new_static();
         let (dial, counted) = stated_dials(stated.iter().map(String::as_str), &mut views);
         assert_eq!(dial.len(), REGION_DIALS);
         assert_eq!(dial.first().copied(), Some("udp/10.0.0.0:7447"));
@@ -3500,16 +3497,13 @@ mod unicast_endpoint_tests {
 /// region the build lays out when it is compiled holds a text row for, so a session of the
 /// region's shape that dials fewer leaves rows unwritten and one that dials more is refused at its
 /// open by that limit.
-const REGION_DIALS: usize = dial_rows(core::marker::PhantomData::<DialViews<'static>>);
+const REGION_DIALS: usize = wz_session_core::caps::MAX_STATIC_CONNECT;
 
-/// The views of the endpoints a session dials, as the open reads them: one for each endpoint the
-/// build dials at most.
-type DialViews<'a> = [&'a str; wz_session_core::caps::MAX_STATIC_CONNECT];
-
-/// The rows an array holds, read off its type.
-const fn dial_rows<T, const N: usize>(_: core::marker::PhantomData<[T; N]>) -> usize {
-    N
-}
+/// The views of the endpoints a session dials, as the open reads them: room for each endpoint the
+/// build dials at most, and only the rows read written, as a table of views made whole is a store
+/// a row in the open.
+type DialViews<'a> =
+    wz_session_core::bounded::BoundedVec<&'a str, REGION_DIALS, wz_session_core::bounded::Static>;
 
 /// The shape of the dial role's session: one that dials at most the endpoints its region holds
 /// (`REGION_DIALS`), advertising the preset's batch and admitting no face besides its dial,
@@ -5161,7 +5155,7 @@ unsafe fn place_session(
     // `// First, try to open the optional listen locator.`).
     // The endpoints the config states to dial, read once: the views the engine writes into its
     // rows, as many as the region holds, and the count of every one.
-    let mut dial_views: DialViews<'_> = [""; REGION_DIALS];
+    let mut dial_views: DialViews<'_> = DialViews::new_static();
     let (stated_views, stated_count) = stated_dials(dialled_endpoints(stated), &mut dial_views);
     let dials_stated = stated_count.count != 0;
     #[cfg(feature = "admin-space")]
