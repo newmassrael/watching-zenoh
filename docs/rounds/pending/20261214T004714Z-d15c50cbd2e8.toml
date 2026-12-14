@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Build as many size libraries at once on Windows as their measured memory allows.
+'''
+changes = '''
+- fix(windows): Count a library's build at the memory one was read to hold.
+'''
+verification = '''
+- packager and runner selftests green, red with the old figure or without the measuring call; 14 gates green; no image input.
+'''
+carry = '''
+- The x64 table is running with it; the per-build figure it reads replaces the one taken from earlier logs.
+'''

@@ -608,8 +608,9 @@ network = "allow"
 keep = false
 
 # The rest of a width's rows: the like-for-like library and each door and behaviour over it, about a
-# hundred libraries, each one rustc of about 1 GB, so the memory asked is what decides how many are
-# built at once. Below the floor it would build fewer than seven at a time.
+# hundred libraries, each build counted at the most memory one was read to hold
+# (pico_windows_package.py, LIBRARY_BUILD_MB), so the memory asked is what decides how many are built at
+# once: four with what it wants, one at the floor.
 [commands.pico-size-features-windows]
 platform = "windows"
 run = "python -I scripts/lib/pico_upstream_windows_run.py --run-size-features build/pico-size-features-windows"
