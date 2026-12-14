@@ -544,3 +544,205 @@ mod peer_loss {
         }
     }
 }
+
+/// A write a callback makes while another thread's close of its session waits for that callback's
+/// return: the close has begun, the session is not closed yet, and its link is still up.
+#[cfg(all(feature = "link-tcp", feature = "multi-thread"))]
+mod closing {
+    use std::ffi::{c_void, CString};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use wz_capi_pico::{
+        z_bytes_copy_from_str, z_bytes_move, z_close, z_closure_sample, z_closure_sample_move,
+        z_config_default, z_config_loan_mut, z_config_move, z_declare_publisher,
+        z_declare_subscriber, z_loaned_sample_t, z_open, z_owned_config_t, z_owned_publisher_t,
+        z_owned_session_t, z_owned_subscriber_t, z_publisher_drop, z_publisher_loan,
+        z_publisher_move, z_publisher_put, z_put, z_session_drop, z_session_loan,
+        z_session_loan_mut, z_session_move, z_subscriber_drop, z_subscriber_move,
+        z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert,
+        Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
+    };
+    use wz_host_test_support::free_port;
+
+    use super::{SESSION_CLOSED, TRANSPORT_NOT_AVAILABLE};
+
+    /// How long the callback waits for the close to begin, and for a write to be refused.
+    const WITHIN: Duration = Duration::from_secs(10);
+
+    /// What the dialler's subscriber shares with the test.
+    #[derive(Default)]
+    struct Shared {
+        /// The dialler's loaned session and its publisher, as the C program's pointers.
+        session: AtomicUsize,
+        publisher: AtomicUsize,
+        /// The first sample's call has begun, and the close is about to.
+        entered: AtomicBool,
+        closing: AtomicBool,
+        /// Whether a call already wrote, so later samples write nothing.
+        written: AtomicBool,
+        /// The codes of the session's put and the publisher's put the call made.
+        codes: Mutex<Option<(i8, i8)>>,
+    }
+
+    unsafe fn open_role(port: u16, key: u8) -> z_owned_session_t {
+        let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+        let mut cfg: z_owned_config_t = std::mem::zeroed();
+        assert_eq!(z_config_default(&mut cfg), Z_OK);
+        assert_eq!(
+            zp_config_insert(z_config_loan_mut(&mut cfg), key, endpoint.as_ptr()),
+            Z_OK
+        );
+        let mut session: z_owned_session_t = std::mem::zeroed();
+        assert_eq!(
+            z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
+            Z_OK
+        );
+        session
+    }
+
+    unsafe fn put_on(session: *const wz_capi_pico::z_loaned_session_t, key: &std::ffi::CStr) -> i8 {
+        let mut ke: z_view_keyexpr_t = std::mem::zeroed();
+        assert_eq!(z_view_keyexpr_from_str(&mut ke, key.as_ptr()), Z_OK);
+        let mut bytes = std::mem::zeroed();
+        assert_eq!(z_bytes_copy_from_str(&mut bytes, c"w".as_ptr()), Z_OK);
+        z_put(
+            session,
+            z_view_keyexpr_loan(&ke),
+            z_bytes_move(&mut bytes),
+            std::ptr::null(),
+        )
+    }
+
+    /// The first sample's call waits until the close is about to begin on another thread, puts
+    /// until a put is refused or the wait is spent, then puts through the publisher once.
+    unsafe extern "C" fn on_sample(_sample: *const z_loaned_sample_t, ctx: *mut c_void) {
+        let shared = &*(ctx as *const Shared);
+        if shared.written.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        shared.entered.store(true, Ordering::SeqCst);
+        let deadline = Instant::now() + WITHIN;
+        while !shared.closing.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        let session = shared.session.load(Ordering::SeqCst) as *const _;
+        let mut put = put_on(session, c"closing/w");
+        while put == Z_OK && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+            put = put_on(session, c"closing/w");
+        }
+        let publisher = shared.publisher.load(Ordering::SeqCst) as *const _;
+        let mut bytes = std::mem::zeroed();
+        assert_eq!(z_bytes_copy_from_str(&mut bytes, c"p".as_ptr()), Z_OK);
+        let published = z_publisher_put(publisher, z_bytes_move(&mut bytes), std::ptr::null());
+        *shared.codes.lock().unwrap() = Some((put, published));
+    }
+
+    unsafe extern "C" fn on_drop(ctx: *mut c_void) {
+        drop(Arc::from_raw(ctx as *const Shared));
+    }
+
+    /// A session's put and a publisher's put made once the session's close has begun are refused
+    /// as on the closed session, no transport and the closed session, though the close still waits
+    /// for the read task, whose callback makes them, before it marks the session closed. The
+    /// CONTROL is the session's put before the close, sent. Turned red by a write that reads not
+    /// the close's mark (`Session::put_on_links`), which a callback's put still sends on the link
+    /// the close has not ended.
+    #[test]
+    fn a_write_made_once_the_close_has_begun_is_refused_as_on_a_closed_session() {
+        let _program = crate::programs::admit();
+        // SAFETY: each call is handed what the C API asks of it, as a C program hands it; the
+        // closing thread is joined before the sessions drop.
+        unsafe {
+            let port = free_port();
+            let mut listener = open_role(port, Z_CONFIG_LISTEN_KEY);
+            let mut dialler = open_role(port, Z_CONFIG_CONNECT_KEY);
+            let shared = Arc::new(Shared::default());
+            shared
+                .session
+                .store(z_session_loan(&dialler) as usize, Ordering::SeqCst);
+
+            let mut ke: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(
+                z_view_keyexpr_from_str(&mut ke, c"closing/p".as_ptr()),
+                Z_OK
+            );
+            let mut publisher: z_owned_publisher_t = std::mem::zeroed();
+            assert_eq!(
+                z_declare_publisher(
+                    z_session_loan(&dialler),
+                    &mut publisher,
+                    z_view_keyexpr_loan(&ke),
+                    std::ptr::null(),
+                ),
+                Z_OK
+            );
+            shared
+                .publisher
+                .store(z_publisher_loan(&publisher) as usize, Ordering::SeqCst);
+
+            let mut closure = std::mem::zeroed();
+            assert_eq!(
+                z_closure_sample(
+                    &mut closure,
+                    Some(on_sample),
+                    Some(on_drop),
+                    Arc::into_raw(shared.clone()) as *mut c_void
+                ),
+                Z_OK
+            );
+            assert_eq!(
+                z_view_keyexpr_from_str(&mut ke, c"closing/a".as_ptr()),
+                Z_OK
+            );
+            let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
+            assert_eq!(
+                z_declare_subscriber(
+                    z_session_loan(&dialler),
+                    &mut subscriber,
+                    z_view_keyexpr_loan(&ke),
+                    z_closure_sample_move(&mut closure),
+                    std::ptr::null(),
+                ),
+                Z_OK
+            );
+            assert_eq!(
+                put_on(z_session_loan(&dialler), c"closing/w"),
+                Z_OK,
+                "CONTROL: a put before the close"
+            );
+
+            let deadline = Instant::now() + WITHIN;
+            while !shared.entered.load(Ordering::SeqCst) {
+                assert!(
+                    Instant::now() < deadline,
+                    "the dialler's callback was not called"
+                );
+                let _ = put_on(z_session_loan(&listener), c"closing/a");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let dialler_at = z_session_loan_mut(&mut dialler) as usize;
+            let closer = {
+                let shared = shared.clone();
+                std::thread::spawn(move || {
+                    shared.closing.store(true, Ordering::SeqCst);
+                    z_close(dialler_at as *mut _, std::ptr::null())
+                })
+            };
+            assert_eq!(closer.join().expect("the close returned"), Z_OK);
+            assert_eq!(
+                *shared.codes.lock().unwrap(),
+                Some((TRANSPORT_NOT_AVAILABLE, SESSION_CLOSED)),
+                "the session's put and the publisher's put once the close began"
+            );
+
+            z_subscriber_drop(z_subscriber_move(&mut subscriber));
+            z_publisher_drop(z_publisher_move(&mut publisher));
+            z_session_drop(z_session_move(&mut dialler));
+            z_close(z_session_loan_mut(&mut listener), std::ptr::null());
+            z_session_drop(z_session_move(&mut listener));
+        }
+    }
+}
