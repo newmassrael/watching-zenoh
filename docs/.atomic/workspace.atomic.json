@@ -11704,6 +11704,21 @@
       "carry_forward_bullets": [
         "Deterministic link (two builds in different target directories byte-identical) is not in this item: it needs two full links per arm and an audit of the PDB GUID and the C objects' paths."
       ]
+    },
+    "Round 5906": {
+      "decision_summary": "The vacated-entities test asks the zext write doors only where a build has them, so a build without publication-options or publish-retry builds its tests without an unused mutation.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/vacated_entities.rs: the base doors and the zext doors are chained, the zext ones under their features."
+      ],
+      "verification_bullets": [
+        "Size against bfdc490f84: nostd 0, pdef 0, api 0, ship 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
