@@ -1,8 +1,0 @@
-summary = '''
-The name of each thread the library starts for a session's task (zext_task_attributes_t's name,
-appended, and ZEXT_TASK_NAME_BYTES, read by zext_session_task_set_attributes in a build with
-task-attributes): copied by the door, at most 15 bytes of printable ASCII and a NUL, empty for the
-library's own; shown where the host names a thread and left out elsewhere, never refused. A
-program built before it sizes the struct short of the name and states none.
-'''
-change = "addition"

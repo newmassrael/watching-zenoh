@@ -1,9 +1,0 @@
-summary = '''
-A path's dispatch lane bounded by events and callbacks besides bytes, and a stated answer to a full
-lane (zext_path_tasks_t's dispatch_events, dispatch_callbacks and dispatch_overload, appended):
-ZEXT_DISPATCH_OVERLOAD_BLOCK, the default, holds the sample and the path's read waits, as before;
-REJECT refuses it and KEEP_LATEST takes the newest queued sample out for it, each lost sample
-counted and the read never waiting. The losses are read through the link facts door
-(dispatch_lost appended to zext_link_facts_t and zext_session_links_t).
-'''
-change = "addition"
