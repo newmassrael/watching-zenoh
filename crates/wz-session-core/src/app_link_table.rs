@@ -3042,6 +3042,25 @@ mod tests {
         assert!(table.wait_link(link, room, Some(&waker)), "room again");
     }
 
+    /// An open link owes the program what it holds, which no later call of the program's
+    /// announces; a link that holds nothing, one the program closed and a handle that names no
+    /// link owe nothing. Turned red by a check that leaves out the link's state or its remainder.
+    #[test]
+    fn an_open_link_that_holds_bytes_owes_the_program_and_no_other_does() {
+        let mut table = AppLinkTable::new();
+        assert!(!table.owes_program(0), "0 names no link");
+        let link = open_stream(&mut table);
+        assert!(!table.owes_program(link), "nothing held");
+        table
+            .hold_remainder(link, b"held")
+            .expect("an open link holds a remainder");
+        assert!(table.owes_program(link));
+        let _ = table.event(link, ProgramEvent::Closed).expect("open");
+        assert_ne!(table.state(link), Some(AppLinkState::Open));
+        assert!(!table.owes_program(link), "a link the program closed");
+        assert!(!table.owes_program(link.wrapping_add(1)), "no such link");
+    }
+
     /// The bytes `handle` holds for the program, in order.
     fn held(table: &AppLinkTable, handle: LinkHandle) -> Vec<u8> {
         table
