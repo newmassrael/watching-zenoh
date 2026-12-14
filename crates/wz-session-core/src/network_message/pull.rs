@@ -176,7 +176,11 @@ fn lend_view<'f, V: LentView<'f>, E: EachRecord<'f>>(
             each.refuse_record(view.walked());
             return Ok(());
         }
-        each.take_record(view.walked())
+        if V::HANDED_IN_PLACE {
+            each.take_record(view.walked())
+        } else {
+            each.take_record_apart(view.walked())
+        }
     })
 }
 
@@ -189,6 +193,10 @@ fn lend_view<'f, V: LentView<'f>, E: EachRecord<'f>>(
     feature = "rx-control"
 ))]
 trait LentView<'f>: Sized {
+    /// Whether the body that reads one holds what the consumer does of it, rather than call the
+    /// one body every kind is handed through ([`EachRecord::take_record_apart`]).
+    const HANDED_IN_PLACE: bool = false;
+
     /// Read one at `cursor`, judge it by the owned rule, `rules` being the link's, and answer what
     /// `hand` does of it, which is not called of a record that does not decode or is refused.
     fn lend(
@@ -327,6 +335,10 @@ impl<'f> LentView<'f> for wz_codecs::response_final::ResponseFinalView<'f> {
 
 #[cfg(all(feature = "codec-declare", feature = "rx-control"))]
 impl<'f> LentView<'f> for wz_codecs::declare::DeclareView<'f> {
+    // A peer's declarations come in runs of small records, each of which the hand-over would cost a
+    // call and a second look at its kind.
+    const HANDED_IN_PLACE: bool = true;
+
     fn lend(
         rules: crate::ext_admit::ChainRules,
         cursor: &mut SceCursor<'f>,

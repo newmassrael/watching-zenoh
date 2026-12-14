@@ -2411,6 +2411,24 @@ pub(crate) trait EachRecord<'f> {
         one: WalkedRecord<'_, 'f>,
     ) -> Result<(), crate::parse_error::InboundParseError>;
 
+    /// [`Self::take_record`] in a body of its own, the one every kind of record whose read does not
+    /// hold it is handed through (`pull::LentView::HANDED_IN_PLACE`): what a consumer does of a
+    /// record is larger than the read of one, so a read that holds it is a copy of it.
+    #[cfg(any(
+        all(feature = "codec-push", feature = "rx-push"),
+        feature = "codec-request",
+        all(feature = "codec-response", feature = "rx-response"),
+        all(feature = "codec-response-final", feature = "rx-response"),
+        feature = "rx-control"
+    ))]
+    #[inline(never)]
+    fn take_record_apart(
+        &mut self,
+        one: WalkedRecord<'_, 'f>,
+    ) -> Result<(), crate::parse_error::InboundParseError> {
+        self.take_record(one)
+    }
+
     /// Whether the consumer takes the record at the walk's front, which follows one the walk read
     /// before it or not (`follows`), a Request or not (`request`): one it does not take stays unread where it lies, for
     /// a later walk of the same bytes. Asked before the record is read, of each that follows
