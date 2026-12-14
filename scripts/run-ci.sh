@@ -5367,6 +5367,9 @@ layer_c0_test_discipline() {
     # and tools it looks for held to the ones bx.toml installs. Its verdict of the library needs that
     # host; what this leg reads is text, so a commit that moves a pin or a tool is judged here.
     _runci_leg pico_upstream_windows_run.selftest -- python3 scripts/lib/pico_upstream_windows_run.py --selftest
+    # The named tests of one crate on a Windows machine (bx.toml [commands.windows-crate-test]): what it
+    # is asked by, each refusal, and what counts as a test that ran, on runs the leg hands it.
+    _runci_leg windows_crate_test.selftest -- python3 scripts/lib/windows_crate_test.py --selftest
     # Wald's sequential test on failure rates, which that runner judges a scenario its host is declared
     # not to carry with: its bounds, its steps and its refusals on synthetic samples.
     _runci_leg sequential_rates.selftest -- python3 scripts/lib/sequential_rates.py --selftest

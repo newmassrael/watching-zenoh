@@ -149,6 +149,11 @@ host-multicast = ["alloc", "dep:wz-dgram-dest"]
 # its joined socket is handed, as zenoh-pico's link does, which is all a build that holds one
 # group needs, and its links say they tell no groups apart, so two groups on one port are refused.
 group-destinations = ["host-multicast"]
+# An interface named by an address it holds: a group link's `#iface=<address>`, a scouting window's,
+# and the interface a group's `#bind=` IPv6 address lies on, as zenoh reads them. Without it an
+# interface is named by its name alone, as zenoh-pico compares `iface` with the interfaces' names,
+# and no code looks an address up.
+interface-by-address = []
 # A group link's joined socket read in bursts: on Linux and Android one `recvmmsg` takes up to the
 # `GROUP_RECEIVE_BURST` limit's datagrams into the slots of the group's buffer, which the half
 # lends one a receive (`group::GROUP_RX_SLOTS`). Without it a link reads a datagram a call into

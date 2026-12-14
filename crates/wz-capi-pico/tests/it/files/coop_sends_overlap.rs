@@ -31,8 +31,15 @@
 //! link holds is known (`wz-capi-coop`,
 //! `tests::listen::a_listeners_read_steps_each_face_that_holds_input_in_its_turn`).
 //!
+//! The run is of a build with `reader-never-waits`. Its sessions put to each other past what their
+//! streams hold while each answers the other's gets, and in a build without it a read waits for
+//! room as a put does, so two of them wait for each other until the bound of the wait ends it and
+//! a put that blocks is refused (`docs/design/reader-stops-for-room.md`, section 7, clause 6;
+//! `wz-capi-coop`,
+//! `tests::ends_in_the_call::two_sessions_that_fill_each_others_stream_are_ended_by_the_bound`).
+//!
 //! ```text
-//! cargo test -p wz-capi-pico --features object-pool,shared-key-ids --test wz_capi_pico_it files::coop_sends_overlap::
+//! cargo test -p wz-capi-pico --features object-pool,reader-never-waits,shared-key-ids --test wz_capi_pico_it files::coop_sends_overlap::
 //! ```
 #![cfg(feature = "link-tcp")]
 #![cfg(all(
@@ -40,7 +47,8 @@
     feature = "peer",
     feature = "multi-thread",
     feature = "query",
-    feature = "queryable"
+    feature = "queryable",
+    feature = "reader-never-waits"
 ))]
 
 use std::ffi::{c_void, CStr, CString};

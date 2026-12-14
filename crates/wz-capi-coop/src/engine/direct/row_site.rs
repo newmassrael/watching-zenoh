@@ -11,15 +11,9 @@
 //! In every other form the place is a lock of its own, or a flag of the program's one thread: the
 //! proof says nothing, and the place's own doors ([`FaceSite`]) are reached through it as well.
 
-#[cfg(all(
-    wz_one_lock,
-    any(feature = "queryable", feature = "group", wz_joins_apart)
-))]
+#[cfg(all(wz_one_lock, any(wz_owes_answers, feature = "group", wz_joins_apart)))]
 use super::super::CoreGuard;
-#[cfg(all(
-    wz_send_lock,
-    any(feature = "queryable", feature = "group", wz_joins_apart)
-))]
+#[cfg(all(wz_send_lock, any(wz_owes_answers, feature = "group", wz_joins_apart)))]
 use super::super::SendHeld;
 use super::*;
 
@@ -134,7 +128,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
     /// # Safety
     ///
     /// As [`FaceSite::hold_send`].
-    #[cfg(any(feature = "queryable", feature = "group"))]
+    #[cfg(any(wz_owes_answers, feature = "group"))]
     #[inline(always)]
     pub(super) unsafe fn hold_send_under<'h>(
         &'h self,
@@ -196,14 +190,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> cor
 /// of the session held: the session's send lock where the faces share one (`wz_send_lock`), the
 /// session's lock where it keeps every place (`wz_one_lock`), nothing elsewhere. Let go of after
 /// the place.
-#[cfg(any(feature = "queryable", feature = "group", wz_joins_apart))]
+#[cfg(any(wz_owes_answers, feature = "group", wz_joins_apart))]
 pub(in crate::engine) struct PlaceTurn<
     's,
     L: CoopLinks + 'static,
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
 > {
-    #[cfg_attr(not(any(feature = "queryable", feature = "group")), allow(dead_code))]
+    #[cfg_attr(not(any(wz_owes_answers, feature = "group")), allow(dead_code))]
     engine: &'s Session<L, C, Abi>,
     #[cfg(wz_send_lock)]
     _send: Option<SendHeld<'s>>,
@@ -215,7 +209,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     Session<L, C, Abi>
 {
     /// Take what a face's send place is taken after, to send through it ([`PlaceTurn`]).
-    #[cfg(any(feature = "queryable", feature = "group"))]
+    #[cfg(any(wz_owes_answers, feature = "group"))]
     pub(in crate::engine) fn place_turn(&self) -> PlaceTurn<'_, L, C, Abi> {
         self.turn_of(
             #[cfg(wz_send_lock)]
@@ -235,7 +229,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )
     }
 
-    #[cfg(any(feature = "queryable", feature = "group", wz_joins_apart))]
+    #[cfg(any(wz_owes_answers, feature = "group", wz_joins_apart))]
     fn turn_of<'s>(
         &'s self,
         #[cfg(wz_send_lock)] send: Option<SendHeld<'s>>,
@@ -252,7 +246,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
-#[cfg(any(feature = "queryable", feature = "group", wz_joins_apart))]
+#[cfg(any(wz_owes_answers, feature = "group", wz_joins_apart))]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     PlaceTurn<'_, L, C, Abi>
 {
@@ -268,7 +262,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// What the place is taken with, and the session as a holder of the place reaches it.
-    #[cfg(any(feature = "queryable", feature = "group"))]
+    #[cfg(any(wz_owes_answers, feature = "group"))]
     pub(in crate::engine) fn split(&mut self) -> (PlaceKey<'_>, PlaceSession<'_, L, C, Abi>) {
         (
             PlaceKey(PhantomData),
@@ -283,7 +277,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
 /// The session as a holder of a face's send place reaches it ([`PlaceTurn::split`]): through a
 /// take of its lock, or, in the one-lock form, through the hold the turn took before the place.
-#[cfg(any(feature = "queryable", feature = "group"))]
+#[cfg(any(wz_owes_answers, feature = "group"))]
 pub(in crate::engine) struct PlaceSession<
     't,
     L: CoopLinks + 'static,
@@ -295,12 +289,12 @@ pub(in crate::engine) struct PlaceSession<
     core: &'t mut Confined<EngineState<L, C, Abi>>,
 }
 
-#[cfg(any(feature = "queryable", feature = "group"))]
+#[cfg(any(wz_owes_answers, feature = "group"))]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     PlaceSession<'_, L, C, Abi>
 {
     /// `f` on the session's state, read as [`Session::live`] lends it.
-    #[cfg(feature = "queryable")]
+    #[cfg(wz_owes_answers)]
     pub(in crate::engine) fn read<U>(
         &self,
         f: impl FnOnce(&EngineState<L, C, Abi>) -> U,

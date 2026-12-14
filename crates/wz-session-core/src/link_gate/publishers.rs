@@ -3,8 +3,8 @@
 
 //! The publishers of a session gated on each link by their history: the sending end of
 //! [`super::LinkGates`]. A gated publisher sends none of its puts on a link that came up until the
-//! history queryable it names has answered the node at the link's far end, or the publisher's wait
-//! has passed since the link came up.
+//! history queryable it names has answered a query that came over it, or the publisher's wait has
+//! passed since the link came up.
 //!
 //! The gates lie in a table of their own beside the write filters' ([`PublisherGates`]), one row
 //! for each gated publisher, named by its filter's handle: a filter's row and the plan its bare
@@ -13,18 +13,21 @@
 //! is as wide as the links that come up within one wait. A put reads its publisher's row once, as
 //! it is decided ([`GatedBy`]), and every face it walks after by that reading.
 //!
-//! A link that comes up closes the gate of its node in every row. A callback of a row's history
+//! A link that comes up closes its own gate in every row and no other: a second link to a node the
+//! session reaches already takes nothing until its history is in, and the first, which that node
+//! has read its history over, takes each put all the while. Stopping the first too would lose what
+//! it carries to a subscriber that asks no history again, a stock one among them, for nothing the
+//! order of the second needs. A callback of a row's history
 //! queryable for a query that came over a link whose gate is closed closes it anew for as long as
 //! the callback runs, so the deadline cannot open it while the answer is written and a put the
 //! callback makes is kept off the link, and opens it as the callback returns. A link that goes
-//! down, the last to its node, lets go of its node's gates. Which queryable a callback runs for and
-//! which link a query came over are the driver's to say.
+//! down lets go of its gates. Which queryable a callback runs for and which link a query came over
+//! are the driver's to say, which numbers the links.
 
 use core::num::NonZeroU32;
 
-use super::{Admission, GatePeer, GateTicket, LinkGates};
+use super::{key_of_link, Admission, GateKey, GateTicket, LinkGates};
 use crate::session_tables::WriteFilterHandle;
-use crate::session_zid::SessionZid;
 use crate::wire_id::EntityId;
 
 /// The milliseconds of the session's clock reading `now_us`, the time a gate is kept in.
@@ -76,7 +79,7 @@ pub struct GatedBy {
 #[derive(Clone, Copy, Debug)]
 pub struct HistoryHold {
     filter: WriteFilterHandle,
-    peer: GatePeer,
+    key: GateKey,
     ticket: GateTicket,
 }
 
@@ -144,45 +147,45 @@ impl<const PUBLISHERS: usize, const LINKS: usize> PublisherGates<PUBLISHERS, LIN
         })
     }
 
-    /// Whether a put that read `gate` goes on a face whose link reaches `peer`: always for a put
-    /// no gate holds, a publisher no row gates any more, and a face whose node is not named; never
-    /// on a link whose gate was closed when the put was decided.
-    pub fn passes(&self, gate: Option<GatedBy>, peer: Option<&SessionZid>) -> bool {
-        let (Some(gate), Some(peer)) = (gate, peer) else {
+    /// Whether a put that read `gate` goes on a face whose link is `link`: always for a put no
+    /// gate holds, a publisher no row gates any more, and a face with no link named; never on a
+    /// link whose gate was closed when the put was decided.
+    pub fn passes(&self, gate: Option<GatedBy>, link: Option<u64>) -> bool {
+        let (Some(gate), Some(link)) = (gate, link) else {
             return true;
         };
         self.row(gate.filter).is_none_or(|row| {
-            row.gates.admission(&peer.to_padded(), gate.now_ms) != Admission::Closed
+            row.gates.admission(&key_of_link(link), gate.now_ms) != Admission::Closed
         })
     }
 
-    /// A link to `peer` came up at `now_us`: every publisher's gate of it closes until the
+    /// The link `link` came up at `now_us`: every publisher's gate of it closes until the
     /// publisher's wait has passed. A row that holds no place for it leaves the link open.
-    pub fn link_up(&mut self, peer: &SessionZid, now_us: u64) {
-        let (peer, now_ms) = (peer.to_padded(), ms(now_us));
+    pub fn link_up(&mut self, link: u64, now_us: u64) {
+        let (key, now_ms) = (key_of_link(link), ms(now_us));
         for row in self.rows.iter_mut().flatten() {
             row.gates.retain_closed(now_ms);
             let until = now_ms.saturating_add(u64::from(row.wait_ms.get()));
-            let _ = row.gates.close(peer, until);
+            let _ = row.gates.close(key, until);
         }
     }
 
-    /// The last link to `peer` went: no gate names it, and the next link to it is closed anew.
-    pub fn link_down(&mut self, peer: &SessionZid) {
-        let peer = peer.to_padded();
+    /// The link `link` went: no gate names it.
+    pub fn link_down(&mut self, link: u64) {
+        let key = key_of_link(link);
         for row in self.rows.iter_mut().flatten() {
-            row.gates.forget(&peer);
+            row.gates.forget(&key);
         }
     }
 
-    /// A callback of the queryable `cache` begins at `now_us` for a query that came over a link
-    /// to `peer`: where it is a gated publisher's history and that link's gate is closed, the gate
+    /// A callback of the queryable `cache` begins at `now_us` for a query that came over the
+    /// link `link`: where it is a gated publisher's history and that link's gate is closed, the gate
     /// is closed anew until the publisher's wait has passed from now, and what opens it is
     /// answered. `None` for any other queryable and any other link.
     pub fn history_began(
         &mut self,
         cache: EntityId,
-        peer: &SessionZid,
+        link: u64,
         now_us: u64,
     ) -> Option<HistoryHold> {
         let row = self
@@ -190,28 +193,28 @@ impl<const PUBLISHERS: usize, const LINKS: usize> PublisherGates<PUBLISHERS, LIN
             .iter_mut()
             .flatten()
             .find(|row| row.cache == Some(cache))?;
-        let (peer, now_ms) = (peer.to_padded(), ms(now_us));
-        if row.gates.admission(&peer, now_ms) != Admission::Closed {
+        let (key, now_ms) = (key_of_link(link), ms(now_us));
+        if row.gates.admission(&key, now_ms) != Admission::Closed {
             return None;
         }
         let until = now_ms.saturating_add(u64::from(row.wait_ms.get()));
-        let ticket = row.gates.close(peer, until).ok()?;
+        let ticket = row.gates.close(key, until).ok()?;
         Some(HistoryHold {
             filter: row.filter,
-            peer,
+            key,
             ticket,
         })
     }
 
-    /// The callback `hold` was taken for returned: its link's gate opens, unless the link went or
-    /// came up again since, and its row is let go of. Whether it opened.
+    /// The callback `hold` was taken for returned: its link's gate opens, unless the link went
+    /// since, and its row is let go of. Whether it opened.
     pub fn history_returned(&mut self, hold: HistoryHold) -> bool {
         let Some(row) = self.row_mut(hold.filter) else {
             return false;
         };
         let opened = row.gates.open(hold.ticket);
         if opened {
-            row.gates.forget(&hold.peer);
+            row.gates.forget(&hold.key);
         }
         opened
     }
@@ -258,10 +261,6 @@ mod tests {
         gates.gated_by(Some(filter(1)), || us)
     }
 
-    fn node(byte: u8) -> SessionZid {
-        SessionZid::new(&[byte]).expect("a zid")
-    }
-
     /// A publisher is gated once, by a queryable no other publisher names, and one past the table
     /// is refused. Turned red by `PublisherGates::gate` that takes a second row for a filter or a
     /// queryable already named.
@@ -286,79 +285,111 @@ mod tests {
     #[test]
     fn a_link_that_comes_up_is_closed_to_the_gated_publisher_until_its_history_or_deadline() {
         let mut gates = Gates::new();
-        gates.link_up(&node(9), 0);
+        gates.link_up(9, 0);
         gates.gate(filter(1), 10, WAIT).unwrap();
-        let (a, b) = (node(1), node(2));
-        gates.link_up(&a, 1_000_000);
-        gates.link_up(&b, 1_000_000);
-        assert!(!gates.passes(read(&gates, 1_000_000), Some(&a)));
-        assert!(!gates.passes(read(&gates, 1_000_000), Some(&b)));
+        let (a, b) = (1, 2);
+        gates.link_up(a, 1_000_000);
+        gates.link_up(b, 1_000_000);
+        assert!(!gates.passes(read(&gates, 1_000_000), Some(a)));
+        assert!(!gates.passes(read(&gates, 1_000_000), Some(b)));
         assert!(
-            gates.passes(read(&gates, 1_000_000), Some(&node(9))),
+            gates.passes(read(&gates, 1_000_000), Some(9)),
             "a link that stood"
         );
         assert!(
             gates.passes(read(&gates, 1_000_000), None),
-            "a face with no node"
+            "a face with no link named"
         );
         assert_eq!(gates.gated_by(Some(filter(2)), || unreachable!()), None);
-        assert!(gates.passes(None, Some(&a)), "a put no gate holds");
+        assert!(gates.passes(None, Some(a)), "a put no gate holds");
         let hold = gates
-            .history_began(10, &a, 1_010_000)
+            .history_began(10, a, 1_010_000)
             .expect("a's gate is closed");
         assert!(
-            !gates.passes(read(&gates, 1_020_000), Some(&a)),
+            !gates.passes(read(&gates, 1_020_000), Some(a)),
             "held while the callback runs"
         );
         assert!(gates.history_returned(hold));
         assert!(
-            gates.passes(read(&gates, 1_020_000), Some(&a)),
+            gates.passes(read(&gates, 1_020_000), Some(a)),
             "opened by its history"
         );
         assert!(
-            !gates.passes(read(&gates, 1_020_000), Some(&b)),
+            !gates.passes(read(&gates, 1_020_000), Some(b)),
             "the other link waits"
         );
         assert!(
-            gates.passes(read(&gates, 1_050_000), Some(&b)),
+            gates.passes(read(&gates, 1_050_000), Some(b)),
             "its deadline opens it"
         );
         assert!(
-            gates.history_began(10, &a, 1_030_000).is_none(),
+            gates.history_began(10, a, 1_030_000).is_none(),
             "an open gate is held by no callback"
         );
         assert!(
-            gates.history_began(11, &b, 1_030_000).is_none(),
+            gates.history_began(11, b, 1_030_000).is_none(),
             "another queryable"
         );
     }
 
     /// A callback that runs past the deadline the link came up with keeps the gate closed, the
-    /// gate a callback of an earlier closing held is not opened by it, and a link that went is
+    /// gate a callback that began after it holds is not opened by it, and a link that went is
     /// opened by no callback. Turned red by `history_began` that keeps the first deadline, or
     /// `history_returned` that opens a gate closed again since.
     #[test]
     fn a_callback_holds_the_gate_past_the_first_deadline_and_opens_its_own_closing_alone() {
         let mut gates = Gates::new();
         gates.gate(filter(1), 10, WAIT).unwrap();
-        let a = node(1);
-        gates.link_up(&a, 0);
-        let hold = gates.history_began(10, &a, 40_000).expect("closed");
+        let a = 1;
+        gates.link_up(a, 0);
+        let hold = gates.history_began(10, a, 40_000).expect("closed");
         assert!(
-            !gates.passes(read(&gates, 60_000), Some(&a)),
+            !gates.passes(read(&gates, 60_000), Some(a)),
             "past the first deadline"
         );
-        // The link comes up again while the callback runs: its new closing is not the callback's.
-        gates.link_up(&a, 70_000);
+        // A second query of the link, answered beside the first, closes it anew: the gate is the
+        // later callback's to open.
+        let later = gates.history_began(10, a, 70_000).expect("closed still");
         assert!(!gates.history_returned(hold));
-        assert!(!gates.passes(read(&gates, 80_000), Some(&a)));
-        let hold = gates.history_began(10, &a, 80_000).expect("closed anew");
-        gates.link_down(&a);
+        assert!(!gates.passes(read(&gates, 80_000), Some(a)));
+        let hold = later;
+        gates.link_down(a);
         assert!(!gates.history_returned(hold), "a link that went");
         assert!(
-            gates.passes(read(&gates, 80_000), Some(&a)),
+            gates.passes(read(&gates, 80_000), Some(a)),
             "no gate names it"
         );
+    }
+
+    /// A link that comes up while the history of another is being answered is closed, and the
+    /// callback that returns opens its own link and leaves it closed; a link whose history was
+    /// answered is closed by no other that comes up; and one that goes takes its own gate alone.
+    /// Turned red by a `link_up`, a `history_returned` or a `link_down` that reaches the gate of
+    /// another link.
+    #[test]
+    fn a_link_that_comes_up_or_goes_moves_no_gate_of_another() {
+        let mut gates = Gates::new();
+        gates.gate(filter(1), 10, WAIT).unwrap();
+        let (a, b, c) = (1, 2, 3);
+        let open =
+            |gates: &Gates, us| [a, b, c].map(|link| gates.passes(read(gates, us), Some(link)));
+        gates.link_up(a, 0);
+        let hold = gates.history_began(10, a, 1_000).expect("closed");
+        gates.link_up(b, 2_000);
+        assert_eq!(open(&gates, 2_000), [false, false, true], "c is not up yet");
+        assert!(gates.history_returned(hold));
+        assert_eq!(
+            open(&gates, 3_000),
+            [true, false, true],
+            "a's history alone is in"
+        );
+        gates.link_up(c, 4_000);
+        assert_eq!(open(&gates, 4_000), [true, false, false], "a stays open");
+        gates.link_down(b);
+        assert_eq!(open(&gates, 4_000), [true, true, false], "b took its gate");
+        let hold = gates.history_began(10, c, 5_000).expect("closed");
+        assert!(gates.history_returned(hold));
+        assert_eq!(open(&gates, 5_000), [true; 3]);
     }
 
     /// A queryable that goes leaves its publisher's gates to their deadlines, and a filter that
@@ -368,13 +399,13 @@ mod tests {
     fn a_history_that_goes_leaves_the_deadline_and_a_filter_that_goes_leaves_nothing() {
         let mut gates = Gates::new();
         gates.gate(filter(1), 10, WAIT).unwrap();
-        let a = node(1);
-        gates.link_up(&a, 0);
+        let a = 1;
+        gates.link_up(a, 0);
         gates.cache_gone(10);
-        assert!(gates.history_began(10, &a, 1_000).is_none());
-        assert!(!gates.passes(read(&gates, 1_000), Some(&a)));
-        assert!(gates.passes(read(&gates, 50_000), Some(&a)));
-        gates.link_up(&a, 60_000);
+        assert!(gates.history_began(10, a, 1_000).is_none());
+        assert!(!gates.passes(read(&gates, 1_000), Some(a)));
+        assert!(gates.passes(read(&gates, 50_000), Some(a)));
+        gates.link_up(a, 60_000);
         gates.filter_gone(filter(1));
         assert_eq!(gates.gated_by(Some(filter(1)), || unreachable!()), None);
     }

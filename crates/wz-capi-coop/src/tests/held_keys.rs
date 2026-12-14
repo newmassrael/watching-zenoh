@@ -1235,7 +1235,7 @@ fn a_filtered_request_declares_the_whole_key_and_its_filter_takes_over_the_hold(
             0,
             "the filter's row took the key step's hold"
         );
-        assert_eq!(declared.wire.names_in(key), (*id, None));
+        assert_eq!(declared.own.id, *id);
         assert_eq!(
             declared.key.own.map(|own| (own.mapping, own.prefix_len)),
             Some((*id, key.len())),
@@ -1292,7 +1292,7 @@ fn a_callers_declaration_of_the_whole_key_is_the_filtered_entitys_own() {
             vec![(id, "demo/pub/own".to_owned())],
             "nothing declared beside the caller's"
         );
-        assert_eq!(declared.wire.names_in("demo/pub/own"), (id, None));
+        assert_eq!(declared.own.id, id);
         program.release(&*engine);
         assert_eq!(
             engine.keyexpr_declarations(),

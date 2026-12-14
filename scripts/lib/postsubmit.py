@@ -124,6 +124,15 @@ after another (`schedule-ready`, which reads the sheriff's records of main's fir
 0 then); only after it says so does the workflow leave the push for a daily run at 00:00 UTC and a
 manual one. Asked in another clone it answers nothing, as those records are not the sheriff's.
 
+## What it holds
+
+A plan of a tip asks for an analysis of every lane, and an analysis holds what it read: the planner
+of a hosted run at `8e94dc5bee33`, which had no analysis kept, ended with 814 MB of its own beside
+workers of up to 450 MB each. This tool holds the rows of a plan, so it makes no analysis:
+`LaneReader` asks `lane_digest.py --keyed`, a process that ends with what it read and is held to
+that tool's budget, and keeps a line per unit. A command that names its units asks for those alone,
+and no other lane is analysed.
+
 ## Some units of the newest tip
 
 `scripts/postsubmit.sh --only <unit>[,<unit>...]` judges the units named and no other: a parted
@@ -160,6 +169,7 @@ import datetime
 import hashlib
 import json
 import re
+import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -172,6 +182,8 @@ import quarantine_gate  # noqa: E402
 import red_lanes  # noqa: E402
 
 REPO_ROOT = ledger.REPO_ROOT
+#: The tool whose process reads the lanes for this one (`LaneReader`).
+LANE_DIGEST = Path(__file__).resolve().with_name("lane_digest.py")
 #: The tips' records and the kept logs, beside the lanes' directories of the store.
 TIPS_DIR = "postsubmit"
 LOGS_DIR = "logs"
@@ -501,6 +513,60 @@ def repay_texts(lane_id: str, tip: str, good: str, landings: int, culprit: str, 
 def receipt_id(receipt: dict) -> str:
     """A receipt's name in the store: the SHA-256 of its bytes."""
     return hashlib.sha256(ledger.encode(receipt)).hexdigest()
+
+
+class LaneReader:
+    """The lane set, each lane's class and unit, and D(L, t), as `gate_ledger.LaneDigest` gives them
+    to this module, read from `lane_digest.py` in a process of its own (see "What it holds").
+    `units` are the units a command names (a unit, or a lane for every part of it): the lane set
+    is those alone, and every unit where it is None."""
+
+    def __init__(self, root: Path, units: list[str] | None = None,
+                 run: Callable[[list[str]], tuple[int, str]] | None = None) -> None:
+        self.root, self.units = root, units
+        self.run = run or self._run
+        self._digests: dict[tuple[str, str | None, str], str] = {}
+
+    @staticmethod
+    def _run(argv: list[str]) -> tuple[int, str]:
+        # Its stderr is this command's: a reader that fails, or is stopped at its budget, says why there.
+        done = subprocess.run(argv, stdout=subprocess.PIPE, text=True, check=False)
+        return done.returncode, done.stdout
+
+    def _ask(self, rev: str, decls_from: str | None, *words: str) -> str:
+        code, said = self.run([sys.executable, "-I", str(LANE_DIGEST), "--root", str(self.root), "--rev", rev,
+                               *([] if decls_from is None else ["--decls-from", decls_from]), *words])
+        if code != 0:
+            raise ledger.LedgerError(f"{LANE_DIGEST.name} could not read the lanes of {rev[:12]} "
+                                     f"(exit {code}; its lines above say why)")
+        return said
+
+    def _keep(self, rev: str, decls_from: str | None, lane_id: str, digest: object) -> str:
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ledger.LedgerError(f"{LANE_DIGEST.name} gave {lane_id} at {rev[:12]} no digest: {digest!r}")
+        self._digests[(rev, decls_from, lane_id)] = digest
+        return digest
+
+    def lanes(self, rev: str, *, decls_from: str | None = None, judged: bool = True) -> list[dict]:
+        if not judged:
+            raise ledger.LedgerError("the postsubmit tier plans no tree that is only compared")
+        out = []
+        asked = ["--keyed", *([] if self.units is None else [",".join(self.units)])]
+        # No unit is named by an empty list, where --keyed with no id is every unit.
+        for line in self._ask(rev, decls_from, *asked).splitlines() if self.units != [] else ():
+            lane = json.loads(line)
+            self._keep(rev, decls_from, lane["id"], lane.pop("digest", None))
+            out.append(lane)
+        return out
+
+    def digest(self, rev: str, lane_id: str, *, decls_from: str | None = None) -> str:
+        kept = self._digests.get((rev, decls_from, lane_id))
+        if kept is not None:
+            return kept
+        return self._keep(rev, decls_from, lane_id, self._ask(rev, decls_from, "--digest", lane_id).strip())
+
+    def reader_version(self) -> str:
+        return ledger.LaneDigest(self.root).reader_version()
 
 
 def chosen(lane_ids: list[str], only: list[str] | None) -> list[str]:
@@ -1662,6 +1728,43 @@ def selftest() -> int:
         expect("a run over every lane writes the record", code == RED and rec is not None
                and sorted(rec["lanes"]) == parts_set and rec["recorded_ns"] == 9, rec)
 
+        # Red when a plan of named units asks for every lane, when a digest the lane set gave is asked
+        # for again, when the analysis is made in this process, or when a reader that failed or was
+        # stopped at its budget reads as a lane set.
+        asked: list[list[str]] = []
+
+        def reads(argv: list[str]) -> tuple[int, str]:
+            asked.append(argv[argv.index("--rev") + 1:])
+            if "--digest" in argv:
+                return 0, "d" * 64 + "\n"
+            named = argv[argv.index("--keyed") + 1:]
+            return 0, "".join(json.dumps({**lane, "digest": provider.digest(tip, lane["id"])}) + "\n"
+                              for lane in provider.lanes(tip)
+                              if not named or lane["id"] in named[0].split(","))
+
+        reader = LaneReader(root, ["Other", "Vasan:a.x"], reads)
+        code, said = told(lambda: plan(root, reader, tip, ids, ["Other", "Vasan:a.x"]))
+        expect("a plan of named units reads those alone, once, and plans as over the whole lane set",
+               code == 1 and ids.read_text(encoding="utf-8") == "Other"
+               and asked == [[tip, "--keyed", "Other,Vasan:a.x"]], (code, said, asked))
+        asked.clear()
+        expect("a plan of the tip reads every unit", told(lambda: plan(root, LaneReader(root, None, reads), tip, None))[0] == 1
+               and asked == [[tip, "--keyed"]], asked)
+        asked.clear()
+        expect("a digest no lane set gave is asked for, with the declaration it is read by",
+               reader.digest("e" * 40, "Other", decls_from=tip) == "d" * 64
+               and asked == [["e" * 40, "--decls-from", tip, "--digest", "Other"]], asked)
+        asked.clear()
+        expect("no unit named asks nothing and is refused",
+               isinstance(told(lambda: plan(root, LaneReader(root, [], reads), tip, None, []))[0], str) and not asked, asked)
+        for answer in ((75, ""), (2, ""), (0, '{"id": "Other", "class": "D", "unit": {"name": "Other"}}\n')):
+            got, _ = told(lambda: plan(root, LaneReader(root, None, lambda argv: answer), tip, None))
+            expect(f"a reader that answers {answer} gives no plan", isinstance(got, str), got)
+        expect("no analysis is made in this process", "lane_digest" not in sys.modules)
+        flags = ("--root", "--rev", "--keyed", "--digest", "--decls-from")
+        text = LANE_DIGEST.read_text(encoding="utf-8")
+        expect("the reader is asked by the flags it has", all(f'add_argument("{flag}"' in text for flag in flags), flags)
+
     print(f"postsubmit selftest: {'OK' if not failures else 'FAILED: ' + ', '.join(failures)}")
     return 1 if failures else 0
 
@@ -1733,22 +1836,21 @@ def main() -> int:
             return ceilings(REPO_ROOT, args.head, args.log, args.write)
         if args.cmd == "schedule-ready":
             return schedule_ready(REPO_ROOT, args.head, args.count)
-        provider = ledger.LaneDigest(REPO_ROOT)
         named = getattr(args, "only", None)
         only = None if named is None else [i for i in named.split(",") if i]
+        ids = [i for i in getattr(args, "ids", "").split(",") if i]
+        provider = LaneReader(REPO_ROOT, ids if args.cmd in ("units", "record", "retry") else only)
         if args.cmd == "plan":
             return plan(REPO_ROOT, provider, args.head, args.ids_out, only)
         if args.cmd == "units":
-            for unit in units(REPO_ROOT, provider, args.head, [i for i in args.ids.split(",") if i]):
+            for unit in units(REPO_ROOT, provider, args.head, ids):
                 print(json.dumps(unit, separators=(",", ":")))
             return 0
         if args.cmd == "record":
-            ids = [i for i in args.ids.split(",") if i]
             return record(REPO_ROOT, provider, args.mode, args.head, args.results, ids, args.log,
                           args.started or ledger.now())
         if args.cmd == "retry":
-            return retry(REPO_ROOT, provider, args.head, [i for i in args.ids.split(",") if i],
-                         args.results, args.out)
+            return retry(REPO_ROOT, provider, args.head, ids, args.results, args.out)
         if args.cmd == "culprit":
             return culprit(REPO_ROOT, provider, args.lane, args.tip, args.depth, args.next_out)
         clock = Clock(ledger.today_utc, ledger.now, ledger.recorded_ns)

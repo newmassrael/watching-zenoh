@@ -6,8 +6,9 @@ share the session's send lock (`wz_send_lock`), where one lock holds the state a
 (`wz_one_lock`), and in a build of one thread with more than one face, where the other faces wait
 with it. A read that waited for room is the cycle of docs/design/reader-stops-for-room.md. This
 note is how a change of the declarations reaches each face without any take of the session, or
-its read, waiting for a link's room, in every form of the coop engine but the one of section 6,
-whose one face and one thread leave nothing behind such a wait.
+its read, waiting for a link's room, in every form of the coop engine but those of section 6: the
+build without `reader-never-waits`, whose every send waits where it is made, and the one whose one
+face and one thread leave nothing behind such a wait.
 
 ## 1. The tables keep what each face was told
 
@@ -18,8 +19,8 @@ keeps its slot past its going (`RawSlots::keep` in `slot_map.rs`): it leaves eve
 its callback is let go of as any row's, but no row takes the slot and its generation stays, so
 its told set still names the faces its retraction is owed to, and what that retraction says is
 kept beside the set. Beside them, a mark of the faces that may be owed something. Every form of
-the coop engine but that of section 6 keeps them (`CoopTables::TOLD_KEPT`); tables that keep
-none (`Untold`, zero bytes) are that form's and those of the engines outside it, the C ABI
+the coop engine but those of section 6 keeps them (`CoopTables::TOLD_KEPT`); tables that keep
+none (`Untold`, zero bytes) are those forms' and those of the engines outside it, the C ABI
 core's (`wz-capi-core`) among them.
 
 What a face is owed is read off this state, not kept as copies of messages: a declaration that
@@ -116,6 +117,7 @@ filter (an id), one `Debt` an entity; and one set of the faces that may be owed.
 | threads, one lock | `wz_one_lock` | 16 | 136 |
 | threads, plans | `wz_plans` | 16 | 136 |
 | one thread, listen | `wz_one_send_place` | 16 | 136 |
+| any form without `reader-never-waits` | `wz_told_at_once` | none | none (section 6) |
 | one thread, dial alone | `wz_told_at_once` | none | none (section 6) |
 | threads, one lock, dial alone | `wz_one_lock`, neither `listen` nor `group` | 1 | 16 |
 | threads, groups beside links | `group`, `multicast-beside-unicast` | 16 | 136 |
@@ -126,29 +128,39 @@ group) `W` is one and a row costs 16 bytes. A build that takes no face beside it
 holds that face alone, so it counts one face whatever `MAX_FACES` says, and its rows cost 16
 bytes at every bound (`a_build_that_takes_no_face_counts_its_dial_face_alone`).
 
-## 6. A session of one face and one thread
+## 6. The builds that keep nothing of it
 
-Where the build takes no face beside its dial role's and runs one thread, and joins no group,
-routes nothing and answers no Interest (`wz_told_at_once`, `build.rs`), nothing waits behind a
-change that waits for its link's room: the thread that makes it is the one that would read, and
-its one link is the one it waits on. So a change is sent where it is made and waits there, as
-zenoh-pico's send waits in its socket's write, and a link that makes no room within the wait of a
-message that may not be dropped ends (`engine/replay/at_once.rs`). What the peer of a link that
-stands was told is then every row the tables hold, and nothing of it is kept: no told set, no
-kept slot, no retraction owed, no face marked.
-A sender that may not wait for room, the session's reader and a callback on it, would wait for
-the read that makes it; a change of the declarations it makes that the link has no room for ends
-the link at once instead, its departure's cause `Resync` (`ZEXT_LINK_CAUSE_RESYNC`), and the
+Two builds keep nothing of what a face was told (`wz_told_at_once`, `build.rs`): no told set, no
+kept slot, no retraction owed, no face marked. Each change is sent where it is made, to each face
+whose link is up, and waits there for that link's room, as zenoh-pico's send waits in its socket's
+write (`engine/replay/at_once.rs`). A link that makes no room within the wait of a message that may
+not be dropped ends, so what the peer of a link that stands was told is every row the tables hold.
+
+- A build without `reader-never-waits` (`wz_in_place`), whatever its faces: its every send ends in
+  the call that makes it (docs/design/reader-stops-for-room.md, section 7). Where the faces share
+  the session's send lock, an operation waits for each link's room under that lock before it takes
+  the session's (`Session::wait_links_room`), so the take finds the room and the wait holds no
+  reader from the session; a link that wait was spent on is waited for no more. The capabilities
+  whose changes are decided by what a peer asked or by the program's own steps (`interest-answer`,
+  `app-transport`, the router's `face-send-places`) name `reader-never-waits`, so none is in it.
+- A build with it that takes no face beside its dial role's and runs one thread, and joins no group,
+  routes nothing and answers no Interest: nothing waits behind a change that waits for its link's
+  room, as the thread that makes it is the one that would read.
+
+In the second, a sender that may not wait for room, the session's reader and a callback on it, would
+wait for the read that makes it; a change of the declarations it makes that the link has no room for
+ends the link at once instead, its departure's cause `Resync` (`ZEXT_LINK_CAUSE_RESYNC`), and the
 replay of the link the session dials next, at the redial's pace, tells the peer what stands, as
 the peer forgot every declaration of the link that ended (`at_once::send`). The send reads
 which sender it is where the link has no room, from the reader's seat (one thread calls the
 session, so a reader seated is the sender or the read whose callback it is), and from the link's
 replay: while it is under way the send waits, as a turn of it that ended its link would end each
-next one too, each owing every row. Nothing of such a
-change is kept apart from the tables: keeping what each face was told is the state this form
-leaves out, measured at 10,670 bytes of the no-heap image's text.
+next one too, each owing every row. In the first, the reader waits as every sender does.
+Nothing of a change is kept apart from the tables: keeping what each face was told is the state
+these builds leave out, measured at 10,670 bytes of the no-heap image's text.
 
 A link that comes up is told the rows that stand in the order of section 1, one walk of their
-places (`SessionTables::next_declared`), and a paced replay keeps the place of the next one
-(`Replay::next`). A row or a retraction at a place the replay has not reached is left to it: the
-row is told in its turn, and a row that went before its turn is told as neither.
+places (`SessionTables::next_declared`), then the `DeclareFinal` of the initial interest where it is
+owed one, and a paced replay keeps the place of the next row (`Replay::next`). A row or a retraction
+at a place the replay has not reached is left to it: the row is told in its turn, and a row that went
+before its turn is told as neither.

@@ -58,6 +58,7 @@ use wz_ext_pubsub::advanced_subscriber::{
     HistoryConfig, HoldBack, HostError, LentCore, OnSample, PeriodicJobs, RecoveryConfig,
     SubscriberCore, SubscriberDetection,
 };
+use wz_session_core::bounded::{left_empty, ZeroOption};
 use wz_session_core::link_restriction::{LinkRestriction, RowLinks};
 use wz_session_core::WhatAmI;
 
@@ -72,7 +73,8 @@ use crate::pubsub::{
     z_owned_subscriber_t, CClosure,
 };
 use crate::result::{
-    ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
+    ZResult, Z_EINVAL, Z_ERR_ENTITY_UNKNOWN, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
+    Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
 use crate::session::{engine_held, session_handle, z_loaned_session_t, EngineHold};
 use crate::write_filter::PicoSession;
@@ -592,30 +594,45 @@ pub(crate) unsafe fn declare_advanced_in(
     storage: Option<crate::history_storage::HistoryStorage>,
 ) -> Result<*mut AdvPubState, ZResult> {
     let mut adv_keyexpr = crate::advanced_block::AdvKey::new();
-    let (publisher, block, cache) = Block::begin(
-        session,
-        keyexpr,
-        declared,
-        options,
-        clocks,
-        storage,
-        &mut adv_keyexpr,
-    )?;
-    let write_state = |at: NonNull<AdvPubState>| {
-        // SAFETY: the place `write_at` hands is valid for writes of the state and holds none.
-        unsafe { at.as_ptr().write(AdvPubState { publisher, block }) }
-    };
-    let write_kept = |at: NonNull<AdvPubKept>| {
-        // SAFETY: as above, for what the place keeps past the state.
-        unsafe { at.as_ptr().write(AdvPubKept::default()) }
-    };
-    // SAFETY: the slot hands a place valid for writes of an `AdvPubPlace`, holding none; the two
-    // writers write its state and what it keeps whole.
+    let mut cache = crate::advanced_block::PendingCache::of(storage);
+    // SAFETY: the slot hands a place valid for writes of an `AdvPubPlace`, holding none. What it
+    // keeps past the state is written first, so the cache is declared in the memory it stays in;
+    // refused, that part is ended and nothing else was written. The two writers below write the
+    // state whole and find the kept part written.
     let state = unsafe {
-        slot.fill_in_place(|at| {
-            crate::object_slot::Answering::write_at(at, write_state, write_kept)
+        slot.try_fill_in_place(|at| {
+            let kept = core::ptr::addr_of_mut!((*at).kept).cast::<AdvPubKept>();
+            kept.write(AdvPubKept::default());
+            let begun = Block::begin(
+                session,
+                keyexpr,
+                &declared,
+                options,
+                &mut cache,
+                &mut adv_keyexpr,
+                &mut *core::ptr::addr_of_mut!((*kept).lent),
+            );
+            let publisher = match begun {
+                Ok(publisher) => publisher,
+                Err(code) => {
+                    cache.let_go();
+                    crate::advanced_block::end_kept(kept);
+                    return Err(code);
+                }
+            };
+            crate::object_slot::Answering::write_at(
+                at,
+                |at| {
+                    at.as_ptr().write(AdvPubState {
+                        publisher,
+                        block: Block::of(clocks),
+                    });
+                },
+                |_| {},
+            );
+            Ok(())
         })
-    }
+    }?
     .cast::<AdvPubState>();
     // SAFETY: `state` was filled just above and its owner holds it; the block and the publisher
     // are fields of their own.
@@ -624,12 +641,14 @@ pub(crate) unsafe fn declare_advanced_in(
             session,
             &*core::ptr::addr_of!((*state).publisher),
             adv_keyexpr.prefix(),
-            cache,
+            &mut cache,
             options,
             state,
         )
     };
     if let Err(code) = rest {
+        // A cache no queryable stands for is the block's no more than the publisher's.
+        cache.let_go();
         // SAFETY: the state is live, and let go of once, here.
         unsafe { free_advanced_publisher(state) };
         return Err(code);
@@ -823,7 +842,7 @@ pub unsafe extern "C" fn ze_advanced_publisher_put(
         let Some(state) =
             crate::abi::handle_at::<ze_loaned_advanced_publisher_t, AdvPubState>(pub_)
         else {
-            return Z_ERR_NULL;
+            return crate::abi::vacant_code(pub_, Z_ERR_SESSION_CLOSED);
         };
         // A live loaned publisher names a live state in its place, whose lender holds the engine.
         let engine = crate::object_slot::entity_engine(state);
@@ -1198,7 +1217,7 @@ pub(crate) struct AdvSubKept {
     /// What gives back the bytes the program lent the part to hold samples back in
     /// (`zext_declare_advanced_subscriber`), run as the part's place goes back, before its hold
     /// ([`give_back_core`]); none for a part that holds them in its own span.
-    storage: Option<crate::lent::GiveBack>,
+    storage: ZeroOption<crate::lent::GiveBack>,
     /// The samples the subscriber lost that no miss listener could be told of, which its part
     /// counts here and `zext_advanced_subscriber_get_losses` reads: kept with the place, so it is read
     /// through the loaned subscriber whatever the engine does with the part.
@@ -1211,24 +1230,24 @@ pub(crate) struct AdvSubKept {
 }
 
 impl AdvSubKept {
-    /// `sample` kept with `engine`, with nothing lodged and no hold for it, written in `at`, where
-    /// it stays.
+    /// `sample` kept, with nothing lodged and no hold for it, written in `at`, where it stays; every
+    /// other field is left as the zeroes it is empty in.
     ///
     /// # Safety
-    /// `at` is valid for writes of a `Self`, aligned for it, and holds none.
+    /// `at` is zero, valid for writes of a `Self`, aligned for it, and holds none.
     unsafe fn write_in(at: NonNull<Self>, sample: SampleKept) {
         let at = at.as_ptr();
-        // SAFETY: the caller's: each field is written once through a pointer to it, not null as
-        // it is inside the place.
+        // SAFETY: the caller's: the one field written is written once through a pointer to it, not
+        // null as it is inside the place, and the others are left zero, which each is empty in.
         unsafe {
             core::ptr::addr_of_mut!((*at).sample).write(sample);
-            core::ptr::addr_of_mut!((*at).core).write(SubscriberCore::vacant());
-            core::ptr::addr_of_mut!((*at).core_hold).write(core::mem::MaybeUninit::uninit());
-            core::ptr::addr_of_mut!((*at).storage).write(None);
-            core::ptr::addr_of_mut!((*at).losses).write(AtomicU64::new(0));
-            core::ptr::addr_of_mut!((*at).miss_row).write(AtomicU64::new(0));
+            left_empty(core::ptr::addr_of_mut!((*at).core));
+            left_empty(core::ptr::addr_of_mut!((*at).core_hold));
+            left_empty(core::ptr::addr_of_mut!((*at).storage));
+            left_empty(core::ptr::addr_of_mut!((*at).losses));
+            left_empty(core::ptr::addr_of_mut!((*at).miss_row));
         }
-        // Every field is named here, so a field added and not written above fails to compile.
+        // Every field is named here, so a field added and not named above fails to compile.
         let _every_field_written = |kept: &Self| {
             let Self {
                 sample: _,
@@ -1711,8 +1730,8 @@ unsafe fn declare_subscriber_state(
         unsafe { AdvSubKept::write_in(at, sample) };
     };
     let write = |at: *mut AdvSubPlace| {
-        // SAFETY: the slot hands a place valid for writes of an `AdvSubPlace`, holding none; the
-        // two writers write its state and what it keeps whole.
+        // SAFETY: the slot hands a zeroed place valid for writes of an `AdvSubPlace`, holding none;
+        // the two writers write its state and what it keeps whole.
         unsafe { crate::object_slot::Answering::write_at(at, write_state, write_kept) }
     };
     // SAFETY: `write` leaves a whole `AdvSubPlace` in the place it is handed.
@@ -1739,7 +1758,8 @@ unsafe fn declare_subscriber_state(
         (*kept)
             .core_hold
             .write(crate::object_slot::count_in_place::<AdvSubState, AdvSubKept>(state).hold());
-        (*kept).storage = lent_back;
+        // The place is zero, so nothing held before is dropped here.
+        core::ptr::addr_of_mut!((*kept).storage).write(lent_back.into());
         LentCore::new(
             core::ptr::NonNull::new_unchecked(core::ptr::addr_of_mut!((*kept).core)),
             give_back_core,
@@ -1924,11 +1944,33 @@ fn name_of(word: *mut c_void) -> ListenerName {
 
 /// Install a sample-miss listener (pico
 /// `ze_advanced_subscriber_declare_sample_miss_listener`). Consumes the moved
-/// closure on every path.
+/// closure on every path. A null subscriber and one undeclared or dropped are refused with
+/// `Z_ERR_ENTITY_UNKNOWN`, pico's one code for both
+/// (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+/// `if (subscriber == NULL || _Z_RC_IS_NULL(&subscriber->_state)) {`), as they are by its
+/// background form and by the detection of publishers.
 #[no_mangle]
 pub unsafe extern "C" fn ze_advanced_subscriber_declare_sample_miss_listener(
     subscriber: *const ze_loaned_advanced_subscriber_t,
     listener: *mut ze_owned_sample_miss_listener_t,
+    callback: *mut ze_moved_closure_miss_t,
+) -> ZResult {
+    declare_miss_listener_on(subscriber, Some(listener), callback)
+}
+
+/// What both miss listener doors declare, the form as data: `out` is the handle the owned form
+/// writes, which it refuses null; the background form has none, and its listener leaves with the
+/// subscriber, whose undeclare retracts every row it owns and waits for a call still running one.
+/// Consumes the moved closure on every path.
+///
+/// # Safety
+/// As the doors': `subscriber` null or a live loaned advanced subscriber, `callback` null or a valid
+/// moved miss closure, `out`'s handle null or writable.
+// Out of line: each door would inline the closure's checks and the row's declaration.
+#[inline(never)]
+unsafe fn declare_miss_listener_on(
+    subscriber: *const ze_loaned_advanced_subscriber_t,
+    out: Option<*mut ze_owned_sample_miss_listener_t>,
     callback: *mut ze_moved_closure_miss_t,
 ) -> ZResult {
     guarded(|| {
@@ -1939,26 +1981,31 @@ pub unsafe extern "C" fn ze_advanced_subscriber_declare_sample_miss_listener(
         // in nothing.
         let parts = take_miss_listener(callback);
 
-        if listener.is_null() {
-            return Z_ERR_NULL;
+        if let Some(listener) = out {
+            if listener.is_null() {
+                return Z_ERR_NULL;
+            }
+            *listener = ze_owned_sample_miss_listener_t::null_value();
         }
-        *listener = ze_owned_sample_miss_listener_t::null_value();
         // The state as its place was filled, as the row and the keep are read past it.
         let Some(state) =
             crate::abi::handle_at::<ze_loaned_advanced_subscriber_t, AdvSubState>(subscriber)
         else {
-            return Z_ERR_NULL;
+            return Z_ERR_ENTITY_UNKNOWN;
         };
         let name = match declare_miss_row(state, parts) {
             Ok(name) => name,
             Err(code) => return code,
         };
-        // The handle keeps the subscriber's place, whose kept part holds the subscription's row,
-        // in its one word, its name in the next; the subscriber's undeclare does not wait for it.
-        (*listener).handle = crate::object_slot::keep_entity::<AdvSubState, AdvSubKept>(state)
-            .into_place()
-            .as_ptr();
-        (*listener)._pad = [name_word(name), core::ptr::null_mut()];
+        if let Some(listener) = out {
+            // The handle keeps the subscriber's place, whose kept part holds the subscription's row,
+            // in its one word, its name in the next; the subscriber's undeclare does not wait for
+            // it.
+            (*listener).handle = crate::object_slot::keep_entity::<AdvSubState, AdvSubKept>(state)
+                .into_place()
+                .as_ptr();
+            (*listener)._pad = [name_word(name), core::ptr::null_mut()];
+        }
         Z_OK
     })
 }
@@ -2261,7 +2308,7 @@ unsafe fn detect_publishers_on(
         }
         let Some(state) = handle_ref::<ze_loaned_advanced_subscriber_t, AdvSubState>(subscriber)
         else {
-            return Z_ERR_NULL;
+            return Z_ERR_ENTITY_UNKNOWN;
         };
         if out.is_none() && state.subscriber().engine().is_closed() {
             return crate::result::Z_ERR_SESSION_CLOSED;
@@ -2367,7 +2414,7 @@ pub unsafe extern "C" fn ze_advanced_publisher_delete(
         let Some(state) =
             crate::abi::handle_at::<ze_loaned_advanced_publisher_t, AdvPubState>(pub_)
         else {
-            return Z_ERR_NULL;
+            return crate::abi::vacant_code(pub_, Z_ERR_SESSION_CLOSED);
         };
         let engine = crate::object_slot::entity_engine(state);
         let state = &*state;
@@ -2413,6 +2460,8 @@ pub unsafe extern "C" fn ze_advanced_publisher_get_matching_status(
 /// `publisher` must be null or a live loaned advanced publisher; `listener`
 /// must be valid and writable; `callback` must be a valid moved closure, which
 /// is consumed on every path.
+// Out of line: the background door is a jump to it.
+#[inline(never)]
 #[no_mangle]
 pub unsafe extern "C" fn ze_advanced_publisher_declare_matching_listener(
     publisher: *const ze_loaned_advanced_publisher_t,
@@ -2420,7 +2469,12 @@ pub unsafe extern "C" fn ze_advanced_publisher_declare_matching_listener(
     callback: *mut crate::matching::z_moved_closure_matching_status_t,
 ) -> ZResult {
     crate::ffi::guarded(|| {
-        crate::matching::declare_on_filter(advanced_publisher_filter(publisher), listener, callback)
+        crate::matching::declare_on_filter(
+            advanced_publisher_filter(publisher),
+            publisher.cast(),
+            listener,
+            callback,
+        )
     })
 }
 
@@ -2465,15 +2519,9 @@ unsafe fn advanced_publisher_filter<'a>(
 ///
 /// The BACKGROUND form: the same closure joins the same set as the owned
 /// form's, and there is no handle to retract it with, so it leaves when the
-/// subscriber's own state does.
-///
-/// R2814 — this used to DELEGATE to the owned form with a null listener, and
-/// the owned form refuses a null listener with `Z_ERR_NULL` after consuming the
-/// closure: every background listener was dropped on arrival and the call
-/// reported failure. Nothing called it with a check on the result. Sharing the
-/// closure-taking step is what keeps the two forms from drifting; sharing the
-/// entry point was the wrong seam, because the one thing the two forms differ
-/// in — whether there is a handle — is exactly what the owned form validates.
+/// subscriber's own state does. It is not the owned door with a null listener,
+/// which that door refuses: the two share the body that is told which form it
+/// declares.
 ///
 /// # Safety
 /// `subscriber` must be null or a live loaned advanced subscriber; `callback`
@@ -2483,25 +2531,7 @@ pub unsafe extern "C" fn ze_advanced_subscriber_declare_background_sample_miss_l
     subscriber: *const ze_loaned_advanced_subscriber_t,
     callback: *mut ze_moved_closure_miss_t,
 ) -> ZResult {
-    guarded(|| {
-        if callback.is_null() {
-            return Z_ERR_NULL;
-        }
-        let parts = take_miss_listener(callback);
-        // The state as its place was filled, as the row is read past it.
-        let Some(state) =
-            crate::abi::handle_at::<ze_loaned_advanced_subscriber_t, AdvSubState>(subscriber)
-        else {
-            return Z_ERR_NULL;
-        };
-        // No handle exists to retract it, which is what "background" means: the subscriber's
-        // undeclare retracts every row it owns and waits for a call still running one, so the
-        // closure is counted in nothing.
-        match declare_miss_row(state, parts) {
-            Ok(_) => Z_OK,
-            Err(code) => code,
-        }
-    })
+    declare_miss_listener_on(subscriber, None, callback)
 }
 
 /// The `(zid, eid)` identity behind a loaned advanced publisher, for
@@ -3723,6 +3753,220 @@ mod tests {
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
 
+    /// A publisher refused as its plain publisher is declared, its cache made over the bytes the
+    /// program lent, gives the bytes back once and its place with them: on a closed session, whose
+    /// declaration answers so. Turned red by a refusal that leaves the cache made before it, or by
+    /// the bytes released twice.
+    #[cfg(feature = "peer")]
+    #[test]
+    #[cfg(feature = "link-tcp")]
+    fn a_publisher_a_closed_session_refuses_gives_back_its_lent_bytes_and_its_place() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::history_storage::{zext_declare_advanced_publisher, ZEXT_HISTORY_EVICT_OLDEST};
+        use crate::object_slot::{Kind, Slot};
+        use crate::session::{
+            engine_held, listening_on_loopback, session_handle, z_close, z_session_drop,
+            z_session_loan, z_session_loan_mut, z_session_move,
+        };
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let handle = unsafe { session_handle(z_session_loan(&session)) }
+            .expect("an open session has its handle");
+        let engine = engine_held(handle).clone();
+        let free = || {
+            let claimed: alloc::vec::Vec<Slot<u64>> =
+                core::iter::from_fn(|| Slot::<u64>::take_entity(&engine, Kind::AdvancedPublisher))
+                    .collect();
+            claimed.len()
+        };
+        // SAFETY: the session is live and owned by this frame.
+        let code = unsafe { z_close(z_session_loan_mut(&mut session), core::ptr::null()) };
+        assert_eq!(code, Z_OK);
+        let places = free();
+        assert!(places > 0, "a closed session keeps its places");
+
+        let released = AtomicUsize::new(0);
+        let mut words = vec![u64::MAX; 128];
+        let ext = lending_publisher(lent_storage(
+            &mut words,
+            ZEXT_HISTORY_EVICT_OLDEST,
+            &released,
+        ));
+        // SAFETY: a view is plain data, and the text is a live C string.
+        let mut view: crate::abi::z_view_keyexpr_t = unsafe { core::mem::zeroed() };
+        // SAFETY: as above.
+        let viewed = unsafe {
+            crate::keyexpr::z_view_keyexpr_from_str(&mut view, c"demo/adv/closed".as_ptr())
+        };
+        assert_eq!(viewed, Z_OK);
+        let mut cached = sequenced_options(ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE);
+        cached.cache.is_enabled = true;
+        let mut publisher = ze_owned_advanced_publisher_t::null_value();
+        // SAFETY: every pointer is live, the session a closed one.
+        let code = unsafe {
+            zext_declare_advanced_publisher(
+                z_session_loan(&session),
+                &mut publisher,
+                crate::keyexpr::z_view_keyexpr_loan(&view),
+                &cached,
+                &ext,
+            )
+        };
+        assert_eq!(code, crate::result::Z_ERR_SESSION_CLOSED);
+        assert!(
+            publisher.handle.is_null(),
+            "a refused publisher hands nothing back"
+        );
+        assert!(
+            words.iter().any(|word| *word != u64::MAX),
+            "CONTROL: the cache was made in the lent bytes before the refusal"
+        );
+        assert_eq!(released.load(Ordering::SeqCst), 1, "released once");
+        assert_eq!(free(), places, "the refused publisher's place came back");
+        drop(engine);
+        // SAFETY: the session is owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// A publisher whose cache's queryable is refused, on a session with no queryable left, answers
+    /// that queryable's own code and holds nothing: its place, its cache's chunks in the session's
+    /// memory and the bytes a program lent come back, and once a queryable is free the same
+    /// declaration stands. Turned red by a refusal that leaves the cache no queryable stands for,
+    /// or the keep parted for that queryable.
+    #[cfg(feature = "peer")]
+    #[test]
+    #[cfg(feature = "link-tcp")]
+    fn a_publisher_whose_cache_queryable_is_refused_gives_everything_back() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::history_storage::{zext_declare_advanced_publisher, ZEXT_HISTORY_EVICT_OLDEST};
+        use crate::object_slot::{Kind, Slot};
+        use crate::query::PlainQueryable;
+        use crate::session::{
+            listening_on_loopback, session_handle, z_session_drop, z_session_loan, z_session_move,
+            EngineHold,
+        };
+        use wz_session_core::link_restriction::LinkRestriction;
+
+        /// Answers no query.
+        unsafe fn answers_nothing(
+            _: *mut c_void,
+            _: &wz_session_core::query_sink::QueryRef<'_>,
+            _: wz_capi_port::QueryRow,
+        ) {
+        }
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned = unsafe { z_session_loan(&session) };
+        // SAFETY: as above.
+        let handle = unsafe { session_handle(loaned) }.expect("an open session has its handle");
+        let pico = PicoSession::of(handle);
+        let free = || {
+            let claimed: alloc::vec::Vec<Slot<u64>> = core::iter::from_fn(|| {
+                Slot::<u64>::take_entity(pico.engine, Kind::AdvancedPublisher)
+            })
+            .collect();
+            claimed.len()
+        };
+        let memory = EngineHold::as_ref(pico.engine)
+            .with_places((), crate::session_places::PicoPlaces::cache_memory)
+            .expect("the session keeps cache memory");
+        let (places, chunks) = (free(), memory.get().free());
+
+        // Every queryable the session has for a cache taken.
+        let mut fillers = alloc::vec::Vec::new();
+        let refusal = loop {
+            // SAFETY: the function reads no context and lets nothing go.
+            let sink = unsafe {
+                crate::callbacks::PicoQueryable::raw(answers_nothing, core::ptr::null_mut(), None)
+            };
+            match PlainQueryable::declare_cache(pico, "demo/filler", sink, LinkRestriction::Any) {
+                Ok(queryable) => fillers.push(queryable),
+                Err(code) => break code,
+            }
+            assert!(fillers.len() < 4096, "a session's queryables are bounded");
+        };
+
+        let plain = sequenced_options(ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE);
+        let mut cached = sequenced_options(ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE);
+        cached.cache.is_enabled = true;
+        let undeclare = |mut publisher: ze_owned_advanced_publisher_t| {
+            // SAFETY: the publisher is live and owned here, and given up by this call.
+            let code = unsafe {
+                ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher))
+            };
+            assert_eq!(code, Z_OK);
+        };
+        // CONTROL: only the cache's queryable has no room.
+        undeclare(declared_advanced_publisher(
+            loaned,
+            c"demo/adv/no_queryable",
+            &plain,
+        ));
+
+        // SAFETY: a view is plain data, and the text is a live C string.
+        let mut view: crate::abi::z_view_keyexpr_t = unsafe { core::mem::zeroed() };
+        // SAFETY: as above.
+        let viewed = unsafe {
+            crate::keyexpr::z_view_keyexpr_from_str(&mut view, c"demo/adv/no_queryable".as_ptr())
+        };
+        assert_eq!(viewed, Z_OK);
+        let mut publisher = ze_owned_advanced_publisher_t::null_value();
+        // SAFETY: every pointer is live.
+        let code = unsafe {
+            ze_declare_advanced_publisher(
+                loaned,
+                &mut publisher,
+                crate::keyexpr::z_view_keyexpr_loan(&view),
+                &cached,
+            )
+        };
+        assert_eq!(code, refusal, "the queryable's own code");
+        assert!(publisher.handle.is_null(), "nothing is handed back");
+        assert_eq!(memory.get().free(), chunks, "the cache's chunks came back");
+        assert_eq!(free(), places, "the place came back");
+
+        let released = AtomicUsize::new(0);
+        let mut words = vec![u64::MAX; 128];
+        let ext = lending_publisher(lent_storage(
+            &mut words,
+            ZEXT_HISTORY_EVICT_OLDEST,
+            &released,
+        ));
+        // SAFETY: every pointer is live.
+        let code = unsafe {
+            zext_declare_advanced_publisher(
+                loaned,
+                &mut publisher,
+                crate::keyexpr::z_view_keyexpr_loan(&view),
+                &cached,
+                &ext,
+            )
+        };
+        assert_eq!(code, refusal, "over lent bytes as well");
+        assert!(publisher.handle.is_null(), "nothing is handed back");
+        assert_eq!(released.load(Ordering::SeqCst), 1, "released once");
+        assert_eq!(free(), places, "the place came back");
+
+        fillers
+            .pop()
+            .expect("a session has a queryable for a cache")
+            .retract(pico.engine);
+        undeclare(declared_advanced_publisher(
+            loaned,
+            c"demo/adv/no_queryable",
+            &cached,
+        ));
+        for filler in fillers {
+            filler.retract(pico.engine);
+        }
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
     /// The history clock set on a session stamps its advanced publishers' samples: a fresh
     /// session's first sample takes the clock's time, ordered by the session's times, and the
     /// door gives the stamps back to the node clock when unset. Turned red by a door that sets
@@ -4819,10 +5063,10 @@ mod tests {
 
     /// Both detection doors run the one body, which consumes the moved closure before any refusal:
     /// a null callback is refused with `Z_ERR_NULL` and nothing run, and a null subscriber (both
-    /// forms) or a null handle to write (the owned form) is refused with `Z_ERR_NULL` after the
-    /// closure's `drop(context)` ran once and the moved closure was left null. Turned red by a
-    /// refusal in `detect_publishers_on` moved above the closure's consumption, which leaves the
-    /// closure undropped.
+    /// forms, `Z_ERR_ENTITY_UNKNOWN`) or a null handle to write (the owned form, `Z_ERR_NULL`) is
+    /// refused after the closure's `drop(context)` ran once and the moved closure was left null.
+    /// Turned red by a refusal in `detect_publishers_on` moved above the closure's consumption,
+    /// which leaves the closure undropped.
     #[test]
     fn a_refused_detection_consumes_its_closure_once() {
         use core::sync::atomic::{AtomicUsize, Ordering};
@@ -4875,7 +5119,7 @@ mod tests {
                     &mut callback,
                     core::ptr::null_mut(),
                 ),
-                Z_ERR_NULL
+                Z_ERR_ENTITY_UNKNOWN
             );
             assert_eq!(drops.load(Ordering::SeqCst), 1);
             assert!(
@@ -4902,7 +5146,7 @@ mod tests {
                     &mut callback,
                     core::ptr::null_mut(),
                 ),
-                Z_ERR_NULL
+                Z_ERR_ENTITY_UNKNOWN
             );
             assert_eq!(drops.load(Ordering::SeqCst), 3);
             assert!(handle.handle.is_null(), "no refusal writes the handle");

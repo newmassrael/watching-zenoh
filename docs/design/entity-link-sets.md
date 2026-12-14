@@ -140,7 +140,7 @@ for the tokio engine: nothing new is written there.
 | declare and retract (subscriber, queryable, token, liveliness subscriber) | `declare_row` → `announce_row` → `announce_on`, `tell_group`, `retract_at` | announce and retract on the allowed faces and groups only |
 | replay to a face or group that comes up later | `begin_replay`, `tell_turn`, `emit` | replay a row to the face only if its set allows the face's slot |
 | liveliness subscriber's interest, group re-ask | `ask_liveliness_subscriber`, `ask_group` | ask on the allowed faces and groups only |
-| get, liveliness get | `ask_legs` (`next_up_face`, `next_group_to_ask`) | ask the allowed faces and groups only; stop refusing `Links` |
+| get, liveliness get | `ask_legs` (`FaceWires::up_wires_on`, `groups_reached`) | ask the allowed faces and groups only; stop refusing `Links` |
 
 The engine implements the port's `declare_entity_on_link_set` and `get_on_link_set` and reads
 `PublishOptions.links` and `QueryOptions.links`, so the cooperative engine answers the same calls
@@ -187,9 +187,12 @@ the tokio engine does. A matching listener keeps counting every face, as the tok
   no rule names, and any rule in a build without the capability are refused by name.
 - **Not here: a publisher held back on a link until that link has its history.** That is the
   publisher's end of the gate `link-history-gate` keeps (`wz_session_core::link_gate`), whose
-  subscriber's end the advanced subscriber holds: one gate per link, closed as the link comes up
-  and opened once the history the link owes the entity is in. Both ends are one rule, so the
-  publisher's end is built on that gate and that name, not as a gate of its own.
+  subscriber's end the advanced subscriber holds: closed as a link comes up and opened once the
+  history the link owes the entity is in. Both ends are one rule, so the publisher's end is built
+  on that gate and that name, not as a gate of its own. The publisher knows the link a put goes on
+  and keeps a gate per link; the subscriber knows the node a sample came from and keeps one per
+  node, closed only as the node is first reached. At either end a second link to a node stops
+  nothing of the first.
 
 ## 5. B: a write filter per link
 
