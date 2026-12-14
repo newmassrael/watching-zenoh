@@ -647,11 +647,13 @@ impl<O: AsRef<[u8]> + AsMut<[u8]>> GroupRx<O> {
         widest: usize,
         own: impl FnOnce(usize) -> Option<O>,
     ) -> Option<Self> {
-        match given {
-            GroupBuffer::Lent(buf) => Some(Self::Lent(buf)),
-            GroupBuffer::Sized(bytes) => own(bytes).map(Self::Own),
-            GroupBuffer::Unsized => own(widest).map(Self::Own),
-        }
+        // One call of `own` for both lengths: `own` is inlined where it is called.
+        let bytes = match given {
+            GroupBuffer::Lent(buf) => return Some(Self::Lent(buf)),
+            GroupBuffer::Sized(bytes) => bytes,
+            GroupBuffer::Unsized => widest,
+        };
+        own(bytes).map(Self::Own)
     }
 }
 
