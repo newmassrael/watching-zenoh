@@ -1,9 +1,0 @@
-summary = '''
-In a build with session-state and without close-keep-closing, zext_close answers
-ZEXT_CLOSE_STAY_CLOSING with a timeout_ms other than 0 or with ZEXT_CLOSE_PENDING_REFUSE_KEPT
-ZEXT_ERR_UNSUPPORTED, nothing undeclared or closed. The pending value answered Z_EINVAL before, as a
-value no ZEXT_CLOSE_* named.
-'''
-change = "meaning"
-reason = "a value the header names that this build does not carry out is answered as every door answers a capability it was built without"
-approved_by = "the owner's delegate, 2026-12-14"

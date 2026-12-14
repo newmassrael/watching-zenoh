@@ -1,8 +1,0 @@
-summary = '''
-zext_publisher_set_settings takes Z_LOCALITY_ANY in a build that delivers to none of the session's own
-subscribers: the publisher sends to the peers alone, and the settings read back say
-Z_LOCALITY_REMOTE. It answered ZEXT_ERR_UNSUPPORTED before; Z_LOCALITY_SESSION_LOCAL still does.
-'''
-change = "meaning"
-reason = "zenoh-pico's default destination, stated, is what a write of such a build already does"
-approved_by = "the owner's delegate, 2026-12-14"
