@@ -783,15 +783,16 @@ pub(crate) struct WriteMembers {
 
 /// Whether the reserved bytes of the members a write's options hold past its set are zero.
 #[cfg(feature = "publication-fallback")]
-fn fallback_reserved_zero(
+fn fallback_reserved_zero<const N: usize>(
     fallback: &[u8; 7],
-    link_report: &[u8],
+    link_report: &[u8; N],
     #[cfg(feature = "publication-reached-targets")] targets_mode: &[u8; 7],
 ) -> bool {
-    let reserved = fallback.iter().chain(link_report);
     #[cfg(feature = "publication-reached-targets")]
-    let reserved = reserved.chain(targets_mode);
-    reserved.copied().all(|byte| byte == 0)
+    if *targets_mode != [0; 7] {
+        return false;
+    }
+    *fallback == [0; 7] && *link_report == [0; N]
 }
 
 /// The options struct of one write door.

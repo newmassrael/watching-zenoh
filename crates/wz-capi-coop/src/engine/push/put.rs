@@ -5396,13 +5396,15 @@ fn asked_by(how: FaceSend) -> EgressAsk {
 
 /// What a put whose retry ended with no link having taken it is answered, `told` being the failure
 /// its passes went on past: that failure, which says more than the want of room the retry ended
-/// with, but for a drop told on a face whose place another holder has, which says no more.
+/// with, but for a drop told on a face whose place another holder has, which says no more and is
+/// all a put goes on past where the build has no list to go on for.
 #[cfg(all(feature = "admission-retry", feature = "listen"))]
 fn spent_after(told: Result<usize, FanoutError>) -> FanoutError {
-    match told {
-        Err(error) if error != FanoutError::HeldConduit => error,
-        _ => FanoutError::RetrySpent,
-    }
+    told.err()
+        .filter(|error| {
+            cfg!(feature = "publish-reached-targets") && *error != FanoutError::HeldConduit
+        })
+        .unwrap_or(FanoutError::RetrySpent)
 }
 
 /// What one send's failure means for a publish: a link that is down skips it, a link that is up
@@ -5592,13 +5594,21 @@ mod spent_retry_tests {
     use super::spent_after;
     use wz_capi_port::FanoutError;
 
-    /// A failure the passes went on past answers the put; a drop on a held place and no failure
-    /// at all are the retry spent. Turned red by a failure hidden behind the spent retry.
+    /// A failure the passes went on past answers the put in a build with a list; a drop on a held
+    /// place, no failure at all and any failure where no list is built are the retry spent. Turned
+    /// red by a failure hidden behind the spent retry, or by one told where no list is built.
     #[test]
     fn a_failure_gone_past_answers_before_the_want_of_room() {
+        #[cfg(feature = "publish-reached-targets")]
         assert_eq!(
             spent_after(Err(FanoutError::ExceedsCapacity)),
             FanoutError::ExceedsCapacity
+        );
+        // With no list to go on for, a put goes on past no failure.
+        #[cfg(not(feature = "publish-reached-targets"))]
+        assert_eq!(
+            spent_after(Err(FanoutError::ExceedsCapacity)),
+            FanoutError::RetrySpent
         );
         assert_eq!(
             spent_after(Err(FanoutError::HeldConduit)),
