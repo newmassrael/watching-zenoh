@@ -1070,6 +1070,29 @@ pub struct OwnBuf {
     table: HeapByteCells,
 }
 
+/// What a [`KeptBytes`] of a flag's form holds of the allocator's ([`CellFlag::Own`]): an
+/// [`OwnBuf`] in the form of one task, whose heap tables count their buffers in a cell, and a
+/// value none can make in a form whose buffers may be given back on another thread.
+#[cfg(feature = "alloc")]
+pub trait KeptOwn {
+    /// The bytes held.
+    fn kept(&self) -> &[u8];
+}
+
+#[cfg(feature = "alloc")]
+impl KeptOwn for OwnBuf {
+    fn kept(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl KeptOwn for core::convert::Infallible {
+    fn kept(&self) -> &[u8] {
+        match *self {}
+    }
+}
+
 #[cfg(feature = "alloc")]
 impl OwnBuf {
     /// What was written in the buffer.
@@ -1215,7 +1238,9 @@ impl<F: CellFlag> Drop for ByteBuf<F> {
 /// allocator then. What reads
 /// those bytes where they lie may do so for as long as it holds this. A completed reassembly chain
 /// is handed up as one when its staging can give its buffer away (`ChainStaging::keep`), `F` the
-/// flag of the table the buffer is a cell of. Not `Send` where the claim it may hold is not.
+/// flag of the table the buffer is a cell of. Not `Send` where the claim it may hold is not: a
+/// buffer of the allocator's is kept only in the form of one task ([`CellFlag::Own`]), so one of
+/// an atomic form holds a lent cell's claim alone and moves to another thread as the claim does.
 pub struct KeptBytes<F: CellFlag = Cell<bool>> {
     held: Held<F>,
 }
@@ -1226,7 +1251,7 @@ enum Held<F: CellFlag> {
     Cell { buf: ByteBuf<F>, len: usize },
     /// A buffer of the allocator a table lent, as long as what it keeps.
     #[cfg(feature = "alloc")]
-    Own(OwnBuf),
+    Own(F::Own),
 }
 
 impl<F: CellFlag> KeptBytes<F> {
@@ -1241,7 +1266,7 @@ impl<F: CellFlag> KeptBytes<F> {
     /// The bytes of `bytes`, kept where they lie: the buffer moves in, not its bytes, and stays
     /// out of its table until this drops.
     #[cfg(feature = "alloc")]
-    pub fn own(bytes: OwnBuf) -> Self {
+    pub fn own(bytes: F::Own) -> Self {
         Self {
             held: Held::Own(bytes),
         }
@@ -1252,7 +1277,7 @@ impl<F: CellFlag> KeptBytes<F> {
         match &self.held {
             Held::Cell { buf, len } => buf.as_slice().get(..*len).unwrap_or_default(),
             #[cfg(feature = "alloc")]
-            Held::Own(bytes) => bytes.as_slice(),
+            Held::Own(bytes) => bytes.kept(),
         }
     }
 }

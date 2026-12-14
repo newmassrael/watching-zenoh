@@ -4183,6 +4183,7 @@ mod duty_tests {
         for RefusingStaging<SLOTS, CAP>
     {
         type Chain = crate::chain_staging::HeapChain<CAP>;
+        type Flag = core::cell::Cell<bool>;
 
         fn acquire(&mut self) -> Option<Self::Chain> {
             self.inner.acquire()
@@ -4258,6 +4259,7 @@ mod duty_tests {
         for CountingStaging<SLOTS, CAP>
     {
         type Chain = crate::chain_staging::HeapChain<CAP>;
+        type Flag = core::cell::Cell<bool>;
 
         fn acquire(&mut self) -> Option<Self::Chain> {
             self.inner.acquire()
