@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Land put-rest (put-rest-row-1214, f5f89b566c): a put at rest takes one step, and the rest-puts row states the flash its verdict reads.
+'''
+changes = '''
+- put-rest commits up to b085f46299: the rest step of a put in one walk
+- deploy/ship_capabilities.toml: the rest-puts row states flash 2,028 and ram 0, as read
+'''
+verification = '''
+size-verdict of b085f46299 against 3e706b2fbd: nostd -144, pdef -96, ship -1,828; rest-puts reads flash 2,028 (the row now states it). Ir per op, package profile: put 1,909.9 (pico 2,548), put-batched 1,196.0 (pico 1,820.1); preset put 2,587.9 (pico about 2,549, still lost: the one-body put lane pays it).
+'''
+carry = '''
+Preset put still 1.02x of pico: send_put as the one put body (put-one-body-1214) is built next. put-batched +13 Ir against 7ef31999d2 is being attributed.
+'''
