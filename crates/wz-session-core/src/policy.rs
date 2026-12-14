@@ -972,6 +972,9 @@ mod tests {
                 .select_reply_err_key(own_or_build(original, ReplyErrKey::STATED))
                 .expect("inside the domain");
             build
+                .select_retraction_naming(own_or_build(original, RetractionNaming::STATED))
+                .expect("inside the domain");
+            build
                 .select_link_refusal(own_or_build(original, LinkRefusal::STATED))
                 .expect("inside the domain");
             build
@@ -1030,6 +1033,7 @@ mod tests {
                     "held-replies-at-deadline",
                     "redeclared-key-announce",
                     "reply-err-key",
+                    "retraction-naming",
                     "link-refusal",
                     "establishment-failure",
                     "multicast-link-requires-iface",
@@ -1103,6 +1107,13 @@ mod tests {
                 assert_eq!(
                     SessionPolicy::of_original(pico).reply_err_key(),
                     ReplyErrKey::Empty
+                );
+            }
+            if !RetractionNaming::STATED && !RetractionNaming::own_allowance_stated(pico) {
+                assert!(RetractionNaming::DOMAIN.contains(RetractionNaming::Declared));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).retraction_naming(),
+                    RetractionNaming::Declared
                 );
             }
             if !LinkRefusal::STATED && !LinkRefusal::own_allowance_stated(pico) {

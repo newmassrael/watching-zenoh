@@ -12087,9 +12087,31 @@ fn a_session_keeps_its_peers_interests_only_under_its_policies() {
     }
 }
 
+/// [`build_session`] under the session's `retraction-naming` at `declared`, the value under which
+/// a retraction names the key the declaring ABI hands it.
+#[cfg(all(
+    feature = "codec-declare",
+    feature = "declare-keyexpr",
+    feature = "declare-undeclare",
+    any(
+        feature = "liveliness-token",
+        feature = "declare-subscriber",
+        all(feature = "declare-queryable", feature = "query-queryable")
+    )
+))]
+fn build_session_naming_retractions() -> (TokioSession, Arc<RecordingLinkDriver>) {
+    let mut params = fixture_session_init_params();
+    params
+        .policy
+        .select_retraction_naming(wz_session_core::policy::RetractionNaming::Declared)
+        .expect("the test build selects every value");
+    session_over(recording_actions_with_params(params))
+}
+
 /// R2959 — a token's retraction names its key only when asked, and then in the
-/// form it was declared with. Both arms are checked byte for byte against the
-/// builders, so neither can pass by the other's frame.
+/// form it was declared with, under `retraction-naming` = `declared`. Both arms
+/// are checked byte for byte against the builders, so neither can pass by the
+/// other's frame.
 #[cfg(all(
     feature = "codec-declare",
     feature = "declare-keyexpr",
@@ -12100,7 +12122,7 @@ fn a_session_keeps_its_peers_interests_only_under_its_policies() {
 fn a_token_retraction_names_its_key_only_when_the_declaring_abi_asks() {
     use wz_session_core::declare_build::{build_undeclare_token, build_undeclare_token_on_wire};
     for names_the_key in [false, true] {
-        let (session, driver) = build_session();
+        let (session, driver) = build_session_naming_retractions();
         session
             .actions()
             .send_declare_keyexpr(7, "home/token")
@@ -12141,9 +12163,9 @@ fn a_token_retraction_names_its_key_only_when_the_declaring_abi_asks() {
 }
 
 /// R2968 — a subscriber's retraction names a key only when the declaring ABI
-/// hands it one, and then that key, which need not be the one it announced on.
-/// Both arms are checked byte for byte against the builders, so neither can
-/// pass by the other's frame.
+/// hands it one, and then that key, which need not be the one it announced on,
+/// under `retraction-naming` = `declared`. Both arms are checked byte for byte
+/// against the builders, so neither can pass by the other's frame.
 #[cfg(all(
     feature = "codec-declare",
     feature = "declare-keyexpr",
@@ -12160,7 +12182,7 @@ fn a_subscriber_retraction_names_its_key_only_when_the_declaring_abi_asks() {
         suffix: "/**".to_owned(),
     };
     for named in [None, Some(names.clone())] {
-        let (session, driver) = build_session();
+        let (session, driver) = build_session_naming_retractions();
         session
             .actions()
             .send_declare_keyexpr(7, "home/temp")
@@ -12221,7 +12243,7 @@ fn a_queryable_retraction_names_its_key_only_when_the_declaring_abi_asks() {
         suffix: "/*/x".to_owned(),
     };
     for named in [None, Some(names.clone())] {
-        let (session, driver) = build_session();
+        let (session, driver) = build_session_naming_retractions();
         session
             .actions()
             .send_declare_keyexpr(7, "home/temp")

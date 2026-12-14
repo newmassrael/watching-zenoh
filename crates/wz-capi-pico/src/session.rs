@@ -480,6 +480,15 @@ const _: () = assert!(
         ),
     "a session of the pico ABI opens at zenoh-pico's own aggregate-filter-match, `equals`"
 );
+const _: () = assert!(
+    wz_session_core::policy::RetractionNaming::STATED
+        || wz_session_core::policy::RetractionNaming::own_allowance_stated(STANDS_IN_FOR)
+        || matches!(
+            opening_policy().retraction_naming(),
+            wz_session_core::policy::RetractionNaming::Declared
+        ),
+    "a session of the pico ABI opens at zenoh-pico's own retraction-naming, `declared`"
+);
 
 /// The policies a session opens under ([`opening_policy`]) with `policies` written over them,
 /// returned, and the limits they state written over `limits` in place. The one composition the

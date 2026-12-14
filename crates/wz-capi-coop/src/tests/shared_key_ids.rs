@@ -17,7 +17,7 @@ use wz_capi_port::{FilterPlane, ReplyCallback, SessionApi, SubscriberSink, WireK
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
-use wz_session_core::policy::{KeyWireForm, SessionPolicy};
+use wz_session_core::policy::{KeyWireForm, RetractionNaming, SessionPolicy};
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::reply_sink::ReplyRef;
 use wz_session_core::shared_key_ids::{KeyIds, KeyIdsAtOpen, SharedKeyIds};
@@ -1019,14 +1019,29 @@ fn a_write_filters_interest_on_a_shared_link_names_the_dictionary_id() {
 /// in the order they arrived, from a session opened under `form` (holding `ids`) that declares
 /// it on [`ASKED`] by its own declaration of that key, as a pico ABI does, and then retracts it,
 /// to a stand-in that announces itself a peer. Answers that declaration's id and what the stand-in
-/// recorded.
+/// recorded. [`subscriber_named_by`] with the session's retractions naming what they are handed.
 fn subscriber_named_under(
     sim: &Sim,
     ids: Option<SharedKeyIds>,
     form: KeyWireForm,
 ) -> (ExprId, Vec<(bool, ExprId, Option<String>)>) {
+    subscriber_named_by(sim, ids, form, RetractionNaming::Declared)
+}
+
+/// [`subscriber_named_under`] from a session whose retractions name what `naming` says
+/// (`retraction-naming`). A retraction that names no key is recorded as none.
+fn subscriber_named_by(
+    sim: &Sim,
+    ids: Option<SharedKeyIds>,
+    form: KeyWireForm,
+    naming: RetractionNaming,
+) -> (ExprId, Vec<(bool, ExprId, Option<String>)>) {
     let router = sim.stand_in_announcing(STAND_IN_AT, ROUTER_ZID, WhatAmI::Peer, CatchAll::None);
-    let engine = open_keyed(sim, sim.config(), ids, policy_of(form)).expect("the session opens");
+    let mut policy = policy_of(form);
+    policy
+        .select_retraction_naming(naming)
+        .expect("a host build allows every value of the retraction naming");
+    let engine = open_keyed(sim, sim.config(), ids, policy).expect("the session opens");
     let held = engine
         .acquire_keyexpr(ASKED)
         .expect("a session with ids left declares");
@@ -1077,6 +1092,38 @@ fn a_subscribers_retraction_on_a_shared_link_names_the_dictionary_id() {
         let sim = Sim::new(seed);
         let (_, wire) = subscriber_named_under(&sim, Some(dictionary()), KeyWireForm::Shared);
         assert_eq!(wire, [(true, 41, None), (false, 41, None)]);
+    });
+}
+
+/// A session under `retraction-naming` = `whole` names a subscriber's retraction by its whole key
+/// on a link of the shared form, which named the declaration by the dictionary's id: the peer
+/// reads the key without the dictionary. Turned red by a retraction whose link form is applied
+/// over the session's `whole` (`SessionLinkActions::retraction_on_link`).
+#[test]
+fn under_whole_a_subscribers_retraction_on_a_shared_link_names_its_key_whole() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_, wire) = subscriber_named_by(
+            &sim,
+            Some(dictionary()),
+            KeyWireForm::Shared,
+            RetractionNaming::Whole,
+        );
+        assert_eq!(wire, [(true, 41, None), (false, 0, Some(ASKED.to_owned()))]);
+    });
+}
+
+/// A session under `retraction-naming` = `none`, upstream's, retracts a subscriber by its id
+/// alone, though the declaring ABI handed the key: the peer records no key for the retraction,
+/// which it was still told (`subscriber_named_by` waits for it). Turned red by a retraction that
+/// names the key it is handed whatever the session's value.
+#[test]
+fn under_none_a_subscribers_retraction_names_no_key() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (declared, wire) =
+            subscriber_named_by(&sim, None, KeyWireForm::Declared, RetractionNaming::None);
+        assert_eq!(wire, [(true, declared, None)]);
     });
 }
 
