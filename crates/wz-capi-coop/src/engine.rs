@@ -16583,7 +16583,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether the session began to tell the peer of its first face whose link is up its
     /// declarations (`UpFacts::declared_to`), `None` while no link is.
-    #[cfg(all(test, feature = "link-loss-detail"))]
+    #[cfg(all(
+        test,
+        feature = "link-loss-detail",
+        feature = "listen",
+        any(feature = "threads", feature = "router")
+    ))]
     pub(crate) fn declared_to_peer(&self) -> Option<bool> {
         let core = self.live()?;
         let declared_to = core
@@ -16597,7 +16602,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Put each face whose link is up back where its link came up and no turn of its declarations
     /// was made.
-    #[cfg(all(test, feature = "link-loss-detail"))]
+    #[cfg(all(
+        test,
+        feature = "link-loss-detail",
+        feature = "listen",
+        any(feature = "threads", feature = "router")
+    ))]
     pub(crate) fn forget_declared_to(&self) {
         if let Some(mut core) = self.live() {
             let core = &mut core.0;
