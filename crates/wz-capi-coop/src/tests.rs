@@ -45,6 +45,11 @@ use wz_session_core::locality::Locality;
     feature = "query",
     all(feature = "listen", feature = "interest-answer")
 ))]
+#[cfg(any(
+    feature = "push",
+    feature = "query",
+    all(feature = "listen", feature = "interest-answer", feature = "queryable")
+))]
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::observer::ApplicationLayerObserver;
 use wz_session_core::publish_options::PublishOptions;
@@ -332,7 +337,10 @@ enum Command {
     AnswerSubscriberByAlias(u64, u64, wz_session_core::wire_id::ExprId),
     /// Declare the key `.1` under id `.0` in the router's own space, as a peer that names its
     /// keys by alias does.
-    #[cfg(any(feature = "push", all(feature = "listen", feature = "interest-answer")))]
+    #[cfg(any(
+        feature = "push",
+        all(feature = "listen", feature = "interest-answer", feature = "queryable")
+    ))]
     DeclareKeyexpr(wz_session_core::wire_id::ExprId, &'static str),
     /// Push `.1` naming id `.0` of the router's space with no suffix, as a peer that declared the
     /// key by alias does. Sent only by the tests of the receive key plans (`tests::in_place`), and
@@ -491,7 +499,13 @@ enum Command {
     /// aggregated, with the key expressions: the Interest zenoh-pico's client asks the node it
     /// dials for the write filter of a publisher (the subscribers) or of a querier (the
     /// queryables), which names its key by the sender's mapping with no suffix.
-    #[cfg(all(feature = "listen", any(feature = "push", feature = "interest-answer")))]
+    #[cfg(all(
+        feature = "listen",
+        any(
+            feature = "push",
+            all(feature = "interest-answer", feature = "queryable")
+        )
+    ))]
     AskAggregated(
         u64,
         wz_session_core::wire_id::ExprId,
@@ -1584,7 +1598,13 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     .actions
                     .send_interest_subscribers(id, true, true, 0, Some(key));
             }
-            #[cfg(all(feature = "listen", any(feature = "push", feature = "interest-answer")))]
+            #[cfg(all(
+                feature = "listen",
+                any(
+                    feature = "push",
+                    all(feature = "interest-answer", feature = "queryable")
+                )
+            ))]
             Command::AskAggregated(id, key, kinds) => {
                 use wz_session_core::interest_build::InterestKinds;
                 let _ = self.actions.send_interest_kinds(
@@ -1737,7 +1757,10 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 );
                 let _ = self.actions.batch_stop();
             }
-            #[cfg(any(feature = "push", all(feature = "listen", feature = "interest-answer")))]
+            #[cfg(any(
+                feature = "push",
+                all(feature = "listen", feature = "interest-answer", feature = "queryable")
+            ))]
             Command::DeclareKeyexpr(id, key) => {
                 let declare = wz_session_core::declare_build::build_declare_kexpr(
                     wz_session_core::policy::DeclareQosExt::Stamped,
@@ -3150,13 +3173,14 @@ fn a_subscriber_declared_after_a_peers_interest_is_answered_by_the_declaration()
 
 /// A linked peer's Interest is answered under its face's send place, which a send of the
 /// program's holds while it writes its burst on the link after the session's lock: a read that
-/// comes to the Interest while another holder has the place waits for it before it takes the
-/// session's lock, and answers once the place is let go of. The test's thread holds the dial
-/// role's place as such a send does, and a read on another thread is let reach the Interest
-/// (`Takes::interest_place_waits`), then held off past it. CONTROL: the `DeclareFinal` reaches
-/// the peer once the place is let go of. Turned red by an answer written under the session's lock
-/// alone (`DirectSink::answer_link_interest`), whose entry is then counted
-/// (`Takes::record_entries`) and whose `DeclareFinal` reaches the peer while the place is held.
+/// comes to the Interest while another holder has the place takes it and waits for nothing, its
+/// answer kept owed from its start, and writes the answer once the place is let go of. The test's
+/// thread holds the dial role's place as such a send does, and a read on another thread reads on
+/// past the Interest. CONTROL: the `DeclareFinal` reaches the peer once the place is let go of.
+/// Turned red by a read that waits for the place (`DirectSink::answer_under_place` holding it
+/// rather than trying it), which never comes back while the place is held, or by an answer
+/// written under the session's lock alone, whose `DeclareFinal` reaches the peer while the place
+/// is held.
 #[cfg(all(
     feature = "std",
     feature = "interest-answer",
@@ -3168,8 +3192,8 @@ fn a_subscriber_declared_after_a_peers_interest_is_answered_by_the_declaration()
     wz_face_places
 ))]
 #[test]
-fn a_peers_interest_is_answered_only_once_its_faces_send_place_is_let_go_of() {
-    use std::sync::atomic::Ordering;
+fn a_peers_interest_met_while_its_faces_send_place_is_held_is_answered_once_let_go_of() {
+    use std::sync::atomic::{AtomicBool, Ordering};
     use wz_session_core::driver_loop::RecordKind;
 
     const INTEREST: u64 = 43;
@@ -3182,45 +3206,438 @@ fn a_peers_interest_is_answered_only_once_its_faces_send_place_is_let_go_of() {
     let engine: &Engine = &engine;
     let entries =
         || engine.takes.record_entries[RecordKind::Interest as usize].load(Ordering::SeqCst);
-    let waits = || engine.takes.interest_place_waits.load(Ordering::SeqCst);
     let answered = || router.seen(|s| s.interest_finals.contains(&INTEREST));
-    let (entries_before, waits_before) = (entries(), waits());
+    let entries_before = entries();
+    let read_on = AtomicBool::new(false);
     std::thread::scope(|scope| {
-        let reader = engine
+        engine
             .holding_the_send_place_of(0, || {
                 router.send(Command::AskSubscribers(INTEREST, "demo/**"));
-                let reader = scope.spawn(move || {
-                    until(engine, "the read to answer the Interest", || {
+                let read_on = &read_on;
+                scope.spawn(move || {
+                    until(engine, "the read to take the Interest", || {
                         entries() > entries_before
-                    })
+                    });
+                    // Reads that come back to the answer while the place is still held.
+                    let reads_until = Instant::now() + Duration::from_millis(200);
+                    while Instant::now() < reads_until {
+                        let _ = SessionDrive::read(engine, false);
+                    }
+                    read_on.store(true, Ordering::SeqCst);
                 });
                 let deadline = Instant::now() + Duration::from_secs(5);
-                while waits() == waits_before {
+                while !read_on.load(Ordering::SeqCst) {
                     assert!(
                         Instant::now() < deadline,
-                        "timed out waiting for the read to reach the Interest"
+                        "the read waits for the place another send holds"
                     );
                     std::thread::sleep(Duration::from_millis(1));
                 }
-                // An answer that does not wait for the place is under way past the count.
-                std::thread::sleep(Duration::from_millis(200));
-                assert_eq!(
-                    entries(),
-                    entries_before,
-                    "the read waits for the place before it takes the session's lock"
-                );
                 assert!(
                     !answered(),
                     "no answer reaches the peer while the place is held"
                 );
-                reader
             })
             .expect("the dial role's face holds its link");
-        reader
-            .join()
-            .expect("the read answers once the place is let go of");
     });
     until(engine, "CONTROL: the answer to reach the peer", answered);
+}
+
+/// A peer's CURRENT Interest for its subscriber declarations on `key`, and nothing later: one a
+/// session keeps no row of once it is answered.
+#[cfg(all(
+    feature = "std",
+    feature = "interest-answer",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "push",
+    debug_assertions,
+    wz_plans,
+    wz_face_places
+))]
+fn current_only(id: u64, key: &'static str) -> Command {
+    Command::Ask(
+        id,
+        wz_session_core::session_actions::InterestAsk {
+            kinds: wz_session_core::interest_build::InterestKinds::SUBSCRIBERS,
+            current: true,
+            future: false,
+            aggregate: false,
+        },
+        key,
+    )
+}
+
+/// A subscriber of `engine`'s on `key` and the count of the samples it was handed.
+#[cfg(all(
+    feature = "std",
+    feature = "interest-answer",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "push",
+    debug_assertions,
+    wz_plans,
+    wz_face_places
+))]
+fn counted_subscriber(engine: &Engine, key: &'static str) -> Arc<AtomicUsize> {
+    let received = Arc::new(AtomicUsize::new(0));
+    let count = received.clone();
+    engine
+        .declare_entity_on_wire(
+            key,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                }),
+            ),
+        )
+        .expect("the session declares the subscriber");
+    received
+}
+
+/// Have the router send `sent` while the test's thread holds the dial role's send place, as a
+/// send of the program's does while it writes its burst, and read `engine` on another thread
+/// until `met` holds or `within` passes: whether it held while the place was held. Nothing of
+/// the session's answers reaches the router meanwhile, which the CONTROL of each test reads.
+#[cfg(all(
+    feature = "std",
+    feature = "interest-answer",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "push",
+    debug_assertions,
+    wz_plans,
+    wz_face_places
+))]
+fn read_while_its_place_is_held(
+    engine: &Engine,
+    sent: impl FnOnce(),
+    within: Duration,
+    met: &(dyn Fn() -> bool + Sync),
+) -> bool {
+    use std::sync::atomic::AtomicBool;
+
+    let (held_met, done) = (AtomicBool::new(false), AtomicBool::new(false));
+    std::thread::scope(|scope| {
+        engine
+            .holding_the_send_place_of(0, || {
+                sent();
+                let (held_met, done) = (&held_met, &done);
+                scope.spawn(move || {
+                    let reads_until = Instant::now() + within;
+                    while !met() && Instant::now() < reads_until {
+                        let _ = SessionDrive::read(engine, false);
+                    }
+                    held_met.store(met(), Ordering::SeqCst);
+                    done.store(true, Ordering::SeqCst);
+                });
+                let deadline = Instant::now() + within + Duration::from_secs(5);
+                while !done.load(Ordering::SeqCst) {
+                    assert!(
+                        Instant::now() < deadline,
+                        "the read waits for the place another send holds"
+                    );
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            })
+            .expect("the dial role's face holds its link");
+    });
+    held_met.load(Ordering::SeqCst)
+}
+
+/// How many subscriber declarations answered Interest `id` and how many Finals ended it.
+#[cfg(all(
+    feature = "std",
+    feature = "interest-answer",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "push",
+    debug_assertions,
+    wz_plans,
+    wz_face_places
+))]
+fn answers_to(router: &Router, id: u64) -> (usize, usize) {
+    router.seen(|s| {
+        let count = |of: &[u64]| of.iter().filter(|asked| **asked == id).count();
+        (count(&s.subscriber_answers), count(&s.interest_finals))
+    })
+}
+
+/// Have the router ask a last Interest after all it sent and wait for its Final: what the session
+/// read before it was answered by then, as a face answers what it reads in order once nothing
+/// holds its place.
+#[cfg(all(
+    feature = "std",
+    feature = "interest-answer",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "push",
+    debug_assertions,
+    wz_plans,
+    wz_face_places
+))]
+fn fenced(engine: &Engine, router: &Router) {
+    const FENCE: u64 = 99;
+    router.send(current_only(FENCE, "demo/**"));
+    until(engine, "the fence's Final", || {
+        answers_to(router, FENCE).1 == 1
+    });
+}
+
+/// Two Interests of a peer read while the answer to the first waits for its face's send place
+/// hold back none of the data the face reads after them: a Push the peer sends after them is
+/// handed to the session's subscriber while the place is held, and once it is let go each is
+/// answered whole, the second with the same body as the first, as asked on the same key.
+/// CONTROL: no Final reaches the peer while the place is held. Turned red by a read that stops
+/// at an Interest while an answer is owed (`DirectSink::takes_another` reading
+/// `OwedAnswers::owes` rather than `OwedAnswers::stops`), which hands the Push only once the place
+/// is let go of.
+#[cfg(all(
+    feature = "std",
+    feature = "interest-answer",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "push",
+    debug_assertions,
+    wz_plans,
+    wz_face_places
+))]
+#[test]
+fn a_peers_interests_read_while_an_answer_is_owed_hold_back_none_of_its_data() {
+    const FIRST: u64 = 44;
+    const SECOND: u64 = 45;
+    let router =
+        Router::start_announcing(router_port(), ROUTER_ZID, WhatAmI::Client, CatchAll::None);
+    let engine = open_answering(CoopConfig {
+        whatami: WhatAmI::Peer,
+        ..config(&router)
+    });
+    let engine: &Engine = &engine;
+    let received = counted_subscriber(engine, "demo/data");
+    let _other = counted_subscriber(engine, "demo/other");
+    let handed = read_while_its_place_is_held(
+        engine,
+        || {
+            router.send(Command::AskSubscribers(FIRST, "demo/**"));
+            router.send(current_only(SECOND, "demo/**"));
+            router.send(Command::Push("demo/data", b"after"));
+        },
+        Duration::from_secs(3),
+        &|| received.load(Ordering::SeqCst) == 1,
+    );
+    assert!(
+        handed,
+        "the Push after the two Interests is handed while the first's answer is owed"
+    );
+    assert_eq!(
+        (answers_to(&router, FIRST).1, answers_to(&router, SECOND).1),
+        (0, 0),
+        "CONTROL: no answer reaches the peer while the place is held"
+    );
+    until(engine, "both answers to end", || {
+        answers_to(&router, FIRST).1 == 1 && answers_to(&router, SECOND).1 == 1
+    });
+    assert_eq!(
+        answers_to(&router, FIRST),
+        (2, 1),
+        "the first answered whole"
+    );
+    assert_eq!(
+        answers_to(&router, SECOND),
+        (2, 1),
+        "the second answered whole, with the first's body"
+    );
+}
+
+/// A peer's Interest asked again under its id while its answer waits behind another's is answered
+/// as asked last, once: the declarations of the key it asks last, and one Final. CONTROL: the
+/// answer to the Interest it waited behind ends. Turned red by an Interest asked again that is
+/// kept owed beside the one it replaces (`InterestSide::forget_owed` not called), whose two
+/// answers then reach the peer.
+#[cfg(all(
+    feature = "std",
+    feature = "interest-answer",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "push",
+    debug_assertions,
+    wz_plans,
+    wz_face_places
+))]
+#[test]
+fn a_peers_interest_asked_again_while_owed_is_answered_as_asked_last() {
+    const FIRST: u64 = 46;
+    const AGAIN: u64 = 47;
+    let router =
+        Router::start_announcing(router_port(), ROUTER_ZID, WhatAmI::Client, CatchAll::None);
+    let engine = open_answering(CoopConfig {
+        whatami: WhatAmI::Peer,
+        ..config(&router)
+    });
+    let engine: &Engine = &engine;
+    let received = counted_subscriber(engine, "demo/data");
+    let _asked_first = counted_subscriber(engine, "demo/a/x");
+    let _asked_last = counted_subscriber(engine, "demo/c/x");
+    let handed = read_while_its_place_is_held(
+        engine,
+        || {
+            router.send(Command::AskSubscribers(FIRST, "demo/**"));
+            router.send(current_only(AGAIN, "demo/a/**"));
+            router.send(current_only(AGAIN, "demo/c/**"));
+            router.send(Command::Push("demo/data", b"after"));
+        },
+        Duration::from_secs(3),
+        &|| received.load(Ordering::SeqCst) == 1,
+    );
+    assert!(handed, "the Push after the Interests is handed");
+    fenced(engine, &router);
+    assert_eq!(
+        answers_to(&router, FIRST).1,
+        1,
+        "CONTROL: the first answer ends"
+    );
+    assert_eq!(
+        answers_to(&router, AGAIN),
+        (1, 1),
+        "the Interest asked again is answered once, on the key asked last"
+    );
+}
+
+/// Peers' Interests ended while their answers are owed are answered with nothing, the one under
+/// way and one waiting behind it alike, and the Interest the peer did not end is answered whole.
+/// CONTROL: the Push after them is handed while the place is held. Turned red by an end that
+/// reaches no Interest kept owed (`InterestSide::retire` keeping a row that keeps a CURRENT half
+/// alone), or by an end of the answer under way that leaves it owed.
+#[cfg(all(
+    feature = "std",
+    feature = "interest-answer",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "push",
+    debug_assertions,
+    wz_plans,
+    wz_face_places
+))]
+#[test]
+fn a_peers_interests_ended_while_owed_are_answered_with_nothing() {
+    const HEAD: u64 = 48;
+    const ENDED: u64 = 49;
+    const KEPT: u64 = 50;
+    let router =
+        Router::start_announcing(router_port(), ROUTER_ZID, WhatAmI::Client, CatchAll::None);
+    let engine = open_answering(CoopConfig {
+        whatami: WhatAmI::Peer,
+        ..config(&router)
+    });
+    let engine: &Engine = &engine;
+    let received = counted_subscriber(engine, "demo/data");
+    let handed = read_while_its_place_is_held(
+        engine,
+        || {
+            router.send(Command::AskSubscribers(HEAD, "demo/**"));
+            router.send(current_only(ENDED, "demo/**"));
+            router.send(current_only(KEPT, "demo/**"));
+            router.send(Command::EndInterest(ENDED));
+            router.send(Command::EndInterest(HEAD));
+            router.send(Command::Push("demo/data", b"after"));
+        },
+        Duration::from_secs(3),
+        &|| received.load(Ordering::SeqCst) == 1,
+    );
+    assert!(handed, "CONTROL: the Push after the Interests is handed");
+    fenced(engine, &router);
+    assert_eq!(answers_to(&router, HEAD), (0, 0), "the answer under way");
+    assert_eq!(answers_to(&router, ENDED), (0, 0), "the one waiting");
+    assert_eq!(
+        answers_to(&router, KEPT),
+        (1, 1),
+        "the one not ended is answered whole"
+    );
+}
+
+/// A face's read stops at a peer's Interest only where none could be kept owed: once the rows of
+/// the peer's side hold the quota a face is held to, the Push after one more Interest is not
+/// handed while the answer is owed, and that FUTURE Interest is kept, not refused, once the
+/// place is let go of: a subscriber declared later is told the peer by its own declaration.
+/// CONTROL: the Push is handed once the place is let go of. Turned red by a read that goes on
+/// past an Interest whatever the rows hold (`OwedAnswers::stops` never set), which refuses that
+/// FUTURE Interest a row and hands the Push while the place is held.
+#[cfg(all(
+    feature = "std",
+    feature = "interest-answer",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "push",
+    debug_assertions,
+    wz_plans,
+    wz_face_places
+))]
+#[test]
+fn a_faces_read_stops_at_an_interest_only_where_none_could_be_kept_owed() {
+    const HEAD: u64 = 51;
+    const LATE: u64 = 52;
+    /// The ids of the CURRENT Interests that fill the rows.
+    const FILLED_FROM: u64 = 200;
+    let router =
+        Router::start_announcing(router_port(), ROUTER_ZID, WhatAmI::Client, CatchAll::None);
+    let engine = open_answering(CoopConfig {
+        whatami: WhatAmI::Peer,
+        ..config(&router)
+    });
+    let engine: &Engine = &engine;
+    let received = counted_subscriber(engine, "demo/data");
+    let quota = u64::try_from(wz_session_core::caps::MAX_INBOUND_SUB_INTERESTS)
+        .expect("a quota of rows a u64 counts");
+    let handed = read_while_its_place_is_held(
+        engine,
+        || {
+            router.send(current_only(HEAD, "demo/**"));
+            for id in FILLED_FROM..FILLED_FROM + quota {
+                router.send(current_only(id, "demo/**"));
+            }
+            router.send(Command::AskSubscribers(LATE, "demo/late/**"));
+            router.send(Command::Push("demo/data", b"after"));
+        },
+        Duration::from_millis(500),
+        &|| received.load(Ordering::SeqCst) == 1,
+    );
+    assert!(
+        !handed,
+        "the read stops where the rows hold their quota and an answer is owed"
+    );
+    until(
+        engine,
+        "CONTROL: the Push once the place is let go of",
+        || received.load(Ordering::SeqCst) == 1,
+    );
+    fenced(engine, &router);
+    for id in [HEAD, LATE]
+        .into_iter()
+        .chain(FILLED_FROM..FILLED_FROM + quota)
+    {
+        assert_eq!(answers_to(&router, id).1, 1, "Interest {id} answered");
+    }
+    let told_before = router.seen(|s| s.subscribers_told.len());
+    let _late = counted_subscriber(engine, "demo/late/x");
+    until(engine, "the later subscriber told the peer", || {
+        router.seen(|s| {
+            s.subscribers_told[told_before..]
+                .iter()
+                .any(|(answers, ..)| answers.is_none())
+        })
+    });
 }
 
 /// The engine's halves of the answer to a peer's Interest are compiled where the session core's
@@ -7225,6 +7642,18 @@ mod key_set;
 // A peer's Interest on a face the listener took off its port, asked as zenoh-pico's client asks it.
 #[cfg(all(any(feature = "push", feature = "interest-answer"), feature = "listen"))]
 mod link_interest;
+// A listener's read that meets its client's face's place held by a send of another host thread.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "push",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    debug_assertions,
+    wz_face_places
+))]
+mod link_interest_host;
 // A client's put on a key it declared, retracted and closed on at once, as zenoh-pico's z_put.
 #[cfg(all(feature = "push", feature = "listen"))]
 mod declared_put;

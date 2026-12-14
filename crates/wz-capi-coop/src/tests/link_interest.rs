@@ -25,6 +25,10 @@ use wz_session_core::policy::SessionPolicy;
 #[cfg(feature = "interest-answer")]
 use wz_session_core::session_actions::InterestAsk;
 use wz_session_core::sink::SampleRef;
+#[cfg(any(
+    feature = "push",
+    all(feature = "interest-answer", feature = "queryable")
+))]
 use wz_session_core::wire_id::ExprId;
 use wz_session_core::WhatAmI;
 
@@ -35,10 +39,10 @@ use super::{sim::STAND_IN_AT, CatchAll};
 use crate::CoopConfig;
 
 /// Where the listener takes its peers.
-const LISTENER_AT: SocketAddr = SocketAddr::new(SESSION_HOST, 7447);
+pub(super) const LISTENER_AT: SocketAddr = SocketAddr::new(SESSION_HOST, 7447);
 
 /// The host the client dials from.
-const CLIENT_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+pub(super) const CLIENT_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
 
 /// The host a peer dials the listener from, beside the client.
 #[cfg(feature = "interest-answer")]
@@ -49,20 +53,24 @@ const PEER_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5));
 const CLIENT_HOST_COOP: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 4));
 
 /// The id zenoh-pico's client gives the first key it declares, in its own space.
+#[cfg(any(
+    feature = "push",
+    all(feature = "interest-answer", feature = "queryable")
+))]
 const FILTER_KEY_ID: ExprId = 1;
 
 /// The key of the client's publisher, which its write filter asks about.
-const FILTER_KEY: &str = "demo/foreign/pub";
+pub(super) const FILTER_KEY: &str = "demo/foreign/pub";
 
 /// The Interest of the client's write filter: the first id its session gives one, the open having
 /// spent none.
 #[cfg(feature = "push")]
-const FILTER_INTEREST: u64 = 2;
+pub(super) const FILTER_INTEREST: u64 = 2;
 
 /// The policies of a listener whose links answer their peers' Interests (the `interest-answer`
 /// policy on, which upstream leaves off).
 #[cfg(feature = "interest-answer")]
-fn answering() -> SessionPolicy {
+pub(super) fn answering() -> SessionPolicy {
     let mut policy = SessionPolicy::defaults();
     policy
         .select_interest_answer(wz_session_core::policy::InterestAnswer::On)
@@ -119,7 +127,11 @@ fn a_client_dials_the_listener(
 /// The client declares `key` as [`FILTER_KEY_ID`] and then asks Interest `interest` for the
 /// declarations of `kinds` on it, each in a batch of its own, as zenoh-pico's client does. The
 /// CONTROL is the client before it asks: nothing has answered the Interest.
-fn the_client_asks(
+#[cfg(any(
+    feature = "push",
+    all(feature = "interest-answer", feature = "queryable")
+))]
+pub(super) fn the_client_asks(
     sim: &Sim,
     client: &StandIn,
     key: &'static str,
@@ -369,7 +381,7 @@ fn a_listener_that_answers_no_interest_leaves_a_pico_clients_filter_unanswered()
 /// (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`): no
 /// `DeclareFinal` names Interest 2. The CONTROL is the client's put after the Interest, which the
 /// listener hears. Turned red by a token answer that reaches a link that answers none.
-#[cfg(feature = "liveliness")]
+#[cfg(all(feature = "liveliness", feature = "push"))]
 #[test]
 fn a_listener_that_answers_no_interest_leaves_a_clients_tokens_interest_unanswered() {
     each_seed(|seed| {

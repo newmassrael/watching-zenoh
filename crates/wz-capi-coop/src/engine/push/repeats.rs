@@ -20,12 +20,13 @@
 //! - the session standing open, read for each Push.
 //!
 //! A row stands where the tables wrote it until they tell that it goes, which they do before it is
-//! retired, with the session held: a call is begun on it with the session held and the count
-//! unmoved ([`Session::begin_repeat`]). A read team begins it with a list of the rows held in its
-//! place (`published`), which no row leaves while a reader holds it. The call is ended before the next Push after the count
-//! moved, before any record read otherwise, and at the frame's end, so it is never held while a
-//! callback but its own row's runs, and an undeclaration waits for one callback at most, as it
-//! does for a Push read otherwise.
+//! retired, with the session held: a call is begun on it with nothing of the session held, the
+//! read counted in as a reader of the count and the count unmoved ([`Session::begin_repeat`]), and a
+//! row told gone waits for the readers counted in (`rows_moved`). A read team counts itself on a
+//! list of the rows held in their places (`published`), which no row leaves while a reader holds
+//! it. The call is ended before the next Push after the count moved, before any record read
+//! otherwise, and at the frame's end, so it is never held while a callback but its own row's runs,
+//! and an undeclaration waits for one callback at most, as it does for a Push read otherwise.
 //!
 //! The Pushes of one publisher that follow each other are handed in one delivery of the thread's
 //! (`Session::hand_stretch`), which ends before the next Push where a let-go is owed, so one a
@@ -388,30 +389,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Begin a call on the subscriber's row at `row`, reached when the rows had moved
-    /// `reached_at` times: `None` where they moved since, where the session closed, and where the
-    /// row begins no more calls.
+    /// `reached_at` times, with nothing of the session held: `None` where they moved since, where
+    /// the session closed, and where the row begins no more calls.
     // Out of line: once a run.
-    #[cfg(not(wz_pushes_apart))]
-    #[inline(never)]
-    fn begin_repeat(
-        &self,
-        row: NonNull<EntityLatched<Abi>>,
-        reached_at: usize,
-    ) -> Option<SubscriberCall<Abi>> {
-        let held = self.live()?;
-        if self.rows_moves() != reached_at {
-            return None;
-        }
-        // SAFETY: the tables told no row written or going since this one was reached, which they do
-        // with the session held, as it is: the row stands where it lay, read shared alone.
-        let call = unsafe { row.as_ref() }.begin();
-        drop(held);
-        call
-    }
-
-    /// [`Self::begin_repeat`] of a read team, which begins the call with nothing of the session
-    /// held, in the list of the rows it reads.
-    #[cfg(wz_pushes_apart)]
     #[inline(never)]
     fn begin_repeat(
         &self,
@@ -421,12 +401,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.closed.load(Ordering::Acquire) {
             return None;
         }
+        #[cfg(not(wz_pushes_apart))]
+        let reading = self.rows_moved.read();
+        #[cfg(wz_pushes_apart)]
         let reading = self.published.read();
         if reading.moves() != reached_at {
             return None;
         }
-        // SAFETY: the list holds each change the row was reached after and none since, so it names
-        // the row, which stands while the list is held (`PublishedRows`); read shared alone.
+        // SAFETY: the count was read unmoved with the read counted in, so no row was written or
+        // told gone since this one was reached, and none told gone retires before the read is
+        // counted out (`RowsMoved`, or the list that names it, `PublishedRows`): the row stands
+        // where it lay, read shared alone.
         let call = unsafe { row.as_ref() }.begin();
         drop(reading);
         call

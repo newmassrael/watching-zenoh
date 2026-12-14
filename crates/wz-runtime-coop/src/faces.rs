@@ -579,11 +579,17 @@ pub trait WireParts: FaceParts {
     fn link(&self) -> Option<LentLink<'_, Self::Session>>;
 
     /// What wakes the reader that waits on the parts' link, woken as a holder of the place leaves
-    /// a write owed on a link that owed none ([`FaceSite::tell_written`]). The provided form wakes
+    /// a write owed on a link that owed none ([`FaceSite::tell_written`]), or lets go of a place
+    /// the reader found held ([`FaceSite::tell_reader_or_next`]). The provided form wakes
     /// none: a reader that makes every send itself is in no wait as it makes one.
     fn reader(&self) -> Option<&core::task::Waker> {
         None
     }
+
+    /// Whether a read of the parts' link that found the place held asks its holder to wake it
+    /// ([`FaceSite::tell_reader_or_next`]). Parts whose reader asks none leave the let go of a
+    /// place carrying no tell, so a build that never answers past a held place holds none of it.
+    const TELLS_READER: bool = false;
 
     /// What the record of the parts' link keeps of what the link counts
     /// ([`PlacedLink::counted_by`]).
@@ -682,8 +688,13 @@ const NEXT_CLOSE: u8 = 1;
 /// goes.
 const NEXT_EMPTY: u8 = 1 << 1;
 
+/// The bit of a site's next change that wakes the link's reader, whose read found the place held
+/// and left what it would have written under it to come back to once the place is free
+/// ([`FaceSite::tell_reader_or_next`]).
+const NEXT_TELL: u8 = 1 << 2;
+
 /// The bits of a site's next change.
-const NEXT_CARRIED: u8 = NEXT_CLOSE | NEXT_EMPTY;
+const NEXT_CARRIED: u8 = NEXT_CLOSE | NEXT_EMPTY | NEXT_TELL;
 
 /// The word a face's place locked as `K`'s are keeps its next change in ([`PlaceNext`]).
 type NextOf<K> = <<K as LockKind>::PlaceLock as PlaceNext>::Next;
@@ -699,7 +710,7 @@ type NextOf<K> = <<K as LockKind>::PlaceLock as PlaceNext>::Next;
 /// cleared whenever the place is given a link or emptied of one, by whoever holds the face's read.
 pub struct FaceSite<K: LockKind, P: WireParts> {
     place: FacePlace<K, FaceHeld<P>>,
-    /// The place's next change: [`NEXT_CLOSE`] and [`NEXT_EMPTY`].
+    /// The place's next change: [`NEXT_CLOSE`], [`NEXT_EMPTY`] and [`NEXT_TELL`].
     next: NextOf<K>,
     /// What the link the place holds is read to be, apart from the place.
     facts: SiteFacts,
@@ -882,6 +893,17 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         self.leave(NEXT_CLOSE);
     }
 
+    /// Wake the link's reader once the place is free, as a read that found it held asks: at once
+    /// when it is free now, else by its holder as it lets go. The read waits on nothing for it
+    /// meanwhile, and comes back to what it left once woken. Asked only of a place another
+    /// thread's send may hold (`FacePlace::WAITS`): a read of one thread is never behind a send
+    /// it would wait for, and a kind of one thread carries no tell. Asked only of parts that say
+    /// their reader asks it (`WireParts::TELLS_READER`), whose holders carry it out.
+    pub fn tell_reader_or_next(&self) {
+        const { assert!(FacePlace::<K, FaceHeld<P>>::WAITS && P::TELLS_READER) };
+        self.leave(NEXT_TELL);
+    }
+
     /// Let go of the parts the place holds, as the face's link goes, where the caller holds a lock
     /// a holder of the place may wait for (the session's), so it waits for nothing: at once when
     /// the place is free now, else by whichever holder has it, as it lets go, the calling thread's
@@ -984,6 +1006,10 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         };
         if next & NEXT_CLOSE != 0 {
             close_held(held, &self.facts);
+        }
+        // Only a kind another thread's send holds is told (`Self::tell_reader_or_next`).
+        if FacePlace::<K, FaceHeld<P>>::WAITS && P::TELLS_READER && next & NEXT_TELL != 0 {
+            held.lend(|parts| wake_reader(parts));
         }
         if next & NEXT_EMPTY != 0 {
             self.facts.clear();
@@ -1185,9 +1211,11 @@ fn tell_parts<P: WireParts>(parts: &P, facts: &SiteFacts, mark: WriteMark) {
     }
 }
 
-/// Wake the reader of the link of `parts`, which a holder of their place leaves owing. Inside the
-/// hold, which ends at once after: a reader that finds it held yet finds the write owed all the
-/// same. Out of line and cold: only a link with no room leaves a write owed.
+/// Wake the reader of the link of `parts`, which a holder of their place leaves owing, or which
+/// found the place held. Inside the hold, which ends at once after: a reader that finds it held
+/// yet finds the write owed all the same, and tries the place again on its next pass. Out of line
+/// and cold: only a link with no room leaves a write owed, and only a read that met a send leaves a
+/// tell.
 #[cold]
 #[inline(never)]
 fn wake_reader<P: WireParts>(parts: &P) {
@@ -1217,7 +1245,9 @@ pub struct ReadFacts {
     /// ([`FaceWire::holds_input`]).
     pub holds_input: bool,
     /// Whether the link's stack holds input it cannot read until another link gives a receive
-    /// buffer back ([`FaceWire::waits_for_buffer`]).
+    /// buffer back ([`FaceWire::waits_for_buffer`]), or its reader left what it writes under the
+    /// place to the place's holder to wake it for ([`FaceSite::tell_reader_or_next`]): either way
+    /// no wait on the link ends it, and its read steps it each pass.
     pub waits_for_buffer: bool,
     /// Whether the link's reader owes answers it had no room for ([`FaceWire::waits_for_room`]).
     pub waits_for_room: bool,
@@ -8064,13 +8094,14 @@ mod tests {
     #[test]
     fn a_flags_place_keeps_its_next_change_in_a_plain_byte() {
         let next: crate::sync::OneHolderByte = NextOf::<crate::sync::Confined<TestOwner>>::new();
+        let both = NEXT_EMPTY | NEXT_CLOSE;
         next.add(NEXT_EMPTY);
         next.add(NEXT_CLOSE);
-        assert_eq!(next.get(), NEXT_CARRIED, "both changes kept");
-        assert_eq!(next.take(), NEXT_CARRIED, "taken whole");
+        assert_eq!(next.get(), both, "both changes kept");
+        assert_eq!(next.take(), both, "taken whole");
         assert_eq!(next.get_ordered(), 0, "nothing left after the take");
-        next.add(NEXT_EMPTY | NEXT_CLOSE);
-        assert_eq!(next.clear(NEXT_CLOSE), NEXT_CARRIED, "the word before");
+        next.add(both);
+        assert_eq!(next.clear(NEXT_CLOSE), both, "the word before");
         assert_eq!(
             next.get(),
             NEXT_EMPTY,
@@ -9088,6 +9119,8 @@ mod tests {
         fn reader(&self) -> Option<&core::task::Waker> {
             Some(&self.1)
         }
+
+        const TELLS_READER: bool = true;
     }
 
     impl SendParts for ReadParts {
@@ -9147,6 +9180,59 @@ mod tests {
         drained();
         assert!(site.lend(|_| site.close_or_next()).is_some());
         assert_eq!(wakes(), 3, "the close its holder made");
+    }
+
+    /// A read that found its link's place held leaves a tell, which wakes the link's reader as the
+    /// holder lets go, not before; one left on a free place wakes it at once; each wakes it once.
+    /// Turned red by a tell its holder does not carry out (`NEXT_TELL` left out of
+    /// `NEXT_CARRIED`, or `carry_out` waking no reader for it), or a tell carried again by the
+    /// next holder (left in the word after it was made). So for a kind of a lock of the value's
+    /// own, the one a tell is asked of.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_tell_left_while_the_place_is_held_wakes_the_reader_as_it_lets_go() {
+        let site = FaceSite::<crate::sync::Shared, ReadParts>::empty();
+        let told = alloc::sync::Arc::new(WakeTally(core::sync::atomic::AtomicU32::new(0)));
+        let wakes = || told.0.load(Ordering::SeqCst);
+        let parts = ReadParts(
+            ApartWire {
+                holds: false,
+                owes: false,
+                finished: false,
+                aborted: Rc::new(Cell::new(0)),
+                ended: Ended::default(),
+            },
+            core::task::Waker::from(alloc::sync::Arc::clone(&told)),
+            Ended::default(),
+        );
+        // SAFETY: no handle on a cell of the parts lives outside them.
+        assert!(site.hold(unsafe { FaceHeld::gathered(parts) }).is_none());
+        {
+            // SAFETY: the test keeps no handle of the parts past the send.
+            let send = unsafe { site.hold_send() }.expect("a free place is held");
+            // SAFETY: as above.
+            let tried = unsafe { site.try_hold_send() };
+            assert!(
+                matches!(tried, Lend::Held),
+                "CONTROL: a read that tries the place finds it held"
+            );
+            drop(tried);
+            site.tell_reader_or_next();
+            assert_eq!(wakes(), 0, "nothing told while the holder holds the place");
+            drop(send);
+        }
+        assert_eq!(wakes(), 1, "the reader woken as the holder let go");
+        site.tell_reader_or_next();
+        assert_eq!(
+            wakes(),
+            2,
+            "a tell left on a free place wakes the reader at once"
+        );
+        {
+            // SAFETY: as above.
+            let _send = unsafe { site.hold_send() }.expect("a free place is held");
+        }
+        assert_eq!(wakes(), 2, "a tell made once is not made again");
     }
 
     /// A close made by the place's holder tells the place's facts what it left owed on the link, as
@@ -13458,6 +13544,67 @@ mod tests {
                 );
                 assert_eq!(first.load(Ordering::SeqCst), 1, "and never on the last");
             });
+        }
+
+        /// A reader that sleeps on a parker, which its link's waker wakes.
+        struct ParkedReader(Parker);
+
+        impl alloc::task::Wake for ParkedReader {
+            fn wake(self: alloc::sync::Arc<Self>) {
+                self.0.unpark();
+            }
+
+            fn wake_by_ref(self: &alloc::sync::Arc<Self>) {
+                self.0.unpark();
+            }
+        }
+
+        /// A read that found its link's place held sleeps until the place's holder lets go, and
+        /// its holder's let go wakes it, whether the read's tell was left before the reader went to
+        /// sleep or while it slept: the reader parks on a parker only the link's waker unparks, and
+        /// the search reaches every order of its park against the tell and the let go. Turned red
+        /// by a tell its holder does not carry out (`NEXT_TELL` left out of `NEXT_CARRIED`, or
+        /// `carry_out` waking no reader for it): the reader then sleeps for good, and the search
+        /// finds the run stuck.
+        #[test]
+        fn a_sleeping_reader_is_woken_as_the_place_it_told_is_let_go_of() {
+            for tell_before_sleep in [true, false] {
+                check(move || {
+                    let reader = alloc::sync::Arc::new(ParkedReader(Parker::new()));
+                    let site = FaceSite::<crate::sync::Shared, ReadParts>::empty();
+                    let parts = ReadParts(
+                        ApartWire {
+                            holds: false,
+                            owes: false,
+                            finished: false,
+                            aborted: Rc::new(Cell::new(0)),
+                            ended: Ended::default(),
+                        },
+                        core::task::Waker::from(alloc::sync::Arc::clone(&reader)),
+                        Ended::default(),
+                    );
+                    // SAFETY: no handle on a cell of the parts lives outside them.
+                    assert!(site.hold(unsafe { FaceHeld::gathered(parts) }).is_none());
+                    // SAFETY: the test keeps no handle of the parts past the send.
+                    let send = unsafe { site.hold_send() }.expect("the place holds parts");
+                    let sleeps = Parker::new();
+                    scope(|threads| {
+                        let (reader, sleeps) = (&reader, &sleeps);
+                        threads.spawn(move || {
+                            sleeps.unpark();
+                            reader.0.park();
+                        });
+                        if tell_before_sleep {
+                            site.tell_reader_or_next();
+                            sleeps.park();
+                        } else {
+                            sleeps.park();
+                            site.tell_reader_or_next();
+                        }
+                        drop(send);
+                    });
+                });
+            }
         }
 
         /// A close left while another thread lets go of the face's place is told once, whichever of

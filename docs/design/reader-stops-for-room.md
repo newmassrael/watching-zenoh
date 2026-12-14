@@ -166,6 +166,35 @@ as the frame held them, its key resolved as it was read, and the channel and pri
 Once the link owes nothing its walk hands the kept Requests in the order they came, before it reads
 its input, until the link owes again.
 
+### A peer's Interest read while an answer is owed
+
+The answer to a peer's Interest is written as it is read, and stops where its link has no room or
+another send holds its face's send place: what is left is owed (`OwedAnswer`, one a face at
+most), and its rest is written before the read hands another record. An Interest read while it is
+owed is not answered then, and does not stop the read: its CURRENT half is kept owed in the rows
+the peer's side keeps its Interests in (`InterestSide::owe`, `crates/wz-session-core/src/pubsub.rs`),
+on the row of its FUTURE half or on a row of its own that keeps nothing else, with the entity id
+the session numbered next as it was read. Once the owed answer is written, those kept are answered
+in turn under the same holds, each from where the session's numbering stood at its read, so an
+entity made after it is told by its FUTURE half and not by its answer, as for one answered at once.
+The next one that stops is what the face owes then.
+
+One asked again under the id of one kept owed takes its place, and an end of either the one under
+way or one kept removes that one alone. The rows are the ones the quota of a face's Interests
+bounds (`MAX_INBOUND_SUB_INTERESTS`): no store is added, and a build without `interest-answer`
+has none of it. The read stops before its next record only where an answer is owed and the rows
+hold that quota (`OwedAnswers::stops`): an Interest read then could be kept nowhere, and a FUTURE
+one would be refused its row. So a peer's Interests never hold back its data until it has asked
+more than a face keeps, and none is refused a row for the ones kept owed.
+
+The tests are
+`tests::a_peers_interests_read_while_an_answer_is_owed_hold_back_none_of_its_data`,
+`tests::a_peers_interest_asked_again_while_owed_is_answered_as_asked_last`,
+`tests::a_peers_interests_ended_while_owed_are_answered_with_nothing`,
+`tests::a_faces_read_stops_at_an_interest_only_where_none_could_be_kept_owed` and
+`tests::reader_room::two_interests_in_two_frames_on_a_full_link_are_each_answered_whole`
+(`crates/wz-capi-coop`).
+
 ### Where the read stops
 
 The read of a link stops before its next record (`Session::reads_stop_for_room`, asked as
@@ -332,7 +361,9 @@ owe, up to the first the link has no room for. The walk of what is owed calls it
 (`Session::answer`), and a reply that goes behind what is held (`Session::reply_behind_owed`).
 Each reads what is owed, sends it and lets it go under the one hold of the place, so nothing is
 sent twice; what another link's query is owed there is left to the walk, which drops it and counts
-it.
+it. A peer's Interest is answered under the same place, tried: a place another send holds leaves
+the answer owed from its start, and the holder tells the reader as it lets go
+(`FaceSite::tell_reader_or_next`), so the read waits behind no send.
 
 ### The bounds
 
