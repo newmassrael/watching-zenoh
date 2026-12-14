@@ -4116,10 +4116,9 @@ def resolve_profile_at(decl: dict, given: profile_input.Profile, extra: tuple[pa
     symbol, so a fragment that turns off what an earlier statement needs is refused until it, or a
     later one, withdraws that statement too. Nothing stated is dropped in silence."""
     profile, path = given.id, given.path
-    base = wz_config.preset_header(path.read_text(encoding="utf-8")).get("base")
-    if wz_config.BASE_ABI.get(base) != "pico":
-        raise Refusal(f"profile {profile} is built through the {wz_config.BASE_ABI.get(base)} ABI; "
-                      "this package is the pico ABI's")
+    refused = profile_input.abi_refusal(given, "pico")
+    if refused:
+        raise Refusal(refused)
     for fragment in extra:
         if not fragment.is_file():
             raise Refusal(f"`{fragment}` is no fragment to merge after the profile {profile} (no such file)")

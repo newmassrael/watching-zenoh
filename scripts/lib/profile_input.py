@@ -34,7 +34,8 @@ on both sides. bx sends it by its content and holds the far side to it:
 - `--said (--profile ID | --profile-file PATH)`: print the profile in words, its name first and a
   file's digest after it (`scripts/pico-compare.sh`); a refusal is printed on standard error and
   exits 2.
-- `--carry PATH`: as above.
+- `--carry PATH [--abi ABI]`: as above; a file whose header the resolver refuses, or with `--abi` one
+  built through another ABI (`pico` for the Windows package runs), is refused and nothing is written.
 - `--selftest`
 """
 
@@ -184,10 +185,35 @@ def record(profile: Profile) -> dict | None:
     return None if profile.registered else {"name": f"{profile.id}.conf", "sha256": profile.sha256}
 
 
-def carry(path: pathlib.Path, root: pathlib.Path = ROOT) -> str:
+def abi_refusal(profile: Profile, abi: str | None = None) -> str | None:
+    """Why no library is built of `profile`, or None: a header `wz_config.check_preset_header` refuses
+    (no `# wz-preset: 1` line, another catalogue, a base that is no original), as the resolver refuses
+    it (`wz_config.resolve`), and, where `abi` is named, a base built through another ABI
+    (`wz_config.BASE_ABI`). The one judgement of the two for a profile taken before its build reads it: by `carry`, by the run
+    bx sends a carried file to, and by the package that resolves it."""
+    if abi is not None and abi not in wz_config.BASE_ABI.values():
+        return f"`{abi}` is no ABI ({', '.join(sorted(set(wz_config.BASE_ABI.values())))})"
+    try:
+        text = profile.source.decode("utf-8")
+    except UnicodeDecodeError:
+        return f"profile {profile.id} is not UTF-8 text"
+    problems = wz_config.check_preset_header(wz_config.load_decl(), profile.id, text)
+    if problems:
+        return "; ".join(problems)
+    built = wz_config.BASE_ABI[wz_config.preset_header(text)["base"]]
+    if abi is not None and built != abi:
+        return f"profile {profile.id} is built through the {built} ABI; this build is the {abi} ABI's"
+    return None
+
+
+def carry(path: pathlib.Path, root: pathlib.Path = ROOT, abi: str | None = None) -> str:
     """The bytes of the profile file `path` at the place of `root` bx sends a declared input from; that
-    place from `root`."""
+    place from `root`. A file `abi_refusal` refuses, for `abi` where it is named, is refused before
+    anything is written, so a run is not sent a profile its build would refuse."""
     profile = kept_outside(path)
+    refused = abi_refusal(profile, abi)
+    if refused:
+        raise Refusal(refused)
     place = f"{CARRIED_DIR}/{profile.id}.conf"
     (root / CARRIED_DIR).mkdir(exist_ok=True)
     (root / place).write_bytes(profile.source)
@@ -262,6 +288,28 @@ def selftest() -> int:
                != profile.sha256)
         refused("a file that is no profile is not carried", "no profile file", lambda: carry(outside / "absent.conf", tree))
 
+        # Red when a profile whose header the resolver refuses is carried, so the run it is sent to is
+        # refused only once its build reads it, or when a carry for the pico ABI takes another ABI's.
+        text = release.read_text(encoding="utf-8")
+        other = next(base for base, abi in wz_config.BASE_ABI.items() if abi != "pico")
+        expect("the release profile names its base in the line a carry's test rewrites", "# base: zenoh-pico\n" in text)
+        (outside / "no-header.conf").write_text("CONFIG_WZ_ROLE_PEER=y\n", encoding="utf-8")
+        (outside / "other-base.conf").write_text(text.replace("# base: zenoh-pico\n", f"# base: {other}\n", 1),
+                                                 encoding="utf-8")
+        refused("a profile with no header is not carried", "no `# wz-preset: 1` line",
+                lambda: carry(outside / "no-header.conf", tree))
+        refused("a profile with no header is not carried for the pico ABI", "no `# wz-preset: 1` line",
+                lambda: carry(outside / "no-header.conf", tree, "pico"))
+        expect("a refused carry leaves nothing at its place", not (tree / CARRIED_DIR / "no-header.conf").exists())
+        refused("a carry for the pico ABI of a profile built through another",
+                f"built through the {wz_config.BASE_ABI[other]} ABI", lambda: carry(outside / "other-base.conf", tree, "pico"))
+        expect("a refused carry for the pico ABI leaves nothing at its place",
+               not (tree / CARRIED_DIR / "other-base.conf").exists())
+        expect("a carry for no ABI in particular takes a profile of any",
+               carry(outside / "other-base.conf", tree) == f"{CARRIED_DIR}/other-base.conf")
+        expect("a carry for the pico ABI takes a profile built through it", carry(kept, tree, "pico") == place)
+        refused("a carry for an ABI there is none of", "no ABI", lambda: carry(kept, tree, "rust"))
+
         # A feature table of the crate's shape: each feature to what it turns on.
         std = wz_config.STD_ONLY_PICO_FEATURES[0]
         pico_table = {"query": [], wz_config.TEST_DOORS: [], "doors": [wz_config.TEST_DOORS],
@@ -295,8 +343,8 @@ def main(argv: list[str]) -> int:
         if len(argv) == 3 and argv[0] == "--said":
             print(given(argv[1], argv[2]).said)
             return 0
-        if len(argv) == 2 and argv[0] == "--carry":
-            print(carry(pathlib.Path(argv[1])))
+        if len(argv) in (2, 4) and argv[0] == "--carry" and argv[2:3] in ([], ["--abi"]):
+            print(carry(pathlib.Path(argv[1]), abi=argv[3] if len(argv) == 4 else None))
             return 0
     except (Refusal, OSError) as err:
         print(f"profile-input: REFUSED -- {err}", file=sys.stderr)

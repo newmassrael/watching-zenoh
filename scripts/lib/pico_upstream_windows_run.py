@@ -45,7 +45,7 @@ arguments: `WZ_PICO_ARCH` (`x64`, the default, or `x86`) and `WZ_PICO_PROGRAMS`,
 (`--only c11/z_sub`); the run names the package and the router itself, so those two are refused there.
 `WZ_PICO_PROFILE_FILE` has a run that builds the release package (`--run`, `--build-into`, `--run-split`) build
 it of a profile kept outside this tree in place of `host-peer-ext-admin`: the place
-`python3 scripts/lib/profile_input.py --carry PATH` printed, whose file bx sends as the declared input
+`python3 scripts/lib/profile_input.py --carry PATH --abi pico` printed, whose file bx sends as the declared input
 `profile-file`, so the package a repository that ships it builds is judged by its regression test here. A run
 that builds no package of it (a size, a fuzzed library, a play of programs built before) refuses it. What they
 get wrong that needs no library to tell (a scenario of no such name, ports, groups) is refused before anything is
@@ -309,7 +309,8 @@ def package_profile(env: dict, root: pathlib.Path = ROOT) -> tuple[str, str]:
     the release package builds it of: `PROFILE` where the caller names no file (`PROFILE_FILE`), and
     otherwise that file, which is one `profile_input.py --carry` put in this checkout
     (`profile-input/<ID>.conf`, the place bx sends it to) and a profile kept outside this tree
-    (`profile_input.given`)."""
+    (`profile_input.given`) of the pico ABI, refused before the build by the header its build would refuse
+    (`profile_input.abi_refusal`)."""
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
     import profile_input
 
@@ -324,6 +325,9 @@ def package_profile(env: dict, root: pathlib.Path = ROOT) -> tuple[str, str]:
         profile = profile_input.given(profile_input.FILE, str(root / place))
     except profile_input.Refusal as err:
         raise Refusal(f"{PROFILE_FILE}: {err}") from err
+    refused = profile_input.abi_refusal(profile, "pico")
+    if refused:
+        raise Refusal(f"{PROFILE_FILE}: {refused}")
     return profile_input.FILE, str(profile.path)
 
 
@@ -867,7 +871,12 @@ def selftest() -> int:
     with tempfile.TemporaryDirectory() as scratch:
         root = pathlib.Path(scratch)
         (root / profile_input.CARRIED_DIR).mkdir()
-        (root / profile_input.CARRIED_DIR / "kept-multi.conf").write_text("CONFIG_WZ_ROLE_PEER=y\n", encoding="utf-8")
+        release = profile_input.wz_config.PACKAGE_PICO_PROFILE.read_text(encoding="utf-8")
+        (root / profile_input.CARRIED_DIR / "kept-multi.conf").write_text(release, encoding="utf-8")
+        # Red when the run takes a file its build refuses by the header only once it has built.
+        (root / profile_input.CARRIED_DIR / "no-header.conf").write_text("CONFIG_WZ_ROLE_PEER=y\n", encoding="utf-8")
+        (root / profile_input.CARRIED_DIR / "other-base.conf").write_text(
+            release.replace("# base: zenoh-pico\n", "# base: zenoh-c\n", 1), encoding="utf-8")
         (root / profile_input.CARRIED_DIR / "kept-multi.txt").write_text("", encoding="utf-8")
         (root / profile_input.CARRIED_DIR / f"{PROFILE}.conf").write_text("", encoding="utf-8")
         carried = f"{profile_input.CARRIED_DIR}/kept-multi.conf"
@@ -877,6 +886,7 @@ def selftest() -> int:
         for place in (str(root / carried), f"../{carried}", f"{profile_input.CARRIED_DIR}/x/kept-multi.conf",
                       "configs/profiles/kept-multi.conf", f"{profile_input.CARRIED_DIR}/kept-multi.txt",
                       f"{profile_input.CARRIED_DIR}/absent.conf", f"{profile_input.CARRIED_DIR}/{PROFILE}.conf",
+                      f"{profile_input.CARRIED_DIR}/no-header.conf", f"{profile_input.CARRIED_DIR}/other-base.conf",
                       profile_input.CARRIED_DIR):
             try:
                 package_profile({PROFILE_FILE: place}, root)
