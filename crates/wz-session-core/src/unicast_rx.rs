@@ -12,32 +12,35 @@
 //! receive is written once, here, so a driver is its wait and its link and nothing of the protocol
 //! (docs/c-abi-architecture.md, P2).
 //!
-//! The methods that dispatch are never inlined: a driver that is a task polls them from its
-//! `poll`, and inlined they made that `poll` the size of the whole receive, once per driver type.
+//! The sweep is never inlined: a driver that is a task polls it from its `poll`. The dispatch of a
+//! datagram is the body of the closure a driver hands its link, one body per driver with the walk
+//! of the datagram in it, so nothing is handed down a chain of calls for each unit.
 //!
 //! [`UnicastRx`]: crate::unicast_rx::UnicastRx
 
 use core::mem::MaybeUninit;
 
-#[cfg(feature = "rx-in-place")]
+#[cfg(feature = "codec-frame")]
 use wz_runtime_core::TimeSource;
 
 #[cfg(feature = "reassembly")]
 use crate::chain_staging::ChainStaging;
 #[cfg(all(feature = "rx-in-place", feature = "rx-path-counts"))]
 use crate::drive::Refused;
-#[cfg(feature = "rx-in-place")]
+#[cfg(any(feature = "reassembly", feature = "rx-in-place"))]
 use crate::drive::SessionEngine;
 #[cfg(feature = "rx-in-place")]
 use crate::drive::{DatagramPath, DatagramReader};
+#[cfg(feature = "reassembly")]
+use crate::drive::{FragmentUnit, UnitRead};
 use crate::driver_loop::EventSink;
 #[cfg(feature = "reassembly")]
 use crate::driver_loop::IterationEvent;
-#[cfg(feature = "rx-in-place")]
+#[cfg(feature = "codec-frame")]
 use crate::link::SessionRuntime;
 #[cfg(feature = "reassembly")]
 use crate::reassembly_dispatch::ReassemblyDispatcher;
-#[cfg(feature = "rx-in-place")]
+#[cfg(feature = "codec-frame")]
 use crate::session_actions::SessionLinkActions;
 
 /// What a unicast receive stages its fragments in: a reassembly Router (`ReassemblyDispatcher`,
@@ -55,19 +58,26 @@ pub trait RxReassembly {
     /// End the chains past their deadline at `now_ms`, telling `on_event` how many.
     fn sweep_chains<F: EventSink + ?Sized>(&mut self, now_ms: u64, on_event: &mut F);
 
-    /// Dispatch one datagram where the link holds it, its fragments staged here, with what the
-    /// receive keeps from one datagram to the next (`reader`); its records carry the frame it
-    /// lies in, where the link lent one.
-    #[cfg(feature = "rx-in-place")]
-    fn dispatch_in_place<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
+    /// An admissible `Fragment` of the link, staged here from where it lies, and how its unit was
+    /// read.
+    #[cfg(feature = "reassembly")]
+    fn take_fragment<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
         &mut self,
-        datagram: crate::drive::LentDatagram<'_>,
+        fragment: FragmentUnit<'_>,
         actions: &SessionLinkActions<R, T>,
         engine: &mut SessionEngine<R, T>,
-        reader: &mut DatagramReader,
-        now_ms: u64,
         on_event: &mut F,
-    ) -> DatagramPath;
+    ) -> UnitRead;
+
+    /// The SN gate dropped a `Frame` of the channel of `priority` and `reliable`: the message the
+    /// channel has under way here is ended.
+    #[cfg(feature = "codec-frame")]
+    fn frame_dropped<R: SessionRuntime, T: TimeSource>(
+        &mut self,
+        actions: &SessionLinkActions<R, T>,
+        priority: crate::qos::Priority,
+        reliable: bool,
+    );
 }
 
 /// A receive that rejoins no fragment: every outcome is reported as it is, and a fragment is
@@ -75,17 +85,24 @@ pub trait RxReassembly {
 impl RxReassembly for () {
     fn sweep_chains<F: EventSink + ?Sized>(&mut self, _now_ms: u64, _on_event: &mut F) {}
 
-    #[cfg(feature = "rx-in-place")]
-    fn dispatch_in_place<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
+    #[cfg(feature = "reassembly")]
+    fn take_fragment<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
         &mut self,
-        datagram: crate::drive::LentDatagram<'_>,
+        fragment: FragmentUnit<'_>,
         actions: &SessionLinkActions<R, T>,
         engine: &mut SessionEngine<R, T>,
-        reader: &mut DatagramReader,
-        now_ms: u64,
         on_event: &mut F,
-    ) -> DatagramPath {
-        crate::drive::dispatch_datagram_in(datagram, actions, engine, reader, now_ms, on_event)
+    ) -> UnitRead {
+        crate::drive::fragment_without_router(&fragment, actions, engine, on_event)
+    }
+
+    #[cfg(feature = "codec-frame")]
+    fn frame_dropped<R: SessionRuntime, T: TimeSource>(
+        &mut self,
+        _actions: &SessionLinkActions<R, T>,
+        _priority: crate::qos::Priority,
+        _reliable: bool,
+    ) {
     }
 }
 
@@ -101,19 +118,23 @@ where
         crate::reassembly_dispatch::sweep_reporting(self, now_ms, &mut forward);
     }
 
-    #[cfg(feature = "rx-in-place")]
-    fn dispatch_in_place<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
+    fn take_fragment<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
         &mut self,
-        datagram: crate::drive::LentDatagram<'_>,
+        fragment: FragmentUnit<'_>,
         actions: &SessionLinkActions<R, T>,
         engine: &mut SessionEngine<R, T>,
-        reader: &mut DatagramReader,
-        now_ms: u64,
         on_event: &mut F,
-    ) -> DatagramPath {
-        crate::drive::dispatch_datagram_reassembling_in(
-            datagram, actions, engine, reader, self, now_ms, on_event,
-        )
+    ) -> UnitRead {
+        crate::drive::fragment_in_place(fragment, actions, engine, self, on_event)
+    }
+
+    fn frame_dropped<R: SessionRuntime, T: TimeSource>(
+        &mut self,
+        actions: &SessionLinkActions<R, T>,
+        priority: crate::qos::Priority,
+        reliable: bool,
+    ) {
+        crate::drive::abort_rejected_channel(self, actions, priority, reliable);
     }
 }
 
@@ -127,19 +148,23 @@ where
 {
     fn sweep_chains<F: EventSink + ?Sized>(&mut self, _now_ms: u64, _on_event: &mut F) {}
 
-    #[cfg(feature = "rx-in-place")]
-    fn dispatch_in_place<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
+    fn take_fragment<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
         &mut self,
-        datagram: crate::drive::LentDatagram<'_>,
+        fragment: FragmentUnit<'_>,
         actions: &SessionLinkActions<R, T>,
         engine: &mut SessionEngine<R, T>,
-        reader: &mut DatagramReader,
-        now_ms: u64,
         on_event: &mut F,
-    ) -> DatagramPath {
-        crate::drive::dispatch_datagram_rejoining_in(
-            datagram, actions, engine, reader, self, now_ms, on_event,
-        )
+    ) -> UnitRead {
+        crate::drive::fragment_in_face(fragment, actions, engine, self, on_event)
+    }
+
+    fn frame_dropped<R: SessionRuntime, T: TimeSource>(
+        &mut self,
+        _actions: &SessionLinkActions<R, T>,
+        priority: crate::qos::Priority,
+        reliable: bool,
+    ) {
+        self.clear_channel(reliable, priority);
     }
 }
 
@@ -180,23 +205,28 @@ impl<R: RxReassembly, O: RxReassembly> RxReassembly for ChosenStage<R, O> {
         }
     }
 
-    #[cfg(feature = "rx-in-place")]
-    fn dispatch_in_place<R2: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
+    fn take_fragment<R2: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
         &mut self,
-        datagram: crate::drive::LentDatagram<'_>,
+        fragment: FragmentUnit<'_>,
         actions: &SessionLinkActions<R2, T>,
         engine: &mut SessionEngine<R2, T>,
-        reader: &mut DatagramReader,
-        now_ms: u64,
         on_event: &mut F,
-    ) -> DatagramPath {
+    ) -> UnitRead {
         match self {
-            Self::Router(router) => {
-                router.dispatch_in_place(datagram, actions, engine, reader, now_ms, on_event)
-            }
-            Self::Own(own) => {
-                own.dispatch_in_place(datagram, actions, engine, reader, now_ms, on_event)
-            }
+            Self::Router(router) => router.take_fragment(fragment, actions, engine, on_event),
+            Self::Own(own) => own.take_fragment(fragment, actions, engine, on_event),
+        }
+    }
+
+    fn frame_dropped<R2: SessionRuntime, T: TimeSource>(
+        &mut self,
+        actions: &SessionLinkActions<R2, T>,
+        priority: crate::qos::Priority,
+        reliable: bool,
+    ) {
+        match self {
+            Self::Router(router) => router.frame_dropped(actions, priority, reliable),
+            Self::Own(own) => own.frame_dropped(actions, priority, reliable),
         }
     }
 }
@@ -212,10 +242,10 @@ impl<R: RxReassembly, O: RxReassembly> RxReassembly for ChosenStage<R, O> {
 /// under its own link's rules.
 ///
 /// A receive's task cannot be handed a borrow (an executor polls it with nothing but its
-/// context), so the lend is a place the task looks in: each call takes the Router out for its own
-/// length and puts it back. A receive asks [`RxReassembly::ready`] before it takes input, which
-/// is `false` outside a step and inside another receive's call, so it never takes a unit it
-/// could not stage; a call made anyway does nothing with the Router.
+/// context), so the lend is a place the task looks in: each fragment takes the Router out for its
+/// own length and puts it back. A receive asks [`RxReassembly::ready`] before it takes input, which
+/// is `false` outside a step and while another receive stages a fragment, so it never takes a unit
+/// it could not stage; a call made anyway does nothing with the Router.
 ///
 /// The handle on the place is `H`, as a [`StepLend`](crate::step_lend::StepLend)'s is: a counted
 /// one by default.
@@ -299,24 +329,29 @@ where
     // The session sweeps the Router it owns once a step, with nothing lent.
     fn sweep_chains<F: EventSink + ?Sized>(&mut self, _now_ms: u64, _on_event: &mut F) {}
 
-    // A unit that finds no Router lent is not read, never through `()`'s dispatch, which hands a
-    // fragment to the copying path's owned decode that a build reassembling in place does not
-    // link; a receive asks `ready` before it takes input, so the arm is the totality answer, and
-    // counted so that a test sees it never runs.
-    #[cfg(feature = "rx-in-place")]
-    fn dispatch_in_place<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
+    // A fragment that finds no Router lent is not staged: a receive asks `ready` before it reads a
+    // datagram, so the arm is the totality answer, and counted so that a test sees it never runs.
+    #[cfg(feature = "reassembly")]
+    fn take_fragment<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
         &mut self,
-        datagram: crate::drive::LentDatagram<'_>,
+        fragment: FragmentUnit<'_>,
         actions: &SessionLinkActions<R, T>,
         engine: &mut SessionEngine<R, T>,
-        reader: &mut DatagramReader,
-        now_ms: u64,
         on_event: &mut F,
-    ) -> DatagramPath {
-        self.with(|router| {
-            router.dispatch_in_place(datagram, actions, engine, reader, now_ms, on_event)
-        })
-        .unwrap_or(DatagramPath::RouterHeld)
+    ) -> UnitRead {
+        let unreached = fragment.unreached();
+        self.with(|router| router.take_fragment(fragment, actions, engine, on_event))
+            .unwrap_or(unreached)
+    }
+
+    #[cfg(feature = "codec-frame")]
+    fn frame_dropped<R: SessionRuntime, T: TimeSource>(
+        &mut self,
+        actions: &SessionLinkActions<R, T>,
+        priority: crate::qos::Priority,
+        reliable: bool,
+    ) {
+        let _ = self.with(|router| router.frame_dropped(actions, priority, reliable));
     }
 }
 
@@ -505,11 +540,11 @@ impl<Router: RxReassembly> UnicastRx<Router> {
     }
 
     /// One datagram dispatched where the link holds it, record by record, its fragments staged
-    /// into this receive's Router (`crate::drive::dispatch_datagram` and its reassembling form),
-    /// and the path it took counted where the build counts it (`rx-path-counts`). `on_event`
-    /// runs inside the link's lend.
+    /// into this receive's Router (`crate::drive::dispatch_datagram_in`), and the path it took
+    /// counted where the build counts it (`rx-path-counts`). `on_event` runs inside the link's
+    /// lend. A receive that may take no input ([`Self::ready`]) reads nothing of it.
     #[cfg(feature = "rx-in-place")]
-    #[inline(never)]
+    #[inline]
     pub fn dispatch_datagram<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
         &mut self,
         datagram: crate::drive::LentDatagram<'_>,
@@ -518,14 +553,19 @@ impl<Router: RxReassembly> UnicastRx<Router> {
         now_ms: u64,
         on_event: &mut F,
     ) -> DatagramPath {
-        let path = self.router.dispatch_in_place(
-            datagram,
-            actions,
-            engine,
-            &mut self.reader,
-            now_ms,
-            on_event,
-        );
+        let path = if self.router.ready() {
+            crate::drive::dispatch_datagram_in(
+                datagram,
+                actions,
+                engine,
+                &mut self.reader,
+                &mut self.router,
+                now_ms,
+                on_event,
+            )
+        } else {
+            DatagramPath::RouterHeld
+        };
         #[cfg(feature = "rx-path-counts")]
         self.paths.count(path);
         path
@@ -623,17 +663,22 @@ mod tests {
                 self.0 += 1;
             }
 
-            #[cfg(feature = "rx-in-place")]
-            fn dispatch_in_place<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
+            fn take_fragment<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
                 &mut self,
-                datagram: crate::drive::LentDatagram<'_>,
+                fragment: FragmentUnit<'_>,
                 actions: &SessionLinkActions<R, T>,
                 engine: &mut SessionEngine<R, T>,
-                reader: &mut DatagramReader,
-                now_ms: u64,
                 on_event: &mut F,
-            ) -> DatagramPath {
-                ().dispatch_in_place(datagram, actions, engine, reader, now_ms, on_event)
+            ) -> UnitRead {
+                ().take_fragment(fragment, actions, engine, on_event)
+            }
+
+            fn frame_dropped<R: SessionRuntime, T: TimeSource>(
+                &mut self,
+                _actions: &SessionLinkActions<R, T>,
+                _priority: crate::qos::Priority,
+                _reliable: bool,
+            ) {
             }
         }
 

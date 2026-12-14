@@ -19,8 +19,8 @@ datagram lies.
 | read a message's head once, refuse a chain | `read_unit` 2750 | `unit_walk::read_head` 32 |
 | the `Frame` arm: gate the head, then lend the records | `frame_in_place` 2343, `admit_head_in_place` 985 | `member_frame_in_place` 861 |
 | lend the records | `walk_records_in_place` 2536 | `lend_member_records` 951 |
-| the `Fragment` arm | `UnitStage::fragment` (1577), `fragment_in_face` 1933 | `stage_member_fragment` 1410 |
-| a gate-dropped channel | `UnitStage::frame_dropped` | `clear_member_channel` 1352 |
+| the `Fragment` arm | `RxReassembly::take_fragment`, `fragment_in_face` 1933 | `stage_member_fragment` 1410 |
+| a gate-dropped channel | `RxReassembly::frame_dropped` | `clear_member_channel` 1352 |
 | the control arm | `control_unit` 2077, `read_control_in_place` 2158 | `group_control` 533, `member_closed` 1375 |
 | a refused head | `refused_unit` 2096 | `Head::Refused` in `walk_kept` |
 
@@ -41,7 +41,7 @@ and the `Frame` arm's order (gate the head, pass a dropped frame's records over,
 resume where a kept walk stopped). `unit_walk::walk_units` and `read_head` are deleted, and so are
 `walk_kept`'s unit loop and `member_frame_in_place`'s admission and resume logic.
 
-Each kind's own half becomes one seam, the receive's kind. It extends `UnitStage` and holds:
+Each kind's own half becomes one seam, the receive's kind. It extends `RxReassembly` and holds:
 
 | the kind answers | the link | the group |
 |---|---|---|

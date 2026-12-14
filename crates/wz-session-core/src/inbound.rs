@@ -1765,6 +1765,37 @@ pub(crate) fn frame_head_in_place(
     decode_frame_head(rules, unit)
 }
 
+/// The head of the `Frame` at the front of `unit` that carries no chain, and where its payload
+/// starts: the head [`frame_head_in_place`] answers of it. `None` for any other unit and for one
+/// whose head does not decode, which that read says the error of.
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "storage-profile",
+    feature = "session-unicast",
+    wz_group_walk
+))]
+#[inline(always)]
+pub(crate) fn bare_frame_head(
+    rules: crate::ext_admit::ChainRules,
+    unit: &[u8],
+) -> Option<(FrameHead<InPlaceExtChain>, usize)> {
+    let mut cursor = SceCursor::new(unit);
+    let header = cursor.peek_u8().ok()?;
+    if header & (0x1F | wire_const::FLAG_T_Z) != wire_const::T_MID_FRAME {
+        return None;
+    }
+    cursor.advance(1).ok()?;
+    let sn = cursor.read_vle_u64().ok()?;
+    let head = FrameHead {
+        reliable: (header & wire_const::FLAG_T_FRAME_R) != 0,
+        sn,
+        #[cfg(feature = "alloc")]
+        has_ext: false,
+        chain: InPlaceExtChain::empty(rules, wire_const::T_MID_FRAME),
+    };
+    Some((head, unit.len().saturating_sub(cursor.remaining())))
+}
+
 /// What a `Fragment` says about itself before its payload, with its own
 /// extension chain as `C`: the owned entries [`InboundFrame::Fragment`]
 /// reports, or the [`InPlaceExtChain`] a fragment read where it lies keeps.

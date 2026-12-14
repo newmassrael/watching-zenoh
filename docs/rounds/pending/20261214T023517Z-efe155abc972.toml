@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Receive a run of declarations in one hold, with a put beside it waiting for no more than one.
+'''
+changes = '''
+- test(capi-coop): Stand a held-back publish before the sleeper.
+- test(capi-coop): Name what the host's run test uses alone.
+- test(capi-coop): Read a run beside a second thread on the host.
+- docs(c-abi): State what a Declare's receive came to in both builds.
+- build(stack-bound): Claim a link's unit at its thin callback.
+- refactor(session-core): Read a held row's told id by its one reader.
+- refactor(session-core): Keep a link's refusals out of its Frame path.
+- refactor(session-core): Scope a member's Declare where it is read.
+- refactor(session-core): Tell a chain's codec by one word.
+- refactor(session-core): Read a message's head from one body.
+- refactor(session-core): Judge a declaration's chain in one read.
+- refactor(session-core): Read a Declare into one table.
+'''
+verification = '''
+- Release DLL -1,336 B, RAM 0; 567 coop tests green with reader-never-waits and 360 without it, clippy of both forms and 17 static gates green.
+'''
+carry = '''
+- Two tests are red without reader-never-waits on main itself, before this series, and are being repaid.
+'''

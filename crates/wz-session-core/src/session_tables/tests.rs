@@ -1077,6 +1077,44 @@ fn compiles() -> usize {
     crate::session_tables::plans::COMPILES.with(core::cell::Cell::get)
 }
 
+/// A key meets the pattern of a subscriber, of a queryable and of a liveliness subscriber alike,
+/// and as the matcher answers the two texts: a pattern that is the key's text, one that covers it,
+/// one that parts from it, a key with an empty chunk and one deeper than the fixed backing's bound.
+/// The session's own token, handed no record, meets no key. Turned red by a kind left out of the
+/// rule or one taken into it, or by a pair whose facts answer otherwise than the walk of the texts
+/// (`pattern_meets`).
+#[test]
+fn a_key_meets_the_pattern_of_every_kind_of_row_alike() {
+    let deep = "a/".repeat(crate::keyexpr_match::MAX_KEYEXPR_CHUNKS) + "b";
+    for pattern in ["a/b", "a/*", "**", "a//b"] {
+        let mut tables = of_build::<Calls>();
+        let form = KeyForm::default();
+        tables
+            .declare_subscriber(pattern, Locality::Any, form, 1)
+            .unwrap();
+        tables
+            .declare_queryable(pattern, Locality::Any, true, form, 2)
+            .unwrap();
+        tables
+            .declare_liveliness_subscriber(pattern, true, form, 3)
+            .unwrap();
+        tables.declare_token(pattern, form).unwrap();
+        for key in ["a/b", "a/c", "a/**", "a", "a//b", deep.as_str()] {
+            let facts = KeyFacts::of(key);
+            let met: Vec<bool> = tables
+                .entity_rows()
+                .map(|(_, row)| pattern_meets(row, key, facts))
+                .collect();
+            let want = keyexpr_intersects(pattern, key);
+            assert_eq!(
+                met,
+                std::vec![want, want, want, false],
+                "{pattern:?} and {key:?}"
+            );
+        }
+    }
+}
+
 /// A message on a key a peer declared reaches the rows a walk reaches through the key's plan, and
 /// none is matched. Turned red by a planned message matched, or a plan that reaches a row of the
 /// session's own alone.
@@ -2342,6 +2380,7 @@ fn a_plain_put_of_a_filter_addressed_to_one_node_is_not_plain() {
 #[test]
 fn every_declaration_and_undeclaration_moves_the_declared_epoch_once() {
     let mut tables = of_build::<Calls>();
+    let mut filters = tables.filter_moves();
     tables.limit_to(&TableRows {
         subscribers: 1,
         ..rows()
@@ -2366,15 +2405,27 @@ fn every_declaration_and_undeclaration_moves_the_declared_epoch_once() {
         .unwrap()
         .handle;
     moved(&tables, "a write filter declared", 1);
+    filters.moved();
+    assert_eq!(
+        tables.filter_moves(),
+        filters,
+        "and moves the filters' count"
+    );
     assert!(tables.undeclare_subscriber(subscriber.handle).is_some());
     moved(&tables, "a subscriber undeclared", 1);
     assert!(tables.undeclare_queryable(queryable.handle).is_some());
     moved(&tables, "a queryable undeclared", 1);
     assert!(tables.undeclare_write_filter_quietly(filter).is_some());
     moved(&tables, "a write filter undeclared", 1);
+    filters.moved();
     assert!(tables.undeclare_subscriber(subscriber.handle).is_none());
     assert!(tables.undeclare_write_filter_quietly(filter).is_none());
     moved(&tables, "a row already gone moves nothing", 0);
+    assert_eq!(
+        tables.filter_moves(),
+        filters,
+        "the filters' count moves with the filters alone"
+    );
 }
 
 /// A subscriber admitted and put is declared as one declared by value is; one admitted and dropped

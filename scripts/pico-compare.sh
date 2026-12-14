@@ -2455,14 +2455,15 @@ opprofile_thread_turn() {
 # as op_stages.py declares takes it: --add and --less, each with the shell pattern over callgrind's names of a
 # function whose calls are added or taken off. zenoh-pico's are the handlers its read hands a subscriber, queryable
 # or token declaration and their undeclarations to, each in another file than its caller, so no inlining folds them
-# away; wz reads every Declare in one out-of-line function, a Final too, so the Final's own reader is taken off.
+# away; wz hands every Declare to its planes in one out-of-line function, a Final too, so the Final's own reader
+# is taken off.
 # PICO_CMP_OPPROF_DECLARES_ADD_<P|W> and _LESS_<P|W> name others, each a list of patterns split by |.
 opprofile_declare_fns() {
     local add less pattern list=()
     case "$1" in
         P) add="${PICO_CMP_OPPROF_DECLARES_ADD_P:-_z_interest_process_declares|_z_interest_process_undeclares}"
            less="${PICO_CMP_OPPROF_DECLARES_LESS_P:-}" ;;
-        *) add="${PICO_CMP_OPPROF_DECLARES_ADD_W:-*::network_message::read_declare}"
+        *) add="${PICO_CMP_OPPROF_DECLARES_ADD_W:-*SlotObserverOf<*>>::dispatch_declare_record*}"
            less="${PICO_CMP_OPPROF_DECLARES_LESS_W:-<wz_codecs::decl_final::DeclFinalView>::read_with::<*>}" ;;
     esac
     IFS='|' read -r -a list <<<"$add"
