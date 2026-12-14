@@ -3256,7 +3256,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let delay_us = match passes.after_pass() {
                 AfterPass::Again(delay_us) => delay_us,
                 AfterPass::Ended => return told.and(Ok(sent)),
-                AfterPass::NoneTook => return Err(FanoutError::RetrySpent),
+                AfterPass::NoneTook => return Err(spent_after(told)),
             };
             #[cfg(test)]
             self.takes.retry_pauses.fetch_add(1, Ordering::Relaxed);
@@ -4196,7 +4196,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 AfterPass::Again(delay_us) => delay_us,
                 AfterPass::Ended => return groups.and(told).and(Ok(sent)),
                 AfterPass::NoneTook => {
-                    return groups.and(told).and(Err(FanoutError::RetrySpent));
+                    return groups.and(Err(spent_after(told)));
                 }
             };
             #[cfg(test)]
@@ -5330,6 +5330,17 @@ fn asked_by(how: FaceSend) -> EgressAsk {
     }
 }
 
+/// What a put whose retry ended with no link having taken it is answered, `told` being the failure
+/// its passes went on past: that failure, which says more than the want of room the retry ended
+/// with, but for a drop told on a face whose place another holder has, which says no more.
+#[cfg(all(feature = "admission-retry", feature = "listen"))]
+fn spent_after(told: Result<usize, FanoutError>) -> FanoutError {
+    match told {
+        Err(error) if error != FanoutError::HeldConduit => error,
+        _ => FanoutError::RetrySpent,
+    }
+}
+
 /// What one send's failure means for a publish: a link that is down skips it, a link that is up
 /// but took nothing within the deadline fails it, and anything else is a message no link could
 /// have carried.
@@ -5508,6 +5519,28 @@ mod put_record_tests {
             }
         );
         assert!(decided.plans);
+    }
+}
+
+#[cfg(all(test, feature = "admission-retry", feature = "listen"))]
+mod spent_retry_tests {
+    //! What a put whose retry was spent with no link taking it is answered.
+    use super::spent_after;
+    use wz_capi_port::FanoutError;
+
+    /// A failure the passes went on past answers the put; a drop on a held place and no failure
+    /// at all are the retry spent. Turned red by a failure hidden behind the spent retry.
+    #[test]
+    fn a_failure_gone_past_answers_before_the_want_of_room() {
+        assert_eq!(
+            spent_after(Err(FanoutError::ExceedsCapacity)),
+            FanoutError::ExceedsCapacity
+        );
+        assert_eq!(
+            spent_after(Err(FanoutError::HeldConduit)),
+            FanoutError::RetrySpent
+        );
+        assert_eq!(spent_after(Ok(0)), FanoutError::RetrySpent);
     }
 }
 

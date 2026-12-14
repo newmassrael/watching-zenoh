@@ -1202,6 +1202,18 @@
 "wz-capi-coop:engine::path_task_admission:::b4ccfa8c" = "wz-capi-coop|hook|engine::path_task_admission::|"
 "wz-capi-coop:engine::path_task_admission:::b4ccfa8c link-dispatch" = ""
 
+# What a put whose retry was spent with no link taking it answers, the failure a list's passes went
+# on past before it, in the same build.
+"wz-capi-coop:engine::push::put::spent_retry_tests:::8cb79542" = "wz-capi-coop|hook|engine::push::put::spent_retry_tests::|"
+"wz-capi-coop:engine::push::put::spent_retry_tests:::8cb79542 admission-retry" = ""
+"wz-capi-coop:engine::push::put::spent_retry_tests:::8cb79542 link-report" = ""
+"wz-capi-coop:engine::push::put::spent_retry_tests:::8cb79542 listen" = ""
+"wz-capi-coop:engine::push::put::spent_retry_tests:::8cb79542 local-subscriber" = ""
+"wz-capi-coop:engine::push::put::spent_retry_tests:::8cb79542 publish-reached-targets" = ""
+"wz-capi-coop:engine::push::put::spent_retry_tests:::8cb79542 publish-target" = ""
+"wz-capi-coop:engine::push::put::spent_retry_tests:::8cb79542 query" = ""
+"wz-capi-coop:engine::push::put::spent_retry_tests:::8cb79542 queryable" = ""
+
 # A list's report passes with a retry and a set's does not (`publish-reached-targets` beside
 # `publish-target`), in the build the list legs of `tests::put_targets::` take.
 "wz-capi-coop:engine::push::statements::fallback_tests:::8cb79542" = "wz-capi-coop|hook|engine::push::statements::fallback_tests::|"

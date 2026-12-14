@@ -851,9 +851,9 @@ fn a_retried_put_to_a_list_offers_again_only_the_link_with_no_room() {
     use wz_session_core::link_report::LinkOutcome;
     use wz_session_core::policy::PublisherAdmissionRetry;
 
-    const RETRY: AdmissionRetry = AdmissionRetry {
-        attempts: 3,
-        delay_ms: 1,
+    const RETRY: AdmissionRetry = match AdmissionRetry::new(3, 1_000) {
+        Ok(retry) => retry,
+        Err(_) => panic!("a retry of three further passes"),
     };
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -885,7 +885,7 @@ fn a_retried_put_to_a_list_offers_again_only_the_link_with_no_room() {
         assert_eq!(
             last,
             (
-                usize::from(RETRY.attempts),
+                RETRY.attempts.get() as usize,
                 LinkOutcome::Dropped,
                 LinkOutcome::Sent
             )
