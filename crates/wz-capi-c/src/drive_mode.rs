@@ -13,8 +13,7 @@
 //! `wz_session_core::app_transport::AppTransport::bind_drive`), and the calls whose work is the
 //! drive's own (a step, the close) are refused on any other thread. The open only begins its dial,
 //! the steps complete the handshake, and a write made while no link is up is refused and counted
-//! (`wz_capi_coop::OpenUntil::DialBegun`). The cooperative engine carries it alone: a build of
-//! `config-drive` on the tokio engine is refused by name (`src/lib.rs`).
+//! (`wz_capi_coop::OpenUntil::DialBegun`).
 
 #[cfg(feature = "session-step")]
 use std::sync::atomic::{AtomicBool, Ordering};

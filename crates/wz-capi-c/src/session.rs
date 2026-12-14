@@ -8,9 +8,9 @@
 //! and every refusal) is `wz_open_plan::open_plan::OpenPlan`, one value for every engine, read
 //! here for the engine the build runs its sessions on (`plan_of`). This module holds what is
 //! the same on every engine: the doors that take the config and own the handle, and the codes a
-//! refusal is answered with. The session itself and its open are the engine's half: the tokio
-//! engine's (`tokio_engine`, `engine-tokio`) or the cooperative one's (`os-host`), each a
-//! handle type `SessionHandle` with its `open`, `close` and `is_closed`.
+//! refusal is answered with. The session itself and its open are the engine's half: the
+//! cooperative engine's (`coop_engine`, `os-host`), a handle type `SessionHandle` with its
+//! `open`, `close` and `is_closed`.
 
 use std::ffi::c_void;
 
@@ -65,7 +65,7 @@ mod udp_mtu {
 #[cfg(all(test, feature = "peer"))]
 pub(crate) mod quiet_peer;
 
-// The engine's half of the session: one per build (`lib.rs` refuses a build with none or two).
+// The engine's half of the session (`lib.rs` refuses a build without it).
 #[cfg(feature = "os-host")]
 mod coop_engine;
 #[cfg(feature = "os-host")]
@@ -85,39 +85,6 @@ pub(crate) use engine::link_schemes;
 /// doors answer by (`crate::config_surface::wz_capi_c_config_disposition`).
 #[cfg(feature = "config-surface")]
 pub(crate) use engine::{Build, SESSION_REACH};
-#[cfg(feature = "engine-tokio")]
-mod tokio_engine;
-#[cfg(feature = "engine-tokio")]
-use tokio_engine as engine;
-#[cfg(feature = "engine-tokio")]
-pub(crate) use tokio_engine::{Engine, EngineHold, SessionHandle};
-// Gated as its callers are, which `tokio_engine` states.
-#[cfg(all(
-    feature = "engine-tokio",
-    any(
-        all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api")),
-        all(feature = "group", not(feature = "zenoh-c-no-unstable-api")),
-        all(
-            feature = "query",
-            feature = "queryable",
-            not(feature = "zenoh-c-no-unstable-api")
-        )
-    )
-))]
-pub(crate) use tokio_engine::not_a_registry;
-// Gated as its callers are, which `tokio_engine` states.
-#[cfg(all(
-    feature = "engine-tokio",
-    any(
-        all(feature = "group", not(feature = "zenoh-c-no-unstable-api")),
-        all(
-            feature = "query",
-            feature = "queryable",
-            not(feature = "zenoh-c-no-unstable-api")
-        )
-    )
-))]
-pub(crate) use tokio_engine::session_state;
 // The open with a client storage of its own, which `shm`'s `z_open_with_custom_shm_clients` is.
 #[cfg(all(
     feature = "zenoh-c-shared-memory",
