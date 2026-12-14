@@ -252,8 +252,9 @@ Bytes here are x64; `owed` states both widths, read the same way off the x86 PDB
 | WR-4 | `message_catalog` moved to `wz-app-frame`, +239 of +879 net; the bodies of the table below | drop glue +1,652 (25,019 against 26,115); `message_catalog` 640 | |
 
 A door's pair is the like-for-like library and the same library with the door on, whose readings
-are `pico-api-windows-x64` and `pico-api-windows-x64-with-DOOR` (2026-12-14); the column gives the
-body's code in each of their two PDBs. What a pair shows a body gains with the door on is held by
+are `pico-api-windows-x64` and `pico-api-windows-x64-with-DOOR`, read off the libraries the failed
+size step of Platform run 48910193904 at `bee2a18dd9` kept; the column gives the body's code in
+each of their two PDBs. What a pair shows a body gains with the door on is held by
 that door's `door_bytes` and leaves `owed`, at most what the body still owes; the body's source is
 the same, the door pulls the code in. No x86 pair has been read: where the pair covers the whole
 of what a body still owes at x64 (a face's `Debug` form, `open_request`, `look`) the body's x86
