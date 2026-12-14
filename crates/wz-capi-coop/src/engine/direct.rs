@@ -6919,6 +6919,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     fn dial(&mut self, state: &mut EngineState<L, C, Abi>, _at: usize, row: usize) -> LinkInput {
+        // A closing session dials nothing: the life is refused at once and kept why, as a dial the
+        // network refused at once is.
+        if !self.engine.begins_dials() {
+            keep_refusal(
+                state,
+                self.face.at(),
+                EndpointAt::Dial(row),
+                Refusal::SessionClosed,
+            );
+            return LinkInput::DialRefused;
+        }
         // A group's dial is the join the row's pump column holds unbuilt, which the open made
         // before the life was opened, answered as the stack stands (`GroupFace::join_answer`), or,
         // where it holds none, a join of the group made again once the life's wait is over

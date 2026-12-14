@@ -16431,6 +16431,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.closing.load(Ordering::Acquire)
     }
 
+    /// Whether the session begins a dial now: the one question every dial of its faces asks, the
+    /// dial role's walk, a face's dial again and a face dialled beside it. None once the close has
+    /// begun, whatever a face's life asks as the close or a peer ends its links: zenoh's runtime
+    /// ends its connectors before it closes a transport (`zenoh/src/net/runtime/mod.rs` @
+    /// `self.task_controller.terminate_all_async().await;`), and zenoh-pico's close stops its
+    /// runtime, whose tasks add its peers, first (`vendor/zenoh-pico/src/session/utils.c` @
+    /// `_Z_RETURN_IF_ERR(_z_runtime_stop(&zn->_runtime));`).
+    pub(crate) fn begins_dials(&self) -> bool {
+        !self.is_closing()
+    }
+
     /// End the session where a move of its links ended it: a handle reads it closed from its row
     /// from here on, as after a close. The dial role's walk, and a port the session required that
     /// never listened, end it so.
