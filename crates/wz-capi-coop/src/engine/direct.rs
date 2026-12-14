@@ -15381,6 +15381,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         (asked, agreed, past_owes)
     }
 
+    /// Stand the face at place `at` as one whose link the reader owes a refused Request's Final
+    /// (`owing`), or as one owed nothing, as a test stands it there.
+    #[cfg(all(
+        test,
+        feature = "std",
+        wz_owes_answers,
+        wz_behind_waiters,
+        wz_rest_puts
+    ))]
+    pub(crate) fn stand_owing(&self, at: usize, owing: bool) {
+        let word = if owing { owed::OwesMark::KEPT_FINAL } else { 0 };
+        self.direct
+            .get(at)
+            .expect("the place holds a face")
+            .owes
+            .replace(word);
+    }
+
     /// Whether each row of the session's face table rests (`ReadHalf::marks`), the dial role's
     /// first: a row not made yet, where the tables take their memory on use, rests as a row past
     /// the dial role's does from its making.

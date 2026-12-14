@@ -3299,7 +3299,10 @@ pub(crate) struct Takes {
     pub(crate) place_tries: core::sync::atomic::AtomicUsize,
     /// The reads of what a link kept of a send's chain before a pass sent to it again
     /// (`Session::kept_before`).
-    #[cfg(any(all(wz_send_legs, wz_send_lock), all(feature = "push", wz_face_places)))]
+    #[cfg(all(
+        wz_send_waits,
+        any(all(wz_send_legs, wz_send_lock), all(feature = "push", wz_face_places))
+    ))]
     pub(crate) chain_reads: core::sync::atomic::AtomicUsize,
     /// The waits between the passes of a publish that states an admission retry, each followed by
     /// a write of what every link owes (`Session::retry_on_faces`).

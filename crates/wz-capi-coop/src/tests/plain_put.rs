@@ -1281,6 +1281,46 @@ fn a_prepared_put_to_one_face_is_sent_before_any_pass() {
     });
 }
 
+/// A prepared put to one face whose link the session's reader owes answers is held back for them,
+/// as a put by a pass is: it makes no one step ahead of them though the link is at rest. CONTROL:
+/// the put before and the put after, with nothing owed, are each sent before any pass. Turned red
+/// by a put to one face that asks of the line alone (`Session::on_one_face`) and takes the room
+/// the owed answers wait for.
+#[cfg(all(wz_rest_puts, wz_behind_waiters, feature = "queryable"))]
+#[test]
+fn a_prepared_put_to_one_face_goes_behind_the_answers_its_link_is_owed() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
+        // How many of the put's faces it stood back from, and whether it was sent before any pass.
+        let put = || {
+            let read = || {
+                (
+                    engine.takes.passed_behind.load(Ordering::SeqCst),
+                    engine.takes.unpassed.load(Ordering::SeqCst),
+                )
+            };
+            let before = read();
+            let _ = engine.publish_filtered(filter, b"v", super::bare());
+            let after = read();
+            (after.0 - before.0, after.1 - before.1)
+        };
+        // The first plans the way and the second is sent by the take that prepares those after it.
+        put();
+        put();
+        let at_rest = usize::from(wz_session_core::session_actions::PUSHES_AT_REST);
+        assert_eq!(put(), (0, at_rest), "CONTROL: nothing owed");
+        engine.stand_owing(0, true);
+        let (stood_back, unpassed) = put();
+        engine.stand_owing(0, false);
+        assert!(stood_back >= 1, "the put stands back from the face");
+        assert_eq!(unpassed, 0, "and makes no one step ahead of the answers");
+        assert_eq!(put(), (0, at_rest), "CONTROL: nothing owed any more");
+    });
+}
+
 /// The puts of a batch window that state a report each settle it as sent: the first, which opens
 /// the frame, by its send, and the one after it, which the open frame takes with nothing asked of
 /// the link, as it is joined. CONTROL: the second put is joined to the first's frame. Turned red

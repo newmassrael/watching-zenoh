@@ -667,7 +667,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// what the passes before it found and `kept` the link's answer, asked on no first pass: no
     /// link has kept a chain under the send's name (`Self::chain_sender`) then but the program's
     /// own, which waits for no room and so reads none of it.
-    #[cfg(any(all(wz_send_legs, wz_send_lock), all(feature = "push", wz_face_places)))]
+    #[cfg(all(
+        wz_send_waits,
+        any(all(wz_send_legs, wz_send_lock), all(feature = "push", wz_face_places))
+    ))]
     #[inline(always)]
     pub(super) fn kept_before(
         &self,
