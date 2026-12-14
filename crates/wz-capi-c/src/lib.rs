@@ -353,7 +353,11 @@ pub mod session_step;
 ))]
 mod sim_world;
 // The program's own size of a struct it hands a door or has one fill.
-#[cfg(any(feature = "app-transport", feature = "session-step"))]
+#[cfg(any(
+    feature = "app-transport",
+    feature = "session-step",
+    all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api"))
+))]
 mod sized;
 // R311y573 — zenoh-ext's DEPRECATED standalone families
 // (`ze_publication_cache` / `ze_querying_subscriber`). Upstream declares BOTH

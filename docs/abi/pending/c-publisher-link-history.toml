@@ -1,0 +1,12 @@
+summary = '''
+Each new link gated on the cache at an advanced publisher of the zenoh-c ABI (the
+link-history-gate capability): wz_capi_c_declare_advanced_publisher_ext is
+ze_declare_advanced_publisher with a wz_capi_c_advanced_publisher_ext_t, whose link_history_ms
+above 0 keeps each link that comes up after the declaration from the publisher's puts until the
+publisher's cache queryable has answered a query that came over that link, or that many
+milliseconds have passed since it came up. Off, as in zenoh-c, link_history_ms set is
+WZ_CAPI_C_E_UNSUPPORTED.
+'''
+change = "addition"
+family = "capi-c"
+adds = ["wz_capi_c_declare_advanced_publisher_ext"]
