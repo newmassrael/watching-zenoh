@@ -647,6 +647,16 @@ network = "allow"
 keep = false
 memory = { floor_mb = 2560, want_mb = 2560 }
 
+# THE SPLIT FORM'S PACKAGE ON WINDOWS, the core library and the one over it: what the Platform workflow's
+# `package-windows` job builds and tests of it on a hosted runner, one width (`WZ_PICO_ARCH`). The package
+# and the verdict lines come back.
+[commands.pico-split-windows]
+platform = "windows"
+run = "python -I scripts/lib/pico_upstream_windows_run.py --run-split build/pico-split-windows"
+artifacts = ["build/pico-split-windows/package", "build/pico-split-windows/report"]
+network = "allow"
+keep = false
+
 # THE RELEASE DLL FUZZED ON WINDOWS, as the Fuzz workflow's `fuzz-windows` job fuzzes it: a registered
 # profile's library built under AddressSanitizer with a fuzzer's coverage, and a peer's bytes handed to it.
 # `WZ_FUZZ_PROFILE=host-peer-ext-admin WZ_FUZZ_SECONDS=60 bx --command pico-fuzz-windows`; each run starts

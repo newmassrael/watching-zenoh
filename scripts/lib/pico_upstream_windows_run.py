@@ -6,14 +6,15 @@
 Windows size rows, made on a Windows machine bx places the run on (bx.toml
 `[commands.pico-upstream-windows]` and `[commands.pico-upstream-windows-measure]` for the programs,
 `[commands.pico-size-windows]`, `[commands.pico-size-windows-st]` and
-`[commands.pico-size-features-windows]` for the sizes), and the release library fuzzed there
-(`[commands.pico-fuzz-windows]`).
+`[commands.pico-size-features-windows]` for the sizes), the split form's package built and tested there
+(`[commands.pico-split-windows]`), and the release library fuzzed there (`[commands.pico-fuzz-windows]`).
 
     pico_upstream_windows_run.py --run OUT
     pico_upstream_windows_run.py --build-into OUT
     pico_upstream_windows_run.py --run-measure OUT
     pico_upstream_windows_run.py --run-size OUT [--profile PROFILE]
     pico_upstream_windows_run.py --run-size-features OUT
+    pico_upstream_windows_run.py --run-split OUT
     pico_upstream_windows_run.py --run-fuzz OUT
     pico_upstream_windows_run.py --selftest
 
@@ -67,6 +68,10 @@ takes. A red row does not keep the rest of the table from being read. Each unfil
 row to commit, so a run over a table that holds one exits 1 and its report (`OUT/report/summary.md`)
 is what fills the table. Neither takes a router or `WZ_PICO_PROGRAMS`: a size is no time, so any
 Windows machine reads it.
+
+`--run-split` makes the package of the same profile and width in its split form, the core library and the one
+over it, and tests it, as the Platform workflow's `package-windows` job does for that form: no program of
+zenoh-pico is run on it, so it takes no `WZ_PICO_PROGRAMS`.
 
 `--run-fuzz` fuzzes a library as the Fuzz workflow's `fuzz-windows` job does (`pico_windows_fuzz.py --run`):
 `WZ_FUZZ_PROFILE` is the registered profile, `WZ_FUZZ_SECONDS` how long, and both must be given. It is the
@@ -192,12 +197,14 @@ def programs_command(python: pathlib.Path, zenohd: pathlib.Path, arch: str, buil
     return [python, LIB / "pico_upstream_programs.py", *of, "--zenohd", zenohd, *words]
 
 
-def package_zip(directory: pathlib.Path, arch: str, commit: str) -> pathlib.Path:
-    """The package without `std` of `arch` that `--build` left in `directory` of the tree at `commit`, by
+def package_zip(directory: pathlib.Path, arch: str, commit: str, form: str = "single") -> pathlib.Path:
+    """The package without `std` of `arch` and `form` that `--build` left in `directory` of the tree at `commit`, by
     its name (`pico_windows_package.package_name`): another commit's package may lie beside it."""
-    found = sorted(directory.glob(f"*-windows-{arch}-nostd-{commit[:10]}.zip"))
+    shape = "" if form == "single" else f"-{form}"
+    found = sorted(directory.glob(f"*-windows-{arch}{shape}-nostd-{commit[:10]}.zip"))
     if len(found) != 1:
-        raise Refusal(f"{directory} holds {len(found)} packages without std of {arch} made from {commit[:10]}, not one")
+        raise Refusal(f"{directory} holds {len(found)} {form} packages without std of {arch} made from "
+                      f"{commit[:10]}, not one")
     return found[0]
 
 
@@ -256,14 +263,15 @@ def build_environment(out: pathlib.Path, sizes: bool, builds: bool = True) -> tu
     return python, env
 
 
-def built_package(python: pathlib.Path, env: dict, directory: pathlib.Path, profile: str, arch: str) -> pathlib.Path:
-    """The package of `profile` for `arch`, built in `directory`, which then holds nothing else."""
+def built_package(python: pathlib.Path, env: dict, directory: pathlib.Path, profile: str, arch: str,
+                  form: str = "single") -> pathlib.Path:
+    """The package of `profile` for `arch` in `form`, built in `directory`, which then holds nothing else."""
     if call([python, LIB / "pico_windows_package.py", "--build", emptied(directory), "--profile", profile, "--arch", arch,
-             "--form", "single", *LICENSING], env) != 0:
+             "--form", form, *LICENSING], env) != 0:
         raise Refusal(f"the package of {profile} did not build")
     said = subprocess.run([str(a) for a in source_command(False)], cwd=ROOT, env=env, stdout=subprocess.PIPE,
                           text=True, encoding="utf-8").stdout
-    return package_zip(directory, arch, commit_of(said))
+    return package_zip(directory, arch, commit_of(said), form)
 
 
 def report_into(report: pathlib.Path, env: dict) -> None:
@@ -326,12 +334,27 @@ def run_size(out: pathlib.Path, profile: str, features: bool) -> int:
     return 1
 
 
-def tested_package(python: pathlib.Path, env: dict, out: pathlib.Path, arch: str) -> pathlib.Path:
-    """The release package of `arch`, built in `out` and passed by its regression test."""
-    built = built_package(python, env, out / "package", PROFILE, arch)
+def tested_package(python: pathlib.Path, env: dict, out: pathlib.Path, arch: str, form: str = "single") -> pathlib.Path:
+    """The release package of `arch` in `form`, built in `out` and passed by its regression test."""
+    built = built_package(python, env, out / "package", PROFILE, arch, form)
     if call([python, LIB / "pico_windows_package.py", "--test", built], env) != 0:
         raise Refusal("the package failed its regression test, so its DLL is not one a release ships")
     return built
+
+
+def run_split(out: pathlib.Path) -> int:
+    """`--run-split`: 0 where the split form's package built and its regression test passed."""
+    arch = arch_of(os.environ)
+    if os.environ.get("WZ_PICO_PROGRAMS"):
+        raise Refusal("WZ_PICO_PROGRAMS names programs, and the split form's package runs none")
+    if sys.platform != "win32":
+        raise Refusal("the run builds a Windows package and runs its DLLs: a Windows host makes it")
+    report = emptied(out / "report")
+    python, env = build_environment(out, sizes=False)
+    report_into(report, env)
+    built = tested_package(python, env, out, arch, "split")
+    print(f"  pico-upstream-windows split package on Windows {arch}: PASS: {built.name}", flush=True)
+    return 0
 
 
 def build_into(out: pathlib.Path) -> int:
@@ -547,11 +570,11 @@ def selftest() -> int:
         d = pathlib.Path(tmp)
         here, before = "a" * 40, "b" * 40
         named = {at: f"{pico_windows_package.package_name('1.0', 'p', *at)}.zip"
-                 for at in (("x64", here), ("x64", before), ("x86", here))}
+                 for at in (("x64", here), ("x64", before), ("x86", here), ("x64", here, "split"), ("x86", here, "split"))}
         for name in (*named.values(), named["x64", here].replace("-nostd-", "-std-")):
             (d / name).write_bytes(b"")
         # Red when the packages in a directory are counted: an earlier run's, of another commit, is there.
-        expect("the package of the width and the commit is found among the others",
+        expect("the package of the width, the commit and the form is found among the others",
                [package_zip(d, *at).name for at in named] == list(named.values()), named)
         try:
             package_zip(d, "x64", "c" * 40)
@@ -681,6 +704,11 @@ def selftest() -> int:
         expect(f"bx.toml declares the Windows tool {name} the run needs, for this run",
                "pico_upstream_windows_run.py" in (ROOT / "bx.toml").read_text(encoding="utf-8")
                and bool(bx_tool_table((ROOT / "bx.toml").read_text(encoding="utf-8"), name)))
+    split = declared.get("pico-split-windows", {})
+    words = shlex.split(split.get("run", ""))
+    expect("bx.toml declares the split form's package on Windows and brings the package and its report back",
+           split.get("platform") == "windows" and words[2:4] == ["scripts/lib/pico_upstream_windows_run.py", "--run-split"]
+           and split.get("artifacts") == f'["{words[4]}/package", "{words[4]}/report"]', split)
     print(f"  pico-upstream-windows selftest: {ok}/{ok + bad} arm(s) pass")
     return 0 if bad == 0 else 1
 
@@ -693,6 +721,7 @@ def parsed(argv: list[str]) -> argparse.Namespace:
     mode.add_argument("--run-measure", type=pathlib.Path, metavar="OUT")
     mode.add_argument("--run-size", type=pathlib.Path, metavar="OUT")
     mode.add_argument("--run-size-features", type=pathlib.Path, metavar="OUT")
+    mode.add_argument("--run-split", type=pathlib.Path, metavar="OUT")
     mode.add_argument("--run-fuzz", type=pathlib.Path, metavar="OUT")
     mode.add_argument("--selftest", action="store_true")
     ap.add_argument("--profile", choices=SIZE_PROFILES, help="the release profile --run-size reads")
@@ -712,6 +741,8 @@ def main(argv: list[str]) -> int:
             return run_size(args.run_size.absolute(), args.profile, False)
         if args.run_size_features is not None:
             return run_size(args.run_size_features.absolute(), args.profile, True)
+        if args.run_split is not None:
+            return run_split(args.run_split.absolute())
         if args.run_fuzz is not None:
             return run_fuzz(args.run_fuzz.absolute())
         if args.build_into is not None:

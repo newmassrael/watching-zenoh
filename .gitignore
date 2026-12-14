@@ -185,3 +185,4 @@ crates/sweep.timestamp
 /build/pico-size-features-windows/
 /build/pico-upstream-windows-measure/
 /build/pico-fuzz-windows/
+/build/pico-split-windows/
