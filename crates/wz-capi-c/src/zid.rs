@@ -133,6 +133,8 @@ pub struct z_moved_closure_zid_t {
     pub(crate) _this: z_owned_closure_zid_t,
 }
 
+crate::abi::owned_type!(closure z_owned_closure_zid_t, z_moved_closure_zid_t);
+
 impl z_owned_closure_zid_t {
     /// The gravestone: no context, no callbacks.
     #[inline]
@@ -243,16 +245,15 @@ pub unsafe extern "C" fn z_closure_zid_call(
 /// `closure_` must be null or a valid moved zid closure.
 #[no_mangle]
 pub unsafe extern "C" fn z_closure_zid_drop(closure_: *mut z_moved_closure_zid_t) {
+    crate::abi::owned_row!(
+        drop z_owned_closure_zid_t,
+        z_moved_closure_zid_t,
+        z_internal_closure_zid_null,
+        z_closure_zid_drop,
+    );
     let _ = guarded(|| {
-        if closure_.is_null() {
-            return Z_OK;
-        }
         // SAFETY: the caller's contract.
-        let owned = unsafe { &mut (*closure_)._this };
-        release_zid_closure(std::mem::replace(
-            owned,
-            z_owned_closure_zid_t::null_value(),
-        ));
+        unsafe { crate::abi::retire(closure_, |v| crate::abi::release_closure(v.context, v.drop)) };
         Z_OK
     });
 }
@@ -279,18 +280,6 @@ pub unsafe extern "C" fn z_internal_closure_zid_null(this_: *mut z_owned_closure
     if !this_.is_null() {
         // SAFETY: the caller's contract.
         unsafe { *this_ = z_owned_closure_zid_t::null_value() };
-    }
-}
-
-/// Run a taken closure's `drop(context)` exactly once.
-fn release_zid_closure(taken: z_owned_closure_zid_t) {
-    if let Some(dropfn) = taken.drop {
-        let ctx = taken.context;
-        // SAFETY: upstream's contract — drop runs once, and an unwind across the
-        // C boundary is UB, so it is caught.
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-            dropfn(ctx);
-        }));
     }
 }
 
@@ -467,7 +456,7 @@ unsafe fn enumerate_peers(
             }
             Z_OK
         })();
-        release_zid_closure(taken);
+        crate::abi::release_closure(taken.context, taken.drop);
         rc
     })
 }

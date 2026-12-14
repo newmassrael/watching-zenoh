@@ -211,6 +211,8 @@ macro_rules! ext_handle_type {
                 }
             }
         }
+
+        crate::abi::owned_type!(handle $owned, $moved);
     };
 }
 
@@ -866,18 +868,12 @@ pub unsafe extern "C" fn ze_undeclare_publication_cache(
     this_: *mut ze_moved_publication_cache_t,
 ) -> ZResult {
     guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        // SAFETY: the caller's contract.
-        let owned = unsafe { &mut (*this_)._this };
-        let handle = std::mem::replace(&mut owned.handle, std::ptr::null_mut());
-        if handle.is_null() {
-            return Z_OK;
-        }
-        // SAFETY: the handle is a `Box<PubCacheState>` this crate leaked, taken
-        // exactly once by the `replace` above. Its `Drop` undeclares both halves.
-        drop(unsafe { Box::from_raw(handle as *mut PubCacheState) });
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<PubCacheState>`.
+        unsafe {
+            crate::abi::retire(this_, |v| {
+                drop(Box::from_raw(v.handle as *mut PubCacheState))
+            })
+        };
         Z_OK
     })
 }
@@ -889,6 +885,12 @@ pub unsafe extern "C" fn ze_undeclare_publication_cache(
 /// As [`ze_undeclare_publication_cache`].
 #[no_mangle]
 pub unsafe extern "C" fn ze_publication_cache_drop(this_: *mut ze_moved_publication_cache_t) {
+    crate::abi::owned_row!(
+        drop ze_owned_publication_cache_t,
+        ze_moved_publication_cache_t,
+        ze_internal_publication_cache_null,
+        ze_publication_cache_drop,
+    );
     // SAFETY: the caller's contract, delegated.
     let _ = unsafe { ze_undeclare_publication_cache(this_) };
 }
@@ -1332,17 +1334,12 @@ pub unsafe extern "C" fn ze_undeclare_querying_subscriber(
     this_: *mut ze_moved_querying_subscriber_t,
 ) -> ZResult {
     guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        // SAFETY: the caller's contract.
-        let owned = unsafe { &mut (*this_)._this };
-        let handle = std::mem::replace(&mut owned.handle, std::ptr::null_mut());
-        if handle.is_null() {
-            return Z_OK;
-        }
-        // SAFETY: a `Box<QueryingSubState>` this crate leaked, taken once.
-        drop(unsafe { Box::from_raw(handle as *mut QueryingSubState) });
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<QueryingSubState>`.
+        unsafe {
+            crate::abi::retire(this_, |v| {
+                drop(Box::from_raw(v.handle as *mut QueryingSubState))
+            })
+        };
         Z_OK
     })
 }
@@ -1353,6 +1350,12 @@ pub unsafe extern "C" fn ze_undeclare_querying_subscriber(
 /// As [`ze_undeclare_querying_subscriber`].
 #[no_mangle]
 pub unsafe extern "C" fn ze_querying_subscriber_drop(this_: *mut ze_moved_querying_subscriber_t) {
+    crate::abi::owned_row!(
+        drop ze_owned_querying_subscriber_t,
+        ze_moved_querying_subscriber_t,
+        ze_internal_querying_subscriber_null,
+        ze_querying_subscriber_drop,
+    );
     // SAFETY: the caller's contract, delegated.
     let _ = unsafe { ze_undeclare_querying_subscriber(this_) };
 }

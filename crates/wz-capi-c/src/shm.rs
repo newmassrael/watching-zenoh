@@ -404,6 +404,8 @@ macro_rules! define_shm_opaque {
             pub(crate) _this: $Owned,
         }
 
+        crate::abi::owned_type!(handle $Owned, $Moved);
+
         impl $Owned {
             /// The gravestone value: a null handle and zeroed padding.
             #[inline]
@@ -450,6 +452,8 @@ macro_rules! define_shm_opaque {
         pub struct $Moved {
             pub(crate) _this: $Owned,
         }
+
+        crate::abi::owned_type!(handle $Owned, $Moved);
 
         impl $Owned {
             /// The gravestone value: a null handle and zeroed padding.
@@ -511,6 +515,7 @@ pub type z_owned_alloc_layout_t = z_owned_precomputed_layout_t;
 pub type z_loaned_alloc_layout_t = z_loaned_precomputed_layout_t;
 /// See [`z_owned_alloc_layout_t`].
 pub type z_moved_alloc_layout_t = z_moved_precomputed_layout_t;
+crate::abi::owned_row!(type z_owned_alloc_layout_t);
 
 define_shm_opaque!(z_owned_shm_t, z_loaned_shm_t, z_moved_shm_t, SHM_SIZE);
 define_shm_opaque!(
@@ -1407,21 +1412,12 @@ pub unsafe extern "C" fn z_alloc_layout_loan(
 /// `this_` must be null or a valid moved layout whose handle is live.
 #[inline]
 unsafe fn precomputed_drop(this_: *mut z_moved_precomputed_layout_t) {
-    if this_.is_null() {
-        return;
-    }
-    // SAFETY: the caller's contract.
-    let taken = unsafe {
-        std::mem::replace(
-            &mut (*this_)._this,
-            z_owned_precomputed_layout_t::null_value(),
-        )
+    // SAFETY: the caller's contract; a live handle is a leaked `Box<PrecomputedLayoutState>`.
+    unsafe {
+        crate::abi::retire(this_, |v| {
+            drop(Box::from_raw(v.handle as *mut PrecomputedLayoutState))
+        })
     };
-    if !taken.handle.is_null() {
-        // SAFETY: a `Box<PrecomputedLayoutState>` this module leaked, dropped
-        // once because the source was gravestoned above.
-        drop(unsafe { Box::from_raw(taken.handle as *mut PrecomputedLayoutState) });
-    }
 }
 
 /// Free a precomputed layout (zenoh-c `z_precomputed_layout_drop`).
@@ -1430,6 +1426,12 @@ unsafe fn precomputed_drop(this_: *mut z_moved_precomputed_layout_t) {
 /// `this_` must be null or a valid moved layout.
 #[no_mangle]
 pub unsafe extern "C" fn z_precomputed_layout_drop(this_: *mut z_moved_precomputed_layout_t) {
+    crate::abi::owned_row!(
+        drop z_owned_precomputed_layout_t,
+        z_moved_precomputed_layout_t,
+        z_internal_precomputed_layout_null,
+        z_precomputed_layout_drop,
+    );
     guard_val((), || {
         // SAFETY: the caller's contract, delegated.
         unsafe { precomputed_drop(this_) };
@@ -1443,6 +1445,12 @@ pub unsafe extern "C" fn z_precomputed_layout_drop(this_: *mut z_moved_precomput
 /// As its twin.
 #[no_mangle]
 pub unsafe extern "C" fn z_alloc_layout_drop(this_: *mut z_moved_alloc_layout_t) {
+    crate::abi::owned_row!(
+        drop z_owned_alloc_layout_t,
+        z_moved_alloc_layout_t,
+        z_internal_alloc_layout_null,
+        z_alloc_layout_drop,
+    );
     guard_val((), || {
         // SAFETY: the caller's contract, delegated.
         unsafe { precomputed_drop(this_) };
@@ -1726,18 +1734,15 @@ pub unsafe extern "C" fn z_shm_provider_loan(
 /// `this_` must be null or a valid moved provider.
 #[no_mangle]
 pub unsafe extern "C" fn z_shm_provider_drop(this_: *mut z_moved_shm_provider_t) {
+    crate::abi::owned_row!(
+        drop z_owned_shm_provider_t,
+        z_moved_shm_provider_t,
+        z_internal_shm_provider_null,
+        z_shm_provider_drop,
+    );
     let _ = guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        // SAFETY: the caller's contract.
-        let handle = unsafe { (*this_)._this.handle };
-        if !handle.is_null() {
-            // SAFETY: a live `Box<Provider>` this crate leaked.
-            drop(unsafe { Box::from_raw(handle as *mut Provider) });
-            // SAFETY: the caller's contract.
-            unsafe { (*this_)._this = z_owned_shm_provider_t::null_value() };
-        }
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<Provider>`.
+        unsafe { crate::abi::retire(this_, |v| drop(Box::from_raw(v.handle as *mut Provider))) };
         Z_OK
     });
 }
@@ -2315,18 +2320,15 @@ pub unsafe extern "C" fn z_shared_shm_provider_clone(
 /// `this_` must be null or a valid moved shared provider.
 #[no_mangle]
 pub unsafe extern "C" fn z_shared_shm_provider_drop(this_: *mut z_moved_shared_shm_provider_t) {
+    crate::abi::owned_row!(
+        drop z_owned_shared_shm_provider_t,
+        z_moved_shared_shm_provider_t,
+        z_internal_shared_shm_provider_null,
+        z_shared_shm_provider_drop,
+    );
     let _ = guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        // SAFETY: the caller's contract.
-        let handle = unsafe { (*this_)._this.handle };
-        if !handle.is_null() {
-            // SAFETY: a live `Box<Provider>` this crate leaked.
-            drop(unsafe { Box::from_raw(handle as *mut Provider) });
-            // SAFETY: the caller's contract.
-            unsafe { (*this_)._this = z_owned_shared_shm_provider_t::null_value() };
-        }
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<Provider>`.
+        unsafe { crate::abi::retire(this_, |v| drop(Box::from_raw(v.handle as *mut Provider))) };
         Z_OK
     });
 }
@@ -2510,19 +2512,19 @@ pub unsafe extern "C" fn z_memory_layout_loan(
 /// `this_` must be null or a valid moved layout whose handle is live.
 #[no_mangle]
 pub unsafe extern "C" fn z_memory_layout_drop(this_: *mut z_moved_memory_layout_t) {
+    crate::abi::owned_row!(
+        drop z_owned_memory_layout_t,
+        z_moved_memory_layout_t,
+        z_internal_memory_layout_null,
+        z_memory_layout_drop,
+    );
     guard_val((), || {
-        if this_.is_null() {
-            return;
-        }
-        // SAFETY: the caller's contract.
-        let taken = unsafe {
-            std::mem::replace(&mut (*this_)._this, z_owned_memory_layout_t::null_value())
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<MemoryLayoutState>`.
+        unsafe {
+            crate::abi::retire(this_, |v| {
+                drop(Box::from_raw(v.handle as *mut MemoryLayoutState))
+            })
         };
-        if !taken.handle.is_null() {
-            // SAFETY: a `Box<MemoryLayoutState>` this module leaked, dropped
-            // once because the source was gravestoned above.
-            drop(unsafe { Box::from_raw(taken.handle as *mut MemoryLayoutState) });
-        }
     });
 }
 
@@ -2640,19 +2642,15 @@ pub unsafe extern "C" fn z_shm_mut_loan_mut(
 /// `this_` must be null or a valid moved mutable buffer.
 #[no_mangle]
 pub unsafe extern "C" fn z_shm_mut_drop(this_: *mut z_moved_shm_mut_t) {
+    crate::abi::owned_row!(
+        drop z_owned_shm_mut_t,
+        z_moved_shm_mut_t,
+        z_internal_shm_mut_null,
+        z_shm_mut_drop,
+    );
     let _ = guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        // SAFETY: the caller's contract.
-        let handle = unsafe { (*this_)._this.handle };
-        if !handle.is_null() {
-            // SAFETY: a live `Box<ShmChunk>` this crate leaked; its `Drop`
-            // releases the range and wakes any blocked allocation.
-            drop(unsafe { Box::from_raw(handle as *mut ShmChunk) });
-            // SAFETY: the caller's contract.
-            unsafe { (*this_)._this = z_owned_shm_mut_t::null_value() };
-        }
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<ShmChunk>`.
+        unsafe { crate::abi::retire(this_, |v| drop(Box::from_raw(v.handle as *mut ShmChunk))) };
         Z_OK
     });
 }
@@ -2904,18 +2902,10 @@ pub unsafe extern "C" fn z_shm_try_mut(this_: *mut z_owned_shm_t) -> *mut z_loan
 /// `this_` must be null or a valid moved buffer.
 #[no_mangle]
 pub unsafe extern "C" fn z_shm_drop(this_: *mut z_moved_shm_t) {
+    crate::abi::owned_row!(drop z_owned_shm_t, z_moved_shm_t, z_internal_shm_null, z_shm_drop);
     let _ = guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        // SAFETY: the caller's contract.
-        let handle = unsafe { (*this_)._this.handle };
-        if !handle.is_null() {
-            // SAFETY: a live `Box<ShmChunk>` this crate leaked.
-            drop(unsafe { Box::from_raw(handle as *mut ShmChunk) });
-            // SAFETY: the caller's contract.
-            unsafe { (*this_)._this = z_owned_shm_t::null_value() };
-        }
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<ShmChunk>`.
+        unsafe { crate::abi::retire(this_, |v| drop(Box::from_raw(v.handle as *mut ShmChunk))) };
         Z_OK
     });
 }
@@ -3738,18 +3728,19 @@ pub unsafe extern "C" fn z_ptr_in_segment_clone(
 /// `this_` must be null or a valid moved value.
 #[no_mangle]
 pub unsafe extern "C" fn z_ptr_in_segment_drop(this_: *mut z_moved_ptr_in_segment_t) {
+    crate::abi::owned_row!(
+        drop z_owned_ptr_in_segment_t,
+        z_moved_ptr_in_segment_t,
+        z_internal_ptr_in_segment_null,
+        z_ptr_in_segment_drop,
+    );
     let _ = guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        // SAFETY: the caller's contract.
-        let handle = unsafe { (*this_)._this.handle };
-        if !handle.is_null() {
-            // SAFETY: a live `Box<PtrInSegment>` this module leaked.
-            drop(unsafe { Box::from_raw(handle as *mut PtrInSegment) });
-            // SAFETY: the caller's contract.
-            unsafe { (*this_)._this = z_owned_ptr_in_segment_t::null_value() };
-        }
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<PtrInSegment>`.
+        unsafe {
+            crate::abi::retire(this_, |v| {
+                drop(Box::from_raw(v.handle as *mut PtrInSegment))
+            })
+        };
         Z_OK
     });
 }
@@ -3879,18 +3870,19 @@ pub unsafe extern "C" fn z_internal_chunk_alloc_result_check(
 /// `this_` must be null or a valid moved result.
 #[no_mangle]
 pub unsafe extern "C" fn z_chunk_alloc_result_drop(this_: *mut z_moved_chunk_alloc_result_t) {
+    crate::abi::owned_row!(
+        drop z_owned_chunk_alloc_result_t,
+        z_moved_chunk_alloc_result_t,
+        z_internal_chunk_alloc_result_null,
+        z_chunk_alloc_result_drop,
+    );
     let _ = guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        // SAFETY: the caller's contract.
-        let handle = unsafe { (*this_)._this.handle };
-        if !handle.is_null() {
-            // SAFETY: a live `Box<ChunkAllocResult>` this module leaked.
-            drop(unsafe { Box::from_raw(handle as *mut ChunkAllocResult) });
-            // SAFETY: the caller's contract.
-            unsafe { (*this_)._this = z_owned_chunk_alloc_result_t::null_value() };
-        }
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<ChunkAllocResult>`.
+        unsafe {
+            crate::abi::retire(this_, |v| {
+                drop(Box::from_raw(v.handle as *mut ChunkAllocResult))
+            })
+        };
         Z_OK
     });
 }
@@ -7660,20 +7652,20 @@ pub unsafe extern "C" fn z_shm_client_storage_loan(
 /// `this_` must be a valid moved client or null.
 #[no_mangle]
 pub unsafe extern "C" fn z_shm_client_drop(this_: *mut z_moved_shm_client_t) {
+    crate::abi::owned_row!(
+        drop z_owned_shm_client_t,
+        z_moved_shm_client_t,
+        z_internal_shm_client_null,
+        z_shm_client_drop,
+    );
     guard_val((), || {
-        if this_.is_null() {
-            return;
-        }
-        // SAFETY: the caller's contract.
-        let taken =
-            unsafe { std::mem::replace(&mut (*this_)._this, z_owned_shm_client_t::null_value()) };
-        if taken.handle.is_null() {
-            return;
-        }
-        // SAFETY: a non-null handle here was `Box::into_raw`ed by a
-        // constructor in this family and is dropped exactly once.
-        drop(unsafe { Box::from_raw(taken.handle as *mut ShmClientState) });
-    })
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<ShmClientState>`.
+        unsafe {
+            crate::abi::retire(this_, |v| {
+                drop(Box::from_raw(v.handle as *mut ShmClientState))
+            })
+        };
+    });
 }
 
 /// Release a client list, and every client still in it (zenoh-c
@@ -7683,23 +7675,20 @@ pub unsafe extern "C" fn z_shm_client_drop(this_: *mut z_moved_shm_client_t) {
 /// `this_` must be a valid moved list or null.
 #[no_mangle]
 pub unsafe extern "C" fn zc_shm_client_list_drop(this_: *mut zc_moved_shm_client_list_t) {
+    crate::abi::owned_row!(
+        drop zc_owned_shm_client_list_t,
+        zc_moved_shm_client_list_t,
+        zc_internal_shm_client_list_null,
+        zc_shm_client_list_drop,
+    );
     guard_val((), || {
-        if this_.is_null() {
-            return;
-        }
-        // SAFETY: the caller's contract.
-        let taken = unsafe {
-            std::mem::replace(
-                &mut (*this_)._this,
-                zc_owned_shm_client_list_t::null_value(),
-            )
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<ShmClientListState>`.
+        unsafe {
+            crate::abi::retire(this_, |v| {
+                drop(Box::from_raw(v.handle as *mut ShmClientListState))
+            })
         };
-        if taken.handle.is_null() {
-            return;
-        }
-        // SAFETY: as `z_shm_client_drop`.
-        drop(unsafe { Box::from_raw(taken.handle as *mut ShmClientListState) });
-    })
+    });
 }
 
 /// Release a storage (zenoh-c `z_shm_client_storage_drop`,
@@ -7709,23 +7698,20 @@ pub unsafe extern "C" fn zc_shm_client_list_drop(this_: *mut zc_moved_shm_client
 /// `this_` must be a valid moved storage or null.
 #[no_mangle]
 pub unsafe extern "C" fn z_shm_client_storage_drop(this_: *mut z_moved_shm_client_storage_t) {
+    crate::abi::owned_row!(
+        drop z_owned_shm_client_storage_t,
+        z_moved_shm_client_storage_t,
+        z_internal_shm_client_storage_null,
+        z_shm_client_storage_drop,
+    );
     guard_val((), || {
-        if this_.is_null() {
-            return;
-        }
-        // SAFETY: the caller's contract.
-        let taken = unsafe {
-            std::mem::replace(
-                &mut (*this_)._this,
-                z_owned_shm_client_storage_t::null_value(),
-            )
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<ShmClientStorageState>`.
+        unsafe {
+            crate::abi::retire(this_, |v| {
+                drop(Box::from_raw(v.handle as *mut ShmClientStorageState))
+            })
         };
-        if taken.handle.is_null() {
-            return;
-        }
-        // SAFETY: as `z_shm_client_drop`.
-        drop(unsafe { Box::from_raw(taken.handle as *mut ShmClientStorageState) });
-    })
+    });
 }
 
 /// `z_internal_shm_client_check` (`zenoh_commons.h:4003`).

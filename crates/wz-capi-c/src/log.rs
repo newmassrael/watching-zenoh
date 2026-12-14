@@ -107,6 +107,8 @@ pub struct zc_moved_closure_log_t {
     pub(crate) _this: zc_owned_closure_log_t,
 }
 
+crate::abi::owned_type!(closure zc_owned_closure_log_t, zc_moved_closure_log_t);
+
 const _: () = {
     assert!(std::mem::size_of::<zc_owned_closure_log_t>() == 24);
     assert!(std::mem::size_of::<zc_loaned_closure_log_t>() == 24);
@@ -203,20 +205,15 @@ pub unsafe extern "C" fn zc_closure_log_loan(
 /// `closure_` must be null or a valid moved log closure.
 #[no_mangle]
 pub unsafe extern "C" fn zc_closure_log_drop(closure_: *mut zc_moved_closure_log_t) {
+    crate::abi::owned_row!(
+        drop zc_owned_closure_log_t,
+        zc_moved_closure_log_t,
+        zc_internal_closure_log_null,
+        zc_closure_log_drop,
+    );
     guard_val((), || {
-        if closure_.is_null() {
-            return;
-        }
         // SAFETY: the caller's contract.
-        let owned = unsafe { &mut (*closure_)._this };
-        if let Some(dropfn) = owned.drop {
-            let ctx = owned.context;
-            // SAFETY: upstream's contract — drop runs once; unwinds are caught.
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-                dropfn(ctx);
-            }));
-        }
-        *owned = zc_owned_closure_log_t::null_value();
+        unsafe { crate::abi::retire(closure_, |v| crate::abi::release_closure(v.context, v.drop)) };
     });
 }
 

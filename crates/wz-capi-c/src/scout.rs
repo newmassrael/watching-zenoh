@@ -419,17 +419,15 @@ pub unsafe extern "C" fn z_hello_take_from_loaned(
 /// `this_` must be null or a valid moved hello.
 #[no_mangle]
 pub unsafe extern "C" fn z_hello_drop(this_: *mut z_moved_hello_t) {
+    crate::abi::owned_row!(
+        drop z_owned_hello_t,
+        z_moved_hello_t,
+        z_internal_hello_null,
+        z_hello_drop,
+    );
     let _ = guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        // SAFETY: the caller's contract.
-        let handle = unsafe { (*this_)._this.handle };
-        if !handle.is_null() {
-            // SAFETY: a live `Box<HelloState>` this crate leaked.
-            drop(unsafe { Box::from_raw(handle as *mut HelloState) });
-            unsafe { (*this_)._this = z_owned_hello_t::null_value() };
-        }
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<HelloState>`.
+        unsafe { crate::abi::retire(this_, |v| drop(Box::from_raw(v.handle as *mut HelloState))) };
         Z_OK
     });
 }
@@ -467,20 +465,15 @@ pub unsafe extern "C" fn z_closure_hello(
 /// `closure_` must be null or a valid moved closure.
 #[no_mangle]
 pub unsafe extern "C" fn z_closure_hello_drop(closure_: *mut z_moved_closure_hello_t) {
+    crate::abi::owned_row!(
+        drop z_owned_closure_hello_t,
+        z_moved_closure_hello_t,
+        crate::handlers::z_internal_closure_hello_null,
+        z_closure_hello_drop,
+    );
     let _ = guarded(|| {
-        if closure_.is_null() {
-            return Z_OK;
-        }
         // SAFETY: the caller's contract.
-        let owned = unsafe { &mut (*closure_)._this };
-        if let Some(dropfn) = owned.drop {
-            let ctx = owned.context;
-            // SAFETY: upstream's contract — drop runs once; unwinds are caught.
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-                dropfn(ctx);
-            }));
-        }
-        *owned = z_owned_closure_hello_t::null_value();
+        unsafe { crate::abi::retire(closure_, |v| crate::abi::release_closure(v.context, v.drop)) };
         Z_OK
     });
 }

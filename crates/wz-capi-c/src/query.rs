@@ -846,21 +846,15 @@ pub unsafe extern "C" fn z_closure_query(
 /// `closure_` must be null or a valid moved closure.
 #[no_mangle]
 pub unsafe extern "C" fn z_closure_query_drop(closure_: *mut z_moved_closure_query_t) {
+    crate::abi::owned_row!(
+        drop z_owned_closure_query_t,
+        z_moved_closure_query_t,
+        crate::handlers::z_internal_closure_query_null,
+        z_closure_query_drop,
+    );
     let _ = guarded(|| {
-        if closure_.is_null() {
-            return Z_OK;
-        }
         // SAFETY: the caller's contract.
-        let owned = unsafe { &mut (*closure_)._this };
-        if let Some(dropfn) = owned.drop {
-            let ctx = owned.context;
-            // SAFETY: upstream's contract — drop runs once, and an unwind across
-            // the C boundary is UB, so it is caught.
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-                dropfn(ctx);
-            }));
-        }
-        *owned = z_owned_closure_query_t::null_value();
+        unsafe { crate::abi::retire(closure_, |v| crate::abi::release_closure(v.context, v.drop)) };
         Z_OK
     });
 }
@@ -1174,17 +1168,12 @@ pub unsafe extern "C" fn z_queryable_keyexpr(
 #[no_mangle]
 pub unsafe extern "C" fn z_undeclare_queryable(this_: *mut z_moved_queryable_t) -> ZResult {
     guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        // SAFETY: the caller's contract.
-        let handle = unsafe { (*this_)._this.handle };
-        if !handle.is_null() {
-            // SAFETY: a live `Box<QueryableState>` this crate leaked; its `Drop`
-            // retracts the declaration.
-            drop(unsafe { Box::from_raw(handle as *mut QueryableState) });
-            unsafe { (*this_)._this = z_owned_queryable_t::null_value() };
-        }
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<QueryableState>`.
+        unsafe {
+            crate::abi::retire(this_, |v| {
+                drop(Box::from_raw(v.handle as *mut QueryableState))
+            })
+        };
         Z_OK
     })
 }
@@ -1196,6 +1185,12 @@ pub unsafe extern "C" fn z_undeclare_queryable(this_: *mut z_moved_queryable_t) 
 /// `this_` must be null or a valid moved queryable.
 #[no_mangle]
 pub unsafe extern "C" fn z_queryable_drop(this_: *mut z_moved_queryable_t) {
+    crate::abi::owned_row!(
+        drop z_owned_queryable_t,
+        z_moved_queryable_t,
+        z_internal_queryable_null,
+        z_queryable_drop,
+    );
     // SAFETY: delegated — the slot is nulled there, so a double drop is a no-op.
     let _ = unsafe { z_undeclare_queryable(this_) };
 }
@@ -1961,17 +1956,19 @@ pub unsafe extern "C" fn z_internal_query_null(this_: *mut z_owned_query_t) {
 /// `this_` must be null or a valid moved query.
 #[no_mangle]
 pub unsafe extern "C" fn z_query_drop(this_: *mut z_moved_query_t) {
+    crate::abi::owned_row!(
+        drop z_owned_query_t,
+        z_moved_query_t,
+        z_internal_query_null,
+        z_query_drop,
+    );
     let _ = guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        // SAFETY: the caller's contract.
-        let handle = unsafe { (*this_)._this.handle };
-        if !handle.is_null() {
-            // SAFETY: a live `Box<QueryMarshal>` this crate leaked.
-            drop(unsafe { Box::from_raw(handle as *mut QueryMarshal) });
-            unsafe { (*this_)._this = z_owned_query_t::null_value() };
-        }
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<QueryMarshal>`.
+        unsafe {
+            crate::abi::retire(this_, |v| {
+                drop(Box::from_raw(v.handle as *mut QueryMarshal))
+            })
+        };
         Z_OK
     });
 }

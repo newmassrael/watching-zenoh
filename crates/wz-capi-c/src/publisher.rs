@@ -1112,18 +1112,12 @@ pub unsafe extern "C" fn z_publisher_keyexpr(
 #[no_mangle]
 pub unsafe extern "C" fn z_undeclare_publisher(this_: *mut z_moved_publisher_t) -> ZResult {
     guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        // SAFETY: the caller's contract.
-        let handle = unsafe { (*this_)._this.handle };
-        if !handle.is_null() {
-            // SAFETY: a live `Box<PublisherState>` this crate leaked. Nothing goes
-            // on the wire: wz declares no publisher entity, so there is no
-            // UndeclPublisher to emit — see the module note.
-            drop(unsafe { Box::from_raw(handle as *mut PublisherState) });
-            unsafe { (*this_)._this = z_owned_publisher_t::null_value() };
-        }
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<PublisherState>`.
+        unsafe {
+            crate::abi::retire(this_, |v| {
+                drop(Box::from_raw(v.handle as *mut PublisherState))
+            })
+        };
         Z_OK
     })
 }
@@ -1135,6 +1129,12 @@ pub unsafe extern "C" fn z_undeclare_publisher(this_: *mut z_moved_publisher_t) 
 /// `this_` must be null or a valid moved publisher.
 #[no_mangle]
 pub unsafe extern "C" fn z_publisher_drop(this_: *mut z_moved_publisher_t) {
+    crate::abi::owned_row!(
+        drop z_owned_publisher_t,
+        z_moved_publisher_t,
+        z_internal_publisher_null,
+        z_publisher_drop,
+    );
     // SAFETY: the caller's contract, delegated — the slot is nulled there, so a
     // double drop is a no-op.
     let _ = unsafe { z_undeclare_publisher(this_) };

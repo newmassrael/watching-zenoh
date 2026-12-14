@@ -139,6 +139,8 @@ pub struct wz_capi_c_moved_member_t {
     pub(crate) _this: wz_capi_c_owned_member_t,
 }
 
+crate::abi::owned_type!(handle wz_capi_c_owned_member_t, wz_capi_c_moved_member_t);
+
 impl wz_capi_c_owned_member_t {
     fn null_value() -> Self {
         Self {
@@ -410,15 +412,8 @@ pub unsafe extern "C" fn wz_capi_c_member_clone(
 /// # Safety
 /// `this_` null or a valid moved member.
 unsafe fn take_member(this_: *mut wz_capi_c_moved_member_t) -> Option<Box<MemberState>> {
-    if this_.is_null() {
-        return None;
-    }
-    // SAFETY: the caller's contract.
-    let handle = unsafe { (*this_)._this.handle };
-    // SAFETY: the caller's contract.
-    unsafe { (*this_)._this = wz_capi_c_owned_member_t::null_value() };
-    // SAFETY: a live `Box<MemberState>` this crate leaked in `adopt`.
-    (!handle.is_null()).then(|| unsafe { Box::from_raw(handle as *mut MemberState) })
+    // SAFETY: the caller's contract; a live handle is the `Box<MemberState>` `adopt` leaked.
+    unsafe { crate::abi::retire(this_, |v| Box::from_raw(v.handle as *mut MemberState)) }
 }
 
 /// Release a member. A second drop is a no-op.
@@ -427,6 +422,12 @@ unsafe fn take_member(this_: *mut wz_capi_c_moved_member_t) -> Option<Box<Member
 /// `this_` null or a valid moved member.
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_member_drop(this_: *mut wz_capi_c_moved_member_t) {
+    crate::abi::owned_row!(
+        drop wz_capi_c_owned_member_t,
+        wz_capi_c_moved_member_t,
+        wz_capi_c_internal_member_null,
+        wz_capi_c_member_drop,
+    );
     let _ = guarded(|| {
         // SAFETY: the caller's contract.
         drop(unsafe { take_member(this_) });
@@ -611,13 +612,15 @@ macro_rules! closure_doors {
             /// # Safety
             /// `this_` null or a valid moved closure.
             unsafe fn release(this_: *mut $moved) {
-                if !this_.is_null() {
-                    // SAFETY: the caller's contract; dropping the adopted
-                    // value runs the C `drop(context)`.
-                    drop(unsafe { Self::adopt(this_) });
-                }
+                // SAFETY: the caller's contract; dropping the adopted value runs the C
+                // `drop(context)`.
+                unsafe {
+                    crate::abi::retire(this_, |v| drop(FfiClosure::new(v.context, v.call, v.drop)))
+                };
             }
         }
+
+        crate::abi::owned_type!(closure $owned, $moved);
     };
 }
 
@@ -713,6 +716,12 @@ pub unsafe extern "C" fn wz_capi_c_closure_member_call(
 pub unsafe extern "C" fn wz_capi_c_closure_member_drop(
     this_: *mut wz_capi_c_moved_closure_member_t,
 ) {
+    crate::abi::owned_row!(
+        drop wz_capi_c_owned_closure_member_t,
+        wz_capi_c_moved_closure_member_t,
+        wz_capi_c_internal_closure_member_null,
+        wz_capi_c_closure_member_drop,
+    );
     // SAFETY: the caller's contract, delegated.
     unsafe { wz_capi_c_owned_closure_member_t::release(this_) }
 }
@@ -788,6 +797,12 @@ pub unsafe extern "C" fn wz_capi_c_closure_group_event_call(
 pub unsafe extern "C" fn wz_capi_c_closure_group_event_drop(
     this_: *mut wz_capi_c_moved_closure_group_event_t,
 ) {
+    crate::abi::owned_row!(
+        drop wz_capi_c_owned_closure_group_event_t,
+        wz_capi_c_moved_closure_group_event_t,
+        wz_capi_c_internal_closure_group_event_null,
+        wz_capi_c_closure_group_event_drop,
+    );
     // SAFETY: the caller's contract, delegated.
     unsafe { wz_capi_c_owned_closure_group_event_t::release(this_) }
 }
@@ -943,6 +958,8 @@ pub struct wz_capi_c_loaned_group_t {
 pub struct wz_capi_c_moved_group_t {
     pub(crate) _this: wz_capi_c_owned_group_t,
 }
+
+crate::abi::owned_type!(handle wz_capi_c_owned_group_t, wz_capi_c_moved_group_t);
 
 impl wz_capi_c_owned_group_t {
     fn null_value() -> Self {
@@ -1248,19 +1265,19 @@ pub unsafe extern "C" fn wz_capi_c_group_loan(
 /// `this_` null or a valid moved group.
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_group_drop(this_: *mut wz_capi_c_moved_group_t) {
+    crate::abi::owned_row!(
+        drop wz_capi_c_owned_group_t,
+        wz_capi_c_moved_group_t,
+        wz_capi_c_internal_group_null,
+        wz_capi_c_group_drop,
+    );
     let _ = guarded(|| {
-        if this_.is_null() {
-            return Z_OK;
-        }
-        // SAFETY: the caller's contract.
-        let handle = unsafe { (*this_)._this.handle };
-        // SAFETY: the caller's contract.
-        unsafe { (*this_)._this = wz_capi_c_owned_group_t::null_value() };
-        if !handle.is_null() {
-            // SAFETY: a live `Box<GroupHandleState>` this crate leaked; its
-            // `Drop` leaves the group on every session.
-            drop(unsafe { Box::from_raw(handle as *mut GroupHandleState) });
-        }
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<GroupHandleState>`.
+        unsafe {
+            crate::abi::retire(this_, |v| {
+                drop(Box::from_raw(v.handle as *mut GroupHandleState))
+            })
+        };
         Z_OK
     });
 }

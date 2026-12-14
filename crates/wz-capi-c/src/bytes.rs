@@ -590,18 +590,12 @@ impl BytesState {
 /// # Safety
 /// `moved` must be null or a valid moved bytes whose handle is live.
 pub(crate) unsafe fn take_payload(moved: *mut z_moved_bytes_t) -> Option<Vec<u8>> {
-    if moved.is_null() {
-        return None;
+    // SAFETY: the caller's contract; a live handle is a leaked `Box<BytesState>`.
+    unsafe {
+        crate::abi::retire(moved, |v| {
+            BytesState::recycle(Box::from_raw(v.handle as *mut BytesState)).into_vec()
+        })
     }
-    // SAFETY: the caller's contract.
-    let handle = unsafe { (*moved)._this.handle };
-    if handle.is_null() {
-        return None;
-    }
-    // SAFETY: a live `Box<BytesState>` this crate leaked; reclaimed here.
-    let state = unsafe { Box::from_raw(handle as *mut BytesState) };
-    unsafe { (*moved)._this = z_owned_bytes_t::null_value() };
-    Some(BytesState::recycle(state).into_vec())
 }
 
 /// A payload on its way out: the bytes to send, or a chunk of shared memory whose
@@ -1026,6 +1020,12 @@ pub unsafe extern "C" fn z_bytes_to_string(
 /// `this_` must be null or a valid moved bytes.
 #[no_mangle]
 pub unsafe extern "C" fn z_bytes_drop(this_: *mut z_moved_bytes_t) {
+    crate::abi::owned_row!(
+        drop z_owned_bytes_t,
+        z_moved_bytes_t,
+        z_internal_bytes_null,
+        z_bytes_drop,
+    );
     // SAFETY: the caller's contract, delegated — `take_payload` nulls the slot,
     // so a double drop is a no-op.
     let _ = unsafe { take_payload(this_) };
@@ -1884,18 +1884,8 @@ pub unsafe extern "C" fn z_bytes_writer_finish(
 pub(crate) unsafe fn take_writer(
     moved: *mut crate::abi::z_moved_bytes_writer_t,
 ) -> Option<HeldWriter> {
-    if moved.is_null() {
-        return None;
-    }
-    // SAFETY: the caller's contract.
-    let handle = unsafe { (*moved)._this.handle };
-    if handle.is_null() {
-        return None;
-    }
-    // SAFETY: a live `Box<HeldWriter>` this crate leaked.
-    let state = unsafe { Box::from_raw(handle as *mut HeldWriter) };
-    unsafe { (*moved)._this = crate::abi::z_owned_bytes_writer_t::null_value() };
-    Some(*state)
+    // SAFETY: the caller's contract; a live handle is a leaked `Box<HeldWriter>`.
+    unsafe { crate::abi::retire(moved, |v| *Box::from_raw(v.handle as *mut HeldWriter)) }
 }
 
 /// Free a writer (zenoh-c `z_bytes_writer_drop`).
@@ -1904,6 +1894,12 @@ pub(crate) unsafe fn take_writer(
 /// `this_` must be null or a valid moved writer.
 #[no_mangle]
 pub unsafe extern "C" fn z_bytes_writer_drop(this_: *mut crate::abi::z_moved_bytes_writer_t) {
+    crate::abi::owned_row!(
+        drop crate::abi::z_owned_bytes_writer_t,
+        crate::abi::z_moved_bytes_writer_t,
+        z_internal_bytes_writer_null,
+        z_bytes_writer_drop,
+    );
     // SAFETY: the caller's contract, delegated — `take_writer` nulls the slot.
     let _ = unsafe { take_writer(this_) };
 }

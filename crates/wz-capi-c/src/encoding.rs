@@ -308,29 +308,21 @@ pub(crate) unsafe fn encoding_hint(this_: *const z_loaned_encoding_t) -> Option<
 /// # Safety
 /// `moved` must be null, or a valid, writable moved encoding.
 pub(crate) unsafe fn take_moved_encoding(moved: *mut z_moved_encoding_t) -> Option<EncodingHint> {
-    if moved.is_null() {
-        return None;
+    // SAFETY: the caller's contract; a live handle points at a live `EncodingState`, which is a
+    // `Box::into_raw` when `heap` is set (only `EncodingState::owned` sets it).
+    unsafe {
+        crate::abi::retire(moved, |v| {
+            let state = &*(v.handle as *const EncodingState);
+            let hint = wz_session_core::encoding_hint::hint_from_str_in(
+                &state.label,
+                wz_session_core::encoding_hint::EncodingDialect::ZenohC,
+            );
+            if state.heap {
+                drop(Box::from_raw(v.handle as *mut EncodingState));
+            }
+            hint
+        })
     }
-    // SAFETY: the caller's contract — `z_owned_encoding_t` and
-    // `z_loaned_encoding_t` are the same footprint, and the owned value is the
-    // first (only) field of the moved wrapper.
-    let handle = unsafe { (*moved)._this.handle };
-    unsafe { (*moved)._this = z_owned_encoding_t::null_value() };
-    if handle.is_null() {
-        return None;
-    }
-    // SAFETY: a non-null handle always points at a live `EncodingState`.
-    let state = unsafe { &*(handle as *const EncodingState) };
-    let hint = wz_session_core::encoding_hint::hint_from_str_in(
-        &state.label,
-        wz_session_core::encoding_hint::EncodingDialect::ZenohC,
-    );
-    if state.heap {
-        // SAFETY: `heap` is set only by `EncodingState::owned`, whose state is
-        // always a `Box::into_raw`.
-        drop(unsafe { Box::from_raw(handle as *mut EncodingState) });
-    }
-    Some(hint)
 }
 
 /// Install a fresh heap state into an owned encoding slot, freeing whatever was
@@ -812,6 +804,12 @@ pub unsafe extern "C" fn z_encoding_loan_mut(
 /// `this_` must be null or a valid moved encoding.
 #[no_mangle]
 pub unsafe extern "C" fn z_encoding_drop(this_: *mut z_moved_encoding_t) {
+    crate::abi::owned_row!(
+        drop z_owned_encoding_t,
+        z_moved_encoding_t,
+        z_internal_encoding_null,
+        z_encoding_drop,
+    );
     // SAFETY: the caller's contract; the hint is discarded, the free is the point.
     let _ = unsafe { take_moved_encoding(this_) };
 }

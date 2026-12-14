@@ -233,6 +233,15 @@ macro_rules! owned_type {
 
 pub(crate) use owned_type;
 
+/// The release of every closure's drop door: the closure's C `drop(context)`, where it has one.
+/// An unwind out of it is caught, as one across `extern "C"` is undefined.
+pub(crate) fn release_closure(context: *mut c_void, drop: z_closure_drop_callback_t) {
+    if let Some(drop) = drop {
+        // SAFETY: the C side installed `drop` for this `context`; it runs once.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { drop(context) }));
+    }
+}
+
 /// The gravestone test's row of an owned type (`type`), or of its null and drop doors (`drop`),
 /// entered before `main` into `crate::owned_rows`. A test build's alone.
 macro_rules! owned_row {

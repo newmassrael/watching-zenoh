@@ -90,6 +90,8 @@ pub struct z_moved_closure_matching_status_t {
     pub(crate) _this: z_owned_closure_matching_status_t,
 }
 
+crate::abi::owned_type!(closure z_owned_closure_matching_status_t, z_moved_closure_matching_status_t);
+
 impl z_owned_closure_matching_status_t {
     /// The gravestone: no context, no callbacks.
     #[inline]
@@ -366,21 +368,15 @@ pub unsafe extern "C" fn z_closure_matching_status(
 pub unsafe extern "C" fn z_closure_matching_status_drop(
     closure_: *mut z_moved_closure_matching_status_t,
 ) {
+    crate::abi::owned_row!(
+        drop z_owned_closure_matching_status_t,
+        z_moved_closure_matching_status_t,
+        z_internal_closure_matching_status_null,
+        z_closure_matching_status_drop,
+    );
     let _ = guarded(|| {
-        if closure_.is_null() {
-            return Z_OK;
-        }
         // SAFETY: the caller's contract.
-        let owned = unsafe { &mut (*closure_)._this };
-        let taken = std::mem::replace(owned, z_owned_closure_matching_status_t::null_value());
-        if let Some(dropfn) = taken.drop {
-            let ctx = taken.context;
-            // SAFETY: upstream's contract — drop runs once, and an unwind across
-            // the C boundary is UB, so it is caught.
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-                dropfn(ctx);
-            }));
-        }
+        unsafe { crate::abi::retire(closure_, |v| crate::abi::release_closure(v.context, v.drop)) };
         Z_OK
     });
 }
@@ -446,6 +442,8 @@ pub struct z_owned_matching_listener_t {
 pub struct z_moved_matching_listener_t {
     pub(crate) _this: z_owned_matching_listener_t,
 }
+
+crate::abi::owned_type!(handle z_owned_matching_listener_t, z_moved_matching_listener_t);
 
 impl z_owned_matching_listener_t {
     /// The gravestone value.
@@ -779,18 +777,19 @@ pub unsafe extern "C" fn z_undeclare_matching_listener(
 /// `this_` must be null or a valid, writable moved matching listener.
 #[no_mangle]
 pub unsafe extern "C" fn z_matching_listener_drop(this_: *mut z_moved_matching_listener_t) {
+    crate::abi::owned_row!(
+        drop z_owned_matching_listener_t,
+        z_moved_matching_listener_t,
+        z_internal_matching_listener_null,
+        z_matching_listener_drop,
+    );
     guard_val((), || {
-        if this_.is_null() {
-            return;
-        }
-        // SAFETY: the caller's contract.
-        let handle = unsafe { (*this_)._this.handle };
-        unsafe { (*this_)._this = z_owned_matching_listener_t::null_value() };
-        if !handle.is_null() {
-            // SAFETY: every listener handle is a `Box::into_raw`; the `Drop`
-            // impl retracts the watch.
-            drop(unsafe { Box::from_raw(handle as *mut ListenerState) });
-        }
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<ListenerState>`.
+        unsafe {
+            crate::abi::retire(this_, |v| {
+                drop(Box::from_raw(v.handle as *mut ListenerState))
+            })
+        };
     });
 }
 
