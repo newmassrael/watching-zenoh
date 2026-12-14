@@ -793,6 +793,24 @@ impl WindowsWaits {
         }
     }
 
+    /// Keep a slot of the port for each of `links` handles, once `keep` kept what the host's timed
+    /// waits sleep on (`wz_host_sync::keep_timed_waits`): the system's code where it made no port
+    /// or kept nothing, which refuses the open.
+    #[cfg(feature = "alloc")]
+    fn holds(
+        &self,
+        links: usize,
+        keep: fn() -> Result<(), u32>,
+    ) -> Result<(), wz_runtime_coop::session_drive::LinksRefused> {
+        use wz_runtime_coop::session_drive::LinksRefused;
+        let port = self
+            .port
+            .as_ref()
+            .map_err(|code| LinksRefused::NoWait { code: *code })?;
+        let _ = keep;
+        port.keep_slots(links)
+    }
+
     /// Wait on `on` for at most `timeout_us`: the port, once the wait ended. The sockets of `on`
     /// the port does not hold yet are associated first, each marked ready by its association so its
     /// first read since is made at once; an entry the port cannot tell of bounds the wait at a look.
@@ -908,10 +926,7 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
     // kept as the session opens (`posted::Port::keep_slots`). A session the system made no port
     // for is refused here, its open with it: none of its waits could end at its time.
     fn hold_links(&self, links: usize) -> Result<(), wz_runtime_coop::session_drive::LinksRefused> {
-        match &self.port {
-            Ok(port) => port.keep_slots(links),
-            Err(code) => Err(wz_runtime_coop::session_drive::LinksRefused::NoWait { code: *code }),
-        }
+        self.holds(links, wz_host_sync::keep_timed_waits)
     }
 
     fn wait_room(&self, on: wz_runtime_coop::session_drive::WaitOn, timeout_us: u64) -> bool {
@@ -1460,6 +1475,25 @@ mod tests {
             let portless = WindowsWaits { port: Err(1450) };
             assert_eq!(
                 portless.hold_links(8),
+                Err(LinksRefused::NoWait { code: 1450 })
+            );
+        }
+
+        /// The refusal of a quota the system ran out of.
+        fn kept_none() -> Result<(), u32> {
+            Err(1450)
+        }
+
+        /// Waits whose timed waits the system keeps nothing for (no event or timer for the host's
+        /// waiters, `wz_host_sync::keep_timed_waits`) refuse the open they are kept at, with the
+        /// system's code, where a timed wait would otherwise find none later. Turned red by an open
+        /// that keeps its slots without asking.
+        #[test]
+        fn waits_whose_timed_waits_are_kept_nothing_refuse_the_open() {
+            use wz_runtime_coop::session_drive::LinksRefused;
+            let waits = WindowsWaits::default();
+            assert_eq!(
+                waits.holds(8, kept_none),
                 Err(LinksRefused::NoWait { code: 1450 })
             );
         }

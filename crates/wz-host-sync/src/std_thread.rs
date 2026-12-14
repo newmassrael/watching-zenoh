@@ -61,6 +61,14 @@ pub fn spawn(
         }
         Err(body) => body,
     };
+    // Bound before the thread starts, so none of its timed waits takes or makes one; given back
+    // as it ends, or here, with the body, where the system starts none.
+    #[cfg(windows)]
+    let body = {
+        let waiter = crate::host::ThreadWaiter::bound()
+            .map_err(|code| io::Error::from_raw_os_error(code as i32))?;
+        move || waiter.run(body)
+    };
     let builder = if cfg!(feature = "thread-names") {
         role.builder()
     } else {

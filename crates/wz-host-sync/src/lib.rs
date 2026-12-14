@@ -1216,6 +1216,16 @@ pub fn env_var<R>(name: &core::ffi::CStr, read: impl FnOnce(Option<&[u8]>) -> R)
     sys::env_var(name, read)
 }
 
+/// Keep what a timed wait of any thread sleeps on, so that the wait itself never fails: on Windows
+/// the first run of waiters, each with its event and timer of high resolution, and the place a
+/// thread this crate starts finds its own in; nothing once kept. The system's code where it gives
+/// none, which a session's open answers with its refusal. Nothing to keep on another host, whose
+/// timed waits are its own calls.
+#[cfg(windows)]
+pub fn keep_timed_waits() -> Result<(), u32> {
+    host::keep_timed_waits()
+}
+
 /// Sleep the calling thread for at least `ms` milliseconds.
 #[cfg(any(unix, windows))]
 pub fn sleep_ms(ms: u64) {
