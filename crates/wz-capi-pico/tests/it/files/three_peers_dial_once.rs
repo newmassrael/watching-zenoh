@@ -18,7 +18,7 @@
 #![cfg(feature = "link-tcp")]
 #![cfg(all(feature = "peer", feature = "multi-thread"))]
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,7 +31,7 @@ use wz_capi_pico::{
     z_config_move, z_open, z_owned_config_t, z_owned_session_t, z_put, z_session_drop,
     z_session_loan, z_session_loan_mut, z_session_move, z_view_keyexpr_from_str,
     z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert, Z_CONFIG_CONNECT_KEY,
-    Z_CONFIG_LISTEN_KEY, Z_CONFIG_SESSION_ZID_KEY, Z_OK,
+    Z_CONFIG_CONNECT_TIMEOUT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_SESSION_ZID_KEY, Z_OK,
 };
 use wz_host_test_support::free_port;
 
@@ -62,7 +62,12 @@ impl Relay {
     /// A relay to `127.0.0.1:{to}`, which may not listen yet: a connection taken before it does
     /// is joined to it once it listens, as a connect that is answered late.
     fn to(to: u16) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("the relay's port");
+        Self::on(0, to)
+    }
+
+    /// [`Self::to`], taking connections on `127.0.0.1:{port}`, any free port where `port` is 0.
+    fn on(port: u16, to: u16) -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", port)).expect("the relay's port");
         let port = listener.local_addr().expect("its address").port();
         listener
             .set_nonblocking(true)
@@ -163,10 +168,26 @@ fn join(dialler: TcpStream, to: u16, count: Arc<Mutex<Carried>>) -> Vec<JoinHand
     ]
 }
 
-/// A session that listens on `listen`, dials each of `connect` and opens on `zid`.
-unsafe fn open(listen: u16, connect: &[u16], zid: &str) -> z_owned_session_t {
+/// A session that listens on `listen`, dials each of `connect` and opens on `zid`, dialling
+/// an endpoint that refuses again for `retry_ms` where one is named.
+unsafe fn open(
+    listen: u16,
+    connect: &[u16],
+    zid: &str,
+    retry_ms: Option<&CStr>,
+) -> z_owned_session_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
+    if let Some(retry_ms) = retry_ms {
+        assert_eq!(
+            zp_config_insert(
+                z_config_loan_mut(&mut cfg),
+                Z_CONFIG_CONNECT_TIMEOUT_KEY,
+                retry_ms.as_ptr()
+            ),
+            Z_OK
+        );
+    }
     let zid = CString::new(zid).unwrap();
     assert_eq!(
         zp_config_insert(
@@ -248,7 +269,7 @@ fn three_peers() -> Vec<Vec<Vec<Carried>>> {
             let (start, ran, close) = (start.clone(), ran.clone(), close.clone());
             std::thread::spawn(move || unsafe {
                 start.wait();
-                let mut session = open(listen, &connect, ZIDS[at]);
+                let mut session = open(listen, &connect, ZIDS[at], None);
                 let until = Instant::now() + RUN;
                 while Instant::now() < until {
                     put(&session);
@@ -298,5 +319,67 @@ fn three_peers_that_dial_each_other_at_once_dial_each_node_once() {
                 }
             })),
         "connections from by to, the bytes each carried out and back: {carried:?}"
+    );
+}
+
+/// How long a node dials an endpoint that refuses again, as the program this stands for states it.
+const RETRY_MS: &CStr = c"10000";
+
+/// The first node opens while nothing listens where it dials, and dials those endpoints again
+/// while its retry lasts; the other two open, dial it and are held by it, and only then is the
+/// first node's dial of each answered (a relay to its port starts taking connections): what each
+/// connection the first node made to the second and to the third carried, in that order.
+fn first_dials_refused() -> [Vec<Carried>; 2] {
+    let ports: Vec<u16> = (0..3).map(|_| free_port()).collect();
+    let relayed = [free_port(), free_port()];
+    let (ran, close) = (Arc::new(Barrier::new(4)), Arc::new(Barrier::new(4)));
+    let node = |at: usize, connect: Vec<u16>, ran: Arc<Barrier>, close: Arc<Barrier>| {
+        let listen = ports[at];
+        std::thread::spawn(move || unsafe {
+            let mut session = open(listen, &connect, ZIDS[at], Some(RETRY_MS));
+            let until = Instant::now() + RUN;
+            while Instant::now() < until {
+                put(&session);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            ran.wait();
+            close.wait();
+            z_close(z_session_loan_mut(&mut session), std::ptr::null());
+            z_session_drop(z_session_move(&mut session));
+        })
+    };
+    let first = node(0, relayed.to_vec(), ran.clone(), close.clone());
+    std::thread::sleep(Duration::from_millis(200));
+    let second = node(1, vec![ports[0], ports[2]], ran.clone(), close.clone());
+    let third = node(2, vec![ports[0], ports[1]], ran.clone(), close.clone());
+    std::thread::sleep(Duration::from_millis(500));
+    let relays = [
+        Relay::on(relayed[0], ports[1]),
+        Relay::on(relayed[1], ports[2]),
+    ];
+    ran.wait();
+    for relay in &relays {
+        relay.stop.store(true, Ordering::Release);
+    }
+    close.wait();
+    for node in [first, second, third] {
+        node.join().expect("a node's thread");
+    }
+    relays.map(Relay::stop)
+}
+
+/// A node whose first dials were refused dials each endpoint again until a dial of it is
+/// answered, and that once: the nodes behind them are held by the links they dialled to it by
+/// then, and the dial answered joins them or is cut, but the endpoint is not dialled again.
+/// Turned red by a dial of an endpoint made again after a dial of it was answered, the node
+/// behind it held.
+#[test]
+fn a_peer_whose_first_dials_were_refused_dials_each_endpoint_once_answered() {
+    let _program = crate::programs::admit();
+    let carried = first_dials_refused();
+    assert!(
+        carried.iter().all(|links| links.len() == 1),
+        "the first node's connections to the second and the third, the bytes each carried out \
+         and back: {carried:?}"
     );
 }
