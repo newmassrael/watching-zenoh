@@ -3642,19 +3642,6 @@ pub(crate) struct Takes {
     /// The sends on a face of a plain put written from the head its publisher's plain way made.
     #[cfg(feature = "push")]
     pub(crate) planned: core::sync::atomic::AtomicUsize,
-    /// Of those, the sends appended to the frame a link held open in the program's batch window
-    /// (`LinkLeg::in_one_step`), which only the form of each face's own place makes.
-    #[cfg(all(test, feature = "std", wz_prepared_puts))]
-    pub(crate) joined: core::sync::atomic::AtomicUsize,
-    /// Of those, the sends written and handed over in one step on a link at rest
-    /// (`LinkLeg::in_one_step`), which only the form of each face's own place makes, over links
-    /// that lend their one ring record.
-    #[cfg(all(test, feature = "std", wz_prepared_puts))]
-    pub(crate) at_rest: core::sync::atomic::AtomicUsize,
-    /// Of the sends in one step, those of a prepared put to one face, made before any pass of the
-    /// put's faces was (`Session::on_one_face`).
-    #[cfg(all(test, feature = "std", wz_prepared_puts))]
-    pub(crate) unpassed: core::sync::atomic::AtomicUsize,
     /// The plain puts of a write filter's own way written from its plan, with nothing asked again.
     #[cfg(feature = "push")]
     pub(crate) plans: core::sync::atomic::AtomicUsize,
@@ -5795,7 +5782,7 @@ impl<W: LinkWaits> LinkRooms<W> {
     /// Whether a send stands in the line of any face (`Self::lined`), read without the table's
     /// lock: what a droppable send judged on every face is dropped by
     /// (`BehindWaiters::judges_whole`).
-    #[cfg(any(wz_drops_whole, all(wz_behind_waiters, wz_rest_puts)))]
+    #[cfg(wz_drops_whole)]
     #[inline]
     pub(crate) fn any_lined(&self) -> bool {
         self.lined.load(Ordering::Acquire)

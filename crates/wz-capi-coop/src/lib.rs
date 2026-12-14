@@ -477,10 +477,6 @@ pub const CARRIES_REST_PUTS: bool = wz_session_core::session_actions::PUSHES_AT_
 #[cfg(not(feature = "push"))]
 pub const CARRIES_REST_PUTS: bool = false;
 
-/// Whether a put of the program's batch window is appended to the frame its link holds open with
-/// nothing asked of the link (capability `window-joins`): where each face has its own send place.
-pub const CARRIES_WINDOW_JOINS: bool = cfg!(wz_window_joins);
-
 /// The word of the calling thread, as the engine names its threads: the reader a C ABI whose
 /// sessions the application may drive makes its transports with (`program_port::transport`),
 /// and names a session's drive thread by.

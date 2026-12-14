@@ -8499,31 +8499,14 @@ fn runs_are_handed_by_exactly_the_builds_that_name_them_and_step_faces_beside_th
     );
 }
 
-/// A put sent after its take joins the frame its link holds open in the program's batch window
-/// (`wz_window_joins`) in exactly the builds that give each face a send place of its own, among
-/// those that send such a put with nothing of the session taken but its place (`wz_prepared_puts`):
-/// the C library answers the capability `window-joins` from that cfg. Turned red by a script that
-/// joins under the session's send lock, or leaves the join out of a face-place build.
+/// A put is sent after its take with nothing of the session taken but its place
+/// (`wz_prepared_puts`) in exactly the builds that give each face a send place of its own or hold
+/// the session's send lock. Turned red by a script that leaves either form out.
 #[test]
-fn window_joins_are_made_in_exactly_the_face_place_builds() {
-    assert_eq!(
-        cfg!(wz_window_joins),
-        cfg!(all(feature = "push", wz_face_places))
-    );
+fn prepared_puts_are_sent_in_exactly_the_face_place_and_send_lock_builds() {
     assert_eq!(
         cfg!(wz_prepared_puts),
         cfg!(any(wz_face_places, wz_send_lock))
-    );
-}
-
-/// A put's leg is offered its step before its take's passes (`wz_rest_puts`) in exactly the builds
-/// that give each face a send place of its own. Turned red by a script that asks for the early step
-/// under the session's send lock, whose leg takes its step in its send.
-#[test]
-fn a_puts_early_step_is_asked_in_exactly_the_face_place_builds() {
-    assert_eq!(
-        cfg!(wz_rest_puts),
-        cfg!(all(feature = "push", wz_face_places))
     );
 }
 

@@ -844,25 +844,6 @@ impl PutHead {
         written.map_err(CodecError::from)
     }
 
-    /// [`Self::write`] into the sink a send writes its message with: the whole Put laid into the
-    /// room the buffer has left ([`Self::lay`]), or, where the buffer has none that holds it,
-    /// written as [`Self::write`] writes it. The same bytes either way.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::write`].
-    #[cfg(all(feature = "session-unicast", feature = "codec-push"))]
-    pub(crate) fn write_to(
-        &self,
-        sink: &mut crate::tx_buf::TxSink<'_>,
-        value: &crate::byte_run::RunRef<'_>,
-    ) -> Result<(), CodecError> {
-        if sink.lay_rest(|room| self.lay(room, 0, value).ok()) {
-            return Ok(());
-        }
-        self.write(sink, value)
-    }
-
     /// The Put carrying `value` into `room` from `at`: where it ends. The room of the longest head
     /// and length is asked once, so each store of them lands where it lies, with no buffer between.
     ///
@@ -871,10 +852,8 @@ impl PutHead {
     /// `BufferOverflow` for a room that does not hold that much from `at`, or the Put, and
     /// `LengthOutOfRange` for a payload past the protocol's `u32` length. What was written of
     /// `room` is then no message.
-    // One body for every send that lays a whole Put, at rest or into a buffer's rest: each of
-    // them calls it, and none holds a copy.
     #[cfg(all(feature = "session-unicast", feature = "codec-push"))]
-    #[inline(never)]
+    #[inline(always)]
     pub(crate) fn lay(
         &self,
         room: &mut [u8],
@@ -1011,51 +990,6 @@ mod tests {
             }
         }
         assert_eq!(compared, 7 * 5 * 5);
-    }
-
-    /// A Put written to a sink from its head is the bytes its head writes: laid whole into the
-    /// room a slot has left where that room holds it, written where it holds the Put but not the
-    /// room of the longest head, and refused where it does not hold the Put. Turned red by a lay
-    /// that differs from the write in a byte, writes in front of the slot's end, keeps more than
-    /// the Put, or refuses a Put the slot holds.
-    #[cfg(all(
-        feature = "session-unicast",
-        feature = "codec-push",
-        feature = "transport-tx-lend"
-    ))]
-    #[test]
-    fn a_put_written_to_a_sink_is_its_heads_bytes_laid_or_not() {
-        let head = PutHead::new(300, crate::sample::QosLevel::DEFAULT).expect("a declared id");
-        let payload = &crate::byte_run::RunRef::of(b"value");
-        let mut want = alloc::vec![1u8];
-        head.write(
-            &mut sce_forge_runtime::codec::VecSink::new(&mut want),
-            payload,
-        )
-        .expect("a Vec grows");
-        assert!(
-            want.len() < PUT_ROOM,
-            "the exact slot holds less than the longest head"
-        );
-        for capacity in [want.len() + PUT_ROOM, want.len()] {
-            let mut storage = [0u8; 64];
-            let mut slot = crate::tx_buf::SliceTxBuf::new(&mut storage[..capacity]);
-            {
-                let mut sink = crate::tx_buf::TxSink::new(&mut slot);
-                sce_forge_runtime::codec::SceSink::write_u8(&mut sink, 1).expect("room");
-                head.write_to(&mut sink, payload)
-                    .expect("the slot holds the Put");
-            }
-            assert_eq!(
-                crate::tx_buf::TxBuf::as_slice(&slot),
-                &want[..],
-                "room {capacity}"
-            );
-        }
-        let mut storage = [0u8; 64];
-        let mut slot = crate::tx_buf::SliceTxBuf::new(&mut storage[..want.len() - 2]);
-        let refused = head.write_to(&mut crate::tx_buf::TxSink::new(&mut slot), payload);
-        assert_eq!(refused, Err(CodecError::BufferOverflow));
     }
 
     /// The literal key has no head, and a head names its own declaration alone: not that

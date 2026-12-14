@@ -1117,50 +1117,58 @@ fn a_prepared_put_reads_no_way_where_it_is_asked_for_first() {
     });
 }
 
-/// How many puts were appended to the frame a link held open in the program's batch window.
-#[cfg(wz_prepared_puts)]
-fn joined(engine: &IpEngine) -> usize {
-    engine.takes.joined.load(Ordering::SeqCst)
-}
-
-/// A publisher's bare puts sent as prepared, while the program's batch window is open, are
-/// appended to the frame the first of them opened where each face has its own send place
-/// (`wz_window_joins`), and every put of the window reaches the router once the window stops, in a
-/// build that counts the network's messages as in one that does not: there each put of the window
-/// is counted once, the joined ones as the one that opened the frame. The send-lock form joins
-/// none, each put sent as any send is. CONTROL: the puts before the window and after it join none.
-/// Turned red by a put that asks the link as any send does while a frame is open
-/// (`LinkLeg::in_one_step`), by one that joins a frame outside a window or under the send lock, by
-/// a build whose counters keep a put from joining, or by a joined put the counters miss
-/// (`SessionLinkActions::count_one_step_push`), in each form that sends a prepared put.
-/// A put of the window asks the session's links for no wait and spends none of the clock, a frame
-/// held open being no reason to wait: turned red by a put of the window that waits, asked of the
-/// links or spent on the clock.
+/// A publisher's bare puts sent as prepared, each written from its publisher's head, reach the
+/// router in the order they were made, those before the program's batch window, in it and after
+/// it alike, and each is counted once by a build that counts the network's messages, the puts the
+/// window's frame took among them. CONTROL: every put is sent as prepared and from the head.
+/// Turned red by a put of the window, or one at rest, whose number is not the next of its channel,
+/// which the router's order of numbers then drops, by one the window's frame holds past its stop,
+/// or by one the counters miss. A put of the window asks the session's links for no wait and
+/// spends none of the clock, a frame held open being no reason to wait: turned red by a put of
+/// the window that waits, asked of the links or spent on the clock.
 #[cfg(wz_prepared_puts)]
 #[test]
-fn a_prepared_put_joins_the_frame_a_window_holds_open_where_the_build_names_it() {
+fn prepared_puts_reach_the_router_at_rest_and_in_a_window_each_counted_once() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open_ip(sim.config());
         let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
-        let bare_puts = |count: usize| {
+        // The first plans the way and the second is sent by the take that prepares those after it.
+        for _ in 0..2 {
+            assert_eq!(
+                engine.publish_filtered(filter, b"v", super::bare()),
+                FilteredPut::Sent(Ok(0))
+            );
+        }
+        sim.reads_until(&engine, "the router to receive the first puts", || {
+            router.seen(|s| s.pushes) == 2
+        });
+        let ready = prepared(&engine);
+        let heads = planned(&engine);
+        #[cfg(feature = "transport-stats")]
+        let counted = engine.transport_stats().tx.n_msgs_total();
+        let mut sent = 0;
+        let mut puts = |count: usize| {
             for _ in 0..count {
                 assert_eq!(
                     engine.publish_filtered(filter, b"v", super::bare()),
                     FilteredPut::Sent(Ok(0))
                 );
             }
+            sent += count;
+            assert_eq!(prepared(&engine) - ready, sent, "CONTROL: as prepared");
+            assert_eq!(planned(&engine) - heads, sent, "CONTROL: from the head");
+            sent + 2
         };
-        bare_puts(3);
-        assert_eq!(joined(&engine), 0, "CONTROL: no window is open");
-        let ready = prepared(&engine);
-        #[cfg(feature = "transport-stats")]
-        let counted = engine.transport_stats().tx.n_msgs_total();
+        let made = puts(5);
+        sim.reads_until(&engine, "the router to receive the puts at rest", || {
+            router.seen(|s| s.pushes) == made
+        });
         let _settled = sim.take_asked_waits();
         let since = sim.clock().now_us();
         assert_eq!(engine.batch_all(BatchStep::Start), 1, "the link's window");
-        bare_puts(6);
+        puts(6);
         let asked = sim.take_asked_waits();
         assert!(
             asked.is_empty(),
@@ -1171,216 +1179,25 @@ fn a_prepared_put_joins_the_frame_a_window_holds_open_where_the_build_names_it()
             since,
             "a put of the window spends no time (seed {seed:#x})"
         );
-        assert_eq!(prepared(&engine) - ready, 6, "each is sent as prepared");
-        let joins = if cfg!(wz_window_joins) { 5 } else { 0 };
-        assert_eq!(joined(&engine), joins, "the first opens the frame");
-        #[cfg(feature = "transport-stats")]
-        assert_eq!(
-            engine.transport_stats().tx.n_msgs_total() - counted,
-            6,
-            "each put of the window is counted once"
-        );
         assert_eq!(engine.batch_all(BatchStep::Stop), 1);
-        sim.reads_until(&engine, "the router to receive the window's puts", || {
-            router.seen(|s| s.pushes) == 9
-        });
-        bare_puts(2);
-        assert_eq!(joined(&engine), joins, "CONTROL: the window is closed");
+        let made = puts(2);
         sim.reads_until(&engine, "the router to receive every put", || {
-            router.seen(|s| s.pushes) == 11
-        });
-    });
-}
-
-/// A publisher's puts on a link at rest are each written and handed over in one step where each
-/// face's place is its own and its link lends its one ring record, and reach the router in the order they were made, those before a batch
-/// window and after it alike; a put of the window is not, as the window decides how it rides, and
-/// no put is in any other form. Each is counted once by a build that counts
-/// the network's messages. CONTROL: every put is written from its publisher's head. Turned red by
-/// a put at rest sent as any send is (`LinkLeg::in_one_step`), by one of a window sent beside
-/// the window's frame, by one whose number is not the next of its channel, which the router's
-/// order of numbers then drops, or by one the counters miss.
-#[cfg(wz_rest_puts)]
-#[test]
-fn a_put_on_a_link_at_rest_is_sent_in_one_step() {
-    puts_at_rest(wz_session_core::session_actions::PUSHES_AT_REST);
-}
-
-/// Where the build sends no put in one step (`wz_rest_puts` left out), a publisher's puts on a
-/// link at rest are each sent as any send is and reach the router in the order they were made.
-/// CONTROL: every put is written from its publisher's head. Turned red by a step taken in a build
-/// that leaves it out.
-#[cfg(all(wz_prepared_puts, not(wz_rest_puts)))]
-#[test]
-fn a_put_on_a_link_at_rest_takes_no_step_the_build_leaves_out() {
-    puts_at_rest(false);
-}
-
-/// The puts of the two tests above, `takes` saying whether a put at rest outside a window is sent
-/// in one step.
-#[cfg(wz_prepared_puts)]
-fn puts_at_rest(takes: bool) {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(sim.config());
-        let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
-        let at_rest = || engine.takes.at_rest.load(Ordering::SeqCst);
-        let heads = planned(&engine);
-        #[cfg(feature = "transport-stats")]
-        let counted = engine.transport_stats().tx.n_msgs_total();
-        let mut sent = 0;
-        let mut puts = |count: usize, one_step: usize| {
-            let before = at_rest();
-            for _ in 0..count {
-                assert_eq!(
-                    engine.publish_filtered(filter, b"v", super::bare()),
-                    FilteredPut::Sent(Ok(0))
-                );
-            }
-            let one_step = if takes { one_step } else { 0 };
-            assert_eq!(at_rest() - before, one_step, "of {count} puts");
-            sent += count;
-            assert_eq!(planned(&engine) - heads, sent, "CONTROL: from the head");
-            sent
-        };
-        let made = puts(5, 5);
-        sim.reads_until(&engine, "the router to receive every put", || {
-            router.seen(|s| s.pushes) == made
-        });
-        assert_eq!(engine.batch_all(BatchStep::Start), 1, "the link's window");
-        puts(3, 0);
-        assert_eq!(engine.batch_all(BatchStep::Stop), 1);
-        let made = puts(2, 2);
-        sim.reads_until(&engine, "the router to receive the rest", || {
             router.seen(|s| s.pushes) == made
         });
         #[cfg(feature = "transport-stats")]
         assert_eq!(
             engine.transport_stats().tx.n_msgs_total() - counted,
-            made,
+            made - 2,
             "each put is counted once"
         );
     });
 }
 
-/// A prepared put to one face that its link takes in one step, at rest or in the frame a window
-/// holds open, makes no pass of the put's faces, and every put reaches the router; the put that
-/// opens a window's frame, which no frame holds yet, is sent by a pass. CONTROL: the puts are
-/// prepared ones. Turned red by a put to one face that is walked as a put to many is
-/// (`Session::on_one_face`), or by one counted so and not sent.
-#[cfg(wz_prepared_puts)]
-#[test]
-fn a_prepared_put_to_one_face_is_sent_before_any_pass() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(sim.config());
-        let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
-        let put = || {
-            assert_eq!(
-                engine.publish_filtered(filter, b"v", super::bare()),
-                FilteredPut::Sent(Ok(0))
-            );
-        };
-        // The first plans the way and the second is sent by the take that prepares those after it.
-        put();
-        put();
-        let counts = || {
-            (
-                engine.takes.prepared.load(Ordering::SeqCst),
-                engine.takes.unpassed.load(Ordering::SeqCst),
-            )
-        };
-        let sends = |count: usize, unpassed: usize, what: &str| {
-            let before = counts();
-            for _ in 0..count {
-                put();
-            }
-            let after = counts();
-            assert_eq!(after.0 - before.0, count, "CONTROL: prepared, {what}");
-            assert_eq!(after.1 - before.1, unpassed, "{what}");
-        };
-        let at_rest = cfg!(wz_rest_puts) && wz_session_core::session_actions::PUSHES_AT_REST;
-        let joins = cfg!(all(wz_rest_puts, wz_window_joins));
-        sends(3, if at_rest { 3 } else { 0 }, "at rest");
-        assert_eq!(engine.batch_all(BatchStep::Start), 1, "the link's window");
-        sends(1, 0, "the put that opens the window's frame");
-        sends(4, if joins { 4 } else { 0 }, "in the window");
-        assert_eq!(engine.batch_all(BatchStep::Stop), 1);
-        sim.reads_until(&engine, "the router to receive every put", || {
-            router.seen(|s| s.pushes) == 10
-        });
-    });
-}
-
-/// A prepared put to one face whose link the session's reader owes answers is held back for them,
-/// as a put by a pass is: it makes no one step ahead of them though the link is at rest. CONTROL:
-/// the put before and the put after, with nothing owed, are each sent before any pass. Turned red
-/// by a put to one face that asks of the line alone (`Session::on_one_face`) and takes the room
-/// the owed answers wait for.
-#[cfg(all(wz_rest_puts, wz_behind_waiters, feature = "queryable"))]
-#[test]
-fn a_prepared_put_to_one_face_goes_behind_the_answers_its_link_is_owed() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(sim.config());
-        let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
-        // How often a put stood back from its face, and how many were sent before any pass.
-        let counts = || {
-            (
-                engine.takes.passed_behind.load(Ordering::SeqCst),
-                engine.takes.unpassed.load(Ordering::SeqCst),
-            )
-        };
-        let put = || {
-            let before = counts();
-            assert_eq!(
-                engine.publish_filtered(filter, b"v", super::bare()),
-                FilteredPut::Sent(Ok(0))
-            );
-            let after = counts();
-            (after.0 - before.0, after.1 - before.1)
-        };
-        // The first plans the way and the second is sent by the take that prepares those after it.
-        put();
-        put();
-        let at_rest = usize::from(wz_session_core::session_actions::PUSHES_AT_REST);
-        assert_eq!(put(), (0, at_rest), "CONTROL: nothing owed");
-        engine.stand_owing(0, true);
-        let before = counts();
-        // On a thread of its own: it waits until the face owes nothing, which this one says.
-        let held_back = {
-            let held = crate::EngineHold::clone(&engine);
-            std::thread::spawn(move || held.publish_filtered(filter, b"v", super::bare()))
-        };
-        let bound = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        while !held_back.is_finished()
-            && counts().0 == before.0
-            && std::time::Instant::now() < bound
-        {
-            std::thread::yield_now();
-        }
-        let behind = counts();
-        engine.stand_owing(0, false);
-        let _ = held_back.join().expect("the put ends");
-        assert!(behind.0 > before.0, "the put stands back from the face");
-        assert_eq!(
-            counts().1,
-            before.1,
-            "and makes no one step ahead of the answers"
-        );
-        assert_eq!(put(), (0, at_rest), "CONTROL: nothing owed any more");
-    });
-}
-
 /// The puts of a batch window that state a report each settle it as sent: the first, which opens
-/// the frame, by its send, and the one after it, which the open frame takes with nothing asked of
-/// the link, as it is joined. CONTROL: the second put is joined to the first's frame. Turned red
-/// by a joined put that settles nothing (`Session::legs_unheld`),
-/// whose entry stays as its take noted it, dropped.
-#[cfg(all(wz_write_reports, wz_window_joins, feature = "link-sets"))]
+/// the frame, and the one after it, which is joined to the open frame, each by its send. Turned
+/// red by a put of the window that settles nothing (`Session::legs_unheld`), whose entry stays as
+/// its take noted it, dropped.
+#[cfg(all(wz_write_reports, wz_face_places, feature = "link-sets"))]
 #[test]
 fn a_put_joined_to_a_windows_frame_settles_its_report_as_sent() {
     use std::sync::Mutex;
@@ -1413,7 +1230,7 @@ fn a_put_joined_to_a_windows_frame_settles_its_report_as_sent() {
         let engine = sim.open_ip(sim.config());
         let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
         assert_eq!(engine.batch_all(BatchStep::Start), 1, "the link's window");
-        for (put, joins) in [("the first", 0), ("the second", 1)] {
+        for put in ["the first", "the second"] {
             let report = Outcomes::default();
             assert_eq!(
                 engine.publish_filtered(
@@ -1425,7 +1242,6 @@ fn a_put_joined_to_a_windows_frame_settles_its_report_as_sent() {
                 ),
                 FilteredPut::Sent(Ok(0))
             );
-            assert_eq!(joined(&engine), joins, "CONTROL: {put} put of the window");
             assert_eq!(
                 report.0.lock().unwrap().as_slice(),
                 [LinkOutcome::Sent],

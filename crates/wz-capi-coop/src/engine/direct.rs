@@ -6202,11 +6202,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     /// Whether the face is owed changes of the declarations its link had no room for
     /// (`owed::OwesMark::owes_told`), read with no lock.
     ///
-    /// Its readers: a plan's write (`told_owes`), a put appended to the window's frame
-    /// (`wz_window_joins`), and the tests that hold the face's word to the session's marks. A
-    /// build of one lock and no window has none: its sends read what each face is owed under the
-    /// session's lock.
-    #[cfg(all(not(wz_told_at_once), any(wz_plans, wz_window_joins, test)))]
+    /// Its readers: a plan's write (`told_owes`) and the tests that hold the face's word to the
+    /// session's marks. A build of one lock has none: its sends read what each face is owed under
+    /// the session's lock.
+    #[cfg(all(not(wz_told_at_once), any(wz_plans, test)))]
     #[inline(always)]
     pub(super) fn owes_told(&self) -> bool {
         self.owes.owes_told()
@@ -15740,43 +15739,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })))
     }
 
-    /// `leg` on the one face `reached` names, under a try of its send place and before any pass is
-    /// made of the put's faces: what the leg answers. `None`, with nothing sent, for a put to
-    /// more faces or none, while a send stands in line for a face's room or the session's reader
-    /// owes the face's link answers, which a put may not pass, and where the face's place is
-    /// another's, holds no link or holds one the take that read `reached` did not find up: the
-    /// passes answer each (`Self::walk_lent_legs`).
-    #[cfg(wz_rest_puts)]
-    #[inline(always)]
-    pub(super) fn on_one_face<T>(
-        &self,
-        reached: &DroppedOn,
-        leg: impl FnOnce(&LinkSessionOf<C, L>) -> Option<T>,
-    ) -> Option<T> {
-        #[cfg(wz_behind_waiters)]
-        if self.rooms.any_lined() {
-            return None;
-        }
-        let at = reached.only()?;
-        let face = self.direct.get(at)?;
-        // What the reader owes the link goes first, as `Self::passes_over` says.
-        #[cfg(all(wz_behind_waiters, wz_owes_answers))]
-        if face.owes.owes() {
-            return None;
-        }
-        let Lend::Lent(mut send) = face.site.try_hold_send() else {
-            return None;
-        };
-        // Read with the place held, as `Self::face_leg` reads it.
-        if !face.reached_by(reached, at) {
-            return None;
-        }
-        // Let go of before the send, so the mark is cleared under the hold.
-        #[cfg(wz_put_marks)]
-        let _put = PutOnRow::enter(&face.put_holds);
-        send.tx().and_then(|tx| tx.wire()).and_then(leg)
-    }
-
     /// The send place of `row`, a face's or a group's, at place `at`, held for one leg of a
     /// publish: waited for, but for a `droppable` one, whose place is tried, and while another
     /// holder has it the row is passed over or the place waited for as the queue profile says
@@ -16636,12 +16598,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Stand the face at place `at` as one whose link the reader owes a refused Request's Final
     /// (`owing`), or as one owed nothing, as a test stands it there.
-    #[cfg(all(
-        test,
-        feature = "std",
-        wz_owes_answers,
-        any(wz_push_runs, all(wz_behind_waiters, wz_rest_puts))
-    ))]
+    #[cfg(all(test, feature = "std", wz_owes_answers, wz_push_runs))]
     pub(crate) fn stand_owing(&self, at: usize, owing: bool) {
         let word = if owing { owed::OwesMark::KEPT_FINAL } else { 0 };
         self.direct

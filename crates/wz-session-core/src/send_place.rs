@@ -41,7 +41,7 @@ use sce_forge_runtime::codec::CodecError;
 
 use crate::byte_cells::CellFlag;
 #[cfg(wz_data_send)]
-use crate::frame_encode::{begin_frame, frame_flags};
+use crate::frame_encode::{begin_frame, frame_flags, frame_head::lay_frame_head};
 use crate::link::{LinkRoom, RoomAnswer, RoomWait};
 use crate::qos::Priority;
 use crate::runtime_cell::WordCell;
@@ -592,55 +592,6 @@ pub struct PlaceRide {
 struct Lane {
     priority: Priority,
     reliable: bool,
-}
-
-/// The next frame of a place at rest ([`SendPlace::rest_frame`]): its lane, and the number it takes
-/// once it is handed over.
-#[cfg(wz_rest_puts)]
-#[derive(Clone, Copy)]
-pub(crate) struct RestFrame {
-    lane: Lane,
-    sn: Sn,
-}
-
-#[cfg(wz_rest_puts)]
-impl RestFrame {
-    /// Frame `sn` of `reliable`'s channel on the default conduit.
-    #[cfg(test)]
-    pub(crate) fn numbered(sn: Sn, reliable: bool) -> Self {
-        let priority = Priority::DEFAULT;
-        Self {
-            lane: Lane { priority, reliable },
-            sn,
-        }
-    }
-
-    /// The frame carrying the Put of `head` and `value`, into `room`, the bytes a link lent: how
-    /// many it is, the bytes a push of the Put writes, each stored where it lies.
-    ///
-    /// # Errors
-    ///
-    /// `BufferOverflow` for a room shorter than the longest header of a frame, or as
-    /// [`PutHead::lay`] answers one; its refusals are the Put's.
-    ///
-    /// [`PutHead::lay`]: crate::lent_push::PutHead::lay
-    #[inline(always)]
-    pub(crate) fn write(
-        &self,
-        room: &mut [u8],
-        (head, value): (&crate::lent_push::PutHead, &crate::byte_run::RunRef<'_>),
-    ) -> Result<usize, CodecError> {
-        use crate::frame_encode::frame_head::{lay_frame_head, FRAME_HEAD_ROOM};
-        let header: &mut [u8; FRAME_HEAD_ROOM] =
-            room.first_chunk_mut().ok_or(CodecError::BufferOverflow)?;
-        let at = lay_frame_head(
-            header,
-            crate::sn::to_wire(self.sn),
-            frame_flags(self.lane.reliable),
-            ext_qos(self.lane.priority),
-        )?;
-        head.lay(room, at, value)
-    }
 }
 
 /// The lane of a frame or fragment the batch holds, and its number.
@@ -1769,99 +1720,6 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
         )
     }
 
-    /// The place's next frame, whole, on `priority` and `reliable`'s lane, where the place is at
-    /// rest (`PlaceState::at_rest`): what its sender writes into the bytes a link lends it
-    /// ([`RestFrame::write`]) and hands over itself, telling the place once it did
-    /// ([`Self::rest_frame_left`]). Until then no number is taken and nothing is held, so a frame
-    /// not handed over leaves the place as it was.
-    #[cfg(wz_rest_puts)]
-    #[inline(always)]
-    pub(crate) fn rest_frame(&self, (priority, reliable): (Priority, bool)) -> Option<RestFrame> {
-        if !self.state.at_rest() {
-            return None;
-        }
-        let lane = Lane {
-            priority: self.state.limits.conduit_of(priority),
-            reliable,
-        };
-        Some(RestFrame {
-            lane,
-            sn: self.sns.next(lane.priority, reliable),
-        })
-    }
-
-    /// `frame` was handed over, `len` bytes long, and the link sent it (`sent`) or lost it: it
-    /// takes its number, and the place settles it as a batch of one message that left, answered as
-    /// the push of that message would be.
-    #[cfg(wz_rest_puts)]
-    #[inline(always)]
-    pub(crate) fn rest_frame_left<W: PlaceWire + ?Sized>(
-        &mut self,
-        wire: &W,
-        RestFrame { lane, .. }: RestFrame,
-        sent: bool,
-        len: usize,
-    ) -> PushOutcome
-    where
-        L: BatchLend<W>,
-    {
-        let _ = self.sns.mint(lane.priority, lane.reliable);
-        let (state, mut io) = self.io(wire);
-        state.lost = false;
-        state.handed_whole(&mut io, lane, sent, len);
-        state.pushed(&io)
-    }
-
-    /// Append `body`, a network message of `priority` and `reliable`'s lane, to the frame open at
-    /// the end of the batch: whether it was. A message so appended rides its sender's window and
-    /// asks nothing of the link, since the frame's own opening asked it all. `false`, with nothing
-    /// written, where no frame of its lane is open, where the frame has no room for it, where its
-    /// codec refuses it and where the batch is to leave with the message: [`Self::push_riding`]
-    /// answers each.
-    #[cfg(feature = "transport-batching")]
-    pub fn join<W: PlaceWire + ?Sized>(
-        &mut self,
-        wire: &W,
-        priority: Priority,
-        reliable: bool,
-        body: &dyn WireWrite,
-    ) -> bool
-    where
-        L: BatchLend<W>,
-    {
-        let Self { lend, state, .. } = self;
-        let mut io = IoOf { lend, wire };
-        let lane = Lane {
-            priority: state.limits.conduit_of(priority),
-            reliable,
-        };
-        io.keeps_open() && state.append(as_body(&mut io), lane, body)
-    }
-
-    /// [`Self::join`] of the Put of a publisher's head and its payload, written straight into the
-    /// batch. `false`, too, near the batch's end, where less is left than the longest head and
-    /// length take: the push that follows fits it as any.
-    #[cfg(all(wz_rest_puts, feature = "transport-batching"))]
-    #[inline(always)]
-    pub(crate) fn join_put<W: PlaceWire + ?Sized>(
-        &mut self,
-        wire: &W,
-        priority: Priority,
-        reliable: bool,
-        put: (&crate::lent_push::PutHead, &crate::byte_run::RunRef<'_>),
-    ) -> bool
-    where
-        L: BatchLend<W>,
-    {
-        let Self { lend, state, .. } = self;
-        let mut io = IoOf { lend, wire };
-        let lane = Lane {
-            priority: state.limits.conduit_of(priority),
-            reliable,
-        };
-        io.keeps_open() && state.append_put(as_body(&mut io), lane, put)
-    }
-
     /// Write `body`, a network message of the lean transport, as a batch of its own and send it,
     /// within `deadline`: no frame carries it and no message joins it, as upstream's lean link
     /// writes each message as one unit (`io/zenoh-transport/src/unicast/lowlatency/link.rs` @
@@ -1986,8 +1844,8 @@ impl PlaceState {
         let may_wait = deadline.ask().wait_us() > 0;
         if self.joins(lane, ride.in_window) && self.claim_holds(io) {
             let at = self.len;
-            match self.write_at(io, at, |buf| body.write_body(&mut TxSink::new(buf))) {
-                Ok(((), written)) => {
+            match self.lay_or_write(io, at, body) {
+                Ok(written) => {
                     self.len = at.saturating_add(written);
                     #[cfg(any(feature = "transport-batching", feature = "link-loss-count"))]
                     {
@@ -2048,14 +1906,13 @@ impl PlaceState {
             return answer;
         }
         let sn = sns.next(lane.priority, lane.reliable);
-        let flags = frame_flags(lane.reliable);
-        let ext_qos = ext_qos(lane.priority);
-        let framed = self.write_at(io, 0, |mut buf| {
-            begin_frame(handle_of(&mut buf), crate::sn::to_wire(sn), flags, ext_qos)?;
-            body.write_body(&mut TxSink::new(buf))
-        });
-        match framed {
-            Ok(((), written)) => {
+        let head = (
+            crate::sn::to_wire(sn),
+            frame_flags(lane.reliable),
+            ext_qos(lane.priority),
+        );
+        match self.open_with(io, head, body) {
+            Ok(written) => {
                 let _ = sns.mint(lane.priority, lane.reliable);
                 self.len = written;
                 self.head = Some(FrameHead { lane, sn });
@@ -2102,15 +1959,27 @@ impl PlaceState {
             return Continue(false);
         }
         let sn = sns.next(lane.priority, lane.reliable);
-        let flags = frame_flags(lane.reliable);
-        let ext_qos = ext_qos(lane.priority);
+        let head = (
+            crate::sn::to_wire(sn),
+            frame_flags(lane.reliable),
+            ext_qos(lane.priority),
+        );
         let want = self.batch(io);
         let mut frame = |room: &mut [u8]| -> Result<usize, CodecError> {
-            let mut storage = crate::tx_buf::SliceTxBuf::new(room);
+            let at = match lay_frame(room, head, body) {
+                Some((_, Some(end))) => return Ok(end),
+                Some((at, None)) => at,
+                None => 0,
+            };
+            let mut storage =
+                crate::tx_buf::SliceTxBuf::new(room.get_mut(at..).unwrap_or_default());
             let mut buf = EncodeBuf::from(&mut storage);
-            begin_frame(&mut buf, crate::sn::to_wire(sn), flags, ext_qos)?;
+            if at == 0 {
+                let (sn, flags, ext_qos) = head;
+                begin_frame(&mut buf, sn, flags, ext_qos)?;
+            }
             body.write_body(&mut TxSink::new(&mut buf))?;
-            Ok(crate::tx_buf::TxBuf::len(&buf))
+            Ok(at.saturating_add(crate::tx_buf::TxBuf::len(&buf)))
         };
         match io.send_whole(lane.priority, lane.reliable, want, deadline, &mut frame) {
             WholeFrame::Claim { room_asked } => Continue(room_asked),
@@ -2129,7 +1998,7 @@ impl PlaceState {
     /// A frame of one message on `lane`, `len` bytes long, was written and handed over in one call
     /// of the lender, which the link sent (`sent`) or lost: what a claimed batch of one message
     /// settles as it leaves.
-    #[cfg(any(wz_whole_frames, wz_rest_puts))]
+    #[cfg(wz_whole_frames)]
     #[inline(always)]
     fn handed_whole<I: PlaceIo + ?Sized>(
         &mut self,
@@ -2149,17 +2018,6 @@ impl PlaceState {
             self.lose(io);
             io.gave_up(len);
         }
-    }
-
-    /// Whether the place is at rest: nothing written or claimed, no window of its own open, and
-    /// neither a datagram nor a chain kept, so the next message is the place's next frame whole.
-    #[cfg(wz_rest_puts)]
-    fn at_rest(&self) -> bool {
-        #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
-        if self.kept.is_some() {
-            return false;
-        }
-        self.len == 0 && !self.claimed && !self.held() && !self.windowed()
     }
 
     /// The bytes the batch may fill: the frame budget, no more than a batch the lender lends
@@ -2336,54 +2194,6 @@ impl PlaceState {
         self.open && !self.held() && in_window && self.head.is_some_and(|head| head.lane == lane)
     }
 
-    /// Append `body`, a message of `lane` riding a window, to the frame open at the end of the
-    /// batch: whether it was, `false` with nothing written where no frame it joins is open, where
-    /// the frame has no room for it and where its codec refuses it. A push that joins a frame writes
-    /// in its own body (`Self::push_within`), which goes on where this one answers `false`.
-    #[cfg(feature = "transport-batching")]
-    fn append<I: Io + ?Sized>(&mut self, io: &mut I, lane: Lane, body: &dyn WireWrite) -> bool {
-        if !self.joins(lane, true) || !self.claim_holds(io) {
-            return false;
-        }
-        let at = self.len;
-        let Ok(((), written)) = self.write_at(io, at, |buf| body.write_body(&mut TxSink::new(buf)))
-        else {
-            return false;
-        };
-        self.len = at.saturating_add(written);
-        self.messages = self.messages.saturating_add(1);
-        // A message appended in its sender's window is a publication.
-        #[cfg(feature = "link-loss-detail")]
-        {
-            self.loss.writes = 1;
-            self.loss.joined();
-        }
-        true
-    }
-
-    /// [`Self::append`] of the Put of `head` and `value` ([`SendPlace::join_put`]).
-    #[cfg(all(wz_rest_puts, feature = "transport-batching"))]
-    #[inline(always)]
-    fn append_put<I: Io + ?Sized>(
-        &mut self,
-        io: &mut I,
-        lane: Lane,
-        (head, value): (&crate::lent_push::PutHead, &crate::byte_run::RunRef<'_>),
-    ) -> bool {
-        if !self.joins(lane, true) || !self.claim_holds(io) {
-            return false;
-        }
-        let Some(Ok(written)) = self
-            .batch_from(io, self.len)
-            .map(|room| head.lay(room, 0, value))
-        else {
-            return false;
-        };
-        self.len = self.len.saturating_add(written);
-        self.messages = self.messages.saturating_add(1);
-        true
-    }
-
     /// A message was written into the batch: the batch leaves now unless the window it rides
     /// (`in_window`) holds it and the message is not express (@ `// Flush buffer or increase batch`).
     fn written<I: Io + ?Sized>(
@@ -2465,6 +2275,54 @@ impl PlaceState {
         // A lender may lend fewer bytes than its capacity for one batch: the batch ends there.
         let end = core::cmp::min(end, bytes.len());
         bytes.get_mut(at..end)
+    }
+
+    /// `body` into the batch from `at`: laid whole where it lays itself in the room the batch has
+    /// from there, the room proven once ([`WireWrite::lay`]), else written. How many bytes it
+    /// took, or the codec's refusal, [`CodecError::BufferOverflow`] where it did not fit.
+    fn lay_or_write<I: Io + ?Sized>(
+        &mut self,
+        io: &mut I,
+        at: usize,
+        body: &dyn WireWrite,
+    ) -> Result<usize, CodecError> {
+        if let Some(end) = self
+            .batch_from(io, at)
+            .and_then(|room| lay_within(room, 0, body))
+        {
+            return Ok(end);
+        }
+        self.write_at(io, at, |buf| body.write_body(&mut TxSink::new(buf)))
+            .map(|((), written)| written)
+    }
+
+    /// The frame `head` names opening the batch with `body` ([`lay_frame`]): its header laid
+    /// where it lies and `body` laid behind it under the same proof of the room, or written
+    /// behind it where it does not lay itself; a batch shorter than the widest header has the
+    /// header written where it fits. How many bytes the frame is, or the codec's refusal.
+    fn open_with<I: Io + ?Sized>(
+        &mut self,
+        io: &mut I,
+        head: FrameOf,
+        body: &dyn WireWrite,
+    ) -> Result<usize, CodecError> {
+        match self
+            .batch_from(io, 0)
+            .and_then(|room| lay_frame(room, head, body))
+        {
+            Some((_, Some(end))) => Ok(end),
+            Some((at, None)) => self
+                .write_at(io, at, |buf| body.write_body(&mut TxSink::new(buf)))
+                .map(|((), written)| at.saturating_add(written)),
+            None => {
+                let (sn, flags, ext_qos) = head;
+                self.write_at(io, 0, |mut buf| {
+                    begin_frame(handle_of(&mut buf), sn, flags, ext_qos)?;
+                    body.write_body(&mut TxSink::new(buf))
+                })
+                .map(|((), written)| written)
+            }
+        }
     }
 
     /// Run `write` on the batch from `at` to the batch's end: what it answered and how many
@@ -2892,6 +2750,34 @@ fn writer_gone() -> SendWireError {
 #[cfg(wz_data_send)]
 fn handle_of<'s, 'a>(buf: &'s mut SinkBuf<'a>) -> &'s mut EncodeBuf<'a> {
     buf
+}
+
+/// The header of a frame as its codec lays it: its number as the wire carries it, its flags and
+/// its QoS extension.
+#[cfg(wz_data_send)]
+type FrameOf = (u64, u8, Option<Priority>);
+
+/// The frame `head` names opening `room`: its header laid where it lies, then `body` laid behind
+/// it under the same proof of the room where it lays itself ([`WireWrite::lay`]). Where the header
+/// ends, and where the frame does where `body` was laid; `None` for a room shorter than the
+/// widest header, which lays nothing.
+#[cfg(wz_data_send)]
+#[inline(always)]
+fn lay_frame(
+    room: &mut [u8],
+    (sn, flags, ext_qos): FrameOf,
+    body: &dyn WireWrite,
+) -> Option<(usize, Option<usize>)> {
+    let at = lay_frame_head(room, sn, flags, ext_qos).ok()?;
+    Some((at, lay_within(room, at, body)))
+}
+
+/// `body` laid into `room` from `at` ([`WireWrite::lay`]): where it ends, never past the room.
+#[cfg(wz_data_send)]
+#[inline(always)]
+fn lay_within(room: &mut [u8], at: usize, body: &dyn WireWrite) -> Option<usize> {
+    let len = room.len();
+    body.lay_body(room, at).filter(|&end| end <= len)
 }
 
 /// The QoS extension a frame of `priority` carries: none at the default priority, as a unicast
@@ -5573,6 +5459,88 @@ mod tests {
         assert_eq!(socket.room_asks.get(), 2, "one ask for each frame opened");
     }
 
+    /// A body that writes `bytes` and lays them where the place hands it a room that holds them,
+    /// counting its lays.
+    struct Laying {
+        bytes: &'static [u8],
+        laid: Cell<usize>,
+    }
+
+    impl WireWrite for Laying {
+        fn write_wire(&self, sink: &mut TxSink<'_>) -> Result<(), CodecError> {
+            sink.write_bytes(self.bytes)
+        }
+
+        fn lay(&self, room: &mut [u8], at: usize) -> Option<usize> {
+            let end = at.checked_add(self.bytes.len())?;
+            room.get_mut(at..end)?.copy_from_slice(self.bytes);
+            self.laid.set(self.laid.get() + 1);
+            Some(end)
+        }
+    }
+
+    /// A body that lays itself makes the frames a body that writes the same bytes makes: laid
+    /// behind the header of the frame it opens, and behind the message before it in the frame a
+    /// window holds open, and written where what the frame has left does not hold it. Turned red by
+    /// a lay at another place than the end of the bytes before it, a frame that keeps more or
+    /// less than the body laid, or a body laid past the room the batch has.
+    #[cfg(feature = "transport-batching")]
+    #[test]
+    fn a_body_laid_makes_the_frames_its_write_makes() {
+        // Past what the window's frame has left of the batch, within a frame of its own.
+        const LONG: &[u8] = &[0x5a; 60];
+        let windowed = PlaceRide {
+            in_window: true,
+            ..ALONE
+        };
+        let rides: [(&'static [u8], PlaceRide); 5] = [
+            (b"a", ALONE),
+            (b"bc", windowed),
+            (b"d", windowed),
+            (LONG, windowed),
+            (b"e", ALONE),
+        ];
+        let frames = |lays: bool| {
+            let socket = Socket::with_room(8);
+            let mut place = place(64, false);
+            let mut laid = 0;
+            for (bytes, ride) in rides {
+                let laying = Laying {
+                    bytes,
+                    laid: Cell::new(0),
+                };
+                let written = body(bytes);
+                let body: &dyn WireWrite = if lays { &laying } else { &written };
+                let deadline = PushDeadline::new(false, &waits(0));
+                assert_eq!(
+                    place.push_riding(&socket, message(true, false), body, ride, deadline),
+                    Ok(PushOutcome::Pushed)
+                );
+                laid += laying.laid.get();
+            }
+            (socket.seen(), laid)
+        };
+        let (written, none) = frames(false);
+        assert_eq!(none, 0, "CONTROL: a body that writes lays nothing");
+        assert_eq!(
+            written,
+            [
+                frame(true, 0, &[b"a"]),
+                frame(true, 1, &[b"bc", b"d"]),
+                frame(true, 2, &[LONG]),
+                frame(true, 3, &[b"e"]),
+            ],
+            "CONTROL: the frames the writes make"
+        );
+        let (laid_frames, laid) = frames(true);
+        assert_eq!(laid_frames, written);
+        assert_eq!(
+            laid,
+            rides.len(),
+            "each laid once, the long one in its own frame"
+        );
+    }
+
     /// The place counts the messages of the frame open in it: none before one opens, one more
     /// for each that joins it, one again where a message of the other channel opens its own, and
     /// none once the frame left. Turned red by a message that joins uncounted, or a count that
@@ -5602,47 +5570,6 @@ mod tests {
         }
         place.flush(&socket);
         assert_eq!(place.open_messages(), 0, "the frame left");
-    }
-
-    /// A join appends to the open frame of its lane alone: it opens none, joins none of another
-    /// channel, leaves one it does not fit as it was, and asks the link nothing. Turned red by a
-    /// join that writes a batch of its own, or one that counts bytes it did not write.
-    #[cfg(feature = "transport-batching")]
-    #[test]
-    fn a_join_appends_to_the_open_frame_of_its_lane_alone() {
-        let socket = Socket::with_room(8);
-        let mut place = place(64, false);
-        let join = |place: &mut Place, reliable: bool, bytes: &'static [u8]| {
-            let body = body(bytes);
-            place.join(
-                &socket,
-                Priority::DEFAULT,
-                reliable,
-                &body as &dyn WireWrite,
-            )
-        };
-        assert!(!join(&mut place, true, b"x"), "no frame is open");
-        let windowed = PlaceRide {
-            in_window: true,
-            ..ALONE
-        };
-        assert_eq!(
-            ride(&mut place, &socket, message(true, false), b"a", windowed),
-            Ok(PushOutcome::Pushed)
-        );
-        assert!(!join(&mut place, false, b"x"), "the other channel's");
-        assert!(!join(&mut place, true, &[b'x'; 64]), "past the batch");
-        assert!(join(&mut place, true, b"b"));
-        assert_eq!(socket.room_asks.get(), 1, "the frame's own opening asked");
-        assert_eq!(
-            ride(&mut place, &socket, message(true, false), b"c", ALONE),
-            Ok(PushOutcome::Pushed)
-        );
-        assert_eq!(
-            socket.seen(),
-            [frame(true, 0, &[b"a", b"b"]), frame(true, 1, &[b"c"])]
-        );
-        assert!(!join(&mut place, true, b"x"), "the frame left");
     }
 
     /// Each fragment after a chain's first asks its link for room: one with none cuts the chain

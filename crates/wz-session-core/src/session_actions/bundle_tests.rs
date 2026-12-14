@@ -4787,19 +4787,14 @@ mod lent_frame_refusal {
         }
     }
 
-    /// A put appended to the frame a window holds open makes the frame a send of it makes, byte for
-    /// byte; a put that is more than that is not appended and writes nothing, so the frame after
-    /// each refusal is still the one the sends make. Turned red by a join that writes another
-    /// byte than the send's, that opens a frame, that joins a frame of another channel, or that
-    /// leaves part of a put the frame has no room for.
+    /// Puts written from their publisher's head, laid whole into the frame they open and into the
+    /// frame a window holds open, make the frames the same puts written from their parts make,
+    /// byte for byte, on each channel, a put past what the open frame has left among them. Turned
+    /// red by a lay that writes another byte than the write, writes past the bytes before it, keeps
+    /// more or less than the put, or lays a put its room does not hold.
     #[cfg(all(feature = "transport-batching", not(feature = "transport-stats")))]
     #[test]
-    fn a_put_that_joins_an_open_frame_makes_the_frame_its_send_makes() {
-        let reliable = super::super::SendAs {
-            reliable: true,
-            express: false,
-            priority: Priority::DEFAULT,
-        };
+    fn a_put_laid_from_its_head_makes_the_frames_its_parts_make() {
         let id = crate::wire_key::MappedId::new(7).expect("not zero");
         let key = crate::named_key::NamedKey::under(
             "home/head",
@@ -4810,81 +4805,73 @@ mod lent_frame_refusal {
         let head = crate::lent_push::PutHead::new(7, crate::sample::QosLevel::DEFAULT);
         assert!(head.is_some(), "a declared id");
         type Actions = SessionLinkActions<PlainRuntime, StillClock>;
-        const LONG: &[u8] = &[0x5a; 70_000];
-        let parts = |value: &'static [u8]| super::super::PushParts {
-            kind: crate::sample::SampleKind::Put,
-            value: crate::byte_run::RunRef::of(value),
-            meta: &meta,
-            head,
+        const LONG: &[u8] = &[0x5a; 3000];
+        let puts: [(bool, &[u8]); 5] = [
+            (true, b"a"),
+            (true, b"b"),
+            (false, b"c"),
+            (true, LONG),
+            (true, b""),
+        ];
+        let send = |reliable| super::super::SendAs {
+            reliable,
+            express: false,
+            priority: Priority::DEFAULT,
         };
-        let sends = |actions: &Actions, value: &'static [u8]| {
+        // The frames the puts leave, each sent as `put` sends it, in a window where `windowed`.
+        let frames = |windowed: bool, put: &dyn Fn(&Actions, bool, &'static [u8])| {
+            let link = DryLink::of_width(4096, true);
+            let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+            let actions =
+                Actions::new_generic(sink, params(), StillClock).expect("the heap has room");
+            actions.enter_established();
+            if windowed {
+                actions.batch_start().expect("a window");
+            }
+            for (reliable, value) in puts {
+                put(&actions, reliable, value);
+            }
+            if windowed {
+                actions.batch_stop().expect("the window's end");
+            }
+            let sent = link.sent.lock().expect("the sends");
+            sent.clone()
+        };
+        let laid = |actions: &Actions, reliable: bool, value: &'static [u8]| {
+            let parts = super::super::PushParts {
+                kind: crate::sample::SampleKind::Put,
+                value: crate::byte_run::RunRef::of(value),
+                meta: &meta,
+                head,
+            };
+            assert!(parts.takes_head(key), "written from its head");
             assert_eq!(
                 actions.send_push_qos(
                     key,
-                    parts(value),
-                    reliable,
+                    parts,
+                    send(reliable),
                     crate::session_actions::EgressAsk::Admission
                 ),
                 Some(Ok(()))
             );
         };
-        let step = |actions: &Actions, parts: super::super::PushParts<'_>, send| {
-            matches!(
-                actions.send_put(key, parts, send, super::super::PushAsk::Step),
-                Some(Ok(super::super::Probed::Sent))
-            )
-        };
-        let joins = |actions: &Actions, value: &'static [u8]| step(actions, parts(value), reliable);
-        // The frames a window of `in_window` leaves.
-        let frames = |in_window: &dyn Fn(&Actions)| {
-            let link = DryLink::of_width(4096, true);
-            let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
-            let actions =
-                Actions::new_generic(sink, params(), StillClock).expect("the heap has room");
-            assert!(!joins(&actions, b"v"), "a link that is not up");
-            actions.enter_established();
-            // Outside a window a put at rest is sent whole where the links lend their one record.
-            if !super::super::PUSHES_AT_REST {
-                assert!(!joins(&actions, b"v"), "outside a window");
-            }
-            actions.batch_start().expect("a window");
-            assert!(!joins(&actions, b"v"), "a window that holds no frame");
-            in_window(&actions);
-            actions.batch_stop().expect("the window's end");
-            let sent = link.sent.lock().expect("the sends");
-            sent.clone()
-        };
-        let sent = frames(&|actions| {
-            for value in [b"a", b"b", b"c"] {
-                sends(actions, value);
-            }
-        });
-        assert_eq!(sent.len(), 1, "CONTROL: the window's puts share a frame");
-        let joined = frames(&|actions| {
-            sends(actions, b"a");
-            assert!(joins(actions, b"b"), "a frame of its lane is open");
-            assert!(!joins(actions, LONG), "a put the frame has no room for");
-            let express = super::super::SendAs {
-                express: true,
-                ..reliable
-            };
-            assert!(!step(actions, parts(b"v"), express), "an express put");
-            let best_effort = super::super::SendAs {
-                reliable: false,
-                ..reliable
-            };
-            assert!(
-                !step(actions, parts(b"v"), best_effort),
-                "a put of the other channel"
+        let written = |actions: &Actions, reliable: bool, value: &'static [u8]| {
+            assert_eq!(
+                actions.send_plain_put_qos(key, value, None, send(reliable)),
+                Some(Ok(()))
             );
-            let no_head = super::super::PushParts {
-                head: None,
-                ..parts(b"v")
-            };
-            assert!(!step(actions, no_head, reliable), "a put with no head");
-            assert!(joins(actions, b"c"), "the frame stands");
-        });
-        assert_eq!(joined, sent);
+        };
+        for windowed in [false, true] {
+            let parts = frames(windowed, &written);
+            assert!(!parts.is_empty(), "CONTROL: the puts leave");
+            if windowed {
+                assert!(
+                    parts.len() < puts.len(),
+                    "CONTROL: the window's puts share frames"
+                );
+            }
+            assert_eq!(frames(windowed, &laid), parts, "in a window {windowed}");
+        }
     }
 
     /// A head whose QoS byte is not the put's is not written: the put leaves with its own QoS, as
@@ -16449,36 +16436,51 @@ mod ring_lend {
     }
 
     /// The head of a plain Put on declaration 5.
-    #[cfg(wz_rest_puts)]
     fn head() -> crate::lent_push::PutHead {
         crate::lent_push::PutHead::new(5, crate::sample::QosLevel::DEFAULT)
             .expect("a declaration's head")
     }
 
-    /// The Put of [`head`] carrying `value`, sent in one step on `reliable`'s channel.
-    #[cfg(wz_rest_puts)]
-    fn at_rest(
+    /// A Put of [`head`], written from it, and laid whole where the place hands it a room
+    /// (`lays`).
+    struct Put<'a> {
+        value: &'a [u8],
+        lays: bool,
+    }
+
+    impl crate::tx_buf::WireWrite for Put<'_> {
+        fn write_wire(
+            &self,
+            sink: &mut crate::tx_buf::TxSink<'_>,
+        ) -> Result<(), sce_forge_runtime::codec::CodecError> {
+            head().write(sink, &crate::byte_run::RunRef::of(self.value))
+        }
+
+        fn lay(&self, room: &mut [u8], at: usize) -> Option<usize> {
+            if !self.lays {
+                return None;
+            }
+            head()
+                .lay(room, at, &crate::byte_run::RunRef::of(self.value))
+                .ok()
+        }
+    }
+
+    /// The Put of [`head`] carrying `value`, pushed on `reliable`'s channel, laid where `lays`:
+    /// whether it was pushed.
+    fn pushed(group: &GroupTx<PlainRuntime>, reliable: bool, value: &[u8], lays: bool) -> bool {
+        push_of(group, reliable, value, lays) == Some(crate::tx_deadline::PushOutcome::Pushed)
+    }
+
+    /// What the push of the Put of [`head`] carrying `value` on `reliable`'s channel, laid where
+    /// `lays`, came to where its frame was written.
+    fn push_of(
         group: &GroupTx<PlainRuntime>,
         reliable: bool,
         value: &[u8],
+        lays: bool,
     ) -> Option<crate::tx_deadline::PushOutcome> {
-        group.route().one_step(
-            (Priority::DEFAULT, reliable),
-            Some((
-                (1024, crate::sn::mask_from_res(2)),
-                RoomWait::Drop { wait_us: 0 },
-            )),
-            (&head(), &crate::byte_run::RunRef::of(value)),
-        )
-    }
-
-    /// The same Put, pushed as any message is.
-    #[cfg(wz_rest_puts)]
-    fn pushed(group: &GroupTx<PlainRuntime>, reliable: bool, value: &[u8]) -> bool {
         use crate::transport_tx::{ConduitTake, FrameEmit, PushOn, Pushed};
-        let put = head();
-        let value = crate::byte_run::RunRef::of(value);
-        let write = |sink: &mut crate::tx_buf::TxSink<'_>| put.write(sink, &value);
         let pushed = group.route().push(
             ConduitTake::Wait,
             PushOn {
@@ -16495,40 +16497,36 @@ mod ring_lend {
                 max_reassembly_bytes: usize::MAX,
                 deadline: PushDeadline::new(false, &tx_queue()),
             },
-            &write,
+            &Put { value, lays },
         );
-        matches!(
-            pushed,
-            Pushed::Written(Ok(crate::tx_deadline::PushOutcome::Pushed))
-        )
+        match pushed {
+            Pushed::Written(Ok(outcome)) => Some(outcome),
+            _ => None,
+        }
     }
 
-    /// The frames of puts sent in one step on a conduit at rest are the frames a push of the same
-    /// puts writes, byte for byte, on each channel, and each takes the channel's next number, so
-    /// the two ways follow each other on one conduit in either order. Each is counted as a frame
-    /// written in its link's record, and its record is neither kept on the link nor given back.
-    /// Turned red by a frame of another header, number or body, by a number not taken once the
-    /// frame was handed over, or by a frame the counts miss.
-    #[cfg(wz_rest_puts)]
+    /// A put laid whole into the record its link lends, behind the header of the frame it opens,
+    /// is the frame a write of it makes, byte for byte, on each channel, whatever came before it
+    /// on the conduit, and leaves in the call that sends it: each frame counted as one written in
+    /// its link's record, none kept on the link and none given back. Turned red by a lay at another
+    /// place than the header's end, of another byte, number or length than the write, or by a
+    /// frame laid and not handed over.
     #[test]
-    fn a_put_sent_at_rest_is_the_frame_a_push_of_it_writes() {
+    fn a_put_laid_in_its_links_record_is_the_frame_a_write_of_it_makes() {
         let values: [(bool, &[u8]); 4] = [
             (true, b"first"),
             (false, b"other"),
             (true, b""),
             (true, b"longest of them"),
         ];
-        let frames = |ways: [bool; 4]| {
+        let frames = |lays: [bool; 4]| {
             let link = Ring::new(LinkRoom::Free);
             let group = group(&link);
-            for ((reliable, value), one_step) in values.into_iter().zip(ways) {
-                let sent = if one_step {
-                    at_rest(&group, reliable, value)
-                        == Some(crate::tx_deadline::PushOutcome::Pushed)
-                } else {
-                    pushed(&group, reliable, value)
-                };
-                assert!(sent, "the put of {value:?}, in one step {one_step}");
+            for ((reliable, value), lays) in values.into_iter().zip(lays) {
+                assert!(
+                    pushed(&group, reliable, value, lays),
+                    "the put of {value:?}, laid {lays}"
+                );
             }
             let route = group.route();
             assert!(!route.own.batch_slots[0].holds(TxSlot(3)), "none is kept");
@@ -16539,25 +16537,24 @@ mod ring_lend {
             assert_eq!(counted, 4, "each frame is counted");
             link.committed()
         };
-        let pushes = frames([false; 4]);
-        assert_eq!(pushes.len(), 4, "CONTROL: each push is a frame of its own");
-        assert_eq!(frames([true; 4]), pushes, "every put in one step");
-        assert_eq!(frames([true, false, false, true]), pushes);
-        assert_eq!(frames([false, true, true, false]), pushes);
+        let written = frames([false; 4]);
+        assert_eq!(written.len(), 4, "CONTROL: each push is a frame of its own");
+        assert_eq!(frames([true; 4]), written, "every put laid");
+        assert_eq!(frames([true, false, false, true]), written);
+        assert_eq!(frames([false, true, true, false]), written);
     }
 
-    /// A put sent in one step whose link fails its frame is answered lost, as a push of it is, its
-    /// number taken, and the next one that leaves is answered sent. Turned red by a step that
-    /// answers what it handed over as sent whatever its link made of it.
-    #[cfg(wz_rest_puts)]
+    /// A put laid in its link's record whose link fails its frame is answered lost, as a write of
+    /// it is, its number taken, and the next one that leaves is answered sent. Turned red by a laid
+    /// put answered sent whatever its link made of it.
     #[test]
-    fn a_put_sent_at_rest_answers_what_its_link_made_of_it() {
+    fn a_put_laid_answers_what_its_link_made_of_it() {
         use crate::tx_deadline::PushOutcome;
         let link = Ring::new(LinkRoom::Free);
         let group = group(&link);
         for (fails, answered) in [(true, PushOutcome::Lost), (false, PushOutcome::Pushed)] {
             link.fails.store(fails, Ordering::SeqCst);
-            assert_eq!(at_rest(&group, true, b"v"), Some(answered));
+            assert_eq!(push_of(&group, true, b"v", true), Some(answered));
         }
         assert_eq!(
             group.next_sn(Priority::DEFAULT, true),
@@ -16565,100 +16562,6 @@ mod ring_lend {
             "a number past the group's first, 7, for each put"
         );
         assert_eq!(link.committed().len(), 1);
-    }
-
-    /// The frame a put at rest writes in its link's bytes is the Frame header of its number and
-    /// channel and the Put its head writes, at each length of the number's and of the payload
-    /// length's encoding, and a room one byte short of the frame, or of what its longest front
-    /// takes, is refused. Turned red by a front laid at another place than the bytes before it end,
-    /// or by a frame written past its room.
-    #[cfg(wz_rest_puts)]
-    #[test]
-    fn a_frame_at_rest_is_its_header_and_the_put_at_every_length() {
-        use crate::frame_encode::frame_head::FRAME_HEAD_ROOM;
-        use crate::frame_encode::{frame_flags, write_frame_head};
-        use crate::send_place::RestFrame;
-        use crate::tx_buf::{SliceTxBuf, TxBuf, TxSink};
-        // The longest head and the longest encoding of a length.
-        const FRONT: usize = 8 + wz_codecs::vle::VLE_LEN;
-        let put = head();
-        for sn in [0, 0x7F, 0x80, 0x3FFF, 0x4000, 0x0FFF_FFFF] {
-            for (reliable, len) in [
-                (true, 0),
-                (false, 8),
-                (true, 127),
-                (false, 128),
-                (true, 300),
-            ] {
-                let bytes = std::vec![0xA5u8; len];
-                let value = crate::byte_run::RunRef::of(&bytes);
-                let mut wanted = [0u8; 400];
-                let mut wanted = SliceTxBuf::new(&mut wanted);
-                let mut sink = TxSink::over(&mut wanted);
-                write_frame_head(
-                    &mut sink,
-                    crate::sn::to_wire(sn),
-                    frame_flags(reliable),
-                    None,
-                )
-                .expect("a header");
-                put.write(&mut sink, &value).expect("a put");
-                let frame = RestFrame::numbered(sn, reliable);
-                let mut room = [0xEEu8; 400];
-                assert_eq!(frame.write(&mut room, (&put, &value)), Ok(wanted.len()));
-                assert_eq!(&room[..wanted.len()], wanted.as_slice(), "{sn:#x}, {len}");
-                let header = wanted.len() - put.len_with(&value);
-                let least = wanted.len().max(header + FRONT).max(FRAME_HEAD_ROOM);
-                for (room_len, fits) in [(least, true), (least - 1, false)] {
-                    let written = frame.write(&mut room[..room_len], (&put, &value));
-                    assert_eq!(written.is_ok(), fits, "{sn:#x}, {len}, in {room_len}");
-                }
-            }
-        }
-    }
-
-    /// A put that finds its link without room, its conduit held, or its frame past the link's
-    /// record is not sent in one step: nothing reaches the link, what it lent is given back, and
-    /// no number is taken, so the next frame is the channel's first. Turned red by a put that
-    /// waits for a held conduit, that keeps or sends a record it has no room for, or that takes
-    /// its number before its frame is handed over.
-    #[cfg(wz_rest_puts)]
-    #[test]
-    fn a_put_with_no_room_at_rest_takes_no_number_and_holds_nothing() {
-        let link = Ring::new(LinkRoom::Congested);
-        let group = group(&link);
-        assert_eq!(at_rest(&group, true, b"v"), None, "a link with no room");
-        *link.room.lock().expect("the room") = LinkRoom::Free;
-        assert_eq!(
-            at_rest(&group, true, &[7; 30]),
-            None,
-            "a frame past the thirty bytes of the record"
-        );
-        assert_eq!(
-            link.aborted.load(Ordering::SeqCst),
-            2,
-            "each record lent is given back"
-        );
-        let held = group
-            .route()
-            .tx
-            .conduits
-            .with_conduit(Priority::DEFAULT, |_| at_rest(&group, true, b"v"));
-        assert_eq!(held, None, "a conduit another sender holds");
-        assert!(link.committed().is_empty(), "nothing was sent");
-        assert_eq!(
-            at_rest(&group, true, b"v"),
-            Some(crate::tx_deadline::PushOutcome::Pushed),
-            "CONTROL: at rest, with room"
-        );
-
-        let first = Ring::new(LinkRoom::Free);
-        assert!(pushed(&self::group(&first), true, b"v"));
-        assert_eq!(
-            link.committed(),
-            first.committed(),
-            "it is the channel's first frame"
-        );
     }
 
     /// A batch whose record its link no longer holds is lost, counted once, and offers nothing;

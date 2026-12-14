@@ -49,10 +49,7 @@
 //! send makes. Elsewhere every change finds the flag free and the place keeps none.
 //! A bare put whose plan stands is sent from what the take that found it standing prepared, with
 //! nothing of the session taken but the place it is sent under, as the cfg `wz_prepared_puts`
-//! reads it: where each face's place is apart, and in the send-lock form. Such a put sent while
-//! the program's batch window is open joins the frame its link holds open where each face's place
-//! is apart, as the cfg `wz_window_joins` reads it, and there one whose link is at rest is
-//! written and handed over in one step, as the cfg `wz_rest_puts` reads it. A
+//! reads it: where each face's place is apart, and in the send-lock form. A
 //! bare put a take sent to every group of a session
 //! whose put goes to its groups alone is sent so too, as the cfg `wz_prepared_group_puts` reads it:
 //! in the same two forms.
@@ -174,8 +171,6 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_joins_apart)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_places)");
     println!("cargo:rustc-check-cfg=cfg(wz_prepared_puts)");
-    println!("cargo:rustc-check-cfg=cfg(wz_window_joins)");
-    println!("cargo:rustc-check-cfg=cfg(wz_rest_puts)");
     println!("cargo:rustc-check-cfg=cfg(wz_prepared_group_puts)");
     println!("cargo:rustc-check-cfg=cfg(wz_atomic_tx)");
     println!("cargo:rustc-check-cfg=cfg(wz_promises)");
@@ -386,19 +381,6 @@ fn main() {
     // holds beside the session's lock as zenoh-pico's transmit lock.
     if pushes && (face_places || send_lock) {
         println!("cargo:rustc-cfg=wz_prepared_puts");
-    }
-    // A bare put's leg is offered its step (`LinkLeg::in_one_step`) before its wait and passes are
-    // laid out where each face's place is its own: the form whose leg is sent with nothing but that
-    // place held. Every other form's leg takes the step in its send (`SessionLinkActions::send_put`).
-    if pushes && face_places {
-        println!("cargo:rustc-cfg=wz_rest_puts");
-    }
-    // A put sent after its take while the program's batch window is open is appended to the frame
-    // its face's link holds open, with nothing asked of the link, under each face's own place: the
-    // capability `window-joins` the C library answers from this cfg, held where each face has its
-    // place (`held_when` of deploy/wz-config.toml). The send lock writes each put as any send.
-    if pushes && face_places {
-        println!("cargo:rustc-cfg=wz_window_joins");
     }
     // The same for a bare put a take sent to every group of a session none of whose faces is up:
     // under each group row's place where the places are apart, and under the send lock elsewhere.

@@ -2823,9 +2823,9 @@
 "wz-capi-coop:tests::path_lease:::714e0762" = "wz-capi-coop|hook|tests::path_lease::|"
 "wz-capi-coop:tests::path_lease:::714e0762 link-tasks" = ""
 
-# A put on a link at rest written and handed over in one step (`PUSHES_AT_REST`), which only links
-# that lend their one ring record take: `tx-lend-only` where each face has its own send place, as
-# the C library ships it, its puts counted by the network's counters too (`transport-stats`).
+# Puts at rest and in a batch window over links that lend their one ring record (`PUSHES_AT_REST`):
+# `tx-lend-only` where each face has its own send place, as the C library ships it, its puts
+# counted by the network's counters too (`transport-stats`).
 "wz-capi-coop:tests::plain_put:::1473579a" = "wz-capi-coop|hook|tests::plain_put::|"
 "wz-capi-coop:tests::plain_put:::1473579a connectivity" = ""
 "wz-capi-coop:tests::plain_put:::1473579a listen" = ""
@@ -2837,8 +2837,7 @@
 
 # What a plain put through a publisher's write filter costs in the send-lock form (`wz_send_lock`:
 # `listen` and `threads` without the default `face-send-places`), the zenoh-pico preset's
-# library's, which joins no put to a window's open frame (`window-joins` is held only where each
-# face has its own send place).
+# library's.
 "wz-capi-coop:tests::plain_put:::511e2576" = "wz-capi-coop|hook|tests::plain_put::|"
 "wz-capi-coop:tests::plain_put:::511e2576 -default" = ""
 "wz-capi-coop:tests::plain_put:::511e2576 key-matching-listener" = ""
@@ -2850,8 +2849,7 @@
 "wz-capi-coop:tests::plain_put:::511e2576 threads" = ""
 
 # A put of a batch window that states a report (`link-report`), in the form of each face's own
-# send place, where `window-joins` is held: the put the window's open frame takes settles its
-# entry as its send would.
+# send place: the put the window's open frame takes settles its entry by its send.
 "wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504" = "wz-capi-coop|hook|tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent|"
 "wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 -default" = ""
 "wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 face-send-places" = ""
@@ -8960,9 +8958,8 @@
 "wz-session-core:session_actions::bundle_tests::reply_egress_gate:::9d482302 reply-egress-gate" = ""
 "wz-session-core:session_actions::bundle_tests::reply_egress_gate:::9d482302 session-unicast" = ""
 
-# A Put sent in one step on a conduit at rest (the cfg `wz_rest_puts`), over links that each lend
-# their one ring record: its frame is the one a push of it writes, and a refused one takes
-# no number.
+# A Put laid into the ring record its link lends (`PUSHES_AT_REST`), over links that each lend
+# their one ring record: its frame is the one a write of it makes.
 "wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941" = "wz-session-core|hook|session_actions::bundle_tests::ring_lend::|"
 "wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 -default" = ""
 "wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 alloc" = ""
