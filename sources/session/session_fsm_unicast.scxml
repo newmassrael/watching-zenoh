@@ -234,18 +234,23 @@
     <transition event="session.close" target="Closing">
       <sce:action name="set_close_reason_generic" effect="duty"/>
     </transition>
-    <!-- The lease's expiry is told to the peer with a Close(EXPIRED) only where the preset does
-         so: zenoh-pico's lease task sends one
+    <!-- A link this end lets go of while it can still write to it (its own lease ran out, a send
+         that failed, the stream's end read from the peer) is told to the peer with a Close only
+         where the session's loss-close policy says so: zenoh-pico's client writes a Close(EXPIRED)
+         on each of them, as every failure of its lease task goes through the one close
          (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
-         `_z_unicast_transport_close(ztu, _Z_CLOSE_EXPIRED);`), and zenoh's receive task ends the
-         link at the expiry with nothing on the wire
-         (`io/zenoh-transport/src/unicast/universal/link.rs` @
-         `bail!("{link}: expired after {} milliseconds", lease_tracker.timeout().as_millis());`). The gated
-         transition comes first, so it is the one taken wherever `lease-expiry-close` is on
-         (SCE ADR 0057 section 1); elsewhere the expiry ends the session as a lost link does. -->
-    <transition event="lease.expired" target="Closing" sce:requires="lease-expiry-close">
+         `_z_unicast_transport_close(ztu, _Z_CLOSE_EXPIRED);`), its peer writes none (the same file
+         @ `_Z_INFO("Deleting peer because it has expired after %zums", ztu->_common._lease);`),
+         and zenoh ends the link with nothing on the wire
+         (`io/zenoh-transport/src/unicast/universal/link.rs` @ `self.link.close(None).await`).
+         The host classifies, as it does every input here: it raises `link.failing` where the
+         Close is owed and `lease.expired` or `link.lost` where it is not. The Close is code only
+         a build with `lease-expiry-close` carries; elsewhere `link.failing` ends the session as a
+         lost link does (SCE ADR 0057 section 1: the gated transition comes first). -->
+    <transition event="link.failing" target="Closing" sce:requires="lease-expiry-close">
       <sce:action name="set_close_reason_expired" effect="duty"/>
     </transition>
+    <transition event="link.failing" target="Closed"/>
     <transition event="lease.expired" target="Closed"/>
     <transition event="framing.error" target="Closing">
       <sce:action name="set_close_reason_invalid" effect="duty"/>
