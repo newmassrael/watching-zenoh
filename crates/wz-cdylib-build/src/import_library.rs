@@ -236,8 +236,9 @@ pub fn import_library(machine: Machine, dll: &str, functions: &[Import]) -> Vec<
     out
 }
 
-/// Whether the linker cargo resolved (`RUSTC_LINKER`) is the toolchain's own: `rust-lld`, or LLVM's
-/// `lld-link`, by the file name of the path given.
+/// Whether the linker cargo resolved (`RUSTC_LINKER`) is the toolchain's own: `rust-lld`, LLVM's
+/// `lld-link`, or the program that runs `rust-lld` ([`crate::stable_link::PROGRAM`]), by the file
+/// name of the path given.
 pub fn links_without_sdk(linker: &str) -> bool {
     // A Windows file name is told apart from another without its case, its extension too.
     let file = linker
@@ -246,7 +247,7 @@ pub fn links_without_sdk(linker: &str) -> bool {
         .unwrap_or(linker)
         .to_ascii_lowercase();
     let stem = file.strip_suffix(".exe").unwrap_or(&file);
-    stem == "rust-lld" || stem == "lld-link"
+    stem == "rust-lld" || stem == "lld-link" || stem == crate::stable_link::PROGRAM
 }
 
 /// The link of a DLL on an MSVC target by the toolchain's own linker: the import library of each
@@ -484,6 +485,8 @@ mod tests {
             "C:\\rust\\bin\\rust-lld.exe",
             "/usr/bin/lld-link",
             "LLD-LINK.EXE",
+            "C:\\t\\release\\wz-stable-link.exe",
+            "/t/release/wz-stable-link",
         ] {
             assert!(links_without_sdk(yes), "{yes}");
         }
@@ -494,6 +497,7 @@ mod tests {
             "ld.lld",
             "C:\\VS\\bin\\link.exe",
             "lld",
+            "wz-stable-linker",
         ] {
             assert!(!links_without_sdk(no), "{no}");
         }
