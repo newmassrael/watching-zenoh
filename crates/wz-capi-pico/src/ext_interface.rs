@@ -840,64 +840,47 @@ mod tests {
     /// in the core alone alike: the core alone links no binding, and the doors' library binds over
     /// these facts, so a core that wrote them off would refuse every binding made there. Turned red
     /// by a core that writes `link_peer_carried` or `targeted_publication` only where it links the
-    /// binding itself, run in the core alone's form (`--cfg wz_additional_apart`).
+    /// binding itself, run in the core alone's form (`--cfg wz_additional_apart`). The session is the simulated
+    /// world's listening one: what is read is the session's, not a host link's.
     #[cfg(all(
         feature = "transfer-endpoint",
         feature = "publication-options",
         feature = "link-peer",
         feature = "connectivity",
         feature = "peer",
-        feature = "link-tcp"
+        feature = "app-transport",
+        feature = "session-step",
+        feature = "config-drive",
+        feature = "time-base"
     ))]
     #[test]
     fn the_facts_a_transfer_binding_reads_are_written_whichever_library_binds() {
-        use crate::abi::z_owned_config_t;
-        use crate::config::{
-            z_config_default, z_config_loan_mut, z_config_move, zp_config_insert,
-            Z_CONFIG_LISTEN_KEY,
-        };
-        use crate::session::{
-            z_close, z_open, z_owned_session_t, z_session_drop, z_session_loan, z_session_loan_mut,
-            z_session_move,
-        };
+        use crate::session::z_session_loan;
+        use crate::sim_world::World;
 
         // The engine names each link's node, so a fact written off is the core's omission.
         const { assert!(crate::link_peer::CARRIED) };
-        let port = wz_host_test_support::free_port();
-        let listen = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).expect("a locator");
-        // SAFETY: locals the doors may write; the session is closed and dropped before it goes.
+        let world = World::new();
+        let mut listening = world.listening();
+        // SAFETY: a session of the world's, open until the world closes it below, and a local
+        // struct the door writes.
         unsafe {
-            let mut config: z_owned_config_t = core::mem::zeroed();
-            assert_eq!(z_config_default(&mut config), Z_OK);
-            assert_eq!(
-                zp_config_insert(
-                    z_config_loan_mut(&mut config),
-                    Z_CONFIG_LISTEN_KEY,
-                    listen.as_ptr()
-                ),
-                Z_OK
-            );
-            let mut session: z_owned_session_t = core::mem::zeroed();
-            assert_eq!(
-                z_open(&mut session, z_config_move(&mut config), core::ptr::null()),
-                Z_OK
-            );
             let mut facts: zext_session_facts_t = core::mem::zeroed();
             facts.struct_size = size_of::<zext_session_facts_t>();
             assert_eq!(
-                zext_interface_session_facts(z_session_loan(&session), &mut facts),
+                zext_interface_session_facts(z_session_loan(listening.place()), &mut facts),
                 Z_OK
             );
-            let handle = session_handle(z_session_loan(&session)).expect("an open session");
+            let handle =
+                session_handle(z_session_loan(listening.place())).expect("an open session");
             assert!(facts.link_peer_carried, "the link peer is carried");
             assert_eq!(
                 facts.targeted_publication,
                 handle.ext.policy.targeted_publication(),
                 "targeted publication is the session's policy"
             );
-            z_close(z_session_loan_mut(&mut session), core::ptr::null());
-            z_session_drop(z_session_move(&mut session));
         }
+        assert_eq!(world.close(&mut listening), Z_OK);
     }
 
     /// A caller's struct of this version is written whole, and one of minor version 5, which ends
