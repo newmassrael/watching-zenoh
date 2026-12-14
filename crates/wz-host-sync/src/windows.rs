@@ -608,12 +608,14 @@ pub(crate) fn yield_now() {
 
 /// Sleep at least `us` microseconds on a waiter's timer of high resolution ([`Waiter`]), which
 /// ends the sleep within about half a millisecond of its time, under a millisecond or over one,
-/// where `Sleep` ends at a tick of the system's timer.
+/// where `Sleep` ends at a tick of the system's timer. Out of line: every sleep of the library's,
+/// of every unit, is this one body.
+#[inline(never)]
 pub(crate) fn sleep_us(us: u64) {
-    let deadline = crate::monotonic_ns().saturating_add(us.saturating_mul(1_000));
-    if crate::monotonic_ns() >= deadline {
+    if us == 0 {
         return;
     }
+    let deadline = crate::monotonic_ns().saturating_add(us.saturating_mul(1_000));
     let lent = Lent::this_thread();
     while crate::monotonic_ns() < deadline {
         lent.waiter.wait(None, deadline);
