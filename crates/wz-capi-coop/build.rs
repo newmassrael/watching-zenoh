@@ -387,10 +387,10 @@ fn main() {
     if pushes && (face_places || send_lock) {
         println!("cargo:rustc-cfg=wz_prepared_puts");
     }
-    // A bare put's leg on a face whose link is at rest is written and handed over in one step
-    // (`LinkLeg::in_one_step`) where `rest-puts` is named and each face's place is its own: the form
-    // whose leg is sent with nothing but that place held.
-    if pushes && face_places && set("CARGO_FEATURE_REST_PUTS") {
+    // A bare put's leg is offered its step (`LinkLeg::in_one_step`) before its wait and passes are
+    // laid out where each face's place is its own: the form whose leg is sent with nothing but that
+    // place held. Every other form's leg takes the step in its send (`SessionLinkActions::send_put`).
+    if pushes && face_places {
         println!("cargo:rustc-cfg=wz_rest_puts");
     }
     // A put sent after its take while the program's batch window is open is appended to the frame

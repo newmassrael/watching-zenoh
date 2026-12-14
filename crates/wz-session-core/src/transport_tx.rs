@@ -2314,13 +2314,15 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// tried and not waited for, and nothing is asked of the link, so this answers at once; where
     /// it answers `false` nothing was written and the message is sent as any ([`Self::push`]).
     /// Control messages left open leave ahead of data (`SessionLinkActions`' barrier), so data
-    /// joins nothing while one is.
+    /// joins nothing while one is. A build whose puts are sent at rest in one step joins them by
+    /// that step's own write ([`Self::one_step`]).
     #[cfg(all(
         feature = "transport-batching",
         feature = "session-unicast",
         feature = "codec-push",
         feature = "alloc",
-        wz_data_send
+        wz_data_send,
+        not(wz_rest_puts)
     ))]
     pub(crate) fn join(
         &self,

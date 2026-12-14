@@ -3184,7 +3184,7 @@ mod egress_gate {
         assert_eq!(written(&link), before, "a second message is refused");
     }
 
-    /// Each way a Push is asked of its link through the one send (`SessionLinkActions::push_as`)
+    /// Each way a Push is asked of its link through the one send (`SessionLinkActions::send_put`)
     /// asks the gate as it names, under a gate that admits one message whole: an offer and a try
     /// whole, a send that follows a probe and a send whose wait was spent its QoS alone. The
     /// CONTROL is the first offer, asked whole and written. Turned red by a way that asks the
@@ -3206,7 +3206,7 @@ mod egress_gate {
         let key = NamedKey::literal("lab/a").expect("a key");
 
         assert_eq!(
-            actions.push_as(key, parts, SEND, PushAsk::Offer(EgressAsk::Admission)),
+            actions.send_put(key, parts, SEND, PushAsk::Offer(EgressAsk::Admission)),
             Some(Ok(Probed::Sent))
         );
         assert_eq!(
@@ -3222,7 +3222,7 @@ mod egress_gate {
             ("a spent send", PushAsk::Spent),
         ] {
             assert_eq!(
-                actions.push_as(key, parts, SEND, how),
+                actions.send_put(key, parts, SEND, how),
                 Some(Ok(Probed::Sent)),
                 "{name}"
             );
@@ -3232,7 +3232,7 @@ mod egress_gate {
         assert_eq!(asked_whole.load(Ordering::SeqCst), 1, "neither asked whole");
 
         assert_eq!(
-            actions.push_as(key, parts, SEND, PushAsk::Try),
+            actions.send_put(key, parts, SEND, PushAsk::Try),
             Some(Ok(Probed::Sent)),
             "a try the gate refuses is answered as sent"
         );
@@ -3272,7 +3272,7 @@ mod egress_gate {
             actions.set_egress_gate(Some(one_message(&asked_whole)));
             let before = written(&link);
             assert_eq!(
-                actions.push_as(key, parts, SEND, how),
+                actions.send_put(key, parts, SEND, how),
                 Some(Ok(answer)),
                 "{how:?}"
             );
@@ -4828,9 +4828,13 @@ mod lent_frame_refusal {
                 Some(Ok(()))
             );
         };
-        let joins = |actions: &Actions, value: &'static [u8]| {
-            actions.join_push_qos(key, parts(value), reliable)
+        let step = |actions: &Actions, parts: super::super::PushParts<'_>, send| {
+            matches!(
+                actions.send_put(key, parts, send, super::super::PushAsk::Step),
+                Some(Ok(super::super::Probed::Sent))
+            )
         };
+        let joins = |actions: &Actions, value: &'static [u8]| step(actions, parts(value), reliable);
         // The frames a window of `in_window` leaves.
         let frames = |in_window: &dyn Fn(&Actions)| {
             let link = DryLink::of_width(4096, true);
@@ -4839,7 +4843,10 @@ mod lent_frame_refusal {
                 Actions::new_generic(sink, params(), StillClock).expect("the heap has room");
             assert!(!joins(&actions, b"v"), "a link that is not up");
             actions.enter_established();
-            assert!(!joins(&actions, b"v"), "outside a window");
+            // Outside a window a put at rest is sent whole where the links lend their one record.
+            if !super::super::PUSHES_AT_REST {
+                assert!(!joins(&actions, b"v"), "outside a window");
+            }
             actions.batch_start().expect("a window");
             assert!(!joins(&actions, b"v"), "a window that holds no frame");
             in_window(&actions);
@@ -4861,26 +4868,20 @@ mod lent_frame_refusal {
                 express: true,
                 ..reliable
             };
-            assert!(
-                !actions.join_push_qos(key, parts(b"v"), express),
-                "an express put"
-            );
+            assert!(!step(actions, parts(b"v"), express), "an express put");
             let best_effort = super::super::SendAs {
                 reliable: false,
                 ..reliable
             };
             assert!(
-                !actions.join_push_qos(key, parts(b"v"), best_effort),
+                !step(actions, parts(b"v"), best_effort),
                 "a put of the other channel"
             );
             let no_head = super::super::PushParts {
                 head: None,
                 ..parts(b"v")
             };
-            assert!(
-                !actions.join_push_qos(key, no_head, reliable),
-                "a put with no head"
-            );
+            assert!(!step(actions, no_head, reliable), "a put with no head");
             assert!(joins(actions, b"c"), "the frame stands");
         });
         assert_eq!(joined, sent);
