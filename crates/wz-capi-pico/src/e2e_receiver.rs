@@ -419,6 +419,8 @@ pub unsafe extern "C" fn zext_e2e_receiver_judge_cell(
 ///
 /// # Safety
 /// As [`zext_e2e_receiver_judge_cell`].
+// Out of line: the two doors are one body, not two copies of it.
+#[inline(never)]
 unsafe fn judge_door(
     this_: *const zext_loaned_e2e_receiver_t,
     stream: usize,

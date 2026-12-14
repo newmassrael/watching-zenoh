@@ -1508,30 +1508,27 @@ fn read_counter(value: &Json5Value, fields: &[Field]) -> Result<CounterSpec, Ref
         Some(v) => path.key("judge").read_bool(v)?,
         None => true,
     };
-    if !judged {
-        // A rule stated beside a counter nobody judges would be read as in force: refused, not
-        // ignored.
-        for key in ["max_gap", "timeout_ms", "max_gap_ceiling", "baseline"] {
-            if optional(entries, key).is_some() {
-                return Err(path.key(key).refuse_named(
-                    "`",
-                    key,
-                    "` is a rule of a judged counter, and this counter's `judge` is false",
-                ));
-            }
-        }
-        return Ok(CounterSpec {
-            field,
-            judged,
-            max_gap: fields[field].max_value(),
-            timeout_ms: JudgeConfig::NO_TIMEOUT,
-            max_gap_ceiling: None,
-            baseline: None,
-        });
+    // A rule stated beside a counter nobody judges would be read as in force: refused, not
+    // ignored. With none of them stated, the two optional ones read as absent below.
+    let rules = ["max_gap", "timeout_ms", "max_gap_ceiling", "baseline"];
+    if let Some(key) = rules
+        .into_iter()
+        .find(|key| !judged && optional(entries, key).is_some())
+    {
+        return Err(path.key(key).refuse_named(
+            "`",
+            key,
+            "` is a rule of a judged counter, and this counter's `judge` is false",
+        ));
     }
 
     let gap_at = path.key("max_gap");
-    let max_gap = gap_at.read_uint(path.required(entries, "max_gap")?)?;
+    // A counter that is not judged takes every step its field makes.
+    let max_gap = if judged {
+        gap_at.read_uint(path.required(entries, "max_gap")?)?
+    } else {
+        fields[field].max_value()
+    };
     // The forward step between two counters is 1 to 2^bits - 1, so a bound
     // outside that range could not mean what it says.
     if max_gap == 0 || max_gap > fields[field].max_value() {
@@ -1545,9 +1542,12 @@ fn read_counter(value: &Json5Value, fields: &[Field]) -> Result<CounterSpec, Ref
     }
     // Required, 0 included: a stream with no limit states it, so a profile that
     // forgot the key is still refused rather than read as never timing out.
-    let timeout_ms = path
-        .key("timeout_ms")
-        .read_uint(path.required(entries, "timeout_ms")?)?;
+    let timeout_ms = if judged {
+        path.key("timeout_ms")
+            .read_uint(path.required(entries, "timeout_ms")?)?
+    } else {
+        JudgeConfig::NO_TIMEOUT
+    };
     let max_gap_ceiling = match optional(entries, "max_gap_ceiling") {
         None => None,
         Some(v) => {

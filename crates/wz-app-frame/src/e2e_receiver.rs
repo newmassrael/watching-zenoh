@@ -333,61 +333,28 @@ struct ExpectedBits {
     value: u64,
 }
 
-/// What a frame may state of one part of the message cell in place of the receiver's expected
-/// value ([`Receiver::receive_expecting`]): refused, and why, or the bits it replaces.
+/// The parts of the message cell a frame is expected to carry in place of the receiver's own
+/// expected values ([`Receiver::receive_expecting`]): the bits they clear in the field
+/// `expected_fields[entry]` judges, and the value they put there. A profile lists a field in
+/// `judge.expect` once, so every part of the cell is judged by one entry.
 #[derive(Debug, Clone, Copy)]
-enum CellRule {
-    /// The profile's cell names no such part.
-    Unnamed,
-    /// The part is derived from the node's address.
-    Derived,
-    /// No field of `judge.expect` judges the part's bits.
-    Unjudged,
-    /// The part's bits, `bits` at `lsb`, in the logical value of the field
-    /// `expected_fields[entry]` judges; `largest` is the most a node states there.
-    Judged {
-        entry: usize,
-        lsb: u8,
-        bits: u64,
-        largest: u64,
-    },
+struct Expecting {
+    entry: usize,
+    clear: u64,
+    value: u64,
+}
+
+impl Expecting {
+    /// The receiver's own expected values, no part in their place.
+    const MADE: Self = Self {
+        entry: usize::MAX,
+        clear: 0,
+        value: 0,
+    };
 }
 
 /// The names of the cell's parts, in the order [`CellValues`] holds them, as a refusal names them.
 const CELL_PARTS: [&str; 3] = ["kind", "result", "sender"];
-
-/// What a frame may state of each part of `profile`'s message cell, in the order
-/// [`CellValues`] holds them, against the fields the receiver judges.
-fn cell_rules(profile: &Profile, expected_fields: &[ExpectedBits]) -> [CellRule; 3] {
-    let Some(cell) = profile.cell() else {
-        return [CellRule::Unnamed; 3];
-    };
-    let parts = profile
-        .fields()
-        .get(cell.field)
-        .map_or(&[][..], |field| field.parts.as_slice());
-    [cell.kind, cell.result, cell.sender].map(|named| {
-        let Some(part) = named.and_then(|at| parts.get(at)) else {
-            return CellRule::Unnamed;
-        };
-        if part.derive.is_some() {
-            return CellRule::Derived;
-        }
-        let place = part.max_value() << part.lsb;
-        let judging = expected_fields
-            .iter()
-            .position(|judged| judged.field == cell.field && judged.mask & place == place);
-        match judging {
-            Some(entry) => CellRule::Judged {
-                entry,
-                lsb: part.lsb,
-                bits: part.max_value(),
-                largest: part.largest(),
-            },
-            None => CellRule::Unjudged,
-        }
-    })
-}
 
 /// The streams a receiver keeps, as its keying asks and its build allows.
 enum Table {
@@ -403,7 +370,6 @@ enum Table {
 struct Plan {
     expected_ident: Option<ExpectedBits>,
     expected_fields: Vec<ExpectedBits>,
-    cell_rules: [CellRule; 3],
     /// The `max_gap` given in place of the profile's, within its limit.
     max_gap: Option<u64>,
     table: Table,
@@ -435,7 +401,6 @@ fn plan(
         .iter()
         .map(|judged| expected_bits(profile, judged, expected))
         .collect::<Result<Vec<_>, _>>()?;
-    let cell_rules = cell_rules(profile, &expected_fields);
     let limit = profile.max_gap_limit();
     if let Some(given) = max_gap {
         if !profile.counter().judged {
@@ -489,7 +454,6 @@ fn plan(
     Ok(Plan {
         expected_ident,
         expected_fields,
-        cell_rules,
         max_gap,
         table,
     })
@@ -509,8 +473,6 @@ pub struct Receiver {
     expected_ident: Option<ExpectedBits>,
     /// The fields and parts `judge.expect` lists, in its order.
     expected_fields: Vec<ExpectedBits>,
-    /// What a frame may state of each part of the message cell as expected.
-    cell_rules: [CellRule; 3],
     /// Whether the slots are bound by a list (else taken in arrival order).
     bound: bool,
     by_sender: bool,
@@ -573,7 +535,6 @@ impl Receiver {
             profile,
             expected_ident: plan.expected_ident,
             expected_fields: plan.expected_fields,
-            cell_rules: plan.cell_rules,
             bound,
             by_sender,
             streams,
@@ -638,7 +599,7 @@ impl Receiver {
             return None;
         }
         let opened = open_view(&self.profile, frame).ok()?;
-        if self.integrity(&opened, [None; 3]) != 0 {
+        if self.integrity(&opened, Expecting::MADE) != 0 {
             return None;
         }
         let slot = if self.by_sender {
@@ -746,7 +707,12 @@ impl Receiver {
         frame: &[u8],
         now_ms: u64,
     ) -> Result<Verdict, ReceiveError> {
-        let stated = self.stated(expected)?;
+        // The judge of every frame passes no part, and pays no call for the parts.
+        let stated = if *expected == CellValues::default() {
+            Expecting::MADE
+        } else {
+            self.expecting(expected).map_err(ReceiveError::Cell)?
+        };
         let addressable = if self.by_sender {
             1
         } else {
@@ -859,56 +825,71 @@ impl Receiver {
         Ok(verdict)
     }
 
-    /// The parts of the message cell `expected` states, in the order [`CellValues`] holds them,
-    /// each one the receiver can judge in place of its own expected value.
-    fn stated(&self, expected: &CellValues) -> Result<[Option<u64>; 3], ReceiveError> {
+    /// What the parts `expected` states put in place of the receiver's expected values, or why
+    /// one of them cannot be.
+    // Out of line: only a caller that states a part reaches it.
+    #[inline(never)]
+    fn expecting(&self, expected: &CellValues) -> Result<Expecting, CellRefused> {
+        let named = self
+            .profile
+            .cell()
+            .map_or([None; 3], |cell| [cell.kind, cell.result, cell.sender]);
         let given = [expected.kind, expected.result, expected.sender];
-        for ((part, value), rule) in CELL_PARTS.into_iter().zip(given).zip(self.cell_rules) {
-            let Some(value) = value else {
-                continue;
-            };
-            let refused = match rule {
-                CellRule::Unnamed => CellRefused::NoPart { part },
-                CellRule::Derived => CellRefused::Derived { part },
-                CellRule::Unjudged => CellRefused::NotJudged { part },
-                CellRule::Judged { largest, .. } if value > largest => CellRefused::DoesNotFit {
-                    part,
-                    value,
-                    max: largest,
-                },
-                CellRule::Judged { .. } => continue,
-            };
-            return Err(ReceiveError::Cell(refused));
-        }
-        Ok(given)
-    }
-
-    /// The value the bits `judged`, the field `expected_fields[entry]`, must hold: the
-    /// receiver's, with each part of the message cell `stated` gives in place of its own.
-    fn expected_value(&self, entry: usize, judged: &ExpectedBits, stated: [Option<u64>; 3]) -> u64 {
-        let mut value = judged.value;
-        for (rule, given) in self.cell_rules.into_iter().zip(stated) {
-            if let (
-                CellRule::Judged {
-                    entry: at,
-                    lsb,
-                    bits,
-                    ..
-                },
-                Some(given),
-            ) = (rule, given)
-            {
-                if at == entry {
-                    value = (value & !(bits << lsb)) | (given << lsb);
-                }
+        let mut stated = Expecting::MADE;
+        for ((part, value), at) in CELL_PARTS.into_iter().zip(given).zip(named) {
+            if let Some(value) = value {
+                let one = self.part_expecting(part, at, value)?;
+                stated = Expecting {
+                    entry: one.entry,
+                    clear: stated.clear | one.clear,
+                    value: stated.value | one.value,
+                };
             }
         }
-        value
+        Ok(stated)
+    }
+
+    /// What `value`, stated of the cell's `part` (its index `at` in the cell's field), puts in
+    /// place of the receiver's expected value.
+    #[inline(never)]
+    fn part_expecting(
+        &self,
+        part: &'static str,
+        at: Option<usize>,
+        value: u64,
+    ) -> Result<Expecting, CellRefused> {
+        let field = self.profile.cell().map(|cell| cell.field);
+        let rule = field
+            .and_then(|field| self.profile.fields().get(field))
+            .and_then(|field| field.parts.get(at?));
+        let (Some(field), Some(rule)) = (field, rule) else {
+            return Err(CellRefused::NoPart { part });
+        };
+        if rule.derive.is_some() {
+            return Err(CellRefused::Derived { part });
+        }
+        let clear = rule.max_value() << rule.lsb;
+        let entry = self
+            .expected_fields
+            .iter()
+            .position(|judged| judged.field == field && judged.mask & clear == clear);
+        let Some(entry) = entry else {
+            return Err(CellRefused::NotJudged { part });
+        };
+        let max = rule.largest();
+        if value > max {
+            return Err(CellRefused::DoesNotFit { part, value, max });
+        }
+        Ok(Expecting {
+            entry,
+            clear,
+            value: value << rule.lsb,
+        })
     }
 
     /// The `FAILED_*` bits of an opened frame, the parts of the message cell `stated` gives
     /// expected in place of the receiver's own.
-    fn integrity(&self, opened: &OpenedView<'_>, stated: [Option<u64>; 3]) -> u8 {
+    fn integrity(&self, opened: &OpenedView<'_>, stated: Expecting) -> u8 {
         let rules = self.profile.rules();
         let mut failed = 0;
         if !opened.crc_ok {
@@ -924,8 +905,12 @@ impl Receiver {
             .iter()
             .enumerate()
             .any(|(entry, judged)| {
-                opened.value(&self.profile, judged.field) & judged.mask
-                    != self.expected_value(entry, judged, stated)
+                let want = if entry == stated.entry {
+                    (judged.value & !stated.clear) | stated.value
+                } else {
+                    judged.value
+                };
+                opened.value(&self.profile, judged.field) & judged.mask != want
             })
         {
             failed |= FAILED_FIELD;
