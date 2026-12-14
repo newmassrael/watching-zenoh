@@ -56,7 +56,6 @@ use core::ptr::NonNull;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use wz_capi_port::{QueryRow, Refusal};
-use wz_session_core::byte_run::RunRef;
 use wz_session_core::keyexpr_canon::CanonKey;
 use wz_session_core::query_sink::{
     AnswerParts, ErrParts, QueryAnswer, QueryRef, ReplyError, ReplyMeta, ReplyOut,
@@ -647,15 +646,8 @@ impl QueryMarshal {
                 .as_ref()
                 .and_then(|encoding| encoding.view().schema)
                 .unwrap_or_default(),
-        ];
-        let [key, parameters, payload, attachment, schema] = lent;
-        let lent = [
-            RunRef::of(key),
-            RunRef::of(parameters),
-            RunRef::of(payload),
-            RunRef::of(attachment),
-            RunRef::of(schema),
-        ];
+        ]
+        .map(wz_session_core::byte_run::RunRef::of);
         let mut starts = [core::ptr::null::<u8>(); 5];
         let block =
             crate::bytes::Block::kept_parts(&lent, &mut starts).ok_or(crate::bytes::NoRoom)?;

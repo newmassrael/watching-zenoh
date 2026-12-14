@@ -625,15 +625,8 @@ impl SampleParts {
                 .and_then(|(_, schema)| schema)
                 .unwrap_or_default(),
             timestamp.map_or(&[][..], |(_, zid)| zid),
-        ];
-        let [key, payload, attachment, schema, zid] = lent;
-        let lent = [
-            RunRef::of(key),
-            RunRef::of(payload),
-            RunRef::of(attachment),
-            RunRef::of(schema),
-            RunRef::of(zid),
-        ];
+        ]
+        .map(RunRef::of);
         let mut starts = [core::ptr::null::<u8>(); 5];
         let block = Block::kept_parts(&lent, &mut starts).ok_or(NoRoom)?;
         let [key_at, copied_at, attachment_at, schema_at, zid_at] = starts;

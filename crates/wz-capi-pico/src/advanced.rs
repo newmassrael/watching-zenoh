@@ -3819,6 +3819,143 @@ mod tests {
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
 
+    /// A publisher whose cache's queryable is refused, on a session with no queryable left, answers
+    /// that queryable's own code and holds nothing: its place, its cache's chunks in the session's
+    /// memory and the bytes a program lent come back, and once a queryable is free the same
+    /// declaration stands. Turned red by a refusal that leaves the cache no queryable stands for,
+    /// or the keep parted for that queryable.
+    #[cfg(feature = "peer")]
+    #[test]
+    #[cfg(feature = "link-tcp")]
+    fn a_publisher_whose_cache_queryable_is_refused_gives_everything_back() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::history_storage::{zext_declare_advanced_publisher, ZEXT_HISTORY_EVICT_OLDEST};
+        use crate::object_slot::{Kind, Slot};
+        use crate::query::PlainQueryable;
+        use crate::session::{
+            listening_on_loopback, session_handle, z_session_drop, z_session_loan, z_session_move,
+            EngineHold,
+        };
+        use wz_session_core::link_restriction::LinkRestriction;
+
+        /// Answers no query.
+        unsafe fn answers_nothing(
+            _: *mut c_void,
+            _: &wz_session_core::query_sink::QueryRef<'_>,
+            _: wz_capi_port::QueryRow,
+        ) {
+        }
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned = unsafe { z_session_loan(&session) };
+        // SAFETY: as above.
+        let handle = unsafe { session_handle(loaned) }.expect("an open session has its handle");
+        let pico = PicoSession::of(handle);
+        let free = || {
+            let claimed: alloc::vec::Vec<Slot<u64>> = core::iter::from_fn(|| {
+                Slot::<u64>::take_entity(pico.engine, Kind::AdvancedPublisher)
+            })
+            .collect();
+            claimed.len()
+        };
+        let memory = EngineHold::as_ref(pico.engine)
+            .with_places((), crate::session_places::PicoPlaces::cache_memory)
+            .expect("the session keeps cache memory");
+        let (places, chunks) = (free(), memory.get().free());
+
+        // Every queryable the session has for a cache taken.
+        let mut fillers = alloc::vec::Vec::new();
+        let refusal = loop {
+            // SAFETY: the function reads no context and lets nothing go.
+            let sink = unsafe {
+                crate::callbacks::PicoQueryable::raw(answers_nothing, core::ptr::null_mut(), None)
+            };
+            match PlainQueryable::declare_cache(pico, "demo/filler", sink, LinkRestriction::Any) {
+                Ok(queryable) => fillers.push(queryable),
+                Err(code) => break code,
+            }
+            assert!(fillers.len() < 4096, "a session's queryables are bounded");
+        };
+
+        let plain = sequenced_options(ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE);
+        let mut cached = sequenced_options(ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE);
+        cached.cache.is_enabled = true;
+        let undeclare = |mut publisher: ze_owned_advanced_publisher_t| {
+            // SAFETY: the publisher is live and owned here, and given up by this call.
+            let code = unsafe {
+                ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher))
+            };
+            assert_eq!(code, Z_OK);
+        };
+        // CONTROL: only the cache's queryable has no room.
+        undeclare(declared_advanced_publisher(
+            loaned,
+            c"demo/adv/no_queryable",
+            &plain,
+        ));
+
+        // SAFETY: a view is plain data, and the text is a live C string.
+        let mut view: crate::abi::z_view_keyexpr_t = unsafe { core::mem::zeroed() };
+        // SAFETY: as above.
+        let viewed = unsafe {
+            crate::keyexpr::z_view_keyexpr_from_str(&mut view, c"demo/adv/no_queryable".as_ptr())
+        };
+        assert_eq!(viewed, Z_OK);
+        let mut publisher = ze_owned_advanced_publisher_t::null_value();
+        // SAFETY: every pointer is live.
+        let code = unsafe {
+            ze_declare_advanced_publisher(
+                loaned,
+                &mut publisher,
+                crate::keyexpr::z_view_keyexpr_loan(&view),
+                &cached,
+            )
+        };
+        assert_eq!(code, refusal, "the queryable's own code");
+        assert!(publisher.handle.is_null(), "nothing is handed back");
+        assert_eq!(memory.get().free(), chunks, "the cache's chunks came back");
+        assert_eq!(free(), places, "the place came back");
+
+        let released = AtomicUsize::new(0);
+        let mut words = vec![u64::MAX; 128];
+        let ext = lending_publisher(lent_storage(
+            &mut words,
+            ZEXT_HISTORY_EVICT_OLDEST,
+            &released,
+        ));
+        // SAFETY: every pointer is live.
+        let code = unsafe {
+            zext_declare_advanced_publisher(
+                loaned,
+                &mut publisher,
+                crate::keyexpr::z_view_keyexpr_loan(&view),
+                &cached,
+                &ext,
+            )
+        };
+        assert_eq!(code, refusal, "over lent bytes as well");
+        assert!(publisher.handle.is_null(), "nothing is handed back");
+        assert_eq!(released.load(Ordering::SeqCst), 1, "released once");
+        assert_eq!(free(), places, "the place came back");
+
+        fillers
+            .pop()
+            .expect("a session has a queryable for a cache")
+            .retract(pico.engine);
+        undeclare(declared_advanced_publisher(
+            loaned,
+            c"demo/adv/no_queryable",
+            &cached,
+        ));
+        for filler in fillers {
+            filler.retract(pico.engine);
+        }
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
     /// The history clock set on a session stamps its advanced publishers' samples: a fresh
     /// session's first sample takes the clock's time, ordered by the session's times, and the
     /// door gives the stamps back to the node clock when unset. Turned red by a door that sets
