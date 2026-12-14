@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A Windows wait with a deadline and a pause no longer round to the 15.6 ms tick: each thread holds one high-resolution waitable timer, a timed wait arms it to its deadline before it marks itself waiting, and a wake sets the waiter's timer due now, so no wake is lost. The tick-bound paths (the timed WaitOnAddress in milliseconds, Sleep, the per-call timer) are gone; only the untimed WaitOnAddress paired with WakeByAddress stays. The timers are kept when a session opens and a thread starts, so a wait itself does not fail. Residue ship +936: the timed waiter itself (run_made, wait, taken_with, keep_timed_waits, wake_timed).
+'''
+changes = '''
+crates/wz-host-sync/src/windows.rs: timed waiters, one timer per thread, wake by setting it due now, kept at open and thread start; sleep_us one out-of-line body; wz-capi-coop sleep_us calls it.
+'''
+verification = '''
+pc3-win: red 5d8fe95df8 FAIL, green e16712d010 PASS on the timed-wait tests; bfff1525c9 nine wz-host-sync tests pass, the two due-now wake tests among them. Merge cfbaff267d (with main bb1800dfc5): wz-capi-c session::coop_engine 79 pass, quic_dials_on_the_loopback_open_without_waiting_for_a_late_datagram among them (it failed at 16 to 28 ms dials before). 862aa11169 gives the host-sync Windows tests their system-layer clock row (the host's high-resolution timer is their subject). Size 247ddd70a7 against 20ed0441c0: nostd 0, pdef 0, api 0, ship +936.
+'''
+carry = '''
+none
+'''
