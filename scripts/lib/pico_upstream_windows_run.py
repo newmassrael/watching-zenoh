@@ -30,7 +30,8 @@ nothing. That directory plays on any Windows machine, whatever it names its adap
 of its own: a `--run` whose programs' arguments name it (`WZ_PICO_PROGRAMS="--prebuilt DIR --only ..."`)
 builds no package and nothing else, and is refused where the directory is not of this commit, of the
 width asked, of the pinned toolchain, or not whole. Several such runs, each of its own scenarios, play on
-one machine at once: each play holds ports and a multicast group of its own.
+one machine at once: each play holds ports and a multicast group of its own, from a range the caller may
+give them (`--ports`, `--groups`).
 
 The width and the programs come from the caller's environment, since a declared command takes no
 arguments: `WZ_PICO_ARCH` (`x64`, the default, or `x86`) and `WZ_PICO_PROGRAMS`, the arguments of
@@ -462,7 +463,7 @@ def selftest() -> int:
            == ["--package", zipped, "--zenohd", router, "--only", "x"])
     expect("a build of the programs takes their sets", build_arguments({"WZ_PICO_PROGRAMS": "--sets tests,c11"})
            == ["--sets", "tests,c11"] and build_arguments({}) == [])
-    for words in ("--only tests/c11/z_sub", "--prebuilt d", "--no-control"):
+    for words in ("--only tests/c11/z_sub", "--prebuilt d", "--no-control", "--ports 21000-21999"):
         try:
             build_arguments({"WZ_PICO_PROGRAMS": words})
             expect(f"a build of the programs refuses what is of a play ({words})", False)
@@ -526,6 +527,15 @@ def selftest() -> int:
            and len(read) == len(SIZE_PROFILES) + 1
            and all(declared[name]["artifacts"] == f'["{words[1]}/report"]' for name, words in asked)
            and len({words[1] for _, words in asked}) == len(asked), asked)
+    programs = {name: declared.get(name, {}) for name in ("pico-upstream-windows", "pico-upstream-windows-measure")}
+    # Red when a run that judges the library holds its machine alone, whose plays hold addresses of their own, or a
+    # time is read beside another run.
+    expect("runs of the programs share a machine, and a measurement holds one alone",
+           "alone" not in programs["pico-upstream-windows"] and "run" in programs["pico-upstream-windows"]
+           and programs["pico-upstream-windows-measure"].get("alone") == "true", programs)
+    given = ["--ports", "21000-21999", "--groups", "239.200.0.0/16"]
+    expect("a run hands the programs the ports and the groups its caller gives",
+           program_arguments({"WZ_PICO_PROGRAMS": " ".join(given)}, False) == given)
     # bx lands what a run leaves only where git does not look, and refuses the command before it starts.
     places = brought_back((ROOT / "bx.toml").read_text(encoding="utf-8"))
     rules = (ROOT / ".gitignore").read_text(encoding="utf-8")
