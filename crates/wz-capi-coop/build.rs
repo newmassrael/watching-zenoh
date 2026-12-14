@@ -723,23 +723,6 @@ fn main() {
     {
         println!("cargo:rustc-cfg=wz_state_planes");
     }
-    println!("cargo:rustc-check-cfg=cfg(wz_record_answers)");
-    if [
-        "CARGO_FEATURE_QUERYABLE",
-        "CARGO_FEATURE_INTEREST_ANSWER",
-        // A client's Interest is kept by the face's peer its actions read.
-        "CARGO_FEATURE_KEEPS_CLIENT_INTERESTS",
-        "CARGO_FEATURE_REMOTE_DECLARATION_WATCH",
-        "CARGO_FEATURE_DECLARATIONS_SYNCED_EVENT",
-        // The ingress rules read the face's peer off its actions.
-        "CARGO_FEATURE_INTERCEPTORS",
-        "CARGO_FEATURE_TRANSPORT_SHM",
-    ]
-    .into_iter()
-    .any(set)
-    {
-        println!("cargo:rustc-cfg=wz_record_answers");
-    }
 }
 
 /// The storage policy of the session's tables (`wz_session_core::bounded::Storage`), chosen by when

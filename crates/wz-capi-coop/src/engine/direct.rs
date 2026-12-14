@@ -235,6 +235,13 @@ pub(crate) trait RecordActions {
     #[cfg(any(feature = "interest-answer", feature = "keeps-client-interests"))]
     fn peer_is_client(&self) -> bool;
 
+    /// Note on the face's session what `record`, a Declare of its peer's, says of the end of the
+    /// peer's initial declarations (`SessionLinkActions::note_peer_final_in`), which the
+    /// `until-declarations-synced` values of `reliable-gap-reconnect` wait for before a jump of
+    /// the reliable channel is no longer a lost link. A group's members are judged by the group's
+    /// own rule, so a group's records note nothing.
+    fn note_peer_final(&self, record: InPlaceRecord<'_, '_>);
+
     /// The peer the face's records come from, as a declaration watch hears it.
     #[cfg(any(
         feature = "remote-declaration-watch",
@@ -271,6 +278,11 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActio
     #[cfg(any(feature = "interest-answer", feature = "keeps-client-interests"))]
     fn peer_is_client(&self) -> bool {
         self.peer_whatami_wire() == Some(wz_session_core::WhatAmI::Client.to_wire())
+    }
+
+    #[inline(always)]
+    fn note_peer_final(&self, record: InPlaceRecord<'_, '_>) {
+        self.note_peer_final_in(record);
     }
 
     #[cfg(any(
@@ -331,6 +343,13 @@ where
         match self {
             FaceSink::Link(link) => link.peer_is_client(),
             FaceSink::Group(_) => false,
+        }
+    }
+
+    #[inline(always)]
+    fn note_peer_final(&self, record: InPlaceRecord<'_, '_>) {
+        if let FaceSink::Link(link) = self {
+            link.note_peer_final(record);
         }
     }
 
@@ -479,12 +498,8 @@ impl<A, Abi: EngineCallbacks> FaceRecords<A, Abi> {
             #[cfg(feature = "interest-answer")]
             owed_answer,
         } = self;
-        // A build that answers no record lends no answer, and reads the face's actions for none.
-        #[cfg(not(wz_record_answers))]
-        let _ = (answer, actions);
         RecordsLent {
             face: *face,
-            #[cfg(wz_record_answers)]
             answer: answer(actions),
             #[cfg(feature = "queryable")]
             plane,
@@ -511,7 +526,6 @@ impl<A, Abi: EngineCallbacks> FaceRecords<A, Abi> {
 /// step.
 pub(super) struct RecordsLent<'a, X, Abi: EngineCallbacks> {
     pub(super) face: HeldFace,
-    #[cfg(wz_record_answers)]
     pub(super) answer: X,
     #[cfg(feature = "queryable")]
     pub(super) plane: &'a PlacedRef<QueryPlane<Abi>>,
@@ -1421,6 +1435,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     // Inlined in each kind's hand, where the matches on `kind` leave its arm alone.
     #[inline(always)]
     fn on_record(&mut self, kind: RecordKind, record: &InPlaceRecord<'_, '_>) -> AfterRecord {
+        // The end of the peer's initial declarations is noted on its link's session before the
+        // Declare is dispatched: the gate of the link's next frame reads it. A build that reacts
+        // to no gap reads nothing of it.
+        if wz_session_core::sn::GAPS_ARE_REACTED_TO && kind == RecordKind::Declare {
+            self.records.answer.note_peer_final(*record);
+        }
         match kind {
             // A mesh's topology is the routing host's, which reads it beside the session; a build
             // that gossips reads it under the session's lock below.
