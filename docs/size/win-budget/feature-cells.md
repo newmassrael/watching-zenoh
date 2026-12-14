@@ -686,8 +686,12 @@ the table's 9,000 after R5: it is the budget's own allowance (`arch-win-ext.md` 
 machine's decisions are read from the table's methods before R5 is written; R1 to R4 and R6 are
 read alone first (expected about 62 KB taken), so the margin is known before R5.
 
-Order: R3 (self-contained, `wz-session-core`), R1 with R2 (`wz-runtime-coop`, `wz-capi-coop`,
-`wz-capi-pico`), R4, R6, then R5. Behaviour held by the app transport's door tests
+Order: R3 (self-contained, `wz-session-core`), the program's sockets placed as the host stack's
+own so the drivers are built once (R1's first half), R2, R4, R6, then R5. R1's second half, the
+program's links one kind inside `IpLinks` with no `EitherLinks`, is measured again after R2: a
+session over the program's transport alone builds no host stack today (no socket, no TLS material
+read), which one kind inside `IpLinks` would make it build, against a glue of about 4 to 6 KB,
+3.3 KB of it the waits R2 takes. Behaviour held by the app transport's door tests
 (`wz-capi-pico` `app_transport_doors`), `wz-runtime-coop`'s app link tests, the table's tests and
 the formal model's traces (`docs/formal/app-transport`).
 
