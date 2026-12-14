@@ -1435,19 +1435,17 @@ fn inflate_datagram<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Eve
     engine: &mut SessionEngine<R, T>,
     on_event: &mut F,
 ) -> Result<Option<alloc::vec::Vec<u8>>, DatagramPath> {
-    use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     if !actions.compresses_batches() {
         return Ok(None);
     }
     match crate::compression::decompress_batch(datagram, actions.negotiated_batch_mtu()) {
         Some(batch) => Ok(Some(batch)),
         None => {
-            step_session(engine, E::FramingError);
-            on_event.event(crate::driver_loop::IterationEvent::Poll(
-                &DriverLoopOutcome::ParseError(
-                    crate::parse_error::InboundParseError::CompressionFailed,
-                ),
-            ));
+            end_unread(
+                engine,
+                crate::parse_error::InboundParseError::CompressionFailed,
+                on_event,
+            );
             Err(DatagramPath::Inflated)
         }
     }
@@ -1529,7 +1527,8 @@ fn dispatch_unit<
     stage: &mut G,
     on_event: &mut F,
 ) -> UnitRead {
-    match read_unit(unit, actions) {
+    // Every arm but the two that read the unit as one message answers for itself.
+    let (path, read) = match read_unit(unit, actions) {
         Unit::Frame(head, payload_at) => {
             let (priority, reliable) = (head.priority(), head.reliable);
             let (dropped, used, stopped) = frame_in_place(
@@ -1544,7 +1543,7 @@ fn dispatch_unit<
             if dropped {
                 stage.frame_dropped(actions, priority, reliable);
             }
-            (DatagramPath::InPlace, used, stopped)
+            return (DatagramPath::InPlace, used, stopped);
         }
         #[cfg(feature = "reassembly")]
         Unit::Fragment(head, payload_at) => {
@@ -1554,25 +1553,20 @@ fn dispatch_unit<
                 payload_at,
                 step,
             };
-            stage.take_fragment(fragment, actions, engine, on_event)
+            return stage.take_fragment(fragment, actions, engine, on_event);
         }
         #[cfg(feature = "transport-lowlatency")]
-        Unit::Lean => (
-            lean_in_place(unit, actions, engine, step.received_ms, on_event),
-            unit.len(),
-            false,
-        ),
-        Unit::Control => (
-            DatagramPath::Control,
-            control_unit(unit, ControlRead::Message, actions, engine, on_event),
-            false,
-        ),
-        Unit::Refused(refused, error) => (
-            DatagramPath::Refused(refused),
-            control_unit(unit, ControlRead::Refused(error), actions, engine, on_event),
-            false,
-        ),
-    }
+        Unit::Lean => {
+            let path = lean_in_place(unit, actions, engine, step.received_ms, on_event);
+            return (path, unit.len(), false);
+        }
+        Unit::Control => (DatagramPath::Control, ControlRead::Message),
+        Unit::Refused(refused, error) => {
+            (DatagramPath::Refused(refused), ControlRead::Refused(error))
+        }
+    };
+    let used = control_unit(unit, read, actions, engine, on_event);
+    (path, used, false)
 }
 
 /// An admissible `Fragment` at the front of a unit, as its receive's stage takes it
@@ -2045,7 +2039,6 @@ fn lean_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventS
     received_ms: u64,
     on_event: &mut F,
 ) -> DatagramPath {
-    use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     let carrier = RecordCarrier {
         reliable: true,
         sn: 0,
@@ -2078,14 +2071,28 @@ fn lean_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventS
             #[cfg(any(feature = "transport-stats", feature = "resource-snapshot"))]
             note_rx_transport_message(actions);
         }
-        Err(parse_err) => {
-            step_session(engine, E::FramingError);
-            on_event.event(crate::driver_loop::IterationEvent::Poll(
-                &DriverLoopOutcome::ParseError(parse_err),
-            ));
-        }
+        Err(parse_err) => end_unread(engine, parse_err, on_event),
     }
     DatagramPath::LowLatencyInPlace
+}
+
+/// The records of a batch do not decode: the session takes `framing.error`, as both reference
+/// implementations end a batch they cannot read, then `on_event` is told why.
+#[cfg(feature = "codec-frame")]
+#[cold]
+#[inline(never)]
+fn end_unread<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSink + ?Sized>(
+    engine: &mut SessionEngine<R, T>,
+    parse_err: crate::parse_error::InboundParseError,
+    on_event: &mut F,
+) {
+    step_session(
+        engine,
+        crate::session_fsm_unicast::SessionFsmUnicastEvent::FramingError,
+    );
+    on_event.event(crate::driver_loop::IterationEvent::Poll(
+        &DriverLoopOutcome::ParseError(parse_err),
+    ));
 }
 
 /// How many bytes of a `Frame`'s `payload` its records take: all of it, or the bytes before the
@@ -2094,7 +2101,11 @@ fn lean_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventS
 /// none, so a receive reads records with one reader whether it lends them or not. A walk that
 /// fails cannot say where the records end, and answers all of it, as a frame whose records do not
 /// decode is read no further.
+// Out of line: no Frame of the traffic is dropped, and the walk it makes is as large as the one that
+// reads a Frame.
 #[cfg(feature = "codec-frame")]
+#[cold]
+#[inline(never)]
 fn pass_over_records<F: crate::driver_loop::EventSink + ?Sized>(
     rules: crate::ext_admit::ChainRules,
     payload: &[u8],
@@ -2136,8 +2147,6 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
     engine: &mut SessionEngine<R, T>,
     on_event: &mut F,
 ) -> (bool, usize, bool) {
-    use crate::driver_loop::IterationEvent;
-    use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     let FrameRead {
         records_at,
         resumed,
@@ -2211,10 +2220,7 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
         // step reads from.
         Ok((read, stopped)) => (false, records_at.saturating_add(read), stopped),
         Err(parse_err) => {
-            step_session(engine, E::FramingError);
-            on_event.event(IterationEvent::Poll(&DriverLoopOutcome::ParseError(
-                parse_err,
-            )));
+            end_unread(engine, parse_err, on_event);
             (false, unit.len(), false)
         }
     }
