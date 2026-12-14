@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Land the backed-up batch design (docs/design/backed-up-batch.md): a stream link that owes bytes holds the next batch open, the send low-water derived from the negotiated batch frame, with no new setting.
+'''
+changes = '''
+- docs/design/backed-up-batch.md: the design, its measured base, and the coordinator's four decisions
+'''
+verification = '''
+Documentation only; static gates ran by the lane worker. The design's measurement (two trees on one host) runs again in the reverse order before code.
+'''
+carry = '''
+Code waits for the put-rest item to land; the two-tree reverse pair is being measured.
+'''
