@@ -1064,47 +1064,6 @@ fn a_faces_keep_alive_runs_no_bookkeeping() {
     );
 }
 
-/// A quiet read leaves at its pump's keep-alive, however long the session's wait bound: a listener
-/// whose lease is short and whose wait bound is long keeps its one client's link up across eight
-/// KeepAlives while nothing but keep-alives crosses it. CONTROL: the face was found quiet, and
-/// the listener waited in quiet reads meanwhile. Turned red by a quiet read whose deadline
-/// leaves out the pump's due (`Session::timers_due_us`, or the run's own after each step),
-/// which would wait past the lease the client holds the listener to, and so lose the link before
-/// the KeepAlives are sent.
-// The seat's quiet read of an established face, which no read makes where the team's threads
-// own the faces (`owners`).
-#[cfg(not(wz_owners))]
-#[test]
-fn a_quiet_read_sends_the_keep_alive_on_time() {
-    let (listener, endpoint) = listening(|config| {
-        config.idle_wait_ms = 10_000;
-        config.lease_ms = 1_000;
-    });
-    let peer = client(&endpoint, 0xc1);
-    until("the client's face", || {
-        listener.faces_up() == 1 && peer.faces_up() == 1
-    });
-    until("CONTROL: the face found quiet", || {
-        listener.quiet_faces() == 1
-    });
-    let (sent, quiet) = (
-        keep_alives(&listener),
-        listener.takes.quiet_waits_begun.load(Ordering::SeqCst),
-    );
-    until("eight KeepAlives, or a face lost", || {
-        keep_alives(&listener) >= sent + 8 || listener.faces_up() != 1 || peer.faces_up() != 1
-    });
-    assert_eq!(
-        (listener.faces_up(), peer.faces_up()),
-        (1, 1),
-        "the link went while the listener read it quietly"
-    );
-    assert!(
-        listener.takes.quiet_waits_begun.load(Ordering::SeqCst) > quiet,
-        "CONTROL: the listener read quietly between the KeepAlives"
-    );
-}
-
 /// A client that puts back to back for three of its leases, each put a hold of its session and
 /// the puts batched in windows of a millisecond as a throughput loop batches them, keeps its link
 /// to the listener, and every put that answered success is heard there; none fails under congestion

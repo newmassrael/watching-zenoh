@@ -2629,6 +2629,77 @@ fn read_until_quiet(listener: &IpEngine) {
     }
 }
 
+/// A quiet read leaves at its pump's keep-alive, however long the session's wait bound: a listener
+/// whose lease is short and whose wait bound is long, read as its read task reads it, keeps its one
+/// client's link up across eight KeepAlives while nothing but keep-alives crosses it. CONTROL: the
+/// face was found quiet, and the listener waited in quiet reads meanwhile. Turned red by a quiet
+/// read whose deadline leaves out the pump's due (`Session::timers_due_us`, or the run's own after
+/// each step), which would wait past the lease the client holds the listener to, and so lose the
+/// link before the KeepAlives are sent. Run under each seed of `SEEDS`, the client handed to the
+/// world and every wait at rest spending its bound of the world's clock, so the lease is read on
+/// that clock and no schedule of the host's threads stretches a wait past it.
+// The seat's quiet read of an established face, which no read makes where the team's threads
+// own the faces (`owners`).
+#[cfg(not(wz_owners))]
+#[test]
+fn a_quiet_read_sends_the_keep_alive_on_time() {
+    /// The world's clock eight KeepAlives of a lease of a second take, twice over.
+    const MOST_US: u64 = 4_000_000;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_reader(&sim, |config| {
+            config.idle_wait_ms = 10_000;
+            config.lease_ms = 1_000;
+        });
+        let client = arrived(&sim, &listener, 1, || {
+            sim.open_ip_on(
+                host(3),
+                CoopConfig {
+                    endpoints: vec![endpoint.clone()],
+                    zid: config_zid(0xc1),
+                    ..client_config()
+                },
+            )
+        });
+        let _handed = sim.hand(client.clone());
+        sim.spend_idle_waits();
+        read_until_quiet(&listener);
+        let keep_alives = |session: &IpEngine| session.takes.keep_alives.load(Ordering::SeqCst);
+        let quiet = listener.takes.quiet_waits_begun.load(Ordering::SeqCst);
+        let (sent, clock) = (keep_alives(&listener), sim.clock());
+        let began_us = clock.now_us();
+        let (watched, peer, stopping) = (listener.clone(), client.clone(), listener.clone());
+        // The read task's read runs on while a keep-alive falls due before its wait bound, so the
+        // run is ended from inside a wait once the KeepAlives are sent, a face went, or the clock
+        // passed what eight take.
+        sim.beside_idle_wait(
+            move || {
+                keep_alives(&watched) >= sent + 8
+                    || watched.faces_up() != 1
+                    || peer.faces_up() != 1
+                    || clock.now_us() - began_us > MOST_US
+            },
+            move || {
+                stopping.end_reader_run();
+            },
+        );
+        listener.read_as_task().expect("the session is open");
+        assert_eq!(
+            (listener.faces_up(), client.faces_up()),
+            (1, 1),
+            "the link went while the listener read it quietly"
+        );
+        assert!(
+            keep_alives(&listener) >= sent + 8,
+            "eight KeepAlives within {MOST_US} us of the world's clock"
+        );
+        assert!(
+            listener.takes.quiet_waits_begun.load(Ordering::SeqCst) > quiet,
+            "CONTROL: the listener read quietly between the KeepAlives"
+        );
+    });
+}
+
 /// When, on the world's clock, a get was answered and when its callback was let go of, each read
 /// at the first wait at rest after it (`watch_the_get`).
 #[derive(Clone, Default)]
