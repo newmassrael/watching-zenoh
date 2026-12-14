@@ -17846,8 +17846,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         held();
     }
 
-    /// Run `held` while holding the session as a read working out its wait holds it.
-    #[cfg(all(feature = "push", all(test, feature = "std", feature = "threads")))]
+    /// Run `held` while holding the session as a read working out its wait holds it, which a
+    /// droppable publish that tries the session's lock finds (`Self::live_to_publish`).
+    #[cfg(all(
+        feature = "push",
+        all(test, feature = "std", feature = "threads"),
+        not(wz_send_lock)
+    ))]
     pub(crate) fn holding_as_a_read_wait(&self, held: impl FnOnce()) {
         let _core = self.live();
         let _waiting = SendingOn::enter(&self.sending_on, Holder::Waiting);

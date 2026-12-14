@@ -3130,18 +3130,14 @@ mod stalled_link {
             let (from, held_back) = (passes(), put());
             next_pass_or_end(&publisher, &held_back, from, bound);
             let passed_over = passes() > from;
-            // Passed over, it has yet to stand in the line, and one that stands once the send
-            // ahead has gone serves its own generation, with the sleeper stood in it below.
-            while !held_back.is_finished()
-                && counted_line(&publisher) != (1, 1)
-                && std::time::Instant::now() < bound
-            {
-                std::thread::yield_now();
-            }
-            let asleep = publisher.waits_in_line(0);
             drop(ahead);
             assert_eq!(held_back.join().expect("it ends"), Ok(0));
             assert!(passed_over, "CONTROL: passed over for the send ahead");
+            // The line stands as its sends leave it, no send of another thread's in it: one that
+            // looks at the link in the generation whose turn came has it served.
+            let ahead = publisher.waits_in_line(0);
+            let asleep = publisher.waits_in_line(0);
+            drop(ahead);
             let (from, later) = (passes(), put());
             next_pass_or_end(&publisher, &later, from, bound);
             let passed_over = passes() > from;
