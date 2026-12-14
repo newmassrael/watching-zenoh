@@ -42,7 +42,12 @@ of its own, from a range the caller may give them (`--ports`, `--groups`).
 The width and the programs come from the caller's environment, since a declared command takes no
 arguments: `WZ_PICO_ARCH` (`x64`, the default, or `x86`) and `WZ_PICO_PROGRAMS`, the arguments of
 `pico_upstream_programs.py` after the package and the router, split as a shell splits words
-(`--only c11/z_sub`); the run names the package and the router itself, so those two are refused there. What they
+(`--only c11/z_sub`); the run names the package and the router itself, so those two are refused there.
+`WZ_PICO_PROFILE_FILE` has a run that builds the release package (`--run`, `--build-into`, `--run-split`) build
+it of a profile kept outside this tree in place of `host-peer-ext-admin`: the place
+`python3 scripts/lib/profile_input.py --carry PATH` printed, whose file bx sends as the declared input
+`profile-file`, so the package a repository that ships it builds is judged by its regression test here. A run
+that builds no package of it (a size, a fuzzed library, a play of programs built before) refuses it. What they
 get wrong that needs no library to tell (a scenario of no such name, ports, groups) is refused before anything is
 installed or built (`pico_upstream_programs.py --check-arguments`).
 
@@ -140,6 +145,9 @@ NIGHTLY_PINS = ROOT / "crates" / "wz-fuzz" / "rust-toolchain.toml"
 NIGHTLY_RE = re.compile(r'^channel = "(nightly-[0-9]+-[0-9]+-[0-9]+)"', re.MULTILINE)
 #: What a caller asks a fuzzed run by; bx.toml's `[env] pass` hands both to the machine.
 FUZZ_PROFILE, FUZZ_SECONDS = "WZ_FUZZ_PROFILE", "WZ_FUZZ_SECONDS"
+#: The profile kept outside this tree a run that builds the release package builds it of, in place of
+#: `PROFILE`: the place `profile_input.py --carry` printed, whose file bx sends as the input `profile-file`.
+PROFILE_FILE = "WZ_PICO_PROFILE_FILE"
 ZENOHD_VERSION_RE = re.compile(r'^ZENOHD_VERSION="\$\{ZENOHD_VERSION:-([0-9]+\.[0-9]+\.[0-9]+)\}"', re.MULTILINE)
 
 
@@ -296,12 +304,44 @@ def build_environment(out: pathlib.Path, sizes: bool, builds: bool = True) -> tu
     return python, env
 
 
-def built_package(python: pathlib.Path, env: dict, directory: pathlib.Path, profile: str, arch: str,
+def package_profile(env: dict, root: pathlib.Path = ROOT) -> tuple[str, str]:
+    """The option of `pico_windows_package.py --build` and its value that name the profile a run that builds
+    the release package builds it of: `PROFILE` where the caller names no file (`PROFILE_FILE`), and
+    otherwise that file, which is one `profile_input.py --carry` put in this checkout
+    (`profile-input/<ID>.conf`, the place bx sends it to) and a profile kept outside this tree
+    (`profile_input.given`)."""
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+    import profile_input
+
+    place = env.get(PROFILE_FILE, "")
+    if not place:
+        return profile_input.REGISTERED, PROFILE
+    parts = pathlib.PurePosixPath(place).parts
+    if len(parts) != 2 or parts[0] != profile_input.CARRIED_DIR:
+        raise Refusal(f"{PROFILE_FILE} names the place `profile_input.py --carry` printed "
+                      f"({profile_input.CARRIED_DIR}/<ID>.conf), not '{place}'")
+    try:
+        profile = profile_input.given(profile_input.FILE, str(root / place))
+    except profile_input.Refusal as err:
+        raise Refusal(f"{PROFILE_FILE}: {err}") from err
+    return profile_input.FILE, str(profile.path)
+
+
+def no_profile_file(env: dict, mode: str) -> None:
+    """Refuse a profile file (`PROFILE_FILE`) where the run of `mode` builds no package of it: a size row and a
+    fuzzed library are a registered profile's, and a play plays the programs an earlier run built."""
+    if env.get(PROFILE_FILE):
+        raise Refusal(f"{PROFILE_FILE} names a profile file, and {mode} builds no package of it: "
+                      "the profile is the one --profile, WZ_FUZZ_PROFILE or the run that built the programs named")
+
+
+def built_package(python: pathlib.Path, env: dict, directory: pathlib.Path, profile: tuple[str, str], arch: str,
                   form: str = "single") -> pathlib.Path:
-    """The package of `profile` for `arch` in `form`, built in `directory`, which then holds nothing else."""
-    if call([python, LIB / "pico_windows_package.py", "--build", emptied(directory), "--profile", profile, "--arch", arch,
+    """The package of `profile` (`package_profile`'s option and value) for `arch` in `form`, built in
+    `directory`, which then holds nothing else."""
+    if call([python, LIB / "pico_windows_package.py", "--build", emptied(directory), *profile, "--arch", arch,
              "--form", form, *LICENSING], env) != 0:
-        raise Refusal(f"the package of {profile} did not build")
+        raise Refusal(f"the package of {profile[1]} did not build")
     said = subprocess.run([str(a) for a in source_command(False)], cwd=ROOT, env=env, stdout=subprocess.PIPE,
                           text=True, encoding="utf-8").stdout
     return package_zip(directory, arch, commit_of(said), form)
@@ -340,6 +380,7 @@ def toolchain_linker(sysroot: str, version: str) -> pathlib.Path:
 def run_size(out: pathlib.Path, profile: str, features: bool) -> int:
     """`--run-size` of the release profile `profile`, or with `features` `--run-size-features`."""
     arch = arch_of(os.environ)
+    no_profile_file(os.environ, "--run-size-features" if features else "--run-size")
     if os.environ.get("WZ_PICO_PROGRAMS"):
         raise Refusal("WZ_PICO_PROGRAMS names programs, and a reading of sizes runs none")
     if sys.platform != "win32":
@@ -355,7 +396,7 @@ def run_size(out: pathlib.Path, profile: str, features: bool) -> int:
     if not linker.is_file():
         raise Refusal(f"the Rust toolchain ships no {linker}")
     report_into(report, env)
-    built = built_package(python, env, out / "package", profile, arch)
+    built = built_package(python, env, out / "package", ("--profile", profile), arch)
     *make, grade = size_steps(python, built, emptied(out / "size"), linker, features)
     if any(call(argv, env) != 0 for argv in make):
         said = "no reading was made"
@@ -368,8 +409,9 @@ def run_size(out: pathlib.Path, profile: str, features: bool) -> int:
 
 
 def tested_package(python: pathlib.Path, env: dict, out: pathlib.Path, arch: str, form: str = "single") -> pathlib.Path:
-    """The release package of `arch` in `form`, built in `out` and passed by its regression test."""
-    built = built_package(python, env, out / "package", PROFILE, arch, form)
+    """The release package of `arch` in `form`, of the profile its caller names (`package_profile`), built in
+    `out` and passed by its regression test."""
+    built = built_package(python, env, out / "package", package_profile(env), arch, form)
     if call([python, LIB / "pico_windows_package.py", "--test", built], env) != 0:
         raise Refusal("the package failed its regression test, so its DLL is not one a release ships")
     return built
@@ -417,6 +459,7 @@ def run(out: pathlib.Path, measure: bool, built_in: pathlib.Path | None = None) 
     if built_in is not None:
         if plays_prebuilt(programs):
             raise Refusal(f"WZ_PICO_PROGRAMS names {PREBUILT}, and the run plays the programs --built names")
+        no_profile_file(os.environ, "--built")
         if not programs_bundle(built_in, arch).is_file():
             raise Refusal(f"no programs of {arch} at {programs_bundle(built_in, arch)}: "
                           "`bx --command pico-upstream-windows-programs` makes them and brings them back")
@@ -466,6 +509,7 @@ def fuzz_command(python: pathlib.Path, profile: str, seconds: int, report: pathl
 def run_fuzz(out: pathlib.Path) -> int:
     """`--run-fuzz`: the fuzzer's own status, 0 only where it passed."""
     profile, seconds = fuzz_asked(os.environ)
+    no_profile_file(os.environ, "--run-fuzz")
     if sys.platform != "win32":
         raise Refusal("the run builds a Windows DLL and fuzzes it: a Windows host makes it")
     nightly = nightly_home(NIGHTLY_PINS.read_text(encoding="utf-8"), pathlib.Path.home()) / "bin"
@@ -814,6 +858,53 @@ def selftest() -> int:
     expect("bx.toml declares the split form's package on Windows and brings the package and its report back",
            split.get("platform") == "windows" and words[2:4] == ["scripts/lib/pico_upstream_windows_run.py", "--run-split"]
            and split.get("artifacts") == f'["{words[4]}/package", "{words[4]}/report"]', split)
+    import profile_input
+
+    # Red when a run that builds the release package builds another profile than the first release one
+    # where its caller names no file, or builds of a file that is not the one bx sent.
+    expect("a run its caller names no profile file builds the first release profile",
+           package_profile({}) == (profile_input.REGISTERED, PROFILE), package_profile({}))
+    with tempfile.TemporaryDirectory() as scratch:
+        root = pathlib.Path(scratch)
+        (root / profile_input.CARRIED_DIR).mkdir()
+        (root / profile_input.CARRIED_DIR / "kept-multi.conf").write_text("CONFIG_WZ_ROLE_PEER=y\n", encoding="utf-8")
+        (root / profile_input.CARRIED_DIR / "kept-multi.txt").write_text("", encoding="utf-8")
+        (root / profile_input.CARRIED_DIR / f"{PROFILE}.conf").write_text("", encoding="utf-8")
+        carried = f"{profile_input.CARRIED_DIR}/kept-multi.conf"
+        expect("a run builds the profile file its caller carried into this checkout",
+               package_profile({PROFILE_FILE: carried}, root)
+               == (profile_input.FILE, str(root / carried)), package_profile({PROFILE_FILE: carried}, root))
+        for place in (str(root / carried), f"../{carried}", f"{profile_input.CARRIED_DIR}/x/kept-multi.conf",
+                      "configs/profiles/kept-multi.conf", f"{profile_input.CARRIED_DIR}/kept-multi.txt",
+                      f"{profile_input.CARRIED_DIR}/absent.conf", f"{profile_input.CARRIED_DIR}/{PROFILE}.conf",
+                      profile_input.CARRIED_DIR):
+            try:
+                package_profile({PROFILE_FILE: place}, root)
+                expect(f"a profile file at '{place}' is refused", False)
+            except Refusal as err:
+                expect(f"a profile file at '{place}' is refused", PROFILE_FILE in str(err), err)
+    for mode in ("--run-size", "--run-fuzz", "--built"):
+        try:
+            no_profile_file({PROFILE_FILE: "profile-input/kept-multi.conf"}, mode)
+            expect(f"{mode}, which builds no package of the caller's profile, refuses a profile file", False)
+        except Refusal as err:
+            expect(f"{mode}, which builds no package of the caller's profile, refuses a profile file",
+                   PROFILE_FILE in str(err) and mode in str(err), err)
+        try:
+            no_profile_file({PROFILE_FILE: ""}, mode)
+            expect(f"{mode} named no profile file goes on", True)
+        except Refusal as err:
+            expect(f"{mode} named no profile file goes on", False, err)
+    # Red when bx keeps the name of the file from the run, or does not send the file to a run that builds of it.
+    expect("bx.toml gives the run the profile file its caller names",
+           passed is not None and f'"{PROFILE_FILE}"' in passed.group(1).split(", "), passed and passed.group(1))
+    building = {name: command for name, command in declared.items()
+                if re.search(r"pico_upstream_windows_run\.py --(build-into|run-split|run) ", command.get("run", ""))
+                and "--built" not in command.get("run", "")}
+    expect("each command that builds the release package takes the profile file bx sends it",
+           set(building) == {"pico-upstream-windows", "pico-upstream-windows-programs", "pico-split-windows"}
+           and all(command.get("untracked_inputs") == f'["{profile_input.CARRIED_INPUT}"]'
+                   for command in building.values()), {n: c.get("untracked_inputs") for n, c in building.items()})
     print(f"  pico-upstream-windows selftest: {ok}/{ok + bad} arm(s) pass")
     return 0 if bad == 0 else 1
 
