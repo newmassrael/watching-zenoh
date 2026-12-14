@@ -975,6 +975,9 @@ mod tests {
                 .select_retraction_naming(own_or_build(original, RetractionNaming::STATED))
                 .expect("inside the domain");
             build
+                .select_entity_key_declaration(own_or_build(original, EntityKeyDeclaration::STATED))
+                .expect("inside the domain");
+            build
                 .select_link_refusal(own_or_build(original, LinkRefusal::STATED))
                 .expect("inside the domain");
             build
@@ -1034,6 +1037,7 @@ mod tests {
                     "redeclared-key-announce",
                     "reply-err-key",
                     "retraction-naming",
+                    "entity-key-declaration",
                     "link-refusal",
                     "establishment-failure",
                     "multicast-link-requires-iface",
@@ -1114,6 +1118,13 @@ mod tests {
                 assert_eq!(
                     SessionPolicy::of_original(pico).retraction_naming(),
                     RetractionNaming::Declared
+                );
+            }
+            if !EntityKeyDeclaration::STATED && !EntityKeyDeclaration::own_allowance_stated(pico) {
+                assert!(EntityKeyDeclaration::DOMAIN.contains(EntityKeyDeclaration::ZenohPico));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).entity_key_declaration(),
+                    EntityKeyDeclaration::ZenohPico
                 );
             }
             if !LinkRefusal::STATED && !LinkRefusal::own_allowance_stated(pico) {

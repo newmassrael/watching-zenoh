@@ -13935,6 +13935,68 @@ fn a_stated_naming_is_cut_measured_and_named_once() {
     assert_eq!(given.own, OwnKey::Given { retraction: None });
 }
 
+/// An entity that declares nothing of its key cuts it before its first byte: the step names the
+/// empty declaration, which declares nothing, and the rest is the whole key, a declaration the
+/// caller holds of the whole key not taken for the cut. Turned red by a cut of `Nothing` that
+/// covers any of the key (`OwnPrefix::split`).
+#[test]
+fn an_entity_that_declares_nothing_names_its_whole_key_past_an_empty_cut() {
+    use crate::limit_binding::Quota;
+    use crate::session_tables::own_key::{HeldDeclaration, OwnCut, OwnPrefix};
+    assert_eq!(OwnPrefix::Nothing.split("demo/a/**"), ("", "demo/a/**"));
+    let whole = HeldDeclaration {
+        declaration: KeyexprRef::by_id(7),
+        prefix_len: "demo/a".len(),
+    };
+    for held in [None, Some(whole)] {
+        assert_eq!(
+            OwnCut::of(Quota::UNBOUNDED, "demo/a", OwnPrefix::Nothing, held),
+            Ok(OwnCut {
+                prefix: "",
+                rest: "demo/a",
+                named: Some(KeyexprRef::by_id(0)),
+            }),
+            "held {held:?}"
+        );
+    }
+}
+
+/// Each value of `entity-key-declaration` gives each kind the rule its library declares that
+/// kind's key by: upstream's announces a subscriber and a queryable on their own non-wild prefix
+/// and a token and a liveliness subscriber's Interest on the caller's key with no declaration of
+/// their own; zenoh-pico's announces a subscriber on the caller's key and declares the whole key of
+/// a token and of a liveliness subscriber. Turned red by any one rule written as another's
+/// (`EntityKeyDeclaration::rule`).
+#[test]
+fn each_value_of_entity_key_declaration_gives_each_kind_its_librarys_rule() {
+    use crate::policy::EntityKeyDeclaration::{Zenoh, ZenohPico};
+    use crate::session_tables::own_key::KeyedKind::{
+        LivelinessSubscriber, Queryable, Subscriber, Token,
+    };
+    use crate::session_tables::own_key::{OwnKeyRule, OwnPrefix};
+    let rule = |own, on_callers_key| OwnKeyRule {
+        own,
+        on_callers_key,
+    };
+    let cases = [
+        (Zenoh, Subscriber, rule(OwnPrefix::NonWild, false)),
+        (Zenoh, Queryable, rule(OwnPrefix::NonWild, false)),
+        (Zenoh, Token, rule(OwnPrefix::Nothing, true)),
+        (Zenoh, LivelinessSubscriber, rule(OwnPrefix::Nothing, true)),
+        (ZenohPico, Subscriber, rule(OwnPrefix::NonWild, true)),
+        (ZenohPico, Queryable, rule(OwnPrefix::NonWild, false)),
+        (ZenohPico, Token, rule(OwnPrefix::Whole, false)),
+        (
+            ZenohPico,
+            LivelinessSubscriber,
+            rule(OwnPrefix::Whole, false),
+        ),
+    ];
+    for (value, kind, want) in cases {
+        assert_eq!(value.rule(kind), want, "{value:?} {kind:?}");
+    }
+}
+
 /// A naming declares its key only where the step names no declaration of it already: not one the
 /// caller declared itself, nor one a declaration covers already. Turned red by a refusal before the
 /// row read at the key for a key it does not declare (`KeyNaming::declares_key`).

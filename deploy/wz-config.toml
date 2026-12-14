@@ -11271,6 +11271,42 @@ which no session or document chooses.
 zenoh-pico = "declared"
 
 [[policy]]
+id = "entity-key-declaration"
+kind = "choice"
+kconfig = "WZ_POLICY_ENTITY_KEY_DECLARATION"
+choices = ["zenoh", "zenoh-pico"]
+default = "zenoh"
+upstream = "Declares a subscriber's and a queryable's key up to its first wild chunk and announces the entity on that declaration (`zenoh/src/api/builders/subscriber.rs` @ `key_expr = self.session.declare_nonwild_prefix(key_expr)?;`), and announces a liveliness token and asks a liveliness subscriber's Interest on the key the program handed, declaring none (`zenoh/src/api/session.rs` @ `wire_expr: key_expr.to_wire(self).to_owned(),`)."
+scope = "session"
+binding = "build"
+mutability = "fixed"
+# `wire` is visible: a peer is told a key expression declaration for an entity, or is not.
+wire = "visible"
+since = 2
+help = '''
+Which key expression a session declares for an entity of its own, and which
+key it announces the entity on. `zenoh` is upstream's: a subscriber and a
+queryable declare their key up to its first wild chunk and are announced on
+that declaration, by its id alone where the key has no wild chunk and by its
+id and the rest of the key otherwise; a liveliness token and a liveliness
+subscriber's Interest declare nothing and name the key the program handed,
+whole, or by its declaration where the program declared it. `zenoh-pico`
+declares the same prefix for a subscriber but announces it on the key the
+program handed, and declares the whole key for a token and for a liveliness
+subscriber, announced on that declaration. A publisher, a querier, a get and a
+queryable go as both libraries send them under either value. The library is
+built with one value, which no session or document chooses.
+'''
+
+[policy.original_default]
+# zenoh-pico declares a subscriber's prefix and announces it on the caller's key
+# (`vendor/zenoh-pico/src/net/primitives.c` @
+# `_z_declared_keyexpr_declare_non_wild_prefix(zn, &s._key, keyexpr)`), and declares a token's
+# whole key first (`vendor/zenoh-pico/src/net/liveliness.c` @
+# `_Z_RETURN_IF_ERR(_z_declared_keyexpr_declare(zn, &ke, keyexpr));`).
+zenoh-pico = "zenoh-pico"
+
+[[policy]]
 id = "link-refusal"
 kind = "choice"
 kconfig = "WZ_POLICY_LINK_REFUSAL"

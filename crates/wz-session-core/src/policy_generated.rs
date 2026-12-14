@@ -1570,6 +1570,56 @@ impl Default for RetractionNaming {
     }
 }
 
+/// `entity-key-declaration`: Which key expression a session declares for an entity of its
+/// own, and which key it announces the entity on. `zenoh` is upstream's: a subscriber and a
+/// queryable declare their key up to its first wild chunk and are announced on that
+/// declaration, by its id alone where the key has no wild chunk and by its id and the rest
+/// of the key otherwise; a liveliness token and a liveliness subscriber's Interest declare
+/// nothing and name the key the program handed, whole, or by its declaration where the
+/// program declared it. `zenoh-pico` declares the same prefix for a subscriber but
+/// announces it on the key the program handed, and declares the whole key for a token and
+/// for a liveliness subscriber, announced on that declaration. A publisher, a querier, a
+/// get and a queryable go as both libraries send them under either value. The library is
+/// built with one value, which no session or document chooses.
+/// Upstream: Declares a subscriber's and a queryable's key up to its first wild chunk and
+/// announces the entity on that declaration (`zenoh/src/api/builders/subscriber.rs` @
+/// `key_expr = self.session.declare_nonwild_prefix(key_expr)?;`), and announces a
+/// liveliness token and asks a liveliness subscriber's Interest on the key the program
+/// handed, declaring none (`zenoh/src/api/session.rs` @
+/// `wire_expr: key_expr.to_wire(self).to_owned(),`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntityKeyDeclaration {
+    /// `zenoh`.
+    Zenoh,
+    /// `zenoh-pico`.
+    ZenohPico,
+}
+
+impl EntityKeyDeclaration {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Zenoh => "zenoh",
+            Self::ZenohPico => "zenoh-pico",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["zenoh", "zenoh-pico"];
+    const ALL: [Self; 2] = [Self::Zenoh, Self::ZenohPico];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_ENTITY_KEY_DECLARATION");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Zenoh)
+    }
+}
+
+impl Default for EntityKeyDeclaration {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// `link-refusal`: What a listening session tells a peer whose connection it has no room
 /// for: it holds as many links as max_faces admits, or no place or memory for another.
 /// `close-with-reason` is upstream's: the session reads what the peer sent, writes a Close
@@ -1831,6 +1881,7 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("redeclared-key-announce", Original::ZenohPico, "again"),
     ("reply-err-key", Original::ZenohPico, "empty"),
     ("retraction-naming", Original::ZenohPico, "declared"),
+    ("entity-key-declaration", Original::ZenohPico, "zenoh-pico"),
     ("link-refusal", Original::ZenohPico, "fin"),
     ("establishment-failure", Original::ZenohPico, "fin"),
     ("lease-expiry", Original::ZenohPico, "once-a-lease"),
@@ -2209,6 +2260,14 @@ pub struct SessionPolicy {
     /// subscriber and a queryable by the id beside an empty key, which every peer reads as
     /// no key (`zenoh/src/api/session.rs` @ `wire_expr: WireExpr::empty(),`).
     retraction_naming: RetractionNamingBound,
+    /// `entity-key-declaration`. Upstream: Declares a subscriber's and a queryable's key up
+    /// to its first wild chunk and announces the entity on that declaration
+    /// (`zenoh/src/api/builders/subscriber.rs` @
+    /// `key_expr = self.session.declare_nonwild_prefix(key_expr)?;`), and announces a
+    /// liveliness token and asks a liveliness subscriber's Interest on the key the program
+    /// handed, declaring none (`zenoh/src/api/session.rs` @
+    /// `wire_expr: key_expr.to_wire(self).to_owned(),`).
+    entity_key_declaration: EntityKeyDeclarationBound,
     /// `link-refusal`. Upstream: Closes a link past the count it holds with a Close that
     /// says why (`io/zenoh-transport/src/unicast/universal/transport.rs` @
     /// `return Err((e.into(), l, asl, close::reason::MAX_LINKS));`).
@@ -2314,6 +2373,7 @@ impl SessionPolicy {
             declared_key_announce: Bound::build_default(),
             declared_key_retire: Bound::build_default(),
             retraction_naming: Bound::build_default(),
+            entity_key_declaration: Bound::build_default(),
             link_refusal: Bound::build_default(),
             establishment_failure: Bound::build_default(),
             link_activation: Bound::build_default(),
@@ -2362,6 +2422,7 @@ impl SessionPolicy {
             redeclared_key_announce: Bound::inside(RedeclaredKeyAnnounce::of_original(original)),
             reply_err_key: Bound::inside(ReplyErrKey::of_original(original)),
             retraction_naming: Bound::inside(RetractionNaming::of_original(original)),
+            entity_key_declaration: Bound::inside(EntityKeyDeclaration::of_original(original)),
             link_refusal: Bound::inside(LinkRefusal::of_original(original)),
             establishment_failure: Bound::inside(EstablishmentFailure::of_original(original)),
             lease_expiry: Bound::inside(LeaseExpiry::of_original(original)),
@@ -3466,6 +3527,20 @@ impl SessionPolicy {
         value: RetractionNaming,
     ) -> Result<(), OutsideDomain<RetractionNaming>> {
         self.retraction_naming = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `entity-key-declaration` as this snapshot holds it.
+    pub const fn entity_key_declaration(&self) -> EntityKeyDeclaration {
+        self.entity_key_declaration.get()
+    }
+
+    /// Selects `entity-key-declaration`, when the build's domain holds `value`.
+    pub fn select_entity_key_declaration(
+        &mut self,
+        value: EntityKeyDeclaration,
+    ) -> Result<(), OutsideDomain<EntityKeyDeclaration>> {
+        self.entity_key_declaration = Bound::select(value)?;
         Ok(())
     }
 
@@ -11985,6 +12060,117 @@ impl PolicyField for RetractionNaming {
     }
 }
 
+/// How `entity-key-declaration` is held: in no byte when its domain is one value.
+type EntityKeyDeclarationBound = Bound<EntityKeyDeclaration, { EntityKeyDeclaration::HELD }>;
+
+impl PolicyValue for EntityKeyDeclaration {
+    const POLICY: &'static str = "entity-key-declaration";
+    const ALL: &'static [Self] = &[Self::Zenoh, Self::ZenohPico];
+    const IDS: &'static [&'static str] = &["zenoh", "zenoh-pico"];
+    const NAMES: &'static str = "entity-key-declaration\0zenoh\0zenoh-pico";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_ENTITY_KEY_DECLARATION_ALLOWS_ZENOH"),
+            option_env!("WZ_POLICY_ENTITY_KEY_DECLARATION_ALLOWS_ZENOH_PICO"),
+        ],
+        Self::DEFAULT as usize,
+        BUILD_DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_ENTITY_KEY_DECLARATION_ALLOWS_ZENOH_PICO"),
+        Self::ZenohPico as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-pico"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(_) if !Self::STATED => Self::unstated(),
+        Some(value) => value,
+        None => Self::Zenoh,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Build;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl EntityKeyDeclaration {
+    /// Whether the build's environment states `entity-key-declaration` (`WZ_POLICY_ENTITY_KEY_DECLARATION`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_ENTITY_KEY_DECLARATION").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohPico => Self::ZenohPico,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohPico => {
+                option_env!("WZ_POLICY_ENTITY_KEY_DECLARATION_ALLOWS_ZENOH_PICO")
+            }
+            _ => None,
+        };
+        stated.is_some()
+    }
+
+    /// The value the build runs where its environment states no value of the policy: the own
+    /// value of the original whose ABI it serves alone (`SERVED_ALONE`), where it states
+    /// nothing of that value's allowance, as a policy only the build decides is built at one
+    /// value; else upstream's.
+    const fn unstated() -> Self {
+        let Some(original) = SERVED_ALONE else {
+            return Self::Zenoh;
+        };
+        let own = match original {
+            Original::ZenohPico => Self::ZenohPico,
+            _ => Self::Zenoh,
+        };
+        if Self::own_allowance_stated(original) {
+            Self::Zenoh
+        } else {
+            own
+        }
+    }
+}
+
+const _: () = assert!(
+    EntityKeyDeclaration::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<EntityKeyDeclaration>(EntityKeyDeclaration::DEFAULT as usize),
+    "the default of entity-key-declaration is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for EntityKeyDeclaration {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::EntityKeyDeclaration);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_entity_key_declaration(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.entity_key_declaration.get()
+    }
+}
+
 /// How `link-refusal` is held: in no byte when its domain is one value.
 type LinkRefusalBound = Bound<LinkRefusal, { LinkRefusal::HELD }>;
 
@@ -12489,6 +12675,7 @@ pub enum SnapshotField {
     DeclaredKeyAnnounce,
     DeclaredKeyRetire,
     RetractionNaming,
+    EntityKeyDeclaration,
     LinkRefusal,
     EstablishmentFailure,
     LinkActivation,
@@ -12609,6 +12796,7 @@ impl SnapshotField {
             Self::DeclaredKeyAnnounce => DeclaredKeyAnnounce::NAMES,
             Self::DeclaredKeyRetire => DeclaredKeyRetire::NAMES,
             Self::RetractionNaming => RetractionNaming::NAMES,
+            Self::EntityKeyDeclaration => EntityKeyDeclaration::NAMES,
             Self::LinkRefusal => LinkRefusal::NAMES,
             Self::EstablishmentFailure => EstablishmentFailure::NAMES,
             Self::LinkActivation => LinkActivation::NAMES,
@@ -12734,6 +12922,7 @@ impl SnapshotField {
             Self::DeclaredKeyAnnounce => select_at::<DeclaredKeyAnnounce>(policy, index),
             Self::DeclaredKeyRetire => select_at::<DeclaredKeyRetire>(policy, index),
             Self::RetractionNaming => select_at::<RetractionNaming>(policy, index),
+            Self::EntityKeyDeclaration => select_at::<EntityKeyDeclaration>(policy, index),
             Self::LinkRefusal => select_at::<LinkRefusal>(policy, index),
             Self::EstablishmentFailure => select_at::<EstablishmentFailure>(policy, index),
             Self::LinkActivation => select_at::<LinkActivation>(policy, index),
@@ -12854,6 +13043,7 @@ impl SnapshotField {
             Self::DeclaredKeyAnnounce => held_at::<DeclaredKeyAnnounce>(policy),
             Self::DeclaredKeyRetire => held_at::<DeclaredKeyRetire>(policy),
             Self::RetractionNaming => held_at::<RetractionNaming>(policy),
+            Self::EntityKeyDeclaration => held_at::<EntityKeyDeclaration>(policy),
             Self::LinkRefusal => held_at::<LinkRefusal>(policy),
             Self::EstablishmentFailure => held_at::<EstablishmentFailure>(policy),
             Self::LinkActivation => held_at::<LinkActivation>(policy),
@@ -12864,7 +13054,7 @@ impl SnapshotField {
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 52 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 53 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -12979,6 +13169,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<DeclaredKeyAnnounce>(),
     PolicyEntry::of::<DeclaredKeyRetire>(),
     PolicyEntry::of::<RetractionNaming>(),
+    PolicyEntry::of::<EntityKeyDeclaration>(),
     PolicyEntry::of::<LinkRefusal>(),
     PolicyEntry::of::<EstablishmentFailure>(),
     PolicyEntry::of::<LinkActivation>(),

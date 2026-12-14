@@ -19,6 +19,8 @@ use core::ffi::c_void;
 
 use wz_capi_port::{Declared, EntityRow, LetGo, OwnPrefix, WireKey};
 use wz_session_core::link_restriction::{EntityLinks, RowLinks};
+pub(crate) use wz_session_core::session_tables::own_key::KeyedKind;
+use wz_session_core::session_tables::own_key::OwnKeyRule;
 use wz_session_core::WhatAmI;
 
 use crate::abi::z_loaned_keyexpr_t;
@@ -83,6 +85,15 @@ pub(crate) struct EntityFacts {
     pub(crate) door: Door,
     /// The kind's order.
     pub(crate) order: OrderOf,
+}
+
+/// The rule an entity of `kind` declares its key by in this library: the build's
+/// `entity-key-declaration` as a session of it opens, which no session or document chooses. The
+/// one reading of the policy; every kind's facts are made of it.
+pub(crate) const fn own_key(kind: KeyedKind) -> OwnKeyRule {
+    crate::session::opening_policy()
+        .entity_key_declaration()
+        .rule(kind)
 }
 
 impl EntityFacts {
@@ -956,26 +967,25 @@ mod tests {
     }
 
     /// Each door of a kind whose handle is its row names its own kind's facts, and each kind reads
-    /// its announce rule from them: a subscriber is announced on the caller's key, as pico announces
-    /// one, and a queryable, a liveliness subscriber and a token on their own declaration; every
-    /// kind but the token lends its key. Turned red by a door row that names another kind's facts,
-    /// a kind's rule written as another's, or an announce rule read from a row other than the
-    /// kind's own.
+    /// its key's rule from them: its own declaration and the key it is announced on as the
+    /// library's `entity-key-declaration` gives that kind ([`own_key`]); every kind but the token
+    /// lends its key. Turned red by a door row that names another kind's facts, a kind's rule
+    /// written as another's, or an announce rule read from a row other than the kind's own.
     #[test]
     fn each_declaring_door_reads_its_own_kinds_rules() {
-        let rows: &[(&str, &DeclareRow, &EntityFacts, bool, bool)] = &[
+        let rows: &[(&str, &DeclareRow, &EntityFacts, KeyedKind, bool)] = &[
             (
                 "z_declare_subscriber",
                 &crate::pubsub::SUBSCRIBER,
                 &crate::pubsub::SUBSCRIBER_FACTS,
-                true,
+                KeyedKind::Subscriber,
                 true,
             ),
             (
                 "z_declare_background_subscriber",
                 &crate::pubsub::BACKGROUND_SUBSCRIBER,
                 &crate::pubsub::SUBSCRIBER_FACTS,
-                true,
+                KeyedKind::Subscriber,
                 true,
             ),
             #[cfg(feature = "queryable")]
@@ -983,7 +993,7 @@ mod tests {
                 "z_declare_queryable",
                 &crate::query::QUERYABLE,
                 &crate::query::QUERYABLE_FACTS,
-                false,
+                KeyedKind::Queryable,
                 true,
             ),
             #[cfg(feature = "queryable")]
@@ -991,7 +1001,7 @@ mod tests {
                 "z_declare_background_queryable",
                 &crate::query::BACKGROUND_QUERYABLE,
                 &crate::query::QUERYABLE_FACTS,
-                false,
+                KeyedKind::Queryable,
                 true,
             ),
             #[cfg(all(feature = "queryable", feature = "replay-cache"))]
@@ -999,7 +1009,7 @@ mod tests {
                 "a history cache's queryable",
                 &crate::query::HISTORY_QUERYABLE,
                 &crate::query::HISTORY_QUERYABLE_FACTS,
-                false,
+                KeyedKind::Queryable,
                 true,
             ),
             #[cfg(feature = "liveliness")]
@@ -1007,7 +1017,7 @@ mod tests {
                 "z_liveliness_declare_subscriber",
                 &crate::liveliness::LIVELINESS_SUBSCRIBER,
                 &crate::liveliness::LIVELINESS_SUBSCRIBER_FACTS,
-                false,
+                KeyedKind::LivelinessSubscriber,
                 true,
             ),
             #[cfg(feature = "liveliness")]
@@ -1015,7 +1025,7 @@ mod tests {
                 "the background liveliness subscriber",
                 &crate::liveliness::BACKGROUND_LIVELINESS_SUBSCRIBER,
                 &crate::liveliness::LIVELINESS_SUBSCRIBER_FACTS,
-                false,
+                KeyedKind::LivelinessSubscriber,
                 true,
             ),
             #[cfg(feature = "liveliness")]
@@ -1023,11 +1033,11 @@ mod tests {
                 "z_liveliness_declare_token",
                 &crate::liveliness::TOKEN,
                 &crate::liveliness::TOKEN_FACTS,
-                false,
+                KeyedKind::Token,
                 false,
             ),
         ];
-        for &(door, row, kind, on_callers_key, lends_key) in rows {
+        for &(door, row, kind, keyed, lends_key) in rows {
             let Declare::Entity(facts) = &row.declare else {
                 panic!("{door}: a kind whose handle is its row is declared from its facts");
             };
@@ -1035,14 +1045,15 @@ mod tests {
                 core::ptr::eq(*facts, kind),
                 "{door} names its own kind's facts"
             );
+            let rule = own_key(keyed);
             assert_eq!(
-                (facts.on_callers_key, facts.lends_key),
-                (on_callers_key, lends_key),
-                "{door}: its kind's announce rule and loan"
+                (facts.own, facts.on_callers_key, facts.lends_key),
+                (rule.own, rule.on_callers_key, lends_key),
+                "{door}: its kind's key rule and loan"
             );
             assert_eq!(
                 facts.announced_on(WireKey::literal).is_some(),
-                on_callers_key,
+                rule.on_callers_key,
                 "{door} is announced on the caller's key by its own facts alone"
             );
         }

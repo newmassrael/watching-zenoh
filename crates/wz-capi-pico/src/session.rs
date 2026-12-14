@@ -489,6 +489,15 @@ const _: () = assert!(
         ),
     "a session of the pico ABI opens at zenoh-pico's own retraction-naming, `declared`"
 );
+const _: () = assert!(
+    wz_session_core::policy::EntityKeyDeclaration::STATED
+        || wz_session_core::policy::EntityKeyDeclaration::own_allowance_stated(STANDS_IN_FOR)
+        || matches!(
+            opening_policy().entity_key_declaration(),
+            wz_session_core::policy::EntityKeyDeclaration::ZenohPico
+        ),
+    "a session of the pico ABI opens at zenoh-pico's own entity-key-declaration, `zenoh-pico`"
+);
 
 /// The policies a session opens under ([`opening_policy`]) with `policies` written over them,
 /// returned, and the limits they state written over `limits` in place. The one composition the

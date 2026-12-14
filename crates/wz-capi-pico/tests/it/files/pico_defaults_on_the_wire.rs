@@ -11,6 +11,10 @@
 //! - A group to listen on that names no interface is refused, as zenoh-pico's listen has no link
 //!   for it (`vendor/zenoh-pico/src/link/multicast/udp.c` @ `if (iface == NULL) {`), where zenoh
 //!   joins it (the policy `multicast-link-requires-iface`).
+//! - A subscriber is announced on the key the program handed and a liveliness token and a
+//!   liveliness subscriber declare their whole key first (the policy `entity-key-declaration`),
+//!   where zenoh announces a subscriber on its own declaration and declares nothing for the two
+//!   others: a build that states zenoh's value sends zenoh's.
 //!
 //! The sessions are sessions of the simulated world (`crate::world`) over streams of the program's
 //! transport (`crate::streams`), so what a listener writes on a link is what its program is handed,
@@ -108,4 +112,307 @@ fn a_group_to_listen_on_that_names_no_interface_is_no_link() {
         Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
         "CONTROL: a group on an interface is one the session has a link for"
     );
+}
+
+/// Skip the zenoh int at the start of `bytes`: its value and what follows it.
+fn zint(bytes: &[u8]) -> (u64, &[u8]) {
+    let mut value = 0u64;
+    for (at, byte) in bytes.iter().enumerate() {
+        value |= u64::from(byte & 0x7f) << (7 * at);
+        if byte & 0x80 == 0 {
+            return (value, &bytes[at + 1..]);
+        }
+    }
+    (value, &[])
+}
+
+/// Skip the chain of extensions at the start of `bytes`: what follows its last.
+fn after_extensions(mut bytes: &[u8]) -> &[u8] {
+    while let [header, rest @ ..] = bytes {
+        bytes = match (header >> 5) & 0x3 {
+            1 => zint(rest).1,
+            2 => {
+                let (len, body) = zint(rest);
+                let len = usize::try_from(len).unwrap_or(usize::MAX);
+                &body[len.min(body.len())..]
+            }
+            _ => rest,
+        };
+        if header & 0x80 == 0 {
+            break;
+        }
+    }
+    bytes
+}
+
+/// A key expression on the wire: its scope, the text after it where `named`, and what follows.
+fn wire_expr(bytes: &[u8], named: bool) -> (u64, String, &[u8]) {
+    let (scope, rest) = zint(bytes);
+    if !named {
+        return (scope, String::new(), rest);
+    }
+    let (len, rest) = zint(rest);
+    let len = usize::try_from(len).unwrap_or(usize::MAX).min(rest.len());
+    let (text, rest) = rest.split_at(len);
+    (scope, String::from_utf8_lossy(text).into_owned(), rest)
+}
+
+/// What the dialler told its peer of each key expression, subscriber, token and liveliness
+/// Interest whose key begins with `demo/ek`, in order, each key as it named it: a key expression
+/// declaration as `keyexpr <key>`, a subscriber and a token as `<kind> <key>` where the key goes
+/// whole and `<kind> [<declared key>]<rest>` where it goes by a declaration, and an Interest as
+/// `interest <header> <options> <key>`, its two bytes in hex. The bytes are the batches of the
+/// recorded transport, each behind its length in two bytes, little-endian; a batch of no frame
+/// tells no key. Read by hand, as zenoh 1.x writes the messages
+/// (`commons/zenoh-codec/src/network/interest.rs` @ `self.write(&mut *writer, x.options())?;`), so
+/// that the bytes are the wire's and not a decoder's reading of them.
+fn keys_told(streams: &Streams) -> Vec<String> {
+    let mut bytes = Vec::new();
+    for (_, handed) in streams.handed() {
+        if let Handed::Bytes(sent) = handed {
+            bytes.extend_from_slice(&sent);
+        }
+    }
+    let mut declared = std::collections::HashMap::new();
+    let mut told = Vec::new();
+    let mut rest = &bytes[..];
+    while let [low, high, tail @ ..] = rest {
+        let length = usize::from(u16::from_le_bytes([*low, *high]));
+        let (batch, after) = tail.split_at(length.min(tail.len()));
+        rest = after;
+        let Some((&header, body)) = batch.split_first() else {
+            continue;
+        };
+        if header & 0x1f != wz_codecs::wire_const::T_MID_FRAME {
+            continue;
+        }
+        let mut message = zint(body).1;
+        if header & 0x80 != 0 {
+            message = after_extensions(message);
+        }
+        while let [header, body @ ..] = message {
+            let (named, next) = match header & 0x1f {
+                // Declare: an Interest's id where I, its extensions, then the declaration.
+                0x1e => {
+                    let mut body = body;
+                    if header & 0x20 != 0 {
+                        body = zint(body).1;
+                    }
+                    if header & 0x80 != 0 {
+                        body = after_extensions(body);
+                    }
+                    let Some((&inner, body)) = body.split_first() else {
+                        break;
+                    };
+                    let (id, body) = zint(body);
+                    let kind = match inner & 0x1f {
+                        0x00 => "keyexpr",
+                        0x02 => "subscriber",
+                        0x06 => "token",
+                        // A Final or a retraction: no key the tests read, and no more of the
+                        // frame is read past it.
+                        _ => break,
+                    };
+                    let (scope, suffix, body) = wire_expr(body, inner & 0x20 != 0);
+                    let body = if inner & 0x80 != 0 {
+                        after_extensions(body)
+                    } else {
+                        body
+                    };
+                    let key = match declared.get(&scope) {
+                        Some(prefix) if scope != 0 => format!("[{prefix}]{suffix}"),
+                        _ => suffix.clone(),
+                    };
+                    if kind == "keyexpr" {
+                        declared.insert(id, suffix.clone());
+                        (format!("keyexpr {suffix}"), body)
+                    } else {
+                        (format!("{kind} {key}"), body)
+                    }
+                }
+                // Interest: its id, then its options and the key it restricts to, unless Final.
+                0x19 => {
+                    let body = zint(body).1;
+                    if header & 0x60 == 0 {
+                        break;
+                    }
+                    let Some((&options, body)) = body.split_first() else {
+                        break;
+                    };
+                    let (key, body) = if options & 0x10 != 0 {
+                        let (scope, suffix, body) = wire_expr(body, options & 0x20 != 0);
+                        let key = match declared.get(&scope) {
+                            Some(prefix) if scope != 0 => format!("[{prefix}]{suffix}"),
+                            _ => suffix,
+                        };
+                        (key, body)
+                    } else {
+                        (String::new(), body)
+                    };
+                    let body = if header & 0x80 != 0 {
+                        after_extensions(body)
+                    } else {
+                        body
+                    };
+                    (format!("interest {header:#04x} {options:#04x} {key}"), body)
+                }
+                _ => break,
+            };
+            if named.contains("demo/ek") {
+                told.push(named);
+            }
+            message = next;
+        }
+    }
+    told
+}
+
+unsafe extern "C" fn no_sample(
+    _sample: *const wz_capi_pico::z_loaned_sample_t,
+    _ctx: *mut core::ffi::c_void,
+) {
+}
+
+/// A dialling peer declares a subscriber on a key with no wild chunk, one on a key with one, one on
+/// a key that opens wild, a liveliness token and a liveliness subscriber, each on a key the program
+/// handed undeclared: what it tells the listener of them is the library's
+/// `entity-key-declaration`. zenoh-pico's, the default, declares each subscriber's non-wild prefix
+/// and announces the subscriber on the caller's key whole (`vendor/zenoh-pico/src/net/primitives.c`
+/// @ `_z_declared_keyexpr_declare_non_wild_prefix(zn, &s._key, keyexpr)`), and declares the whole
+/// key of the token and of the liveliness subscriber and names them by it
+/// (`vendor/zenoh-pico/src/net/liveliness.c` @
+/// `_Z_RETURN_IF_ERR(_z_declared_keyexpr_declare(zn, &ke, keyexpr));`). zenoh's announces a
+/// subscriber on its own declaration, by the id alone where the key has no wild chunk and by the
+/// id and the rest of the key otherwise (`zenoh/src/api/builders/subscriber.rs` @
+/// `key_expr = self.session.declare_nonwild_prefix(key_expr)?;`), and names the token and the
+/// Interest by the key whole, declaring nothing (`zenoh/src/api/session.rs` @
+/// `wire_expr: key_expr.to_wire(self).to_owned(),`). Under both the Interest asks for the
+/// tokens and the key expressions on its key in the sender's mapping (options K 0x01, T 0x08,
+/// R 0x10, M 0x40, and N 0x20 where the key has a rest:
+/// `commons/zenoh-protocol/src/network/interest.rs` @
+/// `const NAMED: InterestOptions = InterestOptions::options(1 << 5);`), in the future mode with
+/// its QoS (header 0xd9, as upstream's `ext_qos: interest::ext::QoSType::INTEREST,`). A key that
+/// opens wild has no prefix to declare and goes whole under both. Turned red by
+/// a door that reads its kind's rule from anything but the build's value (`door::own_key`).
+#[cfg(feature = "liveliness")]
+#[test]
+fn each_entity_names_its_key_as_the_builds_entity_key_declaration_says() {
+    use wz_capi_pico::liveliness::{
+        z_liveliness_declare_subscriber, z_liveliness_declare_token, z_liveliness_token_move,
+        z_liveliness_undeclare_token, z_owned_liveliness_token_t,
+    };
+    use wz_capi_pico::{
+        z_closure_sample, z_closure_sample_move, z_declare_subscriber, z_owned_closure_sample_t,
+        z_owned_subscriber_t, z_session_loan, z_view_keyexpr_from_str, z_view_keyexpr_loan,
+        z_view_keyexpr_t,
+    };
+    use wz_session_core::policy::{EntityKeyDeclaration, Original};
+
+    let _program = crate::programs::admit();
+    let world = World::new();
+    let streams = Streams::new();
+    // SAFETY: fresh configs, which the opens consume.
+    let listener = unsafe { streams.open_listening(&world, &mut peer()) };
+    streams.record_next();
+    // SAFETY: as above.
+    let dialler = unsafe { streams.open_dialling(&world, &mut peer()) };
+    world.until("the dialler to hold its face", || {
+        world.faces_up(&dialler) > 0
+    });
+
+    let mut subscribers: Vec<z_owned_subscriber_t> = Vec::new();
+    let mut tokens: Vec<z_owned_liveliness_token_t> = Vec::new();
+    for (kind, key) in [
+        ("subscriber", c"demo/ek/sub"),
+        ("subscriber", c"demo/ek/*/w"),
+        ("subscriber", c"**/demo/ek/x"),
+        ("token", c"demo/ek/token"),
+        ("liveliness", c"demo/ek/alive/**"),
+    ] {
+        // SAFETY: the view, the closure and the handles are live values of this frame, each
+        // handle let go of by the session's close.
+        unsafe {
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let mut closure: z_owned_closure_sample_t = std::mem::zeroed();
+            z_closure_sample(&mut closure, Some(no_sample), None, std::ptr::null_mut());
+            let rc = match kind {
+                "token" => {
+                    tokens.push(std::mem::zeroed());
+                    z_liveliness_declare_token(
+                        z_session_loan(&*dialler),
+                        tokens.last_mut().unwrap(),
+                        z_view_keyexpr_loan(&view),
+                        std::ptr::null(),
+                    )
+                }
+                "liveliness" => {
+                    subscribers.push(std::mem::zeroed());
+                    z_liveliness_declare_subscriber(
+                        z_session_loan(&*dialler),
+                        subscribers.last_mut().unwrap(),
+                        z_view_keyexpr_loan(&view),
+                        z_closure_sample_move(&mut closure),
+                        std::ptr::null_mut(),
+                    )
+                }
+                _ => {
+                    subscribers.push(std::mem::zeroed());
+                    z_declare_subscriber(
+                        z_session_loan(&*dialler),
+                        subscribers.last_mut().unwrap(),
+                        z_view_keyexpr_loan(&view),
+                        z_closure_sample_move(&mut closure),
+                        std::ptr::null(),
+                    )
+                }
+            };
+            assert_eq!(rc, Z_OK, "{kind} on {key:?}");
+        }
+    }
+    world.until("the listener to be told the liveliness subscriber", || {
+        keys_told(&streams)
+            .iter()
+            .any(|told| told.starts_with("interest"))
+    });
+
+    let told = keys_told(&streams);
+    let want: &[&str] = match EntityKeyDeclaration::of_original(Original::ZenohPico) {
+        EntityKeyDeclaration::ZenohPico => &[
+            "keyexpr demo/ek/sub",
+            "subscriber demo/ek/sub",
+            "keyexpr demo/ek",
+            "subscriber demo/ek/*/w",
+            "subscriber **/demo/ek/x",
+            "keyexpr demo/ek/token",
+            "token [demo/ek/token]",
+            "keyexpr demo/ek/alive/**",
+            "interest 0xd9 0x59 [demo/ek/alive/**]",
+        ],
+        EntityKeyDeclaration::Zenoh => &[
+            "keyexpr demo/ek/sub",
+            "subscriber [demo/ek/sub]",
+            "keyexpr demo/ek",
+            "subscriber [demo/ek]/*/w",
+            "subscriber **/demo/ek/x",
+            "token demo/ek/token",
+            "interest 0xd9 0x79 demo/ek/alive/**",
+        ],
+    };
+    assert_eq!(told, want, "what the dialler told of its entities' keys");
+
+    // SAFETY: each handle was declared above and is let go of once, here.
+    unsafe {
+        for subscriber in &mut subscribers {
+            wz_capi_pico::z_subscriber_drop(wz_capi_pico::z_subscriber_move(subscriber));
+        }
+        for token in &mut tokens {
+            assert_eq!(
+                z_liveliness_undeclare_token(z_liveliness_token_move(token)),
+                Z_OK
+            );
+        }
+    }
+    world.close(dialler);
+    world.close(listener);
 }

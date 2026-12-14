@@ -1431,8 +1431,8 @@ unsafe fn queryable_asks(
 /// demo/kd/qbl` then `DeclQueryable on K + "/*/x"`. A peer or router-hat session retracts the
 /// queryable naming its key (`_z_undeclare_queryable`), the announced one.
 pub(crate) static QUERYABLE_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
-    own: wz_capi_port::OwnPrefix::NonWild,
-    on_callers_key: false,
+    own: crate::door::own_key(crate::door::KeyedKind::Queryable).own,
+    on_callers_key: crate::door::own_key(crate::door::KeyedKind::Queryable).on_callers_key,
     retraction: crate::door::Retraction::ByRole,
     lends_key: true,
     door: crate::refusal::Door::Entity,
@@ -1602,8 +1602,8 @@ pub(crate) static QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
 /// while the session's share of them has one (`MAX_HISTORY_QUERYABLES`).
 #[cfg(feature = "replay-cache")]
 pub(crate) static HISTORY_QUERYABLE_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
-    own: wz_capi_port::OwnPrefix::NonWild,
-    on_callers_key: false,
+    own: crate::door::own_key(crate::door::KeyedKind::Queryable).own,
+    on_callers_key: crate::door::own_key(crate::door::KeyedKind::Queryable).on_callers_key,
     retraction: crate::door::Retraction::ByRole,
     lends_key: true,
     door: crate::refusal::Door::Entity,
