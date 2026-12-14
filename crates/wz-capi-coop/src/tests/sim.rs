@@ -406,6 +406,9 @@ struct NetState {
     /// accepted end holds none: it shares its listener's address, as a host's accepted socket does.
     stream_claims: BTreeMap<usize, SocketAddr>,
     addressed: BTreeMap<SocketAddr, usize>,
+    /// The connections each host made to each listening address, by the pair: the links a node
+    /// dialled to another, its refused dials apart.
+    linked: BTreeMap<(IpAddr, SocketAddr), usize>,
     writes_lost: BTreeSet<SocketAddr>,
     withheld: BTreeSet<SocketAddr>,
     /// The peers the datagram ends have no room to send to (`Sim::withhold_datagram_room`).
@@ -727,6 +730,7 @@ impl NetState {
         else {
             return Err(LinkOpenError::Refused);
         };
+        *self.linked.entry((host, to)).or_default() += 1;
         let local = self
             .address(Space::Stream, Claim::Ephemeral(host))
             .ok_or(LinkOpenError::Exhausted)?;
@@ -3915,6 +3919,23 @@ impl Sim {
     /// first datagram to the address it dials.
     pub(super) fn addressed_to(&self, at: SocketAddr) -> usize {
         self.net.addressed_to(at)
+    }
+
+    /// The connections `host` made to the listener at `to` since the simulation began: the
+    /// links it dialled there, a dial the address refused not counted.
+    #[cfg(all(
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(super) fn links_dialled(&self, host: IpAddr, to: SocketAddr) -> usize {
+        self.net
+            .state()
+            .linked
+            .get(&(host, to))
+            .copied()
+            .unwrap_or(0)
     }
 
     /// From now on hold in flight what each end of every stream made so far is sent: neither end
