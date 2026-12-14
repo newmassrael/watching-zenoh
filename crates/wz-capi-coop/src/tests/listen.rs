@@ -542,7 +542,8 @@ fn a_link_to_a_node_the_session_holds_is_refused_as_the_link_refusal_policy_says
                 "{value:?}: the OpenSyn goes whole"
             );
             let mut read = Vec::new();
-            sim.turns_until("the listener to refuse the link", || {
+            // A Close is given time to leave before the link ends.
+            sim.turns_with_time(10, "the listener to refuse the link", || {
                 read_to_end(&second, &mut read)
             });
             assert_eq!(
