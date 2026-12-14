@@ -2919,6 +2919,12 @@ pub struct Session<
     /// against the session's other faces, which it is still sent to, and a session held by a read
     /// step, a timer or the drive, which it waits for.
     sending_on: AtomicU64,
+    /// Whether a read holds the session over a run of a peer's declarations (`direct`,
+    /// `DirectSink::tells_run`): written under the session's lock by that read alone. A droppable
+    /// publish that finds it waits for the session, blocked, as a hold of that kind waits on nothing
+    /// and is let go of for a thread asleep on it (`Session::live_to_publish`).
+    #[cfg(all(feature = "threads", feature = "push", feature = "tx-held-wait"))]
+    declares_run: AtomicBool,
     /// The session's send lock (`SendHeld`), where the faces share one send place beside a read
     /// task that steps them under the face's locks.
     #[cfg(wz_send_lock)]
@@ -3736,6 +3742,14 @@ pub(crate) struct Takes {
     /// that wait, and looks at what it holds there (`tests::one_lock`).
     #[cfg(all(feature = "std", wz_one_lock))]
     pub(crate) before_session_wait: AfterBringUp,
+    /// What a test runs on the read's thread at the end of each Declare a take of units handed,
+    /// the session still held: where another thread comes to wait for it (`direct`,
+    /// `DirectSink::end_declare`).
+    #[cfg(all(feature = "std", feature = "threads", feature = "push"))]
+    pub(crate) at_declares_end: std::sync::Mutex<Option<Box<dyn FnMut() + Send>>>,
+    /// What a test runs once, with the session held, on the thread that is the next to take it.
+    #[cfg(all(feature = "std", feature = "threads", feature = "push"))]
+    pub(crate) at_next_hold: AfterBringUp,
     /// Why a face's link session ended, as each read saw it: a verdict of its lease that was not
     /// `WithinLease`, an outcome of its loop other than a side effect, a pump whose bookkeeping
     /// ended it. What a test that loses a link names in its failure, the first few kept.
@@ -4046,6 +4060,30 @@ impl Takes {
         }
     }
 
+    /// Run what a test set to run at the end of each Declare of a take (`at_declares_end`).
+    #[cfg(all(feature = "std", feature = "threads", feature = "push"))]
+    fn declare_ends(&self) {
+        if let Ok(mut hook) = self.at_declares_end.lock() {
+            if let Some(hook) = hook.as_mut() {
+                hook();
+            }
+        }
+    }
+
+    /// Run, once, what a test set to run under the next hold (`at_next_hold`), taken out before it
+    /// runs, as [`Self::brought_up`] does.
+    #[cfg(all(feature = "std", feature = "threads", feature = "push"))]
+    fn held_next(&self) {
+        let hook = self
+            .at_next_hold
+            .lock()
+            .ok()
+            .and_then(|mut hook| hook.take());
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
     /// Note the wait for an outbound slot a publish is about to make, on `links` links for at
     /// most `ms` milliseconds.
     #[cfg(all(wz_send_waits, not(wz_one_link), feature = "listen", feature = "push"))]
@@ -4288,7 +4326,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.sites.note();
         let held = wz_platform::sync::SessionHeld::enter(core::ptr::from_ref(self).cast());
         let rank = crate::form::rank_waited(HoldRank::Session).naming(self);
-        CoreGuard::taken(take(&self.lock), self, held, rank)
+        let guard = CoreGuard::taken(take(&self.lock), self, held, rank);
+        #[cfg(all(test, feature = "std", feature = "threads", feature = "push"))]
+        self.takes.held_next();
+        guard
     }
 
     #[cfg_attr(all(test, feature = "std"), track_caller)]
@@ -6901,6 +6942,29 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(wz_send_lock)]
             send: core::mem::ManuallyDrop::new(None),
         }
+    }
+
+    /// The hold as a step keeps one between two records ([`Self::of`]): made by [`Session::live`] or
+    /// by `of`, so it took no send lock.
+    #[cfg(feature = "threads")]
+    #[inline(always)]
+    fn into_guard(self) -> CoreGuard<'a, L, C, Abi> {
+        let mut this = core::mem::ManuallyDrop::new(self);
+        #[cfg(wz_send_lock)]
+        debug_assert!(
+            this.send.is_none(),
+            "a hold made under the send lock is let go of with it"
+        );
+        // SAFETY: `this` is never dropped, so its hold is taken out once and let go of by the guard
+        // handed back alone.
+        unsafe { core::mem::ManuallyDrop::take(&mut this.core) }
+    }
+
+    /// Whether another thread may be waiting for the session's lock.
+    #[cfg(feature = "threads")]
+    #[inline(always)]
+    fn is_awaited(&self) -> bool {
+        SessionGuard::is_awaited(&self.core.guard)
     }
 
     /// The proof of the hold this is ([`CoreGuard::keys_locked`]).
@@ -15438,6 +15502,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(any(feature = "query", feature = "queryable"))]
             addr_of_mut!((*at).wire_dialect).write(wire_dialect);
             addr_of_mut!((*at).sending_on).write(AtomicU64::new(Holder::Step.mark()));
+            #[cfg(all(feature = "threads", feature = "push", feature = "tx-held-wait"))]
+            addr_of_mut!((*at).declares_run).write(AtomicBool::new(false));
             #[cfg(wz_send_lock)]
             addr_of_mut!((*at).send_lock).write(wz_host_sync::in_place::Mutex::new(()));
             #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
@@ -15592,6 +15658,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(any(feature = "query", feature = "queryable"))]
                     wire_dialect: _,
                 sending_on: _,
+                #[cfg(all(feature = "threads", feature = "push", feature = "tx-held-wait"))]
+                    declares_run: _,
                 #[cfg(wz_send_lock)]
                     send_lock: _,
                 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
@@ -16869,6 +16937,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
+    /// Whether a thread sleeps on the session's lock, held by the calling thread: what a test that
+    /// holds it waits for another thread to come to.
+    #[cfg(all(test, feature = "std", feature = "threads", feature = "push"))]
+    pub(crate) fn lock_is_awaited(&self) -> bool {
+        // SAFETY: read only; the lock is neither taken nor let go of through it.
+        wz_host_sync::RawMutex::is_awaited(unsafe { self.lock.raw() })
+    }
+
     /// The session's state for a send made under its lock, or any lend of a face's link there:
     /// [`Self::live`], taken after the session's send lock where the faces share one
     /// (`SendHeld`), which the hold lets go of last, as a send may hold a face's place there with
@@ -17439,6 +17515,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn tell_decl_watches(&self) {}
 
+    /// Whether a declaration watch is owed an event ([`Self::tell_decl_watches`]), read with no
+    /// lock.
+    #[inline(always)]
+    fn owes_decl_watches(&self) -> bool {
+        #[cfg(any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        ))]
+        {
+            self.decl_watches.owes()
+        }
+        #[cfg(not(any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        )))]
+        false
+    }
+
     /// The gets their answer or their deadline ended under this hold of `session`, taken off its
     /// tables by every hold that may have ended one: after a step, and after each hold that ends a
     /// leg of a get. The hold's caller carries them past the lock and hands the ends out itself
@@ -17502,21 +17596,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Let go of `held`, then hand out the gets its hold ended ([`Self::end_gets`]).
+    /// Let go of `held`, then hand out the gets its hold ended ([`Self::end_gets`]): whether there
+    /// was any.
     // Out of line: a hold that ends with nothing else to do after it is let go of by this one body.
     #[cfg(feature = "query")]
     #[inline(never)]
-    fn end_held(&self, mut held: LiveCore<'_, L, C, Abi>) {
+    fn end_held(&self, mut held: LiveCore<'_, L, C, Abi>) -> bool {
         let ended = self.ended_gets(&mut held.0);
         drop(held);
+        let called = ended.is_some();
         self.end_gets(ended);
+        called
     }
 
     /// See the build with gets: one without lets go of the hold alone.
     #[cfg(not(feature = "query"))]
     #[inline(always)]
-    fn end_held(&self, held: LiveCore<'_, L, C, Abi>) {
+    fn end_held(&self, held: LiveCore<'_, L, C, Abi>) -> bool {
         drop(held);
+        false
     }
 
     /// See the build with gets: one without hands none out.

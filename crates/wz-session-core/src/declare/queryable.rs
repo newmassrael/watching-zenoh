@@ -248,7 +248,7 @@ pub struct RemoteQueryableTable<
     U: UndeclSink,
     P: Storage = Profile,
     M: MatchingReport = DefaultMatchingReport,
->(RemoteDeclTable<D, U, P, M>);
+>(pub(crate) RemoteDeclTable<D, U, P, M>);
 
 #[cfg(all(
     feature = "storage-profile",
@@ -873,12 +873,15 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteQueryableRegistry<D, U, P> {
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
     ) {
+        let Some(declare) = record.lent_declare() else {
+            return;
+        };
         self.table.dispatch_record_of_kind(
             crate::table_view::TableViewMut::new(self.peer.kind_mut(), &self.keys),
-            record,
+            declare,
             peer_keyexpr_table,
             &|_| false,
-            crate::declare::remote::KeyMeets::new(&|_| true),
+            crate::declare::remote::Watches::every(),
         );
     }
 }
@@ -1211,29 +1214,28 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
             .flush_declarations_on_link_loss(KIND, &mut peer.0, keys, local)
     }
 
-    /// One record lent where its frame lies, through this kind's table with the session's own half
+    /// One Declare lent where its frame lies, through this kind's table with the session's own half
     /// of every kind's verdict: what a dispatch that tells the record's kind hands a Declare to.
-    /// What it did to the table, the rows it moved read against `meets`.
+    /// What it did to the table, the rows it moved read against `watches`.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_record_of_kind<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
         peer: crate::table_view::TableViewMut<'_, RemoteQueryables<Q>>,
-        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        declare: crate::driver_loop::LentDeclare<'_, '_, '_>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local: &dyn Fn(&Criterion) -> bool,
-        meets: crate::declare::remote::KeyMeets<'_>,
+        watches: crate::declare::remote::Watches<'_>,
     ) -> crate::declare::remote::Told {
         let (peer, lent) = peer.into_lent();
         let keys = lent.keys();
-        let (_, told) = self.0.dispatch_record_with_local(
+        self.0.dispatch_record_of_kind(
             KIND,
             &mut peer.0,
             keys,
-            record,
+            declare,
             peer_keyexpr_table,
-            crate::declare::remote::Reads { local, meets },
-        );
-        told
+            crate::declare::remote::Reads { local, watches },
+        )
     }
 }
 

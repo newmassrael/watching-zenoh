@@ -87,7 +87,7 @@ is named.
   written so far and the chain buffer it holds while a message is being rejoined. It is the face's
   own: a column of the face's receive (`UnicastTransport`'s stage), so nothing is lent to the
   receive and nothing is asked whether it is lent.
-- It is the `UnitStage` of the unit's one dispatch (`drive.rs`), as the Router is: its
+- It is the `RxReassembly` of the unit's one dispatch (`drive.rs`), as the Router is: its
   `frame_dropped` clears the channel's buffer where the gate drops a `Frame`; for a fragment, whether
   its SN is the next one is the verdict of the head's gates (`admit_head_in_place`), judged against
   the channel's baseline before they move it, a `Frame`'s SN included, as zenoh-pico reads

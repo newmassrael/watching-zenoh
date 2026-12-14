@@ -177,6 +177,11 @@ impl<T: SessionDatagramLink> LinkReadiness for T {
     }
 }
 
+wz_session_core::thin_fn_mut! {
+    /// What a link lends each unit of its input to ([`SessionDatagramLink::lend`]).
+    pub struct OnUnit: FnMut(unit: &[u8]);
+}
+
 /// What the drive loop needs from a network stack: advance its input path,
 /// and hand over the next inbound datagram.
 ///
@@ -241,6 +246,14 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// copies nothing, so no datagram is lost for want of room for a copy. `f` may send on the
     /// session (the link's outbound half must stay usable while it runs) but must not receive.
     fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool;
+
+    /// [`Self::recv_with`] into a thin callback, which the session's own receive calls: its
+    /// closure is the whole read of a unit, and the vtable of a `dyn FnMut` holds a second copy of
+    /// it ([`wz_session_core::thin_call`]). A link of a shipped image answers it with the receive
+    /// itself; the provided form is a link's that has only the other.
+    fn lend(&self, mut f: OnUnit<'_>) -> bool {
+        self.recv_with(&mut |unit| f.call(unit))
+    }
 
     /// Whether the link under the session is gone, and how: a stream whose peer
     /// closed it or whose socket failed. Asked once a step finds nothing to
@@ -339,6 +352,12 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// the next `recv_with` lend the same bytes again, before any other datagram. Does nothing on
     /// a link that does not keep ([`Self::keeps_input`]).
     fn keep(&self) {}
+
+    /// Lend the next whole unit this link holds already within the same [`Self::recv_with`]: called
+    /// from inside its `f`, for the unit that call was lent, once its owner is done with it. The
+    /// link reads nothing of its stack for it, and lends it to the same `f` before the receive
+    /// returns. Does nothing on a link whose receive lends one unit.
+    fn read_on(&self) {}
 
     /// The link's session established the lean transport (`transport-lowlatency`, zenoh's
     /// `TransportUnicastLowlatency`): every batch the link writes and reads from now on is framed
@@ -764,6 +783,10 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).recv_with(f)
     }
 
+    fn lend(&self, f: OnUnit<'_>) -> bool {
+        (**self).lend(f)
+    }
+
     fn lost(&self) -> Option<LostCause> {
         (**self).lost()
     }
@@ -803,6 +826,10 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
 
     fn keep(&self) {
         (**self).keep()
+    }
+
+    fn read_on(&self) {
+        (**self).read_on()
     }
 
     #[cfg(feature = "transport-lowlatency")]
@@ -857,6 +884,10 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).recv_with(f)
     }
 
+    fn lend(&self, f: OnUnit<'_>) -> bool {
+        (**self).lend(f)
+    }
+
     fn lost(&self) -> Option<LostCause> {
         (**self).lost()
     }
@@ -896,6 +927,10 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
 
     fn keep(&self) {
         (**self).keep()
+    }
+
+    fn read_on(&self) {
+        (**self).read_on()
     }
 
     #[cfg(feature = "transport-lowlatency")]
@@ -950,6 +985,10 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).recv_with(f)
     }
 
+    fn lend(&self, f: OnUnit<'_>) -> bool {
+        (**self).lend(f)
+    }
+
     fn lost(&self) -> Option<LostCause> {
         (**self).lost()
     }
@@ -989,6 +1028,10 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
 
     fn keep(&self) {
         (**self).keep()
+    }
+
+    fn read_on(&self) {
+        (**self).read_on()
     }
 
     #[cfg(feature = "transport-lowlatency")]
@@ -3658,7 +3701,9 @@ impl<
 
     /// Hand the session one unit of input through `turn`, when the link has one: the datagram the
     /// link lends, read where the link holds it and its records dispatched one at a time, each
-    /// outcome reported as it happens. Whether a unit was handed.
+    /// outcome reported as it happens. An established session's sink that runs on
+    /// ([`EventSink::runs_on`]) is handed the next unit the link holds as well, in the same lend.
+    /// Whether a unit was handed.
     fn take_input<R: RxReassembly, F: EventSink>(
         &mut self,
         turn: &mut InputTurn<'_, R>,
@@ -3672,7 +3717,12 @@ impl<
         let link = &self.link;
         let actions = &self.actions;
         let engine = &mut self.engine;
-        link.recv_with(&mut |unit| {
+        // A unit of a link in its handshake is the last of its walk (`FaceRx::established`).
+        let runs = actions.is_established();
+        if runs {
+            on_event.takes_units(true);
+        }
+        let took = link.lend(OnUnit::new(&mut |unit: &[u8]| {
             // Whether another record is taken is the session's sink's to say; whether the
             // datagram stays where it lies is the link's, read once for the datagram.
             let mut sink =
@@ -3689,8 +3739,16 @@ impl<
             #[cfg(feature = "alloc")]
             if turn.resumes_datagram() {
                 link.keep();
+                return;
             }
-        })
+            if runs && on_event.runs_on() {
+                link.read_on();
+            }
+        }));
+        if runs {
+            on_event.takes_units(false);
+        }
+        took
     }
 }
 
@@ -4325,6 +4383,10 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
         self.0.recv_with(f)
     }
 
+    fn lend(&self, f: OnUnit<'_>) -> bool {
+        self.0.lend(f)
+    }
+
     fn lost(&self) -> Option<LostCause> {
         self.0.lost()
     }
@@ -4364,6 +4426,10 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
 
     fn keep(&self) {
         self.0.keep()
+    }
+
+    fn read_on(&self) {
+        self.0.read_on()
     }
 
     #[cfg(feature = "transport-lowlatency")]
@@ -6428,6 +6494,69 @@ mod slot_step_tests {
             asked_after.is_some_and(|opened| opened >= 1),
             "the link was first asked after {asked_after:?} opens, not after the role's"
         );
+    }
+}
+
+#[cfg(all(test, feature = "alloc", not(feature = "session-slot")))]
+mod lend_tests {
+    use alloc::rc::Rc;
+    use core::cell::Cell;
+
+    use super::{OnUnit, SessionDatagramLink};
+    use crate::link_cells::{CellRc, OneTask};
+
+    /// A link that lends one unit and counts the lends asked of its thin entry.
+    #[derive(Default)]
+    struct Thin(Cell<usize>);
+    impl SessionDatagramLink for Thin {
+        fn service(&self) {}
+        fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
+            f(b"unit");
+            true
+        }
+        fn lend(&self, mut f: OnUnit<'_>) -> bool {
+            self.0.set(self.0.get() + 1);
+            f.call(b"unit");
+            true
+        }
+    }
+
+    /// A link that has only the receive every link has, with nothing queued where it is `false`.
+    struct Plain(bool);
+    impl SessionDatagramLink for Plain {
+        fn service(&self) {}
+        fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
+            if self.0 {
+                f(b"unit");
+            }
+            self.0
+        }
+    }
+
+    fn lent(link: &impl SessionDatagramLink) -> (bool, usize) {
+        let mut read = 0;
+        let took = link.lend(OnUnit::new(&mut |unit: &[u8]| {
+            assert_eq!(unit, b"unit");
+            read += 1;
+        }));
+        (took, read)
+    }
+
+    /// A handle on a link passes the session's receive to the link's own thin entry, and a link
+    /// with no such entry answers it through the one it has, with a unit and with none. Turned red
+    /// by a handle left to the provided form, which links the read of a unit twice, or by a
+    /// provided form that drops the unit or its answer.
+    #[test]
+    fn a_handle_lends_through_the_links_own_entry() {
+        let link = Rc::new(Thin::default());
+        assert_eq!(lent(&link), (true, 1));
+        assert_eq!(link.0.get(), 1, "a counted handle");
+        let cell: CellRc<Thin, OneTask> =
+            CellRc::try_boxed(Thin::default()).expect("the heap has room");
+        assert_eq!(lent(&cell), (true, 1));
+        assert_eq!(cell.0.get(), 1, "a handle on a link in a cell");
+        assert_eq!(lent(&Plain(true)), (true, 1));
+        assert_eq!(lent(&Plain(false)), (false, 0));
     }
 }
 
