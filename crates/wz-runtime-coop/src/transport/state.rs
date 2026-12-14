@@ -815,6 +815,19 @@ impl<T: TransportFaces> TransportState<T> {
         self.link_settings.of_node(Some(endpoint), node)
     }
 
+    /// The rule the tries of the port in `row` are paced by, where the session's ports' is
+    /// `session`: its endpoint's, where that states the waits between them.
+    // Out of line: the open's tries of a port and the ones after it read the one rule.
+    #[cfg(all(feature = "link-times", feature = "listen"))]
+    #[inline(never)]
+    pub fn port_pace(
+        &self,
+        row: usize,
+        session: wz_session_core::link_life::PaceRule,
+    ) -> wz_session_core::link_life::PaceRule {
+        session.of_endpoint(&self.link_settings_for(self.endpoints.listen_text(row), None))
+    }
+
     /// What the life of a link dialled to `endpoint` or taken on it, as the config writes it, reads
     /// of its statement (`link-settings`), the statement of `node`, the node it is dialled for,
     /// read inside it.

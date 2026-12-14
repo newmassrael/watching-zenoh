@@ -261,9 +261,23 @@ impl LinkMember {
             Self::FirstOpen,
         ]);
 
+    /// The members a value of 0 states none of ([`LinkSettings::COUNTS`]).
+    const COUNTED: u32 = Self::Width.bit() - 1;
+
     /// The member's bit of [`LinkSettings`]'s stated members.
     const fn bit(self) -> u32 {
         1 << self as u32
+    }
+
+    /// The members whose bits `bits` holds, in the order of the table. What goes over a statement
+    /// goes over the bits it is about and not over the table, whose fixed length a compiler
+    /// unrolls into a copy of the loop for each member.
+    fn of_bits(mut bits: u32) -> impl Iterator<Item = Self> {
+        core::iter::from_fn(move || {
+            let member = Self::ALL.get(bits.trailing_zeros() as usize).copied()?;
+            bits &= bits.wrapping_sub(1);
+            Some(member)
+        })
     }
 
     /// The bits of `members`.
@@ -367,11 +381,14 @@ impl LinkSettings {
         settings
     }
 
+    /// The value the table holds for `member`: 0 where it is not stated.
+    fn value(&self, member: LinkMember) -> u64 {
+        self.values.get(member as usize).copied().unwrap_or(0)
+    }
+
     /// The value of `member`, where it is stated.
     fn get(&self, member: LinkMember) -> Option<u64> {
-        (self.stated & member.bit() != 0)
-            .then(|| self.values.get(member as usize).copied())
-            .flatten()
+        (self.stated & member.bit() != 0).then(|| self.value(member))
     }
 
     /// State `value` for `member`, or nothing for `None`.
@@ -493,11 +510,15 @@ impl LinkSettings {
         })
     }
 
-    /// This statement with [`Self::retry`] as `stated`, both its waits or neither.
+    /// This statement with [`Self::retry`] as `stated`, both its waits or neither: a longest below
+    /// the first is kept as the first, which holds every wait there.
     #[cfg(feature = "link-times")]
     pub fn with_retry(mut self, stated: Option<LinkRetry>) -> Self {
         self.put(LinkMember::Retry, stated.map(|retry| retry.first_ms));
-        self.put(LinkMember::RetryMost, stated.map(|retry| retry.most_ms));
+        self.put(
+            LinkMember::RetryMost,
+            stated.map(|retry| retry.most_ms.max(retry.first_ms)),
+        );
         self
     }
 
@@ -516,10 +537,10 @@ impl LinkSettings {
     /// on the ring of the width it states. What it is judged by against the layer outside it is
     /// judged at the open ([`Self::admit_under`]).
     fn judge(&self) -> Result<(), LinkSettingsRefused> {
-        for (member, value) in LinkMember::ALL.iter().zip(&self.values).take(Self::COUNTS) {
-            if *value == 0 && self.stated & member.bit() != 0 {
-                return Err(LinkSettingsRefused::Zero(*member));
-            }
+        if let Some(member) = LinkMember::of_bits(self.stated & LinkMember::COUNTED)
+            .find(|member| self.value(*member) == 0)
+        {
+            return Err(LinkSettingsRefused::Zero(member));
         }
         #[cfg(feature = "link-times")]
         if self.stated & (LinkMember::Retry.bit() | LinkMember::RetryMost.bit())
@@ -556,12 +577,8 @@ impl LinkSettings {
     /// Whether the statement states none of the members `foreign`, the bits of those of another
     /// kind.
     fn states_none_of(&self, foreign: u32) -> Result<(), LinkSettingsRefused> {
-        let stated = self.stated & foreign;
-        match LinkMember::ALL
-            .iter()
-            .find(|member| stated & member.bit() != 0)
-        {
-            Some(member) => Err(LinkSettingsRefused::NotOfItsKind(*member)),
+        match LinkMember::of_bits(self.stated & foreign).next() {
+            Some(member) => Err(LinkSettingsRefused::NotOfItsKind(member)),
             None => Ok(()),
         }
     }
@@ -641,16 +658,9 @@ impl LinkSettings {
 
     /// Take each member this statement leaves to the layer around it from `outer`, that layer.
     fn read_within(&mut self, outer: &Self) {
-        for ((member, held), value) in LinkMember::ALL
-            .iter()
-            .zip(&mut self.values)
-            .zip(&outer.values)
-        {
-            if self.stated & member.bit() == 0 {
-                *held = *value;
-            }
+        for member in LinkMember::of_bits(outer.stated & !self.stated) {
+            self.put(member, outer.get(member));
         }
-        self.stated |= outer.stated;
     }
 
     /// This statement read inside `outer` ([`Self::within`]), its width and its batch the narrower
