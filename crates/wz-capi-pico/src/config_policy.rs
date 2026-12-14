@@ -53,12 +53,19 @@ use core::ffi::{c_char, CStr};
 use wz_session_core::caps;
 #[cfg(feature = "config-document")]
 use wz_session_core::json5::number_as_u64;
-#[cfg(feature = "config-document")]
-use wz_session_core::json5_lex::{Json5Keyword, Json5Str, Lexer};
 #[cfg(all(feature = "config-document", feature = "gossip"))]
-use wz_session_core::json5_rows::{after_element, next_element, open_list};
+use wz_session_core::json5_lex::Json5Keyword;
+#[cfg(all(
+    feature = "config-document",
+    any(feature = "gossip", feature = "session-groups")
+))]
+use wz_session_core::json5_lex::Json5Str;
 #[cfg(feature = "config-document")]
-use wz_session_core::json5_rows::{after_member, first, next_member, open_object, Refused};
+use wz_session_core::json5_lex::Lexer;
+#[cfg(all(feature = "config-document", feature = "gossip"))]
+use wz_session_core::json5_rows::{after_element, first, next_element, open_list};
+#[cfg(feature = "config-document")]
+use wz_session_core::json5_rows::{after_member, next_member, open_object, Refused};
 #[cfg(all(
     feature = "config-document",
     any(feature = "entity-link-table", feature = "session-groups")
@@ -83,14 +90,14 @@ use wz_session_core::policy_document::{self, PolicySet, Profile, Stated, Stateme
 #[cfg(feature = "config-document")]
 use wz_session_core::policy_document::{DocumentLayers, LimitSet, LimitStatement, StatedLimits};
 #[cfg(feature = "config-document")]
-use wz_session_core::policy_document::{DocumentTransport, DOCUMENT_VERSION, EXT_MEMBER};
+use wz_session_core::policy_document::{DocumentTransport, DOCUMENT_VERSION};
 
 #[cfg(feature = "config-policy")]
 use crate::abi::z_loaned_config_t;
 #[cfg(feature = "config-policy")]
 use crate::config::ConfigState;
 #[cfg(feature = "config-document")]
-use crate::config_members::DocumentKeys;
+use crate::config_members::{DocumentKeys, KnownText, ReadsRows, RowsForm};
 #[cfg(feature = "config-policy")]
 use crate::ffi::guarded;
 use crate::result::ZResult;
@@ -552,75 +559,9 @@ impl RuntimeRows {
     }
 }
 
-/// The members of the `zext` member already read, so a second one is refused.
-#[cfg(feature = "config-document")]
-#[derive(Default)]
-struct Seen {
-    version: bool,
-    transport: bool,
-    profile: bool,
-    policies: bool,
-    limits: bool,
-    key_ids: bool,
-    owned_address: bool,
-    entity_links: bool,
-    groups: bool,
-    e2e: bool,
-}
-
 /// The longest text an IPv4 address is written in, `255.255.255.255`.
 #[cfg(feature = "config-document")]
 const IPV4_TEXT_MAX: usize = 15;
-
-/// The room a text of the document is decoded into to be matched against what the reader knows:
-/// longer than every name, id and value it matches ([`KnownText`]).
-#[cfg(feature = "config-document")]
-const KNOWN_TEXT_MAX: usize = 64;
-
-/// A member's name or a string of the document decoded once into room of its own, then matched
-/// against each name, id or value the reader knows without being decoded again.
-#[cfg(feature = "config-document")]
-struct KnownText {
-    bytes: [u8; KNOWN_TEXT_MAX],
-    len: usize,
-}
-
-#[cfg(feature = "config-document")]
-impl KnownText {
-    /// `text` decoded, or `None` for one longer than [`KNOWN_TEXT_MAX`], which is nothing the
-    /// reader knows.
-    // One body for every text the reader matches, rather than the room's setting-up in each.
-    #[inline(never)]
-    fn of(text: &Json5Str<'_>) -> Option<Self> {
-        let mut known = Self {
-            bytes: [0; KNOWN_TEXT_MAX],
-            len: 0,
-        };
-        text.decode_into(&mut known).ok()?;
-        Some(known)
-    }
-
-    /// The decoded text's bytes.
-    fn as_bytes(&self) -> &[u8] {
-        self.bytes.get(..self.len).unwrap_or_default()
-    }
-
-    /// Whether the text is `known`.
-    fn is(&self, known: &str) -> bool {
-        self.as_bytes() == known.as_bytes()
-    }
-}
-
-#[cfg(feature = "config-document")]
-impl core::fmt::Write for KnownText {
-    fn write_str(&mut self, text: &str) -> core::fmt::Result {
-        let end = self.len.checked_add(text.len()).ok_or(core::fmt::Error)?;
-        let room = self.bytes.get_mut(self.len..end).ok_or(core::fmt::Error)?;
-        room.copy_from_slice(text.as_bytes());
-        self.len = end;
-        Ok(())
-    }
-}
 
 /// `zext/version`: a whole number, the version of the document's format this build reads
 /// ([`DOCUMENT_VERSION`]); any other is refused, as the document's resolution refuses it.
@@ -631,10 +572,6 @@ fn read_version(lex: &mut Lexer<'_>) -> Result<(), Refused> {
     }
     Ok(())
 }
-
-/// The member of a zenoh document whose `gossip` member states how a peer gossips.
-#[cfg(all(feature = "config-document", feature = "gossip"))]
-const SCOUTING_MEMBER: &str = "scouting";
 
 /// Whether the value next is a keyword (`true`, `false`, `null`) rather than a string, a number,
 /// an object or a list.
@@ -857,26 +794,6 @@ impl DocumentRows {
     /// How deep a key of `scouting/gossip` may nest, three levels below the document's object.
     const GOSSIP_KEY_DEPTH: usize = caps::CONFIG_DOCUMENT_DEPTH - 3;
 
-    /// `scouting`: an object, or `null`. Its `gossip` member is read; every other member is
-    /// zenoh's, stepped over and still checked.
-    fn read_scouting(&mut self, lex: &mut Lexer<'_>) -> Result<(), Refused> {
-        if read_null(lex)? {
-            return Ok(());
-        }
-        open_object(lex)?;
-        let mut seen_gossip = false;
-        while let Some(name) = next_member(lex)? {
-            if name.eq_str("gossip") {
-                first(&mut seen_gossip)?;
-                self.read_gossip(lex)?;
-            } else {
-                lex.skip_value(Self::EXT_MEMBER_DEPTH)?;
-            }
-            after_member(lex)?;
-        }
-        Ok(())
-    }
-
     /// `scouting/gossip`: an object of the keys a session acts on, each once, or `null`. A
     /// member the reader does not know is refused rather than stepped over, so a misspelt key is
     /// not taken for a setting that took effect.
@@ -1013,15 +930,10 @@ impl DocumentRows {
 
 #[cfg(feature = "config-document")]
 impl DocumentRows {
-    /// How deep a member of the document's object may nest, the object being the first level: a
-    /// build whose document depth leaves no room for one fails to compile.
-    const MEMBER_DEPTH: usize = caps::CONFIG_DOCUMENT_DEPTH - 1;
-
     /// How deep a member of the `zext` member may nest, two levels below the document's object.
     #[cfg(any(
         feature = "key-wire-forms",
         feature = "entity-link-table",
-        feature = "gossip",
         feature = "session-groups"
     ))]
     const EXT_MEMBER_DEPTH: usize = caps::CONFIG_DOCUMENT_DEPTH - 2;
@@ -1097,11 +1009,11 @@ impl DocumentRows {
     }
 
     /// The rows the zenoh document `text` states, in place of what they held, or
-    /// `Z_ERR_CONFIG_INVALID_VALUE`: the document is walked once, keeping no tree, at most
-    /// `CONFIG_DOCUMENT_DEPTH` deep, the outermost object being 1, after one leading byte order
-    /// mark, which an editor may write. Its `zext` member is read into the rows; with `keys`, a
-    /// config's, every other member is read into them by the table of `crate::config_members`,
-    /// and without, a runtime's, stepped over and still checked.
+    /// `Z_ERR_CONFIG_INVALID_VALUE`: the document is walked once by the table of
+    /// `crate::config_members`, keeping no tree, at most `CONFIG_DOCUMENT_DEPTH` deep, the
+    /// outermost object being 1, after one leading byte order mark, which an editor may write. Its
+    /// `zext` member is read into the rows; with `keys`, a config's, every other member is read
+    /// into them, and without, a runtime's, stepped over and still checked.
     fn read<'t>(
         &mut self,
         text: &'t str,
@@ -1135,153 +1047,12 @@ impl DocumentRows {
         {
             self.e2e = None;
         }
-        self.read_document(&mut Lexer::new(text), runtime, keys)
+        let mut rows = RowsReader {
+            rows: self,
+            runtime,
+        };
+        crate::config_members::read_document(&mut Lexer::new(text), keys, &mut rows)
             .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)
-    }
-
-    /// The whole document: an object, each of whose `zext` members is read, and nothing after it.
-    fn read_document<'t>(
-        &mut self,
-        lex: &mut Lexer<'t>,
-        mut runtime: Option<&mut RuntimeRows>,
-        mut keys: Option<&mut DocumentKeys<'t>>,
-    ) -> Result<(), Refused> {
-        lex.skip_trivia()?;
-        open_object(lex)?;
-        let mut seen_member = false;
-        #[cfg(feature = "gossip")]
-        let mut seen_scouting = false;
-        while let Some(name) = next_member(lex)? {
-            // A name longer than any the reader knows is a member of zenoh's, stepped over.
-            let known = KnownText::of(&name);
-            let is = |member: &str| known.as_ref().is_some_and(|known| known.is(member));
-            if is(EXT_MEMBER) {
-                self.read_ext_member(lex, &mut seen_member, runtime.as_deref_mut())?;
-                after_member(lex)?;
-                continue;
-            }
-            // How a peer gossips is a session's to state, so a runtime's document steps over it.
-            // The rows read its gossip and the table of keys the rest, each from the same place.
-            #[cfg(feature = "gossip")]
-            if is(SCOUTING_MEMBER) && runtime.is_none() {
-                first(&mut seen_scouting)?;
-                let mut gossip = lex.clone();
-                self.read_scouting(&mut gossip)?;
-                if keys.is_none() {
-                    *lex = gossip;
-                    after_member(lex)?;
-                    continue;
-                }
-            }
-            if let Some(keys) = keys.as_deref_mut() {
-                keys.read_top(name, lex, Self::MEMBER_DEPTH)?;
-            } else {
-                lex.skip_value(Self::MEMBER_DEPTH)?;
-            }
-            after_member(lex)?;
-        }
-        lex.skip_trivia()?;
-        if lex.at_end() {
-            Ok(())
-        } else {
-            Err(Refused)
-        }
-    }
-
-    /// One `zext` member: an object, or `null`, zenoh's spelling of a member left unset, which
-    /// states nothing as the zenoh-c ABI's reader of the same document takes it.
-    fn read_ext_member(
-        &mut self,
-        lex: &mut Lexer<'_>,
-        seen_member: &mut bool,
-        mut runtime: Option<&mut RuntimeRows>,
-    ) -> Result<(), Refused> {
-        if lex.peek() != Some(b'{') {
-            let unset = !lex.at_string()
-                && !lex.at_number()
-                && lex.peek() != Some(b'[')
-                && lex.keyword()? == Json5Keyword::Null;
-            return if unset { Ok(()) } else { Err(Refused) };
-        }
-        first(seen_member)?;
-        open_object(lex)?;
-        let mut seen = Seen::default();
-        while let Some(name) = next_member(lex)? {
-            let name = KnownText::of(&name).ok_or(Refused)?;
-            match name.as_bytes() {
-                b"version" => {
-                    first(&mut seen.version)?;
-                    read_version(lex)?;
-                }
-                b"transport" => {
-                    first(&mut seen.transport)?;
-                    self.read_transport(lex)?;
-                }
-                b"profile" => {
-                    first(&mut seen.profile)?;
-                    self.read_profile(lex)?;
-                }
-                b"policies" => {
-                    first(&mut seen.policies)?;
-                    self.read_policies(lex)?;
-                }
-                b"limits" => {
-                    first(&mut seen.limits)?;
-                    self.read_limits(lex, runtime.as_deref_mut())?;
-                }
-                b"key-ids" => {
-                    first(&mut seen.key_ids)?;
-                    // Read where it lies, into the rows of its entries, by the rules of the reader
-                    // the other ABIs read it with: the member nests below `zext`, two levels down.
-                    #[cfg(feature = "key-wire-forms")]
-                    {
-                        self.key_ids = wz_session_core::shared_key_ids::read_member_in(
-                            lex,
-                            Self::EXT_MEMBER_DEPTH,
-                            wz_session_core::shared_key_ids::form_in_domain,
-                        )?;
-                    }
-                    // A build without the capability refuses the member by name.
-                    #[cfg(not(feature = "key-wire-forms"))]
-                    return Err(Refused);
-                }
-                b"owned-address" => {
-                    first(&mut seen.owned_address)?;
-                    self.read_owned_address(lex)?;
-                }
-                b"entity-links" => {
-                    first(&mut seen.entity_links)?;
-                    #[cfg(feature = "entity-link-table")]
-                    self.read_entity_links(lex)?;
-                    // A build without the doors that give an entity its set refuses it by name.
-                    #[cfg(not(feature = "entity-link-table"))]
-                    return Err(Refused);
-                }
-                b"groups" => {
-                    first(&mut seen.groups)?;
-                    #[cfg(feature = "session-groups")]
-                    self.read_groups(lex)?;
-                    // A build that joins one group a session refuses the rows of more by name.
-                    #[cfg(not(feature = "session-groups"))]
-                    return Err(Refused);
-                }
-                b"e2e" => {
-                    first(&mut seen.e2e)?;
-                    // A session's statement, which a runtime's document does not make.
-                    if runtime.is_some() {
-                        return Err(Refused);
-                    }
-                    #[cfg(feature = "config-e2e")]
-                    self.read_e2e(lex)?;
-                    // A build without the capability refuses it by name.
-                    #[cfg(not(feature = "config-e2e"))]
-                    return Err(Refused);
-                }
-                _ => return Err(Refused),
-            }
-            after_member(lex)?;
-        }
-        Ok(())
     }
 
     /// `zext/entity-links`: a list of rows, each `{ key, links }`, a canonical key expression and
@@ -1355,7 +1126,7 @@ impl DocumentRows {
         }
         // Text longer than any address is written in names none.
         let text = KnownText::of(&lex.string()?)
-            .filter(|text| text.len <= IPV4_TEXT_MAX)
+            .filter(|text| text.len() <= IPV4_TEXT_MAX)
             .ok_or(Refused)?;
         let text = core::str::from_utf8(text.as_bytes()).map_err(|_| Refused)?;
         let address =
@@ -1468,6 +1239,51 @@ impl DocumentRows {
             after_member(lex)?;
         }
         Ok(())
+    }
+}
+
+/// The reader of the members a document's walk reads into its rows
+/// (`crate::config_members::read_document`): the rows, and those of a runtime's document where it
+/// is one.
+#[cfg(feature = "config-document")]
+struct RowsReader<'r> {
+    rows: &'r mut DocumentRows,
+    runtime: Option<&'r mut RuntimeRows>,
+}
+
+#[cfg(feature = "config-document")]
+impl<'t> ReadsRows<'t> for RowsReader<'_> {
+    fn read_rows(&mut self, form: RowsForm, lex: &mut Lexer<'t>) -> Result<(), Refused> {
+        match form {
+            RowsForm::Version => read_version(lex),
+            RowsForm::Transport => self.rows.read_transport(lex),
+            RowsForm::Profile => self.rows.read_profile(lex),
+            RowsForm::Policies => self.rows.read_policies(lex),
+            RowsForm::Limits => self.rows.read_limits(lex, self.runtime.as_deref_mut()),
+            // Read where it lies, into the rows of its entries, by the rules of the reader the
+            // other ABIs read it with.
+            #[cfg(feature = "key-wire-forms")]
+            RowsForm::KeyIds => {
+                self.rows.key_ids = wz_session_core::shared_key_ids::read_member_in(
+                    lex,
+                    DocumentRows::EXT_MEMBER_DEPTH,
+                    wz_session_core::shared_key_ids::form_in_domain,
+                )?;
+                Ok(())
+            }
+            RowsForm::OwnedAddress => self.rows.read_owned_address(lex),
+            #[cfg(feature = "entity-link-table")]
+            RowsForm::EntityLinks => self.rows.read_entity_links(lex),
+            #[cfg(feature = "session-groups")]
+            RowsForm::Groups => self.rows.read_groups(lex),
+            // A session's statement, which a runtime's document does not make.
+            #[cfg(feature = "config-e2e")]
+            RowsForm::E2e if self.runtime.is_some() => Err(Refused),
+            #[cfg(feature = "config-e2e")]
+            RowsForm::E2e => self.rows.read_e2e(lex),
+            #[cfg(feature = "gossip")]
+            RowsForm::Gossip => self.rows.read_gossip(lex),
+        }
     }
 }
 
