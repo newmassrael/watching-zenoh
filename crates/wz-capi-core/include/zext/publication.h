@@ -248,8 +248,10 @@ zext_encoding_get_parts(const z_loaned_encoding_t *encoding,
  * is in a build with any capability one of its members needs:
  * publication-options for qos, destination, attachment and report;
  * publication-targets for targets and target_count; publication-fallback for
- * fallback and link_report; publish-retry for retry; switch-doors for links. A member whose capability the build lacks, set, is
- * ZEXT_ERR_UNSUPPORTED, and so is a reserved member set. Every options struct
+ * fallback and link_report; publication-reached-targets for targets_mode;
+ * publish-retry for retry; switch-doors for links. A member whose capability
+ * the build lacks, set, is ZEXT_ERR_UNSUPPORTED, and so is a reserved member
+ * set. Every options struct
  * is one the library reads, under the SIZED STRUCTS rule; its base is the
  * struct as declared here up to targets, and every member's zero is its
  * absent value, so a NULL or zeroed struct is the upstream twin's call. */
@@ -267,6 +269,12 @@ typedef uint8_t zext_send_outcome_t;
 #define ZEXT_SEND_DROPPED ((zext_send_outcome_t)3)
 /* Refused, as the code says; nothing sent. */
 #define ZEXT_SEND_REFUSED ((zext_send_outcome_t)4)
+/* Of a write to the nodes of a list that are reached (ZEXT_TARGETS_REACHED):
+ * some of the links it was made for took it, or the session's own subscribers
+ * did, and some link did not; the code is the first failure's, or Z_OK where
+ * links only had no room. link_report names each link's. Since revision
+ * @abi-revision(publication-reached-targets). */
+#define ZEXT_SEND_PARTIAL ((zext_send_outcome_t)5)
 
 /* How a write to the one node its destination names is sent where no
  * established link reaches that node (the fallback member of a write's
@@ -278,6 +286,17 @@ typedef uint8_t zext_send_outcome_t;
  * were made. Since revision @abi-revision(publication-fallback). */
 #define ZEXT_WRITE_FALLBACK_NONE ((uint8_t)0)
 #define ZEXT_WRITE_FALLBACK_GROUP ((uint8_t)1)
+
+/* How a write goes to the nodes targets names (the targets_mode member of a
+ * write's options, publication-reached-targets): to every one or to none (0),
+ * or to each an established link reaches as the write is made, passing over
+ * the others (1). Under 1 targets is a list: it may name no node, with a NULL
+ * targets or without, and may name a node more than once, which is sent the
+ * write once; each link's want of room or failure is that link's alone, and
+ * the others take the write. Since revision
+ * @abi-revision(publication-reached-targets). */
+#define ZEXT_TARGETS_ALL_OR_NONE ((uint8_t)0)
+#define ZEXT_TARGETS_REACHED ((uint8_t)1)
 
 /* The bits of zext_qos_t::stated, each naming a member the write states. */
 #define ZEXT_QOS_CONGESTION_CONTROL ((uint32_t)1u << 0)
@@ -394,6 +413,10 @@ typedef struct zext_put_options_t {
 #if SIZE_MAX == 0xFFFFFFFFu
   uint32_t reserved_link_report; /* zero; link_report takes 8 bytes everywhere */
 #endif
+  /* Past the report, since revision
+   * @abi-revision(publication-reached-targets): */
+  uint8_t targets_mode;             /* ZEXT_TARGETS_* */
+  uint8_t reserved_targets_mode[7]; /* zero */
 } zext_put_options_t;
 
 /* What a delete states beside its upstream options. */
@@ -414,6 +437,10 @@ typedef struct zext_delete_options_t {
 #if SIZE_MAX == 0xFFFFFFFFu
   uint32_t reserved_link_report; /* zero; link_report takes 8 bytes everywhere */
 #endif
+  /* Past the report, since revision
+   * @abi-revision(publication-reached-targets): */
+  uint8_t targets_mode;             /* ZEXT_TARGETS_* */
+  uint8_t reserved_targets_mode[7]; /* zero */
 } zext_delete_options_t;
 
 /* What a publisher's put states beside its upstream options. */
@@ -434,6 +461,10 @@ typedef struct zext_publisher_put_options_t {
 #if SIZE_MAX == 0xFFFFFFFFu
   uint32_t reserved_link_report; /* zero; link_report takes 8 bytes everywhere */
 #endif
+  /* Past the report, since revision
+   * @abi-revision(publication-reached-targets): */
+  uint8_t targets_mode;             /* ZEXT_TARGETS_* */
+  uint8_t reserved_targets_mode[7]; /* zero */
 } zext_publisher_put_options_t;
 
 /* What a publisher's delete states beside its upstream options. */
@@ -454,6 +485,10 @@ typedef struct zext_publisher_delete_options_t {
 #if SIZE_MAX == 0xFFFFFFFFu
   uint32_t reserved_link_report; /* zero; link_report takes 8 bytes everywhere */
 #endif
+  /* Past the report, since revision
+   * @abi-revision(publication-reached-targets): */
+  uint8_t targets_mode;             /* ZEXT_TARGETS_* */
+  uint8_t reserved_targets_mode[7]; /* zero */
 } zext_publisher_delete_options_t;
 
 /* What a publisher's declaration states beside its upstream options: its
@@ -519,6 +554,16 @@ typedef struct zext_publisher_options_t {
  * reading answers, nothing sent, and its counts are written on every path
  * that read it; an engine that cannot say what became of each send apart, or
  * a write sent all or none, with a retry or to a set, answers
+ * ZEXT_ERR_UNSUPPORTED, nothing sent. targets_mode
+ * (publication-reached-targets): ZEXT_TARGETS_REACHED sends the write to each
+ * node of targets an established link reaches, once, and to the session's own
+ * subscribers where targets names the session's own node, as a set does, and
+ * to no multicast group; a node none reaches is passed over, and where none of
+ * them is reached, or targets names none, the write is sent nothing, a retry
+ * not begun, ZEXT_SEND_NO_ROUTE and Z_OK. Its refusals are a set's but the two
+ * a list allows, no id and an id it repeats; another value is
+ * ZEXT_ERR_UNSUPPORTED. It may state a retry and a link_report together, and
+ * an engine that cannot say what became of each send apart refuses it with
  * ZEXT_ERR_UNSUPPORTED, nothing sent. The write to a set begins once the link
  * of every node of it has room for the write, or for as much of it as the
  * link's queue holds, and is sent to none while one has not: a dropping write

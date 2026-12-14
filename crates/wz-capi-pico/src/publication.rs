@@ -39,7 +39,7 @@ use wz_session_core::peer_target::NodeFallback;
 #[cfg(feature = "publication-options")]
 use wz_session_core::peer_target::PeerTargetError;
 #[cfg(feature = "publication-targets")]
-use wz_session_core::peer_target::TargetNodes;
+use wz_session_core::peer_target::{TargetNodes, TargetNodesError};
 #[cfg(any(feature = "publication-options", feature = "publisher-settings"))]
 use wz_session_core::qos::{CongestionControl, Priority};
 #[cfg(any(feature = "publication-options", feature = "publisher-settings"))]
@@ -151,6 +151,10 @@ pub const ZEXT_SEND_DROPPED: zext_send_outcome_t = 3;
     feature = "switch-doors"
 ))]
 pub const ZEXT_SEND_REFUSED: zext_send_outcome_t = 4;
+/// Sent to some of the nodes a list names and not to others whose links it was made for
+/// ([`ZEXT_TARGETS_REACHED`]); the code the door answers is the failure's where there was one.
+#[cfg(feature = "publication-reached-targets")]
+pub const ZEXT_SEND_PARTIAL: zext_send_outcome_t = 5;
 
 /// The congestion control member is stated.
 #[cfg(any(
@@ -206,6 +210,14 @@ pub const ZEXT_WRITE_FALLBACK_NONE: u8 = 0;
 /// placed; a link up to the node takes it instead, and no group does.
 #[cfg(feature = "publication-fallback")]
 pub const ZEXT_WRITE_FALLBACK_GROUP: u8 = 1;
+
+/// `targets_mode` of a write's options: the write goes to every node `targets` names or to none.
+#[cfg(feature = "publication-reached-targets")]
+pub const ZEXT_TARGETS_ALL_OR_NONE: u8 = 0;
+/// `targets_mode` of a write's options: the write goes to each node of `targets` an established
+/// link reaches, whatever becomes of the others, and passes over a node none reaches.
+#[cfg(feature = "publication-reached-targets")]
+pub const ZEXT_TARGETS_REACHED: u8 = 1;
 
 /// What became of one write, written into a struct the program sized (`crate::sized`) before the
 /// door returns. `reserved` is written zero; it keeps the struct free of padding on every target,
@@ -329,6 +341,14 @@ pub struct zext_put_options_t {
     /// Zero: with it `link_report` takes 8 bytes on every target; no byte on a 64-bit one.
     #[cfg(feature = "publication-fallback")]
     pub reserved_link_report: [u8; 8 - core::mem::size_of::<usize>()],
+    /// How the write goes to the nodes `targets` names: `ZEXT_TARGETS_ALL_OR_NONE`, to every one or
+    /// to none, or `ZEXT_TARGETS_REACHED`, to each an established link reaches. Past the report: a
+    /// build without `publication-reached-targets` refuses one by the sized-struct rule.
+    #[cfg(feature = "publication-reached-targets")]
+    pub targets_mode: u8,
+    /// Zero.
+    #[cfg(feature = "publication-reached-targets")]
+    pub reserved_targets_mode: [u8; 7],
 }
 
 /// What a delete states beside its upstream options (`zext_delete`), as [`zext_put_options_t`]
@@ -372,6 +392,14 @@ pub struct zext_delete_options_t {
     /// Zero: with it `link_report` takes 8 bytes on every target; no byte on a 64-bit one.
     #[cfg(feature = "publication-fallback")]
     pub reserved_link_report: [u8; 8 - core::mem::size_of::<usize>()],
+    /// How the write goes to the nodes `targets` names: `ZEXT_TARGETS_ALL_OR_NONE`, to every one or
+    /// to none, or `ZEXT_TARGETS_REACHED`, to each an established link reaches. Past the report: a
+    /// build without `publication-reached-targets` refuses one by the sized-struct rule.
+    #[cfg(feature = "publication-reached-targets")]
+    pub targets_mode: u8,
+    /// Zero.
+    #[cfg(feature = "publication-reached-targets")]
+    pub reserved_targets_mode: [u8; 7],
 }
 
 /// What a publisher's put states beside its upstream options (`zext_publisher_put`). A
@@ -414,6 +442,14 @@ pub struct zext_publisher_put_options_t {
     /// Zero: with it `link_report` takes 8 bytes on every target; no byte on a 64-bit one.
     #[cfg(feature = "publication-fallback")]
     pub reserved_link_report: [u8; 8 - core::mem::size_of::<usize>()],
+    /// How the write goes to the nodes `targets` names: `ZEXT_TARGETS_ALL_OR_NONE`, to every one or
+    /// to none, or `ZEXT_TARGETS_REACHED`, to each an established link reaches. Past the report: a
+    /// build without `publication-reached-targets` refuses one by the sized-struct rule.
+    #[cfg(feature = "publication-reached-targets")]
+    pub targets_mode: u8,
+    /// Zero.
+    #[cfg(feature = "publication-reached-targets")]
+    pub reserved_targets_mode: [u8; 7],
 }
 
 /// What a publisher's delete states beside its upstream options (`zext_publisher_delete`), an
@@ -456,6 +492,14 @@ pub struct zext_publisher_delete_options_t {
     /// Zero: with it `link_report` takes 8 bytes on every target; no byte on a 64-bit one.
     #[cfg(feature = "publication-fallback")]
     pub reserved_link_report: [u8; 8 - core::mem::size_of::<usize>()],
+    /// How the write goes to the nodes `targets` names: `ZEXT_TARGETS_ALL_OR_NONE`, to every one or
+    /// to none, or `ZEXT_TARGETS_REACHED`, to each an established link reaches. Past the report: a
+    /// build without `publication-reached-targets` refuses one by the sized-struct rule.
+    #[cfg(feature = "publication-reached-targets")]
+    pub targets_mode: u8,
+    /// Zero.
+    #[cfg(feature = "publication-reached-targets")]
+    pub reserved_targets_mode: [u8; 7],
 }
 
 /// The QoS a write or a publisher's settings state, each member `None` where nothing is stated.
@@ -573,7 +617,7 @@ struct Stated {
     qos: StatedQos,
     /// The node the write goes to alone.
     destination: Option<SessionZid>,
-    /// The nodes the write goes to, all of them or none.
+    /// The nodes the write goes to, all of them or none, or those reached.
     #[cfg(feature = "publication-targets")]
     targets: Option<Targets>,
     /// Where a write to one node goes when no established link reaches that node.
@@ -588,23 +632,37 @@ struct Stated {
 struct Targets {
     at: *const [u8; crate::zid::Z_ID_SIZE],
     count: usize,
+    /// Whether the write goes to the nodes reached alone.
+    #[cfg(feature = "publication-reached-targets")]
+    reached: bool,
 }
 
 #[cfg(feature = "publication-targets")]
 impl Targets {
     /// The set the members `at` and `count` name: none for a null `at` and no count;
     /// `Z_ERR_NULL` for a count with a null `at`; `Z_EINVAL` for no id, an all-zero id, an id
-    /// that repeats an earlier one, or a count past what memory can hold.
+    /// that repeats an earlier one, or a count past what memory can hold. A list `reached` says
+    /// goes to the nodes reached alone is one whatever its count: no id, and so a null `at` with no
+    /// count, is an empty list, and an id may repeat.
     ///
     /// # Safety
     /// `at` is null or `count` readable ids.
-    unsafe fn of(at: *const z_id_t, count: usize) -> Result<Option<Self>, ZResult> {
+    unsafe fn of(
+        at: *const z_id_t,
+        count: usize,
+        #[cfg(feature = "publication-reached-targets")] reached: bool,
+    ) -> Result<Option<Self>, ZResult> {
         if at.is_null() {
-            return if count == 0 {
-                Ok(None)
-            } else {
-                Err(Z_ERR_NULL)
-            };
+            if count != 0 {
+                return Err(Z_ERR_NULL);
+            }
+            #[cfg(feature = "publication-reached-targets")]
+            let absent = !reached;
+            #[cfg(not(feature = "publication-reached-targets"))]
+            let absent = true;
+            if absent {
+                return Ok(None);
+            }
         }
         if count > isize::MAX as usize / crate::zid::Z_ID_SIZE {
             return Err(Z_EINVAL);
@@ -612,10 +670,26 @@ impl Targets {
         let targets = Self {
             at: at.cast(),
             count,
+            #[cfg(feature = "publication-reached-targets")]
+            reached,
         };
         // SAFETY: the caller's.
-        TargetNodes::new(unsafe { targets.ids() }).map_err(|_| Z_EINVAL)?;
+        unsafe { targets.nodes() }.map_err(|_| Z_EINVAL)?;
         Ok(Some(targets))
+    }
+
+    /// The nodes as the engine reads them, or why they are no such list.
+    ///
+    /// # Safety
+    /// As [`Self::ids`] requires.
+    unsafe fn nodes<'s>(self) -> Result<TargetNodes<'s>, TargetNodesError> {
+        // SAFETY: the caller's.
+        let ids = unsafe { self.ids() };
+        #[cfg(feature = "publication-reached-targets")]
+        if self.reached {
+            return TargetNodes::reached(ids);
+        }
+        TargetNodes::new(ids)
     }
 
     /// The ids, where the program laid them: a `z_id_t` is its sixteen bytes and nothing else.
@@ -623,7 +697,12 @@ impl Targets {
     /// # Safety
     /// The program's ids stand for `'s`, the call's.
     unsafe fn ids<'s>(self) -> &'s [[u8; crate::zid::Z_ID_SIZE]] {
-        // SAFETY: the caller's; checked not null and within what memory holds as it was read.
+        // An empty list may lie nowhere.
+        #[cfg(feature = "publication-reached-targets")]
+        if self.at.is_null() {
+            return &[];
+        }
+        // SAFETY: the caller's; not null, and within what memory holds as it was read.
         unsafe { core::slice::from_raw_parts(self.at, self.count) }
     }
 }
@@ -697,12 +776,21 @@ pub(crate) struct WriteMembers {
     fallback: u8,
     #[cfg(feature = "publication-fallback")]
     link_report: *mut crate::link_report::zext_link_report_t,
+    #[cfg(feature = "publication-reached-targets")]
+    targets_mode: u8,
 }
 
 /// Whether the reserved bytes of the members a write's options hold past its set are zero.
 #[cfg(feature = "publication-fallback")]
-fn fallback_reserved_zero(fallback: &[u8; 7], link_report: &[u8]) -> bool {
-    fallback.iter().chain(link_report).all(|byte| *byte == 0)
+fn fallback_reserved_zero(
+    fallback: &[u8; 7],
+    link_report: &[u8],
+    #[cfg(feature = "publication-reached-targets")] targets_mode: &[u8; 7],
+) -> bool {
+    let reserved = fallback.iter().chain(link_report);
+    #[cfg(feature = "publication-reached-targets")]
+    let reserved = reserved.chain(targets_mode);
+    reserved.copied().all(|byte| byte == 0)
 }
 
 /// The options struct of one write door.
@@ -791,6 +879,10 @@ impl Default for zext_put_options_t {
             link_report: core::ptr::null_mut(),
             #[cfg(feature = "publication-fallback")]
             reserved_link_report: [0; 8 - core::mem::size_of::<usize>()],
+            #[cfg(feature = "publication-reached-targets")]
+            targets_mode: ZEXT_TARGETS_ALL_OR_NONE,
+            #[cfg(feature = "publication-reached-targets")]
+            reserved_targets_mode: [0; 7],
         }
     }
 }
@@ -841,14 +933,20 @@ impl zext_put_options_t {
             fallback: self.fallback,
             #[cfg(feature = "publication-fallback")]
             link_report: self.link_report,
+            #[cfg(feature = "publication-reached-targets")]
+            targets_mode: self.targets_mode,
         }
     }
 
     /// Whether every reserved byte is zero, as the program must leave it.
     fn reserved_zero(&self) -> bool {
         #[cfg(feature = "publication-fallback")]
-        let past_targets =
-            fallback_reserved_zero(&self.reserved_fallback, &self.reserved_link_report);
+        let past_targets = fallback_reserved_zero(
+            &self.reserved_fallback,
+            &self.reserved_link_report,
+            #[cfg(feature = "publication-reached-targets")]
+            &self.reserved_targets_mode,
+        );
         #[cfg(not(feature = "publication-fallback"))]
         let past_targets = true;
         past_targets
@@ -883,6 +981,10 @@ impl Default for zext_delete_options_t {
             link_report: core::ptr::null_mut(),
             #[cfg(feature = "publication-fallback")]
             reserved_link_report: [0; 8 - core::mem::size_of::<usize>()],
+            #[cfg(feature = "publication-reached-targets")]
+            targets_mode: ZEXT_TARGETS_ALL_OR_NONE,
+            #[cfg(feature = "publication-reached-targets")]
+            reserved_targets_mode: [0; 7],
         }
     }
 }
@@ -920,6 +1022,8 @@ impl zext_delete_options_t {
             fallback: self.fallback,
             #[cfg(feature = "publication-fallback")]
             link_report: self.link_report,
+            #[cfg(feature = "publication-reached-targets")]
+            targets_mode: self.targets_mode,
         }
     }
 
@@ -927,7 +1031,12 @@ impl zext_delete_options_t {
     fn reserved_zero(&self) -> bool {
         #[cfg(feature = "publication-fallback")]
         {
-            fallback_reserved_zero(&self.reserved_fallback, &self.reserved_link_report)
+            fallback_reserved_zero(
+                &self.reserved_fallback,
+                &self.reserved_link_report,
+                #[cfg(feature = "publication-reached-targets")]
+                &self.reserved_targets_mode,
+            )
         }
         #[cfg(not(feature = "publication-fallback"))]
         {
@@ -959,6 +1068,10 @@ impl Default for zext_publisher_put_options_t {
             link_report: core::ptr::null_mut(),
             #[cfg(feature = "publication-fallback")]
             reserved_link_report: [0; 8 - core::mem::size_of::<usize>()],
+            #[cfg(feature = "publication-reached-targets")]
+            targets_mode: ZEXT_TARGETS_ALL_OR_NONE,
+            #[cfg(feature = "publication-reached-targets")]
+            reserved_targets_mode: [0; 7],
         }
     }
 }
@@ -997,6 +1110,10 @@ lies_as_a_delete!(
     link_report,
     #[cfg(feature = "publication-fallback")]
     reserved_link_report,
+    #[cfg(feature = "publication-reached-targets")]
+    targets_mode,
+    #[cfg(feature = "publication-reached-targets")]
+    reserved_targets_mode,
 );
 
 #[cfg(any(feature = "publication-options", feature = "publish-retry"))]
@@ -1022,6 +1139,10 @@ impl Default for zext_publisher_delete_options_t {
             link_report: core::ptr::null_mut(),
             #[cfg(feature = "publication-fallback")]
             reserved_link_report: [0; 8 - core::mem::size_of::<usize>()],
+            #[cfg(feature = "publication-reached-targets")]
+            targets_mode: ZEXT_TARGETS_ALL_OR_NONE,
+            #[cfg(feature = "publication-reached-targets")]
+            reserved_targets_mode: [0; 7],
         }
     }
 }
@@ -1060,6 +1181,10 @@ lies_as_a_delete!(
     link_report,
     #[cfg(feature = "publication-fallback")]
     reserved_link_report,
+    #[cfg(feature = "publication-reached-targets")]
+    targets_mode,
+    #[cfg(feature = "publication-reached-targets")]
+    reserved_targets_mode,
 );
 
 /// Whether `members` sets a member whose capability this build lacks: the QoS, the node, the
@@ -1281,6 +1406,15 @@ impl WriteStatements {
                     }
                 }
             };
+            // A list is answered by what each of its links made of the write, which its report
+            // counts whether or not the program handed one.
+            #[cfg(feature = "publication-reached-targets")]
+            let link_report = match link_report {
+                None if refused.is_none() && members.targets_mode == ZEXT_TARGETS_REACHED => {
+                    Some(crate::link_report::ReportOut::unread())
+                }
+                read => read,
+            };
             let stated = match refused {
                 _ if !whole => Err(ZEXT_ERR_UNSUPPORTED),
                 Some(code) => Err(code),
@@ -1300,9 +1434,24 @@ impl WriteStatements {
                         Some(id) => Some(node_of(id)?),
                         None => None,
                     };
+                    // Read before the set it says how to read: another value states nothing this
+                    // build sends.
+                    #[cfg(feature = "publication-reached-targets")]
+                    let reached = match members.targets_mode {
+                        ZEXT_TARGETS_ALL_OR_NONE => false,
+                        ZEXT_TARGETS_REACHED => true,
+                        _ => return Err(ZEXT_ERR_UNSUPPORTED),
+                    };
                     // SAFETY: the caller's: null or `target_count` readable ids.
                     #[cfg(feature = "publication-targets")]
-                    let targets = unsafe { Targets::of(members.targets, members.target_count) }?;
+                    let targets = unsafe {
+                        Targets::of(
+                            members.targets,
+                            members.target_count,
+                            #[cfg(feature = "publication-reached-targets")]
+                            reached,
+                        )
+                    }?;
                     // One node and a set of them name the write's reach twice.
                     #[cfg(feature = "publication-targets")]
                     if destination.is_some() && targets.is_some() {
@@ -1435,7 +1584,7 @@ impl WriteStatements {
                 {
                     opts.target_nodes = stated.targets.and_then(|targets| {
                         // SAFETY: the program's ids stand for the call, which `self` is made for.
-                        TargetNodes::new(unsafe { targets.ids() }).ok()
+                        unsafe { targets.nodes() }.ok()
                     });
                 }
             }
@@ -1514,13 +1663,42 @@ impl WriteStatements {
         let _ = self;
     }
 
+    /// What a write to a list came to, by what each of its links made of it and the subscribers of
+    /// the session `sent` says it was handed to: `None` for another write, and for one the engine's
+    /// answer says whole, each link having taken it or none, with a failure to say why.
+    #[cfg(feature = "publication-reached-targets")]
+    fn sent_to_list(
+        &self,
+        sent: &Result<usize, wz_capi_port::FanoutError>,
+    ) -> Option<zext_send_outcome_t> {
+        let listed = |stated: &Stated| stated.targets.is_some_and(|targets| targets.reached);
+        self.stated.as_ref().ok().filter(|stated| listed(stated))?;
+        let (made, took) = self.link_report.as_ref()?.sends();
+        if took == made {
+            return None;
+        }
+        // The session's own subscribers are handed it only once the links are done with no failure.
+        match sent {
+            _ if took > 0 => Some(ZEXT_SEND_PARTIAL),
+            Ok(1..) => Some(ZEXT_SEND_PARTIAL),
+            Ok(0) => Some(ZEXT_SEND_DROPPED),
+            Err(_) => None,
+        }
+    }
+
     /// The engine answered `sent` of the write.
     pub(crate) fn sent(&self, sent: &Result<usize, wz_capi_port::FanoutError>) {
+        #[cfg(feature = "publication-reached-targets")]
+        if let Some(outcome) = self.sent_to_list(sent) {
+            self.outcome.set(Some(outcome));
+            return;
+        }
         #[cfg(feature = "publication-options")]
         self.outcome.set(Some(match sent {
             Ok(_) => ZEXT_SEND_SENT,
             Err(FanoutError::HeldConduit) => ZEXT_SEND_DROPPED,
-            // A node of the write's set that nothing reached: sent to none.
+            // A node of the write's set that nothing reached, or a list of which none was: sent to
+            // none.
             #[cfg(feature = "publication-targets")]
             Err(FanoutError::NotHonoured(wz_capi_port::StatementNotHonoured::NodesUnreached)) => {
                 ZEXT_SEND_NO_ROUTE
@@ -2590,7 +2768,11 @@ mod members {
     fn same_targets(a: WriteMembers, b: WriteMembers) -> bool {
         #[cfg(feature = "publication-targets")]
         {
-            (a.targets, a.target_count) == (b.targets, b.target_count)
+            #[cfg(feature = "publication-reached-targets")]
+            let same_mode = a.targets_mode == b.targets_mode;
+            #[cfg(not(feature = "publication-reached-targets"))]
+            let same_mode = true;
+            same_mode && (a.targets, a.target_count) == (b.targets, b.target_count)
         }
         #[cfg(not(feature = "publication-targets"))]
         {
@@ -2763,6 +2945,19 @@ mod members {
         };
         #[cfg(not(feature = "publication-fallback"))]
         let fallback = 0;
+        // Past the fallback's, how the set is sent and its reserved bytes.
+        #[cfg(feature = "publication-reached-targets")]
+        let fallback = {
+            assert_eq!(
+                offset_of!(zext_put_options_t, targets_mode),
+                32 + 3 * word + (8 - word) + set + fallback
+            );
+            assert_eq!(
+                offset_of!(zext_delete_options_t, targets_mode),
+                size_of::<usize>() + 16 + 3 * word + set + fallback
+            );
+            fallback + 8
+        };
         assert_eq!(
             size_of::<zext_put_options_t>(),
             32 + 3 * word + (8 - word) + set + fallback
@@ -3035,6 +3230,140 @@ mod tests {
         assert!(laid.names(&[0xa1, 0xd1]) && laid.names(&[0xb2, 0xd1]));
         assert!(!laid.names(&[0xc7, 0xd1]));
         assert_eq!(opts.target_peer(), None, "a set names no single node");
+    }
+
+    /// A list sent to the nodes reached alone may be empty, lie nowhere and name a node twice, and is
+    /// laid on the write as such with a report of its sends whether or not the program handed one; a
+    /// count over a null array is `Z_ERR_NULL`, an all-zero id, or a list beside a destination,
+    /// `Z_EINVAL`, and a mode this library has no meaning for, or a reserved byte,
+    /// `ZEXT_ERR_UNSUPPORTED`. The CONTROL is the same repeated ids as a set, refused. Turned red by a
+    /// list read as a set, by an empty one read as no set, which goes to every node, or by a set
+    /// read as a list.
+    #[cfg(feature = "publication-reached-targets")]
+    #[test]
+    fn a_list_of_nodes_is_read_whatever_it_repeats_or_lacks() {
+        let node = |first: u8| z_id_t {
+            id: [first, 0xd1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        };
+        let listed = |at: *const z_id_t, count: usize| zext_put_options_t {
+            targets_mode: ZEXT_TARGETS_REACHED,
+            ..addressed_to(at, count)
+        };
+        let policy = Some(SessionPolicy::defaults());
+        let policy = policy.as_ref();
+        let laid = |options: &zext_put_options_t| {
+            // SAFETY: a live struct of its size whose list is null or live ids of its count.
+            let (_, stated) = unsafe { WriteStatements::of(core::ptr::from_ref(options)) };
+            assert!(stated.states_anything(), "a list is the write's reach");
+            let mut opts = PublishOptions::default();
+            stated.apply(&mut opts);
+            assert!(opts.states_link_report(), "its sends are counted");
+            let nodes = opts.target_nodes().expect("the write carries the list");
+            assert!(!nodes.all_or_none());
+            nodes.nodes().len()
+        };
+        let twice = [node(0xa1), node(0xa1)];
+        assert_eq!(laid(&listed(twice.as_ptr(), twice.len())), 2);
+        assert_eq!(laid(&listed(twice.as_ptr(), 0)), 0, "an empty list");
+        assert_eq!(
+            laid(&listed(core::ptr::null(), 0)),
+            0,
+            "one that lies nowhere"
+        );
+        assert_eq!(
+            answer(&addressed_to(twice.as_ptr(), twice.len()), policy),
+            Z_EINVAL,
+            "CONTROL: the same ids as a set"
+        );
+        assert_eq!(answer(&listed(core::ptr::null(), 1), policy), Z_ERR_NULL);
+        let zero = [node(0xa1), z_id_t { id: [0; 16] }];
+        assert_eq!(answer(&listed(zero.as_ptr(), 2), policy), Z_EINVAL);
+        let one = node(0xc7);
+        let both = zext_put_options_t {
+            destination: &one,
+            ..listed(core::ptr::null(), 0)
+        };
+        assert_eq!(answer(&both, policy), Z_EINVAL, "one node and a list");
+        let unknown = zext_put_options_t {
+            targets_mode: 2,
+            ..addressed_to(twice.as_ptr(), 1)
+        };
+        assert_eq!(answer(&unknown, policy), ZEXT_ERR_UNSUPPORTED);
+        let reserved = zext_put_options_t {
+            reserved_targets_mode: [0, 0, 0, 0, 0, 0, 1],
+            ..listed(twice.as_ptr(), 1)
+        };
+        assert_eq!(answer(&reserved, policy), ZEXT_ERR_UNSUPPORTED);
+    }
+
+    /// A write to a list reads by what each of its links made of it: every link's send taken is
+    /// sent, some partial whatever the engine answered, none dropped where it answered no failure and
+    /// refused where it did, and one the session's own subscribers alone took partial; a list no
+    /// node of which is reached is no route. The CONTROL is the same report of a write to no list,
+    /// which reads by the engine's answer alone. Turned red by a link's failure that hides the links
+    /// that took it, or by a partial send read as sent.
+    #[cfg(feature = "publication-reached-targets")]
+    #[test]
+    fn a_write_to_a_list_reads_by_what_each_link_made_of_it() {
+        use wz_session_core::link_report::LinkOutcome;
+        type Sent = Result<usize, FanoutError>;
+        let outcome = |mode: u8, links: &[LinkOutcome], sent: Sent| {
+            let set = [z_id_t { id: [0xa1; 16] }];
+            let mut report = zext_send_report_t {
+                struct_size: core::mem::size_of::<zext_send_report_t>(),
+                outcome: 0xee,
+                reserved: [0; 7],
+            };
+            let options = zext_put_options_t {
+                targets_mode: mode,
+                report: &mut report,
+                ..addressed_to(set.as_ptr(), set.len())
+            };
+            // SAFETY: a live struct of its size, its list and its report live.
+            let (_, stated) = unsafe { WriteStatements::of(core::ptr::from_ref(&options)) };
+            let mut opts = PublishOptions::default();
+            stated.apply(&mut opts);
+            for link in links {
+                // Noted dropped and settled, as the engine notes a write's links.
+                if let Some(noted) = opts.link_report {
+                    let entry = noted.note(None, None, LinkOutcome::Dropped);
+                    noted.settle(entry.expect("an entry to settle"), *link);
+                }
+            }
+            stated.sent(&sent);
+            assert_eq!(stated.finish(Z_OK), Z_OK);
+            report.outcome
+        };
+        let listed = |links: &[LinkOutcome], sent| outcome(ZEXT_TARGETS_REACHED, links, sent);
+        use LinkOutcome::{Dropped, NoRoute, Refused, Sent as Took};
+        assert_eq!(listed(&[Took, Took], Ok(0)), ZEXT_SEND_SENT);
+        assert_eq!(listed(&[Took, Dropped], Ok(0)), ZEXT_SEND_PARTIAL);
+        assert_eq!(listed(&[NoRoute, Took], Ok(0)), ZEXT_SEND_PARTIAL);
+        assert_eq!(
+            listed(&[Took, Refused], Err(FanoutError::ExceedsCapacity)),
+            ZEXT_SEND_PARTIAL
+        );
+        assert_eq!(listed(&[Dropped, Dropped], Ok(0)), ZEXT_SEND_DROPPED);
+        assert_eq!(
+            listed(&[Dropped], Ok(1)),
+            ZEXT_SEND_PARTIAL,
+            "its own took it"
+        );
+        assert_eq!(listed(&[], Ok(1)), ZEXT_SEND_SENT, "its own alone");
+        assert_eq!(
+            listed(&[Refused], Err(FanoutError::ExceedsCapacity)),
+            ZEXT_SEND_REFUSED
+        );
+        let unreached = wz_capi_port::StatementNotHonoured::NodesUnreached;
+        assert_eq!(
+            listed(&[], Err(FanoutError::NotHonoured(unreached))),
+            ZEXT_SEND_NO_ROUTE
+        );
+        assert_eq!(
+            outcome(ZEXT_TARGETS_ALL_OR_NONE, &[], Ok(0)),
+            ZEXT_SEND_SENT,
+            "CONTROL: a set reads by the engine's answer"
+        );
     }
 
     /// A set is admitted where the session, or the publisher's, lets a write be addressed
@@ -4355,6 +4684,172 @@ mod sessions {
             );
             z_publisher_drop(z_publisher_move(&mut unaddressed));
 
+            for subscriber in &mut subscribers {
+                z_subscriber_drop(z_subscriber_move(subscriber));
+            }
+            world.end([y, x, hub]);
+        }
+    }
+
+    /// One write a hub addresses to a list of the nodes that dialled it (`ZEXT_TARGETS_REACHED`): a
+    /// list that names one of them twice beside a node no link reaches reaches that one once and not
+    /// the other, which hears a plain put made after it (the CONTROL), and its link report has that
+    /// link's one entry; an empty list, and one of which no node is reached, are sent to none
+    /// (`ZEXT_SEND_NO_ROUTE`, `Z_OK`). A publisher's write to a list goes as a session's, a publisher
+    /// declared for one node is refused one, and so is a session whose `targeted-publication` is off,
+    /// an empty list among them. Turned red by a list judged as a set, by an empty one sent to every
+    /// node, or by a list past the policy.
+    #[cfg(feature = "publication-reached-targets")]
+    #[test]
+    fn a_write_to_a_list_of_nodes_reaches_each_of_them_that_is_reached() {
+        use crate::link_report::{zext_link_outcome_t, zext_link_report_t};
+        let world = World::new();
+        let (to_x, to_y) = (
+            Mutex::new(Vec::<Heard>::new()),
+            Mutex::new(Vec::<Heard>::new()),
+        );
+        let count = |heard: &Mutex<Vec<Heard>>, key: &str| heard_on(heard, key).len();
+        // SAFETY: every pointer is to a live value of this frame; each owned block starts null
+        // and is let go before the frame ends.
+        unsafe {
+            let hub = open(&world, Z_CONFIG_LISTEN_KEY, c"on");
+            let x = open(&world, Z_CONFIG_CONNECT_KEY, c"on");
+            let y = open(&world, Z_CONFIG_CONNECT_KEY, c"off");
+            let mut subscribers = [
+                subscribe(z_session_loan(&*x), "demo/list/**", &to_x),
+                subscribe(z_session_loan(&*y), "demo/list/**", &to_y),
+            ];
+            let zs = z_session_loan(&*hub);
+            let ready = key("demo/list/ready");
+            world.turns_until("both links", || {
+                let mut bytes = payload();
+                z_put(zs, &ready, z_bytes_move(&mut bytes), core::ptr::null());
+                count(&to_x, "demo/list/ready") > 0 && count(&to_y, "demo/list/ready") > 0
+            });
+            let x_id = z_info_zid(z_session_loan(&*x));
+            let nobody = crate::zid::z_id_t { id: [0xee; 16] };
+            let put_to = |zs, keyexpr: &'static str, list: &[crate::zid::z_id_t]| {
+                let mut entries: [zext_link_outcome_t; 2] = core::mem::zeroed();
+                let mut links = zext_link_report_t {
+                    struct_size: core::mem::size_of::<zext_link_report_t>(),
+                    reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+                    entries: entries.as_mut_ptr(),
+                    capacity: entries.len(),
+                    count: 7,
+                    past_capacity: 7,
+                };
+                let mut report = fresh_report();
+                let stated = zext_put_options_t {
+                    targets: list.as_ptr(),
+                    target_count: list.len(),
+                    targets_mode: ZEXT_TARGETS_REACHED,
+                    report: &mut report,
+                    link_report: &mut links,
+                    ..zext_put_options_t::default()
+                };
+                let mut bytes = payload();
+                let code = zext_put(
+                    zs,
+                    &key(keyexpr),
+                    z_bytes_move(&mut bytes),
+                    core::ptr::null(),
+                    &stated,
+                );
+                assert!(bytes.handle.is_null(), "its payload spent");
+                assert_eq!(links.past_capacity, 0);
+                let noted: Vec<_> = entries[..links.count]
+                    .iter()
+                    .map(|entry| (entry.outcome, entry.node.id))
+                    .collect();
+                (code, report.outcome, noted)
+            };
+
+            assert_eq!(
+                put_to(zs, "demo/list/some", &[x_id, nobody, x_id]),
+                (Z_OK, ZEXT_SEND_SENT, vec![(ZEXT_SEND_SENT, x_id.id)])
+            );
+            let none = (Z_OK, ZEXT_SEND_NO_ROUTE, vec![]);
+            assert_eq!(put_to(zs, "demo/list/none", &[]), none, "an empty list");
+            assert_eq!(put_to(zs, "demo/list/none", &[nobody]), none);
+            let after = key("demo/list/after");
+            let mut bytes = payload();
+            assert_eq!(
+                z_put(zs, &after, z_bytes_move(&mut bytes), core::ptr::null()),
+                Z_OK
+            );
+            world.turns_until("the CONTROL after the lists", || {
+                count(&to_x, "demo/list/after") > 0 && count(&to_y, "demo/list/after") > 0
+            });
+            world.turns_to_rest();
+            assert_eq!(
+                (
+                    count(&to_x, "demo/list/some"),
+                    count(&to_y, "demo/list/some")
+                ),
+                (1, 0),
+                "the node reached, once"
+            );
+            assert_eq!(
+                (
+                    count(&to_x, "demo/list/none"),
+                    count(&to_y, "demo/list/none")
+                ),
+                (0, 0)
+            );
+
+            // A session whose policy is off addresses no list, an empty one among them.
+            let off = (ZEXT_ERR_POLICY_OFF, ZEXT_SEND_REFUSED, vec![]);
+            assert_eq!(put_to(z_session_loan(&*y), "demo/list/off", &[]), off);
+
+            let (mut publisher, code) = declare_for(zs, "demo/list/publisher", core::ptr::null());
+            assert_eq!(code, Z_OK);
+            world.turns_until("the publisher to match", || matching(&publisher));
+            let (mut addressed, code) = declare_for(zs, "demo/list/addressed", &x_id);
+            assert_eq!(code, Z_OK);
+            let publisher_put = |publisher: &z_owned_publisher_t, list: &[crate::zid::z_id_t]| {
+                let mut report = fresh_report();
+                let stated = zext_publisher_put_options_t {
+                    targets: list.as_ptr(),
+                    target_count: list.len(),
+                    targets_mode: ZEXT_TARGETS_REACHED,
+                    report: &mut report,
+                    ..zext_publisher_put_options_t::default()
+                };
+                let mut bytes = payload();
+                let code = zext_publisher_put(
+                    z_publisher_loan(publisher),
+                    z_bytes_move(&mut bytes),
+                    core::ptr::null(),
+                    &stated,
+                );
+                (code, report.outcome)
+            };
+            assert_eq!(
+                publisher_put(&publisher, &[nobody, x_id]),
+                (Z_OK, ZEXT_SEND_SENT)
+            );
+            assert_eq!(
+                publisher_put(&publisher, &[nobody]),
+                (Z_OK, ZEXT_SEND_NO_ROUTE)
+            );
+            assert_eq!(
+                publisher_put(&addressed, &[]),
+                (Z_EINVAL, ZEXT_SEND_REFUSED),
+                "a publisher declared for one node"
+            );
+            world.turns_until("the publisher's put to the list", || {
+                count(&to_x, "demo/list/publisher") > 0
+            });
+            world.turns_to_rest();
+            assert_eq!(
+                (
+                    count(&to_x, "demo/list/publisher"),
+                    count(&to_y, "demo/list/publisher")
+                ),
+                (1, 0)
+            );
+            z_publisher_drop(z_publisher_move(&mut addressed));
+            z_publisher_drop(z_publisher_move(&mut publisher));
             for subscriber in &mut subscribers {
                 z_subscriber_drop(z_subscriber_move(subscriber));
             }

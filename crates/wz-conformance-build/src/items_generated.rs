@@ -87,6 +87,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("publication-options", &["core", "pico"]),
     ("publication-targets", &["core", "pico"]),
     ("publication-fallback", &["core", "pico"]),
+    ("publication-reached-targets", &["core", "pico"]),
     ("publisher-settings", &["core", "pico"]),
     ("publisher-metadata", &["core", "pico"]),
     ("link-tls", &["core", "pico"]),

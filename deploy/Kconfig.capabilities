@@ -551,6 +551,14 @@ config WZ_CAP_PUBLICATION_FALLBACK
 	  A write to one node that no link reaches sent to the one multicast group holding it, and what became of each send of a write, link by link (the fallback and link_report members of the options of zext_put, zext_delete, zext_publisher_put and zext_publisher_delete, wz-own doors).
 	  Exported by: pico.
 
+config WZ_CAP_PUBLICATION_REACHED_TARGETS
+	bool "publication-reached-targets"
+	default n
+	select WZ_CAP_PUBLICATION_FALLBACK
+	help
+	  One write to each node of a list that a link reaches, the others passed over, and whether some of its links alone took it (the targets_mode member of the options of zext_put, zext_delete, zext_publisher_put and zext_publisher_delete, wz-own doors).
+	  Exported by: pico.
+
 config WZ_CAP_PUBLISHER_SETTINGS
 	bool "publisher-settings"
 	default n
