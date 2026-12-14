@@ -2002,7 +2002,12 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// rule over the borrowed view (`SubscriberPeer::absorb_declare_view`), which the planes after
     /// it resolve through. Any other declaration binds nothing here, and the session's own key
     /// space is not read for it.
-    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    // Its callers take a record lent where its frame lies, which only a build that reads one has.
+    #[cfg(all(
+        feature = "codec-declare",
+        feature = "storage-profile",
+        wz_lent_records
+    ))]
     #[inline(always)]
     pub(crate) fn take_declare<L: LocalSubscribers>(
         &mut self,
@@ -4487,7 +4492,12 @@ impl<P: Storage> SubscriberPeer<P> {
     /// another registry's, as in the owned form. The alias is bound and unbound under
     /// `sender`, the sender of the declaration ([`crate::wire_id::sender_peer_key`]): 0 for the
     /// one peer of a link.
-    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    // Read only by `SubscriberPeer::take_declare`, gated as it is.
+    #[cfg(all(
+        feature = "codec-declare",
+        feature = "storage-profile",
+        wz_lent_records
+    ))]
     pub(crate) fn absorb_declare_view<O: Storage>(
         &mut self,
         keys: &P::Keys,
