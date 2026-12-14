@@ -74,7 +74,8 @@ so a Windows compile error of a release package is found on the change that make
 for x86 in the build a package ships, composed as `--build` composes the link (`dll_check_commands`),
 and holds the DLL and its import library to what `--build` refuses a package's for
 (`linked_findings`): an import of Visual Studio's C runtime, an import of an API set of the C runtime
-by a name the set does not export, a mapped path of the build or an
+by a name the set does not export, a DLL that does not take part in Control Flow Guard
+(`guard_findings`), a mapped path of the build or an
 internal name, and a name of the core in its strings, and the link's map to naming functions the
 list lays out, which `--build` orders its second link by. The native libraries a Linux host cannot
 compile for Windows (`UNBUILT_LINKS`, Mbed TLS and its C side) are stood in for and their symbols
@@ -275,7 +276,8 @@ and prints every line its source states it prints (`expect-line:`, `expected_lin
 that arm (`package_examples`), a program of one session per process, which it runs as two processes
 on one port (`PAIRED_EXAMPLES`); the examples of the multi-threaded arm pair two sessions in one
 process, which a session of one thread that dials cannot answer. It holds every DLL of the package
-to the imports and exports `--build` holds it to (`library_findings`). The check program holds the
+to the imports and exports `--build` holds it to (`library_findings`) and to Control Flow Guard
+(`guard_findings`). The check program holds the
 DLL to the conformance digest of the package's `build-statement.json` and reads the configuration
 sample through it. Last, the no-heap reading of the release build (`no_heap_reading`): the DLL held
 to the imports a count can stand in front of (`allocator_import_findings`), then
@@ -816,6 +818,30 @@ DERIVATION_INPUTS = ("deploy/wz-config.toml", "crates/wz-capi-pico/Cargo.toml", 
 SCN_CNT_UNINITIALIZED_DATA = 0x00000080
 SCN_MEM_DISCARDABLE = 0x02000000
 SCN_MEM_WRITE = 0x80000000
+# Control Flow Guard as a DLL linked with `/guard:cf` by Visual Studio's linker carries it
+# (`guard_findings`): the optional header's DllCharacteristics bit that has the loader take the image's
+# table of the functions an indirect call may reach, and on x86 the one that says the image states no
+# exception handler; the load configuration directory (the data directory of that index) that names
+# what the loader reads; and the bits of its GuardFlags that say the code was compiled with the checks
+# and the table is there.
+DLLCHARACTERISTICS_NO_SEH = 0x0400
+DLLCHARACTERISTICS_GUARD_CF = 0x4000
+LOAD_CONFIG_DIRECTORY = 10
+GUARD_CF_INSTRUMENTED = 0x00000100
+GUARD_CF_FUNCTION_TABLE_PRESENT = 0x00000400
+# The fields of the load configuration directory `guard_findings` reads, each (offset, width) in a
+# PE32+ image and in a PE32 one: `IMAGE_LOAD_CONFIG_DIRECTORY64` and `IMAGE_LOAD_CONFIG_DIRECTORY32`
+# of the Windows SDK's winnt.h.
+LOAD_CONFIG_FIELDS = {
+    "SecurityCookie": ((88, 8), (60, 4)),
+    "SEHandlerTable": ((96, 8), (64, 4)),
+    "SEHandlerCount": ((104, 8), (68, 4)),
+    "GuardCFCheckFunctionPointer": ((112, 8), (72, 4)),
+    "GuardCFDispatchFunctionPointer": ((120, 8), (76, 4)),
+    "GuardCFFunctionTable": ((128, 8), (80, 4)),
+    "GuardCFFunctionCount": ((136, 8), (84, 4)),
+    "GuardFlags": ((144, 4), (88, 4)),
+}
 # The DLLs the C library may import, compared without case as the loader compares them: the
 # system's own, by the names their importers give them (the system calls by DLL name, the C
 # runtime's heap, decimal reader and locale (wz-capi-pico `src/os/windows.rs`), and the string and stream
@@ -3383,6 +3409,77 @@ def library_findings(image: bytes, package: tuple[str, ...] = ()) -> list[str]:
     return findings
 
 
+def guard_findings(image: bytes) -> list[str]:
+    """What keeps the DLL `image` from taking part in Control Flow Guard as a DLL Visual Studio links
+    with `/guard:cf` does, in a process whose program asks for it: no GUARD_CF in its DllCharacteristics,
+    so the loader lets an indirect call into it reach any byte; no load configuration directory, or
+    one too short to hold GuardFlags (`LOAD_CONFIG_FIELDS`); a security cookie, a check function
+    pointer, or on x64 a dispatch function pointer, that lies in no byte of the image, and a pointer
+    that holds no address of the image's code, which the call sites call until the loader writes
+    its own; GuardFlags without CF_INSTRUMENTED or CF_FUNCTION_TABLE_PRESENT; no table of the
+    functions an indirect call may reach, or an empty one; and on x86 an image that states exception
+    handlers (no NO_SEH) and names no table of its safe ones, which `/SAFESEH` requires. Empty for a
+    DLL that takes part (PE32 and PE32+ alike)."""
+    sections, directories = pe_directories(image)
+    opt = int.from_bytes(image[0x3C:0x40], "little") + 24
+    wide = int.from_bytes(image[opt:opt + 2], "little") == 0x20B
+    width = 8 if wide else 4
+    characteristics = int.from_bytes(image[opt + 70:opt + 72], "little")
+    base = int.from_bytes(image[opt + 24:opt + 32] if wide else image[opt + 28:opt + 32], "little")
+    end = base + int.from_bytes(image[opt + 56:opt + 60], "little")
+    code = [(row.rva, row.rva + max(row.size, row.stored)) for row in pe_facts.sections(image)
+            if row.flags & SCN_MEM_EXECUTE]
+    findings = []
+    if not characteristics & DLLCHARACTERISTICS_GUARD_CF:
+        findings.append("is not marked for Control Flow Guard (no GUARD_CF in its DllCharacteristics), so the "
+                        "loader lets an indirect call into it reach any of its bytes")
+    if LOAD_CONFIG_DIRECTORY >= len(directories) or directories[LOAD_CONFIG_DIRECTORY][0] == 0:
+        return findings + ["has no load configuration directory, which names Control Flow Guard's check, its "
+                           "table of the functions an indirect call may reach and the security cookie"]
+    at = pe_offset(sections, directories[LOAD_CONFIG_DIRECTORY][0])
+    size = int.from_bytes(image[at:at + 4], "little")
+    if at + size > len(image):
+        raise Refusal("not a PE image: its load configuration runs past the file")
+
+    def field(name: str) -> int | None:
+        offset, length = LOAD_CONFIG_FIELDS[name][0 if wide else 1]
+        return int.from_bytes(image[at + offset:at + offset + length], "little") if offset + length <= size else None
+
+    def in_image(address: int | None) -> bool:
+        return address is not None and base <= address < end
+
+    def holds_code(pointer: int | None) -> bool:
+        if not in_image(pointer):
+            return False
+        try:
+            slot = pe_offset(sections, pointer - base)
+        except Refusal:
+            return False
+        held = int.from_bytes(image[slot:slot + width], "little") - base
+        return any(start <= held < stop for start, stop in code)
+
+    flags = field("GuardFlags")
+    if flags is None:
+        return findings + [f"has a load configuration of {size} bytes, which ends before its GuardFlags"]
+    if not in_image(field("SecurityCookie")):
+        findings.append("names no security cookie of its own in its load configuration")
+    pointers = ("GuardCFCheckFunctionPointer", "GuardCFDispatchFunctionPointer") if wide else \
+        ("GuardCFCheckFunctionPointer",)
+    findings += [f"names no {name} in its load configuration that holds an address of its code"
+                 for name in pointers if not holds_code(field(name))]
+    wanted = GUARD_CF_INSTRUMENTED | GUARD_CF_FUNCTION_TABLE_PRESENT
+    if flags & wanted != wanted:
+        findings.append(f"has GuardFlags {flags:#x}, without CF_INSTRUMENTED and CF_FUNCTION_TABLE_PRESENT both")
+    if not in_image(field("GuardCFFunctionTable")) or not field("GuardCFFunctionCount"):
+        findings.append("names no table of the functions an indirect call may reach in its load configuration "
+                        "(GuardCFFunctionTable, GuardCFFunctionCount)")
+    if not wide and not characteristics & DLLCHARACTERISTICS_NO_SEH and (
+            not in_image(field("SEHandlerTable")) or not field("SEHandlerCount")):
+        findings.append("states exception handlers (no NO_SEH in its DllCharacteristics) and names no table of "
+                        "its safe ones (SEHandlerTable, SEHandlerCount), which /SAFESEH requires")
+    return findings
+
+
 def runtime_labels(source: str) -> dict[str, frozenset[str]]:
     """The C names the MSVC runtime's labels (`source`, `MSVC_RUNTIME_LABELS`) define, for each width
     (`ARCHES`): each `jump_label!` and each `.globl` of a `global_asm!` at the top of the file, under
@@ -5184,10 +5281,12 @@ def dll_check_commands(features: list[str], env: dict[str, str], target: str, ta
 def linked_findings(linked: LinkedLibrary, rule: shipped_names.Rule, own: tuple[str, ...]) -> list[str]:
     """What `build` refuses a package for in the DLL and the import library of the one library's link
     `linked`: an import or an export that keeps the DLL from loading on a machine without Visual
-    Studio (`library_findings`), a mapped path of the build or an internal name (`rule`), and a
-    name of the core (`shipped_names.core_name_findings`), the package's own words `own` apart.
-    Each finding names its file by its file name."""
-    out = [f"{linked.dll.name}: {finding}" for finding in library_findings(linked.dll.read_bytes())]
+    Studio (`library_findings`), what keeps it from taking part in Control Flow Guard
+    (`guard_findings`), a mapped path of the build or an internal name (`rule`), and a name of the
+    core (`shipped_names.core_name_findings`), the package's own words `own` apart. Each finding names
+    its file by its file name."""
+    image = linked.dll.read_bytes()
+    out = [f"{linked.dll.name}: {finding}" for finding in library_findings(image) + guard_findings(image)]
     for path in (linked.dll, linked.implib):
         out += shipped_names.path_findings(path, rule, path.parent)
         out += shipped_names.core_name_findings(path.read_bytes(), path.name, own)
@@ -5385,11 +5484,13 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
         without Visual Studio's C runtime is refused, and so is one whose export directory or
         import library names another file than the one it ships as, or, for the one library, whose
         version resource does (`resource_name_findings`: the split form's core keeps its link's
-        name, which its resource does not state)."""
+        name, which its resource does not state), and one that does not take part in Control Flow Guard
+        as a DLL linked with `/guard:cf` does (`guard_findings`)."""
         copy_library(linked, library, where, stage, symbols, named)
         dll = linked.dll
         file = dll_file(library, named)
-        findings = library_findings(dll.read_bytes(), package_imports(libraries, library, named))
+        findings = (library_findings(dll.read_bytes(), package_imports(libraries, library, named))
+                    + guard_findings(dll.read_bytes()))
         if findings:
             raise Refusal(f"the {where} build's {file} " + "; ".join(findings))
         shipped = (stage / shipped_dll(where, library, named), stage / where / "lib" / f"{library}.lib")
@@ -6355,6 +6456,12 @@ def test(archive: pathlib.Path, sanitizer: str | None = None) -> int:
                 say(f"pico-package-test on Windows {arch}: {where} {file} imports and exports: "
                     f"{'FAIL' if findings else 'PASS'}")
                 image = (package / shipped_dll(where, library, named)).read_bytes()
+                unguarded = guard_findings(image)
+                for finding in unguarded:
+                    say(f"pico-package-test on Windows {arch}: {where} {file} {finding}")
+                failed += bool(unguarded)
+                say(f"pico-package-test on Windows {arch}: {where} {file} Control Flow Guard: "
+                    f"{'FAIL' if unguarded else 'PASS'}")
                 implib = (package / where / "lib" / f"{library}.lib").read_bytes()
                 misnamed = library_name_findings(image, implib, file)
                 if named is not None:
@@ -8647,10 +8754,16 @@ def selftest() -> int:
     # The C library's imports and exports: a DLL that would need Visual Studio's C runtime on the
     # machine that loads it, or that exports a name of the C runtime, is a finding.
     def pe_with_tables(imports: list[str], exports: list[str], delay: tuple[str, ...] = (),
-                       pe32: bool = False) -> bytes:
+                       pe32: bool = False, guarded: bool = True) -> bytes:
         """A PE image of one section at 0x1000 holding an import directory of `imports`, a delay-load
-        one of `delay` and an export directory of `exports`, where its optional header points."""
-        base, stored_at = 0x1000, 0x200
+        one of `delay` and an export directory of `exports`, where its optional header points. When
+        `guarded`, Control Flow Guard as a `/guard:cf` link leaves it: GUARD_CF (and on x86 NO_SEH, an
+        image of no exception handler) in its DllCharacteristics, and a load configuration of the
+        SDK's size laid out at winnt.h's offsets, written here by number and not by the reader's table,
+        that names the cookie, the check pointer (and on x64 the dispatch one), each holding the
+        address of a routine of a code section at 0x10000, and a table of two functions there."""
+        base, stored_at, code_at = 0x1000, 0x200, 0x10000
+        image_base, width = (0x10000000, 4) if pe32 else (0x180000000, 8)
         body = bytearray()
 
         def put(data: bytes) -> int:
@@ -8667,6 +8780,25 @@ def selftest() -> int:
         name_table = put(b"".join(n.to_bytes(4, "little") for n in export_names) or b"\0" * 4)
         export_dir = put(b"\0" * 24 + len(exports).to_bytes(4, "little") + b"\0" * 4
                          + name_table.to_bytes(4, "little") + b"\0" * 4)
+        load_config = (0, 0)
+        if guarded:
+            def va(rva: int) -> bytes:
+                return (image_base + rva).to_bytes(width, "little")
+
+            cookie = put(b"\0" * width)
+            check = put(va(code_at))
+            dispatch = put(va(code_at + 1))
+            table = put(code_at.to_bytes(4, "little") + (code_at + 16).to_bytes(4, "little"))
+            fields = bytearray(0xC0 if pe32 else 0x140)
+            fields[0:4] = len(fields).to_bytes(4, "little")
+            for (wide_at, narrow_at, value) in ((88, 60, va(cookie)), (112, 72, va(check)),
+                                                (120, 76, b"" if pe32 else va(dispatch)),
+                                                (128, 80, va(table)), (136, 84, (2).to_bytes(width, "little")),
+                                                (144, 88, (0x10500).to_bytes(4, "little"))):
+                at = narrow_at if pe32 else wide_at
+                fields[at:at + len(value)] = value
+            load_config = (put(bytes(fields)), len(fields))
+        assert len(body) < code_at - base
         first = 96 if pe32 else 112
         optional = bytearray(first + 16 * 8)
         optional[0:2] = (0x10B if pe32 else 0x20B).to_bytes(2, "little")
@@ -8674,14 +8806,27 @@ def selftest() -> int:
         optional[first - 4:first] = (16).to_bytes(4, "little")
         for index, address in ((0, export_dir), (1, import_dir), (13, delay_dir if delay else 0)):
             optional[first + 8 * index:first + 8 * index + 4] = address.to_bytes(4, "little")
+        code = b"\xc3" * 32
+        if guarded:
+            optional[24 if not pe32 else 28:32] = image_base.to_bytes(8 if not pe32 else 4, "little")
+            optional[56:60] = (code_at + 0x1000).to_bytes(4, "little")
+            optional[70:72] = (0x4000 | (0x0400 if pe32 else 0)).to_bytes(2, "little")
+            optional[first + 80:first + 88] = (load_config[0].to_bytes(4, "little")
+                                               + load_config[1].to_bytes(4, "little"))
         image = bytearray(b"MZ" + b"\0" * 0x3E)
         image[0x3C:0x40] = (0x40).to_bytes(4, "little")
-        image += (b"PE\0\0" + (0x014C if pe32 else 0x8664).to_bytes(2, "little") + (1).to_bytes(2, "little")
+        image += (b"PE\0\0" + (0x014C if pe32 else 0x8664).to_bytes(2, "little")
+                  + (2 if guarded else 1).to_bytes(2, "little")
                   + b"\0" * 12 + len(optional).to_bytes(2, "little") + b"\0" * 2 + bytes(optional))
         image += (b".rdata\0\0" + len(body).to_bytes(4, "little") + base.to_bytes(4, "little")
                   + len(body).to_bytes(4, "little") + stored_at.to_bytes(4, "little") + b"\0" * 12
                   + (0x40000040).to_bytes(4, "little"))
-        return bytes(image.ljust(stored_at, b"\0") + body)
+        if not guarded:
+            return bytes(image.ljust(stored_at, b"\0") + body)
+        image += (b".text\0\0\0" + len(code).to_bytes(4, "little") + code_at.to_bytes(4, "little")
+                  + len(code).to_bytes(4, "little") + (stored_at + len(body)).to_bytes(4, "little") + b"\0" * 12
+                  + (0x60000020).to_bytes(4, "little"))
+        return bytes(image.ljust(stored_at, b"\0") + body + code)
 
     system = ["KERNEL32.dll", "api-ms-win-core-synch-l1-2-0.dll", "api-ms-win-crt-heap-l1-1-0.dll",
               "bcryptprimitives.dll", "ADVAPI32.dll", "WS2_32.dll", "IPHLPAPI.DLL"]
@@ -8690,6 +8835,64 @@ def selftest() -> int:
            pe_imports(clean) == system and pe_exports(clean) == ["z_open", "z_close"])
     expect("a DLL that imports the system's DLLs alone, of any case, and exports the C ABI is no finding",
            library_findings(clean) == [])
+    # Control Flow Guard: a DLL as a `/guard:cf` link leaves it is no finding, at either width; one as
+    # the link without it leaves it (no GUARD_CF, no load configuration) is a finding of each.
+    expect(f"a DLL that takes part in Control Flow Guard is no finding, x64 and x86 "
+           f"({guard_findings(clean)}, {guard_findings(pe_with_tables(system, ['z_open'], pe32=True))})",
+           guard_findings(clean) == [] and guard_findings(pe_with_tables(system, ["z_open"], pe32=True)) == [])
+    for pe32 in (False, True):
+        unguarded = guard_findings(pe_with_tables(system, ["z_open"], pe32=pe32, guarded=False))
+        expect(f"a DLL linked without /guard:cf is a finding of its flag and of its load configuration, "
+               f"{'x86' if pe32 else 'x64'} ({unguarded})",
+               len(unguarded) == 2 and "GUARD_CF" in unguarded[0] and "load configuration" in unguarded[1])
+
+    def guard_patched(pe32: bool, what: str, value: int) -> list[str]:
+        """The findings of a guarded image with one thing changed: `characteristics` (the
+        DllCharacteristics), `directory` (the load configuration's data directory address), or a
+        field of `LOAD_CONFIG_FIELDS` (`Size` its first word), or the word the check pointer's slot
+        holds (`check slot`), written as `value`."""
+        image = bytearray(pe_with_tables(system, ["z_open"], pe32=pe32))
+        opt = 0x40 + 24
+        first = opt + (96 if pe32 else 112)
+        sections, directories = pe_directories(bytes(image))
+        at = pe_offset(sections, directories[LOAD_CONFIG_DIRECTORY][0])
+        base = int.from_bytes(image[opt + 28:opt + 32] if pe32 else image[opt + 24:opt + 32], "little")
+        if what == "characteristics":
+            where, length = opt + 70, 2
+        elif what == "directory":
+            where, length = first + 8 * LOAD_CONFIG_DIRECTORY, 4
+        elif what == "Size":
+            where, length = at, 4
+        elif what == "check slot":
+            pointer, _ = LOAD_CONFIG_FIELDS["GuardCFCheckFunctionPointer"][1 if pe32 else 0]
+            where = pe_offset(sections, int.from_bytes(image[at + pointer:at + pointer + (4 if pe32 else 8)],
+                                                       "little") - base)
+            length = 4 if pe32 else 8
+        else:
+            where, length = LOAD_CONFIG_FIELDS[what][1 if pe32 else 0]
+            where += at
+        image[where:where + length] = value.to_bytes(length, "little")
+        return guard_findings(bytes(image))
+
+    for pe32, what, value, word in (
+            (False, "characteristics", 0, "GUARD_CF"), (True, "characteristics", 0x0400, "GUARD_CF"),
+            (False, "directory", 0, "no load configuration"), (True, "directory", 0, "no load configuration"),
+            (False, "Size", 0x40, "ends before its GuardFlags"), (True, "Size", 0x40, "ends before its GuardFlags"),
+            (False, "SecurityCookie", 0, "security cookie"), (True, "SecurityCookie", 0, "security cookie"),
+            (False, "GuardCFCheckFunctionPointer", 0, "GuardCFCheckFunctionPointer"),
+            (True, "GuardCFCheckFunctionPointer", 0, "GuardCFCheckFunctionPointer"),
+            (False, "check slot", 0, "GuardCFCheckFunctionPointer"),
+            (True, "check slot", 0x10000000 + 0x1000, "GuardCFCheckFunctionPointer"),
+            (False, "GuardCFDispatchFunctionPointer", 0, "GuardCFDispatchFunctionPointer"),
+            (False, "GuardFlags", 0x100, "CF_FUNCTION_TABLE_PRESENT"), (True, "GuardFlags", 0x400, "CF_INSTRUMENTED"),
+            (False, "GuardCFFunctionCount", 0, "GuardCFFunctionTable"),
+            (True, "GuardCFFunctionTable", 0, "GuardCFFunctionTable"),
+            (True, "characteristics", 0x4000, "/SAFESEH")):
+        found = guard_patched(pe32, what, value)
+        expect(f"a {'x86' if pe32 else 'x64'} DLL whose {what} is {value:#x} is one finding that says {word} "
+               f"({found})", len(found) == 1 and word in found[0])
+    expect("x86 has no dispatch pointer, so its load configuration names none and is no finding",
+           guard_patched(True, "GuardCFDispatchFunctionPointer", 0) == [])
     # The DLL check (`--dll-check-release`, Layer C1pd): the DLL a Linux host links, held to what a
     # package's DLL is refused for. A log module in the core's name among its strings, as a change of
     # the tree once compiled into the library, is a finding; the library's own names are not.
@@ -8710,6 +8913,10 @@ def selftest() -> int:
         linked.dll.write_bytes(pe_with_tables(system + ["VCRUNTIME140.dll"], ["z_open"]))
         expect("a DLL the Linux host links that imports Visual Studio's C runtime is a finding",
                len(linked_findings(linked, shipped_names.Rule(own=(LIBRARY,)), own_words)) == 1)
+        linked.dll.write_bytes(pe_with_tables(system, ["z_open"], guarded=False))
+        unguarded = linked_findings(linked, shipped_names.Rule(own=(LIBRARY,)), own_words)
+        expect(f"a DLL the Linux host links without Control Flow Guard is a finding of the DLL ({unguarded})",
+               len(unguarded) == 2 and all(finding.startswith(f"{linked.dll.name}: ") for finding in unguarded))
     ship = pathlib.Path("/t/ship.toml")
     links = dll_check_commands(["os-host", "door"], {"WZ_LIMIT_X": "3"}, "x86_64-pc-windows-msvc",
                                pathlib.Path("/t"), ship, pathlib.Path("/t/x.map"))
