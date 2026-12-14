@@ -3610,7 +3610,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
     /// [`Self::take_link_interest`] while the answer to an earlier Interest of the peer is under
     /// way: its end and its FUTURE half are taken as there, and its CURRENT half is kept owed from
     /// `made_from` on, the entity id from which a declaration is made after it was read, for
-    /// [`Self::take_owed_link_interest`] to hand once that answer is written. Nothing is
+    /// [`Self::answer_owed_link_interest`] to hand once that answer is written. Nothing is
     /// answered. One asked again under the id of one owed takes its place.
     #[cfg(all(
         feature = "storage-profile",
@@ -3638,12 +3638,12 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
         );
     }
 
-    /// Hand `take` the first Interest of the peer whose CURRENT half is kept owed
+    /// Hand `answer` the first Interest of the peer whose CURRENT half is kept owed
     /// ([`Self::owe_link_interest`]), as [`Self::take_link_interest`] hands one it reads, with
-    /// the entity id from which a declaration was made after it was read, and let go of what was
-    /// kept of it: its answer is the taker's to write, which holds the aggregated subscribers as
-    /// told through [`Self::hold_link_interest_told`] as an answer that went on does. Whether one
-    /// was owed.
+    /// the entity id from which a declaration was made after it was read and, for one kept as an
+    /// aggregate, whether its end is to tell the aggregated subscribers
+    /// ([`Self::link_interest_untold`]), and let go of what was kept of it. `answer` says whether it told the peer the declaration of the aggregated
+    /// subscribers by the kept row's id, which the row then holds as told. Whether one was owed.
     #[cfg(all(
         feature = "storage-profile",
         feature = "declare-subscriber",
@@ -3651,12 +3651,18 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
         feature = "declare-undeclare",
         feature = "carries-interest-answer"
     ))]
-    pub fn take_owed_link_interest(
+    pub fn answer_owed_link_interest<L: LocalSubscribers + ?Sized>(
         &mut self,
-        take: &mut dyn FnMut(&LinkInterest<'_>, Option<crate::wire_id::EntityId>),
+        subs: &L,
+        answer: &mut dyn FnMut(
+            &L,
+            &LinkInterest<'_>,
+            Option<crate::wire_id::EntityId>,
+            Option<bool>,
+        ) -> bool,
     ) -> bool {
         let (table, keys) = self.parts();
-        table.interests.take_owed(keys, take)
+        table.interests.answer_owed(keys, subs, answer)
     }
 
     /// Whether the peer's side holds as many Interests as its quota admits, so that one read now
@@ -5451,14 +5457,24 @@ impl<P: Storage> InterestSide<P> {
             .admits_in::<P>(self.rows_ref(keys).len().saturating_add(1))
     }
 
-    /// Hand `take` the first Interest a row keeps owed (`Self::owe`), with the entity id from
-    /// which a declaration was made after it was read, and let go of what the row kept of it: the
-    /// row itself where it kept nothing else. Whether one was owed.
-    fn take_owed(
+    /// Hand `answer` the first Interest a row keeps owed (`Self::owe`), with the entity id from
+    /// which a declaration was made after it was read and, for an AGGREGATE row, whether its end
+    /// is to tell the aggregated subscribers (`Self::aggregate_untold`), and let go of what the row
+    /// kept of it: the row itself where it kept nothing else. `answer` says whether it told the
+    /// peer the declaration of the aggregated subscribers by the row's id, which the row then holds
+    /// as told. Whether one was owed.
+    fn answer_owed<L: LocalSubscribers + ?Sized>(
         &mut self,
         keys: &P::Keys,
-        take: &mut dyn FnMut(&LinkInterest<'_>, Option<crate::wire_id::EntityId>),
+        subs: &L,
+        answer: &mut dyn FnMut(
+            &L,
+            &LinkInterest<'_>,
+            Option<crate::wire_id::EntityId>,
+            Option<bool>,
+        ) -> bool,
     ) -> bool {
+        let face = self.face;
         let mut rows = Self::rows_mut(&mut self.rows, keys);
         let Some(row) = rows.iter_mut().find(|row| row.owed.asks(OwedCurrent::OWES)) else {
             return false;
@@ -5480,7 +5496,16 @@ impl<P: Storage> InterestSide<P> {
             },
             kept: future.then_some(row.aggregate_decl_id),
         };
-        take(&read, owed.made_from.map(core::num::NonZeroU32::get));
+        // A subscriber declared after the Interest was read told the aggregate by the row's id
+        // already, and one gone since may have left none for it to stand for.
+        let untold = row
+            .aggregate
+            .then(|| !row.announced && any_matches(subs, Some(&*row.keyexpr), face));
+        let made_from = owed.made_from.map(core::num::NonZeroU32::get);
+        let told = answer(subs, &read, made_from, untold);
+        if told && row.aggregate {
+            row.announced = true;
+        }
         if !future {
             rows.retain(|row| row.keeps_future() || row.interest_id != id);
         }
