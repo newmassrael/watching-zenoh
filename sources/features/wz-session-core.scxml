@@ -125,6 +125,7 @@
   <sce:feature name="limits-zenoh"/>
   <sce:feature name="link-admission" requires="alloc"/>
   <sce:feature name="link-dial-walk"/>
+  <sce:feature name="link-end-names"/>
   <sce:feature name="link-history-gate"/>
   <sce:feature name="link-loss-count"/>
   <sce:feature name="link-peer"/>
@@ -133,6 +134,7 @@
   <sce:feature name="link-report"/>
   <sce:feature name="link-sets"/>
   <sce:feature name="link-settings" requires="alloc codec-open-body"/>
+  <sce:feature name="link-times" requires="link-settings"/>
   <sce:feature name="link-wire-reports"/>
   <sce:feature name="listener-sets" requires="alloc"/>
   <sce:feature name="liveliness-get" requires="codec-declare rx-control"/>
@@ -153,6 +155,7 @@
   <sce:feature name="pool-monitor"/>
   <sce:feature name="process-runtime"/>
   <sce:feature name="publish-fallback" requires="publish-statements"/>
+  <sce:feature name="publish-reached-targets" requires="publish-targets"/>
   <sce:feature name="publish-statements"/>
   <sce:feature name="publish-targets" requires="publish-statements"/>
   <sce:feature name="pubsub-attachment" requires="attachment-bytes"/>

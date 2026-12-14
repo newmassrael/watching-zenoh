@@ -97,11 +97,11 @@ feature-sets = [
 # wz-runtime-core dep is feature-gated so the no-alloc build stays
 # trait-skeleton-free.
 #
-# The defaults are behaviours of the links (`dial-in-flight`, `dial-address-reader` and
-# `handshake-sieve`, below), which pull no dependency, so a build with default features still
+# The defaults are behaviours of the links (`dial-in-flight`, `dial-address-reader`,
+# `endpoint-metadata` and `handshake-sieve`, below), which pull no dependency, so a build with default features still
 # pulls only the sync primitives.
 [features]
-default = ["dial-in-flight", "dial-address-reader", "handshake-sieve"]
+default = ["dial-in-flight", "dial-address-reader", "endpoint-metadata", "handshake-sieve"]
 # R311bb — alloc lane now pulls portable-atomic{,-util} so Arc /
 # AtomicBool / AtomicU64 stay available on thumbv6m (Cortex-M0+),
 # closing the M0+ alloc gap that R311av documented. Native-atomic
@@ -279,6 +279,14 @@ dial-in-flight = []
 # addresses. A network without a resolver reads its addresses with the reader in either form.
 dial-address-reader = []
 
+# `endpoint-metadata`: the `?metadata` span of an IP endpoint's text is read as upstream's endpoint
+# carries one (`locator_text::metadata_part`): its form judged, the keys a link here reads taken and
+# every other passed over. Brought by every feature whose link or handshake reads a key of the span.
+# Without it a text that states one is refused, as one with a part no link here reads is: named by
+# every build whose endpoints reach the reader as written, and left out by the zenoh-pico preset,
+# whose door leaves the span out of the text it hands on, as zenoh-pico's link never reads it.
+endpoint-metadata = []
+
 # `listen-host-names`: an endpoint to listen on may name its host, which the network's resolver
 # answers with the addresses the port is bound on, the first that takes it, as zenoh's listener
 # binds one (`io/zenoh-links/zenoh-link-tcp/src/unicast.rs` @ `for da in addrs {`). Without it a
@@ -291,7 +299,13 @@ listen-host-names = ["listen"]
 # That framing is the heap profile's (`wz-session-core/transport-link-serial` takes `alloc`), so
 # this takes `alloc` and the unicast session, as the UDP listener does. Without it a `serial/`
 # endpoint is a scheme the build does not carry.
-serial = ["alloc", "session-unicast", "wz-session-core/transport-link-serial"]
+serial = [
+    "alloc",
+    "session-unicast",
+    "endpoint-metadata",
+    "wz-session-core/transport-link-serial",
+    "wz-session-core/link-end-names",
+]
 
 # WebSocket links (`ws/` locators): the locator of one, read at the socket address a TCP link is
 # reached at and written under its own scheme, and the session core's RFC 6455 pieces the link is
@@ -299,25 +313,25 @@ serial = ["alloc", "session-unicast", "wz-session-core/transport-link-serial"]
 # profile (`ws_link::WsLinks` with `alloc`, `ws_link::WsStack` with `session-slot`), so this takes
 # the unicast session and leaves the heap to the profile. Without it a `ws/` endpoint is a scheme
 # the build does not carry.
-ws = ["session-unicast", "wz-session-core/transport-link-ws"]
+ws = ["session-unicast", "endpoint-metadata", "wz-session-core/transport-link-ws"]
 
 # Links over a pair of named FIFOs on this host (`unixpipe/` locators): the locator of one, read
 # and written with the session core's grammar. The link over the FIFOs is the heap profile's, so
 # this takes `alloc` and the unicast session, as the serial links do. Without it a `unixpipe/`
 # endpoint is a scheme the build does not carry.
-unixpipe = ["alloc", "session-unicast"]
+unixpipe = ["alloc", "session-unicast", "endpoint-metadata", "wz-session-core/link-end-names"]
 
 # Links over a Unix-domain stream socket on this host (`unixsock-stream/` locators): the locator
 # of one, its path read and written as zenoh's grammar reads it. The link over the socket is the
 # heap profile's, so this takes `alloc` and the unicast session, as `unixpipe` does. Without it a
 # `unixsock-stream/` endpoint is a scheme the build does not carry.
-unixsock-stream = ["alloc", "session-unicast"]
+unixsock-stream = ["alloc", "session-unicast", "endpoint-metadata", "wz-session-core/link-end-names"]
 
 # Links over a vsock socket (`vsock/` locators): the locator of one, its context and port read as
 # zenoh's grammar reads them and written as numbers. The link over the socket is the heap
 # profile's, as `unixsock-stream`'s is. Without it a `vsock/` endpoint is a scheme the build does
 # not carry.
-vsock = ["alloc", "session-unicast"]
+vsock = ["alloc", "session-unicast", "endpoint-metadata", "wz-session-core/link-end-names"]
 
 # Streams of a secure channel (TLS's, QUIC's), which hold work and input of their own: a stream
 # link its owner waits on asks its stream for input the stream holds where no wait on its socket
@@ -360,7 +374,13 @@ stream-socket-buffers = ["session-unicast"]
 # `quic/` endpoint is a scheme the build does not carry. A connection that agreed on the datagram
 # companion carries its best-effort frames apart, which the peer leases on its own, so the session
 # keeps that carriage alive by its last word (`wz-session-core`'s `link-wire-reports`).
-quic = ["alloc", "session-unicast", "secure-stream", "wz-session-core/link-wire-reports"]
+quic = [
+    "alloc",
+    "session-unicast",
+    "secure-stream",
+    "endpoint-metadata",
+    "wz-session-core/link-wire-reports",
+]
 
 # The link of a QUIC connection's datagrams alone (`quic/...?rel=0`, and wz's own
 # `quic-datagram/`): the connection opens no stream and every frame of either class leaves whole on
@@ -476,7 +496,13 @@ transport-qos = ["dep:wz-session-core", "wz-session-core/transport-qos"]
 # dialled to or taken on such an endpoint offers them in its handshake
 # (`TransportState::offer_of`), and the band its handshake settles routes the session's sends
 # among its links. Off, a text that states them is refused, as one no link here honours.
-session-extqos = ["alloc", "session-unicast", "transport-qos", "wz-session-core/session-extqos"]
+session-extqos = [
+    "alloc",
+    "session-unicast",
+    "endpoint-metadata",
+    "transport-qos",
+    "wz-session-core/session-extqos",
+]
 # The lean transport (zenoh's `transport/unicast/lowlatency`): once a link's session establishes
 # it, the link frames each batch it writes and reads on a stream behind a length of four bytes
 # (`SessionDatagramLink::lean_framing`); the session core's feature of the same name sends and
@@ -595,8 +621,10 @@ link-admission = ["listen", "dep:wz-session-core", "wz-session-core/link-admissi
 group = []
 key-wire-forms = ["dep:wz-session-core", "wz-session-core/key-wire-forms"]
 link-settings = ["dep:wz-session-core", "wz-session-core/link-settings"]
+# The times a link states apart from the session's (`wz-session-core`'s `link-times`): its wait for
+# room and its handshake's exchanges, told to the link as it is made.
+link-times = ["link-settings", "wz-session-core/link-times"]
 queryable = []
-query = []
 connectivity = ["wz-session-core?/face-departures"]
 # Each link keeps the subject it was made with: the NICs its stack says its own end sits on
 # (`StreamSocket::interfaces_of`, `DatagramSocket::interfaces_of`), or the answer its family

@@ -520,6 +520,12 @@ link-settings = [
     "wz-capi-coop?/stream-socket-buffers",
     "wz-runtime-posix?/stream-socket-buffers",
 ]
+# `link-times`: the times that statement names for one link or one group
+# (`docs/design/link-paths.md`, section 3): a send's wait for its room, the waits between the tries
+# of its endpoint, its handshake's exchanges, `z_open`'s wait for its first link, and a group's
+# keep-alives in a lease. zenoh-pico builds one value of each a node, so off as the reference build
+# is; without it the door refuses a statement that names one (`ZEXT_ERR_UNSUPPORTED`).
+link-times = ["link-settings", "wz-session-core/link-times", "wz-capi-coop?/link-times"]
 # `link-tasks`: a path's receive task, asked by `zext_path_tasks_t`'s `receive` at
 # `zext_config_set_path` (`docs/design/link-paths.md` section 4): the path's links are read by a
 # thread of its own, named as the path is, which the session task doors count, name, arm and run
@@ -579,6 +585,7 @@ key-set-closed = [
 publish-retry = [
     "unstable-api",
     "wz-session-core/publish-statements",
+    "wz-capi-port/admission-retry",
     "wz-capi-coop?/admission-retry",
 ]
 # `keyexpr-on-links`: `zext_declare_keyexpr` and `zext_keyexpr_get_link_set`, a key expression
@@ -782,6 +789,7 @@ proto-text = ["unstable-api", "wz-app-frame?/proto-text"]
 # target), so it selects no `std`.
 app-transport = [
     "unstable-api",
+    "reader-never-waits",
     "wz-session-core/app-link",
     "wz-capi-coop?/app-transport",
 ]
@@ -1083,8 +1091,10 @@ unheld-token-retraction = [
 # region, every limit a constant of the build (`wz-session-core/limit-selection`).
 config-limits = ["wz-capi-coop?/runtime-plan", "wz-session-core/limit-selection"]
 # `multicast-locator-keys`: a group endpoint's `#ttl=`, `#bind=` and `#dscp=`, which zenoh-pico's
-# multicast link does not read. Off, each is refused by name when the group's endpoint is read, and
-# a group's sockets keep the host's hop limit and carry no traffic class.
+# multicast link does not read, and an `#iface=` that is an address, a scouting locator's among
+# them, which zenoh-pico compares with the interfaces' names. Off, each of the three is refused by
+# name when the group's endpoint is read, a group's sockets keep the host's hop limit and carry no
+# traffic class, and an address names no interface.
 multicast-locator-keys = [
     "wz-capi-coop?/multicast-locator-keys",
 ]
@@ -1138,8 +1148,8 @@ advanced-source-retention = [
 # that comes up after an advanced subscriber's declaration gated on the history of the node at its
 # far end, whose live samples are dropped until that get ends; and the `link_history_ms` member of
 # `zext_advanced_publisher_options_t`, each link that comes up after an advanced publisher's
-# declaration taking none of its puts until the publisher's cache answered that link's node or the
-# wait passed, which the cooperative engine keeps (`wz-capi-coop/link-history-gate`). Off by
+# declaration taking none of its puts until the publisher's cache answered a query that came over
+# it or the wait passed, which the cooperative engine keeps (`wz-capi-coop/link-history-gate`). Off by
 # default, as zenoh-pico gates no link. The subscriber's gate watches the session's faces and reads
 # the node each sample came over, so it selects the connectivity plane and `link-peer`, and
 # `advanced`, whose entities it gates. The history of a new link is asked of its node alone, which
@@ -1242,6 +1252,7 @@ udp-listen = ["peer", "wz-capi-coop?/udp-listen"]
 interest-answer = [
     "peer",
     "interest-future",
+    "reader-never-waits",
     "wz-capi-coop?/interest-answer",
     "wz-session-core/carries-interest-answer",
 ]
@@ -1312,7 +1323,19 @@ transport-qos = ["wz-capi-coop?/transport-qos"]
 # zenoh-pico's take their transport's transmit lock, and the read task steps each link under its
 # read slot alone (docs/design/session-pico-preset.md, stage 1); with the switch each face keeps
 # its own place and the plans its sends are written from.
-face-send-places = ["peer", "wz-capi-coop?/face-send-places"]
+face-send-places = [
+    "peer",
+    "reader-never-waits",
+    "wz-capi-coop?/face-send-places",
+]
+# `reader-never-waits`: the session's read waits for no link's room (`wz-capi-coop`'s
+# `reader-never-waits`): an answer it makes whose link has none is held, the Requests read after it
+# are kept, and what a link is owed of the declarations is written once it has room. Off, as
+# zenoh-pico writes each message in the call that makes it
+# (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_tx_send_n_msg(`), every send ends
+# in its call and waits there up to the session's wait before close, the read task's answers among
+# them, and the library links none of those bodies (docs/design/reader-stops-for-room.md, section 7).
+reader-never-waits = ["wz-capi-coop?/reader-never-waits"]
 # `window-joins`: a put sent while the program's batch window (`zp_batch_start`) is open appended
 # to the frame its peer's link holds open, with nothing asked of the link (`wz-capi-coop`'s
 # `window-joins`); what reaches the peer is the same either way. Off, as zenoh-pico writes each put
@@ -1551,6 +1574,7 @@ publication-options = [
 # cooperative engine judges and sends with its `publish-targets`, selected here.
 publication-targets = [
     "publication-options",
+    "reader-never-waits",
     "wz-capi-port/publish-targets",
     "wz-capi-coop?/publish-targets",
 ]
@@ -1567,6 +1591,18 @@ publication-fallback = [
     "link-report",
     "wz-session-core/publish-fallback",
     "wz-capi-coop?/publish-fallback",
+]
+# `publication-reached-targets`: the `targets_mode` member of the options of `zext_put`,
+# `zext_delete`, `zext_publisher_put` and `zext_publisher_delete`: the write sent to each node of
+# `targets` an established link reaches, the others passed over, where a set is sent all or none. Its
+# member lies past the write's link report, whose counts say whether some links alone took it, so it
+# implies `publication-fallback`. A build without it refuses the mode with `ZEXT_ERR_UNSUPPORTED`, by
+# the sized-struct rule, and holds no code of it. The cooperative engine sends a list with its
+# `publish-reached-targets`, selected here.
+publication-reached-targets = [
+    "publication-fallback",
+    "wz-session-core/publish-reached-targets",
+    "wz-capi-coop?/publish-reached-targets",
 ]
 # `publisher-settings`: `zext_publisher_get_settings` and `zext_publisher_set_settings`, a live
 # publisher's QoS read back and changed for its next writes, and `zext_publisher_get_encoding`,
@@ -1801,6 +1837,7 @@ pinning-lock = [
     "interface-list-no-heap",
     "transport-qos",
     "face-send-places",
+    "reader-never-waits",
     "window-joins",
     "prepared-group-puts",
     "rx-key-plans",
@@ -1836,11 +1873,13 @@ pinning-lock = [
     "publication-options",
     "publication-targets",
     "publication-fallback",
+    "publication-reached-targets",
     "publisher-settings",
     "publisher-metadata",
     "key-set-closed",
     "token-state",
     "link-settings",
+    "link-times",
     "link-tasks",
     "link-dispatch",
     "gossip",
@@ -2195,6 +2234,7 @@ features = [
 wz-session-core = { path = "../wz-session-core", default-features = false, features = [
     "advanced-cache",
     "limit-selection",
+    "link-end-names",
     "policy-selection",
 ] }
 # The `tls/` link on the cooperative engine (`tests/tls_coop_roundtrip.rs`) states its certificate

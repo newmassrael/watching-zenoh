@@ -108,13 +108,16 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-app-schema/src/catalog_plan.rs` | S11 | |
 | `crates/wz-app-schema/src/crc_table.rs` | S10 | |
 | `crates/wz-app-schema/src/e2e_profile.rs` | S10 | |
+| `crates/wz-app-schema/src/e2e_values.rs` | S10 | |
 | `crates/wz-app-schema/src/json_doc.rs` | S11 | |
 | `crates/wz-app-schema/src/judge_config.rs` | S10 | |
+| `crates/wz-app-schema/src/key_plan.rs` | S11 | |
 | `crates/wz-app-schema/src/key_table.rs` | S11 | |
 | `crates/wz-app-schema/src/layout_table.rs` | S11 | |
 | `crates/wz-app-schema/src/lib.rs` | S11 | |
 | `crates/wz-app-schema/src/message_catalog_table.rs` | S11 | |
 | `crates/wz-app-schema/src/message_layout.rs` | S11 | |
+| `crates/wz-app-schema/src/named.rs` | S11 | |
 | `crates/wz-app-schema/src/piece_runs.rs` | S11 | |
 | `crates/wz-app-schema/src/proto_descriptor.rs` | S11 | |
 | `crates/wz-app-schema/src/proto_lex.rs` | S11 | |
@@ -364,9 +367,11 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/declare_on_use.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/dial_in_flight.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/direct_receive.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/direct_receive_host.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/driven.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/driven_host.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/ended_session.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/ends_in_the_call.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/entity_tables.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/face_order.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/face_rejoin.rs` | excluded: test | Test-only file by its name. |
@@ -646,6 +651,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/transfer_receiver.rs` | S12 | |
 | `crates/wz-capi-pico/src/transfer_sender.rs` | S12 | |
 | `crates/wz-capi-pico/src/transmit_hold.rs` | S7 | |
+| `crates/wz-capi-pico/src/vacated_entities.rs` | excluded: test | test-only by its declaration in `lib.rs`: what the doors that take a loaned entity answer once it is let go of |
 | `crates/wz-capi-pico/src/version_info.rs` | S7 | |
 | `crates/wz-capi-pico/src/whatami.rs` | S7 | |
 | `crates/wz-capi-pico/src/write_filter.rs` | S7 | |
@@ -1342,6 +1348,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/json.rs` | S3, S10 | |
 | `crates/wz-session-core/src/json5.rs` | S3 | |
 | `crates/wz-session-core/src/json5_lex.rs` | S3 | |
+| `crates/wz-session-core/src/json5_rows.rs` | S3 | |
 | `crates/wz-session-core/src/judged.rs` | S1 | |
 | `crates/wz-session-core/src/key_allowance.rs` | S2 | |
 | `crates/wz-session-core/src/key_arena.rs` | S3 | |

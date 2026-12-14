@@ -115,20 +115,54 @@ pub fn write_entity_adv_ke(
     eid: Option<u32>,
     meta: Option<&str>,
 ) {
+    let source = Source { contract, zid, eid };
+    write_chunks(
+        out,
+        base,
+        kind,
+        Some(&source),
+        Some(meta.unwrap_or(KE_EMPTY)),
+    );
+}
+
+/// The source a key names by its zid, in its contract's text, and its `<eid>` chunk,
+/// [`KE_ADV_UHLC`] for none.
+struct Source<'a> {
+    contract: AdvancedContract,
+    zid: &'a [u8],
+    eid: Option<u32>,
+}
+
+/// `<base>/@adv/<kind>`, the source's two chunks when the key names one, and `tail`, the last
+/// chunks, when it has any past those: every `@adv` key a host writes in place.
+// Out of line: a chunk is a call on the sink, so each key written where it is asked would lay the
+// calls of its chunks out again. The source is lent, so a caller writes it once and not again as
+// this call's argument.
+#[inline(never)]
+fn write_chunks(
+    out: &mut dyn TextOut,
+    base: &str,
+    kind: &str,
+    source: Option<&Source<'_>>,
+    tail: Option<&str>,
+) {
     out.push_str(base);
-    out.push('/');
-    out.push_str(KE_ADV_PREFIX);
-    out.push('/');
-    out.push_str(kind);
-    out.push('/');
-    contract.write_zid(zid, out);
-    out.push('/');
-    match eid {
-        Some(eid) => out.push_u64(u64::from(eid)),
-        None => out.push_str(KE_ADV_UHLC),
+    for chunk in ["/", KE_ADV_PREFIX, "/", kind] {
+        out.push_str(chunk);
     }
-    out.push('/');
-    out.push_str(meta.unwrap_or(KE_EMPTY));
+    if let Some(Source { contract, zid, eid }) = source {
+        out.push_str("/");
+        contract.write_zid(zid, out);
+        out.push_str("/");
+        match *eid {
+            Some(eid) => out.push_u64(u64::from(eid)),
+            None => out.push_str(KE_ADV_UHLC),
+        }
+    }
+    if let Some(tail) = tail {
+        out.push_str("/");
+        out.push_str(tail);
+    }
 }
 
 /// `<base>/@adv` and each of `chunks` after a `/`: every `@adv` key expression above, written
@@ -188,14 +222,12 @@ pub fn write_recovery_get_ke(
     zid: &[u8],
     eid: u32,
 ) {
-    out.push_str(base);
-    out.push('/');
-    out.push_str(KE_ADV_PREFIX);
-    out.push_str("/*/");
-    contract.write_zid(zid, out);
-    out.push('/');
-    out.push_u64(u64::from(eid));
-    out.push_str("/**");
+    let source = Source {
+        contract,
+        zid,
+        eid: Some(eid),
+    };
+    write_chunks(out, base, "*", Some(&source), Some("**"));
 }
 
 /// The startup history GET KE: `<base>/@adv/**` (every cached sample under the
@@ -206,10 +238,7 @@ pub fn history_get_ke(base: &str) -> String {
 
 /// [`history_get_ke`] written into `out`, with no memory of its own.
 pub fn write_history_get_ke(out: &mut dyn TextOut, base: &str) {
-    out.push_str(base);
-    out.push('/');
-    out.push_str(KE_ADV_PREFIX);
-    out.push_str("/**");
+    write_chunks(out, base, "**", None, None);
 }
 
 /// The publisher-detection subscriber KE: `<base>/@adv/pub/**` (the `@adv/pub`
@@ -229,12 +258,7 @@ pub fn publisher_detection_ke(base: &str) -> String {
 
 /// [`publisher_detection_ke`] written into `out`, with no memory of its own.
 pub fn write_publisher_detection_ke(out: &mut dyn TextOut, base: &str) {
-    out.push_str(base);
-    out.push('/');
-    out.push_str(KE_ADV_PREFIX);
-    out.push('/');
-    out.push_str(KE_ADV_PUB);
-    out.push_str("/**");
+    write_chunks(out, base, KE_ADV_PUB, None, Some("**"));
 }
 
 /// An `@adv` key written in place, with no memory of its own: as long as the longest key a
@@ -247,6 +271,8 @@ pub type AdvKey = FixedText<{ wz_session_core::caps::MAX_KEYEXPR_BYTES }>;
 /// the C ABIs' detection doors. `None` for a key longer than a session stores, which no session
 /// would declare. The key is written in place and not returned, so no copy of a key's room is
 /// made on the way (R4800).
+// Out of line: the subscriber's declaration and the C ABIs' detection doors each ask for it.
+#[inline(never)]
 pub fn publisher_detection_key<'k>(base: &str, key: &'k mut AdvKey) -> Option<&'k str> {
     key.clear();
     write_publisher_detection_ke(key, base);
@@ -278,7 +304,7 @@ pub fn publisher_detection_key<'k>(base: &str, key: &'k mut AdvKey) -> Option<&'
 /// `AdvancedSubscriber::heartbeat_channel_is_live` — instead of a silent
 /// amputation of the recovery plane.
 pub fn adv_ke_is_outbound_safe(ke: &str) -> bool {
-    wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(ke).is_ok()
+    wz_session_core::keyexpr_canon::is_outbound_pico_safe(ke)
 }
 
 #[cfg(test)]
@@ -299,14 +325,15 @@ mod tests {
     /// An entity's key written from its zid's bytes and its id is the text the hex spellings
     /// make, for the publisher's two discriminators and the subscriber's, with and without
     /// metadata, for a zid whose hex drops a leading zero and one that keeps every digit. Turned
-    /// red by a chunk written in another order, an id written other than in decimal, or a zid
-    /// written other than as zenoh's hex.
+    /// red by a chunk written in another order, an id written other than in decimal, a zid
+    /// written other than as zenoh's hex, or metadata of no bytes left out, whose empty last chunk
+    /// is what refuses the key.
     #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
     #[test]
     fn an_entitys_key_written_from_its_bytes_is_the_hex_spellings() {
         for zid in [&[0x02][..], &[0xAB, 0xCD, 0xEF, 0x01][..]] {
             let hex = zid_to_zenoh_hex(zid);
-            for meta in [None, Some("m/n")] {
+            for meta in [None, Some("m/n"), Some("")] {
                 assert_eq!(
                     entity_adv_ke("demo/data", KE_ADV_PUB, zid, Some(4_294_967_295), meta),
                     publisher_adv_ke("demo/data", &hex, "4294967295", meta)

@@ -96,7 +96,7 @@ mod engine;
 // tells them from tasks of a host's runtime, so the record is a host's: it is made as a value
 // under the host's lock, which may move, where an image's kernel lock is made where it stays
 // (`wz_platform::os::mutex_in`) and an image's engine numbers its changes in its own plane.
-#[cfg(any(feature = "std", feature = "os-sys"))]
+#[cfg(all(feature = "face-record", any(feature = "std", feature = "os-sys")))]
 pub mod face_record;
 pub mod group;
 // Memory a program lends through a door, and what hands it back.
@@ -1455,6 +1455,11 @@ pub enum FanoutError {
     /// face, and the retry ends with the pass; a face offered the publish earlier in the pass may
     /// have taken it.
     RetriedChain,
+    /// The publish stated an admission retry, and no link had room for it on any of its passes: it
+    /// left on no link, no group and no subscriber of the session took it, and the session is
+    /// kept. One that any of them took is answered as sent, whatever the others did.
+    #[cfg(feature = "admission-retry")]
+    RetrySpent,
     /// The engine was built without the Push, so it writes no publish at all: the answer an
     /// engine gives that leaves the publishes of [`crate::SessionApi`] to their provided
     /// answers, in a build where another crate asked the port for them. Nothing was sent, to a
@@ -1505,8 +1510,9 @@ pub enum StatementNotHonoured {
     /// A publish addressed to a set of nodes, one of which no link it may use reached when it was
     /// decided, or the session itself where the publish's destination or the session's policy
     /// leaves its own subscribers out: sent to none of them, links and own subscribers alike,
-    /// rather than to some. Not a statement the engine lacks but the one call it could not carry
-    /// out whole now.
+    /// rather than to some. Or one addressed to a list sent to the nodes of it that are reached
+    /// (`TargetNodes::reached`), none of which was. Not a statement the engine lacks but the one
+    /// call it could not carry out now.
     #[cfg(feature = "publish-targets")]
     NodesUnreached,
     /// A report of what became of each send of a query or a publish, link by link: an engine that
@@ -3724,10 +3730,7 @@ mod tests {
         use wz_session_core::query_parts::QueryAsk;
 
         let one = LinkRestriction::only([1]).expect("one slot");
-        let retry = AdmissionRetry {
-            attempts: 2,
-            delay_ms: 5,
-        };
+        let retry = AdmissionRetry::new(2, 5_000).expect("a further pass");
         assert_eq!(
             StatementNotHonoured::of_publish(&PublishOptions::put()),
             Ok(())

@@ -1626,9 +1626,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         }
     }
 
-    /// The tag of the member at `src` ([`Self::sender_at`]), under which the walk hands its
-    /// records: `None` where the group's members are not kept apart, or for an address no member
-    /// holds.
+    /// The tag of the member in row `peer_idx` ([`Self::sender_at`]), under which the walk hands
+    /// its records: `None` where the group's members are not kept apart.
     #[cfg(all(
         feature = "alloc",
         feature = "codec-declare",
@@ -1637,9 +1636,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         feature = "codec-close",
         feature = "storage-profile"
     ))]
-    pub(crate) fn member_sender(&self, src: SocketAddr) -> Option<u64> {
-        let idx = self.find_by_src(src)?;
-        self.config.scope_members.then(|| self.sender_at(idx))
+    pub(crate) fn member_sender(&self, peer_idx: usize) -> Option<u64> {
+        self.config.scope_members.then(|| self.sender_at(peer_idx))
     }
 
     /// Install the admission gate over this group's inbound messages (call on the owned
@@ -1716,10 +1714,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         self.namespace.as_ref().map(Namespace::prefix)
     }
 
-    /// The namespace ingress of the member at `src`, seeded from the session's namespace the first
-    /// time, which the walk of a frame it sent asks of each record before it is lent: `None` on a
-    /// dispatcher with no namespace, or for an address no member holds. Through the table held
-    /// shared.
+    /// The namespace ingress of the member in row `peer_idx`, seeded from the session's namespace
+    /// the first time, which the walk of a frame it sent asks of each record before it is lent:
+    /// `None` on a dispatcher with no namespace. Through the table held shared.
     #[cfg(all(
         feature = "routing-namespace",
         feature = "codec-frame",
@@ -1729,11 +1726,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     ))]
     pub(crate) fn namespace_scope(
         &self,
-        src: SocketAddr,
+        peer_idx: usize,
     ) -> Option<core::cell::RefMut<'_, NamespaceIngress>> {
         let ns = self.namespace.as_ref()?;
-        let idx = self.find_by_src(src)?;
-        let ingress = self.peers.get(idx)?.namespace_ingress.borrow_mut();
+        let ingress = self.peers.get(peer_idx)?.namespace_ingress.borrow_mut();
         Some(core::cell::RefMut::map(ingress, |ingress| {
             ingress.get_or_insert_with(|| NamespaceIngress::new(ns.clone()))
         }))
@@ -1755,8 +1751,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         }
     }
 
-    /// The alias table of the member at `src`, which the walk of a record it sent reads the
-    /// literal of a key it named through its own alias in (`LentWalk::with_aliases`).
+    /// The alias table of the member in row `peer_idx`, which the walk of a record it sent reads
+    /// the literal of a key it named through its own alias in (`LentWalk::with_aliases`).
     #[cfg(all(
         feature = "multicast-declarations",
         feature = "codec-frame",
@@ -1766,15 +1762,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     ))]
     pub(crate) fn member_aliases(
         &self,
-        src: SocketAddr,
+        peer_idx: usize,
     ) -> Option<&core::cell::RefCell<hashbrown::HashMap<u64, alloc::string::String>>> {
-        let idx = self.find_by_src(src)?;
-        Some(&self.peers.get(idx)?.keyexpr_table)
+        Some(&self.peers.get(peer_idx)?.keyexpr_table)
     }
 
-    /// What the walk of a frame the member at `src` sent asks of each record before it is lent:
-    /// the member's declarations absorbed as it sent them, then the member's namespace, if the
-    /// session strips one. `None` for an address no member holds.
+    /// What the walk of a frame the member in row `peer_idx` sent asks of each record before it is
+    /// lent: the member's declarations absorbed as it sent them, then the member's namespace, if
+    /// the session strips one.
     #[cfg(all(
         feature = "multicast-declarations",
         feature = "codec-frame",
@@ -1782,14 +1777,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         feature = "codec-close",
         feature = "storage-profile"
     ))]
-    pub(crate) fn member_ingress(&self, src: SocketAddr) -> Option<MemberIngress<'_>> {
-        let idx = self.find_by_src(src)?;
-        let slot = self.peers.get(idx)?;
+    pub(crate) fn member_ingress(&self, peer_idx: usize) -> Option<MemberIngress<'_>> {
+        let slot = self.peers.get(peer_idx)?;
         Some(MemberIngress {
             aliases: &slot.keyexpr_table,
             subs: &slot.remote_subs,
             #[cfg(feature = "routing-namespace")]
-            namespace: self.namespace_scope(src),
+            namespace: self.namespace_scope(peer_idx),
         })
     }
 
@@ -2419,13 +2413,21 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         head: crate::peer_rx::RxHead,
         now_ms: u64,
     ) -> HeadIngest {
+        self.admit_head_of(self.find_by_src(src), head, now_ms)
+    }
+
+    /// [`Self::admit_member_head`] for a walk that looked the member up already: `row` its row,
+    /// `None` for an address no member holds.
+    pub(crate) fn admit_head_of(
+        &self,
+        row: Option<usize>,
+        head: crate::peer_rx::RxHead,
+        now_ms: u64,
+    ) -> HeadIngest {
         if !self.running {
             return HeadIngest::SessionNotRunning;
         }
-        let Some((peer_idx, slot)) = self
-            .find_by_src(src)
-            .and_then(|idx| Some((idx, self.peers.get(idx)?)))
-        else {
+        let Some((peer_idx, slot)) = row.and_then(|idx| Some((idx, self.peers.get(idx)?))) else {
             return HeadIngest::UnknownPeer;
         };
         slot.rx.heard(now_ms);
@@ -2462,8 +2464,15 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// identity a received network message is counted under: the wire names
     /// the sender only by its address.
     pub fn peer_zid_by_src(&self, src: SocketAddr) -> Option<&[u8]> {
-        let idx = self.find_by_src(src)?;
-        self.peers.get(idx)?.rx.zid().map(|zid| zid.as_slice())
+        self.peer_zid(self.find_by_src(src)?)
+    }
+
+    /// The zid the live peer in row `peer_idx` announced ([`Self::peer_zid_by_src`]), for a
+    /// walk that found the row already.
+    // One body: each place that names a member inlined the read of its row.
+    #[inline(never)]
+    pub(crate) fn peer_zid(&self, peer_idx: usize) -> Option<&[u8]> {
+        self.peers.get(peer_idx)?.rx.zid().map(|zid| zid.as_slice())
     }
 
     /// Refresh a live peer's lease on any non-Join inbound message attributed
@@ -2717,6 +2726,17 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     // receive's handlers that names a member by its source inlined a copy of it.
     #[inline(never)]
     fn find_by_src(&self, src: SocketAddr) -> Option<usize> {
+        #[cfg(all(
+            test,
+            feature = "reassembly",
+            feature = "codec-push",
+            feature = "rx-push",
+            feature = "codec-frame",
+            feature = "codec-join",
+            feature = "codec-close",
+            feature = "storage-profile"
+        ))]
+        member_lookups::count();
         let last = usize::try_from(self.last_row.load(Ordering::Relaxed)).unwrap_or(usize::MAX);
         if self
             .peers
@@ -2748,6 +2768,34 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// The row of the member at `src`, found by walking the rows.
     fn scan_by_src(&self, src: SocketAddr) -> Option<usize> {
         self.peers.iter().position(|p| p.matches_src(src))
+    }
+}
+
+/// How many times this thread looked a member's row up by its address
+/// ([`MulticastDispatcher::find_by_src`]): what a test holds the walk of a datagram to.
+#[cfg(all(
+    test,
+    feature = "reassembly",
+    feature = "codec-push",
+    feature = "rx-push",
+    feature = "codec-frame",
+    feature = "codec-join",
+    feature = "codec-close",
+    feature = "storage-profile"
+))]
+pub(crate) mod member_lookups {
+    std::thread_local! {
+        static MADE: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    }
+
+    /// One more.
+    pub(super) fn count() {
+        MADE.with(|made| made.set(made.get() + 1));
+    }
+
+    /// Those made since the last take.
+    pub(crate) fn take() -> usize {
+        MADE.with(core::cell::Cell::take)
     }
 }
 
@@ -2910,7 +2958,7 @@ where
     // ahead of the records, as the owned form names it ahead of its `Poll`.
     let member = dispatcher
         .get(on_event.hold())
-        .peer_zid_by_src(src)
+        .peer_zid(peer_idx)
         .map(MulticastPeerId::from_wire);
     #[cfg(all(
         feature = "alloc",
@@ -2920,7 +2968,7 @@ where
         feature = "codec-close",
         feature = "storage-profile"
     ))]
-    let sender = dispatcher.get(on_event.hold()).member_sender(src);
+    let sender = dispatcher.get(on_event.hold()).member_sender(peer_idx);
     // A completed chain that does not decode ends its walk where it fails, and nothing more is
     // owed to the sender of a datagram on a group: the error is not reported. A member's chain is
     // read whole, so no record buffer is kept for it across fragments.
@@ -2957,16 +3005,16 @@ where
     // The member's declarations and namespace, and its aliases, ask of each record of the chain as
     // of a `Frame`'s.
     #[cfg(feature = "multicast-declarations")]
-    let mut ingress = rows.member_ingress(src);
+    let mut ingress = rows.member_ingress(peer_idx);
     #[cfg(feature = "multicast-declarations")]
     let face = match ingress.as_mut() {
         Some(ingress) => face.with_admission(ingress),
         None => face,
     }
-    .with_aliases(rows.member_aliases(src));
+    .with_aliases(rows.member_aliases(peer_idx));
     // The member's namespace strips each record of the chain, as a `Frame`'s.
     #[cfg(all(feature = "routing-namespace", not(feature = "multicast-declarations")))]
-    let mut namespace = rows.namespace_scope(src);
+    let mut namespace = rows.namespace_scope(peer_idx);
     #[cfg(all(feature = "routing-namespace", not(feature = "multicast-declarations")))]
     let face = match namespace.as_deref_mut() {
         Some(ingress) => face.with_admission(ingress),
@@ -3180,6 +3228,94 @@ where
         };
         let plan = self.plan(&fragment);
         crate::driver_loop::rejoin_fragment(self, fragment, plan, sn_mask, now_ms, face, sink);
+    }
+}
+
+/// A fragment staged into the kind of chains its session chose ([`MemberChains::stage`] of
+/// `ChosenChains`).
+#[cfg(all(
+    feature = "reassembly",
+    feature = "storage-profile",
+    feature = "codec-frame",
+    feature = "codec-join",
+    feature = "codec-close"
+))]
+pub(crate) enum ChosenStaged<R, O> {
+    /// Into the Router of the group's face.
+    Router(R),
+    /// Into the member's own buffers.
+    Own(O),
+}
+
+// The choice is made at each call and not before the walk, so a build that carries both kinds holds
+// one walk of a member's datagram.
+#[cfg(all(
+    feature = "reassembly",
+    feature = "storage-profile",
+    feature = "codec-frame",
+    feature = "codec-join",
+    feature = "codec-close"
+))]
+impl<X, R: MemberChains<X>, O: MemberChains<X>> MemberChains<X>
+    for crate::group_step::ChosenChains<'_, R, O>
+{
+    type Staged<'f> = ChosenStaged<R::Staged<'f>, O::Staged<'f>>;
+
+    fn clear_channel(
+        &mut self,
+        member: usize,
+        chains: &mut X,
+        priority: crate::qos::Priority,
+        reliable: bool,
+    ) {
+        match self {
+            Self::Router(router) => router.clear_channel(member, chains, priority, reliable),
+            Self::Own(own) => own.clear_channel(member, chains, priority, reliable),
+        }
+    }
+
+    fn let_go(&mut self, member: usize, chains: &mut X) {
+        match self {
+            Self::Router(router) => router.let_go(member, chains),
+            Self::Own(own) => own.let_go(member, chains),
+        }
+    }
+
+    fn sweep_deadlines<F: FnMut(crate::driver_loop::IterationEvent<'_, '_>)>(
+        &mut self,
+        now_ms: u64,
+        on_event: &mut F,
+    ) {
+        match self {
+            Self::Router(router) => MemberChains::<X>::sweep_deadlines(*router, now_ms, on_event),
+            Self::Own(own) => MemberChains::<X>::sweep_deadlines(*own, now_ms, on_event),
+        }
+    }
+
+    fn stage<'f>(&mut self, chains: &mut X, fragment: MemberFragment<'f>) -> Self::Staged<'f> {
+        match self {
+            Self::Router(router) => ChosenStaged::Router(router.stage(chains, fragment)),
+            Self::Own(own) => ChosenStaged::Own(own.stage(chains, fragment)),
+        }
+    }
+
+    fn hand<F: crate::driver_loop::EventSink + ?Sized>(
+        &mut self,
+        staged: Self::Staged<'_>,
+        now_ms: u64,
+        face: crate::driver_loop::ChainFace<'_>,
+        sink: &mut F,
+    ) {
+        match (self, staged) {
+            (Self::Router(router), ChosenStaged::Router(staged)) => {
+                MemberChains::<X>::hand(*router, staged, now_ms, face, sink)
+            }
+            (Self::Own(own), ChosenStaged::Own(staged)) => {
+                MemberChains::<X>::hand(*own, staged, now_ms, face, sink)
+            }
+            // A session keeps the kind it chose, so what one kind staged is handed by it.
+            _ => {}
+        }
     }
 }
 
@@ -3432,9 +3568,10 @@ mod tests {
         use crate::judged::{JudgedFacts, JudgedKey};
         let batch = crate::driver_loop::test_batch(messages);
         let mut lent = std::vec::Vec::new();
+        let peer_idx = d.peer_index_by_src(src);
         crate::multicast_rx::lend_member_records(
             &mut TableRef::of(d),
-            src,
+            peer_idx,
             &batch,
             (true, 0, crate::qos::Priority::DEFAULT),
             false,
@@ -7302,18 +7439,26 @@ mod tests {
         let mut d = running_with::<2>(config);
         d.ingest_join(ZID_A, SRC_A, sn0(), 0);
         d.ingest_join(ZID_B, SRC_B, sn0(), 0);
-        let (first, second) = (d.member_sender(SRC_A), d.member_sender(SRC_B));
+        let tag = |d: &MulticastDispatcher<2>, src| {
+            d.peer_index_by_src(src)
+                .and_then(|row| d.member_sender(row))
+        };
+        let (first, second) = (tag(&d, SRC_A), tag(&d, SRC_B));
         assert!(first.is_some_and(|tag| tag != 0), "0 is no member's tag");
         assert_ne!(first, second, "a tag each");
         let mut lost = None;
         assert!(d.close_by_src_with(SRC_A, |gone| lost = Some(gone.sender)));
         assert_eq!(lost, first, "the departure names the tag");
-        assert_eq!(d.member_sender(SRC_A), None, "no member, no tag");
-        assert_eq!(d.member_sender(SRC_B), second, "the one that stays");
+        assert_eq!(tag(&d, SRC_A), None, "no member, no tag");
+        assert_eq!(tag(&d, SRC_B), second, "the one that stays");
 
         let mut plain = running_with::<2>(MulticastConfig::new(5_000));
         plain.ingest_join(ZID_A, SRC_A, sn0(), 0);
-        assert_eq!(plain.member_sender(SRC_A), None);
+        assert!(
+            plain.peer_index_by_src(SRC_A).is_some(),
+            "CONTROL: a member"
+        );
+        assert_eq!(tag(&plain, SRC_A), None);
         assert!(plain.close_by_src_with(SRC_A, |gone| lost = Some(gone.sender)));
         assert_eq!(lost, Some(0), "its members are not kept apart");
     }

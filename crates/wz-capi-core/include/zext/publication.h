@@ -248,8 +248,10 @@ zext_encoding_get_parts(const z_loaned_encoding_t *encoding,
  * is in a build with any capability one of its members needs:
  * publication-options for qos, destination, attachment and report;
  * publication-targets for targets and target_count; publication-fallback for
- * fallback and link_report; publish-retry for retry; switch-doors for links. A member whose capability the build lacks, set, is
- * ZEXT_ERR_UNSUPPORTED, and so is a reserved member set. Every options struct
+ * fallback and link_report; publication-reached-targets for targets_mode;
+ * publish-retry for retry; switch-doors for links. A member whose capability
+ * the build lacks, set, is ZEXT_ERR_UNSUPPORTED, and so is a reserved member
+ * set. Every options struct
  * is one the library reads, under the SIZED STRUCTS rule; its base is the
  * struct as declared here up to targets, and every member's zero is its
  * absent value, so a NULL or zeroed struct is the upstream twin's call. */
@@ -267,6 +269,12 @@ typedef uint8_t zext_send_outcome_t;
 #define ZEXT_SEND_DROPPED ((zext_send_outcome_t)3)
 /* Refused, as the code says; nothing sent. */
 #define ZEXT_SEND_REFUSED ((zext_send_outcome_t)4)
+/* Of a write to the nodes of a list that are reached (ZEXT_TARGETS_REACHED):
+ * some of the links it was made for took it, or the session's own subscribers
+ * did, and some link did not; the code is the first failure's, or Z_OK where
+ * links only had no room. link_report names each link's. Since revision
+ * @abi-revision(publication-reached-targets). */
+#define ZEXT_SEND_PARTIAL ((zext_send_outcome_t)5)
 
 /* How a write to the one node its destination names is sent where no
  * established link reaches that node (the fallback member of a write's
@@ -278,6 +286,17 @@ typedef uint8_t zext_send_outcome_t;
  * were made. Since revision @abi-revision(publication-fallback). */
 #define ZEXT_WRITE_FALLBACK_NONE ((uint8_t)0)
 #define ZEXT_WRITE_FALLBACK_GROUP ((uint8_t)1)
+
+/* How a write goes to the nodes targets names (the targets_mode member of a
+ * write's options, publication-reached-targets): to every one or to none (0),
+ * or to each an established link reaches as the write is made, passing over
+ * the others (1). Under 1 targets is a list: it may name no node, with a NULL
+ * targets or without, and may name a node more than once, which is sent the
+ * write once; each link's want of room or failure is that link's alone, and
+ * the others take the write. Since revision
+ * @abi-revision(publication-reached-targets). */
+#define ZEXT_TARGETS_ALL_OR_NONE ((uint8_t)0)
+#define ZEXT_TARGETS_REACHED ((uint8_t)1)
 
 /* The bits of zext_qos_t::stated, each naming a member the write states. */
 #define ZEXT_QOS_CONGESTION_CONTROL ((uint32_t)1u << 0)
@@ -351,13 +370,20 @@ typedef struct zext_qos_t {
 /* A bounded retry of a write no link has room for (policy
  * publisher-admission-retry): a bundle of every write's options, with no
  * struct_size of its own. The frame is offered to the links without waiting
- * for room, and when some link had none the write waits delay_ms and offers
+ * for room, and when some link had none the write waits delay_us and offers
  * it again to the links that had none and to no other, up to attempts
  * further passes: each link on its own, so a link that took it is not offered
- * it again and does not end the retry of one that had no room. A link that
- * found no room on the last pass is not sent the frame, and the write answers
- * Z_OK, as a congestion drop does. All zero states none; otherwise a member
- * zero or past its range is Z_EINVAL.
+ * it again and does not end the retry of one that had no room. It is carried
+ * out whatever the write's congestion control, Z_CONGESTION_CONTROL_DROP
+ * among them. A link that found no room on the last pass is not sent the
+ * frame: the write answers Z_OK where another link, a group or a subscriber
+ * of the session took it, and ZEXT_ERR_BUSY where none did, the session and
+ * its links as they were. Every value of each member is taken: attempts of
+ * zero states no retry, and the passes of a delay_us of zero follow one
+ * another with the processor given up once between them. Any other delay_us is
+ * the least a wait lasts: it ends as late as the host's timer does, on Linux
+ * by the calling thread's timer slack, 50 us unless the program set another
+ * (PR_SET_TIMERSLACK).
  *
  * A put that would leave as a chain of fragments longer than a link's queue
  * is one no send that does not wait begins, so a retry could reach that link
@@ -365,8 +391,8 @@ typedef struct zext_qos_t {
  * it, and the function answers ZEXT_ERR_UNSUPPORTED; a link offered the put
  * earlier in the same pass keeps what it took. */
 typedef struct zext_retry_t {
-  uint32_t attempts; /* further passes after the first, 1..255 */
-  uint32_t delay_ms; /* wait before each further pass, 1..65535 */
+  uint32_t attempts; /* further passes after the first; 0 for no retry */
+  uint32_t delay_us; /* the wait before each further pass, in microseconds */
 } zext_retry_t;
 
 /* What a put states beside its upstream options. */
@@ -394,6 +420,10 @@ typedef struct zext_put_options_t {
 #if SIZE_MAX == 0xFFFFFFFFu
   uint32_t reserved_link_report; /* zero; link_report takes 8 bytes everywhere */
 #endif
+  /* Past the report, since revision
+   * @abi-revision(publication-reached-targets): */
+  uint8_t targets_mode;             /* ZEXT_TARGETS_* */
+  uint8_t reserved_targets_mode[7]; /* zero */
 } zext_put_options_t;
 
 /* What a delete states beside its upstream options. */
@@ -414,6 +444,10 @@ typedef struct zext_delete_options_t {
 #if SIZE_MAX == 0xFFFFFFFFu
   uint32_t reserved_link_report; /* zero; link_report takes 8 bytes everywhere */
 #endif
+  /* Past the report, since revision
+   * @abi-revision(publication-reached-targets): */
+  uint8_t targets_mode;             /* ZEXT_TARGETS_* */
+  uint8_t reserved_targets_mode[7]; /* zero */
 } zext_delete_options_t;
 
 /* What a publisher's put states beside its upstream options. */
@@ -434,6 +468,10 @@ typedef struct zext_publisher_put_options_t {
 #if SIZE_MAX == 0xFFFFFFFFu
   uint32_t reserved_link_report; /* zero; link_report takes 8 bytes everywhere */
 #endif
+  /* Past the report, since revision
+   * @abi-revision(publication-reached-targets): */
+  uint8_t targets_mode;             /* ZEXT_TARGETS_* */
+  uint8_t reserved_targets_mode[7]; /* zero */
 } zext_publisher_put_options_t;
 
 /* What a publisher's delete states beside its upstream options. */
@@ -454,6 +492,10 @@ typedef struct zext_publisher_delete_options_t {
 #if SIZE_MAX == 0xFFFFFFFFu
   uint32_t reserved_link_report; /* zero; link_report takes 8 bytes everywhere */
 #endif
+  /* Past the report, since revision
+   * @abi-revision(publication-reached-targets): */
+  uint8_t targets_mode;             /* ZEXT_TARGETS_* */
+  uint8_t reserved_targets_mode[7]; /* zero */
 } zext_publisher_delete_options_t;
 
 /* What a publisher's declaration states beside its upstream options: its
@@ -487,8 +529,9 @@ typedef struct zext_publisher_options_t {
  * entity-link-restriction policy (ZEXT_ERR_POLICY_OFF while it is off); the
  * retry is admitted by the session's publisher-admission-retry policy
  * (ZEXT_ERR_POLICY_OFF while it is off; a publisher keeps its session's from
- * its declaration), and an engine that cannot carry one out answers
- * ZEXT_ERR_UNSUPPORTED; the attachment is the write's (on a put, Z_EINVAL
+ * its declaration), an engine that cannot carry one out answers
+ * ZEXT_ERR_UNSUPPORTED, and a write no link had room for on any pass is
+ * ZEXT_ERR_BUSY; the attachment is the write's (on a put, Z_EINVAL
  * when its options carry one too, both spent, nothing sent); a destination
  * sends the write to that node alone, on the one link that reaches it, to no
  * multicast group and to no subscriber of the session, admitted by the
@@ -519,6 +562,16 @@ typedef struct zext_publisher_options_t {
  * reading answers, nothing sent, and its counts are written on every path
  * that read it; an engine that cannot say what became of each send apart, or
  * a write sent all or none, with a retry or to a set, answers
+ * ZEXT_ERR_UNSUPPORTED, nothing sent. targets_mode
+ * (publication-reached-targets): ZEXT_TARGETS_REACHED sends the write to each
+ * node of targets an established link reaches, once, and to the session's own
+ * subscribers where targets names the session's own node, as a set does, and
+ * to no multicast group; a node none reaches is passed over, and where none of
+ * them is reached, or targets names none, the write is sent nothing, a retry
+ * not begun, ZEXT_SEND_NO_ROUTE and Z_OK. Its refusals are a set's but the two
+ * a list allows, no id and an id it repeats; another value is
+ * ZEXT_ERR_UNSUPPORTED. It may state a retry and a link_report together, and
+ * an engine that cannot say what became of each send apart refuses it with
  * ZEXT_ERR_UNSUPPORTED, nothing sent. The write to a set begins once the link
  * of every node of it has room for the write, or for as much of it as the
  * link's queue holds, and is sent to none while one has not: a dropping write
@@ -615,17 +668,21 @@ ZEXT_API z_result_t ZEXT_CALL zext_declare_publisher(
  * publisher-settings. Part of the unstable surface; each off by default. */
 
 /* The bits of zext_publisher_settings_t::stated naming allowed_destination,
- * is_timestamped and retry; the others are the ZEXT_QOS_* bits above. */
+ * is_timestamped, retry and is_matching; the others are the ZEXT_QOS_* bits
+ * above. */
 #define ZEXT_QOS_DESTINATION ((uint32_t)1u << 4)
 #define ZEXT_QOS_TIMESTAMP ((uint32_t)1u << 5)
 #define ZEXT_QOS_RETRY ((uint32_t)1u << 6)
+#define ZEXT_QOS_MATCHING ((uint32_t)1u << 7)
 
 /* A publisher's settings. A struct the library writes and reads, under the
  * SIZED STRUCTS rule; its base ends at is_timestamped, which is there since
  * revision @abi-revision(publisher-timestamp), and retry since revision
  * @abi-revision(publisher-retry): a program built before one hands a shorter
- * struct, whose stated names it neither way. The members hold the values of
- * zenoh-pico's enums in one byte each; the reserved members are zero. */
+ * struct, whose stated names it neither way. is_matching is there since
+ * revision @abi-revision(publisher-takes-matching), where a reserved byte
+ * was. The members hold the values of zenoh-pico's enums in one byte each; the
+ * reserved members are zero. */
 typedef struct zext_publisher_settings_t {
   size_t struct_size;            /* set by the program */
   uint32_t stated;               /* ZEXT_QOS_* of the members it holds */
@@ -636,8 +693,9 @@ typedef struct zext_publisher_settings_t {
   uint8_t allowed_destination;   /* a z_locality_t value */
   uint8_t reserved[7];
   bool is_timestamped;           /* whether each write carries a timestamp */
-  uint8_t reserved_end[7];
-  zext_retry_t retry;            /* each write's retry; all zero: none */
+  bool is_matching;              /* whether it takes a matching listener */
+  uint8_t reserved_end[6];
+  zext_retry_t retry;            /* each write's retry; no attempts: none */
 } zext_publisher_settings_t;
 
 /* The bits of zext_publisher_metadata_t::stated and
@@ -695,13 +753,17 @@ zext_publisher_get_settings(const z_loaned_publisher_t *publisher,
  * put and delete whose options carry no timestamp carries the session's next
  * time, as z_timestamp_new gives it, and one the session has no time for is
  * refused with that function's code; a publisher is declared without it. With
- * retry, in a build with the publish-retry capability, each put and delete
- * that states none of its own is offered again to the links that had no room,
- * as the retry of zext_publisher_put is; all zero takes it away. The settings
- * read back are taken whole. Refused, nothing changes: ZEXT_ERR_NULL for a
+ * is_matching false, z_publisher_declare_matching_listener and
+ * z_publisher_declare_background_matching_listener refuse the publisher with
+ * ZEXT_ERR_POLICY_OFF, the moved closure let go of and no listener declared;
+ * the listeners it has stay, and are told. A publisher is declared with it
+ * true. With retry, in a build with the publish-retry capability, each put
+ * and delete that states none of its own is offered again to the links that
+ * had no room, as the retry of zext_publisher_put is, and is ZEXT_ERR_BUSY
+ * where no link had room on any pass; attempts of zero takes it away. The
+ * settings read back are taken whole. Refused, nothing changes: ZEXT_ERR_NULL for a
  * NULL argument; Z_EINVAL for a short struct, a stated member the struct ends
- * before, a value the enum does not name, a retry out of its range, or a
- * destination admitting the session's own subscribers on a publisher declared
+ * before, a value the enum does not name, or a destination admitting the session's own subscribers on a publisher declared
  * for one node; ZEXT_ERR_UNSUPPORTED for a stated bit, a reserved byte or a
  * byte past the struct this library does not have, for such a destination in
  * a build that delivers to none of the session's own, and for a retry its

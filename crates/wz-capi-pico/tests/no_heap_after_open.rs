@@ -94,6 +94,7 @@ mod pipe_pair;
 use pipe_pair::GroupPair;
 // The socket pair's open is the one caller of a plain put.
 #[cfg(any(
+    feature = "link-tcp",
     all(feature = "link-udp", feature = "udp-listen"),
     feature = "tls-mbedtls",
     all(feature = "config-drive", feature = "session-step")
@@ -357,6 +358,8 @@ enum Round {
     QuerierGet,
     ConfigClone,
     PublisherPut,
+    PublisherPutDeclared,
+    PutWindow,
     Delete,
     PutEncoded,
     PutTimestamped,
@@ -371,7 +374,9 @@ enum Round {
     InstanceKey,
     MessagePayload,
     SharedKeyIds,
+    KeyWireForms,
     LinkUdp,
+    LinkTcp,
     TimeBaseAdvanced,
     ClockSource,
     EventRing,
@@ -403,6 +408,8 @@ enum Round {
     PublishRetry,
     PublicationOptions,
     PublicationTargets,
+    PublicationReachedTargets,
+    PublicationFallback,
     GetToPeer,
     KeyexprOnLinks,
     EntityLinkTable,
@@ -424,6 +431,7 @@ enum Round {
     BehavedAdvancedHistory,
     GroupSendHeld,
     GroupRows,
+    GroupPublisherPut,
     BehavedLinkTls,
     LinkTlsHeld,
     LogRecord,
@@ -443,7 +451,7 @@ enum Round {
 
 impl Round {
     /// Every round, in the order they are counted.
-    const ALL: [Round; 101] = [
+    const ALL: [Round; 108] = [
         Round::Idle,
         Round::PublisherDeclare,
         Round::PutSmall,
@@ -463,6 +471,8 @@ impl Round {
         Round::QuerierGet,
         Round::ConfigClone,
         Round::PublisherPut,
+        Round::PublisherPutDeclared,
+        Round::PutWindow,
         Round::Delete,
         Round::PutEncoded,
         Round::PutTimestamped,
@@ -477,7 +487,9 @@ impl Round {
         Round::InstanceKey,
         Round::MessagePayload,
         Round::SharedKeyIds,
+        Round::KeyWireForms,
         Round::LinkUdp,
+        Round::LinkTcp,
         Round::TimeBaseAdvanced,
         Round::ClockSource,
         Round::EventRing,
@@ -509,6 +521,8 @@ impl Round {
         Round::PublishRetry,
         Round::PublicationOptions,
         Round::PublicationTargets,
+        Round::PublicationReachedTargets,
+        Round::PublicationFallback,
         Round::GetToPeer,
         Round::KeyexprOnLinks,
         Round::EntityLinkTable,
@@ -530,6 +544,7 @@ impl Round {
         Round::BehavedAdvancedHistory,
         Round::GroupSendHeld,
         Round::GroupRows,
+        Round::GroupPublisherPut,
         Round::BehavedLinkTls,
         Round::LinkTlsHeld,
         Round::LogRecord,
@@ -552,7 +567,9 @@ impl Round {
         match self {
             Round::GroupReceive => Stage::Group,
             Round::SharedKeyIds => Stage::SharedKeyIds,
+            Round::KeyWireForms => Stage::KeyWireForms,
             Round::LinkUdp => Stage::Udp,
+            Round::LinkTcp => Stage::Tcp,
             Round::TimeBaseAdvanced => Stage::TimeBase,
             Round::ClockSource
             | Round::EventRing
@@ -587,6 +604,7 @@ impl Round {
             | Round::PublishRetry
             | Round::PublicationOptions
             | Round::PublicationTargets
+            | Round::PublicationReachedTargets
             | Round::GetToPeer
             | Round::KeyexprOnLinks
             | Round::EntityLinkTable => Stage::Stated,
@@ -610,6 +628,7 @@ impl Round {
             | Round::BehavedAdvancedHistory => Stage::Behaviours,
             Round::GroupSendHeld => Stage::GroupHeld,
             Round::GroupRows => Stage::GroupRows,
+            Round::PublicationFallback | Round::GroupPublisherPut => Stage::GroupWrites,
             Round::BehavedLinkTls => Stage::BehavedTls,
             Round::LinkTlsHeld => Stage::TlsHeld,
             Round::LogRecord => Stage::LogSink,
@@ -645,7 +664,9 @@ impl Round {
             Round::E2eSupervision => cfg!(feature = "e2e-supervision"),
             Round::MessagePayload => cfg!(feature = "message-payload"),
             Round::SharedKeyIds => cfg!(feature = "shared-key-ids"),
+            Round::KeyWireForms => cfg!(feature = "key-wire-forms"),
             Round::LinkUdp => cfg!(all(feature = "link-udp", feature = "udp-listen")),
+            Round::LinkTcp => cfg!(feature = "link-tcp"),
             Round::TimeBaseAdvanced => cfg!(feature = "time-base"),
             Round::ClockSource => cfg!(feature = "clock-source"),
             Round::EventRing => cfg!(feature = "event-ring"),
@@ -718,6 +739,10 @@ impl Round {
                 feature = "config-policy",
                 feature = "publication-targets"
             )),
+            Round::PublicationReachedTargets => cfg!(all(
+                feature = "config-policy",
+                feature = "publication-reached-targets"
+            )),
             Round::GetToPeer => cfg!(all(
                 feature = "config-policy",
                 feature = "get-to-peer",
@@ -765,6 +790,12 @@ impl Round {
                 feature = "config-policy"
             )),
             Round::GroupRows => cfg!(feature = "session-groups"),
+            Round::PublicationFallback => cfg!(all(
+                feature = "multicast-transport",
+                feature = "config-policy",
+                feature = "publication-fallback"
+            )),
+            Round::GroupPublisherPut => cfg!(feature = "multicast-transport"),
             Round::BehavedLinkTls => cfg!(all(feature = "config-policy", feature = "tls-mbedtls")),
             Round::LinkTlsHeld => cfg!(all(feature = "tls-mbedtls", feature = "session-step")),
             Round::LogRecord => cfg!(feature = "log-sink"),
@@ -785,6 +816,8 @@ impl Round {
             | Round::MatchingListener
             | Round::ConfigClone
             | Round::PublisherPut
+            | Round::PublisherPutDeclared
+            | Round::PutWindow
             | Round::Delete
             | Round::PutEncoded
             | Round::PutTimestamped
@@ -805,7 +838,7 @@ enum Part {
 }
 
 /// The operation families the gate holds, each named as `deploy/no_heap_ratchet.json` names it.
-const FAMILIES: [(&str, Round, Part); 109] = [
+const FAMILIES: [(&str, Round, Part); 117] = [
     ("idle", Round::Idle, Part::All),
     ("publisher-declare", Round::PublisherDeclare, Part::All),
     ("put-small", Round::PutSmall, Part::Calling),
@@ -832,6 +865,22 @@ const FAMILIES: [(&str, Round, Part); 109] = [
     ("querier-get", Round::QuerierGet, Part::Calling),
     ("config-clone", Round::ConfigClone, Part::All),
     ("publisher-put", Round::PublisherPut, Part::Calling),
+    // What the listener's receive takes of a publisher's puts, each naming its key by the
+    // declaration the dialler told it and each the last one's with another payload.
+    (
+        "subscriber-receive-publisher",
+        Round::PublisherPut,
+        Part::Others,
+    ),
+    // What it takes of such a put after a declaration of the dialler's, which ends what the link
+    // keeps of the puts before: the put is read by its key's own row.
+    (
+        "subscriber-receive-declared",
+        Round::PublisherPutDeclared,
+        Part::Others,
+    ),
+    // Two puts inside the program's batch window, and the window's frame sent at its stop.
+    ("put-window", Round::PutWindow, Part::All),
     ("delete", Round::Delete, Part::Calling),
     ("put-encoded", Round::PutEncoded, Part::Calling),
     ("put-timestamped", Round::PutTimestamped, Part::Calling),
@@ -871,8 +920,13 @@ const FAMILIES: [(&str, Round, Part); 109] = [
     // A put by a key's shared id and its reading by the listener that holds the dictionary, on
     // sessions opened with it.
     ("shared-key-ids", Round::SharedKeyIds, Part::All),
+    // A key expression declared, put by and retracted on a link that names every key whole, and
+    // the put's reading by the listener.
+    ("key-wire-forms", Round::KeyWireForms, Part::All),
     // A put over a unicast UDP link of the host's sockets and its delivery to the listener.
     ("link-udp", Round::LinkUdp, Part::All),
+    // The same over a TCP link of the host's sockets.
+    ("link-tcp", Round::LinkTcp, Part::All),
     // The program's word that its time moved on, to two sessions on its time base, and what their
     // read tasks do when it wakes them.
     ("time-base-advanced", Round::TimeBaseAdvanced, Part::All),
@@ -913,6 +967,17 @@ const FAMILIES: [(&str, Round, Part); 109] = [
     ("publish-retry", Round::PublishRetry, Part::All),
     ("publication-options", Round::PublicationOptions, Part::All),
     ("publication-targets", Round::PublicationTargets, Part::All),
+    (
+        "publication-reached-targets",
+        Round::PublicationReachedTargets,
+        Part::All,
+    ),
+    // A put to a node no link reaches, sent on the group that holds it and reported.
+    (
+        "publication-fallback",
+        Round::PublicationFallback,
+        Part::All,
+    ),
     ("get-to-peer", Round::GetToPeer, Part::All),
     ("keyexpr-on-links", Round::KeyexprOnLinks, Part::All),
     ("entity-link-table", Round::EntityLinkTable, Part::All),
@@ -978,6 +1043,9 @@ const FAMILIES: [(&str, Round, Part); 109] = [
     ("group-send-held", Round::GroupSendHeld, Part::All),
     // A put that crosses the group a member joined by a group row of its config.
     ("session-groups", Round::GroupRows, Part::All),
+    // A publisher's put by a member whose session is in its group alone, which the puts after the
+    // first may be sent as that one was.
+    ("group-publisher-put", Round::GroupPublisherPut, Part::All),
     // A put over TLS between sessions whose policies turn on every behaviour of wz's own.
     ("behaviours-link-tls", Round::BehavedLinkTls, Part::All),
     // A put over TLS on a link kept full, its sealed record held until a step of the peer reads,
@@ -2331,6 +2399,11 @@ impl Bench {
             }
             Round::ConfigClone => config_clone(),
             Round::PublisherPut => self.publisher_put(),
+            Round::PublisherPutDeclared => {
+                self.keyexpr_declare();
+                self.publisher_put();
+            }
+            Round::PutWindow => self.put_window(),
             Round::Delete => self.delete(),
             Round::PutEncoded => self.put_encoded(),
             Round::PutTimestamped => self.put_timestamped(),
@@ -2653,6 +2726,29 @@ impl Bench {
         assert!(
             wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst) > heard),
             "a publisher's put did not cross within {WAIT_BOUND:?}"
+        );
+    }
+
+    /// Open the dialler's batch window, put twice in it and stop it, and wait for the listener to
+    /// hear both puts.
+    unsafe fn put_window(&self) {
+        let counts = &self.pair.counts;
+        let heard = counts.heard.load(Ordering::SeqCst);
+        let session = z_session_loan(self.pair.dialler());
+        assert_eq!(wz_capi_pico::session::zp_batch_start(session), Z_OK);
+        for _ in 0..2 {
+            let mut bytes = payload();
+            assert_eq!(
+                put_delivered(self.pair.dialler(), &mut bytes),
+                Z_OK,
+                "a put in the batch window is taken"
+            );
+        }
+        assert_eq!(wz_capi_pico::session::zp_batch_stop(session), Z_OK);
+        assert!(
+            wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst)
+                >= heard + 2),
+            "the window's puts did not cross within {WAIT_BOUND:?}"
         );
     }
 
@@ -3181,9 +3277,15 @@ impl ScoutGroup {
         socket
             .set_nonblocking(true)
             .expect("the group's socket reads without waiting");
-        // Named by its address, which the scout reads before an interface's name, so the stage
-        // asks by the loopback whatever the host calls it.
-        let locator = std::ffi::CString::new(format!("udp/{SCOUT_GROUP}:{port}#iface=127.0.0.1"))
+        // Named as each host names it: a build without `multicast-locator-keys` reads no address.
+        let loopback = if cfg!(target_os = "macos") {
+            "lo0"
+        } else if cfg!(windows) {
+            "Loopback Pseudo-Interface 1"
+        } else {
+            "lo"
+        };
+        let locator = std::ffi::CString::new(format!("udp/{SCOUT_GROUP}:{port}#iface={loopback}"))
             .expect("a locator");
         Self { socket, locator }
     }
@@ -4967,8 +5069,12 @@ enum Stage {
     /// Two sessions over the program's pipe that hold one dictionary of key ids and name their
     /// keys by it.
     SharedKeyIds,
+    /// Two sessions over the program's pipe whose link names every key whole.
+    KeyWireForms,
     /// Two sessions over the host's UDP sockets on the loopback.
     Udp,
+    /// Two sessions over the host's TCP sockets on the loopback.
+    Tcp,
     /// Two sessions over the program's pipe whose timers run on a time base the program supplies.
     TimeBase,
     /// Two sessions over the program's pipe, and what the doors of the wz extensions a program
@@ -5003,6 +5109,9 @@ enum Stage {
     GroupHeld,
     /// Two members of a group the sending one joined by a group row of its config.
     GroupRows,
+    /// Two members of a group, the sending one with a publisher and a policy that lets it address
+    /// a write to the receiving one.
+    GroupWrites,
     /// Two sessions over TLS whose policies turn on every behaviour of wz's own the build carries.
     BehavedTls,
     /// Two sessions over TLS, the listening one's read task stopped so that the program steps it,
@@ -5032,11 +5141,13 @@ enum Stage {
 
 impl Stage {
     /// Every stage, in the order its pair is opened.
-    const ALL: [Stage; 28] = [
+    const ALL: [Stage; 31] = [
         Stage::Pipe,
         Stage::Group,
         Stage::SharedKeyIds,
+        Stage::KeyWireForms,
         Stage::Udp,
+        Stage::Tcp,
         Stage::TimeBase,
         Stage::Doors,
         Stage::Stated,
@@ -5052,6 +5163,7 @@ impl Stage {
         Stage::Behaviours,
         Stage::GroupHeld,
         Stage::GroupRows,
+        Stage::GroupWrites,
         Stage::BehavedTls,
         Stage::TlsHeld,
         Stage::LogSink,
@@ -5089,6 +5201,20 @@ impl Stage {
                     None
                 }
             }
+            Stage::KeyWireForms => {
+                #[cfg(feature = "key-wire-forms")]
+                {
+                    Some(Open::KeyWireForms(Pair::open_shaped(
+                        true,
+                        state_keys_named_whole,
+                    )))
+                }
+                #[cfg(not(feature = "key-wire-forms"))]
+                {
+                    None
+                }
+            }
+            Stage::Tcp => Some(Open::Tcp(open_tcp())),
             Stage::Udp => {
                 #[cfg(all(feature = "link-udp", feature = "udp-listen"))]
                 {
@@ -5283,6 +5409,16 @@ impl Stage {
                     None
                 }
             }
+            Stage::GroupWrites => {
+                #[cfg(feature = "multicast-transport")]
+                {
+                    Some(Open::GroupWrites(Box::new(GroupWrites::open())))
+                }
+                #[cfg(not(feature = "multicast-transport"))]
+                {
+                    None
+                }
+            }
             Stage::BehavedTls => {
                 #[cfg(all(feature = "config-policy", feature = "tls-mbedtls"))]
                 {
@@ -5442,6 +5578,10 @@ enum Open {
     Group(GroupPair),
     #[cfg(feature = "shared-key-ids")]
     SharedKeyIds(Pair),
+    #[cfg(feature = "key-wire-forms")]
+    KeyWireForms(Pair),
+    #[cfg(feature = "link-tcp")]
+    Tcp(SocketPair),
     #[cfg(all(feature = "link-udp", feature = "udp-listen"))]
     Udp(SocketPair),
     #[cfg(feature = "time-base")]
@@ -5501,6 +5641,8 @@ enum Open {
     GroupHeld(GroupPair),
     #[cfg(feature = "session-groups")]
     GroupRows(GroupPair),
+    #[cfg(feature = "multicast-transport")]
+    GroupWrites(Box<GroupWrites>),
     #[cfg(all(feature = "config-policy", feature = "tls-mbedtls"))]
     BehavedTls(SocketPair),
     #[cfg(all(feature = "tls-mbedtls", feature = "session-step"))]
@@ -5536,6 +5678,10 @@ impl Open {
             Open::Group(group) => group_put_and_hear(group),
             #[cfg(feature = "shared-key-ids")]
             Open::SharedKeyIds(pair) => pair_put_and_hear(pair),
+            #[cfg(feature = "key-wire-forms")]
+            Open::KeyWireForms(pair) => put_by_a_declared_key(pair),
+            #[cfg(feature = "link-tcp")]
+            Open::Tcp(pair) => pair.put_and_hear(),
             #[cfg(all(feature = "link-udp", feature = "udp-listen"))]
             Open::Udp(pair) => pair.put_and_hear(),
             #[cfg(feature = "time-base")]
@@ -5592,6 +5738,8 @@ impl Open {
             Open::GroupHeld(group) => group_send_held(group),
             #[cfg(feature = "session-groups")]
             Open::GroupRows(group) => group_row_put_and_hear(group),
+            #[cfg(feature = "multicast-transport")]
+            Open::GroupWrites(writes) => writes.run(round),
             #[cfg(all(feature = "config-policy", feature = "tls-mbedtls"))]
             Open::BehavedTls(pair) => pair.put_and_hear(),
             #[cfg(all(feature = "tls-mbedtls", feature = "session-step"))]
@@ -5633,6 +5781,10 @@ impl Open {
             Open::Group(group) => close_group(group),
             #[cfg(feature = "shared-key-ids")]
             Open::SharedKeyIds(pair) => pair.close(),
+            #[cfg(feature = "key-wire-forms")]
+            Open::KeyWireForms(pair) => pair.close(),
+            #[cfg(feature = "link-tcp")]
+            Open::Tcp(pair) => pair.close(),
             #[cfg(all(feature = "link-udp", feature = "udp-listen"))]
             Open::Udp(pair) => pair.close(),
             #[cfg(feature = "time-base")]
@@ -5699,6 +5851,8 @@ impl Open {
             Open::GroupHeld(group) => close_group(group),
             #[cfg(feature = "session-groups")]
             Open::GroupRows(group) => close_group(group),
+            #[cfg(feature = "multicast-transport")]
+            Open::GroupWrites(writes) => writes.close(),
             #[cfg(all(feature = "config-policy", feature = "tls-mbedtls"))]
             Open::BehavedTls(pair) => pair.close(),
             #[cfg(all(feature = "tls-mbedtls", feature = "session-step"))]
@@ -5728,6 +5882,7 @@ impl Open {
 /// Whether every closure made with a context of `counts` was dropped within the bound.
 #[cfg(any(
     feature = "multicast-transport",
+    feature = "link-tcp",
     all(feature = "link-udp", feature = "udp-listen"),
     feature = "tls-mbedtls",
     all(feature = "config-drive", feature = "session-step")
@@ -5763,6 +5918,151 @@ fn close_group(group: GroupPair) -> (bool, bool) {
     let counts = std::sync::Arc::clone(&group.counts);
     drop(group);
     (closures_dropped(&counts), true)
+}
+
+/// Two members of one group whose sending one writes to it alone, by a publisher of its own and by
+/// puts addressed to the receiving one, which no link of it reaches.
+#[cfg(feature = "multicast-transport")]
+struct GroupWrites {
+    group: GroupPair,
+    publisher: z_owned_publisher_t,
+    #[cfg(all(feature = "config-policy", feature = "publication-fallback"))]
+    receiver_id: wz_capi_pico::zid::z_id_t,
+}
+
+/// Let a member address a write to one node.
+#[cfg(all(
+    feature = "multicast-transport",
+    feature = "config-policy",
+    feature = "publication-fallback"
+))]
+unsafe fn address_writes(config: &mut wz_capi_pico::z_owned_config_t) {
+    state_policy(config, c"targeted-publication", c"on");
+}
+
+#[cfg(feature = "multicast-transport")]
+impl GroupWrites {
+    /// The pair open, the sender's publisher declared and, in a build that falls back, the sender
+    /// holding the receiver as a member: a put addressed to it is sent on the group.
+    unsafe fn open() -> Self {
+        let sending = pipe_pair::Joining {
+            listen: Some(pipe_pair::GROUP),
+            #[cfg(all(feature = "config-policy", feature = "publication-fallback"))]
+            shape: address_writes,
+            #[cfg(not(all(feature = "config-policy", feature = "publication-fallback")))]
+            shape: pipe_pair::unshaped,
+        };
+        let group = GroupPair::open_joining(&pipe_pair::BY_LISTEN_KEY, &sending);
+        let ke = view(DATA_KEY);
+        let mut publisher: z_owned_publisher_t = std::mem::zeroed();
+        assert_eq!(
+            z_declare_publisher(
+                z_session_loan(group.sender()),
+                &mut publisher,
+                z_view_keyexpr_loan(&ke),
+                &delivered_publisher_options(),
+            ),
+            Z_OK,
+            "the sending member's publisher is declared"
+        );
+        let writes = Self {
+            #[cfg(all(feature = "config-policy", feature = "publication-fallback"))]
+            receiver_id: wz_capi_pico::zid::z_info_zid(z_session_loan(group.receiver())),
+            group,
+            publisher,
+        };
+        #[cfg(all(feature = "config-policy", feature = "publication-fallback"))]
+        assert!(
+            wait_for(WAIT_BOUND, || writes.put_to_receiver()),
+            "the sending member did not hold the receiving one within {WAIT_BOUND:?}"
+        );
+        writes
+    }
+
+    /// Run one round of `round`, and wait for the receiving member to hear its put.
+    unsafe fn run(&self, round: Round) {
+        let counts = &self.group.counts;
+        let heard = counts.heard.load(Ordering::SeqCst);
+        match round {
+            Round::PublicationFallback => {
+                #[cfg(all(feature = "config-policy", feature = "publication-fallback"))]
+                assert!(
+                    self.put_to_receiver(),
+                    "a put to the group's member is sent on the group"
+                );
+            }
+            Round::GroupPublisherPut => {
+                let mut bytes = payload();
+                assert_eq!(
+                    wz_capi_pico::z_publisher_put(
+                        wz_capi_pico::z_publisher_loan(&self.publisher),
+                        z_bytes_move(&mut bytes),
+                        std::ptr::null(),
+                    ),
+                    Z_OK,
+                    "a publisher's put on the group is taken"
+                );
+            }
+            other => unreachable!("{other:?} runs on its own stage's pair"),
+        }
+        assert!(
+            wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst) > heard),
+            "a put on the group was not heard within {WAIT_BOUND:?}"
+        );
+    }
+
+    /// Put to the receiving member, which no link reaches, falling back to the group that holds
+    /// it: whether the put's report names that group's send as taken.
+    #[cfg(all(feature = "config-policy", feature = "publication-fallback"))]
+    unsafe fn put_to_receiver(&self) -> bool {
+        use wz_capi_pico::link_report::{zext_link_outcome_t, zext_link_report_t};
+        use wz_capi_pico::publication::{
+            zext_put, zext_put_options_t, ZEXT_SEND_SENT, ZEXT_WRITE_FALLBACK_GROUP,
+        };
+        let mut entries: [zext_link_outcome_t; 1] = std::mem::zeroed();
+        let mut links = zext_link_report_t {
+            struct_size: std::mem::size_of::<zext_link_report_t>(),
+            reserved_size: [0; 8 - std::mem::size_of::<usize>()],
+            entries: entries.as_mut_ptr(),
+            capacity: entries.len(),
+            count: 0,
+            past_capacity: 0,
+        };
+        let ext = zext_put_options_t {
+            destination: &self.receiver_id,
+            fallback: ZEXT_WRITE_FALLBACK_GROUP,
+            link_report: &mut links,
+            ..Default::default()
+        };
+        let ke = view(DATA_KEY);
+        let mut bytes = payload();
+        assert_eq!(
+            zext_put(
+                z_session_loan(self.group.sender()),
+                z_view_keyexpr_loan(&ke),
+                z_bytes_move(&mut bytes),
+                &delivered_put_options(),
+                &ext,
+            ),
+            Z_OK,
+            "a put addressed to a member is taken"
+        );
+        (links.count, entries[0].outcome) == (1, ZEXT_SEND_SENT)
+    }
+
+    /// Undeclare the publisher and close the pair as `close_group` does.
+    unsafe fn close(self) -> (bool, bool) {
+        let Self {
+            group,
+            mut publisher,
+            ..
+        } = self;
+        assert_eq!(
+            z_undeclare_publisher(z_publisher_move(&mut publisher)),
+            Z_OK
+        );
+        close_group(group)
+    }
 }
 
 /// State the policy under which a member holds the frame its full group socket refused.
@@ -5884,6 +6184,61 @@ unsafe fn state_key_ids(config: &mut wz_capi_pico::z_owned_config_t) {
     );
 }
 
+/// State the pipe's endpoint `literal` in a config, so what its session sends over it names every
+/// key whole, a declared one among them.
+#[cfg(feature = "key-wire-forms")]
+#[cfg(feature = "link-tcp")]
+unsafe fn state_keys_named_whole(config: &mut wz_capi_pico::z_owned_config_t) {
+    assert_eq!(
+        wz_capi_pico::key_ids::zext_config_set_key_wire_form(
+            wz_capi_pico::z_config_loan_mut(config),
+            pipe_pair::LISTEN.as_ptr(),
+            c"literal".as_ptr()
+        ),
+        Z_OK,
+        "the pipe's endpoint names its keys whole"
+    );
+}
+
+/// Declare the key `pair`'s listener hears from its dialler, put by the declared key, wait for the
+/// listener to hear it, and retract the key.
+#[cfg(feature = "key-wire-forms")]
+unsafe fn put_by_a_declared_key(pair: &Pair) {
+    let ke = view(DATA_KEY);
+    let session = z_session_loan(pair.dialler());
+    let mut declared: z_owned_keyexpr_t = std::mem::zeroed();
+    assert_eq!(
+        z_declare_keyexpr(session, &mut declared, z_view_keyexpr_loan(&ke)),
+        Z_OK,
+        "a key expression is declared"
+    );
+    let counts = &pair.counts;
+    let heard = counts.heard.load(Ordering::SeqCst);
+    let mut bytes = payload();
+    let mut options: z_put_options_t = std::mem::zeroed();
+    z_put_options_default(&mut options);
+    options.congestion_control = CONGESTION_BLOCK;
+    assert_eq!(
+        z_put(
+            session,
+            wz_capi_pico::z_keyexpr_loan(&declared),
+            z_bytes_move(&mut bytes),
+            &options,
+        ),
+        Z_OK,
+        "a put is taken"
+    );
+    assert!(
+        wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst) > heard),
+        "a put by a key named whole did not cross within {WAIT_BOUND:?}"
+    );
+    assert_eq!(
+        z_undeclare_keyexpr(session, z_keyexpr_move(&mut declared)),
+        Z_OK,
+        "a key expression is undeclared"
+    );
+}
+
 /// The document both sessions of the protected pair open with: one node, which publishes the key
 /// the listener hears and subscribes to it, under a profile of a three-byte header, so the
 /// dialler's put is the frame that protects it and the listener judges that frame before its
@@ -5946,8 +6301,10 @@ unsafe fn pair_put_and_hear(pair: &Pair) {
 
 /// Two sessions over the host's sockets on the loopback, the listening one's subscriber counting
 /// what it hears: a link carried by the system's sockets, where the pipe pair's links are the
-/// program's transport. The UDP pair's, the TLS pair's and that of a dialler the program drives.
+/// program's transport. The TCP pair's, the UDP pair's, the TLS pair's and that of a dialler the
+/// program drives.
 #[cfg(any(
+    feature = "link-tcp",
     all(feature = "link-udp", feature = "udp-listen"),
     feature = "tls-mbedtls",
     all(feature = "config-drive", feature = "session-step")
@@ -5964,6 +6321,7 @@ struct SocketPair {
 
 /// What a config of a socket pair's session is given besides its endpoint.
 #[cfg(any(
+    feature = "link-tcp",
     all(feature = "link-udp", feature = "udp-listen"),
     feature = "tls-mbedtls",
     all(feature = "config-drive", feature = "session-step")
@@ -5971,6 +6329,7 @@ struct SocketPair {
 type Given<'a> = &'a dyn Fn(&mut wz_capi_pico::z_owned_config_t);
 
 #[cfg(any(
+    feature = "link-tcp",
     all(feature = "link-udp", feature = "udp-listen"),
     feature = "tls-mbedtls",
     all(feature = "config-drive", feature = "session-step")
@@ -6175,6 +6534,7 @@ unsafe fn close_logging(pair: Pair) -> (bool, bool) {
 
 /// A config given nothing besides its endpoint.
 #[cfg(any(
+    feature = "link-tcp",
     all(feature = "link-udp", feature = "udp-listen"),
     all(feature = "config-drive", feature = "session-step")
 ))]
@@ -6182,6 +6542,7 @@ fn nothing_given(_config: &mut wz_capi_pico::z_owned_config_t) {}
 
 /// A loopback endpoint of `scheme` on a free port.
 #[cfg(any(
+    feature = "link-tcp",
     all(feature = "link-udp", feature = "udp-listen"),
     feature = "tls-mbedtls",
     all(feature = "config-drive", feature = "session-step")
@@ -6198,6 +6559,12 @@ fn loopback(scheme: &str) -> std::ffi::CString {
 #[cfg(all(feature = "link-udp", feature = "udp-listen"))]
 unsafe fn open_udp() -> SocketPair {
     SocketPair::open(&loopback("udp"), &nothing_given, &nothing_given, false)
+}
+
+/// Two sessions over TCP on the loopback.
+#[cfg(feature = "link-tcp")]
+unsafe fn open_tcp() -> SocketPair {
+    SocketPair::open(&loopback("tcp"), &nothing_given, &nothing_given, false)
 }
 
 /// Two sessions over TLS on the loopback: the listener presents the fixture's certificate for
@@ -6428,8 +6795,79 @@ unsafe fn on_the_pairs_time_base(config: &mut wz_capi_pico::z_owned_config_t) {
     );
 }
 
-/// What the sessions of `Stage::BehavedLeaseExpiry` are opened with: the pair's time base and
-/// every behaviour on (`behaved_config`).
+/// How many times the sessions drew from the program's source (`program_fill`).
+#[cfg(all(
+    feature = "entropy-source",
+    feature = "accept-cookie",
+    feature = "config-policy",
+    feature = "lease-expiry-close",
+    feature = "time-base",
+    feature = "link-facts"
+))]
+static PROGRAM_DRAWS: AtomicUsize = AtomicUsize::new(0);
+
+/// The program's fill: bytes no two draws share, the draw's count spread over them.
+#[cfg(all(
+    feature = "entropy-source",
+    feature = "accept-cookie",
+    feature = "config-policy",
+    feature = "lease-expiry-close",
+    feature = "time-base",
+    feature = "link-facts"
+))]
+unsafe extern "C" fn program_fill(
+    _context: *mut std::ffi::c_void,
+    buf: *mut u8,
+    len: usize,
+) -> wz_capi_pico::ZResult {
+    let drawn = PROGRAM_DRAWS.fetch_add(1, Ordering::SeqCst) as u64 + 1;
+    for (at, byte) in std::slice::from_raw_parts_mut(buf, len)
+        .iter_mut()
+        .enumerate()
+    {
+        let mixed = (drawn << 8 | at as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        *byte = (mixed >> 56) as u8;
+    }
+    Z_OK
+}
+
+/// Hand a config a source of random bytes the program supplies, which the listener's stateless
+/// handshake draws its cookie from.
+#[cfg(all(
+    feature = "entropy-source",
+    feature = "accept-cookie",
+    feature = "config-policy",
+    feature = "lease-expiry-close",
+    feature = "time-base",
+    feature = "link-facts"
+))]
+unsafe fn on_the_programs_entropy(config: &mut wz_capi_pico::z_owned_config_t) {
+    use wz_capi_pico::entropy::{
+        zext_config_set_entropy, zext_entropy_drop, zext_entropy_loan, zext_entropy_move,
+        zext_entropy_new, zext_entropy_t, zext_owned_entropy_t,
+    };
+    let calls = zext_entropy_t {
+        struct_size: core::mem::size_of::<zext_entropy_t>(),
+        context: std::ptr::null_mut(),
+        fill: Some(program_fill),
+        drop: None,
+    };
+    let mut entropy: zext_owned_entropy_t = std::mem::zeroed();
+    assert_eq!(zext_entropy_new(&mut entropy, &calls), Z_OK);
+    assert_eq!(
+        zext_config_set_entropy(
+            wz_capi_pico::z_config_loan_mut(config),
+            zext_entropy_loan(&entropy)
+        ),
+        Z_OK,
+        "the config takes the program's source"
+    );
+    zext_entropy_drop(zext_entropy_move(&mut entropy));
+}
+
+/// What the sessions of `Stage::BehavedLeaseExpiry` are opened with: the pair's time base, every
+/// behaviour on (`behaved_config`) and, in a build whose listener draws its cookies from one, a
+/// source of random bytes the program supplies.
 #[cfg(all(
     feature = "lease-expiry-close",
     feature = "time-base",
@@ -6439,6 +6877,8 @@ unsafe fn on_the_pairs_time_base(config: &mut wz_capi_pico::z_owned_config_t) {
 unsafe fn behaved_on_the_pairs_time_base(config: &mut wz_capi_pico::z_owned_config_t) {
     on_the_pairs_time_base(config);
     behaved_config(config);
+    #[cfg(all(feature = "entropy-source", feature = "accept-cookie"))]
+    on_the_programs_entropy(config);
 }
 
 /// Two sessions over the program's pipe whose configs name one time base the program supplies, so
@@ -6743,9 +7183,28 @@ impl TimeBasePair {
     unsafe fn run(&self, round: Round) {
         match round {
             Round::LeaseExpiryClose | Round::BehavedLinkExpire => self.expire_and_redial(),
-            Round::LinkRedial | Round::BehavedLinkRedial => {
+            Round::LinkRedial => {
                 uncounted(|| self.expire());
                 self.redial();
+            }
+            Round::BehavedLinkRedial => {
+                uncounted(|| self.expire());
+                #[cfg(all(
+                    feature = "entropy-source",
+                    feature = "accept-cookie",
+                    feature = "config-policy"
+                ))]
+                let drawn = PROGRAM_DRAWS.load(Ordering::SeqCst);
+                self.redial();
+                #[cfg(all(
+                    feature = "entropy-source",
+                    feature = "accept-cookie",
+                    feature = "config-policy"
+                ))]
+                assert!(
+                    PROGRAM_DRAWS.load(Ordering::SeqCst) > drawn,
+                    "the cookie the listener answered the dial with is the program's bytes"
+                );
             }
             #[cfg(all(
                 feature = "peer-slots",
@@ -7258,7 +7717,7 @@ impl Stated {
                 self.put_stated(wz_capi_pico::publication::zext_put_options_t {
                     retry: wz_capi_pico::publication::zext_retry_t {
                         attempts: 1,
-                        delay_ms: 1,
+                        delay_us: 1_000,
                     },
                     ..Default::default()
                 });
@@ -7270,6 +7729,10 @@ impl Stated {
             Round::PublicationTargets => {
                 #[cfg(feature = "publication-targets")]
                 self.put_to_nodes();
+            }
+            Round::PublicationReachedTargets => {
+                #[cfg(feature = "publication-reached-targets")]
+                self.put_to_list();
             }
             Round::GetToPeer => {
                 #[cfg(all(feature = "get-to-peer", feature = "query"))]
@@ -7349,6 +7812,37 @@ impl Stated {
             target_count: 1,
             ..Default::default()
         });
+    }
+
+    /// Put to a list of nodes, the listening session and one no link reaches, its sends reported
+    /// link by link, and wait for the listener to hear the put.
+    #[cfg(feature = "publication-reached-targets")]
+    unsafe fn put_to_list(&self) {
+        use wz_capi_pico::link_report::{zext_link_outcome_t, zext_link_report_t};
+        use wz_capi_pico::publication::{zext_put_options_t, ZEXT_SEND_SENT, ZEXT_TARGETS_REACHED};
+        let nobody = wz_capi_pico::zid::z_id_t { id: [0xee; 16] };
+        let list = [self.listener_id, nobody];
+        let mut entries: [zext_link_outcome_t; 1] = std::mem::zeroed();
+        let mut links = zext_link_report_t {
+            struct_size: std::mem::size_of::<zext_link_report_t>(),
+            reserved_size: [0; 8 - std::mem::size_of::<usize>()],
+            entries: entries.as_mut_ptr(),
+            capacity: entries.len(),
+            count: 0,
+            past_capacity: 0,
+        };
+        self.put_stated(zext_put_options_t {
+            targets: list.as_ptr(),
+            target_count: list.len(),
+            targets_mode: ZEXT_TARGETS_REACHED,
+            link_report: &mut links,
+            ..Default::default()
+        });
+        assert_eq!(
+            (links.count, links.past_capacity, entries[0].outcome),
+            (1, 0, ZEXT_SEND_SENT),
+            "the one node reached is reported sent"
+        );
     }
 
     /// Ask the listener's queryable through a get addressed to the listening session, and wait

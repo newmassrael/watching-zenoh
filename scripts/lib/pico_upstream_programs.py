@@ -2912,17 +2912,29 @@ def sanitizer_build_args(sanitizer: str, target: str, target_dir: pathlib.Path) 
             f"target.{target}.rustflags={sanitizer_flags(sanitizer)}", "--target-dir", str(target_dir)]
 
 
+# How a DLL under AddressSanitizer registers its globals: by an array each module's constructor
+# hands the runtime. LLVM's other way on COFF puts each global in a COMDAT keyed by the global's own
+# name, and an internal global's name is not its own once modules instrumented apart are linked
+# into one, as the library's fat LTO does: the linker renames the global and not its COMDAT, so a
+# global of one module stands as the key of another's, and where the names fall so the code
+# generator ends with "Associative COMDAT symbol '...' is not a key for its COMDAT"
+# (llvm/llvm-project#126936). Without those COMDATs no name decides whether the build passes.
+WINDOWS_ASAN_GLOBALS = "-Cllvm-args=-asan-globals-live-support=0"
+
+
 def windows_sanitizer_configs(sanitizer: str, target: str, linker: pathlib.PurePath,
                               coverage: tuple[str, ...] = ()) -> tuple[str, ...]:
     """The configuration past the release's own that links the DLL for the MSVC target `target`
     under `sanitizer`: the standard library rebuilt under it (`BUILD_STD`), the flags given to the
-    target, which cargo joins after the configuration's own, with a fuzzer's `coverage` flags and
-    the MSVC linker's flavor last so it takes the place of the toolchain's own linker's, and that
-    linker by its path `linker`.
+    target, which cargo joins after the configuration's own, with the way its globals are registered
+    (`WINDOWS_ASAN_GLOBALS`: AddressSanitizer is the one sanitizer here, `windows_sanitizer_refusal`),
+    a fuzzer's `coverage` flags and the MSVC linker's flavor last so it takes the place of the
+    toolchain's own linker's, and that linker by its path `linker`.
     rustc links MSVC's runtime of the sanitizer through the MSVC linker alone; with the toolchain's
     own linker it looks for a runtime of its own, which no toolchain ships for an MSVC target."""
     return (f"unstable.build-std={json.dumps(list(BUILD_STD))}",
-            f"target.{target}.rustflags={sanitizer_flags(sanitizer, *coverage, '-Clinker-flavor=msvc')}",
+            f"target.{target}.rustflags="
+            f"{sanitizer_flags(sanitizer, WINDOWS_ASAN_GLOBALS, *coverage, '-Clinker-flavor=msvc')}",
             f"target.{target}.linker={json.dumps(str(linker))}")
 
 
@@ -3105,6 +3117,13 @@ def host_header(profile: str, target: str) -> tuple[dict, list[str], str]:
     return plan, features, pwp.arm_header(decl, features, plan["env"], platform)
 
 
+def windows_sanitizer_target(sanitizer: str, coverage: bool) -> str:
+    """The target directory of a Windows build under `sanitizer`, a fuzzer's (`coverage`) apart from it, by its
+    place in the tree. The name is kept short: a crate's CMake check writes its state far below it
+    (`pwp.deepest_build_path`), and Windows opens no path past `pwp.PATH_LIMIT`."""
+    return f"target/pico-{sanitizer}{'-cov' if coverage else ''}"
+
+
 def windows_host_library(profile: str, scratch: pathlib.Path, sanitizer: str, host: Windows,
                          coverage: tuple[str, ...] = ()) -> tuple[Library, list[str]]:
     """The DLL of a profile (`resolved_library`) built on a Windows host under `sanitizer` as the release builds
@@ -3140,7 +3159,7 @@ def windows_host_library(profile: str, scratch: pathlib.Path, sanitizer: str, ho
     refusal = build_std_refusal(nightly, toolchain_sysroot(env))
     if refusal:
         raise Refusal(refusal)
-    target_dir = artifact(f"target/pico-upstream-{sanitizer}{'-coverage' if coverage else ''}")
+    target_dir = artifact(windows_sanitizer_target(sanitizer, bool(coverage)))
     configs = windows_sanitizer_configs(sanitizer, target, linker, coverage)
     links = {where: (cmd, build_env) for where, cmd, build_env in pwp.release_link_commands(
         features, plan["env"], target, target_dir, configs)}
@@ -7208,18 +7227,29 @@ def selftest() -> int:
     windows_configs = windows_sanitizer_configs("address", "x86_64-pc-windows-msvc",
                                                 pathlib.PureWindowsPath(r"C:\VS\bin\link.exe"))
     expect("a DLL under a sanitizer rebuilds its standard library with the abort runtime, gives the flags to its "
-           "target with the MSVC linker's flavor last, and names that linker by its path",
+           "target with its globals in no COMDAT of their name and the MSVC linker's flavor last, and names that "
+           "linker by its path",
            windows_configs[:2] == ('unstable.build-std=["std", "panic_abort"]',
                                    'target.x86_64-pc-windows-msvc.rustflags=["-Zsanitizer=address", '
-                                   '"-Cforce-frame-pointers=yes", "-Clinker-flavor=msvc"]')
+                                   '"-Cforce-frame-pointers=yes", "-Cllvm-args=-asan-globals-live-support=0", '
+                                   '"-Clinker-flavor=msvc"]')
            and windows_configs[2].startswith("target.x86_64-pc-windows-msvc.linker=")
            and json.loads(windows_configs[2].split("=", 1)[1]) == r"C:\VS\bin\link.exe", windows_configs)
     covered = windows_sanitizer_configs("address", "x86_64-pc-windows-msvc", pathlib.PureWindowsPath(r"C:\l.exe"),
                                         ("-Cpasses=sancov-module",))
     expect("a fuzzer's coverage flags go after the sanitizer's and before the linker's flavor, which stays last",
            json.loads(covered[1].split("=", 1)[1]) == ["-Zsanitizer=address", "-Cforce-frame-pointers=yes",
-                                                       "-Cpasses=sancov-module", "-Clinker-flavor=msvc"]
+                                                       WINDOWS_ASAN_GLOBALS, "-Cpasses=sancov-module",
+                                                       "-Clinker-flavor=msvc"]
            and covered[0] == windows_configs[0], covered)
+    checkouts = (pathlib.PureWindowsPath(pwp.HOSTED_CHECKOUT), pathlib.PureWindowsPath("C:\\" + "c" * 41))
+    deepest = [str(pwp.deepest_build_path(str(at / windows_sanitizer_target("address", coverage)),
+                                          "x86_64-pc-windows-msvc", [pwp.profile_dir(args) for _, args in pwp.NOSTD_BUILDS],
+                                          ["wz-tls-mbedtls"])) for at in checkouts for coverage in (False, True)]
+    expect("a sanitized build and a fuzzer's write in directories apart, with no path past Windows' limit in a hosted "
+           "runner's checkout or a build machine's, 44 characters long",
+           len(set(deepest)) == len(deepest) and all(len(path) <= pwp.PATH_LIMIT for path in deepest),
+           [(len(path), path) for path in deepest])
 
     def windows_args(**given) -> argparse.Namespace:
         return argparse.Namespace(**{"package": None, "host_library": None, "zenohd": "d", **given})

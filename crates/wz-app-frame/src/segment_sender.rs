@@ -75,11 +75,10 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use wz_app_schema::refusal;
 use wz_session_core::put_pieces;
-use wz_session_core::text_out::{show, Hex, PieceOut, Pieces};
+use wz_session_core::text_out::{show, PieceOut, Pieces};
 
-use crate::e2e_profile::{read_json, DocError, Pointer, Refused};
+use crate::e2e_profile::DocError;
 use crate::segment_profile::{crc_over, Field, OffsetUnit, SegmentProfile};
 
 /// What a sender does after the message that carried the largest transfer
@@ -247,6 +246,47 @@ pub struct SegmentSender {
     rollover: Rollover,
 }
 
+/// How far the pieces of a message went.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Handed {
+    /// The number they carried.
+    pub(crate) transfer: u64,
+    /// How many were accepted.
+    pub(crate) sent: usize,
+    /// How many the message was cut into.
+    pub(crate) pieces: usize,
+}
+
+impl Handed {
+    /// What the split answers, when the emitter `failed` it and when not.
+    fn ended<E>(self, failed: Option<E>) -> Result<Split, SplitError<E>> {
+        let Self {
+            transfer,
+            sent,
+            pieces,
+        } = self;
+        match failed {
+            None => Ok(Split { transfer, pieces }),
+            Some(error) => Err(SplitError::Emit {
+                error,
+                transfer,
+                sent,
+                pieces,
+            }),
+        }
+    }
+}
+
+/// The piece `header` and `chunk` are, written one after the other into `area`,
+/// which has room for both.
+#[inline]
+pub(crate) fn join<'a>(area: &'a mut [u8], header: &[u8], chunk: &[u8]) -> &'a [u8] {
+    let (head, rest) = area.split_at_mut(header.len());
+    head.copy_from_slice(header);
+    rest[..chunk.len()].copy_from_slice(chunk);
+    &area[..header.len() + chunk.len()]
+}
+
 impl SegmentSender {
     /// A sender for the profile `profile_text` describes, with the caller's
     /// fields stated in `values_text`, whose first message carries
@@ -266,8 +306,9 @@ impl SegmentSender {
         rollover: Rollover,
     ) -> Result<Self, Refusal> {
         let profile = SegmentProfile::parse(profile_text).map_err(Refusal::Profile)?;
-        let template = template(&profile, values_text)
-            .map_err(|refused| Refusal::Values(DocError::from(refused)))?;
+        let template = profile
+            .stated_header(values_text)
+            .map_err(Refusal::Values)?;
         let header = template.clone();
         Ok(Self {
             profile,
@@ -349,7 +390,8 @@ impl SegmentSender {
         area: &mut [u8],
         mut emit: impl FnMut(&[u8]) -> Result<(), E>,
     ) -> Result<Split, SplitError<E>> {
-        self.admit(message, chunk_bytes)
+        let transfer = self
+            .admit(message, chunk_bytes)
             .map_err(SplitError::Refused)?;
         let need = self.piece_bytes(chunk_bytes.min(message.len()));
         if area.len() < need {
@@ -358,12 +400,12 @@ impl SegmentSender {
                 have: area.len(),
             }));
         }
-        self.split_parts(message, chunk_bytes, |header, chunk| {
-            let (head, rest) = area.split_at_mut(header.len());
-            head.copy_from_slice(header);
-            rest[..chunk.len()].copy_from_slice(chunk);
-            emit(&area[..header.len() + chunk.len()])
-        })
+        let mut failed = None;
+        let handed = self.hand_out(transfer, message, chunk_bytes, &mut |header, chunk| {
+            failed = emit(join(area, header, chunk)).err();
+            failed.is_none()
+        });
+        handed.ended(failed)
     }
 
     /// [`Self::split`], each piece handed to `emit` as its header and its
@@ -383,44 +425,27 @@ impl SegmentSender {
         let transfer = self
             .admit(message, chunk_bytes)
             .map_err(SplitError::Refused)?;
-        self.next = self.after(transfer);
-
-        let pieces = message.len().div_ceil(chunk_bytes);
         let mut failed = None;
-        let sent = self.write_pieces(
-            message,
-            chunk_bytes,
-            transfer,
-            &mut |header, chunk| match emit(header, chunk) {
-                Ok(()) => true,
-                Err(error) => {
-                    failed = Some(error);
-                    false
-                }
-            },
-        );
-        match failed {
-            Some(error) => Err(SplitError::Emit {
-                error,
-                transfer,
-                sent,
-                pieces,
-            }),
-            None => Ok(Split { transfer, pieces }),
-        }
+        let handed = self.hand_out(transfer, message, chunk_bytes, &mut |header, chunk| {
+            failed = emit(header, chunk).err();
+            failed.is_none()
+        });
+        handed.ended(failed)
     }
 
     /// Write the header of each piece of `message` and hand it and its chunk
-    /// to `emit` in order, until `emit` answers `false`: how many it
-    /// accepted. Not generic, so the emitters of every caller share one body;
-    /// [`Self::split_parts`] is the shell that keeps the caller's error.
-    fn write_pieces(
+    /// to `emit` in order, until `emit` answers `false`. `transfer` is the
+    /// number [`Self::admit`] answered for the message, used once this begins.
+    /// Not generic, so the emitters of every caller share one body; a caller
+    /// with an error of its own keeps it beside.
+    pub(crate) fn hand_out(
         &mut self,
+        transfer: u64,
         message: &[u8],
         chunk_bytes: usize,
-        transfer: u64,
         emit: &mut dyn FnMut(&[u8], &[u8]) -> bool,
-    ) -> usize {
+    ) -> Handed {
+        self.next = self.after(transfer);
         let Self {
             profile: p,
             template,
@@ -456,10 +481,18 @@ impl SegmentSender {
                 }
             }
             if !emit(header, chunk) {
-                return sent;
+                return Handed {
+                    transfer,
+                    sent,
+                    pieces,
+                };
             }
         }
-        pieces
+        Handed {
+            transfer,
+            sent: pieces,
+            pieces,
+        }
     }
 
     /// The number `message` would carry when cut into chunks of
@@ -538,90 +571,6 @@ impl SegmentSender {
             self.first,
         )
     }
-}
-
-/// The header template: the `equals` values and the caller's values written,
-/// every other byte zero. Refuses a values text that states a field the
-/// profile or the mechanism writes, names a field the profile does not have,
-/// holds a value past its field, or leaves one of the caller's fields out.
-fn template(profile: &SegmentProfile, values_text: &str) -> Result<Vec<u8>, Refused> {
-    let root = read_json(values_text)?;
-    let doc = Pointer::text("");
-    let entries = doc.object(&root)?;
-    doc.check_distinct(entries)?;
-
-    let fields = profile.fields();
-    let mut header = vec![0u8; profile.header_bytes()];
-    for field in fields {
-        if let Some(value) = field.equals {
-            field.write(&mut header, value);
-        }
-    }
-
-    let written_by = |index: usize| -> Option<&'static str> {
-        if fields[index].equals.is_some() {
-            Some("holds the profile's fixed value (`equals`)")
-        } else if index == profile.transfer() {
-            Some("is the transfer field, which the sender numbers")
-        } else if index == profile.total() {
-            Some("is the total field, which holds the message's length")
-        } else if index == profile.offset() {
-            Some("is the offset field, which holds where each chunk starts")
-        } else if profile.last() == Some(index) {
-            Some("is the last field, which flags the last piece")
-        } else if profile.crc().is_some_and(|c| c.field == index) {
-            Some("is the crc field, which holds the computed CRC")
-        } else {
-            None
-        }
-    };
-
-    let mut stated = vec![false; fields.len()];
-    for (key, value) in entries {
-        let path = doc.key(key);
-        let Some(index) = fields.iter().position(|f| &f.name == key) else {
-            return Err(refusal![
-                path,
-                "the profile has no field called `",
-                key,
-                "`"
-            ]);
-        };
-        if let Some(why) = written_by(index) {
-            return Err(refusal![
-                path,
-                "the field `",
-                key,
-                "` ",
-                why,
-                ": it cannot be stated"
-            ]);
-        }
-        let value = path.read_uint(value)?;
-        let field = &fields[index];
-        if value > field.max_value() {
-            return Err(refusal![
-                path,
-                Hex(value),
-                " does not fit the field's ",
-                field.bytes,
-                " bytes"
-            ]);
-        }
-        field.write(&mut header, value);
-        stated[index] = true;
-    }
-    if let Some(missing) = (0..fields.len()).find(|&i| !stated[i] && written_by(i).is_none()) {
-        let name = &fields[missing].name;
-        return Err(refusal![
-            doc.key(name),
-            "the field `",
-            name,
-            "` is not stated: every field the profile and the mechanism do not write needs a \
-             value"
-        ]);
-    }
-    Ok(header)
 }
 
 #[cfg(test)]

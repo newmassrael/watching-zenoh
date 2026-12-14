@@ -11,6 +11,42 @@ const ENGINE_ROWS: &str = "DEP_WZ_CAPI_COOP_ENGINE_ROWS";
 /// of its grammar (`link-quic-datagram`).
 const QUIC_DATAGRAM: &str = "DEP_WZ_SESSION_CORE_QUIC_DATAGRAM";
 
+/// The features with a door that reads a struct the program sized whole (`src/sized_in.rs`,
+/// `read_in`). `publish-retry` is not one: the write doors it opens judge their options and read
+/// them in one body of their own, over the two halves of the same rule.
+const READS_SIZED: [&str; 20] = [
+    "ADVANCED",
+    "APP_TRANSPORT",
+    "PUBLICATION_OPTIONS",
+    "PUBLISHER_SETTINGS",
+    "ENTITY_SETTINGS",
+    "KEY_SET_CLOSED",
+    "LOG_SINK",
+    "PLACED_CHANNELS",
+    "LINK_SETTINGS",
+    "SESSION_GROUPS",
+    "TIME_BASE",
+    "ENTROPY_SOURCE",
+    "SEGMENT_SENDER",
+    "GET_OPTIONS",
+    "GET_TO_PEER",
+    "SWITCH_DOORS",
+    "REMOTE_DECLARATION_WATCH",
+    "DECLARATIONS_SYNCED_EVENT",
+    "OPEN_DECLARED",
+    "MEMORY_PROVIDER",
+];
+
+/// [`READS_SIZED`]'s of the additional features, whose doors a library of their own may carry.
+const ADDITIONAL_READS_SIZED: [&str; 6] = [
+    "E2E_SENDER",
+    "E2E_RECEIVER",
+    "INSTANCE_KEY",
+    "MESSAGE_PAYLOAD",
+    "REPLAY_CACHE",
+    "TRANSFER_ENDPOINT",
+];
+
 fn main() {
     // The conformance digest of this build, read from the configuration it was built with, which
     // `zext_conformance_digest` hands out (`src/conformance.rs`).
@@ -70,6 +106,16 @@ fn main() {
     if feature("PUBLISHER_METADATA") || (feature("PUBLISHER_SETTINGS") && feature("PUBLISH_RETRY"))
     {
         println!("cargo:rustc-cfg=wz_publisher_record");
+    }
+    // Whether a door of the build reads a sized struct whole, the core's own doors and the
+    // additional features' apart: the crate alone knows whether it carries the latter's.
+    println!("cargo:rustc-check-cfg=cfg(wz_reads_sized)");
+    if READS_SIZED.iter().any(|name| feature(name)) {
+        println!("cargo:rustc-cfg=wz_reads_sized");
+    }
+    println!("cargo:rustc-check-cfg=cfg(wz_additional_reads_sized)");
+    if ADDITIONAL_READS_SIZED.iter().any(|name| feature(name)) {
+        println!("cargo:rustc-cfg=wz_additional_reads_sized");
     }
     // Whether the build has the extension interface's facts of a session
     // (`zext_interface_session_facts`): for a door that asks a query of it, and for a transfer

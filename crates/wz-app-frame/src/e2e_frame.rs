@@ -44,145 +44,16 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use wz_app_schema::e2e_values::{check_fits, part_names};
 use wz_app_schema::layout_table::Order;
 use wz_app_schema::refusal;
-use wz_session_core::json5::Json5Value;
+use wz_session_core::put_pieces;
 use wz_session_core::text_out::{show, PieceOut, Pieces};
-use wz_session_core::{put_pieces, sentence};
 
 use crate::e2e_crc::Digest;
-use crate::e2e_profile::{
-    child, read_json, Cover, DocError, Field, Part, Pointer, Profile, Refused,
-};
+use crate::e2e_profile::{Cover, DocError, Field, Pointer, Profile, Refused};
 
-/// What the caller supplies for one field.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Supplied {
-    /// The value of a plain field.
-    Whole(u64),
-    /// The value of each part of a split field, by part name.
-    Parts(Vec<(String, u64)>),
-}
-
-/// The values of the fields a frame is built from.
-///
-/// Everything the mechanism does not compute: the CRC and the length are left
-/// out, and giving one is refused.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Values {
-    entries: Vec<(String, Supplied)>,
-    /// The node's address, for the fields and parts the profile derives from
-    /// it (`derive`); `None` when the caller stated none.
-    address: Option<u64>,
-}
-
-/// The member of a values text that states the node's address. A field name
-/// cannot begin with `@`, so it never names a field.
-pub const ADDRESS: &str = "@address";
-
-impl Values {
-    /// No values yet.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// State the node's address, which the profile's derived fields and parts
-    /// are computed from.
-    pub fn address(mut self, address: u64) -> Self {
-        self.address = Some(address);
-        self
-    }
-
-    /// The node's address, when it was stated.
-    pub fn stated_address(&self) -> Option<u64> {
-        self.address
-    }
-
-    /// Supply a plain field.
-    pub fn whole(mut self, field: &str, value: u64) -> Self {
-        self.entries.push((field.into(), Supplied::Whole(value)));
-        self
-    }
-
-    /// Supply the parts of a split field.
-    pub fn parts(mut self, field: &str, parts: &[(&str, u64)]) -> Self {
-        let parts = parts.iter().map(|&(n, v)| (n.into(), v)).collect();
-        self.entries.push((field.into(), Supplied::Parts(parts)));
-        self
-    }
-
-    /// Read the values from JSON: an object whose keys are field names, each
-    /// either an unsigned integer or, for a split field, an object of
-    /// integers keyed by part name.
-    ///
-    /// ```text
-    /// {"counter": 258,
-    ///  "ident": {"domain": 3, "version": 7, "msg": 4660},
-    ///  "cell": {"kind": 1, "result": 0, "sender": "0x0ABCDEF"}}
-    /// ```
-    ///
-    /// Whether the names exist, and whether each value fits, is judged against
-    /// a profile by [`build`].
-    pub fn parse(text: &str) -> Result<Self, DocError> {
-        Self::from_tree(&read_json(text)?, &[])
-    }
-
-    /// The values of a tree already read, leaving out the members named in
-    /// `reserved`: those belong to the caller (the wrap door's `@body`), which
-    /// reads them itself. A reserved key still counts in the check that no key
-    /// appears twice, so a repeat of one is refused here and not resolved
-    /// silently.
-    pub fn from_tree(root: &Json5Value, reserved: &[&str]) -> Result<Self, DocError> {
-        Self::read(root, reserved).map_err(DocError::from)
-    }
-
-    #[inline(never)]
-    fn read(root: &Json5Value, reserved: &[&str]) -> Result<Self, Refused> {
-        let doc = Pointer::text("");
-        let entries = doc.object(root)?;
-        doc.check_distinct(entries)?;
-        let mut out = Vec::with_capacity(entries.len());
-        let mut address = None;
-        for (name, value) in entries
-            .iter()
-            .filter(|(n, _)| !reserved.contains(&n.as_str()))
-        {
-            let here = doc.key(name);
-            if name == ADDRESS {
-                address = Some(here.read_uint(value)?);
-                continue;
-            }
-            let supplied = match value {
-                Json5Value::Object(parts) => {
-                    here.check_distinct(parts)?;
-                    let mut list = Vec::with_capacity(parts.len());
-                    for (part, v) in parts {
-                        list.push((part.clone(), here.key(part).read_uint(v)?));
-                    }
-                    Supplied::Parts(list)
-                }
-                other => Supplied::Whole(here.read_uint(other)?),
-            };
-            out.push((name.clone(), supplied));
-        }
-        Ok(Self {
-            entries: out,
-            address,
-        })
-    }
-
-    fn get(&self, field: &str) -> Option<&Supplied> {
-        self.entries
-            .iter()
-            .find(|(n, _)| n == field)
-            .map(|(_, s)| s)
-    }
-
-    /// Whether the caller supplied `field`, whole or by its parts.
-    pub fn states(&self, field: &str) -> bool {
-        self.get(field).is_some()
-    }
-}
+pub use wz_app_schema::e2e_values::{Supplied, Values, ADDRESS};
 
 /// Why a frame could not be built.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -280,6 +151,12 @@ impl Pieces for BuildError {
                 }
             }
         }
+    }
+}
+
+impl From<Refused> for BuildError {
+    fn from(refused: Refused) -> Self {
+        Self::Values(*refused)
     }
 }
 
@@ -500,336 +377,6 @@ pub(crate) fn crc_over(profile: &Profile, frame: &[u8]) -> u64 {
     digest.finish()
 }
 
-/// Out of line: every refusal of a build reaches it.
-#[inline(never)]
-fn invalid(path: String, reason: String) -> BuildError {
-    BuildError::Values(DocError::invalid(path, reason))
-}
-
-/// The node's address a derived field or part needs, or the refusal that names
-/// what needed it.
-fn address_for(address: Option<u64>, what: &str) -> Result<u64, BuildError> {
-    address.ok_or_else(|| {
-        invalid(
-            String::new(),
-            sentence![
-                "no `",
-                ADDRESS,
-                "` is stated, and ",
-                what,
-                " is derived from it"
-            ],
-        )
-    })
-}
-
-/// Resolve what was supplied for one field, and the node's address, to its
-/// logical value and parts.
-fn resolve(
-    field: &Field,
-    supplied: Option<&Supplied>,
-    address: Option<u64>,
-) -> Result<(u64, Vec<u64>), BuildError> {
-    // Built only for a refusal: a value that resolves names no path.
-    let path = || child("", &field.name);
-    if let Some(derive) = &field.derive {
-        if supplied.is_some() {
-            return Err(invalid(
-                path(),
-                sentence![
-                    "the field `",
-                    field.name,
-                    "` is derived from `",
-                    ADDRESS,
-                    "`: leave it out"
-                ],
-            ));
-        }
-        let address = address_for(address, &sentence!["the field `", field.name, "`"])?;
-        return Ok((derive.apply(address), Vec::new()));
-    }
-    let all_derived = !field.parts.is_empty() && field.parts.iter().all(|p| p.derive.is_some());
-    let empty = Supplied::Parts(Vec::new());
-    let supplied = match supplied {
-        Some(supplied) => supplied,
-        None if all_derived => &empty,
-        None => {
-            return Err(invalid(
-                String::new(),
-                sentence!["no value for the field `", field.name, "`"],
-            ))
-        }
-    };
-    match supplied {
-        Supplied::Whole(value) => {
-            if !field.parts.is_empty() {
-                let names: Vec<&str> = field.parts.iter().map(|p| p.name.as_str()).collect();
-                return Err(invalid(
-                    path(),
-                    sentence![
-                        "the field `",
-                        field.name,
-                        "` is split into parts: supply an object with ",
-                        names.join(", ")
-                    ],
-                ));
-            }
-            if let Some(why) = field_value_refused(field, *value) {
-                return Err(invalid(path(), why));
-            }
-            Ok((*value, Vec::new()))
-        }
-        Supplied::Parts(given) => {
-            if field.parts.is_empty() {
-                return Err(invalid(
-                    path(),
-                    sentence!["the field `", field.name, "` is not split: supply a number"],
-                ));
-            }
-            for (i, (name, _)) in given.iter().enumerate() {
-                let Some(part) = field.parts.iter().find(|p| &p.name == name) else {
-                    return Err(invalid(
-                        child(&path(), name),
-                        sentence![
-                            "the field `",
-                            field.name,
-                            "` has no part called `",
-                            name,
-                            "`"
-                        ],
-                    ));
-                };
-                if given.iter().take(i).any(|(earlier, _)| earlier == name) {
-                    return Err(invalid(
-                        child(&path(), name),
-                        sentence!["the part `", name, "` is supplied twice"],
-                    ));
-                }
-                if part.derive.is_some() {
-                    return Err(invalid(
-                        child(&path(), name),
-                        sentence![
-                            "the part `",
-                            name,
-                            "` of `",
-                            field.name,
-                            "` is derived from `",
-                            ADDRESS,
-                            "`: leave it out"
-                        ],
-                    ));
-                }
-            }
-            let mut value = 0u64;
-            let mut out = Vec::with_capacity(field.parts.len());
-            for part in &field.parts {
-                if let Some(derive) = &part.derive {
-                    let what = sentence!["the part `", part.name, "` of `", field.name, "`"];
-                    let v = derive.apply(address_for(address, &what)?);
-                    value |= v << part.lsb;
-                    out.push(v);
-                    continue;
-                }
-                let Some((_, v)) = given.iter().find(|(n, _)| n == &part.name) else {
-                    return Err(invalid(
-                        path(),
-                        sentence![
-                            "no value for the part `",
-                            part.name,
-                            "` of `",
-                            field.name,
-                            "`"
-                        ],
-                    ));
-                };
-                if let Some(why) = part_value_refused(field, part, *v) {
-                    return Err(invalid(child(&path(), &part.name), why));
-                }
-                value |= *v << part.lsb;
-                out.push(*v);
-            }
-            Ok((value, out))
-        }
-    }
-}
-
-/// The logical value the field at `index` carries in a frame built from
-/// `values`: the value a receiver expects of it. Every part of a split field is
-/// needed, as for a build, and a derived one is computed from the address.
-///
-/// Refused as [`build`] refuses the field: a value missing, of the wrong shape,
-/// or that does not fit; a value for a derived field or part; a derived one
-/// with no address. The CRC and the length have no value to expect.
-pub fn logical_value(profile: &Profile, index: usize, values: &Values) -> Result<u64, BuildError> {
-    let Some(field) = profile.fields().get(index) else {
-        return Err(no_field(index));
-    };
-    if index == profile.crc().field || index == profile.length().field {
-        return Err(invalid(
-            child("", &field.name),
-            sentence![
-                "the field `",
-                field.name,
-                "` is computed: it has no value to expect"
-            ],
-        ));
-    }
-    resolve(field, values.get(&field.name), values.address).map(|(value, _)| value)
-}
-
-/// Refused: an index past the profile's fields, which no index the profile
-/// names is.
-#[inline(never)]
-pub(crate) fn no_field(index: usize) -> BuildError {
-    invalid(String::new(), sentence!["the profile has no field ", index])
-}
-
-/// The value part `part` of the split field at `index` carries in a frame
-/// built from `values`: the value a receiver expects of it. Unlike
-/// [`logical_value`], the other parts of the field need not be stated. A
-/// derived part is computed from the address; a part the caller supplies is
-/// refused as [`build`] refuses it (missing, or not fitting), and so is a part
-/// the field does not have, one stated twice, and a value for a derived one.
-pub(crate) fn part_value(
-    profile: &Profile,
-    index: usize,
-    part: usize,
-    values: &Values,
-) -> Result<u64, BuildError> {
-    let Some(field) = profile.fields().get(index) else {
-        return Err(no_field(index));
-    };
-    let Some(wanted) = field.parts.get(part) else {
-        return Err(invalid(
-            child("", &field.name),
-            sentence!["the field `", field.name, "` has no part ", part],
-        ));
-    };
-    let path = || child("", &field.name);
-    let given: &[(String, u64)] = match values.get(&field.name) {
-        Some(Supplied::Parts(given)) => given,
-        Some(Supplied::Whole(_)) => {
-            return Err(invalid(
-                path(),
-                sentence![
-                    "the field `",
-                    field.name,
-                    "` is split into parts: supply an object"
-                ],
-            ))
-        }
-        None => &[],
-    };
-    for (i, (name, _)) in given.iter().enumerate() {
-        let Some(stated) = field.parts.iter().find(|p| &p.name == name) else {
-            return Err(invalid(
-                child(&path(), name),
-                sentence![
-                    "the field `",
-                    field.name,
-                    "` has no part called `",
-                    name,
-                    "`"
-                ],
-            ));
-        };
-        if given.iter().take(i).any(|(earlier, _)| earlier == name) {
-            return Err(invalid(
-                child(&path(), name),
-                sentence!["the part `", name, "` is supplied twice"],
-            ));
-        }
-        if stated.derive.is_some() {
-            return Err(invalid(
-                child(&path(), name),
-                sentence![
-                    "the part `",
-                    name,
-                    "` of `",
-                    field.name,
-                    "` is derived from `",
-                    ADDRESS,
-                    "`: leave it out"
-                ],
-            ));
-        }
-    }
-    if let Some(derive) = &wanted.derive {
-        let what = sentence!["the part `", wanted.name, "` of `", field.name, "`"];
-        return Ok(derive.apply(address_for(values.address, &what)?));
-    }
-    let Some((_, value)) = given.iter().find(|(name, _)| name == &wanted.name) else {
-        return Err(invalid(
-            path(),
-            sentence![
-                "no value for the part `",
-                wanted.name,
-                "` of `",
-                field.name,
-                "`"
-            ],
-        ));
-    };
-    if let Some(why) = part_value_refused(field, wanted, *value) {
-        return Err(invalid(child(&path(), &wanted.name), why));
-    }
-    Ok(*value)
-}
-
-/// Why `value` cannot be stated in the plain field `field`: it does not fit the
-/// field's bytes, or it is above the field's `max`.
-fn field_value_refused(field: &Field, value: u64) -> Option<String> {
-    if value > field.max_value() {
-        return Some(sentence![
-            value,
-            " does not fit the ",
-            field.bytes,
-            "-byte field `",
-            field.name,
-            "`"
-        ]);
-    }
-    (value > field.largest()).then(|| {
-        sentence![
-            value,
-            " is above the max ",
-            field.largest(),
-            " of the field `",
-            field.name,
-            "`"
-        ]
-    })
-}
-
-/// Why `value` cannot be stated in the part `part` of `field`: it does not fit
-/// the part's bits, or it is above the part's `max`.
-fn part_value_refused(field: &Field, part: &Part, value: u64) -> Option<String> {
-    if value > part.max_value() {
-        return Some(sentence![
-            value,
-            " does not fit the ",
-            part.width,
-            "-bit part `",
-            part.name,
-            "` of `",
-            field.name,
-            "`"
-        ]);
-    }
-    (value > part.largest()).then(|| {
-        sentence![
-            value,
-            " is above the max ",
-            part.largest(),
-            " of the part `",
-            part.name,
-            "` of `",
-            field.name,
-            "`"
-        ]
-    })
-}
-
 /// Refused when a frame of `frame_bytes` lies outside `profile`'s `frame` bounds.
 pub(crate) fn frame_size(profile: &Profile, frame_bytes: usize) -> Result<(), BuildError> {
     let bounds = profile.frame();
@@ -876,52 +423,17 @@ struct Resolved {
 /// What a frame of `values` and a payload of `payload_bytes` carries in its header, refused in
 /// the order [`build`] refuses: the names `values` states, the length, the bounds when
 /// `bounded`, then each field.
+// Out of line: the header a sender stamps and the one its check judges are read by one body, once.
+#[inline(never)]
 fn resolve_header(
     profile: &Profile,
     values: &Values,
     payload_bytes: usize,
     bounded: bool,
 ) -> Result<Resolved, BuildError> {
-    let fields = profile.fields();
-    let (crc_at, length_at) = (profile.crc().field, profile.length().field);
-
-    for (i, (name, _)) in values.entries.iter().enumerate() {
-        // Built only for a refusal: a value that is accepted names no path.
-        let path = || child("", name);
-        let Some(index) = profile.field_index(name) else {
-            return Err(invalid(
-                path(),
-                sentence!["no field is called `", name, "`"],
-            ));
-        };
-        if index == crc_at || index == length_at {
-            let role = if index == crc_at { "crc" } else { "length" };
-            return Err(invalid(
-                path(),
-                sentence![
-                    "the ",
-                    role,
-                    " field `",
-                    name,
-                    "` is computed: leave it out"
-                ],
-            ));
-        }
-        if values
-            .entries
-            .iter()
-            .take(i)
-            .any(|(earlier, _)| earlier == name)
-        {
-            return Err(invalid(
-                path(),
-                sentence!["the field `", name, "` is supplied twice"],
-            ));
-        }
-    }
-
+    values.check_names(profile)?;
     let length = profile.length_for(payload_bytes);
-    if let Some(length_field) = fields.get(length_at) {
+    if let Some(length_field) = profile.fields().get(profile.length().field) {
         if length > length_field.max_value() {
             return Err(BuildError::PayloadTooLong {
                 payload_bytes,
@@ -938,19 +450,9 @@ fn resolve_header(
         frame_size(profile, profile.header_bytes() + payload_bytes)?;
     }
 
-    let mut resolved = Vec::with_capacity(fields.len());
-    for (index, field) in fields.iter().enumerate() {
-        resolved.push(if index == crc_at {
-            (0, Vec::new())
-        } else if index == length_at {
-            (length, Vec::new())
-        } else {
-            resolve(field, values.get(&field.name), values.address)?
-        });
-    }
     Ok(Resolved {
         length,
-        fields: resolved,
+        fields: values.resolve(profile, length)?,
     })
 }
 
@@ -1065,7 +567,7 @@ fn compare(
     let mut checked = 0;
     let mut differences = Vec::new();
     let doc = Pointer::text("");
-    for (i, (name, supplied)) in expected.entries.iter().enumerate() {
+    for (i, (name, supplied)) in expected.entries().iter().enumerate() {
         let path = doc.key(name);
         let found = profile
             .fields()
@@ -1093,7 +595,7 @@ fn compare(
             ]);
         }
         if expected
-            .entries
+            .entries()
             .iter()
             .take(i)
             .any(|(earlier, _)| earlier == name)
@@ -1106,18 +608,15 @@ fn compare(
         match supplied {
             Supplied::Whole(value) => {
                 if !field.parts.is_empty() {
-                    let names: Vec<&str> = field.parts.iter().map(|p| p.name.as_str()).collect();
                     return Err(refusal![
                         path,
                         "the field `",
                         name,
                         "` is split into parts: state an object with some of ",
-                        names.join(", ")
+                        part_names(field)
                     ]);
                 }
-                if let Some(why) = field_value_refused(field, *value) {
-                    return Err(path.refuse_for(why));
-                }
+                check_fits(&path, *value, field, None)?;
                 checked += 1;
                 if *value != report.value {
                     differences.push(Difference {
@@ -1159,9 +658,7 @@ fn compare(
                     {
                         return Err(refusal![at, "the part `", part_name, "` is stated twice"]);
                     }
-                    if let Some(why) = part_value_refused(field, part, *value) {
-                        return Err(at.refuse_for(why));
-                    }
+                    check_fits(&at, *value, field, Some(part))?;
                     let Some(&found) = report.parts.get(position) else {
                         return Err(read_elsewhere(&at));
                     };

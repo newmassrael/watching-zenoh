@@ -58,7 +58,20 @@ pub(crate) struct ReportOut {
     capacity: usize,
     count: core::cell::Cell<usize>,
     past: core::cell::Cell<usize>,
+    /// The sends settled as taken by their links, those past the array's room among them.
+    #[cfg(feature = "publication-reached-targets")]
+    took: core::cell::Cell<usize>,
 }
+
+/// What a note past the array's room answers: no entry, or, where a write to a list of nodes is
+/// answered by how many of its links took it, an index past every entry, under which the engine
+/// settles the send all the same. Under the engine's own mark of no entry, `u16::MAX`.
+#[cfg(feature = "link-report")]
+const PAST_ROOM: Option<usize> = if cfg!(feature = "publication-reached-targets") {
+    Some(u16::MAX as usize - 1)
+} else {
+    None
+};
 
 // SAFETY: a report is read by `zext_get` and lent to the one get of the call, whose options keep
 // none of it past the call (`QueryAsk::to_owned_options`); the engine that honours a report notes
@@ -99,11 +112,41 @@ impl ReportOut {
             capacity: read.capacity,
             count: core::cell::Cell::new(0),
             past: core::cell::Cell::new(0),
+            #[cfg(feature = "publication-reached-targets")]
+            took: core::cell::Cell::new(0),
         })
     }
 
-    /// Write the counts into the program's report.
+    /// A report of no program's, with no room for an entry: what counts the sends of a write to a
+    /// list whose program handed none.
+    #[cfg(feature = "publication-reached-targets")]
+    pub(crate) const fn unread() -> Self {
+        Self {
+            at: core::ptr::null_mut(),
+            entries: core::ptr::null_mut(),
+            capacity: 0,
+            count: core::cell::Cell::new(0),
+            past: core::cell::Cell::new(0),
+            took: core::cell::Cell::new(0),
+        }
+    }
+
+    /// How many sends were noted, and how many of them were settled as taken: a write's faces are
+    /// each noted as its leg is decided and settled once its link took it.
+    #[cfg(feature = "publication-reached-targets")]
+    pub(crate) fn sends(&self) -> (usize, usize) {
+        (
+            self.count.get().saturating_add(self.past.get()),
+            self.took.get(),
+        )
+    }
+
+    /// Write the counts into the program's report, where one was handed.
     pub(crate) fn finish(&self) {
+        #[cfg(feature = "publication-reached-targets")]
+        if self.at.is_null() {
+            return;
+        }
         // SAFETY: `of`'s caller's: the report is writable for the whole struct this build reads,
         // which its `struct_size` covers.
         unsafe {
@@ -136,7 +179,7 @@ impl wz_session_core::link_report::LinkReport for ReportOut {
         let at = self.count.get();
         if at >= self.capacity {
             self.past.set(self.past.get().saturating_add(1));
-            return None;
+            return PAST_ROOM;
         }
         let entry = zext_link_outcome_t {
             slot: slot.map_or(ZEXT_LINK_SLOT_NONE, |slot| slot.get()),
@@ -153,6 +196,10 @@ impl wz_session_core::link_report::LinkReport for ReportOut {
     }
 
     fn settle(&self, entry: usize, outcome: wz_session_core::link_report::LinkOutcome) {
+        #[cfg(feature = "publication-reached-targets")]
+        if outcome == wz_session_core::link_report::LinkOutcome::Sent {
+            self.took.set(self.took.get().saturating_add(1));
+        }
         if entry >= self.count.get() {
             return;
         }
@@ -209,7 +256,7 @@ mod tests {
             out.note(LinkSlot::new(33), None, LinkOutcome::Dropped),
             Some(1)
         );
-        assert_eq!(out.note(None, None, LinkOutcome::Refused), None);
+        assert_eq!(out.note(None, None, LinkOutcome::Refused), PAST_ROOM);
         out.settle(0, LinkOutcome::Refused);
         out.settle(2, LinkOutcome::Sent);
         assert_eq!(report.count, 7, "nothing counted before finish");
@@ -264,7 +311,15 @@ mod tests {
         }
         // SAFETY: as above.
         let out = unsafe { ReportOut::of(&mut report) }.expect("CONTROL: no room, no array");
-        assert_eq!(out.note(None, None, LinkOutcome::Sent), None);
+        let past = out.note(None, None, LinkOutcome::Dropped);
+        assert_eq!(past, PAST_ROOM);
+        // A send past the room is settled as any is, where the write is answered by how many took it.
+        #[cfg(feature = "publication-reached-targets")]
+        {
+            assert_eq!(out.sends(), (1, 0));
+            out.settle(past.expect("an index to settle"), LinkOutcome::Sent);
+            assert_eq!(out.sends(), (1, 1));
+        }
         out.finish();
         assert_eq!((report.count, report.past_capacity), (0, 1));
     }

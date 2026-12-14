@@ -36,14 +36,14 @@
 # this machine is read, never built again: the author measuring its own tip and the landing judging
 # that tip spend one build between them (owner decision 2026-12-06).
 #
-# A base and a head are compared only under one fingerprint: the machines of the fleet do not all
-# carry one build of their tools. For each image, scripts/lib/size_verdict.py plan chooses a pair of
-# receipts of one fingerprint, or names the side to build next and the machine to build it on: one
-# that built the other side's fingerprint, or that `bx --explain-versions` says has its tools, and
-# that `bx --explain-candidates` lists as taking the run (not draining, not keeping this repository
-# off, not dedicated to measuring), named to bx with --host; else, and always for this machine, where
-# bx places it, and then the other side on the machine it chose. No machine able to build a pair is
-# exit 2, with each fingerprint looked for and why.
+# A base and a head are compared only under one fingerprint. A size does not move with a machine's
+# load, so a pair needs one set of tools and no machine by name: for each image,
+# scripts/lib/size_verdict.py plan chooses a pair of receipts of one fingerprint, or names the side to
+# build next and the toolchain to build it under, the one bx recorded of a build of the other side's
+# fingerprint (`bx --toolchain`, bx docs/rfc/0078, 4.10), and bx chooses among the machines that hold
+# it. When none does, that side is built where bx places it, and then the other side under the
+# toolchain that build recorded: a base is built again once when the fleet's tools move. No pair that
+# can be built is exit 2, with each fingerprint looked for and why.
 #
 # A landing that moves the toolchain (its rust-toolchain.toml names another channel than the base's)
 # is judged against the base built by the head's toolchain: every base of the verdict is built with
@@ -94,9 +94,6 @@ SHIP_VALUES=deploy/ship_capabilities.toml
 
 die() { echo "size-verdict: $*" >&2; exit 2; }
 
-# bx's word on each machine's tools and on the machines that take a run of an image, each asked once
-# in a verdict when a plan needs it.
-versions="" candidates=""
 # Whether the base worktree holds the head's rust-toolchain.toml and its own manifest with its lints
 # as warnings now (build_side), so an exit takes both back.
 base_rewritten=0
@@ -117,7 +114,7 @@ workspace_manifest() {
     fi
 }
 ship_values=""
-trap 'restore_base; rm -f "$versions" "$candidates" "$ship_values"' EXIT
+trap 'restore_base; rm -f "$ship_values"' EXIT
 
 base_rev="" head_rev=""
 cases=()
@@ -194,23 +191,19 @@ print('FP comment', hashlib.sha256(comment.encode()).hexdigest()[:16])
 EOF
 }
 
-# build_receipt <dir> <image> <host> <why> [warned]: build <dir>'s HEAD tree's <image> through bx on <host> ('-'
-# where bx places it; never this machine, where a heavy build is not pinned) and keep its receipt
-# under its fingerprint, its first line the machine bx says it ran on ('.' this one). 0: kept; 1: the
+# build_receipt <dir> <image> <tools> [warned]: build <dir>'s HEAD tree's <image> through bx under the
+# system tools <tools> (a toolchain's fingerprint, as bx names one; '-' those of where bx places it),
+# on the machine bx chooses, and keep its receipt under its fingerprint, its first two lines the
+# machine bx says it ran on ('.' this one) and the toolchain it recorded there. 0: kept; 1: the
 # build ran and failed; 3: bx placed nothing, and $not_placed says why. [warned] says <dir>'s denied
 # lints are warnings, which the fingerprint then states.
 # <image> is one of the four, or the DLL of the capabilities $ship_common alone (ship_verdict).
 not_placed=""
 ship_common=""
 build_receipt() {
-    local dir="$1" c="$2" host="$3" why="$4" lints="${5:-}" tree log full where rec place=() reason=() program floor want
+    local dir="$1" c="$2" tools="$3" lints="${4:-}" tree log full where held rec under=() program floor want
     tree="$(git -C "$dir" rev-parse 'HEAD^{tree}')"
-    case "$host" in
-        -) ;;
-        .) die "size_verdict.py plan named this machine for $c; a heavy build is not pinned here" ;;
-        *) place=(--host "$host")
-           reason=("BX_HOST_REASON=measure: size verdict pair on one tool fingerprint ($c: $why)") ;;
-    esac
+    [ "$tools" = - ] || under=(--toolchain "$tools")
     floor="$IMAGE_FLOOR_MB" want="$IMAGE_WANT_MB"
     case "$c" in
         ship*)
@@ -227,14 +220,14 @@ sys.exit(tool.main(sys.argv[1:]))' "$(cat "$ROOT/scripts/lib/ship_image.py")" bu
     esac
     log="$(mktemp)"
     # shellcheck disable=SC2016  # $@ is the inner shell's, given after it
-    if ! (cd "$dir" && env "${reason[@]}" "$BX" "${place[@]}" \
+    if ! (cd "$dir" && "$BX" "${under[@]}" \
             --memory-floor "$floor" --memory-want "$want" \
             --label "size-$c-${tree:0:10}" -- \
             bash -c 'bash scripts/provision-kconfiglib.sh >/dev/null && python3 -c "$@"' _ \
             "${program[@]}") >"$log" 2>&1; then
         full="$(sed -nE 's/.*full log: ([^[:space:]]+).*/\1/p' "$log" | tail -n 1)"
         if [ -z "$full" ]; then
-            # No log of a run: bx ran nothing, so the machine is the cause, not the tree.
+            # No log of a run: bx ran nothing, so the fleet is the cause, not the tree.
             not_placed="$({ grep -v '^[[:space:]]*$' "$log" || true; } | tail -n 1 | cut -c1-300)"
             rm -f "$log"
             return 3
@@ -248,9 +241,10 @@ sys.exit(tool.main(sys.argv[1:]))' "$(cat "$ROOT/scripts/lib/ship_image.py")" bu
     where="$(sed -nE 's/.*WHERE=remote host=([^[:space:]]+).*/\1/p; s/.*WHERE=local.*/./p' "$log" | tail -n 1)"
     rm -f "$log"
     [ -n "$full" ] && [ -f "$full" ] || { echo "size-verdict: bx named no log for $c" >&2; return 1; }
+    held="$(sed -nE 's/^# toolchain: ([0-9a-f]{16}) .*/\1/p' "$full" | tail -n 1)"
     rec="$(mktemp)"
     {
-        printf 'HOST %s\n' "${where:--}"
+        printf 'HOST %s\nTOOLCHAIN %s\n' "${where:--}" "${held:--}"
         grep -E '^(SYM [0-9]+|RSEC|PSEC|CAP|FP) ' "$full" || true
         [ -z "$lints" ] || printf 'FP lints %s\n' "$lints"
     } >"$rec"
@@ -284,15 +278,15 @@ head_channel="$(channel "$head")"
 toolchain_moved=0
 [ "$base_channel" = "$head_channel" ] || toolchain_moved=1
 
-# build_side <side> <image> <host> <why> [own]: build the base's or the head's <image> (build_receipt).
+# build_side <side> <image> <tools> [own]: build the base's or the head's <image> (build_receipt).
 # HEAD is built where it is checked out; a base, and a head given by --head, in the base worktree,
 # moved to it under that worktree's lock, so two base worktrees are read side by side. When the
 # toolchain moved, a base is built with the head's rust-toolchain.toml and its own denied lints as
 # warnings, unless [own] asks for its own toolchain, which took its code as it is.
 build_side() {
-    local side="$1" c="$2" host="$3" why="$4" toolchain="${5:-head}" rev lints="" rc=0
+    local side="$1" c="$2" tools="$3" toolchain="${4:-head}" rev lints="" rc=0
     if [ "$side" = head ] && [ -z "$head_rev" ]; then
-        build_receipt "$ROOT" "$c" "$host" "$why" || return $?
+        build_receipt "$ROOT" "$c" "$tools" || return $?
         return 0
     fi
     if [ "$side" = base ]; then rev="$base"; else rev="$head"; fi
@@ -311,7 +305,7 @@ build_side() {
         git show "$rev:$manifest" | python3 "$ROOT/scripts/lib/size_verdict.py" warned \
             >"$BASE_WT/$manifest" || die "could not write the manifest of $rev with its lints as warnings"
     fi
-    build_receipt "$BASE_WT" "$c" "$host" "$why" "$lints" || rc=$?
+    build_receipt "$BASE_WT" "$c" "$tools" "$lints" || rc=$?
     restore_base
     flock -u 9
     return "$rc"
@@ -319,8 +313,8 @@ build_side() {
 
 # pair <image>: the receipts of the base and the head of one fingerprint, in $base_sym and $head_sym,
 # built as size_verdict.py plan says until it names a pair; exit 2 when it says none can be built.
-# Each step builds a side on a machine no step of this verdict built it on, or asks bx once, so the
-# plan runs out of choices by itself; the bound only stops a plan that would not.
+# Each step builds a side under a toolchain no step of this verdict built it under, so the plan runs
+# out of choices by itself; the bound only stops a plan that would not.
 PAIR_STEPS=24
 pair() {
     local c="$1" step verb a b d rc n=0 tried=() moved=()
@@ -329,30 +323,17 @@ pair() {
         n=$((n + 1))
         [ "$n" -le "$PAIR_STEPS" ] || die "the $c image found no pair of one fingerprint in $PAIR_STEPS steps"
         step="$(python3 "$ROOT/scripts/lib/size_verdict.py" plan --receipts "$RECEIPTS" --image "$c" \
-            ${versions:+--versions "$versions"} ${candidates:+--candidates "$candidates"} "${tried[@]}" \
-            "${moved[@]}" "$base_tree" "$head_tree")" || exit 2
+            "${tried[@]}" "${moved[@]}" "$base_tree" "$head_tree")" || exit 2
         IFS=$'\t' read -r verb a b d <<<"$step"
         case "$verb" in
             compare) base_sym="$a"; head_sym="$b"; return 0 ;;
-            ask-candidates)
-                # Asked with the memory the build states, as its run is placed by it.
-                candidates="$(mktemp)"
-                (cd "$ROOT" && "$BX" --memory-floor "$IMAGE_FLOOR_MB" --memory-want "$IMAGE_WANT_MB" \
-                    --explain-candidates) >"$candidates" 2>&1 \
-                    || echo "size-verdict: bx --explain-candidates failed; no machine is named to bx" >&2
-                ;;
-            ask-versions)
-                versions="$(mktemp)"
-                (cd "$ROOT" && "$BX" --explain-versions --tool ld.bfd) >"$versions" 2>&1 \
-                    || echo "size-verdict: bx --explain-versions failed; machines are chosen by receipts alone" >&2
-                ;;
             build)
                 echo "size-verdict: $c: building $d"
                 rc=0
-                build_side "$a" "$c" "$b" "$d" || rc=$?
+                build_side "$a" "$c" "$b" || rc=$?
                 case "$rc" in
                     0) tried+=(--tried "$a@$b") ;;
-                    3) echo "size-verdict: $c: bx placed nothing ($a on $b): $not_placed" >&2
+                    3) echo "size-verdict: $c: bx placed nothing ($a, toolchain $b): $not_placed" >&2
                        tried+=(--tried "$a@$b=$not_placed") ;;
                     *) die "the $a's $c image could not be measured" ;;
                 esac
@@ -369,7 +350,7 @@ share() {
     local c="$1" judged="$2" built=() step verb a b rc
     while :; do
         step="$(python3 "$ROOT/scripts/lib/size_verdict.py" share --receipts "$RECEIPTS" --image "$c" \
-            ${candidates:+--candidates "$candidates"} "${built[@]}" "$base_tree" "$judged")" || {
+            "${built[@]}" "$base_tree" "$judged")" || {
             echo "  $c toolchain share: not read: a receipt could not be read"
             return 0
         }
@@ -380,7 +361,7 @@ share() {
             build)
                 echo "size-verdict: $c: building $b"
                 rc=0
-                build_side base "$c" "$a" "$b" own || rc=$?
+                build_side base "$c" "$a" own || rc=$?
                 case "$rc" in
                     0) built=(--built) ;;
                     3) echo "  $c toolchain share: not read: bx placed nothing: $not_placed"; return 0 ;;

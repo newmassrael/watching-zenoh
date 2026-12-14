@@ -55,12 +55,12 @@
 //!
 //! # Which faces a write goes to
 //!
-//! A write's [`Target`] is every node, one node or a set of nodes, and [`Target::faces`] is the
-//! one judgement of it under the take that sends the write ([`Target::unreached`] where an engine
-//! asks only whether a set is short of a node): of the faces up
-//! that its links and its destination admit, the faces it goes to, whether the session's own
-//! subscribers are handed it, and whether a set is left short of a node, so that no face is sent
-//! it. The engine walks its own faces; this module says which of them a write takes.
+//! A write's [`Target`] is every node, one node or a set of nodes, judged under the take that
+//! sends the write: of the faces up that its links and its destination admit, the faces it goes to
+//! ([`Target::takes_peer`]), whether the session's own subscribers are handed it
+//! ([`Target::takes_own`]), and whether a set is left short of a node, so that no face is sent it
+//! ([`Target::unreached`]). The engine walks its own faces; this module says which of them a write
+//! takes.
 //!
 //! # A write to a node no face reaches
 //!
@@ -235,12 +235,16 @@ pub fn names_node(target: &[u8], zid: &[u8]) -> bool {
 }
 
 /// The nodes one write is addressed to, each by its identity padded to [`MAX_PEER_ID_BYTES`] as a
-/// C ABI holds one, none repeated and none the all-zero identity, which names no node
-/// ([`Self::new`]). Borrowed for the write: a holder that keeps a publish past its call keeps no
-/// set, and so keeps no publish that states one.
+/// C ABI holds one, none the all-zero identity, which names no node: a set sent to all of its nodes
+/// or to none ([`Self::new`]), or a list whose reached nodes are each sent the write whatever
+/// becomes of the others (`Self::reached`). Borrowed for the write: a holder that keeps a publish
+/// past its call keeps no set, and so keeps no publish that states one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TargetNodes<'a> {
     nodes: &'a [[u8; MAX_PEER_ID_BYTES]],
+    /// Whether the write goes to every node named or to none.
+    #[cfg(feature = "publish-reached-targets")]
+    whole: bool,
 }
 
 /// Why a set of nodes could not be used.
@@ -286,7 +290,44 @@ impl<'a> TargetNodes<'a> {
                 return Err(TargetNodesError::Repeated(at));
             }
         }
-        Ok(Self { nodes })
+        Ok(Self {
+            nodes,
+            #[cfg(feature = "publish-reached-targets")]
+            whole: true,
+        })
+    }
+
+    /// The list `nodes` names, whose write goes to each node of it that is reached and passes the
+    /// others over, or the place of an all-zero identity. An empty list names no node, and its
+    /// write goes nowhere; an identity named twice is one node, as the write asks of each link
+    /// whether the list names its peer.
+    #[cfg(feature = "publish-reached-targets")]
+    pub fn reached(nodes: &'a [[u8; MAX_PEER_ID_BYTES]]) -> Result<Self, TargetNodesError> {
+        match nodes
+            .iter()
+            .position(|node| node.iter().all(|byte| *byte == 0))
+        {
+            Some(at) => Err(TargetNodesError::NoNode(at)),
+            None => Ok(Self {
+                nodes,
+                whole: false,
+            }),
+        }
+    }
+
+    /// Whether the write goes to every node named or to none ([`Self::new`]), and not to those
+    /// reached alone (`Self::reached`): always in a build without `publish-reached-targets`, which
+    /// makes no list.
+    #[inline(always)]
+    pub const fn all_or_none(self) -> bool {
+        #[cfg(feature = "publish-reached-targets")]
+        {
+            self.whole
+        }
+        #[cfg(not(feature = "publish-reached-targets"))]
+        {
+            true
+        }
     }
 
     /// The identities of the set, in the order it was given.
@@ -326,7 +367,7 @@ pub enum Target<'a> {
     /// One node, by its identity: that node's face alone and no subscriber of the session's; a
     /// node no face reaches is sent nothing, never the others.
     Node(&'a [u8]),
-    /// A set of nodes, all of them or none ([`TargetNodes`]).
+    /// The nodes named, all of them or none, or those reached ([`TargetNodes`]).
     Nodes(TargetNodes<'a>),
 }
 
@@ -349,26 +390,6 @@ impl OwnNode<'_> {
             takes: self.takes && destination.allows_local(),
             ..self
         }
-    }
-}
-
-/// What a write's target found of the faces up ([`Target::faces`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TargetFaces {
-    own: bool,
-    unreached: bool,
-}
-
-impl TargetFaces {
-    /// Whether the write is handed to the session's own subscribers.
-    pub const fn own_leg(self) -> bool {
-        self.own
-    }
-
-    /// Whether the write is sent to no face and handed to no subscriber of the session's: a set
-    /// one node of which no face reaches, or whose own node the session may not hand it.
-    pub const fn unreached(self) -> bool {
-        self.unreached
     }
 }
 
@@ -407,7 +428,8 @@ impl Target<'_> {
     /// before any is: a set that names the session, which `own` may not be handed it on, or one a
     /// node of which other than the session `reached` does not hold of. `reached` is asked each such
     /// node as a set of it alone, in the set's order, until one is not reached; never for another
-    /// target, which is never unreached.
+    /// target, which is never unreached. A list sent to the nodes reached alone is unreached where
+    /// none is, the session among them, each asked until one is.
     pub fn unreached(
         self,
         own: OwnNode<'_>,
@@ -416,41 +438,17 @@ impl Target<'_> {
         let Self::Nodes(nodes) = self else {
             return false;
         };
-        (nodes.names(own.zid) && !own.takes)
-            || !nodes.reaches_others(own.zid, |node| {
-                reached(TargetNodes {
-                    nodes: core::slice::from_ref(node),
-                })
+        let mut reaches = |node: &[u8; MAX_PEER_ID_BYTES]| {
+            reached(TargetNodes {
+                nodes: core::slice::from_ref(node),
+                #[cfg(feature = "publish-reached-targets")]
+                whole: nodes.whole,
             })
-    }
-
-    /// The faces of `up` the write goes to, each handed to `take` once, and what the target found
-    /// of them. `up` walks, each time it is called, the faces up as `(place, peer)` that the
-    /// write's links and destination admit, read under the take that sends the write. A set is
-    /// unreached, and goes nowhere, where a node of it other than the session's own is the peer of
-    /// no face of `up`, or where it names the session and `own` may not be handed it; its faces
-    /// are still handed to `take`, for the caller to send none of them.
-    pub fn faces<'z, I>(
-        self,
-        own: OwnNode<'_>,
-        up: impl Fn() -> I,
-        mut take: impl FnMut(usize),
-    ) -> TargetFaces
-    where
-        I: Iterator<Item = (usize, Option<&'z [u8]>)>,
-    {
-        for (at, peer) in up() {
-            if self.takes_peer(peer) {
-                take(at);
-            }
+        };
+        if nodes.all_or_none() {
+            return (nodes.names(own.zid) && !own.takes) || !nodes.reaches_others(own.zid, reaches);
         }
-        let unreached = self.unreached(own, |node| {
-            up().any(|(_, peer)| peer.is_some_and(|peer| node.names(peer)))
-        });
-        TargetFaces {
-            own: own.takes && self.takes_own(own.zid) && !unreached,
-            unreached,
-        }
+        !(nodes.names(own.zid) && own.takes) && nodes.reaches_others(own.zid, |node| !reaches(node))
     }
 }
 
@@ -703,6 +701,81 @@ mod tests {
         assert_eq!(nodes.nodes(), &set);
     }
 
+    /// A list sent to the nodes reached alone takes an empty list and a repeated identity, refuses
+    /// an identity of no node by its place, and is told apart from a set. Turned red by a list
+    /// checked as a set, or by a set that says it is sent to the nodes reached alone.
+    #[cfg(feature = "publish-reached-targets")]
+    #[test]
+    fn a_list_of_nodes_may_be_empty_and_name_one_twice() {
+        let a = padded(&[0xc1]);
+        let none = TargetNodes::reached(&[]).expect("an empty list");
+        assert!(none.nodes().is_empty() && !none.all_or_none());
+        let twice = [a, a];
+        let list = TargetNodes::reached(&twice).expect("a node named twice");
+        assert!(list.names(&[0xc1]) && !list.all_or_none());
+        assert_eq!(
+            TargetNodes::reached(&[a, [0; MAX_PEER_ID_BYTES]]),
+            Err(TargetNodesError::NoNode(1))
+        );
+        assert!(TargetNodes::new(&[a]).expect("a set").all_or_none());
+    }
+
+    /// A list takes the face of each node of it that has one, once for a node named twice, and is
+    /// unreached only where no node of it is reached: the session's own is reached where its
+    /// subscribers may be handed the write, and an empty list reaches none. Turned red by a list
+    /// judged as a set, whose first node short leaves every node unsent, or by one read as reached
+    /// with no node of it reached.
+    #[cfg(feature = "publish-reached-targets")]
+    #[test]
+    fn a_list_takes_the_faces_reached_and_is_unreached_only_where_none_is() {
+        let own = [0xa1];
+        let takes = OwnNode {
+            zid: &own,
+            takes: true,
+        };
+        let quiet = OwnNode {
+            zid: &own,
+            takes: false,
+        };
+        let up = up_faces();
+        let c2 = padded(&[0xc2]);
+        let gone = padded(&[0xc9]);
+        let listed = |ids| Target::Nodes(TargetNodes::reached(ids).expect("a list"));
+
+        let some = [gone, c2, c2];
+        assert_eq!(
+            taken(listed(&some), &up),
+            [3],
+            "the one node with a face, once"
+        );
+        assert!(!unreached(listed(&some), takes, &up));
+        assert!(!listed(&some).takes_own(&own));
+
+        let with_own = [padded(&own), gone];
+        assert!(taken(listed(&with_own), &up).is_empty());
+        assert!(listed(&with_own).takes_own(&own));
+        assert!(
+            !unreached(listed(&with_own), takes, &up),
+            "its own node alone"
+        );
+        assert!(
+            unreached(listed(&with_own), quiet, &up),
+            "its subscribers may not be handed it"
+        );
+
+        let own_and_c2 = [padded(&own), c2];
+        assert_eq!(taken(listed(&own_and_c2), &up), [3]);
+        assert!(
+            !unreached(listed(&own_and_c2), quiet, &up),
+            "its own node passed over, the other reached"
+        );
+
+        let none = [gone];
+        assert!(unreached(listed(&none), takes, &up));
+        assert!(!listed(&[]).takes_links(&own));
+        assert!(listed(&[]).unreached(takes, |_| unreachable!("no node to ask of")));
+    }
+
     /// A set names a node by its identity however many trailing zero bytes either side carries,
     /// and tells the nodes other than the session's own apart from it. Turned red by a comparison
     /// of the bytes as given, or by a walk of the others that asks the session's own node.
@@ -758,21 +831,26 @@ mod tests {
         ]
     }
 
-    /// The places a target takes of `up`, and what it found.
-    fn taken(
-        target: Target<'_>,
-        own: OwnNode<'_>,
-        up: &[(usize, Option<&[u8]>)],
-    ) -> (std::vec::Vec<usize>, TargetFaces) {
-        let mut places = std::vec::Vec::new();
-        let found = target.faces(own, || up.iter().copied(), |at| places.push(at));
-        (places, found)
+    /// The places of the faces of `up` a target takes.
+    fn taken(target: Target<'_>, up: &[(usize, Option<&[u8]>)]) -> std::vec::Vec<usize> {
+        up.iter()
+            .filter(|(_, peer)| target.takes_peer(*peer))
+            .map(|(at, _)| *at)
+            .collect()
+    }
+
+    /// Whether a target is unreached where the faces of `up` are the ones that reach a node.
+    fn unreached(target: Target<'_>, own: OwnNode<'_>, up: &[(usize, Option<&[u8]>)]) -> bool {
+        target.unreached(own, |node| {
+            up.iter()
+                .any(|(_, peer)| peer.is_some_and(|peer| node.names(peer)))
+        })
     }
 
     /// A set takes the face of each of its nodes and no other, nor a face whose peer said nothing
     /// of itself, and is reached where every node but the session's own has a face; one node with
     /// no face, or the session's own named where its subscribers may not be handed the write,
-    /// leaves the set unreached, with no own leg. A set that names the session alone has no leg on
+    /// leaves the set unreached. A set that names the session alone has no leg on
     /// a link and needs no face. Turned red by a set read as reached with a node short, by an own
     /// node judged against the faces, or by a face of another node taken.
     #[test]
@@ -785,20 +863,16 @@ mod tests {
         let set = [padded(&own), padded(&[0xc1]), padded(&[0xc2])];
         let target = Target::Nodes(TargetNodes::new(&set).expect("three nodes"));
         let up = up_faces();
-        let (places, found) = taken(target, takes, &up);
-        assert_eq!(places, [0, 3]);
-        assert!(!found.unreached());
-        assert!(found.own_leg(), "the set names the session");
-        let (_, found) = taken(target, takes, &up[..3]);
-        assert!(found.unreached(), "0xc2 has no face");
-        assert!(!found.own_leg());
+        assert_eq!(taken(target, &up), [0, 3]);
+        assert!(!unreached(target, takes, &up));
+        assert!(target.takes_own(&own), "the set names the session");
+        assert!(unreached(target, takes, &up[..3]), "0xc2 has no face");
         let refused = OwnNode {
             zid: &own,
             takes: false,
         };
-        let (_, found) = taken(target, refused, &up);
         assert!(
-            found.unreached(),
+            unreached(target, refused, &up),
             "the session's own node may not be handed it"
         );
         let remote_only = takes.under(crate::locality::Locality::Remote);
@@ -806,14 +880,13 @@ mod tests {
             !remote_only.takes,
             "a destination of peers alone hands the session nothing"
         );
-        assert!(taken(target, remote_only, &up).1.unreached());
+        assert!(unreached(target, remote_only, &up));
         assert!(takes.under(crate::locality::Locality::Any).takes);
         let alone = [padded(&own)];
         let target = Target::Nodes(TargetNodes::new(&alone).expect("one node"));
         assert!(!target.takes_links(&own));
-        let (places, found) = taken(target, takes, &[]);
-        assert!(places.is_empty());
-        assert!(!found.unreached() && found.own_leg());
+        assert!(target.takes_own(&own));
+        assert!(!unreached(target, takes, &[]), "it needs no face");
     }
 
     /// A set is unreached where a node of it is not reached, each asked as a set of itself in the
@@ -853,31 +926,20 @@ mod tests {
         }
     }
 
-    /// Every node takes every face and the session's own leg where it may be handed the write;
-    /// one node takes its face alone and no own leg, and a node with no face sends nothing but is
-    /// no refusal. Turned red by a node addressed alone widened to the others, or read as a set.
+    /// Every node takes every face and the session's own; one node takes its face alone and not the
+    /// session's own, and a node with no face none. Turned red by a node addressed alone widened to the others, or read as a set.
     #[test]
     fn every_node_takes_every_face_and_one_node_its_own() {
         let own = [0xa1];
-        let takes = OwnNode {
-            zid: &own,
-            takes: true,
-        };
         let up = up_faces();
-        let (places, found) = taken(Target::Every, takes, &up);
-        assert_eq!(places, [0, 1, 2, 3]);
-        assert!(found.own_leg() && !found.unreached());
-        let quiet = OwnNode {
-            zid: &own,
-            takes: false,
-        };
-        assert!(!taken(Target::Every, quiet, &up).1.own_leg());
-        let (places, found) = taken(Target::Node(&[0xc2]), takes, &up);
-        assert_eq!(places, [3]);
-        assert!(!found.own_leg() && !found.unreached());
-        let (places, found) = taken(Target::Node(&[0xc9]), takes, &up);
-        assert!(places.is_empty(), "never widened");
-        assert!(!found.unreached());
+        assert_eq!(taken(Target::Every, &up), [0, 1, 2, 3]);
+        assert!(Target::Every.takes_own(&own));
+        assert_eq!(taken(Target::Node(&[0xc2]), &up), [3]);
+        assert!(!Target::Node(&[0xc2]).takes_own(&own));
+        assert!(
+            taken(Target::Node(&[0xc9]), &up).is_empty(),
+            "never widened"
+        );
         assert!(Target::Node(&[0xc9]).takes_links(&own));
         assert!(!Target::Node(&own).takes_own(&own));
     }

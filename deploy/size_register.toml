@@ -58,7 +58,7 @@ about = "a group (multicast) session: its join, its members, its step"
 id = "query"
 kind = "P"
 areas = ["sessions", "driver", "transport"]
-wz = ["query", "get_on", "\\bget_", "::get\\b", "reply", "queryable", "querier", "GetRow", "ask_legs", "hold_leg", "owe_leg", "settle_get", "answer", "_gets", "get_call", "selector_params", "lent_request"]
+wz = ["query", "get_on", "\\bget_", "::get\\b", "reply", "queryable", "querier", "GetRow", "ask_legs", "begin_issue", "settle_issue", "owe_leg", "settle_get", "answer", "_gets", "get_call", "selector_params", "lent_request"]
 pico = ["query", "_z_get", "reply", "queryable", "querier", "_z_pending_query"]
 about = "gets, queries, queryables and their replies"
 
@@ -1719,7 +1719,7 @@ deletes = ["Session::group_row_turn", "Session::group_look", "Session::step_grou
 
 [[step]]
 id = "group-turn"
-title = "a group's step read as a link's, the types it is read through gone: 10,619 B to at most 6,000"
+title = "a group's step read as a link's: 10,619 B to 7,130, short of the 6,000 aimed at, seven of the eight types it was read through gone"
 design = "docs/size/steps/group-face-kind.md"
 section = "7"
 status = "not-started"
@@ -1729,7 +1729,12 @@ owner = "a388"
 after = ["GK5c"]
 # At most 6,000 B is 4,619 off; the low end is half of that, as folds of this size have come to less.
 estimate = [2300, 4619]
-deletes = ["StepReader", "GroupHand", "AwaitedGroup", "AwaitedReads", "AwaitedRun", "AwaitedWalk", "run_awaited", "read_awaited"]
+# The image, over the verdicts of 0c143697d8, 729f2e63e2 and 9e87b15e86 (-1,616, -480, -64); the
+# bodies of the step lost 3,489, what the callers took up being the rest. The 1,130 left over the
+# aim is the first item of d4r-group-receive.md 8.
+measured = ["pico-api-coop-nostd=-2160"]
+# `GroupHand` is not among them: it is the hand of the wait in the group's receive, which stays.
+deletes = ["StepReader", "AwaitedGroup", "AwaitedReads", "AwaitedRun", "AwaitedWalk", "run_awaited", "read_awaited"]
 
 [[step]]
 id = "group-declare-writer"
@@ -1738,10 +1743,10 @@ design = "docs/size/steps/group-face-kind.md"
 section = "7"
 status = "withdrawn"
 families = ["multicast"]
-cases = ["pico-api-coop-nostd", "pico-default"]
+cases = ["pico-api-coop-nostd"]
 owner = "a388"
-measured = ["pico-api-coop-nostd=+128", "pico-default=+48"]
-reason = "each declaration's encoder was already written once where it is told: one writer over all of them added its dispatch and took nothing out"
+measured = ["pico-api-coop-nostd=+128"]
+reason = "each declaration's encoder was already written once where it is told: one writer over all of them added its dispatch and took nothing out, and the size judge's pdef image, no case of the ledger, grew by 48 B as well"
 
 [[step]]
 id = "GKN-1"
@@ -2361,10 +2366,13 @@ owner = "ship-caps-1216"
 
 [[step]]
 id = "cap-C"
-title = "a publisher's gate kept on the face's record: 1,865 B of the release DLL"
+title = "the rules of a table of link gates written once for both of its lengths: 8,140 B of the release DLL with cap-F, measured as one"
 design = "docs/size/win-budget/release-dll-capabilities-2026-12-14.md"
 section = "2"
-status = "not-started"
+status = "branch"
+branch = "ship-caps-cf-1217"
+change = "Ica0a2c9c433863cb023071a30ad84361099cccdb"
+measured = ["pico-client-coop-nostd=+0", "pico-api-coop-nostd=+0"]
 after = ["cap-B"]
 families = ["advanced", "peers"]
 cases = ["*"]
@@ -2372,10 +2380,13 @@ owner = "ship-caps-1216"
 
 [[step]]
 id = "cap-F"
-title = "the document's lists of rows read by one body, and a key named on a link by one door: 3,883 B of the release DLL"
+title = "the document's lists of rows read by one body, and a key named on a link by one door: 8,140 B of the release DLL with cap-C, measured as one"
 design = "docs/size/win-budget/release-dll-capabilities-2026-12-14.md"
 section = "2"
-status = "not-started"
+status = "branch"
+branch = "ship-caps-cf-1217"
+change = "I2ca90c8440bf13d02219eb72a549651d23562697"
+measured = ["pico-client-coop-nostd=+0", "pico-api-coop-nostd=-176"]
 families = ["rest", "declare"]
 cases = ["*"]
 owner = "ship-caps-1216"
@@ -2384,12 +2395,25 @@ owner = "ship-caps-1216"
 
 [[step]]
 id = "left-doors"
-title = "the doors area's rows no step reaches, read again and counted by body"
-design = "docs/size/steps/step-choice.md"
-section = "3"
+title = "the doors of the api image, counted by the work against zenoh-pico's and taken under it"
+design = "docs/c-abi-migration/doors-l4.md"
+section = "11"
+status = "branch"
+branch = "left-doors-1217c"
+change = "I6ce19f6ba9c663568974a34c7998501f891100c7"
+families = ["doors"]
+cases = ["pico-api-coop-nostd"]
+owner = "cp-f2"
+measured = ["pico-api-coop-nostd=-8466"]
+
+[[step]]
+id = "left-doors-small"
+title = "the doors area's rows in the smaller images, paired by the work as the api image's were"
+design = "docs/c-abi-migration/doors-l4.md"
+section = "11"
 status = "not-started"
 families = ["doors"]
-cases = ["*"]
+cases = ["pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
 owner = "unowned"
 
 [[step]]
@@ -2434,6 +2458,19 @@ families = ["text", "scouting", "interfaces"]
 cases = ["pico-client-coop-nostd", "pico-api-coop-nostd"]
 owner = "a27f"
 measured = ["pico-client-coop-nostd=-16", "pico-api-coop-nostd=-1680"]
+
+[[step]]
+id = "text-2"
+title = "one question of the interface walk, and names and metadata only where a link has them"
+design = "docs/size/steps/step-choice.md"
+section = "4"
+status = "branch"
+branch = "size-scout-iface-1214"
+change = "Ib32d5ee60f7c47cfec5c4745e29fe3fcf455e444"
+families = ["text", "scouting", "interfaces"]
+cases = ["pico-client-coop-nostd", "pico-api-coop-nostd"]
+owner = "a27f"
+measured = ["pico-client-coop-nostd=-352", "pico-api-coop-nostd=-4184"]
 
 [[step]]
 id = "left-scouting"

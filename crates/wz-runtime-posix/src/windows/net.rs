@@ -943,6 +943,79 @@ mod tests {
         assert_eq!(option(&socket, ws::IPPROTO_IP, ws::IP_MULTICAST_IF), 0);
     }
 
+    /// A scouting window's IPv4 asker is bound to the address it is handed, leaves by it, writes to
+    /// the group and does not block; a group of the other family is refused. No datagram is sent, so
+    /// the loopback, which carries no group on Windows, is enough. Turned red by an asker bound to
+    /// the wildcard, one left on the routing's interface, or one made for an IPv6 group.
+    #[cfg(feature = "host-multicast")]
+    #[test]
+    fn a_scouting_asker_is_bound_to_its_address_and_leaves_by_it() {
+        use crate::multicast::{bind_scout_asker, MulticastError, PlanError};
+
+        let group = IpAddr::V4(Ipv4Addr::new(224, 0, 0, 224));
+        let asker = bind_scout_asker::<WindowsUdpSocket>(group, 7446, Ipv4Addr::LOCALHOST.into())
+            .expect("an asker on the loopback");
+        assert_eq!(asker.peer, SocketAddr::new(group, 7446));
+        assert_eq!(asker.socket.local().ip(), LOOPBACK.ip());
+        assert_ne!(asker.socket.local().port(), 0);
+        assert_eq!(
+            option(&asker.socket, ws::IPPROTO_IP, ws::IP_MULTICAST_IF),
+            u32::from_ne_bytes(Ipv4Addr::LOCALHOST.octets())
+        );
+        assert!(
+            asker.socket.nonblocking.load(Ordering::Relaxed),
+            "an asker does not block"
+        );
+        assert!(matches!(
+            bind_scout_asker::<WindowsUdpSocket>(
+                IpAddr::V6(Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0x1)),
+                7446,
+                Ipv4Addr::LOCALHOST.into()
+            ),
+            Err(MulticastError::Plan(PlanError::IfaceFamily))
+        ));
+    }
+
+    /// An IPv6 asker is bound to the IPv6 wildcard and leaves by the index of its interface; index 0
+    /// leaves it on the routing's, and an IPv4 group is refused. Windows numbers its loopback
+    /// pseudo-interface 1. Turned red by an IPv6 asker bound to its address, one left on the
+    /// routing's interface where its interface has an index, or one made for an IPv4 group.
+    #[cfg(feature = "host-multicast")]
+    #[test]
+    fn an_ipv6_asker_leaves_by_its_interfaces_index() {
+        use crate::interfaces::MulticastInterface;
+        use crate::multicast::{bind_scout_asker, MulticastError, PlanError};
+
+        const LOOPBACK_INDEX: u32 = 1;
+        let group = IpAddr::V6(Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0x1));
+        let by = |index, address| MulticastInterface {
+            index,
+            address: IpAddr::V6(address),
+        };
+        let loopback = by(LOOPBACK_INDEX, Ipv6Addr::LOCALHOST);
+        for (interface, egress) in [
+            (loopback, LOOPBACK_INDEX),
+            (by(0, Ipv6Addr::UNSPECIFIED), 0),
+        ] {
+            let asker = bind_scout_asker::<WindowsUdpSocket>(group, 7446, interface)
+                .expect("an IPv6 asker");
+            assert_eq!(asker.peer, SocketAddr::new(group, 7446));
+            assert_eq!(asker.socket.local().ip(), IpAddr::V6(Ipv6Addr::UNSPECIFIED));
+            assert_eq!(
+                option(&asker.socket, ws::IPPROTO_IPV6, ws::IPV6_MULTICAST_IF),
+                egress
+            );
+        }
+        assert!(matches!(
+            bind_scout_asker::<WindowsUdpSocket>(
+                IpAddr::V4(Ipv4Addr::new(224, 0, 0, 224)),
+                7446,
+                loopback
+            ),
+            Err(MulticastError::Plan(PlanError::IfaceFamily))
+        ));
+    }
+
     /// A member joins a group on the interface the routing picks and hears a datagram this host
     /// sends to the group, the multicast path a group transport runs over. Not the loopback: the
     /// Windows loopback adapter carries no group.
