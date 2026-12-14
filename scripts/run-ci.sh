@@ -11809,6 +11809,33 @@ layer_c1pc_capi_pico_engines() {
             return 1
         }
     }
+    # The tests of one release profile's library and of the engine under it, in that build: the
+    # engine's features are the ones cargo resolves for the library, so no list of them is kept
+    # here. The engine's tests are a host's of `std`, which the library has not, so `std` is the one
+    # feature more, and the library's own form stays the leg's above.
+    _c1pc_release_tests_clippy() {
+        local release="$1" resolved features
+        local -a release_lines=() tests_args=()
+        if ! resolved="$(python3 scripts/lib/wz_config.py --resolve-build pico \
+            "configs/profiles/$release.conf")"; then
+            echo "  C1pc FAIL: release profile $release did not resolve" >&2
+            return 1
+        fi
+        mapfile -t release_lines <<<"$resolved"
+        features="${release_lines[0]#--no-default-features --features }"
+        if [[ "$features" == "${release_lines[0]}" || "$features" == *[[:space:]]* || -z "$features" ]]; then
+            echo "  C1pc FAIL: release profile $release resolved to no one feature list: ${release_lines[0]}" >&2
+            return 1
+        fi
+        tests_args=(--no-default-features
+            --features "wz-capi-pico/${features//,/,wz-capi-pico/},wz-capi-coop/std")
+        (cd crates && env "${release_lines[@]:1}" cargo clippy -p wz-capi-pico -p wz-capi-coop \
+            "${tests_args[@]}" --all-targets --target-dir "$WZ_ARTIFACTS/target/release-profiles" \
+            --quiet -- -D warnings) || {
+            echo "  C1pc FAIL: the tests of release profile $release do not pass clippy" >&2
+            return 1
+        }
+    }
     _runci_legs_open C1pc || return 1
     _runci_leg cooperative-engine -- _runci_guarded_test "C1pc wz-capi-pico, the cooperative engine (default)" \
         cargo test -p wz-capi-pico --no-fail-fast
@@ -11847,11 +11874,15 @@ layer_c1pc_capi_pico_engines() {
     # change. Clippy is a check, and a check sees both ways that build has broken: a socket a
     # threaded link cannot hold, and a `tls/` link's stream that outgrows the place a link holds
     # its socket in, which the host's links state where they are composed (`stream_fits_a_link`).
+    # The tests are compiled in that build too: a test compiled in the host's builds alone names
+    # what the release's build has in another form, and is seen first by whoever runs it there.
     _runci_leg provision-kconfiglib -- bash scripts/provision-kconfiglib.sh
     _runci_leg release-profiles -- _c1pc_release_profiles
     for release in $releases; do
         _runci_leg "clippy-release.$release" --after provision-kconfiglib,release-profiles -- \
             _c1pc_release_clippy "$release"
+        _runci_leg "clippy-release-tests.$release" --after provision-kconfiglib,release-profiles -- \
+            _c1pc_release_tests_clippy "$release"
     done
     _runci_legs_close
 }
