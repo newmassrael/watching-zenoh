@@ -332,7 +332,9 @@ owe, up to the first the link has no room for. The walk of what is owed calls it
 (`Session::answer`), and a reply that goes behind what is held (`Session::reply_behind_owed`).
 Each reads what is owed, sends it and lets it go under the one hold of the place, so nothing is
 sent twice; what another link's query is owed there is left to the walk, which drops it and counts
-it.
+it. A peer's Interest is answered under the same place, tried: a place another send holds leaves
+the answer owed from its start, and the holder tells the reader as it lets go
+(`FaceSite::tell_reader_or_next`), so the read waits behind no send.
 
 ### The bounds
 

@@ -360,8 +360,11 @@ still waits on a lock at four places:
   read, which K1 removed for a session with one reader and not for one whose policy is on;
 - (b) a run of a publisher's Pushes began its call under the session's lock in a build with no read
   team; it begins with none (4.3);
-- (c) a peer's Interest answered, and an answer resumed, inside the read hold the face's send place
-  first, waiting behind another send (`engine/direct.rs:1690`, `:1729`);
+- (c) a peer's Interest answered, and an answer resumed, inside the read held the face's send place
+  first, waiting behind another send; they try it now (`engine/direct.rs:1695`,
+  `DirectSink::answer_under_place`), and a place held leaves the answer owed from its start
+  (`engine/replay.rs:2083`), the face stepped each pass (`engine/direct.rs:4779`) and its read
+  woken by the holder as it lets go (`wz-runtime-coop/src/faces.rs:835`);
 - (d) what no owner owns (the ports, a link not up yet or given back, the groups, the session's own
   entry and timers) is read in the session's seat (`engine/owners.rs:13-15`).
 
@@ -715,7 +718,8 @@ Neither had landed on main when this was written.
   between them and the wire: today the answer is held as owed rows and written by a pass after the
   step (`drain_declare_replies`, the staged `send_declare_final_reply`, `flush_pending_replies`);
   after D1.9 the body D4 owns writes through the face's send place inside the arm, and the stage's
-  rows and drains go. Landed in either order, the second keeps the first's half: D4 first leaves
+  rows and drains go. The arm tries the place: one another send holds leaves the answer owed from
+  its start, and the holder tells the reader as it lets go. Landed in either order, the second keeps the first's half: D4 first leaves
   D1.9 one answer body to call from the arm, D1.9 first leaves D4 an arm that calls today's answer
   with no stage behind it.
 - **A query's reply: WHERE is D1.9's, the SURFACE is S11.4's.** D1.9 writes a queryable's reply to
