@@ -83,6 +83,115 @@ pub(crate) unsafe fn behind<'a, T>(handle: *const *mut c_void) -> Option<&'a Mut
     Some(&*value.cast::<Mutex<T>>())
 }
 
+/// The parts of the profile's message cell one frame states for itself, read from a struct the
+/// program sized (`crate::sized_in`): each value is taken when its `states_*` flag is set, and the
+/// value the handle was made with is kept when it is not. A sender's frame carries them
+/// (`zext_e2e_sender_protect_cell`); a receiver expects them of the frame it judges
+/// (`zext_e2e_receiver_judge_cell`).
+#[cfg(any(feature = "e2e-sender", feature = "e2e-receiver"))]
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct zext_e2e_cell_t {
+    /// The bytes of the struct the program was compiled with (`crate::sized_in`).
+    pub struct_size: usize,
+    /// Zero: `struct_size` takes 8 bytes on every target, so the fields after it lie at one offset
+    /// on every target.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
+    /// The value of the cell's kind part.
+    pub kind: u64,
+    /// The value of the cell's result part.
+    pub result: u64,
+    /// The value of the cell's sender identity part.
+    pub sender: u64,
+    /// Whether the frame states `kind`.
+    pub states_kind: bool,
+    /// Whether the frame states `result`.
+    pub states_result: bool,
+    /// Whether the frame states `sender`.
+    pub states_sender: bool,
+    /// Zero.
+    pub reserved: [u8; 5],
+}
+
+// The C header's layout, with no padding, on every target.
+#[cfg(any(feature = "e2e-sender", feature = "e2e-receiver"))]
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    assert!(offset_of!(zext_e2e_cell_t, kind) == 8);
+    assert!(offset_of!(zext_e2e_cell_t, result) == 16);
+    assert!(offset_of!(zext_e2e_cell_t, sender) == 24);
+    assert!(offset_of!(zext_e2e_cell_t, states_kind) == 32);
+    assert!(offset_of!(zext_e2e_cell_t, states_result) == 33);
+    assert!(offset_of!(zext_e2e_cell_t, states_sender) == 34);
+    assert!(offset_of!(zext_e2e_cell_t, reserved) == 35);
+    assert!(size_of::<zext_e2e_cell_t>() == 40);
+};
+
+#[cfg(any(feature = "e2e-sender", feature = "e2e-receiver"))]
+impl Default for zext_e2e_cell_t {
+    /// A cell that states no part, in a struct of this build's size.
+    fn default() -> Self {
+        Self {
+            struct_size: core::mem::size_of::<Self>(),
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+            kind: 0,
+            result: 0,
+            sender: 0,
+            states_kind: false,
+            states_result: false,
+            states_sender: false,
+            reserved: [0; 5],
+        }
+    }
+}
+
+// SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct: a cell that
+// states no part.
+#[cfg(any(feature = "e2e-sender", feature = "e2e-receiver"))]
+unsafe impl crate::sized_in::SizedIn for zext_e2e_cell_t {
+    const BASE: usize = core::mem::size_of::<Self>();
+}
+
+/// The cell values the program's struct at `cell` states, none for no struct: the sender's and
+/// the receiver's doors read a frame's cell through this one body. Refused as
+/// [`crate::sized_in::read_in`] refuses a struct, and `ZEXT_ERR_UNSUPPORTED` for a reserved byte
+/// set.
+///
+/// # Safety
+/// `cell`, when given, is null or points at a struct the program laid out, its first word the
+/// size it declared.
+#[cfg(any(feature = "e2e-sender", feature = "e2e-cell-expect"))]
+#[inline(never)]
+pub(crate) unsafe fn read_cell(
+    cell: Option<*const zext_e2e_cell_t>,
+) -> Result<wz_app_frame::e2e_stream_sender::CellValues, crate::result::ZResult> {
+    match cell {
+        None => Ok(wz_app_frame::e2e_stream_sender::CellValues::default()),
+        // SAFETY: `at` is the caller's.
+        Some(at) => unsafe { crate::sized_in::read_in(at) }.and_then(|cell| cell_values(&cell)),
+    }
+}
+
+/// The cell values a program's struct states; `ZEXT_ERR_UNSUPPORTED` for a reserved byte set.
+#[cfg(any(feature = "e2e-sender", feature = "e2e-cell-expect"))]
+fn cell_values(
+    cell: &zext_e2e_cell_t,
+) -> Result<wz_app_frame::e2e_stream_sender::CellValues, crate::result::ZResult> {
+    if cell
+        .reserved_size
+        .iter()
+        .chain(&cell.reserved)
+        .any(|byte| *byte != 0)
+    {
+        return Err(crate::result::ZEXT_ERR_UNSUPPORTED);
+    }
+    Ok(wz_app_frame::e2e_stream_sender::CellValues {
+        kind: cell.states_kind.then_some(cell.kind),
+        result: cell.states_result.then_some(cell.result),
+        sender: cell.states_sender.then_some(cell.sender),
+    })
+}
+
 /// Box `value` behind a handle word.
 #[cfg(any(
     feature = "e2e-sender",
@@ -374,5 +483,61 @@ mod tests {
         // SAFETY: a null session.
         let read = unsafe { session_facts(core::ptr::null()) };
         assert_eq!(read.err(), Some(crate::result::Z_ERR_NULL));
+    }
+}
+
+#[cfg(all(test, any(feature = "e2e-sender", feature = "e2e-cell-expect")))]
+mod cell_tests {
+    use super::*;
+
+    /// A frame's cell is read as the options are: no further than its size, a reserved byte set
+    /// refused, a flag that is clear stating nothing. Turned red by a door that reads the cell
+    /// whole, leaves a reserved byte unread, or takes a value whose flag is clear.
+    #[test]
+    fn a_cell_is_read_no_further_than_its_size_and_only_where_it_states_a_part() {
+        crate::sized_in::the_size_rule_holds(
+            &zext_e2e_cell_t::default(),
+            crate::result::Z_OK,
+            |at| {
+                // SAFETY: the rule's buffers hold their `struct_size` bytes.
+                unsafe { read_cell(Some(at)) }.map_or_else(|code| code, |_| crate::result::Z_OK)
+            },
+        );
+        // SAFETY: no struct is read.
+        assert_eq!(
+            unsafe { read_cell(None) },
+            Ok(wz_app_frame::e2e_stream_sender::CellValues::default()),
+            "no cell states no part"
+        );
+        let defaults = zext_e2e_cell_t::default();
+        for at in 0..defaults.reserved_size.len() + defaults.reserved.len() {
+            let mut set = defaults;
+            if let Some(byte) = set.reserved_size.get_mut(at) {
+                *byte = 1;
+            } else {
+                set.reserved[at - defaults.reserved_size.len()] = 1;
+            }
+            assert_eq!(
+                cell_values(&set),
+                Err(crate::result::ZEXT_ERR_UNSUPPORTED),
+                "byte {at}"
+            );
+        }
+        let cell = zext_e2e_cell_t {
+            kind: 3,
+            result: 9,
+            sender: 0x77,
+            states_kind: true,
+            states_sender: true,
+            ..defaults
+        };
+        assert_eq!(
+            cell_values(&cell),
+            Ok(wz_app_frame::e2e_stream_sender::CellValues {
+                kind: Some(3),
+                result: None,
+                sender: Some(0x77),
+            })
+        );
     }
 }

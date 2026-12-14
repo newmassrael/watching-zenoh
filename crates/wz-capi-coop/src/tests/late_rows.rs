@@ -151,7 +151,10 @@ fn open(sim: &Sim, limits: SessionLimits) -> Result<EngineHold<IpEngine>, OpenEr
         crate::OpenKeyIds::none(),
         OpenStorage {
             memory: &GUARDED,
-            plan: PlanFrom::Regions(region),
+            plan: PlanFrom::Regions {
+                regions: region,
+                at: 0,
+            },
         },
     )?;
     opened_on(&engine, SESSION_HOST);

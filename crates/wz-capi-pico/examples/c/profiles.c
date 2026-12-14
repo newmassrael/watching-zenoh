@@ -30,6 +30,10 @@
  * config with the document it held, which the round's answer then shows.
  *
  * Built against the library with the config-document capability.
+ *
+ * requires: config-document
+ * requires: query
+ * requires: queryable
  */
 
 #define EXAMPLE_NAME "example-profiles"

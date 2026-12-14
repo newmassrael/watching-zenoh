@@ -437,8 +437,8 @@ mod advanced_refusals;
     feature = "time-base"
 ))]
 mod vacated_entities;
-// The history doors: an advanced publisher's cache in bytes the program lends, and a clock one
-// session's history stamps are read from (`zext.h`).
+// The history doors: an advanced publisher's cache in bytes the program lends
+// (`advanced-lent-storage`), and a clock one session's history stamps are read from (`zext.h`).
 #[cfg(feature = "advanced")]
 pub mod history_storage;
 // A transport the program supplies, in place of the system's sockets: wz doors (`zext.h`) of the
@@ -960,7 +960,7 @@ mod sized;
 mod sized_in;
 // The options structs of the doors: the defaults written into one the program sized.
 #[cfg(any(
-    feature = "advanced",
+    feature = "advanced-lent-storage",
     feature = "placed-channels",
     feature = "link-settings",
     feature = "session-groups",

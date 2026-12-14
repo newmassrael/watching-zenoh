@@ -602,7 +602,9 @@ impl Slot {
     fn settle(&self, bound_ms: u32) -> bool {
         // An operation stands only on a socket a port holds.
         if let Some(port) = self.port() {
-            port.wait_for(bound_ms, |_| self.done_in());
+            port.wait_for(u64::from(bound_ms).saturating_mul(1_000), |_| {
+                self.done_in()
+            });
         }
         self.done()
     }
@@ -1025,17 +1027,30 @@ impl Posted {
         mut read: impl FnMut() -> Result<Option<T>, E>,
     ) -> Result<Option<T>, E> {
         let got = read();
-        let Some(slot) = self.slot() else {
+        let Some((port, slot)) = self.holds_input_after_a_read() else {
             return got;
         };
-        let Some(port) = slot.port() else {
-            return got;
+        let got = match got {
+            Ok(None) => read(),
+            other => other,
         };
+        port.mark(slot);
+        got
+    }
+
+    /// What a read in the call leaves: a receive of no bytes standing, or one that tells as much,
+    /// on a socket a session's waits hold; the socket's port and slot where the post found input
+    /// queued or the socket failed, for the caller to read again and mark.
+    // Out of line: what each reader reads with is its own, and this is the same for all.
+    #[inline(never)]
+    fn holds_input_after_a_read(&self) -> Option<(&Port, &'static Slot)> {
+        let slot = self.slot()?;
+        let port = slot.port()?;
         port.forget(slot);
         match slot.standing.load(Ordering::Relaxed) {
-            ARM if !slot.done() => return got,
+            ARM if !slot.done() => return None,
             // A receive or an accept standing tells of input as an armed one does.
-            READ | ACCEPT => return got,
+            READ | ACCEPT => return None,
             _ => {}
         }
         slot.standing.store(IDLE, Ordering::Relaxed);
@@ -1048,18 +1063,11 @@ impl Posted {
         match unsafe { slot.post_read(&mut [], peek) } {
             Posting::Pending => {
                 slot.standing.store(ARM, Ordering::Relaxed);
-                got
+                None
             }
             // Input is queued (a datagram longer than the no bytes asked for, on a datagram
             // socket), or the socket failed, which the read reports.
-            Posting::InPlace(_) | Posting::Failed(_) => {
-                let got = match got {
-                    Ok(None) => read(),
-                    other => other,
-                };
-                port.mark(slot);
-                got
-            }
+            Posting::InPlace(_) | Posting::Failed(_) => Some((port, slot)),
         }
     }
 
@@ -1214,10 +1222,10 @@ impl Ready {
 }
 
 impl Port {
-    /// A port of its own; `None` where the system makes none.
-    pub(crate) fn made() -> Option<Arc<Self>> {
-        let port = CompletionPort::new().ok()?;
-        Some(Arc::new(Self {
+    /// A port of its own: the system's code where it makes none (`CompletionPort::new`).
+    pub(crate) fn made() -> Result<Arc<Self>, u32> {
+        let port = CompletionPort::new()?;
+        Ok(Arc::new(Self {
             port,
             state: wz_host_sync::Mutex::new(Ready {
                 wake: false,
@@ -1460,16 +1468,17 @@ impl Port {
         f(&mut self.state.lock())
     }
 
-    /// Wait up to `timeout_ms` for `found` to answer yes of what the port knows: at once when it
+    /// Wait up to `timeout_us` for `found` to answer yes of what the port knows: at once when it
     /// does already. The thread dequeues the port while no other does, and sleeps on the port's
     /// condition while one does, so each completion is marked on its slot by whichever thread took
     /// it. A wait of no time still takes what is queued. The time is read on the performance
-    /// counter, as the session's timers are, and the system's timer may end a dequeue before it has
-    /// passed there, by part of a tick: the wait then dequeues again for what is left, so a wait
-    /// that found nothing has lasted the time it was asked for on the clock the session reads.
-    pub(crate) fn wait_for(&self, timeout_ms: u32, found: impl Fn(&Ready) -> bool) {
-        let deadline = wz_host_sync::monotonic_ns()
-            .saturating_add(u64::from(timeout_ms).saturating_mul(1_000_000));
+    /// counter, as the session's timers are, and the port's timer ends the dequeue at it
+    /// (`CompletionPort::dequeue_until`); one that ends before it there dequeues again for what
+    /// is left, so a wait that found nothing has lasted the time it was asked for on the clock the
+    /// session reads.
+    pub(crate) fn wait_for(&self, timeout_us: u64, found: impl Fn(&Ready) -> bool) {
+        let deadline =
+            wz_host_sync::monotonic_ns().saturating_add(timeout_us.saturating_mul(1_000));
         let mut first = true;
         let mut state = self.state.lock();
         loop {
@@ -1492,9 +1501,7 @@ impl Port {
             state.dequeuing = true;
             drop(state);
             let mut entries = [OVERLAPPED_ENTRY::default(); DEQUEUED];
-            // Below the system's "for ever".
-            let left_ms = u32::try_from(left_ms).unwrap_or(u32::MAX).min(u32::MAX - 1);
-            let taken = self.port.dequeue(&mut entries, left_ms);
+            let taken = self.port.dequeue_until(&mut entries, deadline);
             state = self.state.lock();
             state.dequeuing = false;
             self.mark_taken(&mut state, taken);
@@ -1757,7 +1764,7 @@ impl OwnerSet {
             .position(|taken| !taken.swap(true, Ordering::AcqRel))?;
         let port = OWNERS.get(place).and_then(|owner| match owner.get() {
             Some(port) => Some(port),
-            None => Port::made().map(|port| owner.get_or_init(|| port)),
+            None => Port::made().ok().map(|port| owner.get_or_init(|| port)),
         });
         let Some(port) = port else {
             if let Some(taken) = OWNERS_TAKEN.get(place) {
@@ -1835,7 +1842,7 @@ impl wz_runtime_coop::session_drive::ReadySet for OwnerSet {
             slot.owner_room.load(Ordering::Relaxed)
         });
         let timeout_ms = if look { timeout_ms.min(1) } else { timeout_ms };
-        port.wait_for(timeout_ms, |state| {
+        port.wait_for(u64::from(timeout_ms).saturating_mul(1_000), |state| {
             port.ready(state, WAKE_KEY)
                 || any_held(&self.held().lock(), |slot| port.ready_slot(state, slot))
         });
@@ -2007,7 +2014,7 @@ mod tests {
             port.held_key(socket)
                 .is_some_and(|key| port.ready(state, key))
         };
-        port.wait_for(timeout_ms, ready);
+        port.wait_for(u64::from(timeout_ms).saturating_mul(1_000), ready);
         port.with_state(|state| ready(state))
     }
 
@@ -2552,7 +2559,7 @@ mod tests {
             started.elapsed() < Duration::from_secs(2),
             "the wake ended it"
         );
-        port.wait_for(50, |state| port.ready(state, WAKE_KEY));
+        port.wait_for(50_000, |state| port.ready(state, WAKE_KEY));
         assert!(
             !port.with_state(|state| port.ready(state, WAKE_KEY)),
             "the session's wait is not woken"

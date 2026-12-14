@@ -127,13 +127,6 @@ fn join<S: MulticastSocket + 'static>(
     (rx, slots): (GroupRx<Vec<u8>>, usize),
     first: bool,
 ) -> Result<GroupHalves<HostGroupTransport<S>>, LinkOpenError> {
-    let refused = |e: MulticastError<S::Error>| {
-        wz_session_core::diag_warn!(
-            "group {}: the host did not join it: {e}",
-            AddrText(group.group())
-        );
-        LinkOpenError::Refused
-    };
     let config = SocketConfig {
         iface: group.iface(),
         ttl: group.ttl(),
@@ -142,12 +135,14 @@ fn join<S: MulticastSocket + 'static>(
         loopback,
         link_requires_iface: groups.link_requires_iface,
     };
-    let link = bind_link::<S>(group.group().ip(), port, &config).map_err(refused)?;
+    let link =
+        bind_link::<S>(group.group().ip(), port, &config).map_err(|e| refused::<S>(group, e))?;
     // `#dscp=` marks what this member sends, on the send half, which is the half upstream marks.
     // A build without the key refuses it when the locator is read, so it has none to mark.
     #[cfg(feature = "multicast-locator-keys")]
     if let Some(dscp) = group.dscp() {
-        mark_traffic_class(&link.write, dscp).map_err(|e| refused(MulticastError::Socket(e)))?;
+        mark_traffic_class(&link.write, dscp)
+            .map_err(|e| refused::<S>(group, MulticastError::Socket(e)))?;
     }
     if first {
         groups.ports.keep(group, link.group.port());
@@ -160,6 +155,18 @@ fn join<S: MulticastSocket + 'static>(
         slots,
         link.destinations,
     ))
+}
+
+/// The refusal of a join of `group` the host answered with `e`, told.
+// Out of line: each call that makes a group's sockets is refused by it.
+#[cold]
+#[inline(never)]
+fn refused<S: MulticastSocket>(group: &UdpGroup, e: MulticastError<S::Error>) -> LinkOpenError {
+    wz_session_core::diag_warn!(
+        "group {}: the host did not join it: {e}",
+        AddrText(group.group())
+    );
+    LinkOpenError::Refused
 }
 
 /// The slots of a group's batch the buffer `rx` holds: a burst (`arena::GROUP_RX_SLOTS`) in one

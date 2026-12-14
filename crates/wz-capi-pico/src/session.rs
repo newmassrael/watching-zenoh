@@ -3171,22 +3171,22 @@ const INITIAL_FINAL: wz_capi_coop::InitialFinal =
 #[cfg(feature = "initial-final-every-peer-link")]
 const INITIAL_FINAL: wz_capi_coop::InitialFinal = wz_capi_coop::InitialFinal::EVERY_PEER_LINK;
 
-/// The sleep every open of a session's links over the program's transport waits on: its time
-/// base's, for a session on one (`time_base`), so an open the program has not reported up is given
+/// The clock every wait of a session's links over the program's transport counts on: its time
+/// base, for a session on one (`time_base`), so an open the program has not reported up is given
 /// up when the program's time passes its bound. `Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap refuses
-/// the slot of that sleep, which the open sets aside in the time base.
+/// the slot of the clock's watch, which the open sets aside in the time base.
 #[cfg(all(feature = "app-transport", feature = "time-base"))]
-fn app_open_bound(
+fn app_clock(
     time_base: Option<&wz_node_time::time_base::TimeBaseHold>,
-) -> Result<Option<wz_capi_coop::app_link::OpenBound>, ZResult> {
-    crate::time_base::open_bound(time_base).map_err(|_| crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
+) -> Result<Option<wz_capi_coop::app_link::SharedClock>, ZResult> {
+    crate::time_base::link_clock(time_base).map_err(|_| crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
 }
 
-/// None: a session on the host's clock waits the wall clock's bound.
+/// None: a session on the host's clock waits on the wall clock.
 #[cfg(all(feature = "app-transport", not(feature = "time-base")))]
-fn app_open_bound<T>(
+fn app_clock<T>(
     _time_base: Option<&T>,
-) -> Result<Option<wz_capi_coop::app_link::OpenBound>, ZResult> {
+) -> Result<Option<wz_capi_coop::app_link::SharedClock>, ZResult> {
     Ok(None)
 }
 
@@ -3518,15 +3518,11 @@ const fn dial_role_shape(
     )))
 }
 
-/// The shapes the build holds besides the dial role's for a session whose config names no link
-/// and whose walk looks its node up (`crate::scout::look_ask`): one where the build scouts, whose
-/// region alone holds the place of the lookup's sockets where a transmit slot is too short for it,
-/// so a session that dials the endpoints its config lists, asked first, reserves none of it.
-#[cfg(any(wz_preset_regions, test))]
-const LOOKED_UP_SHAPES: usize = cfg!(any(feature = "scout", feature = "scout-mcu")) as usize;
-
-/// The shape of the dial role's session whose walk looks its node up ([`LOOKED_UP_SHAPES`]):
-/// the dial role's (`dial_role_shape`) with room for the place of the lookup's sockets.
+/// The shape of the dial role's session whose config names no link and whose walk looks its node
+/// up (`crate::scout::look_ask`), where the build scouts: the dial role's (`dial_role_shape`) with
+/// room for the place of the lookup's sockets, which its region alone holds where a transmit slot
+/// is too short for it, so a session that dials the endpoints its config lists reserves none of
+/// it.
 #[cfg(all(
     any(wz_preset_regions, test),
     any(feature = "scout", feature = "scout-mcu")
@@ -3604,89 +3600,6 @@ const fn dialled_peer_shape(
         pico_unicast_batch(limits),
         policy,
     ))))
-}
-
-/// The shapes of a build that holds more than one, in order: `first`, then each of `listed` the
-/// build holds. A build whose shapes number other than `N` is refused where it is compiled: its
-/// regions are laid out by this list when it is.
-#[cfg(any(wz_preset_regions, test))]
-const fn listed_shapes<const N: usize>(
-    first: Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>,
-    listed: &[Option<Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>>],
-) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>; N] {
-    let mut shapes = [first; N];
-    let mut slots: &mut [Result<
-        wz_capi_coop::arena::PlanShape,
-        wz_capi_coop::arena::ArenaRefused,
-    >] = match shapes.split_first_mut() {
-        Some((_, after)) => after,
-        None => &mut [],
-    };
-    let mut rest = listed;
-    let mut past = false;
-    while let Some((shape, more)) = rest.split_first() {
-        if let Some(shape) = *shape {
-            // Moved out and given back, as a reborrow would hold `slots` past the loop.
-            let held = slots;
-            match held.split_first_mut() {
-                Some((slot, after)) => {
-                    *slot = shape;
-                    slots = after;
-                }
-                None => {
-                    past = true;
-                    slots = &mut [];
-                }
-            }
-        }
-        rest = more;
-    }
-    assert!(
-        !past && slots.is_empty(),
-        "the build's shapes number other than its regions"
-    );
-    shapes
-}
-
-#[cfg(all(test, feature = "peer"))]
-mod listed_shapes_tests {
-    use super::{listed_shapes, SessionPolicy};
-    use wz_capi_coop::arena::{ArenaRefused, PlanShape};
-
-    fn dialling(endpoints: usize) -> Result<PlanShape, ArenaRefused> {
-        Ok(PlanShape::dial_only(
-            endpoints,
-            1024,
-            &SessionPolicy::defaults(),
-        ))
-    }
-
-    /// The shapes a build holds are listed after the first in their order, and one the build does
-    /// not hold takes no region. Turned red by a list that keeps a place for a shape the build
-    /// does not hold, or one that writes the shapes out of order.
-    #[test]
-    fn the_shapes_a_build_holds_follow_the_first_in_order() {
-        let shapes: [_; 3] =
-            listed_shapes(dialling(1), &[Some(dialling(2)), None, Some(dialling(3))]);
-        assert_eq!(shapes, [dialling(1), dialling(2), dialling(3)]);
-        let alone: [_; 1] = listed_shapes(dialling(1), &[None]);
-        assert_eq!(alone, [dialling(1)]);
-    }
-
-    /// A list whose shapes number other than its regions is refused, not padded with the first or
-    /// cut short. Turned red by a list that leaves a region the first's shape.
-    #[test]
-    #[should_panic(expected = "the build's shapes number other than its regions")]
-    fn a_list_short_of_its_regions_is_refused() {
-        let _: [_; 3] = listed_shapes(dialling(1), &[Some(dialling(2)), None]);
-    }
-
-    /// See [`a_list_short_of_its_regions_is_refused`]: a shape past the last region is refused.
-    #[test]
-    #[should_panic(expected = "the build's shapes number other than its regions")]
-    fn a_list_past_its_regions_is_refused() {
-        let _: [_; 2] = listed_shapes(dialling(1), &[Some(dialling(2)), Some(dialling(3))]);
-    }
 }
 
 /// The shape of a session that listens on one stream endpoint and, where `dials`, dials as well,
@@ -3781,123 +3694,218 @@ const fn other_group_shape(
     Some(group_shape(limits, other, policy))
 }
 
-/// The shapes of every session this build opens on the cooperative engine under `limits` and
-/// `policy`, in the order an open asks their regions: the dial role's; where the build scouts, the
-/// dial role's whose walk looks its node up (`looked_up_shape`); with `peer`, a peer that
-/// dials several endpoints each a peer of its own where its region dials several
-/// ([`DIALLED_PEER_SHAPES`]), a stream listener that dials and one that does
-/// not; with `udp-listen`, the same two on `udp/`; with
-/// `multicast-transport`, a group's member, and last one whose config selects the other
-/// `multicast-declarations` ([`OTHER_GROUP_SHAPES`]). A client build opens the dial role's alone, and the
-/// one that looks up where it scouts.
-#[cfg(all(any(wz_preset_regions, test), not(feature = "peer")))]
-const fn preset_shapes(
-    limits: &SessionLimits,
-    policy: &SessionPolicy,
-) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>; 1 + LOOKED_UP_SHAPES]
-{
-    listed_shapes(
-        dial_role_shape(limits, policy),
-        &[looked_up_shape(limits, policy)],
-    )
-}
-/// See the shapes of a client build.
-#[cfg(all(
-    any(wz_preset_regions, test),
-    feature = "peer",
-    not(feature = "udp-listen"),
-    not(feature = "multicast-transport")
-))]
-const fn preset_shapes(
-    limits: &SessionLimits,
-    policy: &SessionPolicy,
-) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>;
-       3 + LOOKED_UP_SHAPES + DIALLED_PEER_SHAPES] {
-    listed_shapes(
-        dial_role_shape(limits, policy),
-        &[
-            looked_up_shape(limits, policy),
-            dialled_peer_shape(limits, policy),
-            Some(listener_shape(limits, true, policy)),
-            Some(listener_shape(limits, false, policy)),
-        ],
-    )
-}
-/// See the shapes of a client build.
-#[cfg(all(
-    any(wz_preset_regions, test),
-    feature = "udp-listen",
-    not(feature = "multicast-transport")
-))]
-const fn preset_shapes(
-    limits: &SessionLimits,
-    policy: &SessionPolicy,
-) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>;
-       5 + LOOKED_UP_SHAPES + DIALLED_PEER_SHAPES] {
-    listed_shapes(
-        dial_role_shape(limits, policy),
-        &[
-            looked_up_shape(limits, policy),
-            dialled_peer_shape(limits, policy),
-            Some(listener_shape(limits, true, policy)),
-            Some(listener_shape(limits, false, policy)),
-            Some(udp_listener_shape(limits, true, policy)),
-            Some(udp_listener_shape(limits, false, policy)),
-        ],
-    )
-}
-/// See the shapes of a client build.
-#[cfg(all(
-    any(wz_preset_regions, test),
-    not(feature = "udp-listen"),
-    feature = "multicast-transport"
-))]
-const fn preset_shapes(
-    limits: &SessionLimits,
-    policy: &SessionPolicy,
-) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>;
-       4 + LOOKED_UP_SHAPES + DIALLED_PEER_SHAPES + OTHER_GROUP_SHAPES] {
-    listed_shapes(
-        dial_role_shape(limits, policy),
-        &[
-            looked_up_shape(limits, policy),
-            dialled_peer_shape(limits, policy),
-            Some(listener_shape(limits, true, policy)),
-            Some(listener_shape(limits, false, policy)),
-            Some(group_shape(limits, group_declarations(policy), policy)),
-            other_group_shape(limits, policy),
-        ],
-    )
-}
-/// See the shapes of a client build.
-#[cfg(all(
-    any(wz_preset_regions, test),
-    feature = "udp-listen",
-    feature = "multicast-transport"
-))]
-const fn preset_shapes(
-    limits: &SessionLimits,
-    policy: &SessionPolicy,
-) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>;
-       6 + LOOKED_UP_SHAPES + DIALLED_PEER_SHAPES + OTHER_GROUP_SHAPES] {
-    listed_shapes(
-        dial_role_shape(limits, policy),
-        &[
-            looked_up_shape(limits, policy),
-            dialled_peer_shape(limits, policy),
-            Some(listener_shape(limits, true, policy)),
-            Some(listener_shape(limits, false, policy)),
-            Some(udp_listener_shape(limits, true, policy)),
-            Some(udp_listener_shape(limits, false, policy)),
-            Some(group_shape(limits, group_declarations(policy), policy)),
-            other_group_shape(limits, policy),
-        ],
-    )
+/// The kinds of session the build may lay a region out for, each a shape an open makes its config
+/// in (`place_session`), in the order the build lays their regions out ([`REGION_KINDS`]): the
+/// dial role's, a client's and a peer's that listens on nothing and joins no group; the dial role's
+/// whose walk looks its node up; a peer that dials several endpoints, each a peer of its own; a
+/// stream listener that dials and one that does not; the same two on `udp/`; a group's member, and
+/// one whose config selects the other `multicast-declarations`. Which of them the build holds is
+/// its features' ([`kind_shape`]); an open names its kind ([`region_kind`]) and so the place of
+/// its region, which no open searches for.
+#[cfg(any(wz_preset_regions, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RegionKind {
+    /// The dial role's ([`dial_role_shape`]).
+    DialRole,
+    /// The dial role's whose walk looks its node up ([`looked_up_shape`]).
+    LookedUp,
+    /// A peer's that listens on nothing and dials several endpoints, each a peer of its own
+    /// (`dialled_peer_shape`).
+    DialledPeer,
+    /// One that listens on a stream endpoint and dials (`listener_shape`).
+    DiallingListener,
+    /// One that listens on a stream endpoint and dials nothing.
+    Listener,
+    /// One that listens on a `udp/` endpoint and dials (`udp_listener_shape`).
+    DiallingUdpListener,
+    /// One that listens on a `udp/` endpoint and dials nothing.
+    UdpListener,
+    /// A group's member that tells its group as the opening policy does (`group_shape`).
+    Group,
+    /// A group's member whose config selects the other `multicast-declarations`
+    /// (`other_group_shape`).
+    OtherGroup,
 }
 
-/// How many shapes of session the build opens ([`preset_shapes`]).
+/// Every kind of session, in the order of the build's regions; each at the place its value
+/// names, which an open reads its kind's place by ([`KIND_PLACES`]).
 #[cfg(any(wz_preset_regions, test))]
-const BUILD_SHAPES: usize = preset_shapes(&opening_limits(), &opening_policy()).len();
+const REGION_KINDS: [RegionKind; 9] = [
+    RegionKind::DialRole,
+    RegionKind::LookedUp,
+    RegionKind::DialledPeer,
+    RegionKind::DiallingListener,
+    RegionKind::Listener,
+    RegionKind::DiallingUdpListener,
+    RegionKind::UdpListener,
+    RegionKind::Group,
+    RegionKind::OtherGroup,
+];
+
+// A kind's value is its place in the list, which an open reads its place by.
+#[cfg(any(wz_preset_regions, test))]
+const _: () = {
+    let mut at: usize = 0;
+    while let Some((_, [kind, ..])) = REGION_KINDS.split_at_checked(at) {
+        assert!(*kind as usize == at, "a kind of session out of its place");
+        at = at.saturating_add(1);
+    }
+};
+
+/// The shape of a session of `kind` under `limits` and `policy`; `None` where the build holds no
+/// such kind of session, the kind's feature off or its shape another kind's.
+#[cfg(any(wz_preset_regions, test))]
+const fn kind_shape(
+    kind: RegionKind,
+    limits: &SessionLimits,
+    policy: &SessionPolicy,
+) -> Option<Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>> {
+    match kind {
+        RegionKind::DialRole => Some(dial_role_shape(limits, policy)),
+        RegionKind::LookedUp => looked_up_shape(limits, policy),
+        #[cfg(feature = "peer")]
+        RegionKind::DialledPeer => dialled_peer_shape(limits, policy),
+        #[cfg(feature = "peer")]
+        RegionKind::DiallingListener => Some(listener_shape(limits, true, policy)),
+        #[cfg(feature = "peer")]
+        RegionKind::Listener => Some(listener_shape(limits, false, policy)),
+        #[cfg(not(feature = "peer"))]
+        RegionKind::DialledPeer | RegionKind::DiallingListener | RegionKind::Listener => None,
+        #[cfg(feature = "udp-listen")]
+        RegionKind::DiallingUdpListener => Some(udp_listener_shape(limits, true, policy)),
+        #[cfg(feature = "udp-listen")]
+        RegionKind::UdpListener => Some(udp_listener_shape(limits, false, policy)),
+        #[cfg(not(feature = "udp-listen"))]
+        RegionKind::DiallingUdpListener | RegionKind::UdpListener => None,
+        #[cfg(feature = "multicast-transport")]
+        RegionKind::Group => Some(group_shape(limits, group_declarations(policy), policy)),
+        #[cfg(feature = "multicast-transport")]
+        RegionKind::OtherGroup => other_group_shape(limits, policy),
+        #[cfg(not(feature = "multicast-transport"))]
+        RegionKind::Group | RegionKind::OtherGroup => None,
+    }
+}
+
+/// The place of each kind's region among the build's shapes, in the order of [`REGION_KINDS`]:
+/// the kinds the build holds before it; `None` for a kind it holds none of.
+#[cfg(any(wz_preset_regions, test))]
+const KIND_PLACES: [Option<usize>; REGION_KINDS.len()] = {
+    let (limits, policy) = (opening_limits(), opening_policy());
+    let mut places = [None; REGION_KINDS.len()];
+    let mut held: usize = 0;
+    let mut at: usize = 0;
+    while let (Some((_, [kind, ..])), Some((_, [place, ..]))) = (
+        REGION_KINDS.split_at_checked(at),
+        places.split_at_mut_checked(at),
+    ) {
+        if kind_shape(*kind, &limits, &policy).is_some() {
+            *place = Some(held);
+            held = held.saturating_add(1);
+        }
+        at = at.saturating_add(1);
+    }
+    places
+};
+
+/// How many shapes of session the build opens: the kinds it holds ([`KIND_PLACES`]).
+#[cfg(any(wz_preset_regions, test))]
+const BUILD_SHAPES: usize = {
+    let mut held: usize = 0;
+    let mut at: usize = 0;
+    while let Some((_, [place, ..])) = KIND_PLACES.split_at_checked(at) {
+        if place.is_some() {
+            held = held.saturating_add(1);
+        }
+        at = at.saturating_add(1);
+    }
+    held
+};
+
+/// The shapes of every session this build opens on the cooperative engine under `limits` and
+/// `policy`, each kind's it holds at the kind's place ([`KIND_PLACES`]). A client build opens the
+/// dial role's alone, and the one that looks up where it scouts.
+#[cfg(any(wz_preset_regions, test))]
+const fn preset_shapes(
+    limits: &SessionLimits,
+    policy: &SessionPolicy,
+) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>; BUILD_SHAPES] {
+    let mut shapes = [Err(wz_capi_coop::arena::ArenaRefused::TooLarge); BUILD_SHAPES];
+    let mut at: usize = 0;
+    while let (Some((_, [kind, ..])), Some((_, [place, ..]))) = (
+        REGION_KINDS.split_at_checked(at),
+        KIND_PLACES.split_at_checked(at),
+    ) {
+        if let (Some(shape), Some(place)) = (kind_shape(*kind, limits, policy), *place) {
+            if let Some((_, [slot, ..])) = shapes.split_at_mut_checked(place) {
+                *slot = shape;
+            }
+        }
+        at = at.saturating_add(1);
+    }
+    shapes
+}
+
+/// The kind of session an open makes its config in (`place_session`), as the build's shapes are
+/// made: a group's member where it joins the group its listen key names, telling it as the opening
+/// policy does or as the other value of `multicast-declarations` does; a listener, on `udp/` or a
+/// stream, dialling or not; a peer that dials several endpoints each a peer of its own, where the
+/// build holds their shape; else the dial role's, looking its node up or not.
+#[cfg(wz_preset_regions)]
+fn region_kind(
+    joins_a_group: bool,
+    listens: usize,
+    udp_listens: usize,
+    dials: usize,
+    dial_set: wz_capi_coop::DialSet,
+    looks_up: bool,
+    policy: &SessionPolicy,
+) -> RegionKind {
+    #[cfg(feature = "multicast-transport")]
+    if joins_a_group {
+        return if group_declarations(policy) == group_declarations(&opening_policy()) {
+            RegionKind::Group
+        } else {
+            RegionKind::OtherGroup
+        };
+    }
+    #[cfg(not(feature = "multicast-transport"))]
+    let _ = (joins_a_group, policy);
+    if listens > 0 {
+        return match (udp_listens > 0, dials > 0) {
+            (false, true) => RegionKind::DiallingListener,
+            (false, false) => RegionKind::Listener,
+            (true, true) => RegionKind::DiallingUdpListener,
+            (true, false) => RegionKind::UdpListener,
+        };
+    }
+    #[cfg(feature = "peer")]
+    if DIALLED_PEER_SHAPES > 0 && dials > 1 && dial_set == wz_capi_coop::DialSet::Every {
+        return RegionKind::DialledPeer;
+    }
+    #[cfg(not(feature = "peer"))]
+    let _ = dial_set;
+    if looks_up {
+        RegionKind::LookedUp
+    } else {
+        RegionKind::DialRole
+    }
+}
+
+/// The place among the build's regions of the region a session of `kind` under `policy` opens
+/// by: the kind's place among the build's shapes ([`KIND_PLACES`]) in the layout of the policy's
+/// `held-publish-drop` (`preset_layouts`). A kind or a value the build lays no region out for
+/// names the place past them, where the open is refused as of a shape the build does not hold.
+#[cfg(wz_preset_regions)]
+fn region_place(kind: RegionKind, policy: &SessionPolicy) -> usize {
+    const LAID_UNDER: wz_session_core::policy::HeldPublishDrop =
+        opening_policy().held_publish_drop();
+    let layout =
+        wz_capi_coop::arena::held_publish_drop_layout(policy.held_publish_drop(), LAID_UNDER);
+    match (KIND_PLACES.get(kind as usize).copied().flatten(), layout) {
+        (Some(place), Some(layout)) => layout.saturating_mul(BUILD_SHAPES).saturating_add(place),
+        _ => usize::MAX,
+    }
+}
 
 /// How many layouts of each shape the build's regions hold: one for each value of
 /// `held-publish-drop`, the one policy a session's shape reads, the build allows, where a config
@@ -4280,10 +4288,11 @@ pub(crate) const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory =
 
 /// Where the rows of an open over `regions` come from in a build whose config states no limit:
 /// the region of its shape, a policy it may select among the regions' layouts (`preset_layouts`),
-/// and its image carries no walk of the rows.
+/// and its image carries no walk of the rows. The place of the region is each open's, named where
+/// it makes its config (`region_place`).
 #[cfg(wz_preset_regions)]
 const fn preset_plan(regions: &'static PresetRegions) -> wz_capi_coop::arena::PlanFrom<OpenBy> {
-    wz_capi_coop::arena::PlanFrom::Regions(regions)
+    wz_capi_coop::arena::PlanFrom::Regions { regions, at: 0 }
 }
 
 /// Where the rows of every open come from in a build whose config may state a limit: its config,
@@ -4305,7 +4314,7 @@ mod preset_open_tests {
     /// limit.
     #[cfg(wz_preset_regions)]
     fn opens_by(plan: PlanFrom<OpenBy>, laid: &super::PresetRegions) -> bool {
-        matches!(plan, PlanFrom::Regions(regions) if core::ptr::eq(regions, laid))
+        matches!(plan, PlanFrom::Regions { regions, .. } if core::ptr::eq(regions, laid))
     }
 
     /// Whether `plan` is the build's where its config may state a limit: the config's rows, after
@@ -4581,9 +4590,9 @@ mod preset_region_tests {
     }
 
     /// No two shapes of the build are one, and the first is the dial role's, a client's and a
-    /// peer's that listens on nothing: an open asks the regions in order and takes the first that
-    /// admits its config, so a shape listed twice would leave a region no open takes. Turned red by
-    /// a shape listed twice or the dial role's moved after a listener's.
+    /// peer's that listens on nothing: each kind of session names its own region, so a shape
+    /// listed twice would lay one region out twice. Turned red by a shape listed twice or the dial
+    /// role's moved after a listener's.
     #[test]
     fn the_builds_shapes_are_each_their_own_and_the_dial_roles_comes_first() {
         let shapes = preset_shapes(&opening_limits(), &opening_policy());
@@ -4684,8 +4693,10 @@ mod preset_region_tests {
         let listener = listener_shape(&limits, false, &opening_policy())
             .expect("the build's limits admit a listener");
         let regions: &wz_capi_coop::arena::OpenRegions = &PRESET;
+        let at = super::KIND_PLACES[super::RegionKind::Listener as usize]
+            .expect("a peer build holds a listener's region");
         let region = regions
-            .region_of(listener, &limits)
+            .region_at(at, listener, &limits)
             .expect("the build lays its listener out");
         assert_eq!(
             *region.shape(),
@@ -4815,14 +4826,153 @@ mod preset_region_tests {
         let opened = engine_ref(handle.expect("an open session has its handle")).arena_bytes();
         let listener = listener_shape(&limits, false, &opening_policy())
             .expect("the build's limits admit a listener");
-        let laid = regions
-            .region_of(listener, &limits)
-            .ok()
+        let laid = super::KIND_PLACES[super::RegionKind::Listener as usize]
+            .and_then(|at| regions.region_at(at, listener, &limits).ok())
             .and_then(|region| region.reserved_bytes())
             .unwrap_or(usize::MAX);
         std::println!("arena-region: a listener's open reserved {opened}, its region {laid}");
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+}
+
+#[cfg(all(test, wz_preset_regions))]
+mod region_kind_tests {
+    use super::{
+        dial_role_shape, kind_shape, opening_limits, opening_policy, region_kind, region_place,
+        RegionKind, PRESET, PRESET_LAYOUTS, REGION_KINDS,
+    };
+    use wz_capi_coop::DialSet;
+    use wz_session_core::policy::HeldPublishDrop;
+    use wz_session_core::policy_binding::PolicyValue;
+
+    /// The kind of session an open makes its config in: a group's member where it joins a group, a
+    /// listener on `udp/` or a stream, dialling or not, before what it dials; a peer that dials
+    /// several endpoints each a peer of its own where the build holds that shape; else the dial
+    /// role's, looking its node up or not. Turned red by a kind read off another fact of the open,
+    /// or by a listener or a group read as a dialler.
+    #[test]
+    fn an_open_names_the_kind_its_config_is_made_in() {
+        let policy = opening_policy();
+        let kind = |group, listens, udp, dials, set, looks| {
+            region_kind(group, listens, udp, dials, set, looks, &policy)
+        };
+        assert_eq!(
+            kind(false, 0, 0, 1, DialSet::FirstAnswering, false),
+            RegionKind::DialRole
+        );
+        assert_eq!(
+            kind(false, 0, 0, 0, DialSet::FirstAnswering, true),
+            RegionKind::LookedUp
+        );
+        assert_eq!(
+            kind(false, 1, 0, 0, DialSet::FirstAnswering, false),
+            RegionKind::Listener
+        );
+        assert_eq!(
+            kind(false, 1, 0, 1, DialSet::Every, false),
+            RegionKind::DiallingListener,
+            "a listener that dials is a listener"
+        );
+        assert_eq!(
+            kind(false, 1, 1, 0, DialSet::FirstAnswering, false),
+            RegionKind::UdpListener
+        );
+        assert_eq!(
+            kind(false, 1, 1, 1, DialSet::FirstAnswering, false),
+            RegionKind::DiallingUdpListener
+        );
+        assert_eq!(
+            kind(false, 0, 0, 1, DialSet::Every, false),
+            RegionKind::DialRole,
+            "one endpoint dialled is the dial role's"
+        );
+        assert_eq!(
+            kind(false, 0, 0, 3, DialSet::FirstAnswering, false),
+            RegionKind::DialRole,
+            "alternatives are the dial role's"
+        );
+        #[cfg(feature = "peer")]
+        assert_eq!(
+            kind(false, 0, 0, 3, DialSet::Every, false),
+            if super::DIALLED_PEER_SHAPES > 0 {
+                RegionKind::DialledPeer
+            } else {
+                RegionKind::DialRole
+            }
+        );
+        #[cfg(feature = "multicast-transport")]
+        assert_eq!(
+            kind(true, 0, 0, 0, DialSet::FirstAnswering, false),
+            RegionKind::Group,
+            "a member of the group under the opening policy"
+        );
+    }
+
+    /// Each kind of session the build holds names the region laid out for its shape, and one it
+    /// holds none of names the place past the build's regions, where the open is refused. Turned
+    /// red by a kind whose place is another kind's, or by a kind the build lacks that names a
+    /// region.
+    #[test]
+    fn each_kind_names_the_region_of_its_shape() {
+        let (limits, policy) = (opening_limits(), opening_policy());
+        let regions: &wz_capi_coop::arena::OpenRegions = &PRESET;
+        let mut held = 0;
+        for kind in REGION_KINDS {
+            let at = region_place(kind, &policy);
+            match kind_shape(kind, &limits, &policy) {
+                Some(shape) => {
+                    held += 1;
+                    let region = regions
+                        .regions()
+                        .get(at)
+                        .and_then(|region| region.as_ref().ok())
+                        .unwrap_or_else(|| panic!("{kind:?}: no region at {at}"));
+                    assert_eq!(Ok(*region.shape()), shape, "{kind:?}");
+                }
+                None => assert!(
+                    at >= regions.regions().len(),
+                    "{kind:?}: the build holds none, yet it names {at}"
+                ),
+            }
+        }
+        assert!(held > 0, "CONTROL: the build holds the dial role's");
+    }
+
+    /// A session under each value of `held-publish-drop` the build allows names the region of its
+    /// kind laid out under that value, or, where the build lays out the opening policy's layout
+    /// alone and the value moves the shape, the place past its regions; a value the build does
+    /// not allow is never selected. Turned red by a layout read in another order than the build
+    /// lays its regions out in (`held_publish_drop_layout`).
+    #[test]
+    fn each_held_publish_drop_names_the_region_laid_out_under_it() {
+        let limits = opening_limits();
+        let regions: &wz_capi_coop::arena::OpenRegions = &PRESET;
+        let laid = dial_role_shape(&limits, &opening_policy()).expect("the dial role's shape");
+        let mut named = 0;
+        for value in <HeldPublishDrop as PolicyValue>::ALL {
+            let mut policy = opening_policy();
+            if policy.select_held_publish_drop(*value).is_err() {
+                continue;
+            }
+            let at = region_place(RegionKind::DialRole, &policy);
+            let moved = laid.under_held_publish_drop(*value);
+            match regions.regions().get(at) {
+                Some(region) => {
+                    named += 1;
+                    let region = region.as_ref().expect("the region lays out");
+                    assert_eq!(*region.shape(), moved, "{value:?}");
+                }
+                None => assert!(
+                    PRESET_LAYOUTS == 1 && moved != laid,
+                    "{value:?}: no region named, yet the build lays one out for it"
+                ),
+            }
+        }
+        assert!(
+            named > 0,
+            "CONTROL: the opening policy's value names its region"
+        );
     }
 }
 
@@ -5139,6 +5289,24 @@ unsafe fn place_session(
     };
     #[cfg(not(feature = "app-transport"))]
     let storage = PRESET_OPEN.over_host();
+    // The region the build laid out for the session's kind, named here, where its config is made,
+    // and asked by the open whether it admits the config: no region is searched for.
+    #[cfg(wz_preset_regions)]
+    let storage = wz_capi_coop::arena::OpenStorage {
+        memory: storage.memory,
+        plan: storage.plan.at(region_place(
+            region_kind(
+                joins_a_group,
+                unicast_listens,
+                listen_list.udp,
+                unicast_dials,
+                dial_set,
+                request.dial_from.looks_up(),
+                &policy,
+            ),
+            &policy,
+        )),
+    };
     // A config that names a region of the program's memory has the arena reserved there in place
     // of the build's memory, the region taken for this open until it ends (`crate::session_region`):
     // one held by another open or a session refuses this one before anything is bound or dialled,
@@ -5693,7 +5861,7 @@ fn session_links(stage: LinkStage<'_>) -> Result<PicoLinks, ZResult> {
     // once into the links the open answers: no chain of their values lies in this frame.
     #[cfg(feature = "app-transport")]
     let app_links = {
-        let open_bound = app_open_bound(program_time)?;
+        let clock = app_clock(program_time)?;
         let mut place = core::mem::MaybeUninit::<AppLinks>::uninit();
         // SAFETY: the place is an `AppLinks`'s, aligned for it, and read once made.
         unsafe {
@@ -5703,7 +5871,7 @@ fn session_links(stage: LinkStage<'_>) -> Result<PicoLinks, ZResult> {
                 wz_capi_coop::app_link::AppMaking {
                     rx_capacity: limits.pico_unicast_batch_bytes(),
                     owner_waits: true,
-                    open_bound,
+                    clock,
                 },
             );
             place.assume_init()
@@ -5713,7 +5881,7 @@ fn session_links(stage: LinkStage<'_>) -> Result<PicoLinks, ZResult> {
     // each link opened over the one its endpoint states.
     #[cfg(all(feature = "app-transport", feature = "link-settings"))]
     if both_stacks {
-        return Ok(PicoLinks::both::<wz_capi_coop::LinkCount>(links, app_links));
+        return Ok(PicoLinks::both(links, app_links));
     }
     #[cfg(feature = "app-transport")]
     {
@@ -5784,6 +5952,10 @@ pub(crate) fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
         | OpenError::NoTask(_)
         | OpenError::NoEngineRow
         | OpenError::HeapRefused => crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
+        // The host made none of what the session's waits are made of: a refusal of the system's
+        // that is no task's and no memory's.
+        #[cfg(windows)]
+        OpenError::NoWait { .. } => crate::result::Z_ERR_SYSTEM_GENERIC,
         // A peer told to fail on a connect locator it did not reach, which opened something else.
         OpenError::PartialConnectivity => crate::result::Z_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY,
         // No address of the node's heads a derived zid: its listener names none (a wildcard, a
@@ -6076,6 +6248,17 @@ mod coop_open_refusal_tests {
         assert_eq!(
             coop_open_refusal(&OpenError::PartialConnectivity),
             crate::result::Z_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY
+        );
+    }
+
+    /// Waits the host made none of answer a refusal of the system's. Turned red by the refusal
+    /// left to the arm of every other one, a failed transport.
+    #[cfg(windows)]
+    #[test]
+    fn waits_the_host_made_none_of_are_a_refusal_of_the_system() {
+        assert_eq!(
+            coop_open_refusal(&OpenError::NoWait { code: 1450 }),
+            crate::result::Z_ERR_SYSTEM_GENERIC
         );
     }
 
@@ -6377,9 +6560,10 @@ pub unsafe extern "C" fn zp_start_read_task(
 /// opened on the calling thread as its open would have opened them, or handed on to its read
 /// task's first run under `link-activation` `at-first-run`, and then its read task started where
 /// the open's options asked for it. `Z_OK`; `Z_ERR_NULL` for no session; `Z_EINVAL` for one not
-/// prepared or started already, which changes nothing; `Z_ERR_SESSION_CLOSED` for a closed one;
-/// for links refused, the code `z_open` answers them with, the session closed; for a read task
-/// that did not start, `zp_start_read_task`'s code, the links open.
+/// prepared or started already, which changes nothing; `Z_ERR_SESSION_CLOSED` for a closed one,
+/// or one whose close began before the start took it; for links refused, the code `z_open`
+/// answers them with, the session closed; for a read task that did not start,
+/// `zp_start_read_task`'s code, the links open.
 ///
 /// # Safety
 /// `zs` is null or a loaned session of this library.

@@ -218,7 +218,7 @@ pub struct z_view_slice_t {
     pub(crate) _pad: [usize; 2],
 }
 
-/// Owned slice (32 B): our handle → a heap `SliceState`. Its loan derives a
+/// Owned slice (32 B): our handle → a heap `HeldRun`. Its loan derives a
 /// `z_loaned_slice_t` from the state's cached self-view.
 #[repr(C)]
 pub struct z_owned_slice_t {
@@ -370,7 +370,7 @@ pub struct z_view_string_t {
     pub(crate) _pad: [usize; 2],
 }
 
-/// Owned string (32 B): our handle → a heap `StringState`. Its loan derives a
+/// Owned string (32 B): our handle → a heap `HeldRun`. Its loan derives a
 /// `z_loaned_string_t` from the state's cached self-view.
 #[repr(C)]
 pub struct z_owned_string_t {

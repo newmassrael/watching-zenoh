@@ -391,14 +391,7 @@ impl<N: CountKind> LinkShape<N> {
             tx: self.tx,
             datagram_rx: self.datagram_rx,
             lent: Default::default(),
-            place: LinkPlace {
-                owner_waits: self.place.owner_waits,
-                cells: Default::default(),
-                #[cfg(feature = "link-interfaces")]
-                interfaces: self.place.interfaces,
-                #[cfg(feature = "handshake-sieve")]
-                reads_through: self.place.reads_through,
-            },
+            place: self.place.counted_by(),
             #[cfg(feature = "dial-in-flight")]
             dials_in_flight: self.dials_in_flight,
             #[cfg(feature = "dial-address-reader")]
@@ -411,19 +404,19 @@ impl<N: CountKind> LinkShape<N> {
 /// part of the stack's shape a link still needs once its buffers are claimed, so a dial whose
 /// stream is still being made holds this and not the whole shape (`PendingStream`).
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-struct LinkPlace<N: CountKind> {
-    owner_waits: bool,
+pub(crate) struct LinkPlace<N: CountKind> {
+    pub(crate) owner_waits: bool,
     /// Where every link is placed ([`SessionLinks::lend_cells`]): in a cell of the session's
     /// table when it lent the stack one, and none on the heap; on the heap otherwise.
-    cells: N::Cells,
+    pub(crate) cells: N::Cells,
     /// The most every link keeps of the interfaces its stack names
     /// ([`SessionLinks::hold_interfaces_to`]).
     #[cfg(feature = "link-interfaces")]
-    interfaces: wz_session_core::link::InterfaceBounds,
+    pub(crate) interfaces: wz_session_core::link::InterfaceBounds,
     /// Whether every stream link reads a handshake message longer than its buffer through
     /// ([`SessionLinks::read_handshakes_through`]).
     #[cfg(feature = "handshake-sieve")]
-    reads_through: bool,
+    pub(crate) reads_through: bool,
 }
 
 // Not derived, as `LinkShape`'s are not.
@@ -453,6 +446,19 @@ impl<N: CountKind> Default for LinkPlace<N> {
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 impl<N: CountKind> LinkPlace<N> {
+    /// The same place for sessions that count a link's handles as `M` does, with no cell lent yet
+    /// ([`LinkShape::counted_by`]).
+    pub(crate) fn counted_by<M: CountKind>(self) -> LinkPlace<M> {
+        LinkPlace {
+            owner_waits: self.owner_waits,
+            cells: Default::default(),
+            #[cfg(feature = "link-interfaces")]
+            interfaces: self.interfaces,
+            #[cfg(feature = "handshake-sieve")]
+            reads_through: self.reads_through,
+        }
+    }
+
     /// The stream link over the connected `socket` (a `tcp/` link over a plain stream, a `tls/`
     /// one over a secure channel), over the buffers `rx` and `tx`, as the stack's one type:
     /// refused when the build's rows do not name both its ends, written where it lies, in a
@@ -461,7 +467,7 @@ impl<N: CountKind> LinkPlace<N> {
     /// stack carries, out of line: a dial, a dial made later and a port's accept each open one. The
     /// socket is held in the place `P` of the stack that opens the link.
     #[inline(never)]
-    fn stream<P: PlacedSockets, X: HeldKind>(
+    pub(crate) fn stream<P: PlacedSockets, X: HeldKind>(
         &self,
         socket: ErasedSocket<P, N::Flag, StreamSide>,
         rx: RxOf<N>,
@@ -505,18 +511,7 @@ impl<N: CountKind> LinkPlace<N> {
     {
         #[cfg(feature = "udp-listen")]
         let socket = LinkSocket::<U, N::Shared, N::Ports>::Own(socket);
-        let fits = datagram_ends_fit(&socket, peer);
-        crate::ip_link::open_link::<N, P, X>(heap_link(&self.cells, fits)?, |place| {
-            LinkBody::datagram_in(place, |flow| {
-                let flow = DatagramFlow::with_peer_in(flow, socket, peer, rx, tx);
-                if self.owner_waits {
-                    flow.wait_by_owner();
-                }
-                #[cfg(feature = "link-interfaces")]
-                flow.hold_interfaces_to(self.interfaces);
-                flow
-            })
-        })
+        self.datagram(socket, peer, rx, tx)
     }
 
     /// [`Self::udp`] for the link of the peer `peer` a `udp/` port told apart, over its share
@@ -536,10 +531,28 @@ impl<N: CountKind> LinkPlace<N> {
         X: HeldKind,
     {
         let share = LinkSocket::<U, N::Shared, N::Ports>::Port(share);
-        let fits = datagram_ends_fit(&share, Some(peer));
+        self.datagram(share, Some(peer), rx, tx)
+    }
+
+    /// The datagram link over `socket`, held as the type it is, over the buffers `rx` and `tx`:
+    /// refused, written and waited on as [`Self::stream`] opens a stream's.
+    pub(crate) fn datagram<S, P, X>(
+        &self,
+        socket: S,
+        peer: Option<SocketAddr>,
+        rx: RxOf<N>,
+        tx: TxOf<N>,
+    ) -> IpOpened<N, P, X>
+    where
+        S: DatagramSocket + 'static,
+        N::Flag: HoldsSocket<S>,
+        P: PlacedSockets,
+        X: HeldKind,
+    {
+        let fits = datagram_ends_fit(&socket, peer);
         crate::ip_link::open_link::<N, P, X>(heap_link(&self.cells, fits)?, |place| {
             LinkBody::datagram_in(place, |flow| {
-                let flow = DatagramFlow::with_peer_in(flow, share, Some(peer), rx, tx);
+                let flow = DatagramFlow::with_peer_in(flow, socket, peer, rx, tx);
                 if self.owner_waits {
                     flow.wait_by_owner();
                 }

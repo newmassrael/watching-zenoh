@@ -47,73 +47,13 @@ use core::sync::atomic::Ordering;
 #[cfg(target_has_atomic = "8")]
 use core::sync::atomic::{AtomicBool, AtomicUsize};
 
-use crate::bounded::ZeroEmpty;
-use crate::runtime_cell::{FlagCell, WordCell};
-
-/// The flag that says a cell of a [`LentByteCells`] table is lent, and the form of the counts of
-/// a [`CountedByteCells`] one, as the table's holders need: `Cell<bool>` where one task claims
-/// and releases, `AtomicBool` where a release may come from any thread while a claim is made, so
-/// a cell is taken in one step and given back after every write to it. Its all-zero byte is
-/// `false` ([`ZeroEmpty`]), so a table laid over zeroed memory has every cell free.
-pub trait CellFlag: FlagCell + ZeroEmpty + 'static {
-    /// The count of the holders of a buffer of a [`CountedByteCells`] table of this form: a cell
-    /// where one task holds and lets go, an atomic where the last holder may let go on any thread.
-    type Count: CountCell;
-
-    /// A word of this form, written through a shared reference: a cell where one task reaches
-    /// it, an atomic where any thread may.
-    type Word: WordCell;
-
-    /// Take the flag when it is free: `true` when this call took it, `false` when it was taken.
-    fn take(&self) -> bool;
-}
-
-impl CellFlag for Cell<bool> {
-    type Count = Cell<usize>;
-    type Word = Cell<u64>;
-
-    #[inline]
-    fn take(&self) -> bool {
-        if self.get() {
-            return false;
-        }
-        self.set(true);
-        true
-    }
-}
-
-/// A flag the last holder of what lies behind it may give back on any thread: [`CellFlag::take`]
-/// and [`CellFlag::Count`] take and count in one atomic step each, ordered as the core's are.
-///
-/// # Safety
-/// The flag's and its count's steps are atomic read-modify-writes of the orders [`CellFlag`] and
-/// [`CountCell`] state, so threads that take and give back through them never hold one cell
-/// together.
-pub unsafe trait AtomicFlag: CellFlag {}
-
-// SAFETY: the core's atomics, taken by a compare-and-swap and counted by fetch-adds.
-#[cfg(target_has_atomic = "8")]
-unsafe impl AtomicFlag for AtomicBool {}
+pub use crate::runtime_cell::{AtomicFlag, CellFlag};
 
 // The model checker's atomics, which a runtime's tests bind where its build binds the core's.
 #[cfg(all(feature = "model", any(unix, windows)))]
 mod modelled {
-    use super::{AtomicFlag, CellFlag, CountCell, Ordering};
-    use wz_host_sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
-
-    impl CellFlag for AtomicBool {
-        type Count = AtomicUsize;
-        type Word = AtomicU64;
-
-        fn take(&self) -> bool {
-            self.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-                .is_ok()
-        }
-    }
-
-    // SAFETY: the core's atomics in a wrapper of their layout, whose steps are the core's or, on a
-    // thread of a model's run, made one thread at a time under the orders they name.
-    unsafe impl AtomicFlag for AtomicBool {}
+    use super::{CountCell, Ordering};
+    use wz_host_sync::atomic::AtomicUsize;
 
     impl CountCell for AtomicUsize {
         const ATOMIC: bool = true;
@@ -134,18 +74,6 @@ mod modelled {
         fn sub(&self) -> usize {
             self.fetch_sub(1, Ordering::Release)
         }
-    }
-}
-
-#[cfg(target_has_atomic = "8")]
-impl CellFlag for AtomicBool {
-    type Count = AtomicUsize;
-    type Word = crate::runtime_cell::AtomicWord;
-
-    #[inline]
-    fn take(&self) -> bool {
-        self.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_ok()
     }
 }
 

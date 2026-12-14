@@ -18,7 +18,7 @@ use core::ffi::{c_char, c_void};
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, DatagramFacts, LinkHandle, ProgramEvent, ProgramOpen, ProgramSend,
 };
-use wz_session_core::app_transport::{AppPort, AppTransport, LockedCall, TableLock};
+use wz_session_core::app_transport::{AppPort, AppTransport, LockedCall, TableCall, TableLock};
 
 /// The program's `open(context, link, kind, locator)`; `locator` is NUL-terminated and valid for
 /// the call.
@@ -188,8 +188,8 @@ impl Drop for ProgramCalls {
 struct PortLock(wz_platform::sync::Lock<AppLinkTable>);
 
 impl TableLock for PortLock {
-    fn lock_with(&self, f: &mut dyn FnMut(&mut AppLinkTable) -> LockedCall) -> LockedCall {
-        self.0.with(f)
+    fn lock_with(&self, call: &mut dyn TableCall) -> LockedCall {
+        self.0.with(|table| call.run(table))
     }
 }
 

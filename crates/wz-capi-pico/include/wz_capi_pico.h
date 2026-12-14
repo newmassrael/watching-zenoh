@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
  * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
  *
- * wz_capi_pico.h — §5.27 api-compat-pico, Round 1 C ABI.
+ * wz_capi_pico.h: section 5.27 api-compat-pico, Round 1 C ABI.
  *
  * A zenoh-pico-compatible C surface exported by the wz `wz-capi-pico` cdylib.
  * A C program compiled against this header and linked against libwz_capi_pico
@@ -183,7 +183,7 @@ const z_loaned_string_t *z_view_string_loan(const z_view_string_t *string);
 
 /* declared keyexpr: binds the keyexpr to a numeric alias on every peer, so a
    later z_put on the DECLARED value emits the id instead of the literal.
-   z_keyexpr_drop frees the local value only — retraction is z_undeclare_keyexpr,
+   z_keyexpr_drop frees the local value only; retraction is z_undeclare_keyexpr,
    which is pico's split too (drop takes no session). */
 z_result_t z_declare_keyexpr(const z_loaned_session_t *zs, z_owned_keyexpr_t *declared_keyexpr,
                              const z_loaned_keyexpr_t *keyexpr);
@@ -246,7 +246,7 @@ z_result_t z_declare_background_subscriber(const z_loaned_session_t *zs, const z
 /* --- bytes / slice / string --- */
 z_result_t z_bytes_copy_from_buf(z_owned_bytes_t *bytes, const uint8_t *data, size_t len);
 z_result_t z_bytes_copy_from_str(z_owned_bytes_t *bytes, const char *value);
-/* wz COPIES where pico ALIASES — see the Rust docstring; the C signature and
+/* wz COPIES where pico ALIASES (see the Rust docstring); the C signature and
    ownership contract are identical, so a pico program cannot tell them apart
    except by the allocation cost. */
 z_result_t z_bytes_from_static_str(z_owned_bytes_t *bytes, const char *value);

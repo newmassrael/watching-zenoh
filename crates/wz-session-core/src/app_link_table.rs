@@ -672,6 +672,8 @@ impl RxRing {
     }
 
     /// Append `bytes`, which the caller has found room for.
+    // Out of line, as `Self::take_into` is: a datagram is queued and read in three pieces.
+    #[inline(never)]
     fn push(&mut self, bytes: &[u8]) {
         debug_assert!(bytes.len() <= self.free(), "the caller found room");
         let capacity = self.capacity();
@@ -715,6 +717,7 @@ impl RxRing {
     }
 
     /// Move the oldest bytes into `out`, as many as it holds: how many were moved.
+    #[inline(never)]
     fn take_into(&mut self, out: &mut [u8]) -> usize {
         let (first, second) = self.front(out.len());
         let n = copy_runs(out, first, second);
@@ -788,6 +791,7 @@ const fn remainder_capacity(kind: AppLinkKind, queue: Quota) -> usize {
 
 /// A link's machine, entered: the W3C SCXML 3.3 entry of the initial `Opening` leaf records no
 /// duty.
+#[inline(never)]
 fn new_machine() -> AppLinkMachine<LinkDuties> {
     let mut machine = AppLinkMachine::new(AppLinkPolicy::new_with_checked_session_id(
         APP_LINK_SESSION_ID,
@@ -882,6 +886,7 @@ impl Link {
     }
 
     /// A link with no handle yet over the storage `rx` and `remainder`.
+    #[inline(never)]
     fn over(rx: RxRing, remainder: Remainder) -> Self {
         Self {
             kind: AppLinkKind::StreamDial,
@@ -915,6 +920,7 @@ impl Link {
 
     /// Let go of storage a session lent, which it withdraws: the link keeps none, so what the
     /// program hands in after is refused, and what was held for a session that is gone is dropped.
+    #[inline(never)]
     fn let_go_of_storage(&mut self) {
         debug_assert!(
             !self.remainder.is_lent(),
@@ -999,6 +1005,38 @@ impl Link {
         self.aimed_at.clear();
         self.iface.clear();
         self.rows_of = None;
+    }
+
+    /// Whether a read of the link would answer now, `waiting` a link accepted on it or not.
+    fn is_readable(&self, waiting: bool) -> bool {
+        waiting || !self.rx.is_empty() || self.is_gone()
+    }
+
+    /// Whether the program would take bytes sent on the link now, or the link has ended, which the
+    /// send that follows meets.
+    fn is_writable(&self) -> bool {
+        match self.state() {
+            AppLinkState::Open => self.remainder.is_empty(),
+            state => is_gone(state),
+        }
+    }
+
+    /// Keep `waker` for the link's next room: its opener's while it opens, else its writer's.
+    fn keep_for_room(&mut self, waker: Option<&Waker>) {
+        let side = if self.state() == AppLinkState::Opening {
+            &mut self.opener
+        } else {
+            &mut self.writer
+        };
+        keep(side, waker);
+    }
+
+    /// Let go of the datagram at the front of the queue, its `len` bytes read and its head
+    /// and locator taken before them.
+    fn datagram_read(&mut self, len: usize) {
+        self.rx.consume(len);
+        self.queued = self.queued.saturating_sub(len);
+        self.note_read();
     }
 
     /// Whether the link takes what would leave `count` bytes queued in one direction. A quota of
@@ -1120,8 +1158,9 @@ impl Link {
             && matches!(self.state(), AppLinkState::Open | AppLinkState::Blocked)
             && self
                 .aimed_at
-                .split(' ')
-                .any(|kept| keeps_destination(kept, destination))
+                .as_bytes()
+                .split(|byte| *byte == b' ')
+                .any(|kept| keeps_destination(kept, destination.as_bytes()))
             && (self.iface.is_empty() || interface.is_none_or(|named| named == self.iface))
     }
 
@@ -1192,19 +1231,17 @@ fn stored_len(datagram: bool, bytes: &[u8], source: Option<&str>) -> usize {
 /// Whether a link that keeps `kept` reads a datagram sent to `destination`: the same text, or, for
 /// a group named on port 0, whose port the program's stack chose, the same address with any port
 /// in its canonical text (decimal, no leading zero, not 0).
-fn keeps_destination(kept: &str, destination: &str) -> bool {
-    if kept.is_empty() {
-        return false;
-    }
-    let Some(address) = kept.strip_suffix(":0") else {
-        return kept == destination;
+fn keeps_destination(kept: &[u8], destination: &[u8]) -> bool {
+    let Some(address) = kept.strip_suffix(b":0") else {
+        return !kept.is_empty() && kept == destination;
     };
-    destination.rsplit_once(':').is_some_and(|(sent_to, port)| {
-        sent_to == address
-            && !port.starts_with('0')
-            && port.bytes().all(|digit| digit.is_ascii_digit())
-            && port.parse::<u16>().is_ok_and(|port| port != 0)
-    })
+    destination
+        .strip_prefix(address)
+        .and_then(|rest| rest.strip_prefix(b":"))
+        .is_some_and(|port| {
+            port.first() != Some(&b'0')
+                && crate::address_text::read_port(port).is_some_and(|port| port != 0)
+        })
 }
 
 /// The handle `next` names, `next` moved past it.
@@ -1790,32 +1827,27 @@ impl AppLinkTable {
     /// `calls` only the wakes are handed out, and every close and drained stays due, in its order,
     /// for a host that may.
     pub fn next_due_where(&mut self, calls: bool) -> Option<Due> {
-        if !calls {
-            return self
-                .rows
-                .iter_mut()
-                .find_map(|row| row.link.wake_due.pop())
-                .map(Due::Wake);
-        }
         // A link with a call out keeps its close or drained due until that call's end is heard,
         // which hands it to the host then.
-        if let Some(row) = self
-            .rows
-            .iter_mut()
-            .find(|row| row.link.close_due && row.link.calls_out == 0)
-        {
-            row.link.close_due = false;
-            row.link.calls_out = 1;
-            return Some(Due::Close(row.handle));
-        }
-        if let Some(row) = self
-            .rows
-            .iter_mut()
-            .find(|row| row.link.drained_due && row.link.calls_out == 0)
-        {
-            row.link.drained_due = false;
-            row.link.calls_out = 1;
-            return Some(Due::Drained(row.handle));
+        if calls {
+            if let Some(row) = self
+                .rows
+                .iter_mut()
+                .find(|row| row.link.close_due && row.link.calls_out == 0)
+            {
+                row.link.close_due = false;
+                row.link.calls_out = 1;
+                return Some(Due::Close(row.handle));
+            }
+            if let Some(row) = self
+                .rows
+                .iter_mut()
+                .find(|row| row.link.drained_due && row.link.calls_out == 0)
+            {
+                row.link.drained_due = false;
+                row.link.calls_out = 1;
+                return Some(Due::Drained(row.handle));
+            }
         }
         self.rows
             .iter_mut()
@@ -1862,10 +1894,6 @@ impl AppLinkTable {
         self.link(handle).map_or(0, Link::queued)
     }
 
-    fn take_handle(&mut self) -> LinkHandle {
-        next_handle(&mut self.next)
-    }
-
     /// A new link of `kind`, Opening, before the program is asked to open it, which queues at most
     /// `queue` bytes in each direction: the `APP_LINK_QUEUE_BYTES` of the session that opens it.
     /// Its row's storage holds the bound, and a call of the program's that hands in more than the
@@ -1876,29 +1904,69 @@ impl AppLinkTable {
     /// one: the link of a session that lent the table no rows. A row a session lent is taken by
     /// that session's links alone ([`Self::reserve_lent`]).
     pub fn reserve(&mut self, kind: AppLinkKind, queue: Quota) -> LinkHandle {
-        let handle = self.take_handle();
+        // Never refused: a link of no lender that finds no free row takes a new one.
+        self.take_row(kind, queue, None).unwrap_or_default()
+    }
+
+    /// The row of a new link of `kind` held to `queue`: one of `lender`'s for the link of a
+    /// session that lent the table rows ([`Self::reserve_lent`]), `None` when each holds a link,
+    /// else the heap's ([`Self::reserve`]).
+    #[inline(never)]
+    fn take_row(
+        &mut self,
+        kind: AppLinkKind,
+        queue: Quota,
+        lender: Option<Lender>,
+    ) -> Option<LinkHandle> {
+        // Where the lender's memory gives each link its queues, a free row holds none until a link
+        // takes it.
+        let per_link = lender.and_then(|lender| self.rows.memory_of(lender));
+        // The smallest that fits: a listener takes a row of no queue where one is free.
         let free = self
             .rows
             .iter_mut()
-            .filter(|row| row.handle == 0 && row.lent.is_none() && row.link.fits(kind, queue))
+            .filter(|row| {
+                row.handle == 0
+                    && row.lent == lender
+                    && (per_link.is_some() || row.link.fits(kind, queue))
+            })
             .min_by_key(|row| row.link.rx.capacity());
-        match free {
-            Some(row) => {
-                row.handle = handle;
-                row.link.reset(kind, queue);
-            }
-            None => {
-                let mut link =
-                    Link::with_storage(rx_capacity(kind, queue), remainder_capacity(kind, queue));
-                link.reset(kind, queue);
-                self.rows.push(Row {
-                    handle,
-                    lent: None,
-                    link,
-                });
+        let row = match free {
+            Some(row) => row,
+            None if lender.is_some() => return None,
+            None => self.rows.push(Row {
+                handle: 0,
+                lent: None,
+                link: Link::with_storage(rx_capacity(kind, queue), remainder_capacity(kind, queue)),
+            })?,
+        };
+        if let Some(memory) = per_link {
+            if !row.link.fits(kind, queue) && !row.link.take_block(memory, kind, queue) {
+                return None;
             }
         }
-        handle
+        let handle = next_handle(&mut self.next);
+        row.handle = handle;
+        row.link.reset(kind, queue);
+        row.link.rows_of = lender;
+        Some(handle)
+    }
+
+    /// A row for the link a host asks the program to open now for `locator`
+    /// ([`Self::reserve_open`], [`Self::reserve_open_lent`] for a session's of `lender`), where
+    /// the datagrams of a group are sent kept with it before the program is asked, which may hand
+    /// it one from its own thread before its open returns.
+    pub(crate) fn open_row(
+        &mut self,
+        kind: AppLinkKind,
+        queue: Quota,
+        lender: Option<Lender>,
+        locator: &str,
+    ) -> Option<LinkHandle> {
+        let handle = self.take_row(kind, queue, lender)?;
+        self.mark_open_asked(handle);
+        self.aim_group(handle, locator);
+        Some(handle)
     }
 
     /// [`Self::reserve`] for a link of the session that lent the table rows as `lender`
@@ -1912,26 +1980,7 @@ impl AppLinkTable {
         queue: Quota,
         lender: Lender,
     ) -> Option<LinkHandle> {
-        // The smallest that fits: a listener takes a row of no queue where one is free. Where the
-        // lender's memory gives each link its queues, a free row holds none until a link takes it.
-        let per_link = self.rows.memory_of(lender);
-        let row = self
-            .rows
-            .iter_mut()
-            .filter(|row| {
-                row.handle == 0
-                    && row.lent == Some(lender)
-                    && (per_link.is_some() || row.link.fits(kind, queue))
-            })
-            .min_by_key(|row| row.link.rx.capacity())?;
-        if !row.link.fits(kind, queue) && !row.link.take_block(per_link?, kind, queue) {
-            return None;
-        }
-        let handle = next_handle(&mut self.next);
-        row.handle = handle;
-        row.link.reset(kind, queue);
-        row.link.rows_of = Some(lender);
-        Some(handle)
+        self.take_row(kind, queue, Some(lender))
     }
 
     /// [`Self::reserve`] for a link the host asks the program to open now: the open is a call of
@@ -2140,12 +2189,9 @@ impl AppLinkTable {
             return Err(InboundRefusal::TooLarge);
         }
         let (queue, rows_of) = (link.queue, link.rows_of);
-        let handle = match rows_of {
-            Some(lender) => self
-                .reserve_lent(accepted_kind, queue, lender)
-                .ok_or(InboundRefusal::NoRoom)?,
-            None => self.reserve(accepted_kind, queue),
-        };
+        let handle = self
+            .take_row(accepted_kind, queue, rows_of)
+            .ok_or(InboundRefusal::NoRoom)?;
         let order = self.accepted_order;
         // A count of the links ever accepted, which no table lives long enough to wrap.
         self.accepted_order = self.accepted_order.wrapping_add(1);
@@ -2298,15 +2344,14 @@ impl AppLinkTable {
     /// waiting on the listener, or the link is closing or closed. `waker` is kept when it would
     /// not, and woken when it would.
     pub fn poll_readable(&mut self, handle: LinkHandle, waker: Option<&Waker>) -> bool {
-        let waiting = self.rows.iter().any(|row| row.link.accepted_by == handle);
-        let Some(link) = self.link_mut(handle) else {
-            return true;
-        };
-        if !link.rx.is_empty() || waiting || link.is_gone() {
-            return true;
-        }
-        keep(&mut link.reader, waker);
-        false
+        self.wait_link(
+            handle,
+            LinkInterest {
+                input: true,
+                room: false,
+            },
+            waker,
+        )
     }
 
     /// Whether what `interest` asks of `handle` is there now: input to read ([`Self::poll_readable`])
@@ -2317,22 +2362,36 @@ impl AppLinkTable {
     /// A wait that asks for neither side answers `true`.
     ///
     /// The answer is a hint, as every wake is: the waiter looks again under its own lock.
-    pub fn wait_link(&mut self, handle: LinkHandle, interest: LinkInterest, waker: &Waker) -> bool {
-        if self.link(handle).is_none() || !(interest.input || interest.room) {
+    pub fn wait_link(
+        &mut self,
+        handle: LinkHandle,
+        interest: LinkInterest,
+        waker: Option<&Waker>,
+    ) -> bool {
+        let LinkInterest { input, room } = interest;
+        let waiting = input && self.rows.iter().any(|row| row.link.accepted_by == handle);
+        let Some(link) = self.link_mut(handle) else {
             return true;
-        }
-        if (interest.input && self.poll_readable(handle, None))
-            || (interest.room && self.poll_writable(handle, None))
+        };
+        if (!input && !room) || (input && link.is_readable(waiting)) || (room && link.is_writable())
         {
             return true;
         }
-        if interest.input {
-            let _ = self.poll_readable(handle, Some(waker));
+        if input {
+            keep(&mut link.reader, waker);
         }
-        if interest.room {
-            let _ = self.poll_writable(handle, Some(waker));
+        if room {
+            link.keep_for_room(waker);
         }
         false
+    }
+
+    /// Whether `handle` holds bytes for a program that takes bytes again: it said so, or
+    /// another send was out when they were held. A writer offers them, and no later call of the
+    /// program's announces it.
+    pub fn owes_program(&self, handle: LinkHandle) -> bool {
+        self.link(handle)
+            .is_some_and(|link| link.state() == AppLinkState::Open && !link.remainder.is_empty())
     }
 
     /// The next datagram queued on `handle`, lent to `take` where the queue holds it and let go
@@ -2343,6 +2402,30 @@ impl AppLinkTable {
         waker: Option<&Waker>,
         take: impl FnOnce(QueuedDatagram<'_>) -> T,
     ) -> DatagramRead<T> {
+        let mut name = [0u8; SOURCE_MAX];
+        let (link, len, source) = match self.front_datagram(handle, waker, &mut name) {
+            DatagramRead::Datagram(front) => front,
+            DatagramRead::Empty => return DatagramRead::Empty,
+            DatagramRead::End => return DatagramRead::End,
+        };
+        let taken = take(QueuedDatagram {
+            parts: link.rx.front(len),
+            source,
+        });
+        link.datagram_read(len);
+        DatagramRead::Datagram(taken)
+    }
+
+    /// The datagram at the front of `handle`'s queue, its head and locator taken: the link,
+    /// how many bytes the datagram holds and the locator, read into `name`. The one body of
+    /// [`Self::read_datagram`], whatever its reader takes of the datagram.
+    #[inline(never)]
+    fn front_datagram<'t, 'n>(
+        &'t mut self,
+        handle: LinkHandle,
+        waker: Option<&Waker>,
+        name: &'n mut [u8; SOURCE_MAX],
+    ) -> DatagramRead<(&'t mut Link, usize, Option<&'n str>)> {
         let Some(link) = self.link_mut(handle) else {
             return DatagramRead::End;
         };
@@ -2361,7 +2444,6 @@ impl AppLinkTable {
         link.rx.take_into(&mut head);
         let [low, high, named_byte] = head;
         let len = usize::from(u16::from_le_bytes([low, high]));
-        let mut name = [0u8; SOURCE_MAX];
         let named = name
             .get_mut(..usize::from(named_byte).saturating_sub(1))
             .map_or(0, |slot| link.rx.take_into(slot));
@@ -2370,15 +2452,7 @@ impl AppLinkTable {
             0 => None,
             _ => core::str::from_utf8(name.get(..named).unwrap_or_default()).ok(),
         };
-        let (first, second) = link.rx.front(len);
-        let taken = take(QueuedDatagram {
-            parts: (first, second),
-            source,
-        });
-        link.rx.consume(len);
-        link.queued = link.queued.saturating_sub(len);
-        link.note_read();
-        DatagramRead::Datagram(taken)
+        DatagramRead::Datagram((link, len, source))
     }
 
     /// The next link accepted on `listener`, the oldest first, lent to `take` with the locator
@@ -2421,18 +2495,11 @@ impl AppLinkTable {
         let Some(link) = self.link_mut(handle) else {
             return true;
         };
-        match link.state() {
-            AppLinkState::Open if link.remainder.is_empty() => true,
-            state if is_gone(state) => true,
-            AppLinkState::Opening => {
-                keep(&mut link.opener, waker);
-                false
-            }
-            _ => {
-                keep(&mut link.writer, waker);
-                false
-            }
+        let writable = link.is_writable();
+        if !writable {
+            link.keep_for_room(waker);
         }
+        writable
     }
 
     /// Whether a writer that holds what the program does not take ([`Self::hold_remainder`]) has
@@ -2452,22 +2519,12 @@ impl AppLinkTable {
         };
         let behind = link.kind.is_stream()
             && link.admits(link.remainder.len().saturating_add(link.low_water));
-        match link.state() {
-            AppLinkState::Open if link.remainder.is_empty() => true,
-            AppLinkState::Open | AppLinkState::Blocked if behind => true,
-            AppLinkState::Closing
-            | AppLinkState::Closed
-            | AppLinkState::Withdrawing
-            | AppLinkState::Refused => true,
-            AppLinkState::Opening => {
-                keep(&mut link.opener, waker);
-                false
-            }
-            AppLinkState::Open | AppLinkState::Blocked => {
-                keep(&mut link.writer, waker);
-                false
-            }
+        let room = link.is_writable()
+            || (behind && matches!(link.state(), AppLinkState::Open | AppLinkState::Blocked));
+        if !room {
+            link.keep_for_room(waker);
         }
+        room
     }
 
     /// Have stream `handle` answer room ([`Self::poll_stream_room`]) while what it holds leaves
@@ -2882,7 +2939,7 @@ mod tests {
             room: true,
         };
         assert!(
-            table.wait_link(old, both, &waker),
+            table.wait_link(old, both, Some(&waker)),
             "a stale handle answers at once"
         );
         let new = open_stream(&mut table);
@@ -2911,7 +2968,10 @@ mod tests {
             input: true,
             room: false,
         };
-        assert!(!table.wait_link(link, input, &waker), "nothing to read yet");
+        assert!(
+            !table.wait_link(link, input, Some(&waker)),
+            "nothing to read yet"
+        );
         assert_eq!(
             wakes(&mut table, |table| table
                 .received(link, b"data", None)
@@ -2919,12 +2979,15 @@ mod tests {
             1
         );
         assert_eq!(count.0.load(Ordering::SeqCst), 1);
-        assert!(table.wait_link(link, input, &waker), "input is there now");
+        assert!(
+            table.wait_link(link, input, Some(&waker)),
+            "input is there now"
+        );
         let nothing = LinkInterest {
             input: false,
             room: false,
         };
-        assert!(table.wait_link(link, nothing, &waker));
+        assert!(table.wait_link(link, nothing, Some(&waker)));
     }
 
     /// A wait for room on an open link that holds a remainder is woken by the program's writable,
@@ -2943,7 +3006,7 @@ mod tests {
             room: true,
         };
         assert!(
-            !table.wait_link(link, room, &waker),
+            !table.wait_link(link, room, Some(&waker)),
             "a remainder takes the room"
         );
         assert_eq!(
@@ -2971,12 +3034,31 @@ mod tests {
             input: false,
             room: true,
         };
-        assert!(!table.wait_link(link, room, &waker));
+        assert!(!table.wait_link(link, room, Some(&waker)));
         assert_eq!(wakes(&mut table, |table| take_front(table, link, 2)), 0);
         assert_eq!(count.0.load(Ordering::SeqCst), 0, "bytes are still held");
         assert_eq!(wakes(&mut table, |table| take_front(table, link, 2)), 1);
         assert_eq!(count.0.load(Ordering::SeqCst), 1, "the writer is woken");
-        assert!(table.wait_link(link, room, &waker), "room again");
+        assert!(table.wait_link(link, room, Some(&waker)), "room again");
+    }
+
+    /// An open link owes the program what it holds, which no later call of the program's
+    /// announces; a link that holds nothing, one the program closed and a handle that names no
+    /// link owe nothing. Turned red by a check that leaves out the link's state or its remainder.
+    #[test]
+    fn an_open_link_that_holds_bytes_owes_the_program_and_no_other_does() {
+        let mut table = AppLinkTable::new();
+        assert!(!table.owes_program(0), "0 names no link");
+        let link = open_stream(&mut table);
+        assert!(!table.owes_program(link), "nothing held");
+        table
+            .hold_remainder(link, b"held")
+            .expect("an open link holds a remainder");
+        assert!(table.owes_program(link));
+        let _ = table.event(link, ProgramEvent::Closed).expect("open");
+        assert_ne!(table.state(link), Some(AppLinkState::Open));
+        assert!(!table.owes_program(link), "a link the program closed");
+        assert!(!table.owes_program(link.wrapping_add(1)), "no such link");
     }
 
     /// The bytes `handle` holds for the program, in order.

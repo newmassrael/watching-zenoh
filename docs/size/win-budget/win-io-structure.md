@@ -240,9 +240,12 @@ poll before the read.
 - **The own datagram.** A group's completion whose source is the member's own send socket
   (`sent_by_own`) is posted again in the completion's handling, with nothing of the session taken
   and nothing stepped.
-- **The wake.** `PostQueuedCompletionStatus` with a key no row has; the program's transport links
-  (`WaitOn::AppLink`) post such a packet when the program says a link has input, and until that seam
-  exists bound the dequeue at a millisecond, as the wait bounds them today.
+- **The wake.** `PostQueuedCompletionStatus` with a key no row has, one while one is queued; the
+  program's transport links (`WaitOn::AppLink`) post it when the program says a link has input or
+  room (`JoinedWaits` in `crates/wz-runtime-coop/src/either_links.rs`: the port's wake is the
+  waker beside the transport's links), so a dequeue that names them is not bounded at a
+  millisecond. A session over the program's transport alone makes a port of its own that holds no
+  socket, and parks on its wake.
 - **Truncation, close and errors.** A datagram longer than the buffer completes with
   `WSAEMSGSIZE` and the buffer's length, read as the receive reads it now. A socket closed with a
   receive posted completes it as aborted; the row's link is dropped only once that completion is
@@ -277,11 +280,22 @@ poll before the read.
 
 - **Locks.** `RawLock` stays. After W1, W3 and W7 the session's lock is taken by the read task once a
   record it hands out and by a put once to decide: no path takes it once a datagram or once a wake.
-- **Timers.** No change: the dequeue's timeout is the rows' earliest due time in milliseconds,
-  rounded up as the wait rounds it now. The wait reads its time on the performance counter, as the
-  rows' due times are read; a dequeue the system's timer ends before that time, by part of a tick,
-  is followed by one for what is left, so a wait that ran out has lasted the time it was asked for
-  on that counter.
+- **Timers.** The dequeue ends at the rows' earliest due time on the port's own timer of high
+  resolution (`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`), which the I/O manager queues a packet to
+  the port for when it rings (`NtCreateWaitCompletionPacket`, `NtAssociateWaitCompletionPacket`,
+  `NtCancelWaitCompletionPacket`, imported from `ntdll` by name, which every Windows since 8 exports;
+  no lookup at run time, whose resolver the package refuses). The system's own wait ends
+  at a tick of its timer, 15.625 ms where no process asks for less, so a due of a millisecond or
+  under (a look, a batch's limit) would wait a tick; the timer rings within about half a
+  millisecond of its due. The timer is armed again only for a due more than that from the one it is
+  armed for, so a reader woken by input arms nothing for the same due. The wait reads its time on
+  the performance counter, as the rows' due times are read; a dequeue that ends before that time
+  is followed by one for what is left. No process-wide timer resolution is asked for
+  (`timeBeginPeriod`).
+- **The Windows this needs.** Windows 10 version 1803 or later (Windows Server 2019 or later): the
+  first to make a timer of high resolution. A system without the timer makes no port, and the session's open is refused with the system's code (`LinksRefused::NoWait`,
+  `Z_ERR_SYSTEM_GENERIC` at the pico ABI, `Z_ENETWORK` at the zenoh-c ABI); no wait falls back to
+  the system's tick.
 
 ### 4.4 Per message after the structure (estimates, R for the calls, M for the time)
 
@@ -347,7 +361,9 @@ tests read the call's behaviour on pc3-win before anything relies on it.
   system that refuses it gets no set, and the team keeps today's form. The pool keeps an owner's
   set for the process's life and gives it faces of any session (`engine/owners.rs`), so one set
   holds sockets of many sessions' ports, each moved from its own session's port and back to it.
-  `LinkWaits::makes_ready_sets` tells true exactly there, without taking a place. `ReadySet::wake` posts the set's wake packet; `ReadySet::wait` is the port's
+  `LinkWaits::makes_ready_sets` tells true exactly there, without taking a place. A session that
+  holds the program's transport makes no set (`JoinedWaits`): its program's links are no socket an
+  owner's port could hold, so its faces stay with the seat. `ReadySet::wake` posts the set's wake packet; `ReadySet::wait` is the port's
   dequeue (`Port::wait_for`), answering the keys of the held sockets the dequeue or a read left
   ready, so readiness stays level as on the session's port.
 - **The move.** `ReadySet::hold` is called as a face is given (`CoopEngine::give_owner`) and as an

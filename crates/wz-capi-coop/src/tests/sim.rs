@@ -556,6 +556,35 @@ impl NetState {
         })
     }
 
+    /// Whether a driver's wait on `wait`, a handle a driven read named (`Session::driven_turn`),
+    /// would end now: a socket ready for what it is waited on for, a wake made, a set that would
+    /// end its owner's wait. A handle the stack does not name is waited on for a millisecond at
+    /// most (the host driver's `DriveHandle::Unnamed`), so it ends the wait at once here.
+    #[cfg(all(
+        wz_owners,
+        wz_face_joins,
+        feature = "driven-reader",
+        feature = "connectivity",
+        not(feature = "close-scope-link")
+    ))]
+    fn drive_ready(&self, wait: DriveHandle) -> bool {
+        match wait {
+            DriveHandle::Socket { handle, room } => {
+                self.finds_ready(&held_wait(WaitOn::Socket(handle), room))
+            }
+            DriveHandle::Room { handle } => self.finds_ready(&LinkWait {
+                on: WaitOn::Socket(handle),
+                input: false,
+                room: true,
+            }),
+            DriveHandle::Wake { handle } => {
+                self.finds_ready(&LinkWait::input(WaitOn::Wake(handle)))
+            }
+            DriveHandle::Set { handle } => self.set_ready(handle),
+            _ => true,
+        }
+    }
+
     /// Whether the stream end `on` names takes more bytes: every one does but one to a peer the
     /// test withholds the room of, as a stream to a peer that reads nothing stops taking them.
     fn has_room(&self, on: WaitOn) -> bool {
@@ -2790,6 +2819,32 @@ impl Sim {
         engine
     }
 
+    /// The session `config` makes on the simulated network with none of its links opened, as the
+    /// ABI makes one it holds back to the program's start (`Session::hold_links_to_start`).
+    pub(super) fn assembled(&self, config: CoopConfig) -> EngineHold<SimEngine> {
+        use crate::open_source::OpenSource;
+        let policy = crate::engine::resolve_policy(&config);
+        let storage = crate::arena::OpenStorage {
+            memory: &crate::arena::AllocatorMemory,
+            plan: crate::arena::PlanFrom::config(),
+        };
+        let engine = (move || config)
+            .open_with(|input| {
+                Session::assemble(
+                    self.links(),
+                    self.clock(),
+                    self.entropy(),
+                    input,
+                    policy,
+                    crate::OpenKeyIds::none(),
+                    storage,
+                )
+            })
+            .expect("the session is made");
+        opened_on(&engine, SESSION_HOST);
+        engine
+    }
+
     /// [`Self::open`] over links whose dials meet what `dials` plans, on the simulation's clock:
     /// the open's own dial meets the plan as it stands when the open is made.
     pub(super) fn open_dialling(
@@ -3082,11 +3137,12 @@ impl Sim {
 
     /// Hand `engine`, which runs no read task, to the world for as long as the session lasts as a
     /// session read by a driven team (`Session::arm_driven_team`) whose faces go to the owners of
-    /// a pool `width` owners wide the world drives ([`TeamSession`]): the world's stack makes readiness
-    /// sets from here on, each turn of the world turns the session's driven read, the seat, and
-    /// then each owner in the order the pool made them, an owner only where its wait would end now
-    /// (its set ready, or its bound past on the clock), as a driver that waits on each owner's set
-    /// turns it. The owners' turns are the test's thread's, in an order no thread changes.
+    /// a pool `width` owners wide the world drives ([`TeamSession`]): the world's stack makes
+    /// readiness sets from here on, each turn of the world turns the session's driven read, the
+    /// seat, and then each owner in the order the pool made them, each only where its wait would
+    /// end now (a handle it waits on ready, or its bound past on the clock), as a driver that waits
+    /// on the seat's handles and each owner's set turns them. The owners' turns are the test's
+    /// thread's, in an order no thread changes.
     #[cfg(all(
         wz_owners,
         wz_face_joins,
@@ -3114,9 +3170,28 @@ impl Sim {
             self.clock(),
             self.net.clone(),
         );
+        // The seat's waits and the clock's reading its wait is bounded at, of its last turn: it is
+        // turned as the owners are, only where its wait would end, so what a session leaves to its
+        // seat's wait (an owned face's due it leaves out) is as late here as on a host.
+        let seat: RefCell<(Vec<DriveHandle>, u64)> = RefCell::default();
         let step: Rc<dyn Fn()> = Rc::new(move || {
+            {
+                let mut seat = seat.borrow_mut();
+                let (waits, due_us) = &mut *seat;
+                let ends = clock.now_us() >= *due_us || {
+                    let state = net.state();
+                    waits.iter().any(|&wait| state.drive_ready(wait))
+                };
+                if ends {
+                    *due_us = match held.driven_turn(run, u32::MAX, waits) {
+                        DrivenTurn::Wait { ms } => clock
+                            .now_us()
+                            .saturating_add(u64::from(ms).saturating_mul(1_000)),
+                        DrivenTurn::Stopped => 0,
+                    };
+                }
+            }
             let mut waits = Vec::new();
-            let _ = held.driven_turn(run, 0, &mut waits);
             let made = WORLD.with(|world| world.owners_made.take());
             let mut owners = turned.borrow_mut();
             owners.extend(made.into_iter().map(|owner| TurnedOwner {
@@ -4166,6 +4241,24 @@ impl TeamSession {
     /// How many owners its pool made.
     pub(super) fn owners_made(&self) -> usize {
         self.owners.borrow().len()
+    }
+
+    /// How long past `now_us` the latest bound of a wait an owner of the team that has not ended
+    /// is in: what a driver that waits on its set would wait at most, its set left quiet. `None`
+    /// where no owner waits.
+    #[cfg(all(
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(super) fn owners_wait_us(&self, now_us: u64) -> Option<u64> {
+        self.owners
+            .borrow()
+            .iter()
+            .filter(|at| !at.ended && at.set.is_some())
+            .map(|at| at.due_us.saturating_sub(now_us))
+            .max()
     }
 }
 

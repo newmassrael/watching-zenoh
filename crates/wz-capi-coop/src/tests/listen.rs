@@ -1427,9 +1427,10 @@ fn every_face_listener(sim: &Sim) -> (HandedSession, String) {
 
 /// Under `held-publish-drop = every-face` a droppable put of a listener with two clients that
 /// finds one face's send place held by another sender is dropped on every face, as zenoh-pico's
-/// put that finds its one transmit lock held reaches none of its peers, and its caller is told:
-/// each face is judged before any is sent (`Session::held_anywhere`). With the place free a
-/// blocking put reaches each face once. The place is held by the test's own thread, as a send
+/// put that finds its one transmit lock held reaches none of its peers, and its caller is told,
+/// whichever face it is: the first it reaches, judged by the try its leg is sent under, or the one
+/// after it, judged before (`Session::held_past_first`). With the place free a blocking put
+/// reaches each face once. The place is held by the test's own thread, as a send
 /// holds it, the put made inside that hold barred from a wait on a face (`NoFaceWait`). Turned
 /// red by the other face sent the put before the held one dropped it, or a drop answered as sent.
 /// Run under each seed of `SEEDS`, every session handed to the world.
@@ -1462,16 +1463,22 @@ fn under_every_face_a_listeners_put_held_on_one_face_reaches_no_face() {
                     .with_congestion_control(congestion),
             )
         };
-        let dropped = listener
-            .holding_the_send_place_of(1, || publish(CongestionControl::Drop))
-            .expect("a client's face holds its link at the first place past the dial role's");
-        assert_eq!(
-            dropped,
-            Err(wz_capi_port::FanoutError::HeldConduit),
-            "dropped on every face, and told"
-        );
-        sim.turns_to_rest();
-        assert_eq!(heard_each(), [0, 0], "no face was sent it");
+        for held in [1, 2] {
+            let dropped = listener
+                .holding_the_send_place_of(held, || publish(CongestionControl::Drop))
+                .expect("a client's face holds its link at each place past the dial role's");
+            assert_eq!(
+                dropped,
+                Err(wz_capi_port::FanoutError::HeldConduit),
+                "dropped on every face, and told, the place {held} held"
+            );
+            sim.turns_to_rest();
+            assert_eq!(
+                heard_each(),
+                [0, 0],
+                "no face was sent it, the place {held} held"
+            );
+        }
         assert!(
             publish(CongestionControl::Block).is_ok(),
             "a blocking put is sent"
@@ -1480,12 +1487,77 @@ fn under_every_face_a_listeners_put_held_on_one_face_reaches_no_face() {
     });
 }
 
+/// Under `held-publish-drop = every-face` a droppable put takes the send place of the face it is
+/// sent on first once, as the put of a build whose peers share one transmit lock takes that lock
+/// once: the try its leg is sent under is that face's judgement, so a put to one face costs no
+/// judgement apart, and one to two faces takes one place more than a blocking put, the second
+/// face's judged before any is sent. A put whose links had room reads nothing of what they kept of
+/// its chain (`Session::kept_before`). Turned red by a face judged under a hold its leg is not
+/// sent under, or by a first pass that reads a chain no link can have kept. Run under each seed of
+/// `SEEDS`, every session handed to the world.
+#[cfg(all(
+    feature = "push",
+    all(debug_assertions, feature = "std", wz_face_places, wz_drops_whole)
+))]
+#[test]
+fn under_every_face_a_put_takes_the_first_faces_place_once() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = every_face_listener(&sim);
+        let mut heard = Vec::new();
+        // What a put takes of the faces' places, and the chains it reads.
+        let cost = |congestion| {
+            let takes = &listener.takes;
+            let read = || {
+                (
+                    takes.place_tries.load(Ordering::SeqCst),
+                    takes.chain_reads.load(Ordering::SeqCst),
+                )
+            };
+            let before = read();
+            let sent = listener.publish_on_wire_all(
+                "demo/once/x",
+                &WireKey::literal(),
+                b"v",
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(congestion),
+            );
+            let after = read();
+            assert_eq!(sent, Ok(0), "the put is sent");
+            (after.0 - before.0, after.1 - before.1)
+        };
+        let mut clients = Vec::new();
+        for (faces, node, tag) in [(1, 3, 0xc1), (2, 4, 0xc2)] {
+            let client = world_client(&sim, &endpoint, node, tag);
+            heard.push(counting(&client, "demo/once/**"));
+            clients.push(client);
+            sim.turns_until("the face", || listener.faces_up() == faces);
+            sim.turns_to_rest();
+            assert_eq!(
+                cost(CongestionControl::Block),
+                (faces, 0),
+                "CONTROL: a blocking put takes each place once, with {faces} up"
+            );
+            assert_eq!(
+                cost(CongestionControl::Drop),
+                (2 * faces - 1, 0),
+                "a droppable put judges each face past the first apart, with {faces} up"
+            );
+            sim.turns_to_rest();
+        }
+        let heard: Vec<usize> = heard.iter().map(|n| n.load(Ordering::SeqCst)).collect();
+        assert_eq!(heard, [4, 2], "each put reached each face up once");
+    });
+}
+
 /// Under `held-publish-drop = every-face` a droppable put of a listener with two clients that
 /// found every face free when it judged them is sent to both, and a face whose send place another
 /// sender takes after that judgement, before the put is sent there, is waited for and not dropped:
 /// no face is sent the put while another drops it. Another thread takes the place where the
 /// judgement ends (`Takes::judged_whole`) and holds it until the put's walk of the faces reached
-/// that face (`Takes::place_tries`), so the send meets it held. CONTROL: that thread held the
+/// that face (`Takes::place_tries`), so the send meets it held: the second face of the walk, as
+/// the first is judged by the try its leg is sent under. CONTROL: that thread held the
 /// place. Turned red by a send after the judgement that tries a
 /// face's place and drops the put on the held one (`Session::legs_unheld`). Run under each seed
 /// of `SEEDS`, every session handed to the world.
@@ -1525,11 +1597,11 @@ fn under_every_face_a_place_taken_after_the_judgement_is_waited_for() {
             let holder = scope.spawn(move || {
                 takes.recv().ok()?;
                 // Read while the put waits at its judgement's end for the place to be held, so the
-                // walk after it moves the count first at the held face, the first it walks.
+                // walk after it moves the count at the face it walks first, then at the held one.
                 let tried = session.takes.place_tries.load(Ordering::SeqCst);
-                session.holding_the_send_place_of(1, || {
+                session.holding_the_send_place_of(2, || {
                     let _ = held.send(());
-                    while session.takes.place_tries.load(Ordering::SeqCst) == tried {
+                    while session.takes.place_tries.load(Ordering::SeqCst) < tried + 2 {
                         std::thread::yield_now();
                     }
                 })
@@ -2627,6 +2699,222 @@ fn read_until_quiet(listener: &IpEngine) {
         listener.read_as_task().expect("the session is open");
         reads += 1;
     }
+}
+
+/// A quiet read leaves at its pump's keep-alive, however long the session's wait bound: a listener
+/// whose lease is short and whose wait bound is long, read as its read task reads it, keeps its one
+/// client's link up across eight KeepAlives while nothing but keep-alives crosses it. CONTROL: the
+/// face was found quiet, and the listener waited in quiet reads meanwhile. Turned red by a quiet
+/// read whose deadline leaves out the pump's due (`Session::timers_due_us`, or the run's own after
+/// each step), which would wait past the lease the client holds the listener to, and so lose the
+/// link before the KeepAlives are sent. Run under each seed of `SEEDS`, the client handed to the
+/// world and every wait at rest spending its bound of the world's clock, so the lease is read on
+/// that clock and no schedule of the host's threads stretches a wait past it.
+// The seat's quiet read of an established face, which no read makes where the team's threads
+// own the faces (`owners`).
+#[cfg(not(wz_owners))]
+#[test]
+fn a_quiet_read_sends_the_keep_alive_on_time() {
+    /// The world's clock eight KeepAlives of a lease of a second take, twice over.
+    const MOST_US: u64 = 4_000_000;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_reader(&sim, |config| {
+            config.idle_wait_ms = 10_000;
+            config.lease_ms = 1_000;
+        });
+        let client = arrived(&sim, &listener, 1, || {
+            sim.open_ip_on(
+                host(3),
+                CoopConfig {
+                    endpoints: vec![endpoint.clone()],
+                    zid: config_zid(0xc1),
+                    ..client_config()
+                },
+            )
+        });
+        let _handed = sim.hand(client.clone());
+        sim.spend_idle_waits();
+        read_until_quiet(&listener);
+        let keep_alives = |session: &IpEngine| session.takes.keep_alives.load(Ordering::SeqCst);
+        let quiet = listener.takes.quiet_waits_begun.load(Ordering::SeqCst);
+        let (sent, clock) = (keep_alives(&listener), sim.clock());
+        let began_us = clock.now_us();
+        let (watched, peer, stopping) = (listener.clone(), client.clone(), listener.clone());
+        // The read task's read runs on while a keep-alive falls due before its wait bound, so the
+        // run is ended from inside a wait once the KeepAlives are sent, a face went, or the clock
+        // passed what eight take.
+        sim.beside_idle_wait(
+            move || {
+                keep_alives(&watched) >= sent + 8
+                    || watched.faces_up() != 1
+                    || peer.faces_up() != 1
+                    || clock.now_us() - began_us > MOST_US
+            },
+            move || {
+                stopping.end_reader_run();
+            },
+        );
+        listener.read_as_task().expect("the session is open");
+        assert_eq!(
+            (listener.faces_up(), client.faces_up()),
+            (1, 1),
+            "the link went while the listener read it quietly"
+        );
+        assert!(
+            keep_alives(&listener) >= sent + 8,
+            "eight KeepAlives within {MOST_US} us of the world's clock"
+        );
+        assert!(
+            listener.takes.quiet_waits_begun.load(Ordering::SeqCst) > quiet,
+            "CONTROL: the listener read quietly between the KeepAlives"
+        );
+    });
+}
+
+/// A face's own deadlines are served by its look and its step, not by the session's bookkeeping:
+/// a listener whose one client holds it to a short lease sends that client a keep-alive at each
+/// third of the lease, and runs its bookkeeping at none of the eight KeepAlives counted after the
+/// bring-up's. CONTROL: the bookkeeping ran as the client's face came up, and the client's link
+/// is still up after them. Turned red by a ledger due by a face's own deadline
+/// (`Timing::settle_ledger`), which the look reads before its step moves it, or by a keep-alive's
+/// verdict dispatched to the face's tables (`DirectSink`), which counts as a write of them: either
+/// has each keep-alive's look run the bookkeeping. Run under each seed of `SEEDS`, both sessions
+/// handed to the world and its clock moved 10 ms a turn, so the lease is read on that clock.
+#[test]
+fn a_faces_keep_alive_runs_no_bookkeeping() {
+    let keep_alives = |session: &IpEngine| session.takes.keep_alives.load(Ordering::SeqCst);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |config| {
+            config.idle_wait_ms = 10_000;
+            config.lease_ms = 60_000;
+        });
+        let before_up = listener.services();
+        let client = sim.open_handed(
+            host(3),
+            CoopConfig {
+                endpoints: vec![endpoint],
+                zid: config_zid(0xc1),
+                lease_ms: 900,
+                ..client_config()
+            },
+        );
+        sim.turns_until("the client's face", || {
+            listener.faces_up() == 1 && client.faces_up() == 1
+        });
+        assert!(
+            listener.services() > before_up,
+            "CONTROL: the bookkeeping ran as the face came up"
+        );
+        // Whatever the bring-up left owed is served by the looks before the second KeepAlive, a
+        // whole tick of the line after the first.
+        let sent = keep_alives(&listener);
+        sim.turns_with_time(10, "two KeepAlives past the bring-up", || {
+            keep_alives(&listener) >= sent + 2
+        });
+        let (before, sent) = (listener.services(), keep_alives(&listener));
+        sim.turns_with_time(10, "eight KeepAlives more, or a face lost", || {
+            keep_alives(&listener) >= sent + 8 || listener.faces_up() != 1 || client.faces_up() != 1
+        });
+        assert_eq!(
+            (listener.faces_up(), client.faces_up()),
+            (1, 1),
+            "CONTROL: the client's lease of the listener ran out"
+        );
+        assert_eq!(
+            listener.services() - before,
+            0,
+            "the bookkeeping ran at a face's keep-alive"
+        );
+    });
+}
+
+/// A face an owner of the read team holds sends its KeepAlives at their due: a listener whose
+/// lease is short and whose wait bound is long keeps its client's link up across eight
+/// KeepAlives with the face owned throughout, and no owner's wait is bounded past the lease
+/// though the session's idle bound is ten times it. CONTROL: an owner holds the face, and none
+/// was given back since. Turned red by an owner's wait bounded past its faces' dues
+/// (`Session::owned_wait_ms` leaving `Session::row_due_us` out), whose bound is then the idle
+/// one: here the client's own KeepAlives, sent at the same third of the lease, end each such wait
+/// early, so the bound is read where a quiet peer would leave the KeepAlive late. Run under each
+/// seed of `SEEDS`, the listener's read driven as a team the world turns (`Sim::hand_team`),
+/// each of its owners and its seat turned only once its wait ends on the world's clock, moved
+/// 10 ms a turn.
+#[cfg(all(
+    wz_owners,
+    wz_face_joins,
+    feature = "driven-reader",
+    feature = "connectivity",
+    not(feature = "close-scope-link")
+))]
+#[test]
+fn an_owned_faces_keep_alives_are_sent_at_their_due() {
+    use wz_session_core::policy::ConcurrentReads;
+
+    const LEASE_MS: u32 = 1_000;
+    let keep_alives = |session: &IpEngine| session.takes.keep_alives.load(Ordering::SeqCst);
+    let owned = |session: &IpEngine| {
+        session.takes.faces_owned.load(Ordering::SeqCst)
+            > session.takes.owned_given_back.load(Ordering::SeqCst)
+    };
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (engine, endpoint) = world_listener_under(
+            &sim,
+            SESSION_HOST,
+            |config| {
+                config.idle_wait_ms = 10 * LEASE_MS;
+                config.lease_ms = LEASE_MS.into();
+            },
+            |config| {
+                let mut policy = crate::engine::resolve_policy(config);
+                policy
+                    .select_concurrent_reads(ConcurrentReads::On)
+                    .expect("a build carrying concurrent-reads admits it on");
+                policy
+            },
+        );
+        let listener = sim.hand_team(engine, 1);
+        let client = sim.open_handed(
+            host(3),
+            CoopConfig {
+                endpoints: vec![endpoint],
+                zid: config_zid(0xc1),
+                ..client_config()
+            },
+        );
+        sim.turns_until("the client's face, owned", || {
+            listener.faces_up() == 1 && client.faces_up() == 1 && owned(&listener)
+        });
+        let (sent, back) = (
+            keep_alives(&listener),
+            listener.takes.owned_given_back.load(Ordering::SeqCst),
+        );
+        let clock = sim.clock();
+        let longest_us = core::cell::Cell::new(0u64);
+        sim.turns_with_time(10, "eight KeepAlives, or a face lost", || {
+            if let Some(wait_us) = listener.owners_wait_us(clock.now_us()) {
+                longest_us.set(longest_us.get().max(wait_us));
+            }
+            keep_alives(&listener) >= sent + 8 || listener.faces_up() != 1 || client.faces_up() != 1
+        });
+        assert_eq!(
+            (listener.faces_up(), client.faces_up()),
+            (1, 1),
+            "the link went while an owner of the team held its face"
+        );
+        assert_eq!(
+            listener.takes.owned_given_back.load(Ordering::SeqCst),
+            back,
+            "CONTROL: the face stayed owned"
+        );
+        assert!(
+            longest_us.get() <= u64::from(LEASE_MS) * 1_000,
+            "an owner's wait was bounded {} us out, past the lease",
+            longest_us.get()
+        );
+    });
 }
 
 /// When, on the world's clock, a get was answered and when its callback was let go of, each read
