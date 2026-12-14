@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Run one crate's named library tests on Windows by a declared command, and fail a name that runs no test.
+'''
+changes = '''
+- build(bx): Reserve what one crate's tests took on Windows.
+- build(bx): Run one crate's named tests on a Windows machine.
+'''
+verification = '''
+- First run on the Windows machine: eight interface tests pass, a name with no test there is refused; selftest 41/41 and 14 static gates green.
+'''
+carry = '''
+- A crate larger than wz-runtime-posix needs its own measured memory.
+'''

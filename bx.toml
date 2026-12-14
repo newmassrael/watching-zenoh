@@ -529,7 +529,7 @@ path = "~/.local/python/{version}/tools/python.exe"
 check = "Python {version}"
 prefix_link = "~/.local/python/{version}"
 install = "Bx-Fetch 'https://api.nuget.org/v3-flatcontainer/python/3.12.10/python.3.12.10.nupkg' '0eb85c2dfccccf1b17352de4c397f69194035b7d37149eacc16f1147d93de3b8' {prefix}"
-needed_by = ["pico_upstream_windows_run.py"]
+needed_by = ["pico_upstream_windows_run.py", "windows_crate_test.py"]
 
 [platform.windows.tools.rust]
 version_file = "rust-toolchain.toml"
@@ -537,7 +537,7 @@ version_pattern = '^channel = "([0-9]+\.[0-9]+\.[0-9]+)"'
 path = "~/.rustup/toolchains/{version}-x86_64-pc-windows-msvc/bin/rustc.exe"
 check = "rustc {version}"
 install = "Bx-Rustup {version} @('x86_64-pc-windows-msvc', 'i686-pc-windows-msvc')"
-needed_by = ["pico_upstream_windows_run.py"]
+needed_by = ["pico_upstream_windows_run.py", "windows_crate_test.py"]
 
 # zenoh's Windows release, the stock router of the pin; pico_upstream_windows_run.py ZENOHD_PLACE names
 # this place, and its selftest holds the two together.
@@ -554,8 +554,9 @@ needed_by = ["pico_upstream_windows_run.py"]
 # the width and the programs of pico-upstream-windows come this way (pico_upstream_windows_run.py), and
 # so does the commit a Windows run builds from: bx sends that machine the files and no `.git`, so the
 # caller states it, `WZ_BUILD_SOURCE="$(python3 scripts/lib/pico_windows_package.py --source)"`.
+# `WZ_WIN_TEST` is the crate and the tests of windows-crate-test (windows_crate_test.py).
 [env]
-pass = ["WZ_BUILD_SOURCE", "WZ_PICO_ARCH", "WZ_PICO_PROGRAMS"]
+pass = ["WZ_BUILD_SOURCE", "WZ_PICO_ARCH", "WZ_PICO_PROGRAMS", "WZ_WIN_TEST"]
 
 # A PROFILE KEPT OUTSIDE THIS TREE, for a run that builds a library from it on another machine (bx
 # RFC 0011): the file the repository that ships the library keeps, put in this checkout by
@@ -619,6 +620,19 @@ artifacts = ["build/pico-size-features-windows/report"]
 network = "allow"
 keep = false
 memory = { floor_mb = 12288, want_mb = 12288 }
+
+# THE NAMED TESTS OF ONE CRATE, ON WINDOWS: `WZ_WIN_TEST="crate=NAME tests=NAME,NAME" bx --command
+# windows-crate-test`, whose every key scripts/lib/windows_crate_test.py holds to what the tree has; it
+# is no command line. The memory is what one crate's tests were read to need there, built from nothing and
+# run: 2,149 MB (wz-runtime-posix and what is beneath it, 2026-12-14), with the room of a sixth. A crate
+# that needs more is ended at it, and bx says what each run took: wz-session-core with every feature took
+# 4,242 MB on Linux, where wz-runtime-posix took 1,085.
+[commands.windows-crate-test]
+platform = "windows"
+run = "python -I scripts/lib/windows_crate_test.py --run"
+network = "allow"
+keep = false
+memory = { floor_mb = 2560, want_mb = 2560 }
 
 [commands.pico-upstream-windows-measure]
 platform = "windows"
