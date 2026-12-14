@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Let a publication name the nodes it goes to and reach those it can.
+'''
+changes = '''
+- build(configs): Turn publication-reached-targets on in the release.
+- feat(capi-pico): Address one write to the nodes of a list reached.
+- feat(capi-coop): Send a put to the nodes of its list that are reached.
+- feat(session-core): Let a set of nodes be the ones reached alone.
+'''
+verification = '''
+- nostd, pdef, api and the capabilities a release shares 0, RAM 0; the capability itself 2,236 bytes of flash and off by default; 88 named tests green, three red before the engine change; clippy of ten forms 0.
+'''
+carry = '''
+- The release profile's no-heap lane and Windows were not run; publication-fallback has no row in the no-heap ratchet.
+'''
