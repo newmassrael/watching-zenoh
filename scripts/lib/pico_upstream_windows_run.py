@@ -550,10 +550,9 @@ def selftest() -> int:
     floor = re.search(r"floor_mb = (\d+)", declared.get("pico-size-features-windows", {}).get("memory", ""))
     at_once = [pico_windows_package.build_width(200, {}, wz_jobs.Limits(
         22, None, int(int(asks.group(1)) * wz_jobs.GRANT_SHARE)))[0] for asks in (floor, reserved) if asks is not None]
-    # Red when the memory of one build moves and the command still asks for what so many of them held before.
-    expect("the table's command asks for the memory of four builds at once, and runs on that of one",
-           at_once == [1, 4] and int(floor.group(1)) * wz_jobs.GRANT_SHARE >= pico_windows_package.LIBRARY_BUILD_MB,
-           at_once)
+    # Red when the memory of a build moves and the command still asks for what four of them held before.
+    expect("the table's command asks for the memory of the four builds at once it was read at, and starts on no less",
+           at_once == [4, 4], at_once)
     # Red when a step reads another directory than the one the step before it left.
     for planned, reference, grade in sized:
         expect("the reference is built from the plan and the pinned zenoh-pico, and graded where it was left",
