@@ -158,6 +158,7 @@ capabilities! {
     153 "commit-rows"
     154 "push-runs"
     155 "window-joins"
+    156 "reader-never-waits"
 }
 
 retired_capabilities! {
