@@ -1557,9 +1557,11 @@
 "wz-capi-coop:searches:::ef0eca03 ticker" = ""
 
 # The read task's threads started with what the program stated of them (`task-attributes`):
-# the CPU stated read back from the thread, and a value the host does not take refused.
-"wz-capi-coop:tests::a_read_task_starts_with_the_attributes:80d1ad21" = "wz-capi-coop|hook|tests::a_read_task_starts_with_the_attributes|"
-"wz-capi-coop:tests::a_read_task_starts_with_the_attributes:80d1ad21 task-attributes" = ""
+# the CPU stated read back from the thread, and a value the host does not take refused. Run in
+# the form of the deadlines' leg below, which turns `task-attributes` on too, so the two are one
+# unit of the census.
+"wz-capi-coop:tests::a_read_task_starts_with_the_attributes:a4cc6a35" = "wz-capi-coop|hook|tests::a_read_task_starts_with_the_attributes|"
+"wz-capi-coop:tests::a_read_task_starts_with_the_attributes:a4cc6a35 task-deadlines" = ""
 
 # What a session of a build that leaves the Push out (`push` named by nothing) answers each publish
 # it is asked: refused by its name, nothing sent. The one leg such a build is asked of: the other
@@ -5570,13 +5572,9 @@
 "wz-capi-pico:stream_supervision::tests::a_supervisor_judges_by_the_time_base_it_holds:2ea68d02 e2e-supervision" = ""
 "wz-capi-pico:stream_supervision::tests::a_supervisor_judges_by_the_time_base_it_holds:2ea68d02 time-base" = ""
 
-# The door of a task's attributes (`task-attributes`): the struct's layout and members, its
-# refusals and the size rule.
-"wz-capi-pico:task_attributes::tests:::80d1ad21" = "wz-capi-pico|hook|task_attributes::tests::|"
-"wz-capi-pico:task_attributes::tests:::80d1ad21 task-attributes" = ""
-
-# The door of a task's attributes with the deadlines of the read task's start and stop
-# (`task-deadlines`): the deadlines read as stated of the read task and refused of a path's task.
+# The door of a task's attributes (`task-attributes`, which `task-deadlines` turns on): the
+# struct's layout and members, its refusals and the size rule, with the deadlines of the read
+# task's start and stop read as stated of the read task and refused of a path's task.
 "wz-capi-pico:task_attributes::tests:::a4cc6a35" = "wz-capi-pico|hook|task_attributes::tests::|"
 "wz-capi-pico:task_attributes::tests:::a4cc6a35 task-deadlines" = ""
 
@@ -5869,15 +5867,12 @@
 # `locator-iface` ran in no lane.
 "wz-host-net:*:ffffffff" = "wz-host-net|lane||"
 
-# A thread's start and join given a deadline (`thread-deadlines`): a start given up withdraws the
-# thread, which runs nothing, and a join given up hands the thread back.
+# A thread started with the attributes a program states of it (`thread-attributes`, which
+# `thread-deadlines` turns on): each read back on the thread, and what the host does not take
+# refused with the body unrun; and its start and join given a deadline: a start given up withdraws
+# the thread, which runs nothing, and a join given up hands the thread back.
 "wz-host-sync:attributes::tests:::2b630720" = "wz-host-sync|hook|attributes::tests::|"
 "wz-host-sync:attributes::tests:::2b630720 thread-deadlines" = ""
-
-# A thread started with the attributes a program states of it (`thread-attributes`): each read
-# back on the thread, and what the host does not take refused with the body unrun.
-"wz-host-sync:attributes::tests:::71aff9ef" = "wz-host-sync|hook|attributes::tests::|"
-"wz-host-sync:attributes::tests:::71aff9ef thread-attributes" = ""
 
 # The model checker (`wz-host-sync`'s `model`): the models of the crate's lock, condition
 # variable, parker, clock and threads, each run under every schedule of its threads up to the
