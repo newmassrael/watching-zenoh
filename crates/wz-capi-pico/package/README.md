@@ -49,7 +49,7 @@ cl /std:c11 /DZENOH_WINDOWS /I include my_program.c release\lib\wz_capi_pico.lib
 
 Compile against this package's `include\` and no other zenoh-pico installation: its `config.h`
 decides the size of every type a program allocates. Put `<!-- library: dll -->` beside the program or
-on its `PATH`. The manual's "Building a program" says why each switch is there.
+on its `PATH`.
 
 The DLL's file name carries the version it is named by, which "This build" in `RELEASE-NOTES.md`
 states, and the import library records that name, so a program loads the library it was linked

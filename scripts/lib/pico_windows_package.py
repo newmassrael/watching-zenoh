@@ -392,6 +392,7 @@ import concurrent.futures
 import contextlib
 import ctypes
 import dataclasses
+import functools
 import hashlib
 import json
 import os
@@ -2502,6 +2503,217 @@ def arm_text(text: str, multi: bool) -> str:
     return out
 
 
+# A passage of the release notes that only the build can write, from its statement: `<!-- build:
+# <part> -->` on a line of its own in the written part, which `release_notes` replaces with that
+# part's lines (`written_with_build`), so no sentence of the notes says what a build carries, how
+# its check program ran or what it is limited by unless the build's statement says so.
+BUILD_MARK_RE = re.compile(r"^<!-- build: ([a-z]+) -->\n", re.M)
+BUILD_PARTS = ("carries", "checked", "limits")
+# A pointer at a section of another document (a document by its file name, or the manual, then a
+# quoted section): the notes of a package say what they say themselves, so they read whole in a
+# package whose maker ships other documents than the usage notes (`foreign_section_findings`).
+FOREIGN_SECTION_RE = re.compile(r"(?:`[^`\s]+\.md`|\bmanual(?:'s)?)[,:]?\s+\"[^\"]+\"")
+# The capability whose door reads the catalog sample (`CATALOG_SAMPLE`) the check program is handed.
+CATALOG_DOOR = "message-catalog"
+# The capabilities the notes of a build read to say how its sessions find their peers.
+GOSSIP_CAPABILITY = "gossip"
+SCOUT_CAPABILITY = "scout"
+# The group batch a session states in a multicast group's Join, and the transport and the door by
+# which a config states another: what the notes of a build say of joining a group (`group_batch_line`).
+GROUP_BATCH_LIMIT = "PICO_MULTICAST_BATCH_BYTES"
+GROUP_TRANSPORT = "multicast-transport"
+LIMITS_DOOR = "config-limits"
+LIMITS_KEY = "ZEXT_CONFIG_LIMITS_KEY"
+# How the sessions of each threading arm are stepped, the first limit the notes of a build state.
+THREAD_LIMITS = {
+    True: ("- Sessions run on the cooperative engine and are stepped by their read task, as in zenoh-pico's "
+           "multi-threaded arm. zenoh-pico's single-threaded arm, where the program steps each session with "
+           "`zp_read` and `zp_spin_once` and every callback runs inside those calls, is a build of its own."),
+    False: ("- Sessions run on the cooperative engine and are stepped by the program, as in zenoh-pico's "
+            "single-threaded arm: `zp_read`, `zp_send_keep_alive` and `zp_spin_once` on the program's own "
+            "thread, every callback inside those calls, and no thread the library starts. zenoh-pico's "
+            "multi-threaded arm, stepped by its read task, is a build of its own."),
+}
+# A C source as the compiler reads its names: its comments and its literals blanked, so a door named
+# in prose or in a printed message is no call (`c_lines`).
+C_NOISE_RE = re.compile(r"/\*.*?\*/|//[^\n]*|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'", re.S)
+# A door of zenoh-pico's API or of the library's own, named before `(`: its call or its declaration.
+DOOR_CALL_RE = re.compile(r"\b((?:zext|zp|z)_[A-Za-z0-9_]+)\s*\(")
+# The feature macros a condition reads: zenoh-pico's `Z_FEATURE_*` switches and the library's own
+# `ZEXT_FEATURE_*` macros, as the package's `config.h` defines them.
+FEATURE_MACRO_RE = re.compile(r"\b(?:ZEXT_FEATURE|Z_FEATURE)_[A-Z0-9_]+\b")
+CONDITION_RE = re.compile(r"^\s*#\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)$")
+# A condition that holds where a macro is 0 or undefined: the side it opens needs no switch on.
+OFF_SIDE_RE = re.compile(r"==\s*0\b|!\s*defined")
+
+
+def c_lines(text: str) -> list[str]:
+    """The lines of the C source `text` with its comments and literals blanked and each line a
+    backslash continues joined to the next (`C_NOISE_RE`)."""
+    blanked = C_NOISE_RE.sub(lambda match: re.sub(r"[^\n]", " ", match.group(0)), text)
+    return blanked.replace("\\\n", " ").split("\n")
+
+
+def conditioned_doors(text: str) -> list[tuple[str, frozenset[str], frozenset[str]]]:
+    """Each door the C source `text` names, with the feature macros the conditions it stands under
+    need on (the side of an `#if` that holds where they are on; an `#else`, an `#ifndef` and a
+    side that holds where one is 0 need none) and every feature macro those conditions read."""
+    frames: list[tuple[frozenset[str], frozenset[str]]] = []
+    out: list[tuple[str, frozenset[str], frozenset[str]]] = []
+    for line in c_lines(text):
+        found = CONDITION_RE.match(line)
+        if found:
+            word, condition = found.groups()
+            read = frozenset(FEATURE_MACRO_RE.findall(condition))
+            on = frozenset() if word == "ifndef" or OFF_SIDE_RE.search(condition) else read
+            if word in ("if", "ifdef", "ifndef"):
+                frames.append((on, read))
+            elif word == "elif" and frames:
+                frames[-1] = (on, frames[-1][1] | read)
+            elif word == "else" and frames:
+                frames[-1] = (frozenset(), frames[-1][1])
+            elif word == "endif" and frames:
+                frames.pop()
+            continue
+        if line.lstrip().startswith("#"):
+            continue
+        needs = frozenset().union(*(frame[0] for frame in frames))
+        reads = frozenset().union(*(frame[1] for frame in frames))
+        out.extend((name, needs, reads) for name in DOOR_CALL_RE.findall(line))
+    return out
+
+
+def header_needs(headers: list[pathlib.Path]) -> dict[str, frozenset[str]]:
+    """The feature macros each door `headers` declare needs on: those that every place a header
+    names it stands under, so a door one header declares with no condition needs none."""
+    needs: dict[str, frozenset[str]] = {}
+    for path in headers:
+        for name, on, _reads in conditioned_doors(path.read_text(encoding="utf-8")):
+            needs[name] = needs[name] & on if name in needs else on
+    return needs
+
+
+@functools.lru_cache(maxsize=1)
+def shipped_door_needs() -> dict[str, frozenset[str]]:
+    """`header_needs` of the headers a package ships: wz's own and zenoh-pico's (`stage_source_texts`)."""
+    pico = sorted((PICO_TREE / "include").rglob("*.h")) if (PICO_TREE / "include").is_dir() else []
+    return header_needs([EXT_HEADER, SPI_HEADER, *sorted(EXT_DIR.glob("*.h")), *pico])
+
+
+@functools.lru_cache(maxsize=1)
+def declaration() -> dict:
+    """This tree's declaration, read once: what the notes of a build read beside its statement, the
+    opening of a limit and which capability a macro of the headers states."""
+    return wz_config.load_decl()
+
+
+def own_door_capabilities(decl: dict) -> frozenset[str]:
+    """The pico capabilities whose `ZEXT_FEATURE_*` macro a door of the shipped headers is declared
+    under (`shipped_door_needs`): the library's own capabilities a program calls functions of."""
+    by_macro = {wz_config.wz_feature_macro(cid): cid for cid, cap in decl["caps"].items() if "pico" in cap["abis"]}
+    return frozenset(by_macro[macro] for needs in shipped_door_needs().values() for macro in needs
+                     if macro in by_macro)
+
+
+def statement_rows(statement: dict) -> list[tuple[str, bool]]:
+    """Every capability a build statement states, in its order, with whether the build has it."""
+    return [(row["id"], row["supported"] is True) for row in statement["capabilities"]]
+
+
+def capability_list(ids: list[str]) -> str:
+    return ", ".join(f"`{cid}`" for cid in ids)
+
+
+def carries_lines(statement: dict, decl: dict) -> list[str]:
+    """What the notes of a build say it carries of zenoh-pico's API and of the library's own
+    functions: its threading arm, and the library's own capabilities it has and has not, as its
+    statement states them."""
+    rows = statement_rows(statement)
+    own = own_door_capabilities(decl)
+    has = [cid for cid, on in rows if on and cid in own]
+    lacks = [cid for cid, on in rows if not on and cid in own]
+    out = [f"- zenoh-pico's API as zenoh-pico's own headers declare it, for this library's build: the "
+           f"{THREAD_WORDS[statement_multi_threaded(statement)]} arm and the capabilities \"This build\" "
+           f"names; `{STATEMENT}` states every capability with whether the build has it."]
+    if has:
+        out.append(f"- The library's own functions (`zext_*`, `include/{EXT_DIR.name}/`) of the capabilities "
+                   f"{capability_list(has)}.")
+    if lacks:
+        out.append(f"- Not in this build, so its headers declare none of their functions: the library's own "
+                   f"capabilities {capability_list(lacks)}.")
+    return out
+
+
+def checked_lines(statement: dict) -> list[str]:
+    """What the notes of a build say its check program held: the conformance digest where the build
+    answers it, and the catalog sample where it reads a catalog."""
+    held = []
+    if statement_capability(statement, DIGEST_DOOR):
+        held.append(f"holds the library to the conformance digest of `{STATEMENT}`")
+    if statement_capability(statement, CATALOG_DOOR):
+        sample = CATALOG_SAMPLE.replace("/", "\\")
+        held.append(f"reads `{sample}` through it")
+    return [f"The check program {' and '.join(held)}."] if held else []
+
+
+def group_batch_line(statement: dict, decl: dict) -> str:
+    """What the notes of a build with the multicast transport say of joining a group: the batch its
+    sessions state in a Join where their config states none (`wz_config.limit_opening` of the
+    build's value), and whether a config states another up to that value, which only the door of
+    `LIMITS_DOOR` does."""
+    limit = next(lim for lim in decl["limits"] if lim["id"] == GROUP_BATCH_LIMIT)
+    value = statement_limits(statement, "the build's statement")[GROUP_BATCH_LIMIT]
+    opens = wz_config.limit_opening(limit, value)
+    line = (f"- A session states a batch of {opens:,} bytes in a multicast group's Join"
+            + (", zenoh-pico's default" if opens == limit["default"] else "")
+            + ", and zenoh-pico refuses a member whose Join states another, so it joins a group whose "
+              "members state the same.")
+    if value > opens:
+        if statement_capability(statement, LIMITS_DOOR):
+            line += (f" Its config states up to {value:,}, the build's bound, as `{GROUP_BATCH_LIMIT}=<bytes>` "
+                     f"under `{LIMITS_KEY}`.")
+        else:
+            line += (f" The build holds up to {value:,}, and has no `{LIMITS_DOOR}` capability, by which a config "
+                     "would state more: a session states no other.")
+    return line
+
+
+def limit_lines(statement: dict, decl: dict) -> list[str]:
+    """The limits the notes of a build state, each read from its statement: how its sessions are
+    stepped, how they find their peers without gossip, and the batch they join a group at."""
+    out = [THREAD_LIMITS[statement_multi_threaded(statement)]]
+    if not statement_capability(statement, GOSSIP_CAPABILITY):
+        peers = "the endpoints the program configures" + (
+            " and the nodes scouting finds" if statement_capability(statement, SCOUT_CAPABILITY) else "")
+        out.append(f"- Gossip, by which a session told of a node by a peer dials it, is not in this build "
+                   f"(`{GOSSIP_CAPABILITY}`): a session's peers are {peers}.")
+    if statement_capability(statement, GROUP_TRANSPORT):
+        out.append(group_batch_line(statement, decl))
+    return out
+
+
+def written_with_build(template: str, parts: dict[str, list[str]]) -> str:
+    """`template` with each of its build marks (`BUILD_MARK_RE`) replaced by the lines of its part
+    in `parts`, none when the part has none. A mark of no part, and a part marked twice, are refused."""
+    seen: list[str] = []
+
+    def part(match: re.Match) -> str:
+        name = match.group(1)
+        if name not in parts:
+            raise Refusal(f"`{name}` is no part of the notes a build writes ({', '.join(parts)})")
+        if name in seen:
+            raise Refusal(f"the notes mark the part `{name}` twice")
+        seen.append(name)
+        return "".join(line + "\n" for line in parts[name])
+    return BUILD_MARK_RE.sub(part, template)
+
+
+def foreign_section_findings(name: str, text: str) -> list[str]:
+    """The pointers at a section of another document in the text `name` (`FOREIGN_SECTION_RE`)."""
+    return [f"{name}: points at a section of another document ({found.group(0)}), which a package need not "
+            "carry; say it here" for found in FOREIGN_SECTION_RE.finditer(text)]
+
+
 def package_examples(multi: bool) -> list[pathlib.Path]:
     """The programs a package of the threading arm `multi` ships as its examples: the C examples and
     the program-supplied transport, each a pair of sessions in one process, in the multi-threaded
@@ -2514,8 +2726,15 @@ def package_examples(multi: bool) -> list[pathlib.Path]:
 
 
 def release_notes(template: str, facts: dict) -> str:
-    """The release notes: the written part, then what this build is, from its statement."""
+    """The release notes: the written part, its build marks replaced by what the build's statement
+    says it carries, how its check program ran and what limits it (`written_with_build`), then what
+    this build is, from its statement."""
     statement = facts["statement"]
+    if BUILD_MARK_RE.search(template):
+        decl = declaration()
+        template = written_with_build(template, {"carries": carries_lines(statement, decl),
+                                                 "checked": checked_lines(statement),
+                                                 "limits": limit_lines(statement, decl)})
     on = [c["id"] for c in statement["capabilities"] if c["supported"]]
     limits = [f"{x['id']} = {x['value']} (default {x['default']})" for x in statement["limits"] if x["value"] != x["default"]]
     policies = [f"{p['id']} = {p['value']} (upstream {p['upstream']})" for p in statement["policies"] if p["value"] != p["upstream"]]
@@ -4165,13 +4384,17 @@ def source_text_findings(stage: pathlib.Path, naming: Naming, licensing: Licensi
     read alike), and, in the headers and the configuration documents, a directory of the source
     tree and a default name the package does not ship under (`renamed_away`); and in every text the
     core writes for a package, zenoh-pico's headers apart (`UPSTREAM_TEXTS`), a word of the core's
-    design (`shipped_names.design_word_path_findings`)."""
+    design (`shipped_names.design_word_path_findings`); and, in the usage and the release notes, a
+    pointer at a section of another document (`foreign_section_findings`)."""
     own = package_own_words((naming.library, naming.ext_library), naming.ext_header, naming.crate, licensing.own)
     out = shipped_names.core_name_path_findings(stage, own, stage)
     out += shipped_names.design_word_path_findings(stage, stage, UPSTREAM_TEXTS)
     for directory in SHIPPED_TEXT_DIRS:
         if (stage / directory).is_dir():
             out += shipped_names.text_path_findings(stage / directory, stage, renamed_away(naming))
+    for notes in ("README.md", "RELEASE-NOTES.md"):
+        if (stage / notes).is_file():
+            out += foreign_section_findings(notes, (stage / notes).read_text(encoding="utf-8"))
     return out
 
 
@@ -7278,12 +7501,26 @@ def selftest() -> int:
             expect(f"notes with {broken!r} are refused", False)
         except Refusal as err:
             expect(f"notes with {broken!r} are refused, saying why ({err})", why in str(err))
-    for template in (README, PACKAGE_DOCS / "RELEASE-NOTES.md"):
-        written = template.read_text(encoding="utf-8")
-        expect(f"{template.name} speaks of each arm in passages of its own, and a package of either keeps "
-               "the passages of its arm alone",
-               all("<!-- arm:" not in arm_text(written, multi) for multi in (True, False))
-               and arm_text(written, True) != arm_text(written, False))
+    written = README.read_text(encoding="utf-8")
+    expect(f"{README.name} speaks of each arm in passages of its own, and a package of either keeps "
+           "the passages of its arm alone",
+           all("<!-- arm:" not in arm_text(written, multi) for multi in (True, False))
+           and arm_text(written, True) != arm_text(written, False))
+    written_notes = (PACKAGE_DOCS / "RELEASE-NOTES.md").read_text(encoding="utf-8")
+    expect("the written release notes leave each part a build writes to its statement, once, and speak of "
+           "no arm themselves: the arm is the statement's",
+           [found.group(1) for found in BUILD_MARK_RE.finditer(written_notes)] == list(BUILD_PARTS)
+           and arm_text(written_notes, True) == arm_text(written_notes, False) == written_notes)
+    for marked, why in (("<!-- build: nothing -->\n", "no part"),
+                        ("<!-- build: limits -->\n<!-- build: limits -->\n", "twice")):
+        try:
+            written_with_build(marked, {part: [] for part in BUILD_PARTS})
+            expect(f"notes marked {marked!r} are refused", False)
+        except Refusal as err:
+            expect(f"notes marked {marked!r} are refused, saying why ({err})", why in str(err))
+    expect("a part with no line leaves nothing where it was marked, and a part's lines stand in its place",
+           written_with_build("a\n<!-- build: checked -->\nb\n", {"checked": []}) == "a\nb\n"
+           and written_with_build("a\n<!-- build: checked -->\n", {"checked": ["x", "y"]}) == "a\nx\ny\n")
     shipped_multi, shipped_single = package_examples(True), package_examples(False)
     expect("a package of the multi-threaded arm ships the examples and the program-supplied transport, "
            "one of the single-threaded arm the program of one session per process, run in its two roles",
@@ -7363,8 +7600,26 @@ def selftest() -> int:
     for label, text in (("the usage notes", README.read_text(encoding="utf-8")),
                         ("the release notes of a lean build", lean_notes),
                         ("the release notes of a build with config-limits", limited_notes)):
-        expect(f"{label} point at no section of another document",
-               re.search(r"(?:`[^`\s]+\.md`|\bmanual(?:'s)?)[,:]?\s+\"[^\"]+\"", text) is None)
+        expect(f"{label} point at no section of another document", foreign_section_findings(label, text) == [])
+    expect("a pointer at a section of another document is found, and one at a section of the notes is not",
+           len(foreign_section_findings("n", 'See `README.md`, "Threads and callbacks", and the manual\'s '
+                                             '"Building a program".')) == 2
+           and foreign_section_findings("n", '"This build" below names the target.') == [])
+    expect("a build without the conformance digest and the catalog is told no check of either ran, and a "
+           "build with both is told the check program held both",
+           "The check program" not in lean_notes
+           and "The check program holds the library to the conformance digest of `build-statement.json` and "
+               "reads `config\\message-catalog.sample.json5` through it."
+           in release_notes(release_notes_template(True, licensing),
+                            {**lean_facts, "statement": built_statement([THREAD_SWITCH, DIGEST_DOOR, CATALOG_DOOR])}))
+    expect("a build without gossip or scouting is told its peers are the endpoints the program configures, "
+           "and one with gossip is told nothing of it",
+           "(`gossip`): a session's peers are the endpoints the program configures." in lean_notes
+           and "Gossip" not in release_notes(release_notes_template(True, licensing),
+                                             {**lean_facts, "statement": built_statement([THREAD_SWITCH, "gossip"])}))
+    expect("a build of the single-threaded arm is told the program steps its sessions",
+           "stepped by the program, as in zenoh-pico's single-threaded arm" in release_notes(
+               release_notes_template(False, licensing), {**lean_facts, "statement": built_statement([])}))
 
     expect("the one library's package says it is built without `std`",
            package_name("0.1.0", "p", "x64", "0123456789abc") == "wz-capi-pico-0.1.0-p-windows-x64-nostd-0123456789")
