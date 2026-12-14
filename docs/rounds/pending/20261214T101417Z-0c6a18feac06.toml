@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+rest-puts names no public path of wz-session-core: its only condition is the build cfg wz_rest_puts, which gates crate-private items, statements inside push_in_one_step and a cfg! on a constant every build has. The feature gate table states it as such.
+'''
+changes = '''
+scripts/lib/feature_gate_diagnostic.py: rest-puts in wz-session-core's no-public-path rows, beside egress-qos-overwrite.
+'''
+verification = '''
+Red on main before this: feature_gate_diagnostic --check failed with rest-puts absent from the table. After: --check rc 0 (340 non-default features of 6 packages decided), --selftest rc 0, feature_public_surface_census --check rc 0.
+'''
+carry = '''
+none
+'''
