@@ -422,10 +422,28 @@ come before the writer takes the session again.
 (`api`) 579,400. Instructions, of one get at 8 B (both threads), in the two builds a get is
 read in:
 
-| build | W before this section | target (P) | to close |
-|---|---:|---:|---:|
-| the default build | 15,134 | 11,782 | 3,352 |
-| the release profile of the package | 17,810 | 11,836 | 5,974 |
+| build | W before this section | W at `88889e5ef4` | target (P) | to close |
+|---|---:|---:|---:|---:|
+| the default build | 15,134 | 14,077 | 11,841 | 2,236 |
+| the release profile of the package | 17,810 | 16,866 | 11,837 | 5,029 |
+
+Bytes at `88889e5ef4`, against `71ca538fb1`: `pdef` 468,323 (-3,612), `api` 575,186 (-3,356),
+the shipped profile -1,740 and the image without a heap 0, with no RAM moved in any: both image
+targets are met. `get_on` reads 8,180 in `pdef` and 7,991 in `api`, where it now holds what
+`hold_leg`, the groups' round and the settling were bodies for: 2,580 over its target, which is
+this row's next step.
+
+**What the package's build alone pays.** Of the 2,789 instructions between the two builds' gets,
+by the functions the two profiles name; the rest is in functions under the profiles' first lines:
+
+| order | where | package | default | only there because of | to read |
+|---|---|---:|---:|---|---|
+| 1 | the read's turn: `lead_read`, `step_lent` and the seat, against `pump` | 1,062 | 477 | `concurrent-reads`: a pass claims the face, stands up, turns it and gives its row back | what a pass of one face with no read waiting need not write |
+| 2 | a frame's head: `dispatch_datagram`, `admit_head_in_place`, `frame_in_place` | 586 | 286 | `reassembly-router`: the rejoining stage is chosen at each frame | the stage chosen by a fragment alone |
+| 3 | the frame's records: `walk_lent` and its record closure | 512 | 260 | `push-runs`: the walk that knows Pushes by their bytes | a frame that opens with no Push walked by the plain body |
+| 4 | a row found: `SpanCols::place` and `find`, against `find_row` | 386 | 135 | tables in the region its caller lends | the get's row found once a message |
+| 5 | a reply held: `RunRef::copy_into` and the hand, against `lend_whole` | 329 | 90 | `advanced-source-retention`: a reply's bytes may lie along a chain | a part in one slice copied by the plain copy, an empty one not asked |
+| 6 | the socket's batch: `StreamFlow::receive` | 649 | 441 | `app-transport` (`OneOf`) and `handshake-sieve` | the sieve asked by a link still opening |
 
 Each layer's target is what zenoh-pico pays there (`docs/design/op-cost-declare-get-open.md` 15.1).
 The W column is that section's reading by layer, 14,584 in all; the two builds above are not read by
