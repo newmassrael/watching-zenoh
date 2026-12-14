@@ -18,9 +18,9 @@
 //! holds the two stacks side by side, as zenoh's transport manager holds a manager of each kind of
 //! link, and opens each link over the one its endpoint states. Each link is placed in the session's
 //! cells and given the session's buffers as a link of either stack alone is, and one wait parks for
-//! the links of both (`BothWaits`).
+//! the links of both (`JoinedWaits`), the one body of every session's waits.
 
-#[cfg(feature = "link-settings")]
+use alloc::sync::Arc;
 use core::task::Waker;
 
 use wz_session_core::group_locator::GroupLocator;
@@ -31,10 +31,8 @@ use crate::group_transport::EitherGroup;
 use crate::link_cells::CountKind;
 use crate::session_drive::{
     LinkListener, LinkWait, LinkWaits, Locator, OpenedLink, PendingDial, PortOpen, SessionLinks,
-    SessionWake, SharedPump, WaitOn,
+    SessionWake, SharedPump, WaitOn, LOOK_US,
 };
-#[cfg(feature = "link-settings")]
-use crate::session_drive::{StackWake, LOOK_US};
 use crate::stream_link::DialPeer;
 use wz_session_core::transport_refusal::LinkOpenError;
 
@@ -54,32 +52,20 @@ pub enum EitherLinks<A, B> {
     Both(BothStacks<A, B>),
 }
 
-/// The two stacks of [`EitherLinks::Both`], and the wake one wait over the links of both parks on
-/// (`BothWaits`).
+/// The two stacks of [`EitherLinks::Both`].
 #[cfg(feature = "link-settings")]
 pub struct BothStacks<A, B> {
     system: A,
     program: B,
-    wake: Option<SharedWake>,
 }
 
 #[cfg(feature = "link-settings")]
 impl<A, B> EitherLinks<A, B> {
     /// Both stacks at once ([`Self::Both`]): `system`, the system's sockets, and `program`, the
-    /// program's transport, for sessions whose handles are counted as `N` counts them. The wake
-    /// a wait over both parks on is made here, once for the session (`BothWaits::new`).
-    pub fn both<N>(system: A, program: B) -> Self
-    where
-        N: CountKind,
-        A: SessionLinks<N>,
-        B: SessionLinks<N>,
-    {
-        let wake = BothWaits::new(system.waits(), program.waits()).wake;
-        Self::Both(BothStacks {
-            system,
-            program,
-            wake,
-        })
+    /// program's transport. One wait over the links of both is made with the session's waits
+    /// (`JoinedWaits`).
+    pub fn both(system: A, program: B) -> Self {
+        Self::Both(BothStacks { system, program })
     }
 }
 
@@ -101,84 +87,112 @@ pub enum EitherDial<D, E> {
     Right(E),
 }
 
-/// The waits of [`EitherLinks`]: the chosen stack's, which every handle its links name is one of,
-/// or both stacks' (`BothWaits`).
-#[derive(Clone)]
-pub enum EitherWaits<V, W> {
-    /// The first stack's waits.
-    Left(V),
-    /// The second stack's waits.
-    Right(W),
-    /// The waits of both, for links that hold both (`link-settings`).
-    #[cfg(feature = "link-settings")]
-    Both(BothWaits<V, W>),
-}
+/// A wake the system's waits made, held by a count of its own ([`JoinedWake`]).
+struct Counted<K>(K);
 
-/// A wake a stack made, under a count of its own: the program's links keep a waker of it for as
-/// long as the program holds them (`LinkWaits::wake_beside`), past the session that waits on it,
-/// so it is let go of, and the handles it owns closed, with the last waker of it, as `Arc`'s waker
-/// keeps what it wakes. A stack's own waker of it may count nothing (`SessionWake::waker`), which
-/// no holder past the wake may keep.
-#[cfg(feature = "link-settings")]
-struct Counted<V>(V);
-
-#[cfg(feature = "link-settings")]
-impl<V: SessionWake + 'static> alloc::task::Wake for Counted<V> {
-    fn wake(self: alloc::sync::Arc<Self>) {
+impl<K: SessionWake + 'static> alloc::task::Wake for Counted<K> {
+    fn wake(self: Arc<Self>) {
         self.0.wake();
     }
 
-    fn wake_by_ref(self: &alloc::sync::Arc<Self>) {
+    fn wake_by_ref(self: &Arc<Self>) {
         self.0.wake();
     }
 }
 
-/// `wake` under a count of its own ([`Counted`]), as a wake whose waker owns what it wakes.
-#[cfg(feature = "link-settings")]
-fn counted<V: SessionWake + 'static>(wake: V) -> StackWake {
-    StackWake {
-        on: wake.on(),
-        waker: Waker::from(alloc::sync::Arc::new(Counted(wake))),
+/// The wake of [`JoinedWaits`]: the system's, under a count of its own. The program's links keep
+/// a waker of it for as long as the program holds them (`LinkWaits::wake_beside`), past the
+/// session that waits on it, so it is let go of, and the handle it owns closed, with the last
+/// holder of it, as `Arc`'s waker keeps what it wakes. A stack's own waker of its wake may count
+/// nothing (`SessionWake::waker`), which no holder past the wake may keep.
+pub struct JoinedWake<K>(Arc<Counted<K>>);
+
+impl<K> Clone for JoinedWake<K> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
     }
 }
 
-/// A wake a stack made, counted and kept to be handed out again ([`StackWake`]), and whether the
-/// program's links wake it as well (`LinkWaits::wake_beside`).
-#[cfg(feature = "link-settings")]
-#[derive(Clone)]
-struct SharedWake {
-    on: WaitOn,
-    waker: Waker,
-    chained: bool,
+impl<K: SessionWake + 'static> JoinedWake<K> {
+    fn new(wake: K) -> Self {
+        Self(Arc::new(Counted(wake)))
+    }
+
+    /// A waker that holds the wake, so any holder may keep it past the wake's other holders.
+    fn counted_waker(&self) -> Waker {
+        Waker::from(Arc::clone(&self.0))
+    }
 }
 
-/// The waits of [`EitherLinks::Both`]: the system's, `V`, and the program's transport's, `W`,
-/// whose links are the entries that name a link of the program's ([`WaitOn::AppLink`]). One wait
-/// over the links of both parks on the system's, with the system's wake beside them, which every
-/// wake of the program's links wakes as well: the program's input and room end it as the system's
-/// do, and the program's own waits are asked before it parks, without waiting.
-#[cfg(feature = "link-settings")]
-#[derive(Clone)]
-pub struct BothWaits<V, W> {
+impl<K: SessionWake + 'static> SessionWake for JoinedWake<K> {
+    fn on(&self) -> WaitOn {
+        self.0 .0.on()
+    }
+
+    fn wake(&self) {
+        self.0 .0.wake();
+    }
+
+    // Counted: a clone of the waker holds what it wakes.
+    unsafe fn waker(&self) -> Waker {
+        self.counted_waker()
+    }
+}
+
+/// The waits of [`EitherLinks`], one body for whichever stacks the session holds: the system's,
+/// `V`, and, where the session holds the program's transport, its waits, `W`, whose links are the
+/// entries that name a link of the program's ([`WaitOn::AppLink`]). A session over the system's
+/// sockets alone waits on the system's waits as they are. One that holds the program's transport
+/// parks on the system's waits with the system's wake beside them, which every wake of the
+/// program's links wakes as well: the program's input and room end the park as the system's do,
+/// and the program's waits are asked before it parks, without waiting. A session over the
+/// program's transport alone parks on system waits that hold no socket, made for it (`Default`).
+/// Once the session's reader waits on a readiness set (docs/design/receive-one-reader.md, D1.5),
+/// the system's side here is that set.
+pub struct JoinedWaits<V: LinkWaits, W> {
     system: V,
-    program: W,
-    wake: Option<SharedWake>,
+    program: Option<ProgramSide<V::Wake, W>>,
 }
 
-/// How many entries a wait over the links of both, made with no room of its own to sort them in
-/// (`LinkWaits::wait`), copies onto its stack: one over more is a look, bounded at a millisecond as
-/// a wait on an entry a stack cannot name is.
-#[cfg(feature = "link-settings")]
-const BOTH_WAIT_SET: usize = 8;
+/// The program's side of [`JoinedWaits`]: its waits; the system's wake its links wake, none where
+/// the system makes no wake or the program's links cannot wake one beside theirs, every park then
+/// a look; and whether the system's waits carry no link of the session.
+struct ProgramSide<K, W> {
+    waits: W,
+    wake: Option<JoinedWake<K>>,
+    alone: bool,
+}
+
+impl<K, W: Clone> Clone for ProgramSide<K, W> {
+    fn clone(&self) -> Self {
+        Self {
+            waits: self.waits.clone(),
+            wake: self.wake.clone(),
+            alone: self.alone,
+        }
+    }
+}
+
+impl<V: LinkWaits + Clone, W: Clone> Clone for JoinedWaits<V, W> {
+    fn clone(&self) -> Self {
+        Self {
+            system: self.system.clone(),
+            program: self.program.clone(),
+        }
+    }
+}
+
+/// How many entries a wait that names a link of the program's, made with no room of its own to
+/// sort them in (`LinkWaits::wait`), copies onto its stack: one over more is a look, bounded at a
+/// millisecond as a wait on an entry a stack cannot name is.
+const JOINED_WAIT_SET: usize = 8;
 
 /// Whether `wait` names a link of the program's transport.
-#[cfg(feature = "link-settings")]
 fn is_program(wait: &LinkWait) -> bool {
     matches!(wait.on, WaitOn::AppLink(_))
 }
 
 /// Move the entries of `on` that name a link of the program's to its front: how many they are.
-#[cfg(feature = "link-settings")]
 fn program_first(on: &mut [LinkWait]) -> usize {
     let mut front = 0usize;
     for at in 0..on.len() {
@@ -193,147 +207,190 @@ fn program_first(on: &mut [LinkWait]) -> usize {
     front
 }
 
-#[cfg(feature = "link-settings")]
-impl<V: LinkWaits, W: LinkWaits> BothWaits<V, W> {
-    /// The waits of `system` and `program` together: the system's wake, made here, which every
-    /// wake of the program's links wakes from now on when the program's waits can
-    /// (`LinkWaits::wake_beside`). Where they cannot, or the system makes no wake, a wait over
-    /// the links of both is a look bounded at a millisecond.
-    pub fn new(system: V, program: W) -> Self {
-        let wake = system.wake().map(|wake| {
-            let wake = counted(wake);
-            let chained = program.wake_beside(&wake.waker);
-            SharedWake {
-                on: wake.on,
-                waker: wake.waker,
-                chained,
-            }
-        });
+impl<V: LinkWaits, W: LinkWaits> JoinedWaits<V, W> {
+    /// The waits of a session over the system's sockets alone.
+    pub(crate) fn system(system: V) -> Self {
         Self {
             system,
-            program,
-            wake,
+            program: None,
         }
     }
 
-    /// Park on the system's entries of `on`, those past `split`, and the wake the program's links
-    /// wake, for at most `timeout_us`. A set that does not name the wake lends it the place of the
-    /// last of the program's entries while it parks, which takes it back after.
-    fn park(&self, on: &mut [LinkWait], split: usize, timeout_us: u64) {
-        let Some(wake) = self.wake.as_ref().filter(|wake| wake.chained) else {
-            if let Some(system) = on.get(split..) {
-                self.system.wait(system, timeout_us.min(LOOK_US));
+    /// The waits of `system` and `program` together, `alone` where the system's carry no link of
+    /// the session: the system's wake, made here, which every wake of the program's links wakes
+    /// from now on where the program's waits can (`LinkWaits::wake_beside`). Made once for the
+    /// session, as its waits are taken (`SessionLinks::waits`).
+    pub(crate) fn joined(system: V, program: W, alone: bool) -> Self {
+        let wake = system.wake().map(JoinedWake::new).and_then(|wake| {
+            let chained = program.wake_beside(&wake.counted_waker());
+            chained.then_some(wake)
+        });
+        Self {
+            system,
+            program: Some(ProgramSide {
+                waits: program,
+                wake,
+                alone,
+            }),
+        }
+    }
+
+    /// The system's entries of `on`, those past `split`, waited on for at most `timeout_us`: how
+    /// many it found ready, moved to their front. None, and no wait, where there are none.
+    fn wait_system(&self, on: &mut [LinkWait], split: usize, timeout_us: u64) -> usize {
+        on.get_mut(split..)
+            .filter(|system| !system.is_empty())
+            .map_or(0, |system| self.system.wait_ready(system, timeout_us))
+    }
+
+    /// [`LinkWaits::wait_ready`] over `on`, whose first `split` entries, one at least, name links
+    /// of the program's and the rest the system's handles: the program's are asked first, and the
+    /// wait parks only when none has what it waits for, in one wait of the system's. Found ready:
+    /// every entry of the program's, as the program's waits answer them, and those of the system's
+    /// the wait found, beside them.
+    fn wait_sorted(
+        &self,
+        program: &ProgramSide<V::Wake, W>,
+        on: &mut [LinkWait],
+        split: usize,
+        timeout_us: u64,
+    ) -> usize {
+        if program.waits.any_ready(on.get(..split).unwrap_or_default()) {
+            return split.saturating_add(self.wait_system(on, split, 0));
+        }
+        let Some(wake) = program.wake.as_ref() else {
+            // Nothing the program's links bring ends the park: a look, over the system's entries,
+            // or, where there are none, over the program's, which the system's waits cannot name
+            // and so bound at a look.
+            let look_us = timeout_us.min(LOOK_US);
+            if split < on.len() {
+                return split.saturating_add(self.wait_system(on, split, look_us));
             }
-            return;
+            self.system.wait(on, look_us);
+            return split;
         };
-        let named = LinkWait::input(wake.on);
+        let named = LinkWait::input(wake.on());
         if on
             .get(split..)
             .is_some_and(|system| system.contains(&named))
         {
-            if let Some(system) = on.get(split..) {
-                self.system.wait(system, timeout_us);
-            }
-            return;
+            return split.saturating_add(self.wait_system(on, split, timeout_us));
         }
-        let Some(at) = split.checked_sub(1) else {
-            return;
+        // The wake is lent the place of the last of the program's entries for the wait, which
+        // gives the place back among the found where it found the wake, and beside them where
+        // it did not: every entry of the program's is found.
+        let at = split.saturating_sub(1);
+        let Some(parked) = on.get_mut(at..) else {
+            return split;
         };
-        let Some(lent) = on.get_mut(at).map(|slot| core::mem::replace(slot, named)) else {
-            return;
+        let Some(lent) = parked
+            .first_mut()
+            .map(|slot| core::mem::replace(slot, named))
+        else {
+            return split;
         };
-        if let Some(parked) = on.get(at..) {
-            self.system.wait(parked, timeout_us);
-        }
-        if let Some(slot) = on.get_mut(at) {
+        let found = self.system.wait_ready(parked, timeout_us);
+        // A wait moves the entries it is handed and drops none, so the wake's is there.
+        let Some(place) = parked.iter().position(|wait| *wait == named) else {
+            return at.saturating_add(found);
+        };
+        if let Some(slot) = parked.get_mut(place) {
             *slot = lent;
         }
-    }
-
-    /// [`LinkWaits::wait_ready`] over `on`, whose first `split` entries are the program's and
-    /// the rest the system's: the program's are asked first, and the wait parks only when none has
-    /// what it waits for. Found ready: every entry of the program's, as the program's own waits
-    /// answer them, and the system's a look after the wait finds ready, moved to follow them.
-    fn wait_sorted(&self, on: &mut [LinkWait], split: usize, timeout_us: u64) -> usize {
-        let ready = self.program.any_ready(on.get(..split).unwrap_or_default());
-        if !ready {
-            self.park(on, split, timeout_us);
+        if place < found {
+            return at.saturating_add(found);
         }
-        let found = on
-            .get_mut(split..)
-            .map_or(0, |system| self.system.wait_ready(system, 0));
-        split.saturating_add(found)
+        // `found` is at most `place`, a place of `parked`.
+        parked.swap(place, found);
+        at.saturating_add(found).saturating_add(1)
     }
 }
 
-#[cfg(feature = "link-settings")]
-impl<V: LinkWaits, W: LinkWaits> LinkWaits for BothWaits<V, W> {
+impl<V: LinkWaits, W: LinkWaits> LinkWaits for JoinedWaits<V, W> {
+    // A session over the system's sockets alone waits on them as they are.
     fn wait(&self, on: &[LinkWait], timeout_us: u64) {
-        let program = on.iter().filter(|wait| is_program(wait)).count();
-        if program == 0 {
-            self.system.wait(on, timeout_us);
-        } else if program == on.len() {
-            self.program.wait(on, timeout_us);
-        } else {
-            let mut set = [LinkWait::input(WaitOn::Wake(0)); BOTH_WAIT_SET];
-            match set.get_mut(..on.len()) {
-                Some(copy) => {
-                    copy.copy_from_slice(on);
-                    let split = program_first(copy);
-                    let _ = self.wait_sorted(copy, split, timeout_us);
-                }
-                None => self.system.wait(on, timeout_us.min(LOOK_US)),
+        let Some(program) = self.program.as_ref().filter(|_| on.iter().any(is_program)) else {
+            return self.system.wait(on, timeout_us);
+        };
+        let mut set = [LinkWait::input(WaitOn::Wake(0)); JOINED_WAIT_SET];
+        match set.get_mut(..on.len()) {
+            Some(copy) => {
+                copy.copy_from_slice(on);
+                let split = program_first(copy);
+                let _ = self.wait_sorted(program, copy, split, timeout_us);
             }
+            None => self.system.wait(on, timeout_us.min(LOOK_US)),
         }
     }
 
+    // A session over the system's sockets alone waits on them as they are: the one look at the
+    // program's side it does not hold is the whole cost of the join.
     fn wait_ready(&self, on: &mut [LinkWait], timeout_us: u64) -> usize {
+        let Some(program) = self.program.as_ref() else {
+            return self.system.wait_ready(on, timeout_us);
+        };
         let split = program_first(on);
         if split == 0 {
-            self.system.wait_ready(on, timeout_us)
-        } else if split == on.len() {
-            self.program.wait_ready(on, timeout_us)
-        } else {
-            self.wait_sorted(on, split, timeout_us)
+            return self.system.wait_ready(on, timeout_us);
         }
+        self.wait_sorted(program, on, split, timeout_us)
     }
 
     // Each link with the waits of the stack it is a link of, as its room is waited on.
     fn attach(&self, on: WaitOn) {
-        if matches!(on, WaitOn::AppLink(_)) {
-            self.program.attach(on);
-        } else {
-            self.system.attach(on);
+        match (&self.program, on) {
+            (Some(program), WaitOn::AppLink(_)) => program.waits.attach(on),
+            _ => self.system.attach(on),
         }
     }
 
-    // Either stack may hold any of the session's handles, so each keeps for all of them.
+    // Either stack may hold any of the session's handles, so each that carries links keeps for
+    // all of them; the system's waits of a session over the program's transport alone keep none.
     fn hold_links(&self, links: usize) -> Result<(), crate::session_drive::LinksRefused> {
-        self.system.hold_links(links)?;
-        self.program.hold_links(links)
+        match &self.program {
+            None => self.system.hold_links(links),
+            Some(program) => {
+                if !program.alone {
+                    self.system.hold_links(links)?;
+                }
+                program.waits.hold_links(links)
+            }
+        }
     }
 
     fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
-        if matches!(on, WaitOn::AppLink(_)) {
-            self.program.wait_room(on, timeout_us)
-        } else {
-            self.system.wait_room(on, timeout_us)
+        match (&self.program, on) {
+            (Some(program), WaitOn::AppLink(_)) => program.waits.wait_room(on, timeout_us),
+            _ => self.system.wait_room(on, timeout_us),
         }
     }
 
-    type Wake = StackWake;
+    type Wake = JoinedWake<V::Wake>;
 
-    // The one wake made for both stacks, which the program's links wake as well: the session's
-    // wake, so a wait that names it parks on nothing more. Counted, as the one the program's links
-    // keep is, so it outlives the session while they hold it.
-    fn wake(&self) -> Option<StackWake> {
-        match &self.wake {
-            Some(wake) => Some(StackWake {
-                on: wake.on,
-                waker: wake.waker.clone(),
-            }),
-            None => self.system.wake().map(counted),
+    // The one wake the program's links wake as well, the session's, so a wait that names it parks
+    // on nothing more; else one the system makes, counted as that one is.
+    fn wake(&self) -> Option<Self::Wake> {
+        match self
+            .program
+            .as_ref()
+            .and_then(|program| program.wake.as_ref())
+        {
+            Some(wake) => Some(wake.clone()),
+            None => self.system.wake().map(JoinedWake::new),
         }
+    }
+
+    // The system's set; where the program's links lie beside them no set holds both, and the
+    // session's reader waits on them as it gathers its waits.
+    fn ready_set(&self) -> Option<alloc::boxed::Box<dyn crate::session_drive::ReadySet>> {
+        if self.program.is_some() {
+            return None;
+        }
+        self.system.ready_set()
+    }
+
+    fn makes_ready_sets(&self) -> bool {
+        self.program.is_none() && self.system.makes_ready_sets()
     }
 }
 
@@ -385,119 +442,6 @@ impl<D: From<OpenedLink<P, N>>, E, P: SharedPump<N>, N: CountKind> From<OpenedLi
 {
     fn from(opened: OpenedLink<P, N>) -> Self {
         Self::Left(opened.into())
-    }
-}
-
-/// `$body` on whichever waits `$value` of [`EitherWaits`] holds, bound to `$waits`.
-macro_rules! on_waits {
-    ($value:expr, $waits:ident => $body:expr) => {
-        match $value {
-            EitherWaits::Left($waits) => $body,
-            EitherWaits::Right($waits) => $body,
-            #[cfg(feature = "link-settings")]
-            EitherWaits::Both($waits) => $body,
-        }
-    };
-}
-
-impl<V: LinkWaits, W: LinkWaits> LinkWaits for EitherWaits<V, W> {
-    fn wait(&self, on: &[LinkWait], timeout_us: u64) {
-        on_waits!(self, waits => waits.wait(on, timeout_us))
-    }
-
-    fn wait_ready(&self, on: &mut [LinkWait], timeout_us: u64) -> usize {
-        on_waits!(self, waits => waits.wait_ready(on, timeout_us))
-    }
-
-    // The chosen stack's, or for both the stack the link is of: a side that registers nothing
-    // leaves its links to the pass's gathered wait, as its own waits always do.
-    fn attach(&self, on: WaitOn) {
-        on_waits!(self, waits => waits.attach(on))
-    }
-
-    fn hold_links(&self, links: usize) -> Result<(), crate::session_drive::LinksRefused> {
-        on_waits!(self, waits => waits.hold_links(links))
-    }
-
-    fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
-        on_waits!(self, waits => waits.wait_room(on, timeout_us))
-    }
-
-    fn wake_beside(&self, waker: &core::task::Waker) -> bool {
-        on_waits!(self, waits => waits.wake_beside(waker))
-    }
-
-    fn any_ready(&self, on: &[LinkWait]) -> bool {
-        on_waits!(self, waits => waits.any_ready(on))
-    }
-
-    // The chosen stack's set; where both stacks' links lie side by side no set holds both, and
-    // the session's reader waits on them as it gathers its waits.
-    fn ready_set(&self) -> Option<alloc::boxed::Box<dyn crate::session_drive::ReadySet>> {
-        match self {
-            EitherWaits::Left(waits) => waits.ready_set(),
-            EitherWaits::Right(waits) => waits.ready_set(),
-            #[cfg(feature = "link-settings")]
-            EitherWaits::Both(_) => None,
-        }
-    }
-
-    fn makes_ready_sets(&self) -> bool {
-        match self {
-            EitherWaits::Left(waits) => waits.makes_ready_sets(),
-            EitherWaits::Right(waits) => waits.makes_ready_sets(),
-            #[cfg(feature = "link-settings")]
-            EitherWaits::Both(_) => false,
-        }
-    }
-
-    type Wake = EitherWake<V::Wake, W::Wake>;
-
-    fn wake(&self) -> Option<Self::Wake> {
-        match self {
-            EitherWaits::Left(waits) => waits.wake().map(EitherWake::Left),
-            EitherWaits::Right(waits) => waits.wake().map(EitherWake::Right),
-            #[cfg(feature = "link-settings")]
-            EitherWaits::Both(waits) => waits.wake().map(EitherWake::Both),
-        }
-    }
-}
-
-/// The wake of [`EitherWaits`]: the chosen stack's, or the one wake of both.
-pub enum EitherWake<V, W> {
-    /// The first stack's wake.
-    Left(V),
-    /// The second stack's wake.
-    Right(W),
-    /// The system's wake both stacks' links wake (`BothWaits`), held by a count of its own.
-    #[cfg(feature = "link-settings")]
-    Both(StackWake),
-}
-
-/// `$body` on whichever wake `$value` of [`EitherWake`] holds, bound to `$wake`.
-macro_rules! on_wake {
-    ($value:expr, $wake:ident => $body:expr) => {
-        match $value {
-            EitherWake::Left($wake) => $body,
-            EitherWake::Right($wake) => $body,
-            #[cfg(feature = "link-settings")]
-            EitherWake::Both($wake) => $body,
-        }
-    };
-}
-
-impl<V: SessionWake, W: SessionWake> SessionWake for EitherWake<V, W> {
-    fn on(&self) -> WaitOn {
-        on_wake!(self, wake => wake.on())
-    }
-
-    fn wake(&self) {
-        on_wake!(self, wake => wake.wake())
-    }
-
-    unsafe fn waker(&self) -> core::task::Waker {
-        // SAFETY: the caller's contract, which is the held wake's.
-        on_wake!(self, wake => unsafe { wake.waker() })
     }
 }
 
@@ -558,7 +502,8 @@ fn sided<D, E>(begun: crate::dial::Begun<D>, side: impl FnOnce(D) -> E) -> crate
 }
 
 /// Either side serves the sessions whose handles are counted as `N` counts them, when both do and
-/// hand their sessions links of one type.
+/// hand their sessions links of one type. The first is the system's: its waits, made with no
+/// socket (`Default`), are what a session over the second alone parks on (`JoinedWaits`).
 /// Both at once open a link that states no stack over the config's, the program's transport, and
 /// one that takes whoever sends first (`open_acceptor`) over the system's sockets, the stack that
 /// has such a port.
@@ -566,6 +511,7 @@ impl<N, A, B> SessionLinks<N> for EitherLinks<A, B>
 where
     N: CountKind,
     A: SessionLinks<N>,
+    A::Waits: Default,
     B: SessionLinks<N, Pump = A::Pump>,
 {
     type Pump = A::Pump;
@@ -620,18 +566,18 @@ where
         }
     }
 
-    type Waits = EitherWaits<A::Waits, B::Waits>;
+    type Waits = JoinedWaits<A::Waits, B::Waits>;
 
+    // A session over the program's transport alone parks on the system's waits of no socket,
+    // made for it, as one over both parks on the system's (`JoinedWaits`).
     fn waits(&self) -> Self::Waits {
         match self {
-            Self::Left(links) => EitherWaits::Left(links.waits()),
-            Self::Right(links) => EitherWaits::Right(links.waits()),
+            Self::Left(links) => JoinedWaits::system(links.waits()),
+            Self::Right(links) => JoinedWaits::joined(A::Waits::default(), links.waits(), true),
             #[cfg(feature = "link-settings")]
-            Self::Both(both) => EitherWaits::Both(BothWaits {
-                system: both.system.waits(),
-                program: both.program.waits(),
-                wake: both.wake.clone(),
-            }),
+            Self::Both(both) => {
+                JoinedWaits::joined(both.system.waits(), both.program.waits(), false)
+            }
         }
     }
 
@@ -1079,24 +1025,33 @@ mod tests {
         }
     }
 
-    /// Either stack's waits register a link's wait with the chosen stack's waits, on either side.
-    /// Turned red by an either that leaves `attach` to the provided form, which registers nothing.
+    /// The program's side of joined waits, which a test reads.
+    fn program_side<V: LinkWaits, W>(waits: &JoinedWaits<V, W>) -> &ProgramSide<V::Wake, W> {
+        waits
+            .program
+            .as_ref()
+            .expect("joined with the program's waits")
+    }
+
+    /// The waits of a session over either stack alone register a link's wait with that stack's
+    /// waits: a socket with the system's, a link of the program's with the program's. Turned red
+    /// by joined waits that leave `attach` to the provided form, which registers nothing, or that
+    /// route a link to the other stack.
     #[test]
     fn either_stacks_waits_register_a_link_with_the_chosen_side() {
         use core::sync::atomic::Ordering;
 
-        let left: EitherWaits<Registers, Room<true>> = EitherWaits::Left(Registers::default());
+        let left: JoinedWaits<Registers, Room<true>> = JoinedWaits::system(Registers::default());
         left.attach(WaitOn::Socket(3));
-        let EitherWaits::Left(side) = &left else {
-            panic!("made on the left");
-        };
-        assert_eq!(side.0.load(Ordering::Relaxed), 3, "the left side's");
-        let right: EitherWaits<Room<true>, Registers> = EitherWaits::Right(Registers::default());
-        right.attach(WaitOn::Socket(5));
-        let EitherWaits::Right(side) = &right else {
-            panic!("made on the right");
-        };
-        assert_eq!(side.0.load(Ordering::Relaxed), 5, "the right side's");
+        assert_eq!(left.system.0.load(Ordering::Relaxed), 3, "the system's");
+        let right: JoinedWaits<Room<true>, Registers> =
+            JoinedWaits::joined(Room, Registers::default(), true);
+        right.attach(WaitOn::AppLink(5));
+        assert_eq!(
+            program_side(&right).waits.0.load(Ordering::Relaxed),
+            5,
+            "the program's"
+        );
     }
 
     /// Waits that count the handles kept for them, refusing past `most`.
@@ -1129,72 +1084,74 @@ mod tests {
         }
     }
 
-    /// Either stack's waits keep the session's handles on the chosen side, and both stacks' on
-    /// each side, a refusal of either side the answer. Turned red by an either that leaves
-    /// `hold_links` to the provided form, which keeps nothing, or a `BothWaits` that asks one side.
+    /// The session's handles are kept by each stack that carries its links: the system's alone,
+    /// the program's alone with nothing kept by the system's waits beside it, which hold no
+    /// socket, and both stacks' each, a refusal of either the answer. Turned red by joined waits
+    /// that leave `hold_links` to the provided form, which keeps nothing, that keep on the system's
+    /// for a session over the program's alone, or that ask one side of two.
     #[test]
     fn either_stacks_waits_keep_the_sessions_handles_on_the_chosen_side() {
         use crate::session_drive::LinksRefused;
         use core::sync::atomic::Ordering;
 
-        let left: EitherWaits<Keeps, Room<true>> = EitherWaits::Left(Keeps::up_to(8));
+        let left: JoinedWaits<Keeps, Room<true>> = JoinedWaits::system(Keeps::up_to(8));
         assert_eq!(left.hold_links(4), Ok(()));
-        let EitherWaits::Left(side) = &left else {
-            panic!("made on the left");
-        };
-        assert_eq!(side.kept.load(Ordering::Relaxed), 4, "the left side's");
-        let right: EitherWaits<Room<true>, Keeps> = EitherWaits::Right(Keeps::up_to(2));
+        assert_eq!(left.system.kept.load(Ordering::Relaxed), 4, "the system's");
+        let right: JoinedWaits<Keeps, Keeps> =
+            JoinedWaits::joined(Keeps::up_to(8), Keeps::up_to(8), true);
+        assert_eq!(right.hold_links(3), Ok(()));
         assert_eq!(
-            right.hold_links(3),
-            Err(LinksRefused::NoMemory { bytes: 3 }),
-            "the right side's refusal"
+            right.system.kept.load(Ordering::Relaxed),
+            0,
+            "the system's waits of no socket keep nothing"
         );
-        #[cfg(feature = "link-settings")]
-        {
-            let both: EitherWaits<Keeps, Keeps> =
-                EitherWaits::Both(BothWaits::new(Keeps::up_to(8), Keeps::up_to(8)));
-            assert_eq!(both.hold_links(5), Ok(()));
-            let EitherWaits::Both(waits) = &both else {
-                panic!("made of both");
-            };
-            assert_eq!(waits.system.kept.load(Ordering::Relaxed), 5, "the system's");
-            assert_eq!(
-                waits.program.kept.load(Ordering::Relaxed),
-                5,
-                "the program's"
-            );
-            let refused: EitherWaits<Keeps, Keeps> =
-                EitherWaits::Both(BothWaits::new(Keeps::up_to(8), Keeps::up_to(1)));
-            assert!(
-                refused.hold_links(5).is_err(),
-                "either side's refusal is the answer"
-            );
-        }
+        assert_eq!(
+            program_side(&right).waits.kept.load(Ordering::Relaxed),
+            3,
+            "the program's"
+        );
+        let refused: JoinedWaits<Keeps, Keeps> =
+            JoinedWaits::joined(Keeps::up_to(8), Keeps::up_to(2), true);
+        assert_eq!(
+            refused.hold_links(3),
+            Err(LinksRefused::NoMemory { bytes: 3 }),
+            "the program's refusal"
+        );
+        let both: JoinedWaits<Keeps, Keeps> =
+            JoinedWaits::joined(Keeps::up_to(8), Keeps::up_to(8), false);
+        assert_eq!(both.hold_links(5), Ok(()));
+        assert_eq!(both.system.kept.load(Ordering::Relaxed), 5, "the system's");
+        assert_eq!(
+            program_side(&both).waits.kept.load(Ordering::Relaxed),
+            5,
+            "the program's"
+        );
+        let refused: JoinedWaits<Keeps, Keeps> =
+            JoinedWaits::joined(Keeps::up_to(1), Keeps::up_to(8), false);
+        assert!(
+            refused.hold_links(5).is_err(),
+            "the system's refusal is the answer"
+        );
     }
 
     /// Both stacks' waits register each link's wait with the waits of the stack it is a link of:
-    /// a program link's with the program's, a socket with the system's. Turned red by a
-    /// `BothWaits::attach` that registers with one stack alone, or by an either that leaves
-    /// `attach` of both to the provided form.
-    #[cfg(feature = "link-settings")]
+    /// a program link's with the program's, a socket with the system's. Turned red by joined
+    /// waits whose `attach` registers with one stack alone.
     #[test]
     fn both_stacks_waits_register_each_link_with_its_own_stack() {
         use core::sync::atomic::Ordering;
 
-        let both: EitherWaits<Registers, Registers> =
-            EitherWaits::Both(BothWaits::new(Registers::default(), Registers::default()));
+        let both: JoinedWaits<Registers, Registers> =
+            JoinedWaits::joined(Registers::default(), Registers::default(), false);
         both.attach(WaitOn::Socket(3));
         both.attach(WaitOn::AppLink(5));
-        let EitherWaits::Both(waits) = &both else {
-            panic!("made of both");
-        };
         assert_eq!(
-            waits.system.0.load(Ordering::Relaxed),
+            both.system.0.load(Ordering::Relaxed),
             3,
             "the socket the system's"
         );
         assert_eq!(
-            waits.program.0.load(Ordering::Relaxed),
+            program_side(&both).waits.0.load(Ordering::Relaxed),
             5,
             "the program's link the program's"
         );
@@ -1216,28 +1173,30 @@ mod tests {
         }
     }
 
-    /// Either stack tells whether it makes ready sets as its chosen side tells it, and both stacks
-    /// side by side make none, since a set waits on the links of one stack. CONTROL: a stack that
-    /// makes no set tells none. Turned red by an either that leaves the question to the provided
-    /// form, which asks `ready_set` and finds none here, or by both stacks telling a set.
+    /// The system's sockets alone make ready sets as the system's waits tell it, and waits that
+    /// hold the program's transport make none, alone or beside the system's, since a set waits on
+    /// the system's handles alone. CONTROL: a stack that makes no set tells none. Turned red by
+    /// joined waits that leave the question to the provided form, which asks `ready_set` and
+    /// finds none here, or that tell a set where the program's links lie.
     #[test]
     fn either_stack_makes_ready_sets_as_its_side_and_both_make_none() {
-        let none: EitherWaits<Room<true>, Room<true>> = EitherWaits::Left(Room);
+        let none: JoinedWaits<Room<true>, Room<true>> = JoinedWaits::system(Room);
         assert!(!none.makes_ready_sets(), "CONTROL: a stack of no set");
-        let left: EitherWaits<MakesSets, Room<true>> = EitherWaits::Left(MakesSets);
-        assert!(left.makes_ready_sets(), "the left side's");
-        let right: EitherWaits<Room<true>, MakesSets> = EitherWaits::Right(MakesSets);
-        assert!(right.makes_ready_sets(), "the right side's");
-        #[cfg(feature = "link-settings")]
-        {
-            let both: EitherWaits<MakesSets, MakesSets> =
-                EitherWaits::Both(BothWaits::new(MakesSets, MakesSets));
-            assert!(!both.makes_ready_sets(), "both stacks make none");
+        let left: JoinedWaits<MakesSets, Room<true>> = JoinedWaits::system(MakesSets);
+        assert!(left.makes_ready_sets(), "the system's");
+        for alone in [true, false] {
+            let joined: JoinedWaits<MakesSets, MakesSets> =
+                JoinedWaits::joined(MakesSets, MakesSets, alone);
+            assert!(
+                !joined.makes_ready_sets(),
+                "none beside the program's links"
+            );
+            assert!(joined.ready_set().is_none(), "and none made");
         }
     }
 
     /// Waits that find room exactly when `ROOM`.
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, Default)]
     struct Room<const ROOM: bool>;
     impl<const ROOM: bool> LinkWaits for Room<ROOM> {
         type Wake = crate::session_drive::StackWake;
@@ -1433,10 +1392,19 @@ mod tests {
         assert!(dial.poll().is_none(), "a dial answers once");
     }
 
+    /// A session over the first stack alone waits with the first's waits, and one over the second
+    /// alone asks the second's of its links beside the first's waits of no socket. Turned red by a
+    /// room asked of the other stack, or by waits over the second alone made without the program's.
     #[test]
     fn waits_and_cells_are_the_chosen_stacks() {
         assert!(left().waits().wait_room(WaitOn::Socket(3), 0));
-        assert!(!right().waits().wait_room(WaitOn::Socket(3), 0));
+        assert!(left().waits().program.is_none(), "the first's alone");
+        let second = right().waits();
+        assert!(
+            !second.wait_room(WaitOn::AppLink(3), 0),
+            "the second's room"
+        );
+        assert!(program_side(&second).alone, "the first's carry no link");
         assert!(left().waits().wake().is_none());
         assert_eq!(
             [left().link_cell_bytes(), right().link_cell_bytes()],
@@ -1600,9 +1568,9 @@ mod tests {
         }
     }
 
-    /// A session over both stacks: the routes of each link by what its endpoint states, and the
-    /// one wait over the links of both.
-    #[cfg(feature = "link-settings")]
+    /// The one wait of a session that holds the program's transport, alone or beside the system's
+    /// sockets, and, with `link-settings`, the routes of each link of a session over both by what
+    /// its endpoint states.
     mod both_stacks {
         extern crate std;
 
@@ -1610,9 +1578,10 @@ mod tests {
         use alloc::sync::Arc;
         use alloc::vec;
         use alloc::vec::Vec;
+        use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
         use std::sync::Mutex;
 
-        use crate::link_cells::OneTask;
+        use crate::session_drive::StackWake;
 
         const WAKE: WaitOn = WaitOn::Wake(9);
         const SOCKET: WaitOn = WaitOn::Socket(3);
@@ -1695,19 +1664,19 @@ mod tests {
         }
 
         /// A wait over both parks on the system's entries with the system's wake, which the
-        /// program's links wake, lent the place of a program's entry and given it back; the
-        /// system's are then looked at, and the program's answered found. Turned red by a park
-        /// that leaves the wake out, waits on the program's waits, or leaves the lent place.
+        /// program's links wake, lent the place of a program's entry and given it back, in one
+        /// wait of the system's; the program's are answered found. Turned red by a park that leaves
+        /// the wake out, waits on the program's waits, or leaves the lent place.
         #[test]
         fn a_wait_over_both_parks_on_the_systems_wake_in_a_lent_place() {
             let (system, program) = (system(), program());
-            let waits = BothWaits::new(system.clone(), program.clone());
+            let waits = JoinedWaits::joined(system.clone(), program.clone(), false);
             let beside = program.beside.lock().unwrap().clone();
             beside
                 .expect("the program's links keep a waker beside theirs")
                 .wake();
             assert_eq!(
-                system.woken.0.load(core::sync::atomic::Ordering::SeqCst),
+                system.woken.0.load(SeqCst),
                 1,
                 "the program's links wake the system's wake"
             );
@@ -1720,19 +1689,17 @@ mod tests {
             );
             assert_eq!(
                 system.told(),
-                vec![
-                    (
-                        vec![LinkWait::input(WAKE), LinkWait::input(SOCKET)],
-                        500_000
-                    ),
-                    (vec![LinkWait::input(SOCKET)], 0),
-                ]
+                vec![(
+                    vec![LinkWait::input(WAKE), LinkWait::input(SOCKET)],
+                    500_000
+                )],
+                "one wait"
             );
             assert!(
                 program.told().is_empty(),
                 "the program's are asked, not waited on"
             );
-            assert_eq!(waits.wake().map(|wake| wake.on), Some(WAKE));
+            assert_eq!(waits.wake().map(|wake| wake.on()), Some(WAKE));
         }
 
         /// The system's wake the program's links keep a waker of stands while they keep it, past
@@ -1742,7 +1709,7 @@ mod tests {
         #[test]
         fn the_wake_the_programs_links_keep_goes_with_the_last_holder() {
             let (system, program) = (system(), program());
-            let waits = BothWaits::new(system.clone(), program.clone());
+            let waits = JoinedWaits::joined(system.clone(), program.clone(), false);
             let wake = waits.wake().expect("the system makes a wake");
             drop(waits);
             drop(wake);
@@ -1759,7 +1726,7 @@ mod tests {
                 .expect("the program's links keep a waker beside theirs");
             beside.wake_by_ref();
             assert_eq!(
-                system.woken.0.load(core::sync::atomic::Ordering::SeqCst),
+                system.woken.0.load(SeqCst),
                 1,
                 "it still wakes the system's wake"
             );
@@ -1780,17 +1747,18 @@ mod tests {
                 ready: true,
                 ..program()
             };
-            let waits = BothWaits::new(system.clone(), program);
+            let waits = JoinedWaits::joined(system.clone(), program, false);
             let mut on = [LinkWait::input(SOCKET), LinkWait::input(PROGRAM)];
             assert_eq!(waits.wait_ready(&mut on, 500_000), 2);
             assert_eq!(system.told(), vec![(vec![LinkWait::input(SOCKET)], 0)]);
         }
 
-        /// A set that names the wake already parks on it where it stands, with no place lent.
+        /// A set that names the wake already parks on it where it stands, with no place lent, in
+        /// one wait of the system's. Turned red by a second wait to find what the first found.
         #[test]
         fn a_set_that_names_the_wake_parks_on_it_as_it_is() {
             let system = system();
-            let waits = BothWaits::new(system.clone(), program());
+            let waits = JoinedWaits::joined(system.clone(), program(), false);
             let mut on = [
                 LinkWait::input(PROGRAM),
                 LinkWait::input(SOCKET),
@@ -1798,70 +1766,360 @@ mod tests {
             ];
             assert_eq!(waits.wait_ready(&mut on, 500_000), 3);
             let system_set = vec![LinkWait::input(SOCKET), LinkWait::input(WAKE)];
-            assert_eq!(
-                system.told(),
-                vec![(system_set.clone(), 500_000), (system_set, 0)]
-            );
+            assert_eq!(system.told(), vec![(system_set, 500_000)]);
         }
 
         /// Program's links that cannot wake the system's wake, or a system that makes none: the
-        /// wait is a look of a millisecond. Turned red by a park that sleeps its time while the
-        /// program's links could not end it.
+        /// wait is a look of a millisecond, over the system's entries, or over the program's where
+        /// there are none, which the system's waits cannot name. Turned red by a park that sleeps
+        /// its time while the program's links could not end it, or by a wait over the program's
+        /// alone that returns at once and spins.
         #[test]
         fn a_wait_no_program_link_can_end_is_a_look() {
             for (system, program) in [(system(), Kept::default()), (Kept::default(), program())] {
-                let waits = BothWaits::new(system.clone(), program);
+                let waits = JoinedWaits::joined(system.clone(), program, false);
                 let mut on = [LinkWait::input(PROGRAM), LinkWait::input(SOCKET)];
                 assert_eq!(waits.wait_ready(&mut on, 500_000), 2);
+                let mut alone = [LinkWait::input(PROGRAM)];
+                assert_eq!(waits.wait_ready(&mut alone, 500_000), 1);
                 assert_eq!(
                     system.told(),
                     vec![
                         (vec![LinkWait::input(SOCKET)], LOOK_US),
-                        (vec![LinkWait::input(SOCKET)], 0),
+                        (vec![LinkWait::input(PROGRAM)], LOOK_US),
                     ]
                 );
             }
         }
 
-        /// A wait over one stack's entries alone is that stack's; a set past what a wait copies
-        /// onto its stack is a look; room is asked of the stack that names the link. Turned red by
-        /// a wait or a room routed to the other stack.
+        /// A wait over the system's entries alone is the system's; a set past what a wait copies
+        /// onto its stack is a look; room is asked of the stack that names the link; a wait over
+        /// the program's entries alone asks the program's and waits on none of its. Turned red by a
+        /// wait or a room routed to the other stack.
         #[test]
         fn each_entry_is_asked_of_its_own_stack() {
             let (system, program) = (system(), program());
-            let waits = BothWaits::new(
+            let waits = JoinedWaits::joined(
                 system.clone(),
                 Kept {
                     ready: true,
                     ..program.clone()
                 },
+                false,
             );
             waits.wait(&[LinkWait::input(SOCKET)], 300_000);
             assert_eq!(
                 system.told(),
                 vec![(vec![LinkWait::input(SOCKET)], 300_000)]
             );
-            let mut many = vec![LinkWait::input(SOCKET); BOTH_WAIT_SET];
+            let mut many = vec![LinkWait::input(SOCKET); JOINED_WAIT_SET];
             many.push(LinkWait::input(PROGRAM));
             waits.wait(&many, 300_000);
             assert_eq!(system.told().last(), Some(&(many, LOOK_US)));
             assert!(waits.wait_room(PROGRAM, 0), "the program's link has room");
             assert!(!waits.wait_room(SOCKET, 0), "the system's has none");
+            let asked = system.told().len();
             waits.wait(&[LinkWait::input(PROGRAM)], 300_000);
-            assert_eq!(
-                program.told(),
-                vec![(vec![LinkWait::input(PROGRAM)], 300_000)]
-            );
+            assert_eq!(system.told().len(), asked, "the program's link was ready");
+            assert!(program.told().is_empty(), "and asked, not waited on");
         }
 
+        /// A session over the system's sockets alone waits with the system's waits on the set as
+        /// it is handed, and its wake is the system's. Turned red by waits of no program's
+        /// transport that copy, sort or lend a place of the set.
+        #[test]
+        fn a_session_over_the_systems_sockets_alone_waits_on_them_as_they_are() {
+            let system = system();
+            let waits: JoinedWaits<Kept, Kept> = JoinedWaits::system(system.clone());
+            let mut on = [LinkWait::input(SOCKET), LinkWait::input(WAKE)];
+            assert_eq!(waits.wait_ready(&mut on, 7_000), 2);
+            waits.wait(&on, 9_000);
+            let set = vec![LinkWait::input(SOCKET), LinkWait::input(WAKE)];
+            assert_eq!(system.told(), vec![(set.clone(), 7_000), (set, 9_000)]);
+            assert_eq!(waits.wake().map(|wake| wake.on()), Some(WAKE));
+        }
+
+        /// A session over the program's transport alone parks on the system's waits, which hold no
+        /// socket, with the system's wake its links wake: named where the set names it, lent the
+        /// place of the program's last entry where it does not. Turned red by a wait over the
+        /// program's alone made on the program's waits, or by a park on the system's without the
+        /// wake.
+        #[test]
+        fn a_session_over_the_programs_transport_alone_parks_on_the_systems_wake() {
+            let (system, program) = (system(), program());
+            let waits = JoinedWaits::joined(system.clone(), program.clone(), true);
+            let mut named = [LinkWait::input(WAKE), LinkWait::input(PROGRAM)];
+            assert_eq!(waits.wait_ready(&mut named, 400_000), 2);
+            let mut lent = [LinkWait::input(PROGRAM)];
+            assert_eq!(waits.wait_ready(&mut lent, 400_000), 1);
+            assert_eq!(lent, [LinkWait::input(PROGRAM)], "the place given back");
+            assert_eq!(
+                system.told(),
+                vec![
+                    (vec![LinkWait::input(WAKE)], 400_000),
+                    (vec![LinkWait::input(WAKE)], 400_000),
+                ]
+            );
+            assert!(program.told().is_empty(), "the program's are asked alone");
+            assert_eq!(waits.wake().map(|wake| wake.on()), Some(WAKE));
+        }
+
+        /// System waits that find ready the entries naming what they hold, moved to the front as a
+        /// wait answers them, and make the wake [`WAKE`].
+        struct Finds(&'static [WaitOn]);
+
+        impl LinkWaits for Finds {
+            type Wake = StackWake;
+
+            fn wait(&self, _on: &[LinkWait], _timeout_us: u64) {}
+            fn wait_ready(&self, on: &mut [LinkWait], _timeout_us: u64) -> usize {
+                let mut front = 0;
+                for at in 0..on.len() {
+                    if self.0.contains(&on[at].on) {
+                        on.swap(front, at);
+                        front += 1;
+                    }
+                }
+                front
+            }
+            fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
+                true
+            }
+            fn wake(&self) -> Option<StackWake> {
+                Some(StackWake {
+                    on: WAKE,
+                    waker: Waker::noop().clone(),
+                })
+            }
+        }
+
+        /// The lent place goes back among the found where the wait found the wake, and next to
+        /// them where it did not, whatever the wait moved: the program's entry is found and the
+        /// system's that the wait found are, and no entry is lost. Turned red by a place left with
+        /// the wake's entry, or given back past the found.
+        #[test]
+        fn a_lent_place_goes_back_beside_what_the_wait_found() {
+            const OTHER: WaitOn = WaitOn::Socket(4);
+            let cases: [(&'static [WaitOn], &[WaitOn]); 5] = [
+                (&[], &[PROGRAM]),
+                (&[WAKE], &[PROGRAM]),
+                (&[SOCKET], &[PROGRAM, SOCKET]),
+                (&[SOCKET, WAKE], &[PROGRAM, SOCKET]),
+                (&[OTHER], &[PROGRAM, OTHER]),
+            ];
+            for (finds, found) in cases {
+                let waits = JoinedWaits::joined(Finds(finds), program(), false);
+                let mut on = [
+                    LinkWait::input(SOCKET),
+                    LinkWait::input(OTHER),
+                    LinkWait::input(PROGRAM),
+                ];
+                let count = waits.wait_ready(&mut on, 1_000);
+                assert_eq!(count, found.len(), "found {found:?} of {finds:?}");
+                for wait in found {
+                    assert!(
+                        on[..count].contains(&LinkWait::input(*wait)),
+                        "{wait:?} among the found of {finds:?}: {on:?}"
+                    );
+                }
+                for wait in [SOCKET, OTHER, PROGRAM] {
+                    assert!(on.contains(&LinkWait::input(wait)), "{wait:?} kept: {on:?}");
+                }
+            }
+        }
+
+        /// A race between a wait over a link of the program's and the program's call that brings
+        /// it input, played at every point the wait reaches: the call's mark (its input set, and
+        /// the waker the table kept for the link taken, under the table's lock) and its wake (that
+        /// waker woken, with no lock), the wake never before the mark.
+        struct Race {
+            mark_at: usize,
+            wake_at: usize,
+            reached: AtomicUsize,
+            marked: AtomicBool,
+            kept: AtomicBool,
+            taken: AtomicBool,
+            woken: AtomicBool,
+            beside: Mutex<Option<Waker>>,
+            parked: Mutex<Option<bool>>,
+        }
+
+        /// The points a wait reaches: before it, the program's asked, the program's waker kept,
+        /// the system's wait; past them, after the wait.
+        const AFTER_THE_WAIT: usize = 4;
+
+        impl Race {
+            fn new(mark_at: usize, wake_at: usize) -> Arc<Self> {
+                Arc::new(Self {
+                    mark_at,
+                    wake_at,
+                    reached: AtomicUsize::new(0),
+                    marked: AtomicBool::new(false),
+                    kept: AtomicBool::new(false),
+                    taken: AtomicBool::new(false),
+                    woken: AtomicBool::new(false),
+                    beside: Mutex::new(None),
+                    parked: Mutex::new(None),
+                })
+            }
+
+            /// The wait reached its next point: what the call makes there is made first.
+            fn reach(&self) {
+                let point = self.reached.fetch_add(1, SeqCst);
+                self.call(point);
+            }
+
+            fn call(&self, point: usize) {
+                if point == self.mark_at {
+                    self.marked.store(true, SeqCst);
+                    self.taken.store(self.kept.swap(false, SeqCst), SeqCst);
+                }
+                if point == self.wake_at && self.taken.load(SeqCst) {
+                    if let Some(waker) = self.beside.lock().unwrap().as_ref() {
+                        waker.wake_by_ref();
+                    }
+                }
+            }
+
+            /// The call's steps the wait did not reach, made after it.
+            fn finish(&self) {
+                for point in self.reached.load(SeqCst)..=AFTER_THE_WAIT {
+                    self.call(point);
+                }
+            }
+        }
+
+        // The system's wake: the race's flag.
+        impl std::task::Wake for Race {
+            fn wake(self: Arc<Self>) {
+                self.wake_by_ref();
+            }
+
+            fn wake_by_ref(self: &Arc<Self>) {
+                self.woken.store(true, SeqCst);
+            }
+        }
+
+        /// The system's waits of the race: no socket ever ready, and the wake found by a wait that
+        /// names it, which takes it. A wait that finds nothing parks, and the race reads whether
+        /// the park named the wake.
+        struct RaceSystem(Arc<Race>);
+
+        impl LinkWaits for RaceSystem {
+            type Wake = StackWake;
+
+            fn wait(&self, on: &[LinkWait], timeout_us: u64) {
+                let _ = self.wait_ready(&mut on.to_vec(), timeout_us);
+            }
+            fn wait_ready(&self, on: &mut [LinkWait], timeout_us: u64) -> usize {
+                self.0.reach();
+                let named = on.iter().position(|wait| *wait == LinkWait::input(WAKE));
+                match named {
+                    Some(at) if self.0.woken.swap(false, SeqCst) => {
+                        on.swap(0, at);
+                        1
+                    }
+                    // A look of no time after the program's link was found is no park.
+                    _ if timeout_us == 0 => 0,
+                    _ => {
+                        *self.0.parked.lock().unwrap() = Some(named.is_some());
+                        0
+                    }
+                }
+            }
+            fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
+                true
+            }
+            fn wake(&self) -> Option<StackWake> {
+                Some(StackWake {
+                    on: WAKE,
+                    waker: Waker::from(Arc::clone(&self.0)),
+                })
+            }
+        }
+
+        /// The program's waits of the race: a link asked finds the mark, or keeps the transport's
+        /// waker in the table, under the table's lock; its wakes wake the waker beside them.
+        struct RaceProgram(Arc<Race>);
+
+        impl LinkWaits for RaceProgram {
+            type Wake = StackWake;
+
+            fn wait(&self, _on: &[LinkWait], _timeout_us: u64) {
+                panic!("the program's links are asked, never waited on");
+            }
+            fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
+                true
+            }
+            fn wake_beside(&self, waker: &Waker) -> bool {
+                *self.0.beside.lock().unwrap() = Some(waker.clone());
+                true
+            }
+            fn any_ready(&self, _on: &[LinkWait]) -> bool {
+                self.0.reach();
+                if self.0.marked.load(SeqCst) {
+                    return true;
+                }
+                self.0.kept.store(true, SeqCst);
+                self.0.reach();
+                false
+            }
+        }
+
+        /// Whatever the order of the wait and the program's call that brings a link input, the
+        /// input is not lost: the wait finds the link ready, or finds the wake, or parks on the
+        /// wake, which the call wakes. Played for every point of the call's mark and of its wake,
+        /// over a set of the program's link alone, beside a socket, and beside the session's wake.
+        /// Turned red by a park before the program's links are asked (a mark between them wakes
+        /// no waiter), by waits that leave the system's wake out of the waker beside the
+        /// program's links, or by a park that does not name the wake.
+        #[test]
+        fn a_mark_that_comes_before_the_wait_is_never_lost() {
+            let sets: [&[WaitOn]; 3] = [&[PROGRAM], &[SOCKET, PROGRAM], &[PROGRAM, SOCKET, WAKE]];
+            let mut played = 0;
+            for set in sets {
+                for mark_at in 0..=AFTER_THE_WAIT {
+                    for wake_at in mark_at..=AFTER_THE_WAIT {
+                        let race = Race::new(mark_at, wake_at);
+                        let waits = JoinedWaits::joined(
+                            RaceSystem(Arc::clone(&race)),
+                            RaceProgram(Arc::clone(&race)),
+                            false,
+                        );
+                        let mut on: Vec<LinkWait> =
+                            set.iter().copied().map(LinkWait::input).collect();
+                        race.reach();
+                        let found = waits.wait_ready(&mut on, 1_000_000);
+                        race.finish();
+                        let order = (set, mark_at, wake_at);
+                        assert!(
+                            on[..found].contains(&LinkWait::input(PROGRAM)),
+                            "the program's link is looked at: {order:?}"
+                        );
+                        for wait in set {
+                            assert!(on.contains(&LinkWait::input(*wait)), "kept: {order:?}");
+                        }
+                        if let Some(named) = *race.parked.lock().unwrap() {
+                            assert!(named, "the park names the wake: {order:?}");
+                            assert!(race.woken.load(SeqCst), "the call woke the park: {order:?}");
+                        }
+                        played += 1;
+                    }
+                }
+            }
+            assert_eq!(played, 45, "every order of three sets");
+        }
+
+        #[cfg(feature = "link-settings")]
         fn both() -> Both {
-            EitherLinks::both::<OneTask>(First, Second)
+            EitherLinks::both(First, Second)
         }
 
         /// Each link opens over the stack its endpoint states, and one stated for neither over
         /// the program's, which the session was handed; a port that takes whoever sends first is
         /// the system's; cells hold a link of either. Turned red by a route read off the type
         /// alone, or by a statement routed to the other stack.
+        #[cfg(feature = "link-settings")]
         #[test]
         fn both_stacks_open_each_link_over_the_one_it_states() {
             let links = both();
@@ -1888,7 +2146,7 @@ mod tests {
             ));
             assert_eq!(links.link_cell_bytes(), 128);
             let waits = links.waits();
-            assert!(matches!(waits, EitherWaits::Both(_)));
+            assert!(!program_side(&waits).alone, "both carry links");
             assert!(waits.wait_room(SOCKET, 0), "the system's room");
             assert!(!waits.wait_room(PROGRAM, 0), "the program's room");
         }
@@ -1897,7 +2155,7 @@ mod tests {
         /// the stack that dialled the one refused. CONTROL: an address with no dial before it
         /// rides the program's, which refuses it. Turned red by a dial routed by the type, or a
         /// next address dialled on the other stack.
-        #[cfg(target_has_atomic = "ptr")]
+        #[cfg(all(feature = "link-settings", target_has_atomic = "ptr"))]
         #[test]
         fn a_dial_opens_over_the_stack_its_endpoint_states() {
             let links = both();

@@ -5713,7 +5713,7 @@ fn session_links(stage: LinkStage<'_>) -> Result<PicoLinks, ZResult> {
     // each link opened over the one its endpoint states.
     #[cfg(all(feature = "app-transport", feature = "link-settings"))]
     if both_stacks {
-        return Ok(PicoLinks::both::<wz_capi_coop::LinkCount>(links, app_links));
+        return Ok(PicoLinks::both(links, app_links));
     }
     #[cfg(feature = "app-transport")]
     {
