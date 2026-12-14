@@ -65,7 +65,7 @@ pub(in crate::engine) struct SetSource {
     dial: bool,
     /// How many places the session's faces take: one for each set the plan counts. Read by the
     /// tests that build a face table of their own; the session's table counts its own places.
-    #[cfg(all(test, any(wz_face_spans, wz_on_use)))]
+    #[cfg(all(test, any(wz_face_spans, all(wz_on_use, feature = "std"))))]
     places: usize,
 }
 
@@ -115,7 +115,7 @@ impl SetSource {
             peer: peers.rows,
             limits,
             dial: peers.dial,
-            #[cfg(test)]
+            #[cfg(all(test, feature = "std"))]
             places: peers.sets(),
         }
     }
@@ -129,7 +129,7 @@ impl SetSource {
     }
 
     /// How many places the session's faces take.
-    #[cfg(all(test, any(wz_face_spans, wz_on_use)))]
+    #[cfg(all(test, any(wz_face_spans, all(wz_on_use, feature = "std"))))]
     pub(super) fn places(&self) -> usize {
         self.places
     }
