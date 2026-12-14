@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Make a path task's locks where they stay, and build the face owners' pool only where the host gives threads.
+'''
+changes = '''
+- fix(coop): Own faces only where the threads are the host's.
+- fix(coop): Make a path's tasks where their locks stay.
+'''
+verification = '''
+- wz-capi-pico does not compile for Zephyr on main (E0599) and does on the branch, clippy 0; 31 named tests green; nostd, pdef, api 0 and RAM 0.
+'''
+carry = '''
+- The Zephyr image was not linked; the all-features lane runs once this and the model form are on main.
+'''
