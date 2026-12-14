@@ -128,8 +128,7 @@ fn link_receive_buffers(plan: &ArenaPlan) -> usize {
 /// a test reads.
 #[cfg(not(wz_on_use))]
 fn row(plan: &ArenaPlan, part: &str) -> crate::arena::ArenaRow {
-    *plan
-        .rows()
+    plan.rows()
         .find(|row| row.part() == part)
         .expect("the plan has the row")
 }
@@ -2936,7 +2935,7 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
     );
     // The peer listens for streams, whose reader keeps Requests beside the links; the client's
     // links are datagrams alone.
-    let kept = |row: &&crate::arena::ArenaRow| KEPT_PARTS.contains(&row.part());
+    let kept = |row: &crate::arena::ArenaRow| KEPT_PARTS.contains(&row.part());
     assert_eq!(client.rows().filter(kept).count(), 0);
     let keeps = cfg!(all(feature = "queryable", not(wz_on_use)));
     assert_eq!(
@@ -3092,7 +3091,8 @@ fn the_arena_of_a_session_by_row_measured() {
 /// A plan with every row of the build, the links' cells, their gates', their actions', the faces'
 /// rooms, the lookup's sockets where the build looks its node up and as many tables of the ABI's
 /// own as an ABI states at most among them, holds exactly
-/// `ARENA_ROWS` rows: the groups' counts are the rows the plan puts, in whichever build. A group
+/// `ARENA_ROWS` rows, a table's record and its entries one: the groups' counts are the rows the
+/// plan puts, in whichever build. A group
 /// that puts a row it does not count, or counts one it does not put, turns this red. A build that
 /// joins groups names one, since a config that names none plans no group receive table, and a build
 /// that listens listens on a `udp/` endpoint, since a session with no port plans none of the
@@ -3180,7 +3180,10 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     plan.lay_program_queues(true);
     plan.settled()
         .expect("the build's limits lay the admission's and the faces' places out");
-    assert_eq!(plan.rows().count(), crate::arena::ARENA_ROWS);
+    // A table's record is read off its entries' row, which the count counts alone.
+    let laid = plan.rows().count();
+    let records = plan.rows().filter_map(|row| row.record()).count();
+    assert_eq!(laid - records, crate::arena::ARENA_ROWS);
     // The ABI's tables are named by what counts them, which its rows may share.
     let own = |row: &crate::arena::ArenaRow| {
         !matches!(
@@ -3197,11 +3200,7 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
         .collect();
     parts.sort_unstable();
     parts.dedup();
-    assert_eq!(
-        parts.len(),
-        crate::arena::ARENA_ROWS - abi_rows,
-        "a part named twice"
-    );
+    assert_eq!(parts.len(), laid - abi_rows, "a part named twice");
 }
 
 /// A group's session queues no reply while another holder has its row's send place: a reply the
