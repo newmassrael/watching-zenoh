@@ -357,8 +357,8 @@ impl Expecting {
 const CELL_PARTS: [&str; 3] = ["kind", "result", "sender"];
 
 /// Where one part of the message cell lies in the field `judge.expect` judges, for a frame that
-/// states the part expected ([`Receiver::receive_expecting`]): a row the receiver reads from its
-/// profile once, when it is made, so the parts a frame states are a walk of three rows.
+/// states the part expected ([`Receiver::receive_expecting`]): one row, the same for each part,
+/// so the parts a frame states are one walk.
 #[derive(Debug, Clone, Copy)]
 struct CellPlace {
     /// Why no value of the part can be expected, when none can.
@@ -392,26 +392,8 @@ impl CellPlace {
     };
 }
 
-/// The row of each part of `profile`'s message cell, in the order [`CellValues`] holds them,
-/// and the entry of `expected_fields` that judges the cell's field (`usize::MAX` for none).
-// Out of line, as is each row: read once per receiver, never per frame.
-#[inline(never)]
-fn cell_places(profile: &Profile, expected_fields: &[ExpectedBits]) -> (usize, [CellPlace; 3]) {
-    let cell = profile.cell();
-    let Some((cell, field)) = cell.and_then(|cell| Some((cell, profile.fields().get(cell.field)?)))
-    else {
-        return (Expecting::MADE.entry, [CellPlace::UNNAMED; 3]);
-    };
-    // A profile lists a field in `judge.expect` once, so one entry judges every part of the cell.
-    let entry = expected_fields
-        .iter()
-        .position(|judged| judged.field == cell.field);
-    let mask = entry.map_or(0, |entry| expected_fields[entry].mask);
-    let places = [cell.kind, cell.result, cell.sender].map(|at| cell_place(field, mask, at));
-    (entry.unwrap_or(Expecting::MADE.entry), places)
-}
-
 /// The row of the part `at` of the cell's `field`, whose judged bits are `mask`.
+// Out of line: one body for the three parts, not one copy for each.
 #[inline(never)]
 fn cell_place(field: &Field, mask: u64, at: Option<usize>) -> CellPlace {
     let Some(part) = at.and_then(|at| field.parts.get(at)) else {
@@ -550,10 +532,6 @@ pub struct Receiver {
     expected_ident: Option<ExpectedBits>,
     /// The fields and parts `judge.expect` lists, in its order.
     expected_fields: Vec<ExpectedBits>,
-    /// The entry of `expected_fields` that judges the message cell's field, `usize::MAX` for none.
-    cell_entry: usize,
-    /// Where each part of the message cell lies, for a frame that states it expected.
-    cell_places: [CellPlace; 3],
     /// Whether the slots are bound by a list (else taken in arrival order).
     bound: bool,
     by_sender: bool,
@@ -612,13 +590,10 @@ impl Receiver {
                 true,
             ),
         };
-        let (cell_entry, cell_places) = cell_places(&profile, &plan.expected_fields);
         Ok(Self {
             profile,
             expected_ident: plan.expected_ident,
             expected_fields: plan.expected_fields,
-            cell_entry,
-            cell_places,
             bound,
             by_sender,
             streams,
@@ -923,15 +898,27 @@ impl Receiver {
     // Out of line: one walk of the cell's rows, not a copy of it for each part in each caller.
     #[inline(never)]
     fn expecting(&self, expected: &CellValues) -> Result<Expecting, CellRefused> {
+        let cell = self.profile.cell();
+        let field = cell.and_then(|cell| self.profile.fields().get(cell.field));
+        let named = cell.map_or([None; 3], |cell| [cell.kind, cell.result, cell.sender]);
+        // A profile lists a field in `judge.expect` once, so one entry judges every part of the
+        // cell.
+        let entry = cell.and_then(|cell| {
+            self.expected_fields
+                .iter()
+                .position(|judged| judged.field == cell.field)
+        });
+        let mask = entry.map_or(0, |entry| self.expected_fields[entry].mask);
         let given = [expected.kind, expected.result, expected.sender];
         let mut stated = Expecting {
-            entry: self.cell_entry,
+            entry: entry.unwrap_or(Expecting::MADE.entry),
             ..Expecting::MADE
         };
-        for ((part, value), place) in CELL_PARTS.into_iter().zip(given).zip(&self.cell_places) {
+        for ((part, value), at) in CELL_PARTS.into_iter().zip(given).zip(named) {
             let Some(value) = value else {
                 continue;
             };
+            let place = field.map_or(CellPlace::UNNAMED, |field| cell_place(field, mask, at));
             match place.refused {
                 Some(NoPlace::Unnamed) => return Err(CellRefused::NoPart { part }),
                 Some(NoPlace::Derived) => return Err(CellRefused::Derived { part }),
@@ -993,7 +980,16 @@ impl Receiver {
         let Some(cell) = self.profile.cell() else {
             return (None, None, None);
         };
-        let read = |part: Option<usize>| part.map(|p| opened.part(&self.profile, cell.field, p));
+        // The field is read once and each part cut from it, not read again for each part.
+        let field = self.profile.fields().get(cell.field);
+        let logical = opened.value(&self.profile, cell.field);
+        let read = |at: Option<usize>| {
+            at.map(|at| {
+                field
+                    .and_then(|field| field.parts.get(at))
+                    .map_or(0, |part| (logical >> part.lsb) & part.max_value())
+            })
+        };
         (read(cell.kind), read(cell.result), read(cell.sender))
     }
 
