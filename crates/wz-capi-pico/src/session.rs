@@ -4870,9 +4870,16 @@ mod region_kind_tests {
             RegionKind::Listener
         );
         assert_eq!(
-            kind(false, 1, 0, 1, DialSet::Every, false),
+            kind(false, 1, 0, 1, DialSet::FirstAnswering, false),
             RegionKind::DiallingListener,
             "a listener that dials is a listener"
+        );
+        // A set of endpoints each a peer of its own is a build's that holds peers.
+        #[cfg(feature = "peer")]
+        assert_eq!(
+            kind(false, 1, 0, 3, DialSet::Every, false),
+            RegionKind::DiallingListener,
+            "a listener that dials every endpoint as a peer of its own is a listener"
         );
         assert_eq!(
             kind(false, 1, 1, 0, DialSet::FirstAnswering, false),
@@ -4882,6 +4889,7 @@ mod region_kind_tests {
             kind(false, 1, 1, 1, DialSet::FirstAnswering, false),
             RegionKind::DiallingUdpListener
         );
+        #[cfg(feature = "peer")]
         assert_eq!(
             kind(false, 0, 0, 1, DialSet::Every, false),
             RegionKind::DialRole,
