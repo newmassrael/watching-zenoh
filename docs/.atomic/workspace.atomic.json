@@ -10248,6 +10248,175 @@
       "carry_forward_bullets": [
         "completeness of the store is the one C0 red left; the retired scripts refuse their judging mode on c0-retired-1218."
       ]
+    },
+    "Round 5821": {
+      "decision_summary": "Build a Windows package with a Rust release the caller names.",
+      "changes_bullets": [
+        "feat(package): Build a Windows package with a Rust release it names."
+      ],
+      "verification_bullets": [
+        "selftests of the packager and the library build green, five of them red without the change; 14 gates green; python and docs only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A build on Windows with a named release is run after the landing."
+      ]
+    },
+    "Round 5822": {
+      "decision_summary": "Start the pico library with the default behaviours zenoh-pico has.",
+      "changes_bullets": [
+        "test(capi-pico): Read the wire defaults in the simulated world.",
+        "refactor(capi-pico): Keep the walk for the opened group out of line.",
+        "refactor(capi-pico): Read the group a session joins in one walk.",
+        "refactor(capi-pico): Read no group a build's policy never joins.",
+        "refactor(session): Read a link's handshake deadline in one path.",
+        "test(session): Judge how long a silent end of a link is held.",
+        "test(capi-pico): Read the pico defaults off a listener's sockets.",
+        "feat(config): Say what zenoh-pico does in every default.",
+        "fix(capi-pico): State no receive cache, as no session keeps one.",
+        "feat(capi-pico): Read the interface policy of a listened group.",
+        "feat(limits): Build the pico library at zenoh-pico's own bounds.",
+        "feat(session): Let a failed establishment end with no Close."
+      ],
+      "verification_bullets": [
+        "nostd -96, pdef -64, api -96 against 8a5155b219; ship -1032 against main; RAM 0. 151 named tests green, the two wire tests in the simulated world with a red control."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The core presets (option C) follow on core-default-pico-1216."
+      ]
+    },
+    "Round 5823": {
+      "decision_summary": "Read a Windows size row apart from the table over its switches, and build the table in parallel.",
+      "changes_bullets": [
+        "refactor(size): Read a Windows size row apart from the table over it."
+      ],
+      "verification_bullets": [
+        "selftests of the Windows runner 42/42 and of the packager green, nine of them red without the change; 14 gates green; python, bx.toml and docs only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The first run on Windows reads its time, its memory a build and its disk."
+      ]
+    },
+    "Round 5824": {
+      "decision_summary": "Run the zenoh-c library and its router on the cooperative engine alone.",
+      "changes_bullets": [
+        "docs(deterministic-tests): Drop two rows of deleted tokio tests.",
+        "fix(archive-arm): Port the one-engine selftest of the arm gate.",
+        "refactor(capi-c): Drop what main says of the library's second engine.",
+        "chore(tokio-exit): Hold the zenoh-c library's peer scouting at no engine.",
+        "docs(capi-c): Say what the key list omits, and close the plugins row.",
+        "test(capi-c): Hold a client's close to its link and then its transport.",
+        "docs(t5): Close the router swap's interest timeout row.",
+        "docs(t5): Say what the interest timeout bounded on each engine.",
+        "docs(capi-c): State the build's key ids for the one engine.",
+        "fix(capi-c): Keep the advanced publisher apart from its out slot.",
+        "test(capi-c): read the plain put off the one publisher state.",
+        "docs(logic-census): drop the deleted tokio session file."
+      ],
+      "verification_bullets": [
+        "wz-capi-c and wz-conformance-build compile with all targets on main; 146+2+29 named tests, 12 archive-arm tests, 16 gates and 3 clippy forms green; the ratchet equals its --fill."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The sizes of capic-router-node and capic-default are read after the landing; what is left of the tokio exit is docs/design/tokio-engine-exit.md."
+      ]
+    },
+    "Round 5825": {
+      "decision_summary": "Read and write a package message in one body for each job.",
+      "changes_bullets": [
+        "refactor(app-schema): Judge an endpoint's options by one look.",
+        "refactor(app-schema): Write every sample a transfer puts by one body.",
+        "refactor(app-schema): Read a transfer protocol where it stays.",
+        "refactor(app-schema): Hear a transfer's message by one look-up.",
+        "refactor(app-schema): Read a message by the classes its channel has.",
+        "refactor(app-schema): Join pieces by one body of arrived runs."
+      ],
+      "verification_bullets": [
+        "ship -18332, nostd, pdef, api 0, RAM 0; join -60 percent and transfer -13 percent of the instructions, no line dearer; named tests green, 16 gates green."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The refusal sentences, the transfer numbers and the protocol reading follow in the next item."
+      ]
+    },
+    "Round 5826": {
+      "decision_summary": "Hold the earliest expiry of a group in its member table, so a beacon walks no member.",
+      "changes_bullets": [
+        "docs(size): Recount a group's step against its target.",
+        "test(session-core): Pin that a kept datagram is read on at once.",
+        "fix(group): State a group's due once at its step's end.",
+        "docs(size): Withdraw the one writer of a group's declarations.",
+        "test(session-core): Read a tickless group's due by the build's rule.",
+        "refactor(group): Hold a member table's first lapse in the table."
+      ],
+      "verification_bullets": [
+        "nostd 0, pdef -64, api -64, ship -288, RAM 0; named tests of core, coop, mcu and tokio green, every mutant red, 14 gates green."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The step counts 7130 B against the 6000 it was set; thumbv7em and the real-socket host-group lane were not run."
+      ]
+    },
+    "Round 5827": {
+      "decision_summary": "Tighten the x86 Windows size rows to a full reading.",
+      "changes_bullets": [
+        "chore(size): Tighten the x86 Windows rows to the reading of f1692ff68a."
+      ],
+      "verification_bullets": [
+        "54 rows tightened and 23 filled from one reading of f1692ff68a on Windows; no budget moved; row check and 14 gates green."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Seven rows read worse and are not filed: the release image +54,140 and six doors over their budgets; the linker moved between the two readings, so code and tool are to be told apart."
+      ]
+    },
+    "Round 5828": {
+      "decision_summary": "Compile the pico library for a session that joins a group and does not scout.",
+      "changes_bullets": [
+        "fix(capi-pico): Name the group socket in a build that does not scout."
+      ],
+      "verification_bullets": [
+        "main fails with two E0425 in this form and the branch builds it; its two host tests run in a leg of the form."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5829": {
+      "decision_summary": "Let the Windows size commands run again in a checkout that a run used before.",
+      "changes_bullets": [
+        "fix(windows): Read a size run's own files in a checkout run before.",
+        "fix(windows): Count a link of the tree by what it says.",
+        "fix(windows): Ignore where the new size commands leave reports."
+      ],
+      "verification_bullets": [
+        "runner selftest 47/47 and packager selftest green, each repair red when taken back; 14 gates green; no image input."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The parallel x64 table has not ended yet on Windows; its disk for eighteen builds at once is not measured."
+      ]
     }
   },
   "inventory_entries": {

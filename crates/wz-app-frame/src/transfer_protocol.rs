@@ -21,11 +21,14 @@ pub fn read<'p>(
     payload: &'p [u8],
 ) -> Result<Message<'p>, NoMessage> {
     let rows = channel.classes().iter();
+    let mut message = Message::NONE;
     read_by(
         protocol.layout(channel).table(),
         rows.map(|row| (row.class(), row.when(), row.roles())),
         payload,
-    )
+        &mut message,
+    )?;
+    Ok(message)
 }
 
 /// Write a message of `class` with the numbers `given` into the start of `out`

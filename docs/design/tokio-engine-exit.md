@@ -436,6 +436,8 @@ T3 is in: every door family of `wz-capi-c` (open, put and subscribe, get and que
 
 T6 is in for the client and peer builds: a zenoh-c build without `router-node` runs on `os-host`, and `wz-capi-c` refuses `engine-tokio` without `router-node` by name (`src/lib.rs`). `wz_config.py` chooses a zenoh-c build's engine by its router node (`[engine]` in `deploy/wz-config.toml`); the size cases `capic-client`, `capic-client-small`, `capic-scout`, `capic-peer` and `capic-default-lean` are the cooperative builds under their old names, and `capic-router-node` is the one tokio case of the zenoh-c ABI left, with `capic-router-node-coop` beside it until the router's swap. The swap's cells were all won on the measuring host before the move, and the engine pair (`parity c-engines`) and its board went with the tokio client build. A library without `router-node` refuses `mode: "router"` (`Z_EINVAL`) by the open plan's `refuse_unrouted_router`, the rule `wz-zenoh` applies on both engines. What T6 leaves is the router's (`docs/design/t5-router-on-coop.md`, "What the router's swap still owes").
 
+The router's swap is in: `wz-capi-c` has one engine, `os-host`, its default names it, and a build without it is refused by name (`src/lib.rs`). `engine-tokio`, `session/tokio_engine.rs` and the `wz_tokio_node` items are gone with the crate's `wz-capi-core` and `wz-runtime-tokio` dependencies, `deploy/wz-config.toml` has no `[engine]` rule and no `coop_only_abis`, and `wz_config.py` states the cooperative engine for every zenoh-c build. `capic-router-node`, `capic-default` and `capic-default-ext` are graded on `os-host` and `capic-router-node-coop` is gone; the patterns only the tokio engine's image linked stay forbidden with no case to control them (`CONTROL_LEFT`, `scripts/lib/capability_cost_gate.py`). The swap waits for the router's cells read whole (`deploy/engine_swap_perf.json`), which `engine_swap_perf_gate.py` holds.
+
 **`wz-capi-core` is deleted by T7**, which comes after the router's swap. `wz-runtime-tokio` is deleted by T9, down to the driver crate.
 
 **The link driver's slot seam at T9.** The cooperative drivers lend through `BoxedLinkDriver::tx_lend` alone (D4a-3d, `docs/design/d4a-one-send-place.md`); what the trait keeps of the older slot seam is for the tokio engine's drivers, and T9 removes or renames it with them, one line each:
@@ -1035,13 +1037,10 @@ cooperative engine (`wz_config.py --default-on-engine c coop`). What still waits
 - C1cc runs its C consumers and every interop leg on the drop-in built on the cooperative
   engine (`scripts/run-ci.sh`, `_runci_build_capi_c_for_oracle C1cc coop`), the session-roles
   legs (a router opened), the scouting and gossip legs (a router found, a hub's introductions)
-  and the node-clock leg (a router's clock) among them, and rebuilds the manifest's default, the
-  tokio one, at its end for the lanes after it.
-- C1cc's unit tests and clippy legs still build the manifest's default, the tokio one, until the
-  default moves with the router.
+  and the node-clock leg (a router's clock) among them.
 - `capic-router-node`, `capic-default` and `statement-capic-shm-arm` hold `router-node`: they
-  move at the router's swap. `capic-router-node-coop`, the same capability on `os-host`, stands
-  beside `capic-router-node` until then (a build marked `beside` in the router's swap).
+  moved at the router's swap, which took `capic-router-node-coop`, the build that stood beside
+  `capic-router-node`, in its place.
 - `capic-client`, `capic-client-small`, `capic-scout`, `capic-peer` and `capic-default-lean`
   are built on `os-host`: their tokio forms went at T6 and their cooperative twins took their
   names. A build of `wz-capi-c` with `engine-tokio` and without `router-node` is refused by name

@@ -593,7 +593,7 @@ impl State {
             None => joiner.live(payload),
         };
         match joined {
-            Joined::Frame(frame) => Some(Joining::Frame(frame.to_vec())),
+            Joined::Frame(frame) => Some(Joining::Frame(frame)),
             Joined::Pending | Joined::Unjoined => None,
         }
     }
@@ -1041,7 +1041,7 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
                 let Some(profile) = utf8_arg(options.segment_profile) else {
                     return Z_EINVAL;
                 };
-                match PieceJoiner::new(profile, key) {
+                match PieceJoiner::new(profile) {
                     Ok(joiner) => Some(joiner),
                     Err(_) => return Z_ERR_CONFIG_INVALID_VALUE,
                 }
