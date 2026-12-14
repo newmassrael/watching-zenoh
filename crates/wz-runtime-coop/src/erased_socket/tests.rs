@@ -291,6 +291,27 @@ fn a_socket_that_reads_in_the_call_posts_nothing() {
     assert_eq!(*journal.borrow(), [("a", "try_read"), ("p", "try_recv")]);
 }
 
+/// A posted write of a stream that writes in the call is its write, answered as taken, and nothing
+/// stands for it to end, as the trait provides, in a build with `posted-writes` and in one without,
+/// where the table carries no posted call. Turned red by a posted write that reaches another call
+/// of the socket, a stream answered as one whose writes complete from the buffer, or one whose
+/// posted write answers that it stands.
+#[test]
+fn a_stream_that_writes_in_the_call_leaves_nothing_standing() {
+    let journal = Journal::default();
+    let drops = Rc::new(Cell::new(0));
+    let a = ErasedSocket::<Place>::stream(Probe::new("a", 3, &journal, &drops));
+    let p = ErasedSocket::<Place>::datagram(port("p", 9, &journal, &drops));
+    // SAFETY: the stream writes in the call, so no write stands on the bytes.
+    assert_eq!(unsafe { a.write_posted(b"hello") }, Ok(Some(3)));
+    assert!(
+        a.end_posted_write() && p.end_posted_write(),
+        "nothing stands"
+    );
+    assert!(!a.completes_from_buffer() && !p.completes_from_buffer());
+    assert_eq!(*journal.borrow(), [("a", "write")]);
+}
+
 /// A socket's failure is the link's as the socket names it: a stream's always ends the link, for
 /// the cause the stream gives; a datagram socket's ends none unless the socket says so. A call of
 /// the other flow's is refused and reaches no socket. Turned red by a fault read without the

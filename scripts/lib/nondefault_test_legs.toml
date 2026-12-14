@@ -6077,6 +6077,10 @@
 # later, which no stack of the workspace makes yet, is compiled only with it, and so are the
 # test sockets that post (`stream_link::tests`, `udp_link::tests`). NOT YET MEASURED.
 #
+# `posted-writes` joins: a write a stream leaves standing on its stack from the record of its
+# link's ring, taken from there once it completes, is compiled only with it, and so is the test
+# stream whose writes stand (`stream_link::tests`). NOT YET MEASURED.
+#
 # `secure-stream` joins: a link its owner waits on asks its stream for input of the stream's
 # own (a secure channel's), and a stream port asks its listener whether a handshake is under
 # way, only with it, and so do the test stream that holds some and the test listener.
@@ -6111,6 +6115,7 @@
 "wz-runtime-coop:*:d530eef8 listen" = ""
 "wz-runtime-coop:*:d530eef8 peer-cert-names" = ""
 "wz-runtime-coop:*:d530eef8 posted-reads" = ""
+"wz-runtime-coop:*:d530eef8 posted-writes" = ""
 "wz-runtime-coop:*:d530eef8 reassembly" = ""
 "wz-runtime-coop:*:d530eef8 reassembly-slots" = ""
 "wz-runtime-coop:*:d530eef8 resource-snapshot" = ""

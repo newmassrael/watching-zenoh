@@ -263,10 +263,19 @@ poll before the read.
 - **A stream (R, unchanged).** `WSASend` of the non-blocking socket on the putting thread, the face's
   send place held, nothing of the session (`send_leg_alone`). A socket associated with the port still
   takes calls with no `OVERLAPPED` as before: they post nothing to it.
-- **A stream with no room (W8).** In place of `WSAEWOULDBLOCK`, `WSAPoll` for room and `WSASend`
-  again: the rest posted as an overlapped `WSASend` whose event handle has its low bit set (so the
-  completion is not queued to the read task's port) and a wait on that event, 2 entries, the kernel
-  taking the bytes as room comes, as zenoh-pico's blocking `send` does.
+- **A stream with no room (W8).** What Winsock takes now is written in the call, as above; the rest
+  is left standing as an overlapped `WSASend` from where it lies in the record of the link's ring
+  (`StreamSocket::write_posted`, the `posted-writes` seam, the pair of `posted-reads`), in the
+  socket's slot beside its receive (`tx_op`), owed its packet as a receive is. Its completion is a
+  packet on the session's port that readies the socket's room (`ROOM`) until its write reads it, so
+  a wait for room ends at it, with no `WSAPoll` and no look rounded to the host's tick. The record
+  stays the ring's first, its bytes where they lie, until the write is taken
+  (`TxRegion::write_first_posted`); a link that ends ends the write first, cancelled and waited
+  for as the socket's drop ends it, and the socket is dropped before the ring. A socket whose send
+  stands is not moved between ports. No second buffer, and no write that blocks. A wait for room on
+  a socket no send of which stands (the rest of a unit of the framing's own) still looks.
+  Decision changed: the session's wait is that port, so the send completes to it, not to an event
+  with its low bit set that the putting thread waits on.
 - **A group.** Its datagram is written on the putting thread through the group's own send place
   (W3, by U1 and U3), never under the session's lock. Until W3 it is written under the lock, and
   W1 alone removes the transfer, since the read task no longer takes the lock for the datagram the
@@ -380,8 +389,9 @@ tests read the call's behaviour on pc3-win before anything relies on it.
   lock of the socket's cell keeps two moves of one socket apart.
   A replace the system refuses answers `false`, and the face stays with the seat, as a set that
   refused a link leaves it today.
-- **Room.** A held link that asks for room (`hold(.., room: true)`) bounds the set's wait at a look,
-  as the session's port bounds such a wait (W8 is what removes the look).
+- **Room.** A held link that asks for room (`hold(.., room: true)`) is answered by the completion of
+  its send standing (W8), and bounds the set's wait at a look only where none stands, as the
+  session's port bounds such a wait.
 - **What it touches.** `crates/wz-runtime-posix/src/windows/posted.rs` (the move, the owners'
   ports), `windows/completion.rs` (the replace), `windows/mod.rs` (`ready_set`,
   `makes_ready_sets`). Nothing of `wz-capi-coop`: a stop takes its faces back from the pool before
@@ -553,7 +563,8 @@ move it by nothing. Entries are kernel entries a message from section 2.3, at th
 | **W5** | the Windows host on the port: each socket's receive posted into its row's buffer, the dequeue fed to W4, the wake a packet; `SocketEvent`, `WSAEventSelect` and the event wake go | `crates/wz-runtime-posix/src/windows/mod.rs`, `stream.rs`, `net.rs`, `group.rs`, `links.rs` | tcp wake 3 to 2; datagram and group 5 (3 after W1) to 2; pong round trip 4 to 3 | none (Windows only) | this lane; **on the sweep lane's gate table and U4's seat**: the completion's generation is the link's gate in the per-session `GateTable` (`crates/wz-session-core/src/row_link.rs`), the buffer's place the link's row; the wait the port replaces is the one the reader's seat owns (`ReaderSeat`, `crates/wz-capi-coop/src/engine/seat.rs`), whose interface is agreed with U4 before W5 is written |
 | **W6** | read while ready: a row posts its receive again only after its records are handed out, and a post completed in place is held input the pass steps before any wait, up to the row's bound | the read pass (`engine/direct.rs`, or U1's pump) | datagrams, a wake of k: 2k+3 today (wait, a reset and a receive each, a reset and a receive that finds none) to k+1; pong: the own answer taken by the post, 4 not 5 | none: no POSIX post completes in place | **this lane, in U1's pump** (the engine half, `EngineHalf` of `crates/wz-capi-coop/src/engine.rs`, Core cut 2), with U1 |
 | **W7** | the pass gathers no wait under the session's lock: the port is the wait set the kernel holds, the dequeue's timeout the rows' earliest due word, read with no lock | the reader's seat (`engine/seat.rs`) and the read pass | none; the read task's session takes a wake 2 to 0 beside the records' | lower (U1's estimate of the one step) | **half done by U4 (a)**: one reader's seat, its buffer of waits owned by the seat and waited on with nothing held; `KeptWaits`, `HandBack` and `pass_on_kept` deleted on every host. Left: the port as the seat's wait set on Windows (W5) and the timeout from the rows' `due_us` (U1) |
-| **W8** | a stream's send with no room: the rest posted overlapped with the event's low bit set and waited on | `crates/wz-runtime-posix/src/windows/stream.rs` | tcp pub when full: 4 to 2 | none | this lane, after W0a shows `WSAPoll` a put in a tcp throughput cell |
+| **W8** | a stream's send with no room: the rest left standing overlapped on the session's port, its completion the room a wait ends on | `crates/wz-runtime-posix/src/windows/stream.rs`, `windows/posted.rs`, `windows/mod.rs`; the seam in `crates/wz-runtime-coop/src/stream_link.rs` and `crates/wz-session-core/src/link/records.rs` | tcp pub when full: 4 to 2 | none | this lane. The W0a condition is replaced by the defect: a wait for room ended by a look rounded to the host's tick is a fault of correctness, not a count; the measurement is a check of no regression, one tcp throughput cell, the tip before W8 against W8's |
+| **W8b** | not made: a contended send's wake at its slot's release. A send that waits for ring room another sender holds (a promise of room, or a slot lent to a frame that sender builds in its call) looks again every millisecond (`Session::look_for_room`, and the wait of a send passed over in every line); after W8 and the host's timed waits that look is a millisecond on every host, so this is no defect. The form chosen: the ring holds a release waker, woken where room is given back (a promise's end, a frame's publish or refusal), the one place every release passes. Refused: a condition variable beside the room table woken at each send's end, as a send path that misses the wake sleeps to its deadline | `crates/wz-runtime-coop/src/stream_link.rs`, `udp_link.rs`, `crates/wz-capi-coop/src/engine/room_wait.rs` | none | none | this lane, after the DLL's work; measured first: a contended send's latency and the count of its millisecond wakes |
 | **W9** | S2's lone-group receive: kept where it is the only input, or retired once S-n reads the dequeue and post (2) equal to the blocking `recvfrom` (2) | `windows/net.rs`, `windows/group.rs`, `crates/wz-runtime-posix/src/multicast.rs` | none | none | this lane, a decision after W5's S-n |
 | **W10c** | the proof, on every host that makes sets: a listener whose owners are all blocked in a callback accepts a third peer and brings its link up | `crates/wz-capi-coop/src/tests/listen_host.rs` | none | none (a test) | this lane |
 | **W10a** | the move as a host call, unwired: replace a socket's port and key (`CompletionPort::replace`), and the once-a-process probe | `windows/completion.rs`, `crates/wz-runtime-posix/Cargo.toml` (`Wdk_Storage_FileSystem`, the feature `owner-ports`) | none | none (Windows only) | this lane |
@@ -645,6 +656,13 @@ move it by nothing. Entries are kernel entries a message from section 2.3, at th
   the pass gathering its wait under a take.
 - **W8** (Windows host): `a_write_larger_than_the_send_buffer_completes_whole_with_no_poll` (the
   thread's writable polls stay 0); red with the write falling back to `poll_writable`.
+  `a_wait_for_room_ends_at_the_writes_completion_and_not_at_a_look`; red with the wait looking
+  where a write stands. The seam (Linux, a stub stream whose writes stand):
+  `a_frame_the_stream_has_no_room_for_stands_where_it_lies_until_it_completes`,
+  `a_link_that_ends_while_a_write_stands_ends_it_before_it_drops_the_ring`,
+  `a_link_dropped_while_a_write_stands_ends_it_before_its_ring_goes`; the ring
+  (`a_record_whose_write_stands_stays_first_where_it_lies`,
+  `a_record_whose_write_stands_is_the_readers_next_until_it_is_taken_whole`).
 
 - **W10c** (`crates/wz-capi-coop`, the `read-team` leg, Linux now and Windows after W10b):
   `a_link_comes_up_while_every_owners_callback_is_blocked`: two peers' puts park both owners in the
