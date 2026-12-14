@@ -1565,6 +1565,23 @@ no longer declares or exports those doors. `zext_advanced_subscriber_get_losses`
 A break, approved by the owner's delegate, 2026-12-14: the twin arms take zenoh-pico's form, and the release arms every door: zenoh-pico has no door that lends a history bytes, so a twin of advanced alone has none
 '''
 
+[[revision]]
+revision = 98
+major = 1
+records = ["e2e-expected-per-frame"]
+summary = '''
+The end-to-end receiver took two statements a profile or a program could not make:
+`zext_e2e_receiver_judge_cell`, the judge of a frame of which a `zext_e2e_cell_t` states the
+kind, the result or the sender identity of the profile's message cell expected, each in place of
+the receiver's expected value for that frame alone, in the field of the profile's `judge.expect`
+that judges it, the identifier and the length judged as the receiver was made, a door of the new
+capability `e2e-cell-expect`; and a profile's
+`"counter": {"judge": false}`, a counter read, reported and kept as the stream's last one and
+never judged, so every intact frame is `ZEXT_E2E_OK`, with `max_gap`, `timeout_ms`,
+`max_gap_ceiling` and `baseline` refused beside it and a receiver's own `max_gap` refused
+for it. No door or type a program built against the revision before calls changes.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -3058,3 +3075,8 @@ since = 96
 id = 160
 name = "advanced-lent-storage"
 since = 97
+
+[[capability]]
+id = 161
+name = "e2e-cell-expect"
+since = 98

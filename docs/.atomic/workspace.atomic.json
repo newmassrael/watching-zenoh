@@ -11449,6 +11449,66 @@
       "carry_forward_bullets": [
         "main's own 29 size-ledger FAIL lines (client-case sessions and driver ratchets, session, links, text and door overages, api codec and heap, and the WIN rows locked from another compiler) are not this round's; they belong to the size-ledger lane."
       ]
+    },
+    "Round 5889": {
+      "decision_summary": "A frame's stated cell expectation is a capability of the receiver (e2e-cell-expect, default off, carried by the release with its value row), and a message's protection profile is read once for both of its ends: the session table hands the one read to the sender and the judge.",
+      "changes_bullets": [
+        "wz-app-frame message_catalog: protection_profile(message) reads a profile once; sender_under and receiver_under make each end from it over the same bodies as sender and receiver. wz-capi-pico config_e2e: one profile read per message, the refusal body out of line. deploy/ship_capabilities.toml: the value row of e2e-cell-expect."
+      ],
+      "verification_bullets": [
+        "Named test a_profile_read_once_makes_both_ends_of_a_message red first (ignoring the read made it fail), then 1 run 1 passed; config_e2e tests 8 run 8 passed; clippy -D warnings of wz-app-frame and of wz-capi-pico with config-e2e and with config-e2e,e2e-supervision rc 0. Size against bfa2e5beed: nostd, pdef and api +0; the release DLL at the base's capabilities -1004, and e2e-cell-expect +1432 under its value row. row_table --check passes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5890": {
+      "decision_summary": "A header the package ships reads alike in any Windows code page: the headers wz writes are ASCII, and a vendored header with non-ASCII text is shipped with a UTF-8 byte order mark ahead of its unchanged bytes, so cl reads it as UTF-8 under any code page and the vendored text, authors' names included, is not rewritten.",
+      "changes_bullets": [
+        "scripts/lib/pico_windows_package.py: the header staging marks each non-ASCII vendored .h with a BOM, zenoh-pico.h made from its template included; a check finds a staged header that is non-ASCII with no BOM, run by --check and by --build after config.h is written; the selftest asserts each release profile's config.h is ASCII. crates/wz-capi-pico/include/wz_capi_pico.h: three comment lines in ASCII."
+      ],
+      "verification_bullets": [
+        "Red first: with the check and its fixtures and no BOM, --check rc 1 naming 15 staged headers and --selftest rc 1 (2 fixture asserts). With the BOM: --check rc 0 (4 stagings), --selftest rc 0. 14 static gates rc 0. No image moves: a script and C comments only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "cl under code page 949 with /W4 /WX is judged by the Windows package verdict at this landing. Other wz C headers not in this package (wz_capi_c.h, wz_dissect.h, wz_replay.h) still hold non-ASCII text: a source rule over every header wz writes follows as its own item."
+      ]
+    },
+    "Round 5891": {
+      "decision_summary": "rest-puts names no public path of wz-session-core: its only condition is the build cfg wz_rest_puts, which gates crate-private items, statements inside push_in_one_step and a cfg! on a constant every build has. The feature gate table states it as such.",
+      "changes_bullets": [
+        "scripts/lib/feature_gate_diagnostic.py: rest-puts in wz-session-core's no-public-path rows, beside egress-qos-overwrite."
+      ],
+      "verification_bullets": [
+        "Red on main before this: feature_gate_diagnostic --check failed with rest-puts absent from the table. After: --check rc 0 (340 non-default features of 6 packages decided), --selftest rc 0, feature_public_surface_census --check rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5892": {
+      "decision_summary": "A put that finds room on its link asks the link for no wait and moves no clock; the single-threaded program's 70 ms per put is its own turn waiting twice for input, on Linux as on Windows.",
+      "changes_bullets": [
+        "wz-capi-coop tests/step.rs: a_put_whose_link_has_room_waits_for_nothing holds that 32 Drop and Block puts with room ask no wait and leave the world clock still, with a control whose blocked put moves it."
+      ],
+      "verification_bullets": [
+        "Test only; no image changes. Named test in the threads form and in the std,push single-threaded form: 1 run, 1 passed each; clippy -D warnings in both forms rc=0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "On Windows a 1 ms look on the room-wait and timer edge paths rounds to the 15.6 ms tick; a separate step if a path on the hot loop is found to use it."
+      ]
     }
   },
   "inventory_entries": {

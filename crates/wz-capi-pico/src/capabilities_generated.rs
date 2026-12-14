@@ -163,6 +163,7 @@ capabilities! {
     158 "publication-reached-targets"
     159 "rest-puts"
     160 "advanced-lent-storage"
+    161 "e2e-cell-expect"
 }
 
 retired_capabilities! {
