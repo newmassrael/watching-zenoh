@@ -305,7 +305,7 @@ impl<'k> Reach<'k> {
     /// Whether a get that falls back to the groups holding its node takes the answers of every
     /// member of those groups (`NodeFallback::GroupsEveryMember`), not its node's alone; never in
     /// a build that asks no addressed get.
-    #[cfg(feature = "group")]
+    #[cfg(all(feature = "group", feature = "query"))]
     pub(super) fn takes_every_member(self) -> bool {
         #[cfg(feature = "get-to-peer")]
         {
