@@ -621,16 +621,16 @@ memory = { floor_mb = 8192, want_mb = 20480 }
 
 # THE NAMED TESTS OF ONE CRATE, ON WINDOWS: `WZ_WIN_TEST="crate=NAME tests=NAME,NAME" bx --command
 # windows-crate-test`, whose every key scripts/lib/windows_crate_test.py holds to what the tree has; it
-# is no command line. The memory is the most the tests of one crate were read to need, compiled and run:
-# 4,242 MB (wz-session-core with every feature), over 756 runs of six crates on this repository's Linux
-# machines, 2026-12-13 and 14, with the room of a twelfth. No run of it on Windows had been read then;
-# bx says what each one took.
+# is no command line. The memory is what one crate's tests were read to need there, built from nothing and
+# run: 2,149 MB (wz-runtime-posix and what is beneath it, 2026-12-14), with the room of a sixth. A crate
+# that needs more is ended at it, and bx says what each run took: wz-session-core with every feature took
+# 4,242 MB on Linux, where wz-runtime-posix took 1,085.
 [commands.windows-crate-test]
 platform = "windows"
 run = "python -I scripts/lib/windows_crate_test.py --run"
 network = "allow"
 keep = false
-memory = { floor_mb = 4608, want_mb = 4608 }
+memory = { floor_mb = 2560, want_mb = 2560 }
 
 [commands.pico-upstream-windows-measure]
 platform = "windows"

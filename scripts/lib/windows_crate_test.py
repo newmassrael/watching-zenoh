@@ -19,7 +19,7 @@ declared command takes no arguments, so what to run comes in one variable, `WZ_W
     defaults   optional, `off`: the crate's default features are not
     output     optional, `shown`: what a test that passes prints is shown (`--nocapture`)
 
-    WZ_WIN_TEST="crate=wz-runtime-posix features=host-multicast,interface-by-address tests=interfaces,multicast" \\
+    WZ_WIN_TEST="crate=wz-runtime-posix features=host-multicast,interface-by-address tests=interfaces" \\
         bx --command windows-crate-test
     WZ_WIN_TEST="crate=wz-host-sync tests=a_pause_is_as_long_as_it_asks output=shown" \\
         bx --command windows-crate-test
