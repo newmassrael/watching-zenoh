@@ -393,3 +393,42 @@ fn a_peer_whose_close_began_dials_no_endpoint_as_its_sessions_end() {
         }
     });
 }
+
+/// A node whose sessions with the two others stand over the links they dialled to it, its own
+/// dials of them answered (run whole, or cut by the node), loses one of them as that node closes:
+/// it does not dial the endpoint of the node whose session stands, as zenoh's runtime dials again
+/// only the endpoints of the session that closed (`zenoh/src/net/runtime/orchestrator.rs` @
+/// `peers.retain(|p| endpoints.contains(p));`) and zenoh-pico's peer dials no lost peer again
+/// (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `// Peer will be dropped thanks to the error`).
+/// Each node is lost in turn, so the one the dial role settled on is lost once. Turned red by a
+/// dial role woken by the loss that walks on to an endpoint dialled as a face of its own
+/// (`DirectIo::dial`).
+#[test]
+fn a_peer_that_loses_one_peer_dials_no_node_it_holds() {
+    each_seed(|seed| {
+        for (named, policy) in policies() {
+            for answer in [Answer::Whole, Answer::Cut] {
+                for lost in [1, 2] {
+                    let sim = Sim::new(seed);
+                    let nodes = open_first_dials_unanswered(&sim, policy, 0, 100, answer);
+                    let before = first_nodes_dials(&sim);
+                    nodes[lost].close();
+                    let since = sim.clock().now_us();
+                    sim.turns_with_time(10, "the loss to be watched", || {
+                        sim.clock().now_us() - since >= WATCHED_US
+                    });
+                    let after = first_nodes_dials(&sim);
+                    drop(nodes);
+                    // The other node's place among the first node's dials of the second and the third.
+                    let held = 2 - lost;
+                    assert_eq!(
+                        after[held].begun, before[held].begun,
+                        "seed {seed:#x}, {named}, {answer:?}, node {lost} lost: the first node's \
+                         dials of the second and the third before the loss and after: \
+                         {before:?}, {after:?}"
+                    );
+                }
+            }
+        }
+    });
+}

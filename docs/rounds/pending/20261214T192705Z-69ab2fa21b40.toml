@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A peer that loses one node does not wake its dial role toward a node it already holds by the other side's link. Both upstreams redial only what was lost: `zenoh/src/net/runtime/orchestrator.rs` @ `peers.retain(|p| endpoints.contains(p));` keeps the closed session's endpoints, and zenoh-pico marks a pending peer done and drops a failed one without a redial. Under DialSet::Every the dial role, woken after it had settled (a node freed or lost), walked from the first endpoint and dialled a row already held through an added face. In DirectIo::dial, beside begins_dials, once the besides are dialled the role dials only its settled rows; any other is refused at once. A node truly lost is dialled again.
+'''
+changes = '''
+wz-capi-coop engine/direct.rs DirectIo::dial and Besides::Dialled; engine/faces_added.rs; tests/peer_dials.rs; wz-capi-pico three_peers_dial_once_tests.rs (relay Upstream::Once).
+'''
+verification = '''
+Red before the fix: coop F1 sim (defaults, Whole, node 1 lost) the held node made 1 -> 2; release 128-feature form, b lost -> c connected 1 -> 2. Green at 69ab2fa21b: three_peers 6/6 including the redial-of-a-lost-node control, coop peer_dials+faces_added 9, dial_set 9, app_listen 9; clippy -D warnings coop three forms, pico release and unstable-api. Size against 6f8d9c77a5: nostd 0, pdef +32, api +32, ship +48.
+'''
+carry = '''
+none
+'''
