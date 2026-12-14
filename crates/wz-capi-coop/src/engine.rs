@@ -16720,8 +16720,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Mark the session closing as [`Self::close_if_settled`] marks it under its hold, and close
-    /// nothing: what a test of a get asked between that mark and the close reads.
-    #[cfg(all(test, feature = "std", feature = "query"))]
+    /// nothing: what a test of a get or a start asked between that mark and the close reads.
+    #[cfg(all(test, feature = "std"))]
     pub(crate) fn mark_closing(&self) {
         self.closing.store(true, Ordering::Release);
     }
