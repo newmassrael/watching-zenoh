@@ -429,6 +429,25 @@ fn refusing(
     policy
 }
 
+/// The cookie the InitAck at the head of `stream` carries, behind the stream's two bytes of length:
+/// past its header, the protocol's version, the byte of its zid's length and its role, the zid,
+/// and, where the header's S flag is set, the resolutions and the batch size. `None` for a stream
+/// that holds no such InitAck, or a cookie whose length takes more than one byte.
+#[cfg(feature = "link-admission")]
+fn init_ack_cookie(stream: &[u8]) -> Option<&[u8]> {
+    let unit = stream.get(2..)?;
+    let header = *unit.first()?;
+    let zid = usize::from(unit.get(2)? >> 4).saturating_add(1);
+    let sizes = if header & 0x40 != 0 { 3 } else { 0 };
+    let at = zid.saturating_add(3).saturating_add(sizes);
+    let len = usize::from(*unit.get(at)?);
+    if len >= 0x80 {
+        return None;
+    }
+    let from = at.saturating_add(1);
+    unit.get(from..from.saturating_add(len))
+}
+
 /// Read what `stream` holds into `into`: whether the other end has closed it, the end of the
 /// stream read past every byte before it. A stream still open reads nothing more.
 fn read_to_end(stream: &SimStream, into: &mut Vec<u8>) -> bool {
@@ -498,10 +517,6 @@ fn a_link_to_a_node_the_session_holds_is_refused_as_the_link_refusal_policy_says
     /// gives its length: the header, the protocol's version, the length of its zid and its role in
     /// one byte, and its zid.
     const INIT_SYN: [u8; 9] = [7, 0, 0x01, 0x09, 0x32, 0xc1, 0xc1, 0xc1, 0xc1];
-    /// The OpenSyn that follows it, behind its length: the header, a lease of 10 s in
-    /// milliseconds, the initial sequence number, and the empty cookie of a listener that sends
-    /// none.
-    const OPEN_SYN: [u8; 7] = [5, 0, 0x02, 0x90, 0x4e, 0x00, 0x00];
     each_seed(|seed| {
         for (value, told) in [
             (LinkRefusal::CloseWithReason, &[2u8, 0, 0x03, 0x04][..]),
@@ -537,8 +552,17 @@ fn a_link_to_a_node_the_session_holds_is_refused_as_the_link_refusal_policy_says
                 matches!(ack.as_slice(), [lo, hi, unit @ ..]
                     if unit.len() >= usize::from(u16::from_le_bytes([*lo, *hi])))
             });
+            // The OpenSyn that follows it echoes the InitAck's cookie: behind its length, the
+            // header, a lease of 10 s in milliseconds, the initial sequence number and the cookie.
+            let cookie = init_ack_cookie(&ack).expect("the InitAck carries a cookie");
+            let mut open_syn = vec![0x02, 0x90, 0x4e, 0x00];
+            open_syn.push(u8::try_from(cookie.len()).expect("a cookie below 0x80 bytes"));
+            open_syn.extend_from_slice(cookie);
+            let length = u16::try_from(open_syn.len()).expect("a short OpenSyn");
+            let mut framed = length.to_le_bytes().to_vec();
+            framed.extend_from_slice(&open_syn);
             assert!(
-                matches!(second.write(&OPEN_SYN), Ok(7)),
+                matches!(second.write(&framed), Ok(n) if n == framed.len()),
                 "{value:?}: the OpenSyn goes whole"
             );
             let mut read = Vec::new();
