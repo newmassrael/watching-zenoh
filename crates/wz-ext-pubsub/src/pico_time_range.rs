@@ -296,65 +296,23 @@ pub const AGE_SECONDS_BYTES: usize = 20 + 1 + PLACES as usize;
 // does not link (`AdvancedContract::linked`) and the cost gate reads by name.
 #[inline(never)]
 pub fn age_seconds_text(ms: u64) -> FixedText<AGE_SECONDS_BYTES> {
-    const SCALE: u128 = 10u128.pow(PLACES);
+    const SCALE: u64 = 10u64.pow(PLACES);
     // As C converts the `uint64_t`: to the nearest `double`.
-    let seconds = ms as f64 * MS_TO_SECS;
-    let bits = seconds.to_bits();
-    let biased = ((bits >> 52) & 0x7ff) as i32;
-    let fraction_bits = bits & ((1 << 52) - 1);
-    // The value is `mantissa * 2^exponent`; a subnormal has no implied leading one.
-    let (mantissa, exponent) = if biased == 0 {
-        (fraction_bits, -1074)
-    } else {
-        (fraction_bits | 1 << 52, biased - 1075)
-    };
-    let (mut whole, mut places) = if exponent >= 0 {
-        // At most 2^64 ms of seconds is under 2^54, so the shift is of a bit or two.
-        (u128::from(mantissa) << exponent, 0)
-    } else {
-        let shift = exponent.unsigned_abs();
-        let (whole, part) = if shift < 64 {
-            (mantissa >> shift, mantissa & ((1 << shift) - 1))
-        } else {
-            (0, mantissa)
-        };
-        // `part` is under 2^53 and the scale under 2^57, so the product fits.
-        let scaled = u128::from(part) * SCALE;
-        let places = if shift < 128 {
-            let kept = scaled >> shift;
-            let dropped = scaled & ((1 << shift) - 1);
-            let half = 1u128 << (shift - 1);
-            let up = dropped > half || (dropped == half && kept & 1 == 1);
-            kept + u128::from(up)
-        } else {
-            // The scaled value is under 2^110 and this shifts it by 128 or more: under a half.
-            0
-        };
-        (u128::from(whole), places)
-    };
-    if places == SCALE {
-        whole += 1;
-        places = 0;
-    }
+    let seconds = (ms as f64 * MS_TO_SECS).to_bits();
+    // The `double` exactly, with 64 bits after the point: its significand moved by its exponent.
+    // The seconds are 2^-10 and more and below 2^55, so their last bit is worth 2^-62 at least and
+    // none is lost; a zero's exponent is below every one of these and moves nothing in.
+    let significand = u128::from(seconds & ((1 << 52) - 1) | 1 << 52);
+    let moved = ((seconds >> 52) as u32).wrapping_sub(1023 + 52 - 64);
+    let seconds = significand.checked_shl(moved).unwrap_or(0);
+    let scaled = u128::from(seconds as u64) * u128::from(SCALE);
+    let (kept, dropped) = ((scaled >> 64) as u64, scaled as u64);
+    // A half goes to the even one. Never up to the whole second: the last bit of a second less a
+    // little is worth more than half a place.
+    let places = kept + u64::from((dropped | (kept & 1)) > 1 << 63);
     let mut text = FixedText::new();
-    text.push_u64(u64::try_from(whole).unwrap_or(u64::MAX));
-    if places != 0 {
-        // The seventeen places with their leading zeros, the trailing ones left out.
-        let mut digits = [b'0'; PLACES as usize];
-        let mut rest = u64::try_from(places).unwrap_or(0);
-        for digit in digits.iter_mut().rev() {
-            *digit = b'0' + (rest % 10) as u8;
-            rest /= 10;
-        }
-        let shown = digits
-            .iter()
-            .rposition(|&digit| digit != b'0')
-            .map_or(0, |last| last + 1);
-        text.push_str(".");
-        text.push_str(
-            core::str::from_utf8(digits.get(..shown).unwrap_or_default()).unwrap_or_default(),
-        );
-    }
+    text.push_u64((seconds >> 64) as u64);
+    text.push_fraction(places, SCALE);
     text
 }
 
@@ -369,7 +327,8 @@ mod tests {
     #[test]
     fn an_age_is_written_as_zenoh_picos_printf_writes_it() {
         for (ms, seconds) in [
-            (1u64, "0.001"),
+            (0u64, "0"),
+            (1, "0.001"),
             (7, "0.007"),
             (100, "0.10000000000000001"),
             (123, "0.123"),
@@ -379,6 +338,8 @@ mod tests {
             (59_999, "59.99900000000000233"),
             (1_234_567, "1234.56700000000000728"),
             (86_400_000, "86400"),
+            (88, "0.08799999999999999"),
+            (1_001, "1.00100000000000011"),
             (u64::MAX, "18446744073709552"),
         ] {
             assert_eq!(age_seconds_text(ms).prefix(), seconds, "{ms} ms");

@@ -8,6 +8,7 @@
 //! once, after it, so both are built here for size rather than in each owner.
 
 use alloc::boxed::Box;
+use alloc::vec::Vec;
 
 use super::{MessageSlot, PlaceSlot, ReceiverSlot, Storage};
 use crate::json_doc::DocError;
@@ -18,9 +19,9 @@ use crate::transfer_protocol::TransferProtocol;
 pub struct Parts<'w> {
     /// The protocol its plan is of.
     pub protocol: TransferProtocol,
-    messages: Box<[Option<MessageSlot<'w>>]>,
-    receivers: Box<[Option<ReceiverSlot>]>,
-    places: Box<[Option<PlaceSlot>]>,
+    messages: Vec<Option<MessageSlot<'w>>>,
+    receivers: Vec<Option<ReceiverSlot>>,
+    places: Vec<PlaceSlot>,
 }
 
 impl<'w> Parts<'w> {
@@ -33,12 +34,15 @@ impl<'w> Parts<'w> {
         receivers: usize,
         places: usize,
     ) -> Result<Box<Self>, DocError> {
-        Ok(Box::new(Self {
-            protocol: TransferProtocol::parse(text)?,
-            messages: empty(messages),
-            receivers: empty(receivers),
-            places: empty(places),
-        }))
+        let mut parts = Box::new(Self {
+            protocol: TransferProtocol::NOTHING,
+            messages: (0..messages).map(|_| None).collect(),
+            receivers: (0..receivers).map(|_| None).collect(),
+            places: (0..places).map(|_| PlaceSlot::default()).collect(),
+        });
+        // The protocol is read where it stays.
+        parts.protocol.parse_in(text)?;
+        Ok(parts)
     }
 
     /// The plan and the storage of an endpoint whose messages received lie in `room`.
@@ -55,9 +59,4 @@ impl<'w> Parts<'w> {
     /// Let the parts go: their drop, one body here.
     #[inline(never)]
     pub fn release(self: Box<Self>) {}
-}
-
-/// `count` empty slots.
-fn empty<T>(count: usize) -> Box<[Option<T>]> {
-    (0..count).map(|_| None).collect()
 }

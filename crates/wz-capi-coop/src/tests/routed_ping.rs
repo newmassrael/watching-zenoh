@@ -107,15 +107,15 @@ fn declare(engine: &Engine) -> Ping {
             node: None,
         })
         .expect("the publisher is declared");
-    let (ping, rest) = declared.wire.names_in(PING);
-    assert!(
-        ping != 0 && rest.is_none(),
+    let ping = declared.own.id;
+    assert_ne!(
+        ping, 0,
         "CONTROL: the publisher's declaration names its whole key"
     );
     let params = PublishOptions::put()
         .plain_put_params()
         .expect("a put with no options of its own is plain");
-    engine.keep_write_filter_plain(declared.filter, Some((params, declared.wire.declared())));
+    engine.keep_write_filter_plain(declared.filter, Some((params, declared.own)));
     let heard = Arc::new(AtomicUsize::new(0));
     let counted = heard.clone();
     engine
@@ -372,7 +372,7 @@ fn declare_pong(engine: &EngineHold<Engine>, count: usize) -> Pong {
     let params = PublishOptions::put()
         .plain_put_params()
         .expect("a put with no options of its own is plain");
-    engine.keep_write_filter_plain(declared.filter, Some((params, declared.wire.declared())));
+    engine.keep_write_filter_plain(declared.filter, Some((params, declared.own)));
     let filter = declared.filter;
     let heard = Arc::new(AtomicUsize::new(0));
     let answered = Arc::new(AtomicUsize::new(0));

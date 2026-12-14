@@ -10,7 +10,12 @@
 
 use core::num::NonZeroU64;
 
+#[cfg(feature = "alloc")]
+use crate::json_doc::place_in;
 use crate::layout_table::{Cell, Layout};
+
+/// The most layouts, and the most channels, one protocol has.
+pub const MAX_CHANNELS: usize = 8;
 
 /// What a message of a transfer is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -66,25 +71,21 @@ impl Class {
         }
     }
 
+    /// The class `word` is.
+    #[cfg(feature = "alloc")]
+    pub(crate) fn of_word(word: &str) -> Option<Self> {
+        let at = place_in(Self::WORDS, word)?;
+        Self::ALL.get(at).copied()
+    }
+
+    /// The words of every class, in the order of [`Self::ALL`].
+    #[cfg(feature = "alloc")]
+    const WORDS: &'static str = "offer, answer, piece, end, end_answer, abort, abort_answer";
+
     /// Whether a message of the class may play `role`.
     #[cfg(feature = "alloc")]
     pub(crate) const fn plays(self, role: Role) -> bool {
-        match role {
-            // What says which transfer a message is of, and of which version of the protocol, may
-            // stand in every message.
-            Role::Id | Role::Sender | Role::Receiver | Role::Target | Role::Key | Role::Version => {
-                true
-            }
-            Role::Total => matches!(self, Self::Offer | Self::Piece),
-            Role::PieceBytes | Role::LeaseMs => matches!(self, Self::Offer | Self::Answer),
-            Role::Result => matches!(self, Self::Answer | Self::EndAnswer | Self::AbortAnswer),
-            Role::Room | Role::RetryMs => matches!(self, Self::Answer),
-            Role::Moved => !matches!(self, Self::Offer | Self::Answer | Self::Piece),
-            Role::Initiator | Role::Reason => matches!(self, Self::Abort | Self::AbortAnswer),
-            Role::Index | Role::Offset | Role::Last | Role::ChunkBytes => {
-                matches!(self, Self::Piece)
-            }
-        }
+        role.played_by() & (1 << self as u8) != 0
     }
 }
 
@@ -180,6 +181,45 @@ impl Role {
             Self::Version => "version",
         }
     }
+
+    /// The role `word` is.
+    #[cfg(feature = "alloc")]
+    pub(crate) fn of_word(word: &str) -> Option<Self> {
+        let at = place_in(Self::WORDS, word)?;
+        Self::ALL.get(at).copied()
+    }
+
+    /// The words of every role, in the order of [`Self::ALL`].
+    #[cfg(feature = "alloc")]
+    const WORDS: &'static str = "id, sender, receiver, target, total, piece_bytes, lease_ms, \
+                                 result, room, retry_ms, moved, initiator, reason, index, offset, \
+                                 last, chunk_bytes, key, version";
+
+    /// The classes a message of which may play the role, a bit for each.
+    #[cfg(feature = "alloc")]
+    const fn played_by(self) -> u8 {
+        const OFFER: u8 = 1 << Class::Offer as u8;
+        const ANSWER: u8 = 1 << Class::Answer as u8;
+        const PIECE: u8 = 1 << Class::Piece as u8;
+        const END: u8 = 1 << Class::End as u8;
+        const END_ANSWER: u8 = 1 << Class::EndAnswer as u8;
+        const ABORT: u8 = 1 << Class::Abort as u8;
+        const ABORT_ANSWER: u8 = 1 << Class::AbortAnswer as u8;
+        match self {
+            // What says which transfer a message is of, and of which version of the protocol, may
+            // stand in every message.
+            Self::Id | Self::Sender | Self::Receiver | Self::Target | Self::Key | Self::Version => {
+                u8::MAX
+            }
+            Self::Total => OFFER | PIECE,
+            Self::PieceBytes | Self::LeaseMs => OFFER | ANSWER,
+            Self::Result => ANSWER | END_ANSWER | ABORT_ANSWER,
+            Self::Room | Self::RetryMs => ANSWER,
+            Self::Moved => END | END_ANSWER | ABORT | ABORT_ANSWER,
+            Self::Initiator | Self::Reason => ABORT | ABORT_ANSWER,
+            Self::Index | Self::Offset | Self::Last | Self::ChunkBytes => PIECE,
+        }
+    }
 }
 
 /// Whom the messages of a channel are sent to.
@@ -271,9 +311,16 @@ impl OfferResult {
     }
 
     /// The result `word` names.
+    #[cfg(feature = "alloc")]
     pub fn of_word(word: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|result| result.word() == word)
+        let at = place_in(Self::WORDS, word)?;
+        Self::ALL.get(at).copied()
     }
+
+    /// The words of every result, in the order of [`Self::ALL`].
+    #[cfg(feature = "alloc")]
+    const WORDS: &'static str =
+        "accepted, no_room, busy, unsupported, invalid_size, invalid_parameter, not_held";
 }
 
 /// What a receiver's word on an offer, or on the end of a transfer, comes to, whatever the protocol
@@ -291,6 +338,19 @@ pub enum Answered {
 impl Answered {
     /// Every one.
     pub const ALL: [Self; 3] = [Self::Accepted, Self::Busy, Self::Refused];
+
+    /// [`TransferPlan::answered`] of a message that `states` a result, the one `named` where its
+    /// protocol names it.
+    #[inline]
+    pub(crate) fn by(class: Class, states: bool, named: Option<OfferResult>) -> Option<Self> {
+        match (class, named) {
+            (Class::EndAnswer, None) if !states => Some(Self::Accepted),
+            (Class::Answer | Class::EndAnswer, Some(OfferResult::Accepted)) => Some(Self::Accepted),
+            (Class::Answer, Some(OfferResult::Busy)) => Some(Self::Busy),
+            (Class::Answer | Class::EndAnswer, _) => Some(Self::Refused),
+            _ => None,
+        }
+    }
 
     /// The word a machine reads for it.
     pub const fn word(self) -> &'static str {
@@ -332,9 +392,15 @@ impl AbortReason {
     }
 
     /// The reason `word` names.
+    #[cfg(feature = "alloc")]
     pub fn of_word(word: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|reason| reason.word() == word)
+        let at = place_in(Self::WORDS, word)?;
+        Self::ALL.get(at).copied()
     }
+
+    /// The words of every reason, in the order of [`Self::ALL`].
+    #[cfg(feature = "alloc")]
+    const WORDS: &'static str = "broken, lease, gone";
 }
 
 /// The value each [`AbortReason`] has in a protocol, by its place in [`AbortReason::ALL`].
@@ -433,11 +499,16 @@ pub struct ClassPlan<'t> {
     pub roles: &'t Roles,
 }
 
+const _: () = assert!(Class::ALL.len() <= u8::BITS as usize);
+
 /// A transfer protocol as a node runs it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TransferPlan<'t> {
     /// The classes it has, by [`Class`].
     pub classes: [Option<ClassPlan<'t>>; Class::ALL.len()],
+    /// The classes each channel carries, a bit for each [`Class`]: a message is told among the
+    /// ones of its channel, so reading it costs those and not every class there is.
+    pub carried: [u8; MAX_CHANNELS],
     /// How many bytes every piece but the last has, when a piece says its index.
     pub piece_size: Option<PieceSize>,
     /// Where each piece stands, and what a piece out of its turn does.
@@ -468,9 +539,11 @@ impl<'t> TransferPlan<'t> {
     }
 
     /// The result `value` is, when the protocol names one so.
+    // Out of line: an answer's result is looked up where it is kept and where it is weighed.
+    #[inline(never)]
     pub fn result_of(&self, value: u64) -> Option<OfferResult> {
-        let is = |result: &OfferResult| self.result(*result) == Some(value);
-        OfferResult::ALL.into_iter().find(is)
+        let at = self.results.iter().position(|v| *v == Some(value))?;
+        OfferResult::ALL.get(at).copied()
     }
 
     /// What a message of `class` that states `result` comes to; `None` for one that answers neither
@@ -479,21 +552,29 @@ impl<'t> TransferPlan<'t> {
     #[inline]
     pub fn answered(&self, class: Class, result: Option<u64>) -> Option<Answered> {
         let named = result.and_then(|value| self.result_of(value));
-        match (class, named) {
-            (Class::EndAnswer, None) if result.is_none() => Some(Answered::Accepted),
-            (Class::Answer | Class::EndAnswer, Some(OfferResult::Accepted)) => {
-                Some(Answered::Accepted)
-            }
-            (Class::Answer, Some(OfferResult::Busy)) => Some(Answered::Busy),
-            (Class::Answer | Class::EndAnswer, _) => Some(Answered::Refused),
-            _ => None,
-        }
+        Answered::by(class, result.is_some(), named)
     }
 
     /// The row of `class`.
     #[inline]
     pub fn class(&self, class: Class) -> Option<&ClassPlan<'t>> {
         self.classes.get(class as usize)?.as_ref()
+    }
+
+    /// The rows of the classes the channel at `channel` carries, none where there is no such
+    /// channel.
+    #[inline]
+    pub fn carried_by(
+        &self,
+        channel: usize,
+    ) -> impl Iterator<Item = (Class, &ClassPlan<'t>)> + Clone {
+        let mut left = self.carried.get(channel).copied().unwrap_or(0);
+        core::iter::from_fn(move || {
+            let at = left.trailing_zeros() as usize;
+            let next = (*Class::ALL.get(at)?, self.classes.get(at)?.as_ref()?);
+            left &= left.wrapping_sub(1);
+            Some(next)
+        })
     }
 
     /// Whether every message of the protocol states `role`, so that two transfers that differ in
@@ -506,7 +587,61 @@ impl<'t> TransferPlan<'t> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "alloc")]
+    use super::{AbortReason, Class, OfferResult};
     use super::{Cell, Role, Roles};
+
+    /// The words a reader looks for are those each thing is called, in the order of its list.
+    /// Turned red by a word of a `WORDS` written otherwise, left out, or out of its place.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_word_is_looked_for_where_its_own_stands() {
+        for class in Class::ALL {
+            assert_eq!(Class::of_word(class.word()), Some(class));
+        }
+        for role in Role::ALL {
+            assert_eq!(Role::of_word(role.word()), Some(role));
+        }
+        for result in OfferResult::ALL {
+            assert_eq!(OfferResult::of_word(result.word()), Some(result));
+        }
+        for reason in AbortReason::ALL {
+            assert_eq!(AbortReason::of_word(reason.word()), Some(reason));
+        }
+        assert_eq!(Class::of_word("id"), None);
+        assert_eq!(Role::of_word("offer"), None);
+        assert_eq!(Role::of_word(""), None);
+    }
+
+    /// The classes of a role, against the roles of a class as the protocol states them. Turned red
+    /// by a class `played_by` adds or leaves out.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_role_is_played_by_the_classes_that_say_it() {
+        use Class::{Abort, AbortAnswer, Answer, End, EndAnswer, Offer, Piece};
+        let every = Class::ALL;
+        let of = |role: Role| -> &[Class] {
+            match role {
+                Role::Total => &[Offer, Piece],
+                Role::PieceBytes | Role::LeaseMs => &[Offer, Answer],
+                Role::Result => &[Answer, EndAnswer, AbortAnswer],
+                Role::Room | Role::RetryMs => &[Answer],
+                Role::Moved => &[End, EndAnswer, Abort, AbortAnswer],
+                Role::Initiator | Role::Reason => &[Abort, AbortAnswer],
+                Role::Index | Role::Offset | Role::Last | Role::ChunkBytes => &[Piece],
+                _ => &every,
+            }
+        };
+        for role in Role::ALL {
+            for class in Class::ALL {
+                assert_eq!(
+                    class.plays(role),
+                    of(role).contains(&class),
+                    "{class:?} {role:?}"
+                );
+            }
+        }
+    }
 
     const fn at(field: u8) -> Cell {
         Cell {

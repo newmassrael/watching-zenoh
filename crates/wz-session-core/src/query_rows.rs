@@ -571,21 +571,35 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
     /// [`Self::release`]. A query not kept lets go of nothing, so a keep given back twice takes no
     /// hold of its callback's.
     pub fn release_kept(&mut self, generation: u64, rid: RequestId) -> Option<QosLevel> {
-        self.let_go(generation, rid, true, false)
+        let at = self.at(generation, rid)?;
+        self.let_go(at, true, false)
     }
 
-    /// Let go of one hold of the query of `rid` on link `generation`, and of one keep of it where
-    /// `kept` ([`Self::release_kept`]), else as [`Self::release`]; the Final that leaves kept in its
-    /// row, owed, where `keep_finals` ([`Self::keeping_finals`]). The one body an engine ends a turn
-    /// of an answer by, whichever of these it lets go of.
-    pub fn let_go(
+    /// The end of a turn of an answer to the query of `rid` on link `generation`, the one body an
+    /// engine ends one by whichever it lets go of: with `kept`, one hold of the query, and one keep
+    /// of it where that is set ([`Self::release_kept`], else as [`Self::release`]), and nothing
+    /// without it. The place the query came by ([`Self::place_of`]), read before the row may go,
+    /// and the Final that leaves, kept in its row, owed, where `keep_finals`
+    /// ([`Self::keeping_finals`]).
+    pub fn end_turn(
         &mut self,
         generation: u64,
         rid: RequestId,
-        kept: bool,
+        kept: Option<bool>,
         keep_finals: bool,
-    ) -> Option<QosLevel> {
-        let at = self.at(generation, rid)?;
+    ) -> (Option<usize>, Option<QosLevel>) {
+        let Some(at) = self.at(generation, rid) else {
+            return (None, None);
+        };
+        let place = self.holds.get(at).map(|row| usize::from(row.at));
+        (
+            place,
+            kept.and_then(|kept| self.let_go(at, kept, keep_finals)),
+        )
+    }
+
+    /// Let go of one hold of the query of the row at `at`, and of one keep of it where `kept`.
+    fn let_go(&mut self, at: usize, kept: bool, keep_finals: bool) -> Option<QosLevel> {
         if kept && !self.kept.let_go(at) {
             return None;
         }

@@ -56,6 +56,28 @@ impl Numbers {
         self.held[role as usize]
     }
 
+    /// Whether they are of the transfer `other` are of: an id none states is 0, and any other
+    /// number one of them does not state tells nothing apart.
+    #[inline]
+    pub fn same_transfer(&self, other: &Self) -> bool {
+        let both = self.stated & other.stated;
+        let equal = |role: Role| self.or_zero(role) == other.or_zero(role);
+        let told = |role: Role| both & (1 << role as u32) == 0 || equal(role);
+        equal(Role::Id) && told(Role::Sender) && told(Role::Target) && told(Role::Key)
+    }
+
+    /// Those that say which transfer they are of and how many bytes it moves, without the rest.
+    #[inline(never)]
+    pub fn of_transfer(&self) -> Self {
+        let mut numbers = Self::NONE;
+        for role in [Role::Id, Role::Sender, Role::Target, Role::Key, Role::Total] {
+            if let Some(value) = self.get(role) {
+                numbers.set(role, value);
+            }
+        }
+        numbers
+    }
+
     /// Let `value` play `role`.
     #[inline]
     pub const fn set(&mut self, role: Role, value: u64) {
@@ -98,6 +120,13 @@ pub struct Message<'p> {
 }
 
 impl Message<'_> {
+    /// A message that says nothing, to be read into.
+    pub const NONE: Self = Self {
+        class: Class::Offer,
+        numbers: Numbers::NONE,
+        chunk: &[],
+    };
+
     /// The number that plays `role`, when the protocol gives its class one.
     #[inline]
     pub const fn role(&self, role: Role) -> Option<u64> {
@@ -112,41 +141,52 @@ pub fn read<'p>(
     channel: usize,
     payload: &'p [u8],
 ) -> Result<Message<'p>, NoMessage> {
-    let rows = Class::ALL.into_iter().filter_map(|class| {
-        let row = plan.class(class)?;
-        (usize::from(row.channel) == channel).then_some((class, row))
-    });
+    let mut message = Message::NONE;
+    read_into(plan, channel, payload, &mut message)?;
+    Ok(message)
+}
+
+/// [`read`] into `message`, one that says nothing: where it is refused, it is not to be read.
+// The message is the caller's: handed back, every payload paid for moving all its numbers.
+#[inline]
+pub fn read_into<'p>(
+    plan: &TransferPlan<'_>,
+    channel: usize,
+    payload: &'p [u8],
+    message: &mut Message<'p>,
+) -> Result<(), NoMessage> {
+    let rows = plan.carried_by(channel);
     let (_, first) = rows.clone().next().ok_or(NoMessage::NoClass)?;
     read_by(
         first.layout,
         rows.map(|(class, row)| (class, row.when, row.roles)),
         payload,
+        message,
     )
 }
 
-/// Read `payload` by `layout` as a message of the first of `rows` whose values it holds: each a
-/// class, the values that make a message one of it, and where its numbers stand.
+/// Read `payload` by `layout` into `message`, one that says nothing, as a message of the first of
+/// `rows` whose values it holds: each a class, the values that make a message one of it, and where
+/// its numbers stand.
 #[inline]
 pub fn read_by<'t, 'p>(
     layout: Layout<'_>,
     mut rows: impl Iterator<Item = (Class, &'t [(Cell, u64)], &'t Roles)>,
     payload: &'p [u8],
-) -> Result<Message<'p>, NoMessage> {
-    let (values, chunk) = layout_table::read(layout, payload).map_err(NoMessage::Unread)?;
+    message: &mut Message<'p>,
+) -> Result<(), NoMessage> {
+    let mut values = Values::default();
+    message.chunk = layout_table::read(layout, payload, &mut values).map_err(NoMessage::Unread)?;
     let (class, _, roles) = rows
         .find(|(_, when, _)| when.iter().all(|(cell, v)| values.get(*cell) == *v))
         .ok_or(NoMessage::NoClass)?;
-    let mut numbers = Numbers::NONE;
+    message.class = class;
     for (role, cell) in roles.placed() {
-        numbers.set(role, values.get(cell));
+        message.numbers.set(role, values.get(cell));
     }
-    match numbers.get(Role::ChunkBytes) {
-        Some(said) if said != chunk.len() as u64 => Err(NoMessage::LengthMismatch),
-        _ => Ok(Message {
-            class,
-            numbers,
-            chunk,
-        }),
+    match message.role(Role::ChunkBytes) {
+        Some(said) if said != message.chunk.len() as u64 => Err(NoMessage::LengthMismatch),
+        _ => Ok(()),
     }
 }
 
@@ -161,20 +201,26 @@ pub fn write(
     given: &Numbers,
     out: &mut [u8],
 ) -> Option<usize> {
-    let values = values_of(plan, class, given)?;
+    let mut values = Values::default();
+    say(plan, class, given, &mut values)?;
     layout_table::write(plan.class(class)?.layout, &values, out)
 }
 
-/// Whether every number of `given` fits its place in a message of `class`, which the protocol has.
-pub fn fits(plan: &TransferPlan<'_>, class: Class, given: &Numbers) -> bool {
-    values_of(plan, class, given).is_some()
+/// Whether [`write`] finds every number of `given` a place that holds it in a message of `row`.
+#[inline]
+pub fn fits(row: &ClassPlan<'_>, given: &Numbers) -> bool {
+    row.when.iter().all(|(cell, value)| cell.holds(*value))
+        && row
+            .roles
+            .placed()
+            .all(|(role, cell)| cell.holds(given.or_zero(role)))
 }
 
-/// The fields of a message of `class` with the numbers `given`.
+/// Let `values`, all of them 0 before, be the fields of a message of `class` with the numbers
+/// `given`; `None` when the protocol has no such message or a number does not fit its place.
 #[inline]
-fn values_of(plan: &TransferPlan<'_>, class: Class, given: &Numbers) -> Option<Values> {
+fn say(plan: &TransferPlan<'_>, class: Class, given: &Numbers, values: &mut Values) -> Option<()> {
     let row = plan.class(class)?;
-    let mut values = Values::default();
     for (cell, value) in row.when {
         if !values.set(*cell, *value) {
             return None;
@@ -186,7 +232,7 @@ fn values_of(plan: &TransferPlan<'_>, class: Class, given: &Numbers) -> Option<V
             return None;
         }
     }
-    Some(values)
+    Some(())
 }
 
 /// Why a piece stands nowhere in its message.
@@ -275,5 +321,79 @@ impl Cut {
             return Err(NoPlace::PastTotal);
         }
         Ok(offset)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Numbers are of one transfer when the names both state agree, an id none states being 0.
+    /// Turned red by a name `same_transfer` leaves out, or one it compares where a side says none.
+    #[test]
+    fn numbers_are_of_one_transfer_by_the_names_both_state() {
+        let one = Numbers::of(&[(Role::Id, 7), (Role::Sender, 1), (Role::Target, 5)]);
+        let of = |role, value| {
+            let mut other = one;
+            other.set(role, value);
+            other
+        };
+        assert!(one.same_transfer(&one));
+        assert!(one.same_transfer(&of(Role::Key, 9)), "one states no key");
+        assert!(
+            one.same_transfer(&of(Role::Total, 9)),
+            "a total names nothing"
+        );
+        for role in [Role::Id, Role::Sender, Role::Target] {
+            assert!(!one.same_transfer(&of(role, 2)), "{role:?}");
+        }
+        let keyed = of(Role::Key, 9);
+        assert!(!keyed.same_transfer(&of(Role::Key, 8)));
+        let no_id = Numbers::of(&[(Role::Sender, 1)]);
+        assert!(!one.same_transfer(&no_id) && !no_id.same_transfer(&one));
+        assert!(no_id.same_transfer(&Numbers::of(&[(Role::Id, 0)])));
+    }
+
+    /// What names a transfer is kept as it was stated, and nothing else is. Turned red by a number
+    /// `of_transfer` keeps or drops wrongly.
+    #[test]
+    fn of_a_transfer_its_names_and_its_total_are_kept() {
+        let all = Role::ALL.map(|role| (role, role as u64 + 1));
+        let kept = Numbers::of(&all).of_transfer();
+        for role in Role::ALL {
+            let names = [Role::Id, Role::Sender, Role::Target, Role::Key, Role::Total];
+            let value = names.contains(&role).then_some(role as u64 + 1);
+            assert_eq!(kept.get(role), value, "{role:?}");
+            assert_eq!(kept.or_zero(role), value.unwrap_or(0), "{role:?}");
+        }
+        assert_eq!(Numbers::NONE.of_transfer(), Numbers::NONE);
+    }
+
+    /// Numbers fit a row exactly where `write` writes them: each at most what its cell holds, a
+    /// number of no place aside. Turned red by a bound of `fits` or of `Cell::holds`.
+    #[test]
+    fn numbers_fit_a_row_where_they_can_be_written() {
+        let cell = |field, width| Cell {
+            field,
+            lsb: 0,
+            width,
+        };
+        let mut roles = Roles::NONE;
+        roles.place(Role::Id, cell(1, 8));
+        let says = |when: &[(Cell, u64)], given: &[(Role, u64)]| {
+            let row = ClassPlan {
+                channel: 0,
+                to: To::Key,
+                layout: Layout::Protobuf { fields: &[] },
+                when,
+                roles: &roles,
+            };
+            fits(&row, &Numbers::of(given))
+        };
+        let when = [(cell(0, 2), 3)];
+        assert!(says(&when, &[(Role::Id, 255), (Role::Key, 256)]));
+        assert!(!says(&when, &[(Role::Id, 256)]));
+        assert!(!says(&[(cell(0, 2), 4)], &[]));
+        assert!(!says(&[(cell(u8::MAX, 2), 3)], &[]), "no such field");
     }
 }

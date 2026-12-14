@@ -615,8 +615,8 @@ mod puts_beside_a_group {
         use wz_session_core::session_init_params::TxQueueConf;
 
         const RETRY: AdmissionRetry = AdmissionRetry {
-            attempts: 3,
-            delay_ms: 1,
+            attempts: core::num::NonZeroU32::new(3).unwrap(),
+            delay_us: 1_000,
         };
         /// What each put carries: one Frame of the group's batch, and a fortieth of a link's.
         static PAYLOAD: [u8; 1_500] = [b'r'; 1_500];
@@ -696,7 +696,7 @@ mod puts_beside_a_group {
         });
         assert_eq!(
             found_full,
-            Some((usize::from(RETRY.attempts), 1)),
+            Some((RETRY.attempts.get() as usize, 1)),
             "a pause for each further pass, and the group's one write"
         );
         bridge.full.store(false, Ordering::SeqCst);

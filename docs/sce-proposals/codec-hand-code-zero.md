@@ -63,8 +63,7 @@ one rule per chain. wz's rule needs six more things, which is why no document of
    errors. `ChainEntryRefused` carries neither.
 6. Each chain of a view judged against its own codec's set, in read order, the first offender the
    frame's: a Declare's own chain then its declaration's, a Push's then its Put's
-   (`ChainAdmission::carrier_at`, `ext_admit.rs:1589`; `declaration_verdict`, `:1472`; the kind
-   match of `read_declare`, `crates/wz-session-core/src/network_message.rs:2650`).
+   (`ChainAdmission::carrier_at` and `declaration_at`, `ext_admit.rs`).
 
 Not asked: the answer for a message id the build has no codec for stays wz's (`Unjudged`).
 

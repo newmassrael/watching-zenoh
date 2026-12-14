@@ -13,14 +13,14 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use wz_app_frame::transfer_endpoint::{
-    Admission, End, Endpoint, Event, Failure, Node, Offer, Options, Outcome, Receiver, Refusal,
-    Storage,
+    Admission, End, Endpoint, Event, Failure, Node, Offer, Options, Outcome, PlaceSlot, Receiver,
+    Refusal, Storage,
 };
 
 use crate::payload::formats::{FormatMap, TransferBinding};
 use crate::transfer_ledger::{At, Side, Sighting, State, Transfer, TransferLedger};
 use crate::transfer_part::EndedAs;
-use crate::transfer_protocol::{value_called, Role, To, TransferProtocol};
+use crate::transfer_protocol::{OfferResult, Role, To, TransferProtocol};
 
 /// Control messages on one key and pieces on another, each put to its receiver.
 const PROTOCOL: &str = concat!(
@@ -117,7 +117,10 @@ impl Loopback {
             let storage = Storage {
                 messages: (0..messages).map(|_| None).collect::<Vec<_>>().leak(),
                 receivers: (0..messages).map(|_| None).collect::<Vec<_>>().leak(),
-                places: (0..places).map(|_| None).collect::<Vec<_>>().leak(),
+                places: (0..places)
+                    .map(|_| PlaceSlot::default())
+                    .collect::<Vec<_>>()
+                    .leak(),
                 room: vec![0; places * 200].leak(),
             };
             // The program judges what is offered, as `admissions` says.
@@ -284,7 +287,8 @@ impl Loopback {
     /// The protocol's value of the result it names `name`.
     fn result(&self, name: &str) -> u64 {
         let protocol = &self.channels[0].1.protocol;
-        value_called(protocol.results(), name).expect("a result")
+        let result = OfferResult::of_word(name).expect("a result");
+        protocol.results()[result as usize].expect("named")
     }
 }
 

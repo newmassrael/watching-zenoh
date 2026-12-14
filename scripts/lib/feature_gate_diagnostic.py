@@ -1228,6 +1228,14 @@ DEFERRED: dict[str, dict[str, str]] = {
             "@defer impl-method -- every public item it gates under a simple cfg is a METHOD, "
             "a variant or a field, with no `module::name` path to import"
         ),
+        # `publish-reached-targets` lets a publish go to the nodes of a list that are reached. What it
+        # gates in public is the METHOD `TargetNodes::reached`, and beside it a private field: the
+        # type and `TargetNodes::all_or_none`, which says which of the two a publish states, are in
+        # every build, so every path stays.
+        "publish-reached-targets": (
+            "@defer impl-method -- every public item it gates under a simple cfg is a METHOD, "
+            "with no `module::name` path to import"
+        ),
         # `publish-fallback` lets a publish to one node fall back to its groups. What it gates in
         # public is the field `PublishOptions::node_fallback` and the METHOD
         # `PublishOptions::with_node_fallback`: the fallback's type, its decision

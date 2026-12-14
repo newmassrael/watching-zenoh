@@ -451,6 +451,13 @@ impl RawLock {
             .is_ok()
     }
 
+    /// Whether a thread sleeps on the hold the calling thread has. One that still spins is not
+    /// counted yet, for no longer than its spin.
+    #[inline]
+    fn is_awaited(&self) -> bool {
+        self.state.load(Ordering::Relaxed) != LOCKED
+    }
+
     /// Let the lock go, and hand it to a thread asleep on it if one is counted. Out of line: the
     /// exchange, its test and the hand-over's call were a copy at each of the image's releases,
     /// where a site keeps a call, as a release of the host's mutex is a call.
@@ -521,6 +528,11 @@ unsafe impl RawMutex for RawLock {
     #[inline]
     fn try_lock(&self) -> bool {
         RawLock::try_lock(self)
+    }
+
+    #[inline]
+    fn is_awaited(&self) -> bool {
+        RawLock::is_awaited(self)
     }
 
     #[inline]
@@ -1263,6 +1275,20 @@ pub fn sleep_us(us: u64) {
     sys::sleep_us(us);
 }
 
+/// Pause the calling thread `us` microseconds before it tries again what another may make room
+/// for: zero lets another thread run ([`yield_now`]) and sleeps not at all, and a part of a
+/// millisecond is slept as one on Windows too, where [`sleep_us`] sleeps a whole one. It ends as
+/// late as the host's timer does: on Linux by the thread's timer slack, 50 us by default, which is
+/// left as its program set it.
+#[cfg(any(unix, windows))]
+pub fn pause_us(us: u32) {
+    if us == 0 {
+        sys::yield_now();
+    } else {
+        sys::sleep_fine_us(us);
+    }
+}
+
 #[cfg(all(test, any(unix, windows)))]
 mod tests {
     use super::*;
@@ -1472,6 +1498,32 @@ mod tests {
             UNLOCKED,
             "nothing holds it and nobody sleeps on it"
         );
+    }
+
+    /// A hold is awaited once a thread sleeps on it, as a typed lock's guard reads it, and not
+    /// before; a lock of one thread never is. Turned red by a read that answers the trait's own
+    /// (`true` with nobody there) or one that never sees the sleeper.
+    #[cfg(not(feature = "one-thread"))]
+    #[test]
+    fn a_hold_is_awaited_once_a_thread_sleeps_on_it() {
+        let lock = Arc::new(in_place::Mutex::new(0_u32));
+        let held = lock.lock();
+        assert!(
+            !in_place::MutexGuard::is_awaited(&held),
+            "CONTROL: taken with no waiter"
+        );
+        let waiter = {
+            let lock = lock.clone();
+            std::thread::spawn(move || *lock.lock() += 1)
+        };
+        // SAFETY: read only, under the hold above.
+        until_a_sleeper_is_counted(unsafe { lock.raw() });
+        assert!(in_place::MutexGuard::is_awaited(&held));
+        drop(held);
+        waiter.join().expect("the waiter ran");
+        let held = lock.lock();
+        assert_eq!(*held, 1);
+        assert!(!in_place::MutexGuard::is_awaited(&held));
     }
 
     /// A release with no sleeper counted frees the word, and a try takes it at once. Turned red by
@@ -1992,6 +2044,44 @@ mod tests {
             assert!(
                 started.elapsed() >= Duration::from_micros(us),
                 "slept {us} us"
+            );
+        }
+    }
+
+    /// A pause is about as long as it asks, under a millisecond too on every host, and one of zero
+    /// sleeps not at all. What each was is printed, which `--nocapture` shows. The bounds are on
+    /// the shortest of the pauses, as any one may be held off the processor. Turned red by a pause
+    /// rounded up to the host's millisecond, one that ends at once, or a sleep for zero.
+    #[test]
+    fn a_pause_is_as_long_as_it_asks() {
+        for us in [0u32, 1, 100, 999, 1_000] {
+            let mut slept = [Duration::ZERO; 101];
+            for one in &mut slept {
+                let started = Instant::now();
+                pause_us(us);
+                *one = started.elapsed();
+            }
+            slept.sort_unstable();
+            let [shortest, .., longest] = slept;
+            std::println!(
+                "pause of {us} us: shortest {shortest:?}, median {:?}, longest {longest:?}",
+                slept[slept.len() / 2]
+            );
+            let asked = Duration::from_micros(u64::from(us));
+            assert!(
+                shortest >= asked * 9 / 10,
+                "{us} us ended after {shortest:?}"
+            );
+            // A timer's tick and a thread's wake beside what was asked; a sleep of the host's
+            // shortest for zero would be past it on POSIX, and one of a millisecond on Windows.
+            let beside = match us {
+                0 => Duration::from_micros(20),
+                1_000 => Duration::from_millis(20),
+                _ => Duration::from_micros(900),
+            };
+            assert!(
+                shortest <= asked + beside,
+                "{us} us ended after {shortest:?}"
             );
         }
     }

@@ -106,9 +106,10 @@ pub struct RowShape {
     /// The bytes of a row: the item's fields, a multiple of the row's alignment, which is at most
     /// [`ARENA_ALIGN`]. A row's link lies in its slot's metadata, not in the row.
     slot_bytes: usize,
-    /// The row's alignment, which a space read as another kind's must share (`SlotSpace::read`).
+    /// The whole layout in one word (`Self::layout_of`): what a space read as another kind's must
+    /// share (`SlotSpace::read`), so a read compares one word.
     #[cfg(feature = "peer-row-pools")]
-    align: usize,
+    layout: usize,
     /// Whether a row starts with its id, a `u64` ([`Keyed`]).
     keyed: bool,
     /// Drops the item at a row in place; `None` when the item needs no drop.
@@ -125,10 +126,27 @@ impl RowShape {
         Self {
             slot_bytes: size_of::<Row>(),
             #[cfg(feature = "peer-row-pools")]
-            align: align_of::<Row>(),
+            layout: Self::layout_of::<Row>(keyed, drop.is_some()),
             keyed,
             drop,
         }
+    }
+
+    /// A `Row`'s bytes, its alignment, whether it starts with its id and whether its item is
+    /// dropped, each in bits of its own.
+    #[cfg(feature = "peer-row-pools")]
+    const fn layout_of<Row>(keyed: bool, dropped: bool) -> usize {
+        // The alignment, at most an arena's, lies in the bits below the bytes and above the two.
+        const ALIGN_SHIFT: u32 = 2;
+        const BYTES_SHIFT: u32 = ALIGN_SHIFT + ARENA_ALIGN.ilog2() + 1;
+        assert!(
+            size_of::<Row>() <= usize::MAX >> BYTES_SHIFT,
+            "a row longer than its layout's word names"
+        );
+        (size_of::<Row>() << BYTES_SHIFT)
+            | (align_of::<Row>() << ALIGN_SHIFT)
+            | ((keyed as usize) << 1)
+            | (dropped as usize)
     }
 
     /// The bytes a pool of `rows` rows takes in an arena: its slot table's head, its column of
@@ -912,6 +930,25 @@ impl<K: RowKind, const N: usize> PooledRows<K, N> {
         self.raw.len == 0
     }
 
+    /// The rows, in the order they were pushed, the table lent the space `keys` names for `slot`
+    /// for this walk alone: what [`LentRowsRef::iter`] of the table lent that space hands out, its
+    /// start one call.
+    ///
+    /// # Safety
+    /// `keys` is the handle of the owner that holds this table, and `slot` the one its rows lie
+    /// in, as [`Self::lend`]'s space is.
+    #[inline]
+    pub(crate) unsafe fn iter_lent<'a>(
+        &'a self,
+        keys: &crate::key_arena::LentKeys,
+        slot: PeerSlot,
+    ) -> Rows<'a, K> {
+        Rows {
+            walk: RawWalk::over_lent(&self.raw, keys, slot, K::SHAPE),
+            _kind: PhantomData,
+        }
+    }
+
     /// The table with its rows, to write: `space` lent to it for as long as the borrow.
     ///
     /// # Safety
@@ -1325,6 +1362,24 @@ impl<'a> RawWalk<'a> {
             at: raw.start(space),
             left: raw.len,
         }
+    }
+
+    /// [`Self::over`] in the space the session's directory names for `slot` through `keys`, rows of
+    /// `shape`'s layout: the read of the space and the walk's start in one body, so a walk through
+    /// a peer's table is one call where it is started. A table holding no row reads no directory.
+    #[inline(never)]
+    fn over_lent(
+        raw: &'a RawRows,
+        keys: &crate::key_arena::LentKeys,
+        slot: PeerSlot,
+        shape: &RowShape,
+    ) -> Self {
+        let space = if raw.len == 0 {
+            RawSpace::NONE
+        } else {
+            lent_raw_space(keys, slot, shape)
+        };
+        Self::over(raw, space)
     }
 
     /// The next row, the walk moved past it: the step of every typed walk, the rows' kind passed
@@ -2011,12 +2066,7 @@ impl SlotSpace {
     /// The rows, read as rows of `shape`'s layout: none where it is not the one they were laid
     /// out for.
     fn read(&self, shape: &RowShape) -> RawSpace {
-        let laid = self.shape;
-        let same = laid.slot_bytes == shape.slot_bytes
-            && laid.align == shape.align
-            && laid.keyed == shape.keyed
-            && laid.drop.is_some() == shape.drop.is_some();
-        if same {
+        if self.shape.layout == shape.layout {
             self.raw
         } else {
             RawSpace::NONE
@@ -2421,6 +2471,18 @@ mod tests {
     #[cfg(feature = "peer-row-pools")]
     #[test]
     fn a_slots_rows_are_read_only_as_the_layout_they_were_laid_out_for() {
+        // One layout differs from another by the row's bytes, its alignment, its id and its drop,
+        // each alone.
+        let bytes = RowShape::layout_of::<[u32; 2]>(false, false);
+        assert_eq!(bytes, RowShape::layout_of::<[u32; 2]>(false, false));
+        for other in [
+            RowShape::layout_of::<[u32; 3]>(false, false),
+            RowShape::layout_of::<u64>(false, false),
+            RowShape::layout_of::<[u32; 2]>(true, false),
+            RowShape::layout_of::<[u32; 2]>(false, true),
+        ] {
+            assert_ne!(bytes, other);
+        }
         let slot = SlotSpace::of(pool_of::<Keyed<u32>>(2));
         assert!(slot.read(<Keyed<u32> as RowKind>::SHAPE).0.is_some());
         assert!(

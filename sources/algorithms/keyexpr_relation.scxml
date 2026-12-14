@@ -21,6 +21,14 @@
   * A text with an empty chunk (the empty text, a leading or trailing `/`,
     `//`) relates to nothing, and on a build whose key buffer is fixed
     (`bounded`) neither does one of more than `chunk_bound` chunks.
+  * Two texts that part before any `*` relate in nothing, unless a wildcard
+    opens where they part: every key of the one begins with bytes no key of the
+    other begins with. A wildcard opens at a `*`, at a `$`, which spells
+    `$*`, and at a `/` with a `*` after it, as `a/**` covers `a`: in a key
+    a `*` stands first or after one of `/`, `$` and `*`, so each is a `*` at
+    the byte they part at or at the next. This is read first, as most pairs a
+    session asks about part here, one text at its end among them, and no pair
+    is read past the byte after it for it.
   * Two texts without a `*` are literal keys: they relate when they are the
     same text, for every relation.
   * Any other pair is the programme's, its bits over b when b has at most 63
@@ -51,7 +59,6 @@
        version="1.0">
   <sce:import kind="algorithm" src="keyexpr_shape.scxml" as="keyexpr_shape"/>
   <sce:import kind="event-schema" src="keyexpr_shape_schema.scxml" as="Shape"/>
-  <sce:import kind="algorithm" src="keyexpr_range_equal.scxml" as="keyexpr_range_equal"/>
   <sce:import kind="algorithm" src="keyexpr_walk.scxml" as="keyexpr_walk"/>
   <sce:import kind="algorithm" src="keyexpr_relation_dp.scxml" as="keyexpr_relation_dp"/>
   <sce:signature>
@@ -67,6 +74,31 @@
     <sce:exempt obligation="cost" reason="two keys compare in up to the product of their lengths, and a key is as long as its peer makes it"/>
   </sce:signature>
   <sce:body>
+    <!-- at: the first byte the texts part at, or the first `*` of both. -->
+    <sce:var name="at" type="uint32" init="0"/>
+    <sce:while cond="at &lt; len(a) &amp;&amp; at &lt; len(b) &amp;&amp; a[at] === b[at] &amp;&amp; a[at] !== 42" max-iter="key_text=4294967295">
+      <sce:assign target="at" expr="at + 1"/>
+    </sce:while>
+    <sce:var name="parts" type="bool" init="at &lt; len(a) || at &lt; len(b)"/>
+    <sce:if cond="at &lt; len(a)">
+      <sce:if cond="a[at] === 42">
+        <sce:assign target="parts" expr="false"/>
+      </sce:if>
+      <sce:if cond="at + 1 &lt; len(a) &amp;&amp; a[at + 1] === 42">
+        <sce:assign target="parts" expr="false"/>
+      </sce:if>
+    </sce:if>
+    <sce:if cond="at &lt; len(b)">
+      <sce:if cond="b[at] === 42">
+        <sce:assign target="parts" expr="false"/>
+      </sce:if>
+      <sce:if cond="at + 1 &lt; len(b) &amp;&amp; b[at + 1] === 42">
+        <sce:assign target="parts" expr="false"/>
+      </sce:if>
+    </sce:if>
+    <sce:if cond="parts">
+      <sce:return expr="false"/>
+    </sce:if>
     <!-- Where no chunk bound applies, the walk from a judges both texts as it
          goes and answers unless b holds a `**` it reads as a wildcard; only
          then are the two shapes read. -->
@@ -88,7 +120,9 @@
       <sce:return expr="false"/>
     </sce:if>
     <sce:if cond="!sa.star &amp;&amp; !sb.star">
-      <sce:return expr="keyexpr_range_equal(a, 0, len(a), b, 0, len(b))"/>
+      <!-- Neither holds a `*`, so the texts are read to the end of the one
+           that ends first or to the byte they part at. -->
+      <sce:return expr="at === len(a) &amp;&amp; at === len(b)"/>
     </sce:if>
     <sce:if cond="!bounded">
       <!-- The walk from a stopped at a `**` of b. With none in a, the walk

@@ -179,6 +179,7 @@ default = [
     "tx-held-wait",
     "dial-in-flight",
     "dial-address-reader",
+    "endpoint-metadata",
     "handshake-regions",
     "lease-expiry-close",
     "ext-body-rules",
@@ -194,6 +195,7 @@ default = [
     "accept-cookie",
     "handshake-sieve",
     "face-send-places",
+    "reader-never-waits",
     "window-joins",
     "prepared-group-puts",
     "push-runs",
@@ -339,13 +341,15 @@ scout = ["scout-datagram", "dep:wz-runtime-posix"]
 # A scout that asks again, as zenoh's does (`scout::survey`): a Scout each window, the windows
 # doubling, each Hello handed over as it arrives, for the caller's whole budget. zenoh-pico's scout
 # asks once and hands its Hellos over after the window, so its ABI leaves this off. It sleeps the
-# calling thread between windows, which takes `std`.
-scout-survey = ["scout", "std"]
+# calling thread between windows, which takes `std`. Its interfaces are named by address too, as
+# zenoh reads `scouting/multicast/interface`.
+scout-survey = ["scout", "std", "wz-runtime-posix/interface-by-address"]
 # A session's autoconnect (`scout::autoconnect`): for its life it scouts for the roles its ABI
 # names and opens a face beside the dial role's to each node that answers and is admitted, as
 # zenoh's runtime connects a peer to the nodes it scouts. The faces are the listening role's
-# (`listen`). zenoh-pico connects to no node it scouts, so its ABI leaves it off.
-scout-autoconnect = ["scout-survey", "listen"]
+# (`listen`), and a locator a node answers with is dialled as it states it, its metadata read.
+# zenoh-pico connects to no node it scouts, so its ABI leaves it off.
+scout-autoconnect = ["scout-survey", "listen", "endpoint-metadata"]
 # `scout-answer`: a node that is found. The session answers each Scout of its scouting group
 # that asks for its role with a Hello naming its zid, its role and where its listeners are reached
 # (`scout_answer`), as zenoh's node answers under `scouting/multicast/listen`: the group's socket
@@ -608,7 +612,7 @@ entity-change = ["wz-session-core/entity-change", "wz-capi-port/entity-change"]
 # Carried out on a build that listens, its faces' legs sent apart or under the session's lock; a
 # build that does not listen, a build without it and a session whose policy is off refuse a
 # stated retry by name.
-admission-retry = ["wz-session-core/publish-statements"]
+admission-retry = ["wz-session-core/publish-statements", "wz-capi-port/admission-retry"]
 # `atomic-tx`: a publish that states the all-or-none form (policy `multi-route-atomic-tx`), as the
 # tokio engine carries it out: every face the publish reaches is asked to promise room for the
 # whole of its frame chain without waiting, under the hold its sends are made under (the face's
@@ -620,7 +624,11 @@ admission-retry = ["wz-session-core/publish-statements"]
 # a session whose policy is off or that joins a group, refuses the form by name. A stream link's
 # promise is room its ring holds back from every other sender until the face's send under it
 # (`wz-runtime-coop`'s `room-promises`).
-atomic-tx = ["wz-session-core/publish-statements", "wz-runtime-coop/room-promises"]
+atomic-tx = [
+    "reader-never-waits",
+    "wz-session-core/publish-statements",
+    "wz-runtime-coop/room-promises",
+]
 # `publish-target`: a publish addressed to one node (its options' target, `wz-session-core`'s
 # `publish-statements`), as the tokio engine honours one: it goes to the face whose peer is that
 # node alone, to no group and to no subscriber of the session, and a node no face reaches is sent
@@ -649,10 +657,17 @@ publish-fallback = ["publish-target", "group", "wz-session-core/publish-fallback
 # granted past a full ring would send the set to the faces that had room and expire on the one
 # that had none. Without it the engine refuses such a publish by name; off by default.
 publish-targets = [
+    "reader-never-waits",
     "publish-target",
     "wz-capi-port/publish-targets",
     "wz-runtime-coop/room-promises",
 ]
+# `publish-reached-targets`: a publish addressed to a list of nodes (the session core's feature of the
+# name), sent as any publish is to the faces of those reached and answered by none only where none
+# is. It takes none of a set's promises, each face's room and failure its own, and its retry and its
+# report compose: each pass settles the entry its face was noted under (`link-report`). Off by
+# default.
+publish-reached-targets = ["publish-targets", "wz-session-core/publish-reached-targets"]
 # `filter-room`: bytes kept with a write filter's row for the C ABI that declared its entity
 # (`Session::keep_filter_room`, the session core's feature of the same name): what a live
 # publisher of the pico ABI is changed to send with. Off by default.
@@ -721,6 +736,7 @@ pubsub-ts-stack = ["wz-session-core/pubsub-ts-stack", "wz-router-core?/pubsub-ts
 # (`wz-session-core`'s `carries-interest-answer`).
 interest-answer = [
     "interest-future",
+    "reader-never-waits",
     "wz-session-control/interest-answer",
     "wz-session-core/interest-answer",
     "wz-session-core/carries-interest-answer",
@@ -796,6 +812,11 @@ dial-address-reader = [
     "wz-runtime-coop/dial-address-reader",
     "wz-session-core/carries-dial-address-reader",
 ]
+# The `?metadata` span of an IP endpoint handed over as written (the runtime's
+# `endpoint-metadata`): each key a link reads taken and every other passed over. Without it such an
+# endpoint is refused, so a door that hands an endpoint over with its span names it; zenoh-pico's
+# leaves the span out of the text it hands over, as its link never reads one.
+endpoint-metadata = ["wz-runtime-coop/endpoint-metadata"]
 # `listen-host-names`: an endpoint to listen on may name its host, bound on the first of the
 # addresses the host's resolver answers that takes the port, as zenoh's listener binds one. The
 # runtime's feature of the same name. Without it a listener's endpoint names an address.
@@ -815,6 +836,12 @@ handshake-regions = [
 # lets the link go, the session core's feature of the same name, as zenoh-pico's lease task does.
 # Without it the expiry ends the link with nothing on the wire, as zenoh's receive task does.
 lease-expiry-close = ["wz-session-core/lease-expiry-close"]
+# `close-tells-peers`: sessions that tell each link's peer their end
+# (`TxQueueConf::tells_its_end`, as zenoh's dialect does) in a build whose links hold one record
+# (`tx-lend-only` with one conduit): a Close sent while the stream holds part of a frame is written
+# behind it, the runtime's feature of the same name. A build without it ends such a stream with no
+# Close; one whose links hold several records has room for it either way.
+close-tells-peers = ["wz-runtime-coop/close-tells-peers"]
 # `ext-body-rules`: the rules of an extension chain's admission zenoh-pico's reader does not have,
 # the session core's feature of the same name: the reserved encoding refused, a timestamp stack
 # read, a zid held to an id, a suffix to UTF-8, a schema to 255 bytes and the bytes a body's fields
@@ -847,9 +874,14 @@ declaration-refusal-excludes = []
 # name. Without it such a retraction tells nothing, as zenoh-pico's session drops it.
 unheld-token-retraction = ["wz-session-core/unheld-token-retraction"]
 # `multicast-locator-keys`: a host group's `#ttl=`, `#bind=` and `#dscp=`, read by the session
-# core's feature of the same name and given to the group's sockets (`host_group`). Without it the
-# three are refused when the group's endpoint is read, and no send socket is marked.
-multicast-locator-keys = ["wz-session-core/multicast-locator-keys"]
+# core's feature of the same name and given to the group's sockets (`host_group`), and an interface
+# named by an address it holds (`wz-runtime-posix`'s `interface-by-address`): a host group's
+# `#iface=` and a scout's. Without it the three are refused when the group's endpoint is read, no
+# send socket is marked, and an interface is named by its name alone, as zenoh-pico names one.
+multicast-locator-keys = [
+    "wz-session-core/multicast-locator-keys",
+    "wz-runtime-posix?/interface-by-address",
+]
 # `query-replies-with-final`: the replies a queryable's callbacks make wait in the face's open frame
 # and leave with the query's Final in one send, a behaviour of the query plane that zenoh-pico does
 # not have, named as the send's are. Without it each reply leaves as it is made, and the Final
@@ -933,7 +965,18 @@ handshake-sieve = [
 # read slot, the read stepping each face with neither of the others held; the plans and the
 # Finals kept in their rows are not compiled. A build whose only face is the dial role's keeps
 # its form either way. Nothing the receive does for a message changes.
-face-send-places = []
+face-send-places = ["reader-never-waits"]
+# `reader-never-waits`: the session's read waits for no link's room, and nothing waits for one link
+# while it holds another sender out (docs/design/reader-stops-for-room.md, sections 1 to 6): an
+# answer the read makes whose link has no room is held, the Requests read after it are kept, what a
+# link is owed of the declarations is written once it has room, and a blocking send that waits stands
+# in its face's line. Off, as zenoh-pico sends (section 7), every send ends in the call that makes
+# it and waits there, up to `wait_before_close`, and none of those bodies is built (`build.rs`,
+# `wz_links_wait`). On in this crate's own build and named by the pico ABI's capability of the same
+# name, which the zenoh-pico preset leaves off. A program's own transport (`app-transport`), whose
+# room the program's steps make, each face's own send place (`face-send-places`), and a publish to
+# several faces or to none (`atomic-tx`, `publish-targets`) name it.
+reader-never-waits = []
 # `window-joins`: a put sent after its take while the program's batch window is open appended to
 # the frame its face's link holds open, with nothing asked of the link (`build.rs`,
 # `wz_window_joins`), in the builds that send such a put under its face's place alone: each face's
@@ -968,6 +1011,7 @@ push-runs = ["threads"]
 # The program's sends come back for the chains their link had no room for
 # (`wz-session-core/tx-kept-chain`), as no send of such a session waits.
 app-transport = [
+    "reader-never-waits",
     "wz-runtime-coop/app-link",
     "wz-session-core/app-link",
     "wz-session-core/tx-kept-chain",
@@ -1249,7 +1293,6 @@ push = [
 # to it. What `wz-capi-core`'s `query` names on its runtime, named on session-core.
 query = [
     "engine-rows",
-    "wz-runtime-coop/query",
     "wz-session-core/declare-queryable",
     "wz-session-core/query-get",
     "wz-session-core/query-reply",
@@ -1280,6 +1323,11 @@ rx-key-plans = ["wz-session-core/rx-key-plans"]
 # each group offers and the origin it starts at, by the endpoint it is dialled to, taken on or joined
 # on (`docs/design/zext-link-settings.md`). Without it every link opens as the session's.
 link-settings = ["wz-runtime-coop/link-settings", "wz-session-core/link-settings"]
+# The times a link or a group states apart from the session's (`docs/design/link-paths.md`,
+# section 3): a send's wait for its room, the waits between the tries of its endpoint, its
+# handshake's exchanges, the open's wait for its first link and a group's keep-alives in a lease.
+# Without it each is the session's.
+link-times = ["link-settings", "wz-runtime-coop/link-times", "wz-session-core/link-times"]
 # `link-tasks`: a path's receive task (`src/engine/path_tasks.rs`, `docs/design/link-paths.md`
 # section 4): the links of a path that asks one are read by a thread of the path's own, the owner of
 # their faces apart from the process's pool, so a link outside the path, or a callback blocked on
@@ -1576,6 +1624,7 @@ transport-shm = [
 open-plan = [
     "std",
     "dep:wz-open-plan",
+    "endpoint-metadata",
     "retry-schedule",
     "transport-qos",
     "wz-session-core/declaration-aggregation",
@@ -1708,6 +1757,7 @@ wz-ext-pubsub = { path = "../wz-ext-pubsub", features = ["engine-host", "group-m
 # installs.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = [
     "limit-selection",
+    "link-end-names",
     "test-doors",
     "policy-selection",
     "rx-path-counts",

@@ -478,6 +478,59 @@ fn a_full_listener_tells_a_refused_connection_why_where_the_policy_says() {
     });
 }
 
+/// What a peer whose establishment a listener refuses reads is the session's
+/// `establishment-failure` policy, here for an OpenSyn sent where an InitSyn is awaited: under
+/// upstream's `close-with-reason`, a Close of the link with the reason INVALID (the stream's two
+/// bytes of length, the Close's header with the session flag clear, the reason), then the stream's
+/// end; under `fin`, as zenoh-pico's accept task, the end alone, with no time waited before it.
+/// Either way the listener goes on to take the next peer. Turned red by a Close written whatever
+/// the policy says (`send_close_frame_with_reason` of the session core), or a silent end held for
+/// the time a Close is given (`HandshakeDeadlineTracker::poll_link`). Run under each seed of `SEEDS`.
+#[test]
+fn a_listener_tells_a_peer_whose_establishment_fails_why_where_the_policy_says() {
+    use wz_session_core::policy::EstablishmentFailure;
+    /// An OpenSyn of a cookie one byte long, behind the two bytes a stream gives its length.
+    const OPEN_SYN: [u8; 7] = [5, 0, 0x02, 0x0a, 0x00, 0x01, 0x5a];
+    each_seed(|seed| {
+        for (value, told) in [
+            (
+                EstablishmentFailure::CloseWithReason,
+                &[2u8, 0, 0x03, 0x02][..],
+            ),
+            (EstablishmentFailure::Fin, &[][..]),
+        ] {
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = world_listener_under(
+                &sim,
+                SESSION_HOST,
+                |_| {},
+                |config| {
+                    let mut policy = crate::engine::resolve_policy(config);
+                    policy
+                        .select_establishment_failure(value)
+                        .expect("policy-selection keeps every value in the test build's domain");
+                    policy
+                },
+            );
+            let listener = sim.hand(listener);
+            let stray = raw_dial(&endpoint, 3);
+            let wrote = stray.write(&OPEN_SYN).expect("the stream stands");
+            assert_eq!(wrote, OPEN_SYN.len(), "{value:?}: written whole");
+            let mut read = Vec::new();
+            let mut ended = || read_to_end(&stray, &mut read);
+            if value == EstablishmentFailure::Fin {
+                // With the clock standing still: no word was sent that the peer is given time for.
+                sim.turns_until("the listener to close the connection", &mut ended);
+            } else {
+                sim.turns_with_time(10, "the listener to close the connection", &mut ended);
+            }
+            assert_eq!(read, told, "{value:?}: what the refused peer reads");
+            let _next = world_client(&sim, &endpoint, 4, 0xc1);
+            sim.turns_until("the next peer's face to be up", || listener.faces_up() == 1);
+        }
+    });
+}
+
 /// A full listener counts a face it has lost track of until the face's lease ends, as zenoh-pico
 /// counts a peer in its list until then (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
 /// `if (_z_transport_peer_unicast_slist_len(ztu->_peers) >= Z_LISTEN_MAX_CONNECTION_NB) {`): a
@@ -1498,10 +1551,7 @@ fn a_retried_droppable_put_dropped_on_a_held_face_alone_is_answered_sent() {
         let retried = PublishOptions::put()
             .with_locality(Locality::Remote)
             .with_congestion_control(CongestionControl::Drop)
-            .with_admission_retry(AdmissionRetry {
-                attempts: 3,
-                delay_ms: 1,
-            });
+            .with_admission_retry(AdmissionRetry::new(3, 1_000).expect("a further pass"));
         let dropped = listener
             .holding_the_send_place_of(1, || {
                 listener.publish_on_wire_all("demo/retried/x", &WireKey::literal(), b"v", &retried)
@@ -1588,10 +1638,7 @@ fn a_retried_droppable_put_offers_a_face_with_no_room_again_past_a_drop_on_anoth
         let retried = PublishOptions::put()
             .with_locality(Locality::Remote)
             .with_congestion_control(CongestionControl::Drop)
-            .with_admission_retry(AdmissionRetry {
-                attempts: 3,
-                delay_ms: 1,
-            });
+            .with_admission_retry(AdmissionRetry::new(3, 1_000).expect("a further pass"));
         let put =
             |key: &str| listener.publish_on_wire_all(key, &WireKey::literal(), b"v", &retried);
         let pauses = || listener.takes.retry_pauses.load(Ordering::Relaxed);
@@ -1845,7 +1892,10 @@ fn behind_a_wait_on(
 /// which hears it once, and its caller is answered as sent, as zenoh-pico's put fails only where
 /// it wrote the message to no peer: a caller told of a failure sends again and hands those three
 /// faces a second copy. Made while the blocking put waits on all four faces, it is dropped on
-/// each, heard by none, and its caller told (`FanoutError::HeldConduit`). Turned red by the
+/// each, heard by none, and its caller told (`FanoutError::HeldConduit`). In a build whose sends
+/// end in their calls the blocking put waits under the one send lock, as zenoh-pico's under its
+/// transmit lock, so a droppable put behind it is dropped on every face either way, and its caller
+/// told. Turned red by the
 /// put's answer read off the last face's drop alone (`SendWait::answer` not asked where the put's
 /// passes end, `Session::put_on_links`), or by one that reads a face that took nothing as one that
 /// took the put. Run under each seed of `SEEDS`, every session handed to the world.
@@ -1861,15 +1911,20 @@ fn a_droppable_put_behind_a_wait_on_one_of_four_faces_is_answered_sent() {
     );
     each_seed(|seed| {
         let (answer, heard) = behind_a_wait_on(seed, &[0]);
+        #[cfg(not(wz_in_place))]
         assert_eq!(
-            answer,
-            Some(Ok(0)),
+            (answer, heard),
+            (Some(Ok(0)), vec![0, 1, 1, 1]),
             "dropped on the face waited on alone, and answered as sent"
         );
+        #[cfg(wz_in_place)]
         assert_eq!(
-            heard,
-            [0, 1, 1, 1],
-            "each other face once, the one waited on none"
+            (answer, heard),
+            (
+                Some(Err(wz_capi_port::FanoutError::HeldConduit)),
+                vec![0; 4]
+            ),
+            "dropped behind the send lock, and told"
         );
 
         let (answer, heard) = behind_a_wait_on(seed, &[0, 1, 2, 3]);

@@ -54,6 +54,16 @@ unsafe impl crate::sized_in::SizedIn for zext_link_report_t {
 #[cfg(feature = "link-report")]
 pub(crate) struct ReportOut(core::ptr::NonNull<zext_link_report_t>);
 
+/// What a note past the array's room answers: no entry, or, where a write to a list of nodes is
+/// answered by how many of its links took it, an index past every entry, under which the engine
+/// settles the send all the same. Under the engine's own mark of no entry, `u16::MAX`.
+#[cfg(feature = "link-report")]
+const PAST_ROOM: Option<usize> = if cfg!(feature = "publication-reached-targets") {
+    Some(u16::MAX as usize - 1)
+} else {
+    None
+};
+
 // SAFETY: a report is read by `zext_get` and lent to the one get of the call, whose options keep
 // none of it past the call (`QueryAsk::to_owned_options`); the engine that honours a report notes
 // and settles its entries within the call, on the calling thread, and an engine that cannot
@@ -214,7 +224,7 @@ mod tests {
             out.note(LinkSlot::new(33), None, LinkOutcome::Dropped),
             Some(1)
         );
-        assert_eq!(out.note(None, None, LinkOutcome::Refused), None);
+        assert_eq!(out.note(None, None, LinkOutcome::Refused), PAST_ROOM);
         out.settle(0, LinkOutcome::Refused);
         out.settle(2, LinkOutcome::Sent);
         let read = out.read();

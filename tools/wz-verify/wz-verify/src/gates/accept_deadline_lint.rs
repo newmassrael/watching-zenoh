@@ -17,10 +17,12 @@
 //! `CARGO_BIN_EXE`) must have a deadline, because its partner is a
 //! foreign binary that can die, misread its argv or be built without the feature under test, and a
 //! test that waits forever does not fail: it spends the job and hides every verdict after it. A
-//! site passes when `timeout` or `deadline` appears in the six lines above it, or when it is a
+//! site passes when `timeout` or `deadline` appears in the six lines above it, when it is a
 //! non-blocking listener (`set_nonblocking(true)` in the file) polled in a loop its owner ends with
-//! a stop flag. Accepts whose partner is in the same process are out of scope; they are counted and
-//! printed. The library is read because a relay the tests share accepts there for all of them.
+//! a stop flag, or when its fn made that listener non-blocking and asks it once: in no loop and no
+//! closure, so it answers at once whether or not the partner dialled. Accepts whose partner is in
+//! the same process are out of scope; they are counted and printed. The library is read because a
+//! relay the tests share accepts there for all of them.
 //!
 //! The script takes no option but `--selftest`, found anywhere in its arguments; every other
 //! argument is ignored, and `run-ci.sh` runs it with none.
@@ -64,6 +66,13 @@ static STOP_LOOP: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"while\s+!\s*[\w.]+\.load\(", pyre::NONE));
 const NONBLOCKING_MARKER: &str = "set_nonblocking(true)";
 
+/// The receiver of an accept: the path the call is made on.
+static ACCEPT: LazyLock<Re> = LazyLock::new(|| Re::new(r"([\w.]+)\.accept\(\)", pyre::NONE));
+/// What runs its body again: a loop, or a closure, whose caller may.
+static AGAIN: LazyLock<Re> =
+    LazyLock::new(|| Re::new(r"\b(?:loop|while|for)\b|\|[^|]*\|", pyre::NONE));
+static FN_HEAD: LazyLock<Re> = LazyLock::new(|| Re::new(r"\bfn\s+\w", pyre::NONE));
+
 const MIN_TEST_FILES: usize = 100;
 const MIN_ACCEPT_SITES: usize = 20;
 const MIN_SPAWNING_SITES: usize = 10;
@@ -76,8 +85,61 @@ fn has_deadline(lines: &[&str], index: usize) -> bool {
     {
         return true;
     }
-    STOP_LOOP.search(&window).is_some()
-        && lines.iter().any(|line| line.contains(NONBLOCKING_MARKER))
+    (STOP_LOOP.search(&window).is_some()
+        && lines.iter().any(|line| line.contains(NONBLOCKING_MARKER)))
+        || asked_once(lines, index)
+}
+
+fn indent(line: &str) -> usize {
+    line.len() - line.trim_start().len()
+}
+
+/// Whether the accept of line `index` asks a listener its fn made non-blocking, once. The blocks
+/// around it are the lines above it that stand further left, as rustfmt lays them.
+fn asked_once(lines: &[&str], index: usize) -> bool {
+    let Some(call) = ACCEPT.search(lines[index]) else {
+        return false;
+    };
+    if AGAIN.search(lines[index]).is_some() {
+        return false;
+    }
+    let mut left_of = indent(lines[index]);
+    let mut head = None;
+    for at in (0..index).rev() {
+        let line = lines[at];
+        let code = line.trim_start();
+        if code.is_empty() || code.starts_with("//") || indent(line) >= left_of {
+            continue;
+        }
+        // A brace alone ends a head of more than one line, whose first stands as far left as it.
+        left_of = indent(line) + usize::from(code == "{");
+        if FN_HEAD.search(line).is_some() {
+            head = Some(at);
+            break;
+        }
+        if AGAIN.search(line).is_some() {
+            return false;
+        }
+    }
+    let Some(head) = head else {
+        return false;
+    };
+    // A chain rustfmt broke over lines reads as the one it is.
+    let before: String = lines[head..index]
+        .iter()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .flat_map(|line| line.split_whitespace())
+        .collect();
+    let set = format!("{}.set_nonblocking(", call.g(1));
+    let Some(at) = before.rfind(&set) else {
+        return false;
+    };
+    let named_whole = !before[..at].ends_with(|c: char| c.is_alphanumeric() || "_.".contains(c));
+    let after = &before[at + set.len()..];
+    named_whole
+        && after.starts_with("true)")
+        && !after.contains(&format!("let{}=", call.g(1)))
+        && !after.contains(&format!("letmut{}=", call.g(1)))
 }
 
 /// The library whose helpers the integration tests that spawn a foreign process run on.
@@ -279,6 +341,44 @@ fn far() -> String {
     )
 }
 
+/// A listener asked once, after the program it was given to ended.
+const ONCE: &str = concat!(
+    "Command::new(\"x\");\n",
+    "fn dials_nobody() {\n",
+    "    let listener = TcpListener::bind(\"127.0.0.1:0\").unwrap();\n",
+    "    listener\n",
+    "        .set_nonblocking(true)\n",
+    "        .unwrap();\n",
+    "    let dialled = listener.accept().is_ok();\n",
+    "}\n",
+);
+
+/// [`ONCE`] with the accept in what runs it again, or on a listener that blocks.
+fn asked_more_than_once_or_blocking() -> Vec<String> {
+    let ask = "    let dialled = listener.accept().is_ok();\n";
+    let within = |open: &str, close: &str| {
+        ONCE.replace(
+            ask,
+            &format!("{open}        let d = listener.accept();\n{close}"),
+        )
+    };
+    vec![
+        within("    loop {\n", "    }\n"),
+        within("    let got = loop {\n", "    };\n"),
+        within("    while a\n        && b\n    {\n", "    }\n"),
+        within("    let poll = || {\n", "    };\n"),
+        ONCE.replace(ask, "    while listener.accept().is_err() {}\n"),
+        ONCE.replace("(true)", "(false)"),
+        ONCE.replace(
+            ask,
+            &format!("    listener.set_nonblocking(false).unwrap();\n{ask}"),
+        ),
+        ONCE.replace(ask, "    let dialled = other.accept().is_ok();\n"),
+        ONCE.replace(ask, &format!("    let listener = bind();\n{ask}")),
+        ONCE.replace("    listener\n", "    other_listener\n"),
+    ]
+}
+
 fn blocking_stop() -> String {
     POLLED.replace("listener.set_nonblocking(true).unwrap();\n", "")
 }
@@ -293,6 +393,18 @@ fn selftest_failures() -> Vec<&'static str> {
         failures.push(
             "selftest FAIL: a stop flag over a blocking accept was accepted -- it never ends \
              a wait the partner never ends",
+        );
+    }
+    if !verdict(ONCE, true) {
+        failures.push("selftest FAIL: a non-blocking listener asked once was rejected");
+    }
+    if asked_more_than_once_or_blocking()
+        .iter()
+        .any(|text| verdict(text, true))
+    {
+        failures.push(
+            "selftest FAIL: an accept run again, or on a listener that blocks, was accepted as \
+             asked once",
         );
     }
     if verdict(BARE, true) {
@@ -315,7 +427,10 @@ fn selftest_failures() -> Vec<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{blocking_stop, far, scan, selftest_failures, verdict, BARE, FIXED, POLLED};
+    use super::{
+        asked_more_than_once_or_blocking, blocking_stop, far, scan, selftest_failures, verdict,
+        BARE, FIXED, ONCE, POLLED,
+    };
     use wz_corpus::Corpus;
 
     #[test]
@@ -332,6 +447,18 @@ mod tests {
     #[test]
     fn accept_deadline_refuses_a_stop_flag_over_a_blocking_accept() {
         assert!(!verdict(&blocking_stop(), true));
+    }
+
+    #[test]
+    fn accept_deadline_passes_a_non_blocking_listener_asked_once() {
+        assert!(verdict(ONCE, true));
+    }
+
+    #[test]
+    fn accept_deadline_refuses_an_accept_run_again_or_on_a_listener_that_blocks() {
+        for text in asked_more_than_once_or_blocking() {
+            assert!(!verdict(&text, true), "{text}");
+        }
     }
 
     #[test]

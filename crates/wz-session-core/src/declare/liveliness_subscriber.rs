@@ -93,7 +93,7 @@ use crate::bounded::{BoundedVec, KeyMaker, KeyUnkept, Profile, SeqsGrow, Storage
 const TOKEN: DeclKind = DeclKind::Token;
 use crate::caps;
 #[cfg(feature = "storage-profile")]
-use crate::id_map::{IdRead, PeerDeclaration, PeerDeclarations, PeerIds};
+use crate::id_map::IdRead;
 // Both fan paths ask INTERSECTION and never import `keyexpr_matches`: a token
 // keyexpr may itself be a pattern, and reading it as a literal key would hide a
 // token declared on `demo/*` from a subscriber on `demo/a`.
@@ -868,10 +868,7 @@ impl<P: Storage> RemoteTokens<P> {
 #[cfg(feature = "storage-profile")]
 impl<P: Storage> RemoteTokens<P> {
     /// The rows, to read.
-    fn tokens<'a>(
-        &'a self,
-        keys: &'a P::Keys,
-    ) -> <PeerDeclarations<P> as PeerIds<PeerDeclaration<P>, P::Keys>>::Ref<'a> {
+    fn tokens<'a>(&'a self, keys: &'a P::Keys) -> super::remote::DeclaredRows<'a, P> {
         self.0.rows(keys, TOKEN)
     }
 }
@@ -2288,7 +2285,8 @@ impl<P: Storage> RemoteTokens<P> {
         let Some(id) = self.bound_as(keys, id, resolved) else {
             return false;
         };
-        if !self.0.bind(keys, TOKEN, id, resolved, false) {
+        let met = crate::declare::remote::Met::UNREAD;
+        if !self.0.bind(keys, TOKEN, id, resolved, false, met) {
             self.0.miss(TOKEN);
             return false;
         }

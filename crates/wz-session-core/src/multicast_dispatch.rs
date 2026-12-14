@@ -986,24 +986,20 @@ pub struct MulticastDispatcher<
     /// [`Self::set_ingress_gate`].
     #[cfg(feature = "multicast-ingress-gate")]
     ingress_gate: Option<MulticastIngressGate>,
-    /// Whether a member was admitted, or restated its lease, since the host last asked
-    /// ([`Self::take_lapse_rearm`]): the first lapse of a member (`Self::lapse_due_ms`) may have
-    /// come earlier than the due the host holds. A receipt only moves a lapse later and sets
-    /// nothing: the host finds it when its held due comes and the members are read again.
-    lapse_rearmed: bool,
+    /// No member lapses before this ([`Self::first_lapse_ms`]): the one due the members share,
+    /// raised by the walk that reads them ([`Self::sweep_one`]) and brought down by a member
+    /// admitted or restating its lease (`Self::hold_lapse`). A receipt only moves a lapse later and
+    /// writes nothing here: the walk made when this comes finds it. Under `once-a-lease` it is the
+    /// group's next judgment. 0 until a session's first walk.
+    first_lapse_ms: u64,
     /// The least lease a member that stood at the last whole walk of the leases stated
-    /// ([`Self::sweep_one`]), or under `once-a-lease`, whose walks read the members at a judgment
-    /// alone, one admitted or restating its lease since ([`Self::hold_least`]); `u64::MAX` for
-    /// none: what a group whose keep-alive divides the least lease of the group reads
-    /// ([`Self::least_member_lease_ms`]), kept by the walk the leases are judged by, so no walk of
-    /// its own is made for it. The host walks the members again after a member is admitted or
-    /// restates its lease ([`Self::take_lapse_rearm`]); a member that left another way is counted
-    /// until the next walk, which only shortens a tick meanwhile.
+    /// ([`Self::sweep_one`]), or one admitted or restating its lease since (`Self::hold_lapse`);
+    /// `u64::MAX` for none: what a group whose keep-alive divides the least lease of the group
+    /// reads ([`Self::least_member_lease_ms`]), kept by the walk the leases are judged by, so no
+    /// walk of its own is made for it. A member that left another way is counted until the next
+    /// walk, which only shortens a tick meanwhile.
     #[cfg(feature = "transport-keepalive")]
     least_lease_ms: u64,
-    /// When the members are judged next under `once-a-lease` ([`Self::sweep_one`]): the first walk
-    /// of a session is a judgment.
-    next_judgment_ms: u64,
 }
 
 /// A group's member table as the walk of its datagrams holds it ([`crate::multicast_rx`]): read
@@ -1241,7 +1237,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow> Drop
 #[derive(Debug, Clone, Copy)]
 pub struct LapseWalk {
     at: usize,
-    next_due_ms: u64,
+    first_lapse_ms: u64,
+    #[cfg(feature = "transport-keepalive")]
     least_lease_ms: u64,
 }
 
@@ -1250,16 +1247,10 @@ impl LapseWalk {
     pub const fn new() -> Self {
         Self {
             at: 0,
-            next_due_ms: u64::MAX,
+            first_lapse_ms: u64::MAX,
+            #[cfg(feature = "transport-keepalive")]
             least_lease_ms: u64::MAX,
         }
-    }
-
-    /// The first millisecond a member the walk passed, and left standing, lapses as it was last
-    /// heard, or under `once-a-lease` the group's next judgment once the walk has read every row;
-    /// `u64::MAX` for none: what the group holds as its lease due once the walk has read every row.
-    pub const fn next_due_ms(&self) -> u64 {
-        self.next_due_ms
     }
 }
 
@@ -1572,10 +1563,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     namespace: _,
                 #[cfg(feature = "multicast-ingress-gate")]
                     ingress_gate: _,
-                lapse_rearmed: _,
+                first_lapse_ms: _,
                 #[cfg(feature = "transport-keepalive")]
                     least_lease_ms: _,
-                next_judgment_ms: _,
             } = dispatcher;
         };
         // SAFETY: `at` points at storage for one dispatcher that holds no value. Each field is
@@ -1611,10 +1601,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             addr_of_mut!((*at).namespace).write(None);
             #[cfg(feature = "multicast-ingress-gate")]
             addr_of_mut!((*at).ingress_gate).write(None);
-            addr_of_mut!((*at).lapse_rearmed).write(false);
+            addr_of_mut!((*at).first_lapse_ms).write(0);
             #[cfg(feature = "transport-keepalive")]
             addr_of_mut!((*at).least_lease_ms).write(u64::MAX);
-            addr_of_mut!((*at).next_judgment_ms).write(0);
             &mut *at
         };
         // W3C SCXML 3.3: enter the initial `Idle` leaf.
@@ -1637,9 +1626,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         }
     }
 
-    /// The tag of the member at `src` ([`Self::sender_at`]), under which the walk hands its
-    /// records: `None` where the group's members are not kept apart, or for an address no member
-    /// holds.
+    /// The tag of the member in row `peer_idx` ([`Self::sender_at`]), under which the walk hands
+    /// its records: `None` where the group's members are not kept apart.
     #[cfg(all(
         feature = "alloc",
         feature = "codec-declare",
@@ -1648,9 +1636,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         feature = "codec-close",
         feature = "storage-profile"
     ))]
-    pub(crate) fn member_sender(&self, src: SocketAddr) -> Option<u64> {
-        let idx = self.find_by_src(src)?;
-        self.config.scope_members.then(|| self.sender_at(idx))
+    pub(crate) fn member_sender(&self, peer_idx: usize) -> Option<u64> {
+        self.config.scope_members.then(|| self.sender_at(peer_idx))
     }
 
     /// Install the admission gate over this group's inbound messages (call on the owned
@@ -1727,10 +1714,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         self.namespace.as_ref().map(Namespace::prefix)
     }
 
-    /// The namespace ingress of the member at `src`, seeded from the session's namespace the first
-    /// time, which the walk of a frame it sent asks of each record before it is lent: `None` on a
-    /// dispatcher with no namespace, or for an address no member holds. Through the table held
-    /// shared.
+    /// The namespace ingress of the member in row `peer_idx`, seeded from the session's namespace
+    /// the first time, which the walk of a frame it sent asks of each record before it is lent:
+    /// `None` on a dispatcher with no namespace. Through the table held shared.
     #[cfg(all(
         feature = "routing-namespace",
         feature = "codec-frame",
@@ -1740,11 +1726,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     ))]
     pub(crate) fn namespace_scope(
         &self,
-        src: SocketAddr,
+        peer_idx: usize,
     ) -> Option<core::cell::RefMut<'_, NamespaceIngress>> {
         let ns = self.namespace.as_ref()?;
-        let idx = self.find_by_src(src)?;
-        let ingress = self.peers.get(idx)?.namespace_ingress.borrow_mut();
+        let ingress = self.peers.get(peer_idx)?.namespace_ingress.borrow_mut();
         Some(core::cell::RefMut::map(ingress, |ingress| {
             ingress.get_or_insert_with(|| NamespaceIngress::new(ns.clone()))
         }))
@@ -1766,8 +1751,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         }
     }
 
-    /// The alias table of the member at `src`, which the walk of a record it sent reads the
-    /// literal of a key it named through its own alias in (`LentWalk::with_aliases`).
+    /// The alias table of the member in row `peer_idx`, which the walk of a record it sent reads
+    /// the literal of a key it named through its own alias in (`LentWalk::with_aliases`).
     #[cfg(all(
         feature = "multicast-declarations",
         feature = "codec-frame",
@@ -1777,15 +1762,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     ))]
     pub(crate) fn member_aliases(
         &self,
-        src: SocketAddr,
+        peer_idx: usize,
     ) -> Option<&core::cell::RefCell<hashbrown::HashMap<u64, alloc::string::String>>> {
-        let idx = self.find_by_src(src)?;
-        Some(&self.peers.get(idx)?.keyexpr_table)
+        Some(&self.peers.get(peer_idx)?.keyexpr_table)
     }
 
-    /// What the walk of a frame the member at `src` sent asks of each record before it is lent:
-    /// the member's declarations absorbed as it sent them, then the member's namespace, if the
-    /// session strips one. `None` for an address no member holds.
+    /// What the walk of a frame the member in row `peer_idx` sent asks of each record before it is
+    /// lent: the member's declarations absorbed as it sent them, then the member's namespace, if
+    /// the session strips one.
     #[cfg(all(
         feature = "multicast-declarations",
         feature = "codec-frame",
@@ -1793,14 +1777,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         feature = "codec-close",
         feature = "storage-profile"
     ))]
-    pub(crate) fn member_ingress(&self, src: SocketAddr) -> Option<MemberIngress<'_>> {
-        let idx = self.find_by_src(src)?;
-        let slot = self.peers.get(idx)?;
+    pub(crate) fn member_ingress(&self, peer_idx: usize) -> Option<MemberIngress<'_>> {
+        let slot = self.peers.get(peer_idx)?;
         Some(MemberIngress {
             aliases: &slot.keyexpr_table,
             subs: &slot.remote_subs,
             #[cfg(feature = "routing-namespace")]
-            namespace: self.namespace_scope(src),
+            namespace: self.namespace_scope(peer_idx),
         })
     }
 
@@ -2095,7 +2078,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             // streams is believed rather than refused until its lease runs out.
             peer.seed_from_join(baseline, qos_next_sns);
             // A JOIN may restate a shorter lease.
-            self.hold_least(baseline.lease_ms);
+            self.hold_lapse(baseline.lease_ms, now_ms);
             return JoinOutcome::Refreshed;
         }
         let row = if self.has_room() {
@@ -2113,7 +2096,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         peer.admit(src, zid, baseline, qos_next_sns, now_ms);
         self.by_src.admitted(src, idx);
         self.members = self.members.saturating_add(1);
-        self.hold_least(baseline.lease_ms);
+        self.hold_lapse(baseline.lease_ms, now_ms);
         if returned {
             JoinOutcome::Returned
         } else {
@@ -2121,24 +2104,22 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         }
     }
 
-    /// A member was admitted or restated its lease, `lease_ms`: its lapse may come before the due
-    /// the host holds ([`Self::take_lapse_rearm`]). Under `once-a-lease` no judgment moves for it,
-    /// and the group's least lease is at most this one from now on, as the next walk that reads the
-    /// members may be a lease away.
-    fn hold_least(&mut self, lease_ms: u64) {
-        if matches!(
-            self.config.lease_expiry.get(),
-            crate::policy::LeaseExpiry::AfterLastReceipt
-        ) {
-            self.lapse_rearmed = true;
-            return;
-        }
+    /// A member was admitted or restated its lease, `lease_ms`, by a JOIN heard at `now_ms`: the
+    /// first lapse comes down to its own where that is earlier, and the group's least lease is at
+    /// most its from now on, as the next walk of the members may be a lease away. Under
+    /// `once-a-lease` no judgment moves for it: the judgments fall when they were due whoever
+    /// joins.
+    // The JOIN's own words and not its row's, read back: each of the two that call it holds them.
+    fn hold_lapse(&mut self, lease_ms: u64, now_ms: u64) {
         #[cfg(feature = "transport-keepalive")]
         {
             self.least_lease_ms = self.least_lease_ms.min(lease_ms);
         }
-        #[cfg(not(feature = "transport-keepalive"))]
-        let _ = lease_ms;
+        let rule = self.config.lease_expiry.get();
+        if matches!(rule, crate::policy::LeaseExpiry::AfterLastReceipt) {
+            let held_to_ms = lease_ms.min(self.config.lease_ms);
+            self.first_lapse_ms = self.first_lapse_ms.min(rule.lost_at(0, now_ms, held_to_ms));
+        }
     }
 
     /// Judge a JOIN of the member at source address `src` by zenoh's rule
@@ -2185,15 +2166,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         Some(JoinOutcome::Refreshed)
     }
 
-    /// Whether the lapse due a host holds may have come earlier since it last asked: a member was
-    /// admitted or restated its lease. Asking clears it. The due itself is read by the walk that
-    /// judges the leases at it ([`LapseWalk::next_due_ms`]). Never under `once-a-lease`, whose
-    /// judgments fall when they were due whoever joins.
-    pub fn take_lapse_rearm(&mut self) -> bool {
-        matches!(
-            self.config.lease_expiry.get(),
-            crate::policy::LeaseExpiry::AfterLastReceipt
-        ) && core::mem::take(&mut self.lapse_rearmed)
+    /// The instant no member lapses before, `u64::MAX` where none will: the one due a host holds
+    /// for its members' leases, at which it walks them ([`Self::sweep_one`]). The walk answers the
+    /// first lapse of the members it leaves, a member admitted or restating its lease since brings
+    /// it down to its own, and one heard since lapses later than it, which the next walk finds.
+    /// Under `once-a-lease` it is the group's next judgment. 0 before a session's first walk.
+    pub const fn first_lapse_ms(&self) -> u64 {
+        self.first_lapse_ms
     }
 
     /// Renew the table for the next session of its group, `config`'s: the session's machine
@@ -2221,10 +2200,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             namespace,
             #[cfg(feature = "multicast-ingress-gate")]
             ingress_gate,
-            lapse_rearmed,
+            first_lapse_ms,
             #[cfg(feature = "transport-keepalive")]
             least_lease_ms,
-            next_judgment_ms,
         } = self;
         debug_assert_eq!(*members, 0, "a stopped session holds no member that stands");
         let at: *mut SessionFsmMulticastMachine<SessionBinding> = session;
@@ -2255,12 +2233,11 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         {
             *ingress_gate = None;
         }
-        *lapse_rearmed = false;
+        *first_lapse_ms = 0;
         #[cfg(feature = "transport-keepalive")]
         {
             *least_lease_ms = u64::MAX;
         }
-        *next_judgment_ms = 0;
     }
 
     /// How many JOINs this dispatcher turned away because its table already held as many members
@@ -2436,13 +2413,21 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         head: crate::peer_rx::RxHead,
         now_ms: u64,
     ) -> HeadIngest {
+        self.admit_head_of(self.find_by_src(src), head, now_ms)
+    }
+
+    /// [`Self::admit_member_head`] for a walk that looked the member up already: `row` its row,
+    /// `None` for an address no member holds.
+    pub(crate) fn admit_head_of(
+        &self,
+        row: Option<usize>,
+        head: crate::peer_rx::RxHead,
+        now_ms: u64,
+    ) -> HeadIngest {
         if !self.running {
             return HeadIngest::SessionNotRunning;
         }
-        let Some((peer_idx, slot)) = self
-            .find_by_src(src)
-            .and_then(|idx| Some((idx, self.peers.get(idx)?)))
-        else {
+        let Some((peer_idx, slot)) = row.and_then(|idx| Some((idx, self.peers.get(idx)?))) else {
             return HeadIngest::UnknownPeer;
         };
         slot.rx.heard(now_ms);
@@ -2479,8 +2464,15 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// identity a received network message is counted under: the wire names
     /// the sender only by its address.
     pub fn peer_zid_by_src(&self, src: SocketAddr) -> Option<&[u8]> {
-        let idx = self.find_by_src(src)?;
-        self.peers.get(idx)?.rx.zid().map(|zid| zid.as_slice())
+        self.peer_zid(self.find_by_src(src)?)
+    }
+
+    /// The zid the live peer in row `peer_idx` announced ([`Self::peer_zid_by_src`]), for a
+    /// walk that found the row already.
+    // One body: each place that names a member inlined the read of its row.
+    #[inline(never)]
+    pub(crate) fn peer_zid(&self, peer_idx: usize) -> Option<&[u8]> {
+        self.peers.get(peer_idx)?.rx.zid().map(|zid| zid.as_slice())
     }
 
     /// Refresh a live peer's lease on any non-Join inbound message attributed
@@ -2652,8 +2644,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             self.config.lease_expiry.get(),
             crate::policy::LeaseExpiry::OnceALease
         );
-        while judged_together && self.next_judgment_ms < now_ms && self.active_peers() != 0 {
-            let due_ms = self.next_judgment_ms;
+        while judged_together && self.first_lapse_ms < now_ms && self.active_peers() != 0 {
+            let due_ms = self.first_lapse_ms;
             expired += self.sweep_with(due_ms, &mut on_evict, &mut on_lost);
         }
         expired + self.sweep_with(now_ms, on_evict, on_lost)
@@ -2662,11 +2654,12 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// The next member past the rows `walk` read whose lease lapsed at `now_ms`, let go of as
     /// [`Self::sweep_with`] lets each go, its row and what the row keeps of its messages handed to
     /// `on_evict` first: `Some` of the departure it answers (`None` inside for a machine that owes none), and `None` once no row past them
-    /// lapsed, or the session is not running. Each member the walk passes that stands has its own
-    /// lapse kept in `walk` ([`LapseWalk::next_due_ms`]), so the one walk that judges the leases at
-    /// their due also reads the next: a member's lease is a peer's, judged at the instant it was
-    /// last heard plus the lease it is held to (`PeerRx::lapse_due_ms`), as a link's is. One member
-    /// a call, so a host that tells each departure while the table is not held lets each go apart.
+    /// lapsed, or the session is not running. A walk made before the first lapse
+    /// ([`Self::first_lapse_ms`]) reads no member. One made at it keeps the first lapse of the
+    /// members it passes that stand and holds it as the next once it has read every row: a member's
+    /// lease is a peer's, judged at the instant it was last heard plus the lease it is held to
+    /// (`PeerRx::lapse_due_ms`), as a link's is. One member a call, so a host that tells each
+    /// departure while the table is not held lets each go apart.
     ///
     /// Under the session's `lease-expiry` of `once-a-lease` the members are judged together, as
     /// zenoh-pico's multicast lease task judges every member at each of its turns: a walk at or past
@@ -2688,8 +2681,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         let cap = self.config.lease_ms;
         let rule = self.config.lease_expiry.get();
         // It moves on only once a walk has passed every row, so each call of one walk reads the same.
-        if matches!(rule, LeaseExpiry::OnceALease) && now_ms < self.next_judgment_ms {
-            walk.next_due_ms = self.next_judgment_ms;
+        if now_ms < self.first_lapse_ms {
             return None;
         }
         while let Some(slot) = self.peers.get_mut(walk.at) {
@@ -2699,31 +2691,32 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             let Some(lease_ms) = slot.rx.lease_ms().filter(|_| slot.stands()) else {
                 continue;
             };
-            let lapsed = match rule {
-                LeaseExpiry::AfterLastReceipt => {
-                    let due_ms = slot.rx.lapse_due_ms(cap).unwrap_or(u64::MAX);
-                    let lapsed = now_ms >= due_ms;
-                    if !lapsed {
-                        walk.next_due_ms = walk.next_due_ms.min(due_ms);
-                    }
-                    lapsed
+            let due_ms = match rule {
+                LeaseExpiry::AfterLastReceipt => slot.rx.lapse_due_ms(cap).unwrap_or(u64::MAX),
+                // A lease of nothing is judged again a millisecond later, not at this judgment.
+                LeaseExpiry::OnceALease if slot.rx.take_heard() => {
+                    now_ms.saturating_add(lease_ms.min(cap).max(1))
                 }
-                LeaseExpiry::OnceALease => !slot.rx.take_heard(),
+                LeaseExpiry::OnceALease => now_ms,
             };
-            if lapsed {
+            if now_ms >= due_ms {
                 on_evict(at, &mut slot.chains);
                 return Some(self.depart(at, MulticastPeerLostReason::LeaseExpired));
             }
-            walk.least_lease_ms = walk.least_lease_ms.min(lease_ms);
+            walk.first_lapse_ms = walk.first_lapse_ms.min(due_ms);
+            #[cfg(feature = "transport-keepalive")]
+            {
+                walk.least_lease_ms = walk.least_lease_ms.min(lease_ms);
+            }
         }
         #[cfg(feature = "transport-keepalive")]
         {
             self.least_lease_ms = walk.least_lease_ms;
         }
-        if matches!(rule, LeaseExpiry::OnceALease) {
-            self.next_judgment_ms = now_ms.saturating_add(walk.least_lease_ms.min(cap));
-            walk.next_due_ms = self.next_judgment_ms;
-        }
+        self.first_lapse_ms = match rule {
+            LeaseExpiry::AfterLastReceipt => walk.first_lapse_ms,
+            LeaseExpiry::OnceALease => walk.first_lapse_ms.min(now_ms.saturating_add(cap)),
+        };
         None
     }
 
@@ -2733,6 +2726,17 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     // receive's handlers that names a member by its source inlined a copy of it.
     #[inline(never)]
     fn find_by_src(&self, src: SocketAddr) -> Option<usize> {
+        #[cfg(all(
+            test,
+            feature = "reassembly",
+            feature = "codec-push",
+            feature = "rx-push",
+            feature = "codec-frame",
+            feature = "codec-join",
+            feature = "codec-close",
+            feature = "storage-profile"
+        ))]
+        member_lookups::count();
         let last = usize::try_from(self.last_row.load(Ordering::Relaxed)).unwrap_or(usize::MAX);
         if self
             .peers
@@ -2764,6 +2768,34 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// The row of the member at `src`, found by walking the rows.
     fn scan_by_src(&self, src: SocketAddr) -> Option<usize> {
         self.peers.iter().position(|p| p.matches_src(src))
+    }
+}
+
+/// How many times this thread looked a member's row up by its address
+/// ([`MulticastDispatcher::find_by_src`]): what a test holds the walk of a datagram to.
+#[cfg(all(
+    test,
+    feature = "reassembly",
+    feature = "codec-push",
+    feature = "rx-push",
+    feature = "codec-frame",
+    feature = "codec-join",
+    feature = "codec-close",
+    feature = "storage-profile"
+))]
+pub(crate) mod member_lookups {
+    std::thread_local! {
+        static MADE: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    }
+
+    /// One more.
+    pub(super) fn count() {
+        MADE.with(|made| made.set(made.get() + 1));
+    }
+
+    /// Those made since the last take.
+    pub(crate) fn take() -> usize {
+        MADE.with(core::cell::Cell::take)
     }
 }
 
@@ -2926,7 +2958,7 @@ where
     // ahead of the records, as the owned form names it ahead of its `Poll`.
     let member = dispatcher
         .get(on_event.hold())
-        .peer_zid_by_src(src)
+        .peer_zid(peer_idx)
         .map(MulticastPeerId::from_wire);
     #[cfg(all(
         feature = "alloc",
@@ -2936,7 +2968,7 @@ where
         feature = "codec-close",
         feature = "storage-profile"
     ))]
-    let sender = dispatcher.get(on_event.hold()).member_sender(src);
+    let sender = dispatcher.get(on_event.hold()).member_sender(peer_idx);
     // A completed chain that does not decode ends its walk where it fails, and nothing more is
     // owed to the sender of a datagram on a group: the error is not reported. A member's chain is
     // read whole, so no record buffer is kept for it across fragments.
@@ -2973,16 +3005,16 @@ where
     // The member's declarations and namespace, and its aliases, ask of each record of the chain as
     // of a `Frame`'s.
     #[cfg(feature = "multicast-declarations")]
-    let mut ingress = rows.member_ingress(src);
+    let mut ingress = rows.member_ingress(peer_idx);
     #[cfg(feature = "multicast-declarations")]
     let face = match ingress.as_mut() {
         Some(ingress) => face.with_admission(ingress),
         None => face,
     }
-    .with_aliases(rows.member_aliases(src));
+    .with_aliases(rows.member_aliases(peer_idx));
     // The member's namespace strips each record of the chain, as a `Frame`'s.
     #[cfg(all(feature = "routing-namespace", not(feature = "multicast-declarations")))]
-    let mut namespace = rows.namespace_scope(src);
+    let mut namespace = rows.namespace_scope(peer_idx);
     #[cfg(all(feature = "routing-namespace", not(feature = "multicast-declarations")))]
     let face = match namespace.as_deref_mut() {
         Some(ingress) => face.with_admission(ingress),
@@ -3196,6 +3228,94 @@ where
         };
         let plan = self.plan(&fragment);
         crate::driver_loop::rejoin_fragment(self, fragment, plan, sn_mask, now_ms, face, sink);
+    }
+}
+
+/// A fragment staged into the kind of chains its session chose ([`MemberChains::stage`] of
+/// `ChosenChains`).
+#[cfg(all(
+    feature = "reassembly",
+    feature = "storage-profile",
+    feature = "codec-frame",
+    feature = "codec-join",
+    feature = "codec-close"
+))]
+pub(crate) enum ChosenStaged<R, O> {
+    /// Into the Router of the group's face.
+    Router(R),
+    /// Into the member's own buffers.
+    Own(O),
+}
+
+// The choice is made at each call and not before the walk, so a build that carries both kinds holds
+// one walk of a member's datagram.
+#[cfg(all(
+    feature = "reassembly",
+    feature = "storage-profile",
+    feature = "codec-frame",
+    feature = "codec-join",
+    feature = "codec-close"
+))]
+impl<X, R: MemberChains<X>, O: MemberChains<X>> MemberChains<X>
+    for crate::group_step::ChosenChains<'_, R, O>
+{
+    type Staged<'f> = ChosenStaged<R::Staged<'f>, O::Staged<'f>>;
+
+    fn clear_channel(
+        &mut self,
+        member: usize,
+        chains: &mut X,
+        priority: crate::qos::Priority,
+        reliable: bool,
+    ) {
+        match self {
+            Self::Router(router) => router.clear_channel(member, chains, priority, reliable),
+            Self::Own(own) => own.clear_channel(member, chains, priority, reliable),
+        }
+    }
+
+    fn let_go(&mut self, member: usize, chains: &mut X) {
+        match self {
+            Self::Router(router) => router.let_go(member, chains),
+            Self::Own(own) => own.let_go(member, chains),
+        }
+    }
+
+    fn sweep_deadlines<F: FnMut(crate::driver_loop::IterationEvent<'_, '_>)>(
+        &mut self,
+        now_ms: u64,
+        on_event: &mut F,
+    ) {
+        match self {
+            Self::Router(router) => MemberChains::<X>::sweep_deadlines(*router, now_ms, on_event),
+            Self::Own(own) => MemberChains::<X>::sweep_deadlines(*own, now_ms, on_event),
+        }
+    }
+
+    fn stage<'f>(&mut self, chains: &mut X, fragment: MemberFragment<'f>) -> Self::Staged<'f> {
+        match self {
+            Self::Router(router) => ChosenStaged::Router(router.stage(chains, fragment)),
+            Self::Own(own) => ChosenStaged::Own(own.stage(chains, fragment)),
+        }
+    }
+
+    fn hand<F: crate::driver_loop::EventSink + ?Sized>(
+        &mut self,
+        staged: Self::Staged<'_>,
+        now_ms: u64,
+        face: crate::driver_loop::ChainFace<'_>,
+        sink: &mut F,
+    ) {
+        match (self, staged) {
+            (Self::Router(router), ChosenStaged::Router(staged)) => {
+                MemberChains::<X>::hand(*router, staged, now_ms, face, sink)
+            }
+            (Self::Own(own), ChosenStaged::Own(staged)) => {
+                MemberChains::<X>::hand(*own, staged, now_ms, face, sink)
+            }
+            // A session keeps the kind it chose, so what one kind staged is handed by it.
+            _ => {}
+        }
     }
 }
 
@@ -3448,9 +3568,10 @@ mod tests {
         use crate::judged::{JudgedFacts, JudgedKey};
         let batch = crate::driver_loop::test_batch(messages);
         let mut lent = std::vec::Vec::new();
+        let peer_idx = d.peer_index_by_src(src);
         crate::multicast_rx::lend_member_records(
             &mut TableRef::of(d),
-            src,
+            peer_idx,
             &batch,
             (true, 0, crate::qos::Priority::DEFAULT),
             false,
@@ -4149,7 +4270,7 @@ mod tests {
                     .is_none(),
                 "{rule:?}: no member is let go before the first due"
             );
-            assert_eq!(walk.next_due_ms(), first_due, "{rule:?}: the first due");
+            assert_eq!(d.first_lapse_ms(), first_due, "{rule:?}: the first due");
             let mut walk = LapseWalk::new();
             let lost = d.sweep_one(first_due, &mut walk, &mut |_, _| {});
             assert!(
@@ -4160,7 +4281,7 @@ mod tests {
                 d.sweep_one(first_due, &mut walk, &mut |_, _| {}).is_none(),
                 "{rule:?}: B, heard since, is kept"
             );
-            assert_eq!(walk.next_due_ms(), b_due, "{rule:?}: B's due");
+            assert_eq!(d.first_lapse_ms(), b_due, "{rule:?}: B's due");
             let mut walk = LapseWalk::new();
             assert!(
                 d.sweep_one(b_due, &mut walk, &mut |_, _| {}).is_some(),
@@ -4227,7 +4348,7 @@ mod tests {
             );
             let mut walk = LapseWalk::new();
             assert!(d.sweep_one(20_000, &mut walk, &mut |_, _| {}).is_none());
-            assert_eq!(walk.next_due_ms(), c_due, "{rule:?}: C's due");
+            assert_eq!(d.first_lapse_ms(), c_due, "{rule:?}: C's due");
         }
         assert!(read >= 1, "a build holds its default rule");
     }
@@ -4273,7 +4394,7 @@ mod tests {
             while d.sweep_one(now_ms, &mut walk, &mut |_, _| {}).is_some() {
                 gone += 1;
             }
-            assert_eq!((gone, walk.next_due_ms()), (lost, next), "at {now_ms}");
+            assert_eq!((gone, d.first_lapse_ms()), (lost, next), "at {now_ms}");
         }
     }
 
@@ -4300,7 +4421,7 @@ mod tests {
             d.sweep_one(4_000, &mut walk, &mut |_, _| {}).is_none(),
             "CONTROL: nothing lapsed"
         );
-        assert_eq!(walk.next_due_ms(), first_due, "the first due of all");
+        assert_eq!(d.first_lapse_ms(), first_due, "the first due of all");
         let mut walk = LapseWalk::new();
         let mut evicted = std::vec::Vec::new();
         let lost = d.sweep_one(5_001, &mut walk, &mut |at, _| evicted.push(at));
@@ -4309,8 +4430,78 @@ mod tests {
             .sweep_one(5_001, &mut walk, &mut |at, _| evicted.push(at))
             .is_none());
         assert_eq!(evicted.len(), 1, "A's row alone handed over");
-        assert_eq!(walk.next_due_ms(), next_due, "B, heard later, lapses next");
+        assert_eq!(d.first_lapse_ms(), next_due, "B, heard later, lapses next");
         assert_eq!(d.active_peers(), 1);
+    }
+
+    /// The table holds the one due its members share: a member admitted brings it down to its own
+    /// lapse, as does one that restates a shorter lease, while a receipt and a longer lease leave
+    /// it, and the walk made at it raises it to the first lapse of the members it left. A renewed
+    /// table's is 0, read by its session's first walk. CONTROL: no member, no lapse. Turned red by
+    /// an admission or a restatement not brought to it (`MulticastDispatcher::hold_lapse`), by one
+    /// that raises it, or by a walk that leaves it where it came (`MulticastDispatcher::sweep_one`).
+    #[test]
+    fn the_table_holds_the_first_lapse_of_its_members() {
+        use crate::policy::LeaseExpiry;
+        use crate::policy_binding::{Bound, PolicyValue};
+        let rule = LeaseExpiry::AfterLastReceipt;
+        if !LeaseExpiry::DOMAIN.contains(rule) {
+            return;
+        }
+        let config = || MulticastConfig {
+            lease_expiry: Bound::select(rule).expect("inside the domain"),
+            ..MulticastConfig::new(10_000)
+        };
+        let held_to = |lease_ms| JoinBaseline { lease_ms, ..sn0() };
+        let mut d = running_with::<4>(config());
+        assert_eq!(d.first_lapse_ms(), 0, "to be read by the first walk");
+        assert_eq!(d.sweep(0), 0);
+        assert_eq!(d.first_lapse_ms(), u64::MAX, "CONTROL: no member");
+
+        d.ingest_join(ZID_A, SRC_A, held_to(8_000), 100);
+        assert_eq!(d.first_lapse_ms(), 8_101, "A's");
+        d.ingest_join(ZID_B, SRC_B, held_to(2_000), 200);
+        assert_eq!(d.first_lapse_ms(), 2_201, "B's, the earlier");
+        assert!(d.refresh_by_src(SRC_B, 1_000), "B heard later");
+        assert_eq!(d.first_lapse_ms(), 2_201, "a receipt writes nothing");
+        assert_eq!(d.sweep(2_201), 0, "B was heard since");
+        assert_eq!(d.first_lapse_ms(), 3_001, "B's, as it was last heard");
+
+        d.ingest_join(ZID_B, SRC_B, held_to(9_000), 2_300);
+        assert_eq!(d.first_lapse_ms(), 3_001, "a longer lease leaves it");
+        d.ingest_join(ZID_A, SRC_A, held_to(400), 2_400);
+        assert_eq!(d.first_lapse_ms(), 2_801, "a shorter one brings it down");
+        assert_eq!(d.sweep(2_801), 1, "A");
+        assert_eq!(d.first_lapse_ms(), 11_301, "B's");
+
+        d.renew(config());
+        assert_eq!(d.first_lapse_ms(), 0, "the next session's to read");
+    }
+
+    /// Under `once-a-lease` a member that states no lease is kept by the judgment that finds it
+    /// heard, and judged again a millisecond later. The CONTROL is that later judgment, which lets
+    /// it go. Turned red by a judgment that takes a lease of nothing for one that lapsed
+    /// (`MulticastDispatcher::sweep_one`).
+    #[test]
+    fn a_member_that_states_no_lease_is_kept_by_the_judgment_that_hears_it() {
+        use crate::policy::LeaseExpiry;
+        use crate::policy_binding::{Bound, PolicyValue};
+        let rule = LeaseExpiry::OnceALease;
+        if !LeaseExpiry::DOMAIN.contains(rule) {
+            return;
+        }
+        let mut d = running_with::<4>(MulticastConfig {
+            lease_expiry: Bound::select(rule).expect("inside the domain"),
+            ..MulticastConfig::new(10_000)
+        });
+        let none = JoinBaseline {
+            lease_ms: 0,
+            ..sn0()
+        };
+        assert_eq!(d.ingest_join(ZID_A, SRC_A, none, 10), JoinOutcome::Admitted);
+        assert_eq!(d.sweep(10), 0, "heard at its admission");
+        assert_eq!(d.first_lapse_ms(), 11);
+        assert_eq!(d.sweep(11), 1, "CONTROL: not heard since");
     }
 
     /// A cap of none is a cap upstream takes: no member is admitted, and each Join is counted.
@@ -4758,7 +4949,7 @@ mod tests {
     /// admitted too, the next walk being a judgment that may be a lease away. CONTROL: none before
     /// a member stood. Turned red by a walk that caps the leases, keeps the greatest, counts a
     /// departed member's, or keeps no reading (`MulticastDispatcher::sweep_one`), or by an
-    /// admission not read between two judgments (`MulticastDispatcher::hold_least`).
+    /// admission not read between two judgments (`MulticastDispatcher::hold_lapse`).
     #[cfg(feature = "transport-keepalive")]
     #[test]
     fn the_least_member_lease_is_the_least_a_standing_member_stated() {
@@ -4958,7 +5149,11 @@ mod tests {
             return;
         }
         let mut read = 0;
-        for rule in [LeaseExpiry::AfterLastReceipt, LeaseExpiry::OnceALease] {
+        // The rule, and B's due once walked.
+        for (rule, b_due) in [
+            (LeaseExpiry::AfterLastReceipt, 5_101),
+            (LeaseExpiry::OnceALease, 10_001),
+        ] {
             if !LeaseExpiry::DOMAIN.contains(rule) {
                 continue;
             }
@@ -4975,13 +5170,16 @@ mod tests {
                 assert_eq!(d.ingest_join(zid, src, baseline, 0), JoinOutcome::Admitted);
             }
             let_go(&mut d, SRC_A, MulticastPeerLostReason::ReliableGap);
-            let mut walk = LapseWalk::new();
-            assert!(
-                d.sweep_one(1, &mut walk, &mut |_, _| {}).is_none(),
-                "{rule:?}: nobody is lost"
+            assert!(d.refresh_by_src(SRC_B, 100), "B heard later");
+            // The first lapse as the admissions left it, so the walk reads the rows.
+            assert_eq!(d.sweep(5_001), 0, "{rule:?}: nobody is lost");
+            assert_eq!(d.first_lapse_ms(), b_due, "{rule:?}: B's due");
+            #[cfg(feature = "transport-keepalive")]
+            assert_eq!(
+                d.least_member_lease_ms(),
+                Some(5_000),
+                "{rule:?}: B's lease"
             );
-            assert_eq!(walk.next_due_ms(), 5_001, "{rule:?}: B's due");
-            assert_eq!(walk.least_lease_ms, 5_000, "{rule:?}: B's lease");
             assert_eq!(d.active_peers(), 1, "{rule:?}");
         }
         assert!(read >= 1, "a build holds its default rule");
@@ -7241,18 +7439,26 @@ mod tests {
         let mut d = running_with::<2>(config);
         d.ingest_join(ZID_A, SRC_A, sn0(), 0);
         d.ingest_join(ZID_B, SRC_B, sn0(), 0);
-        let (first, second) = (d.member_sender(SRC_A), d.member_sender(SRC_B));
+        let tag = |d: &MulticastDispatcher<2>, src| {
+            d.peer_index_by_src(src)
+                .and_then(|row| d.member_sender(row))
+        };
+        let (first, second) = (tag(&d, SRC_A), tag(&d, SRC_B));
         assert!(first.is_some_and(|tag| tag != 0), "0 is no member's tag");
         assert_ne!(first, second, "a tag each");
         let mut lost = None;
         assert!(d.close_by_src_with(SRC_A, |gone| lost = Some(gone.sender)));
         assert_eq!(lost, first, "the departure names the tag");
-        assert_eq!(d.member_sender(SRC_A), None, "no member, no tag");
-        assert_eq!(d.member_sender(SRC_B), second, "the one that stays");
+        assert_eq!(tag(&d, SRC_A), None, "no member, no tag");
+        assert_eq!(tag(&d, SRC_B), second, "the one that stays");
 
         let mut plain = running_with::<2>(MulticastConfig::new(5_000));
         plain.ingest_join(ZID_A, SRC_A, sn0(), 0);
-        assert_eq!(plain.member_sender(SRC_A), None);
+        assert!(
+            plain.peer_index_by_src(SRC_A).is_some(),
+            "CONTROL: a member"
+        );
+        assert_eq!(tag(&plain, SRC_A), None);
         assert!(plain.close_by_src_with(SRC_A, |gone| lost = Some(gone.sender)));
         assert_eq!(lost, Some(0), "its members are not kept apart");
     }

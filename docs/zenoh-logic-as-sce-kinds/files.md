@@ -108,13 +108,17 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-app-schema/src/catalog_plan.rs` | S11 | |
 | `crates/wz-app-schema/src/crc_table.rs` | S10 | |
 | `crates/wz-app-schema/src/e2e_profile.rs` | S10 | |
+| `crates/wz-app-schema/src/e2e_values.rs` | S10 | |
 | `crates/wz-app-schema/src/json_doc.rs` | S11 | |
 | `crates/wz-app-schema/src/judge_config.rs` | S10 | |
+| `crates/wz-app-schema/src/key_plan.rs` | S11 | |
 | `crates/wz-app-schema/src/key_table.rs` | S11 | |
 | `crates/wz-app-schema/src/layout_table.rs` | S11 | |
 | `crates/wz-app-schema/src/lib.rs` | S11 | |
 | `crates/wz-app-schema/src/message_catalog_table.rs` | S11 | |
 | `crates/wz-app-schema/src/message_layout.rs` | S11 | |
+| `crates/wz-app-schema/src/named.rs` | S11 | |
+| `crates/wz-app-schema/src/piece_runs.rs` | S11 | |
 | `crates/wz-app-schema/src/proto_descriptor.rs` | S11 | |
 | `crates/wz-app-schema/src/proto_lex.rs` | S11 | |
 | `crates/wz-app-schema/src/proto_nanopb.rs` | S11 | |
@@ -126,7 +130,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-app-schema/src/transfer_endpoint.rs` | S11 | |
 | `crates/wz-app-schema/src/transfer_endpoint/parts.rs` | S11 | |
 | `crates/wz-app-schema/src/transfer_endpoint/receiving.rs` | S11 | |
-| `crates/wz-app-schema/src/transfer_endpoint/runs.rs` | S11 | |
 | `crates/wz-app-schema/src/transfer_endpoint/sending.rs` | S11 | |
 | `crates/wz-app-schema/src/transfer_endpoint/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-app-schema/src/transfer_message.rs` | S11 | |
@@ -195,7 +198,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-c/src/session/coop_engine/tests/one_transport.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-c/src/session/coop_engine/tests/reply_replier.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-c/src/session/quiet_peer.rs` | excluded: test | The quiet session the doors' unit tests declare on, reached only by `#[cfg(all(test, feature = "peer"))] mod quiet_peer` (`session.rs:63`). |
-| `crates/wz-capi-c/src/session/tokio_engine.rs` | S8 | |
 | `crates/wz-capi-c/src/session_step.rs` | S8 | |
 | `crates/wz-capi-c/src/shm.rs` | S8 | |
 | `crates/wz-capi-c/src/sim_world.rs` | excluded: test | The simulated world of the unit tests: sessions over a transport the program supplies, driven by the application and stepped from the test's thread; compiled only under `#[cfg(test)]` (`lib.rs`). |
@@ -365,9 +367,11 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/declare_on_use.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/dial_in_flight.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/direct_receive.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/direct_receive_host.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/driven.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/driven_host.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/ended_session.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/ends_in_the_call.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/entity_tables.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/face_order.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/face_rejoin.rs` | excluded: test | Test-only file by its name. |
@@ -647,6 +651,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/transfer_receiver.rs` | S12 | |
 | `crates/wz-capi-pico/src/transfer_sender.rs` | S12 | |
 | `crates/wz-capi-pico/src/transmit_hold.rs` | S7 | |
+| `crates/wz-capi-pico/src/vacated_entities.rs` | excluded: test | test-only by its declaration in `lib.rs`: what the doors that take a loaned entity answer once it is let go of |
 | `crates/wz-capi-pico/src/version_info.rs` | S7 | |
 | `crates/wz-capi-pico/src/whatami.rs` | S7 | |
 | `crates/wz-capi-pico/src/write_filter.rs` | S7 | |

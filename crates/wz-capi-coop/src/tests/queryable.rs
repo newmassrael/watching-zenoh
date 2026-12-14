@@ -15,17 +15,19 @@ use wz_capi_port::{QueryRow, QueryableSink, SessionApi, SessionDrive, WireKey};
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
 use wz_session_core::query_sink::{QueryRef, ReplyError};
-#[cfg(feature = "queryable")]
+#[cfg(wz_owes_answers)]
 use wz_session_core::reply_stage::ReplyParts;
 
-use super::entity_tables::{lowered, open_under};
+#[cfg(wz_owes_answers)]
+use super::entity_tables::lowered;
+use super::entity_tables::open_under;
 use super::sim::{each_seed, SetClock, Sim, SimEngine, STAND_IN_AT};
 use super::{config_zid, CatchAll, Command, ROUTER_ZID};
 use crate::{CloseUnsettled, CoopConfig, CoopLinks, EngineHold, Session};
 
 /// Declare a queryable on `keyexpr` whose callback is `answer`, handed the session, which the
 /// queryable reaches without holding it, the query and its row.
-fn declare<L: CoopLinks + 'static>(
+pub(super) fn declare<L: CoopLinks + 'static>(
     engine: &EngineHold<Session<L, SetClock>>,
     keyexpr: &str,
     answer: impl Fn(&EngineHold<Session<L, SetClock>>, &QueryRef<'_>, QueryRow) + Send + Sync + 'static,
@@ -50,7 +52,7 @@ fn declare<L: CoopLinks + 'static>(
 }
 
 /// Answer the query `row` names, `query`, with `payload` under its own key.
-fn reply_own<L: CoopLinks + 'static>(
+pub(super) fn reply_own<L: CoopLinks + 'static>(
     engine: &Session<L, SetClock>,
     query: &QueryRef<'_>,
     row: QueryRow,
@@ -937,6 +939,7 @@ fn a_frame_of_more_queries_than_the_finals_held_is_answered_whole() {
 /// Final held while
 /// the link had no room for it (`FinalHolds::arrive`), by a reply the reader dropped for room, or
 /// by a Final left unsent.
+#[cfg(wz_owes_answers)]
 #[test]
 fn a_frame_of_queries_read_while_the_link_has_no_room_is_answered_whole() {
     /// Three times the Finals the session holds.
@@ -998,6 +1001,7 @@ fn a_frame_of_queries_read_while_the_link_has_no_room_is_answered_whole() {
 /// (`KeptRequests::takes_another` of a session that keeps none), which refuses the next one for
 /// want of a row, and by a run of reads that goes on over the datagram kept
 /// (`DirectSink::reads_on`), which never ends.
+#[cfg(wz_owes_answers)]
 #[test]
 fn queries_read_with_no_room_are_left_in_their_datagrams_and_answered_in_order() {
     /// The queries of the frame, and those that come after it in a datagram each.
@@ -1060,7 +1064,7 @@ fn queries_read_with_no_room_are_left_in_their_datagrams_and_answered_in_order()
 /// and the record. The query is left in its datagram, none handed and none refused, until the link
 /// has room; then the kept query's Final leaves and the query is answered. `datagrams` is the
 /// least the query takes, the CONTROL of one that crosses in fragments.
-#[cfg(not(wz_one_lock))]
+#[cfg(all(wz_owes_answers, not(wz_one_lock)))]
 fn left_while_the_link_owes(seed: u64, datagrams: usize, asks: Command) {
     let sim = Sim::new(seed);
     let router = sim.stand_in(CatchAll::None);
@@ -1130,6 +1134,7 @@ fn left_while_the_link_owes(seed: u64, datagrams: usize, asks: Command) {
 /// (`left_while_the_link_owes`). Turned red by a Request handed whatever its link owes
 /// (`DirectSink::leaves_request`), which is refused for want of the row the owed Final holds.
 #[cfg(not(wz_one_lock))]
+#[cfg(wz_owes_answers)]
 #[test]
 fn a_query_read_after_another_writer_left_the_link_owing_is_left_in_its_datagram() {
     each_seed(|seed| left_while_the_link_owes(seed, 1, Command::Query(2, "demo/gap/a")));
@@ -1140,6 +1145,7 @@ fn a_query_read_after_another_writer_left_the_link_owing_is_left_in_its_datagram
 /// answered whole once the link has room. Turned red by a last fragment taken whatever its link
 /// owes (`drive::leaves_last_fragment`).
 #[cfg(not(wz_one_lock))]
+#[cfg(wz_owes_answers)]
 #[test]
 fn a_fragmented_query_is_left_at_its_last_fragment_while_the_link_owes() {
     each_seed(|seed| left_while_the_link_owes(seed, 2, Command::QueryLong(2, "demo/gap/a", 2_500)));
@@ -1153,6 +1159,7 @@ fn a_fragmented_query_is_left_at_its_last_fragment_while_the_link_owes() {
 /// query past those kept refused (`DirectSink::keep_request`), by a read that does not stop past
 /// a batch (`DirectSink::takes_another`), or by a query left in the stream lost.
 #[cfg(feature = "queryable")]
+#[cfg(wz_owes_answers)]
 #[test]
 fn queries_past_a_batch_kept_while_the_link_has_no_room_wait_in_the_stream_and_are_answered() {
     /// More queries than any batch of the build holds.
@@ -1241,6 +1248,7 @@ fn queries_past_a_batch_kept_while_the_link_has_no_room_wait_in_the_stream_and_a
 /// sent at once. Turned red by a read that goes on past a refused Final it cannot send (Finals
 /// past the one a link's place keeps, dropped), or by a Final lost.
 #[cfg(feature = "queryable")]
+#[cfg(wz_owes_answers)]
 #[test]
 fn with_every_row_held_and_no_room_each_refused_final_leaves_in_order_once_the_link_frees() {
     /// More queries than the session has rows.
@@ -1355,6 +1363,7 @@ fn with_every_row_held_and_no_room_each_refused_final_leaves_in_order_once_the_l
 /// then take the rows the first link's Finals held, and each link that stops in turn adds as many
 /// unsent Finals again.
 #[cfg(all(feature = "queryable", feature = "listen"))]
+#[cfg(wz_owes_answers)]
 #[test]
 fn a_link_takes_no_row_that_another_links_unsent_finals_hold() {
     /// The rows the session holds for queries.
@@ -1531,6 +1540,7 @@ fn a_link_takes_no_row_that_another_links_unsent_finals_hold() {
 /// wait for that link's room alone (`LinkSupervisor::idle_wait`): each session then waits for
 /// room only the other's read makes, and neither reads.
 #[cfg(all(feature = "queryable", feature = "listen", feature = "query"))]
+#[cfg(wz_owes_answers)]
 #[test]
 fn two_sessions_that_fill_each_others_stream_with_answers_both_finish() {
     use super::get::{ask, remote_get, Leg};
@@ -1617,6 +1627,7 @@ fn two_sessions_that_fill_each_others_stream_with_answers_both_finish() {
 /// Turned red by a read that never stops (each session then reads the other's answers), by a cycle
 /// that expires before its wait is spent, or by one the expiry does not end.
 #[cfg(all(feature = "queryable", feature = "listen", feature = "query"))]
+#[cfg(wz_owes_answers)]
 #[test]
 fn two_sessions_that_stop_each_others_read_are_ended_by_their_spent_wait_for_room() {
     use super::get::{ask, remote_get};
@@ -1719,6 +1730,7 @@ fn two_sessions_that_stop_each_others_read_are_ended_by_their_spent_wait_for_roo
 /// every reply before the first refused, each answered `Ok`. Turned red by a reply past the
 /// replies held answered `Ok` and dropped, by a refusal not counted, or by a held reply lost.
 #[cfg(feature = "queryable")]
+#[cfg(wz_owes_answers)]
 #[test]
 fn a_reply_past_the_replies_held_for_a_link_with_no_room_is_refused_and_counted() {
     /// More replies than a link's batch and the replies held take together.
@@ -1783,6 +1795,7 @@ fn a_reply_past_the_replies_held_for_a_link_with_no_room_is_refused_and_counted(
 /// held replies had no room for it, or by a reply the link had no room for that holds the reply
 /// rather than what went to the link (`reply_behind_owed`).
 #[cfg(feature = "queryable")]
+#[cfg(wz_owes_answers)]
 #[test]
 fn an_unwritable_reply_held_for_a_link_with_no_room_reaches_the_router_as_its_err() {
     /// More replies than a link's batch and the replies held take together.
@@ -1930,6 +1943,7 @@ fn a_kept_query_answered_once_its_link_has_room_sends_every_reply() {
 /// writes plans waits for room with nothing held instead, which a test that steps the session
 /// from the thread that waits cannot give it.
 #[cfg(not(wz_plans))]
+#[cfg(wz_owes_answers)]
 #[test]
 fn a_reply_made_outside_the_read_while_its_link_has_no_room_is_kept_where_no_plan_is_written() {
     /// More replies than a link's batch and the replies held take together.
@@ -2007,6 +2021,7 @@ fn a_reply_made_outside_the_read_while_its_link_has_no_room_is_kept_where_no_pla
 /// first query alone handed. Turned red by a wait the expiry does not end, by an owed answer let go
 /// of before its wait, by one let go of uncounted, or by an answer of the next query lost.
 #[cfg(feature = "queryable")]
+#[cfg(wz_owes_answers)]
 #[test]
 fn what_a_link_owes_past_its_wait_for_room_is_settled_by_the_expiry_policy() {
     use wz_session_core::session_init_params::TxQueueConf;

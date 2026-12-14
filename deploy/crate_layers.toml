@@ -180,13 +180,13 @@ members = [
 [[layer]]
 name = "artifact"
 about = "The programs and the shipped libraries: a program's last crate, which alone fills its hooks."
+# wz-replay is a program with a library: whatever names the library is a program's last crate too, so
+# the engine its default features choose is no choice made below a program.
 members = [
   "wz-capi-pico-lib",
   "wz-capi-pico-ext",
   "wz-capi-dissect",
   "wz-capi-replay",
-  # A program with a library: whatever names the library is a program's last crate too, so the
-  # engine its default features choose is no choice made below a program.
   "wz-replay",
   "wz-plugin-example",
   "wz-volume-example",
@@ -813,31 +813,6 @@ why = "D2: the shared-memory host layer stands on the zenoh family's segment cra
 rule = "UPWARD"
 subject = "wz-shm-host -> zenoh-shm"
 why = "D2: the shared-memory host layer stands on the zenoh family's segment crates (zenoh-shm, zenoh-core), which link tokio through zenoh-runtime; with shared memory on, the cooperative runtime links tokio. Repaid by a segment layer below the engines that names no runtime."
-
-[[accepted]]
-rule = "EXCLUSIVE"
-subject = "wz-capi-c: app-transport | engine-tokio"
-why = "Paid by the tokio exit: the engine-tokio selection and what it refuses leave with the tokio engine."
-
-[[accepted]]
-rule = "EXCLUSIVE"
-subject = "wz-capi-c: config-drive | engine-tokio"
-why = "Paid by the tokio exit: the engine-tokio selection and what it refuses leave with the tokio engine."
-
-[[accepted]]
-rule = "EXCLUSIVE"
-subject = "wz-capi-c: engine-tokio | os-host"
-why = "Paid by the tokio exit: the engine-tokio selection and what it refuses leave with the tokio engine."
-
-[[accepted]]
-rule = "EXCLUSIVE"
-subject = "wz-capi-c: engine-tokio | reassembly-router"
-why = "Paid by the tokio exit: the engine-tokio selection and what it refuses leave with the tokio engine."
-
-[[accepted]]
-rule = "EXCLUSIVE"
-subject = "wz-capi-c: engine-tokio | session-step"
-why = "Paid by the tokio exit: the engine-tokio selection and what it refuses leave with the tokio engine."
 
 [[accepted]]
 rule = "EXCLUSIVE"

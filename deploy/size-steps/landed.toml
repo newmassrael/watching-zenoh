@@ -581,3 +581,28 @@ change = "I8d455598389e77e0eb555208aedc85794ed09e99"
 [[landed]]
 step = "site-R1"
 change = "I79ff0f8eff71fbbb9c00f2071e02f04f94415bb6"
+
+[[landed]]
+step = "cap-E"
+change = "I5f3ed4e89af26c670f7225f0253cb35cee9e62eb"
+
+[[landed]]
+step = "cap-C"
+change = "Ica0a2c9c433863cb023071a30ad84361099cccdb"
+
+[[landed]]
+step = "cap-F"
+change = "I2ca90c8440bf13d02219eb72a549651d23562697"
+
+[[landed]]
+step = "text-2"
+change = "Ib32d5ee60f7c47cfec5c4745e29fe3fcf455e444"
+
+[[landed]]
+step = "left-doors"
+change = "I6ce19f6ba9c663568974a34c7998501f891100c7"
+
+[[landed]]
+step = "group-turn"
+change = "I4a12cb3ee3e66c5c48b72c66134ddb345ed309fc"
+commit = "9e87b15e86"

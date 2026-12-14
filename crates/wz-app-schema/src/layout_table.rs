@@ -139,7 +139,7 @@ pub struct Cell {
     pub field: u8,
     /// The lowest bit.
     pub lsb: u8,
-    /// How many bits, 1 to 64.
+    /// How many bits, 1 to 64, the last of them one of the field's.
     pub width: u8,
 }
 
@@ -147,12 +147,7 @@ impl Cell {
     /// The bits of the field's value the cell owns.
     #[inline]
     pub const fn mask(self) -> u64 {
-        let ones = if self.width >= 64 {
-            u64::MAX
-        } else {
-            (1u64 << self.width) - 1
-        };
-        ones << self.lsb
+        self.max_value() << self.lsb
     }
 
     /// Whether two cells own a bit in common.
@@ -163,7 +158,17 @@ impl Cell {
     /// The largest value the cell holds.
     #[inline]
     pub const fn max_value(self) -> u64 {
-        self.mask() >> self.lsb
+        if self.width >= 64 {
+            u64::MAX
+        } else {
+            (1u64 << self.width) - 1
+        }
+    }
+
+    /// Whether it is a cell of a layout's field and holds `value`.
+    #[inline]
+    pub const fn holds(self, value: u64) -> bool {
+        value <= self.max_value() && (self.field as usize) < MAX_FIELDS
     }
 }
 
@@ -271,12 +276,17 @@ impl Values {
     }
 }
 
-/// Read `payload` by `layout`: its values, and the bytes after a record's header (none after a
-/// protobuf message, whose fields are all of it).
+/// Read `payload` by `layout` into `values`, all of them 0 before, and answer the bytes after a
+/// record's header (none after a protobuf message, whose fields are all of it). Refused, `values`
+/// hold what was read until then.
+// The values are the caller's: handed back, every message paid for moving all of them.
 #[inline]
-pub fn read<'p>(layout: Layout<'_>, payload: &'p [u8]) -> Result<(Values, &'p [u8]), Unread> {
-    let mut values = Values::default();
-    let body = match layout {
+pub fn read<'p>(
+    layout: Layout<'_>,
+    payload: &'p [u8],
+    values: &mut Values,
+) -> Result<&'p [u8], Unread> {
+    match layout {
         Layout::Record {
             header_bytes,
             fields,
@@ -288,19 +298,16 @@ pub fn read<'p>(layout: Layout<'_>, payload: &'p [u8]) -> Result<(Values, &'p [u
                 let bytes = header
                     .get(field.offset..field.offset + field.bytes)
                     .ok_or(Unread::Short)?;
-                values.put(index, field.order.read(bytes));
+                let value = field.order.read(bytes);
+                if field.equals.is_some_and(|wanted| wanted != value) {
+                    return Err(Unread::Fixed);
+                }
+                values.put(index, value);
             }
-            body
+            Ok(body)
         }
-        Layout::Protobuf { fields } => {
-            read_numbered(fields, payload, &mut values)?;
-            &[]
-        }
-    };
-    if fixed(layout).any(|(index, wanted)| values.field(index) != wanted) {
-        return Err(Unread::Fixed);
+        Layout::Protobuf { fields } => read_numbered(fields, payload, values).map(|()| &[][..]),
     }
-    Ok((values, body))
 }
 
 /// Write `values` into the start of `out` by `layout` and answer how many bytes that took, or
@@ -321,47 +328,37 @@ pub fn write(layout: Layout<'_>, values: &Values, out: &mut [u8]) -> Option<usiz
             }
             Some(header_bytes)
         }
-        Layout::Protobuf { fields } => {
-            let mut at = 0;
-            for (index, field) in fields.iter().enumerate() {
-                let value = field.equals.unwrap_or_else(|| values.field(index));
-                if value == 0 {
-                    continue;
-                }
-                put_varint(
-                    out,
-                    &mut at,
-                    (u64::from(field.number) << 3) | field.wire.tag(),
-                )?;
-                match field.wire {
-                    Wire::Varint => put_varint(out, &mut at, value)?,
-                    Wire::Fixed32 => put_bytes(out, &mut at, &(value as u32).to_le_bytes())?,
-                    Wire::Fixed64 => put_bytes(out, &mut at, &value.to_le_bytes())?,
-                }
-            }
-            Some(at)
-        }
+        Layout::Protobuf { fields } => write_numbered(fields, values, out),
     }
 }
 
-/// The fields `layout` holds to a value: the place of each, and the value.
-#[inline]
-fn fixed(layout: Layout<'_>) -> impl Iterator<Item = (usize, u64)> + '_ {
-    let (records, numbered): (&[RecordField], &[NumberedField]) = match layout {
-        Layout::Record { fields, .. } => (fields, &[]),
-        Layout::Protobuf { fields } => (&[], fields),
-    };
-    let records = records.iter().map(|f| f.equals);
-    let numbered = numbered.iter().map(|f| f.equals);
-    records
-        .chain(numbered)
-        .enumerate()
-        .filter_map(|(index, equals)| Some((index, equals?)))
+// The walks of a protobuf message are out of line: a piece is a record, so none is met on the way
+// of one, and each owner of an endpoint inlined every varint of them.
+
+/// The protobuf message whose `fields` hold `values`, into the start of `out`: how many bytes.
+#[inline(never)]
+fn write_numbered(fields: &[NumberedField], values: &Values, out: &mut [u8]) -> Option<usize> {
+    let mut at = 0;
+    for (index, field) in fields.iter().enumerate() {
+        let value = field.equals.unwrap_or_else(|| values.field(index));
+        if value == 0 {
+            continue;
+        }
+        let tag = (u64::from(field.number) << 3) | field.wire.tag();
+        put_varint(out, &mut at, tag)?;
+        match field.wire {
+            Wire::Varint => put_varint(out, &mut at, value)?,
+            Wire::Fixed32 => put_bytes(out, &mut at, &(value as u32).to_le_bytes())?,
+            Wire::Fixed64 => put_bytes(out, &mut at, &value.to_le_bytes())?,
+        }
+    }
+    Some(at)
 }
 
 /// The protobuf message `rest`, every field it has walked: the ones listed are kept (the last copy
-/// of one stands) and the others are passed over.
-#[inline]
+/// of one stands) and the others are passed over. Refused when one listed does not hold the value
+/// it is fixed to.
+#[inline(never)]
 fn read_numbered(
     fields: &[NumberedField],
     mut rest: &[u8],
@@ -374,22 +371,31 @@ fn read_numbered(
             return Err(Unread::Malformed);
         }
         let value = match wire {
-            0 => take_varint(&mut rest)?,
+            // A run of bytes is passed over by its length.
+            0 | 2 => take_varint(&mut rest)?,
             1 => Order::Little.read(take(&mut rest, 8)?),
             5 => Order::Little.read(take(&mut rest, 4)?),
-            2 => {
-                let len = take_varint(&mut rest)?;
-                take(&mut rest, usize::try_from(len).map_err(|_| Unread::Short)?)?;
-                continue;
-            }
             _ => return Err(Unread::Malformed),
         };
+        if wire == 2 {
+            take(
+                &mut rest,
+                usize::try_from(value).map_err(|_| Unread::Short)?,
+            )?;
+            continue;
+        }
         let listed = |f: &NumberedField| u64::from(f.number) == number && f.wire.tag() == wire;
         if let Some(index) = fields.iter().position(listed) {
             values.put(index, value);
         }
     }
-    Ok(())
+    let holds = |(index, f): (usize, &NumberedField)| {
+        f.equals.is_none_or(|wanted| values.field(index) == wanted)
+    };
+    match fields.iter().enumerate().all(holds) {
+        true => Ok(()),
+        false => Err(Unread::Fixed),
+    }
 }
 
 #[inline]
@@ -399,7 +405,6 @@ fn take<'p>(rest: &mut &'p [u8], len: usize) -> Result<&'p [u8], Unread> {
     Ok(taken)
 }
 
-#[inline]
 fn take_varint(rest: &mut &[u8]) -> Result<u64, Unread> {
     let mut value = 0u64;
     for shift in (0..64).step_by(7) {
@@ -416,7 +421,6 @@ fn take_varint(rest: &mut &[u8]) -> Result<u64, Unread> {
     Err(Unread::Malformed)
 }
 
-#[inline]
 fn put_bytes(out: &mut [u8], at: &mut usize, bytes: &[u8]) -> Option<()> {
     let end = at.checked_add(bytes.len())?;
     out.get_mut(*at..end)?.copy_from_slice(bytes);
@@ -424,7 +428,6 @@ fn put_bytes(out: &mut [u8], at: &mut usize, bytes: &[u8]) -> Option<()> {
     Some(())
 }
 
-#[inline]
 fn put_varint(out: &mut [u8], at: &mut usize, mut value: u64) -> Option<()> {
     while value >= 0x80 {
         put_bytes(out, at, &[value as u8 | 0x80])?;

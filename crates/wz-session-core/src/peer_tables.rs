@@ -2091,10 +2091,70 @@ mod lent_tests {
         assert_eq!(space.counts().used, 0, "every key given back");
     }
 
+    /// A peer's alias table whose rows lie in the session's pools is walked in one call and counted
+    /// with no space read: the walk hands out every bound id with its own value, in the order they
+    /// were bound, as the table it lends does; the counts are the same whatever the keys name; and a
+    /// table of no row walks over nothing. Turned red by a one-call walk that starts in another
+    /// slot's space or past the first row, or a count that is not the table's own.
+    #[cfg(feature = "peer-row-pools")]
+    #[test]
+    fn a_lent_table_is_walked_in_one_call_and_counted_without_its_space() {
+        use crate::id_map::{key_text_as, AliasRow, IdRead, PairedIds, PeerAliases, PeerIds};
+        use std::string::String;
+        use std::vec::Vec;
+
+        let space = keys(1024);
+        pools(4, space);
+        let keys = crate::key_arena::LentKeys::from(space);
+        let no_keys = crate::key_arena::LentKeys::default();
+        let slot = PeerSlot::Aliases;
+        let mut table = PeerAliases::<Lent>::default();
+        let walked = |table: &PeerAliases<Lent>, keys: &crate::key_arena::LentKeys| -> Vec<_> {
+            // SAFETY: here and below, the table's rows lie in the space the keys name for the
+            // aliases' slot, or the keys name none.
+            unsafe { PeerIds::entries_lent(table, keys, slot) }
+                .map(|(id, row)| (id, String::from(row.key().as_str())))
+                .collect()
+        };
+        assert_eq!(walked(&table, &keys), [], "no row");
+        for (id, text) in [(9, "demo/9"), (3, "demo/3"), (5, "demo/5")] {
+            let row = AliasRow::new(key_text_as::<Lent>(&keys, text).expect("room"));
+            // SAFETY: as above.
+            let bound = unsafe { PeerIds::bind_lent(&mut table, &keys, slot, id, row, |_| true) };
+            assert!(bound.is_ok(), "id {id}: a row of the pool");
+        }
+        // SAFETY: as above.
+        unsafe { PeerIds::count_refused_lent(&mut table, &keys, slot) };
+        let all = [
+            (9, String::from("demo/9")),
+            (3, String::from("demo/3")),
+            (5, String::from("demo/5")),
+        ];
+        assert_eq!(walked(&table, &keys), all, "in the order they were bound");
+        // SAFETY: as above.
+        let lent = unsafe { PeerIds::lend_ref(&table, &keys, slot) };
+        let by_the_lend: Vec<_> = lent
+            .into_entries()
+            .map(|(id, row)| (id, String::from(row.key().as_str())))
+            .collect();
+        assert_eq!(by_the_lend, all, "CONTROL: what the lent table hands out");
+        assert_eq!(walked(&table, &no_keys), [], "keys that name no space");
+        for keys in [&keys, &no_keys] {
+            // SAFETY: as above; a count reads no space.
+            let paired = unsafe { PairedIds::new(&table, keys, slot) };
+            assert_eq!((paired.count(), paired.refusals()), (3, 1));
+        }
+        // SAFETY: as above.
+        unsafe { PeerIds::release(&mut table, &keys, slot) };
+        assert_eq!(walked(&table, &keys), [], "released");
+        assert_eq!(space.counts().used, 0, "every key given back");
+    }
+
     /// The repeats of a peer whose rows lie in the session's pools are recorded and forgotten in
     /// one call each: a repeat recorded again is rebound in its row, a forgotten one hands back the
     /// id it stood for and its row, and one never recorded stands for nothing. Turned red by a
-    /// record that the read does not find, or a forget that keeps the row the pool lends again.
+    /// record that the read does not find, or a forget or a clear that keeps a row the pool lends
+    /// again.
     #[cfg(all(feature = "alloc", feature = "peer-row-pools"))]
     #[test]
     fn lent_repeats_are_recorded_and_forgotten_in_one_call() {
@@ -2113,9 +2173,8 @@ mod lent_tests {
             aliases.insert_lent(&keys, slot, 4, 1);
         }
         // SAFETY: as above.
-        let told = |aliases: &DeclaredAliases<Lent>, id| {
-            unsafe { aliases.lend_ref(&keys, slot) }.told_as(id)
-        };
+        let told =
+            |aliases: &DeclaredAliases<Lent>, id| unsafe { aliases.told_lent(&keys, slot, id) };
         assert_eq!((told(&aliases, 3), told(&aliases, 4)), (Some(2), Some(1)));
         // SAFETY: as above.
         assert_eq!(unsafe { aliases.remove_lent(&keys, slot, 3) }, Some(2));
@@ -2130,8 +2189,91 @@ mod lent_tests {
         // SAFETY: as above.
         unsafe { aliases.insert_lent(&keys, slot, 6, 1) };
         assert_eq!((told(&aliases, 6), told(&aliases, 4)), (Some(1), Some(1)));
+        // A pool lent at the open has its memory, with a row free or without one.
+        // SAFETY: as above.
+        assert!(unsafe { aliases.take_rows_lent(&keys, slot) });
+        // SAFETY: as above.
+        unsafe { aliases.clear_lent(&keys, slot) };
+        assert_eq!((told(&aliases, 6), told(&aliases, 4)), (None, None));
+        // Two repeats find the pool's two rows only if the clear gave both back.
+        // SAFETY: as above.
+        unsafe {
+            aliases.insert_lent(&keys, slot, 7, 1);
+            aliases.insert_lent(&keys, slot, 8, 1);
+        }
+        assert_eq!((told(&aliases, 7), told(&aliases, 8)), (Some(1), Some(1)));
         // SAFETY: as above.
         unsafe { aliases.release(&keys, slot) };
+    }
+
+    /// A peer whose rows lie in the session's pools has an entity it declares under three ids told
+    /// once, with the key its row keeps, and told gone once, under the id it was told by, as the
+    /// last of the three goes, whichever of them goes first; one declared and retracted with no
+    /// other beside it is told both, and an undeclaration of an id never declared neither. Turned
+    /// red by an undeclaration that does not read the rows left, by one that reads the row that
+    /// goes as one left, or by a table of no row read as one that names the entity.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "declare-subscriber",
+        feature = "peer-row-pools"
+    ))]
+    #[test]
+    fn a_lent_peers_repeats_are_told_once_and_told_gone_once() {
+        use crate::decl_sink::{BoxedDeclSink, BoxedUndeclSink, DeclView};
+        use crate::declare::remote::{DeclKind, RemoteDeclPeer, RemoteDeclTable};
+        use crate::transport_profile::owned::DeclareOwnedVariant;
+        use std::sync::{Arc, Mutex};
+        use wz_session_core_test_support::{decl_subscriber, undecl_subscriber};
+
+        let space = keys(1024);
+        pools(4, space);
+        let keys = LentKeys::from(space);
+        let told: Arc<Mutex<std::vec::Vec<(char, u64)>>> = Arc::default();
+        let (declared, gone) = (Arc::clone(&told), Arc::clone(&told));
+        let mut table = RemoteDeclTable::<BoxedDeclSink, BoxedUndeclSink>::default();
+        let mut peer = RemoteDeclPeer::<Lent>::default();
+        let sub = DeclKind::Subscriber;
+        let mut said = |table: &mut RemoteDeclTable<BoxedDeclSink, BoxedUndeclSink>, declare| {
+            let none = hashbrown::HashMap::new();
+            table.dispatch_declare_with_local(sub, &mut peer, &keys, &declare, &none, &|_| false);
+            peer.declared_count(&keys, sub)
+        };
+        let declare = |id| {
+            DeclareOwnedVariant::CodecZenohDeclSubscriber(decl_subscriber(id, 0, Some("demo/a")))
+        };
+        let undeclare = |id| DeclareOwnedVariant::CodecZenohUndeclSubscriber(undecl_subscriber(id));
+        assert_eq!(said(&mut table, declare(9)), 1, "with no observer, held");
+        assert_eq!(said(&mut table, undeclare(9)), 0);
+        table
+            .on_declared_sink(BoxedDeclSink::new(move |decl: &dyn DeclView| {
+                assert!(
+                    decl.keyexpr_held()
+                        .is_some_and(|held| held.as_str() == "demo/a"),
+                    "the key as the row keeps it"
+                );
+                declared.lock().unwrap().push(('+', decl.id()));
+            }))
+            .expect("room for one observer");
+        table
+            .on_undeclared_sink(BoxedUndeclSink::new(move |id| {
+                gone.lock().unwrap().push(('-', id));
+            }))
+            .expect("room for one observer");
+        for (id, held) in [(1, 1), (2, 2), (3, 3)] {
+            assert_eq!(said(&mut table, declare(id)), held, "each id has its row");
+        }
+        assert_eq!(*told.lock().unwrap(), [('+', 1)], "one entity");
+        for (id, held) in [(1, 2), (5, 2), (3, 1)] {
+            assert_eq!(said(&mut table, undeclare(id)), held);
+        }
+        assert_eq!(*told.lock().unwrap(), [('+', 1)], "id 2 still names it");
+        assert_eq!(said(&mut table, undeclare(2)), 0);
+        assert_eq!(*told.lock().unwrap(), [('+', 1), ('-', 1)]);
+        assert_eq!(said(&mut table, declare(4)), 1);
+        assert_eq!(said(&mut table, undeclare(4)), 0);
+        assert_eq!(told.lock().unwrap()[2..], [('+', 4), ('-', 4)]);
+        assert_eq!(space.counts().used, 0, "every key given back");
     }
 
     fn lent(rows: PeerRows) -> PeerTables<Lent> {

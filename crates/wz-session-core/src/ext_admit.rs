@@ -1095,33 +1095,6 @@ pub(crate) struct ChainAdmission<'k, 'a> {
         )
     ))]
     request: Option<&'k mut crate::network_message::RequestExts<'a>>,
-    /// Whether the entries the read shows now are the message's own chain's. A Declare carries a
-    /// second chain, its declaration's, read after its own closes at the entry whose `Z` bit is
-    /// clear; that one is judged against the declaration's space once the read tells its kind.
-    #[cfg(all(
-        feature = "codec-frame",
-        feature = "codec-declare",
-        feature = "rx-control",
-        any(
-            all(test, feature = "alloc"),
-            feature = "session-unicast",
-            wz_group_frames
-        )
-    ))]
-    own_chain: bool,
-    /// Whether the declaration's chain showed an entry the rule's screen cannot pass, so that it
-    /// is walked again to be judged against the declaration's space.
-    #[cfg(all(
-        feature = "codec-frame",
-        feature = "codec-declare",
-        feature = "rx-control",
-        any(
-            all(test, feature = "alloc"),
-            feature = "session-unicast",
-            wz_group_frames
-        )
-    ))]
-    body_screened: bool,
     /// The frame the read's chain lies in, which a handshake's answers borrow, and the record
     /// the read keeps entries in.
     _frame: core::marker::PhantomData<(&'a (), &'k ())>,
@@ -1184,36 +1157,109 @@ pub(crate) struct ChainAdmission<'k, 'a> {
             feature = "session-unicast",
             wz_group_frames
         )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "codec-declare",
+        feature = "rx-control",
+        any(
+            all(test, feature = "alloc"),
+            feature = "session-unicast",
+            wz_group_frames
+        )
+    )
+))]
+/// What tells the codec a chain's site names from every other with a chain, in one word: the length
+/// of its name and its last two letters. A hook asks it of every entry, where the name itself is a
+/// string to compare with each it may be.
+// Inlined where the site is the read's constant, so it folds.
+#[inline(always)]
+const fn site_mark(site: &sce_forge_runtime::codec::ChainSite) -> u32 {
+    let name = site.codec.as_bytes();
+    match name {
+        [.., a, b] => ((name.len() as u32) << 16) | ((*a as u32) << 8) | *b as u32,
+        _ => 0,
+    }
+}
+
+#[cfg(any(
+    all(
+        feature = "codec-frame",
+        feature = "storage-profile",
+        feature = "codec-response-final",
+        feature = "rx-response",
+        any(
+            all(test, feature = "alloc"),
+            feature = "session-unicast",
+            wz_group_frames
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "storage-profile",
+        feature = "rx-control",
+        any(
+            all(test, feature = "alloc"),
+            feature = "session-unicast",
+            wz_group_frames
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "codec-push",
+        feature = "storage-profile",
+        any(
+            feature = "alloc",
+            all(
+                feature = "rx-push",
+                any(test, feature = "session-unicast", feature = "session-multicast")
+            )
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "storage-profile",
+        feature = "codec-response",
+        feature = "rx-response",
+        any(
+            all(test, feature = "alloc"),
+            feature = "session-unicast",
+            wz_group_frames
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "storage-profile",
+        feature = "codec-request",
+        any(
+            all(test, feature = "alloc"),
+            feature = "session-unicast",
+            wz_group_frames
+        )
     )
 ))]
 mod body_chain {
+    use super::site_mark;
     use sce_forge_runtime::codec::ChainSite;
 
+    /// The mark of the chain `codec` declares.
+    const fn mark(codec: &'static str) -> u32 {
+        site_mark(&ChainSite {
+            codec,
+            field: "extensions",
+        })
+    }
+
     /// The chain of a Put, and of a body of a tag no arm names that the codec reads as a Put's.
-    pub(super) const PUT_SITE: ChainSite = ChainSite {
-        codec: "msg_put",
-        field: "extensions",
-    };
+    pub(super) const PUT: u32 = mark("msg_put");
     /// The chain of a Del.
-    pub(super) const DEL_SITE: ChainSite = ChainSite {
-        codec: "msg_del",
-        field: "extensions",
-    };
+    pub(super) const DEL: u32 = mark("msg_del");
     /// The chain of a Reply, its own beside its Put's or Del's.
-    pub(super) const REPLY_SITE: ChainSite = ChainSite {
-        codec: "reply",
-        field: "extensions",
-    };
+    pub(super) const REPLY: u32 = mark("reply");
     /// The chain of an Err.
-    pub(super) const ERR_SITE: ChainSite = ChainSite {
-        codec: "err",
-        field: "extensions",
-    };
+    pub(super) const ERR: u32 = mark("err");
     /// The chain of a Query, and of a body of a tag no arm names that the codec reads as a Query.
-    pub(super) const QUERY_SITE: ChainSite = ChainSite {
-        codec: "query",
-        field: "extensions",
-    };
+    pub(super) const QUERY: u32 = mark("query");
 }
 
 #[cfg(any(
@@ -1422,88 +1468,8 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
                 )
             ))]
             request: None,
-            #[cfg(all(
-                feature = "codec-frame",
-                feature = "codec-declare",
-                feature = "rx-control",
-                any(
-                    all(test, feature = "alloc"),
-                    feature = "session-unicast",
-                    wz_group_frames
-                )
-            ))]
-            own_chain: true,
-            #[cfg(all(
-                feature = "codec-frame",
-                feature = "codec-declare",
-                feature = "rx-control",
-                any(
-                    all(test, feature = "alloc"),
-                    feature = "session-unicast",
-                    wz_group_frames
-                )
-            ))]
-            body_screened: false,
             _frame: core::marker::PhantomData,
         }
-    }
-
-    /// The chains of a Declare, before the read shows an entry: its own, judged as it is shown
-    /// against the Declare's space when the header `header` says it carries one, then its
-    /// declaration's ([`Self::declaration_verdict`]).
-    #[cfg(all(
-        feature = "codec-frame",
-        feature = "codec-declare",
-        feature = "rx-control",
-        feature = "storage-profile",
-        any(
-            all(test, feature = "alloc"),
-            feature = "session-unicast",
-            wz_group_frames
-        )
-    ))]
-    pub(crate) fn declare(rules: ChainRules, header: u8) -> Self {
-        Self {
-            own_chain: header & 0x80 != 0,
-            ..Self::new(rules, ExtCarrier::Network(NetworkEnvelope::Declare))
-        }
-    }
-
-    /// The verdict on a Declare whose declaration is of `kind` and carries `chain`: its own
-    /// chain's ([`Self::verdict`]), then the declaration's against the declaration's space, in
-    /// the order the owned message is judged (`judge_declare_chains`). The declaration's chain is
-    /// walked again only when it showed an entry the screen cannot pass.
-    #[cfg(all(
-        feature = "codec-frame",
-        feature = "codec-declare",
-        feature = "rx-control",
-        feature = "storage-profile",
-        any(
-            all(test, feature = "alloc"),
-            feature = "session-unicast",
-            wz_group_frames
-        )
-    ))]
-    pub(crate) fn declaration_verdict<I>(
-        &self,
-        kind: DeclarationKind,
-        chain: Option<I>,
-    ) -> ExtAdmission
-    where
-        I: IntoIterator,
-        I::Item: crate::ext_view::ExtEntryView,
-    {
-        // Every declaration's space is named, so a chain whose every entry the rule reads past
-        // ends admissible whatever the kind, and the kind is not looked up again to say so.
-        then_judge(self.verdict(), || {
-            let carrier = ExtCarrier::Declaration(kind);
-            chain
-                .filter(|_| self.body_screened)
-                .into_iter()
-                .flatten()
-                .find_map(|entry| judge_one(self.rules, carrier, &entry))
-                .unwrap_or(ExtAdmission::Admissible)
-        })
     }
 
     /// The chains of a Push, its own and its body's, keeping the entries its delivery reads in
@@ -1662,24 +1628,25 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
             )
         ))]
         {
-            if site == body_chain::PUT_SITE || site == body_chain::DEL_SITE {
+            let mark = site_mark(&site);
+            if mark == body_chain::PUT || mark == body_chain::DEL {
                 #[cfg(not(feature = "request-put-del"))]
                 if self.carrier == ExtCarrier::Network(NetworkEnvelope::Request) {
                     return None;
                 }
-                return Some(ExtCarrier::Zenoh(if site == body_chain::PUT_SITE {
+                return Some(ExtCarrier::Zenoh(if mark == body_chain::PUT {
                     ZenohBody::Put
                 } else {
                     ZenohBody::Del
                 }));
             }
-            if site == body_chain::REPLY_SITE {
+            if mark == body_chain::REPLY {
                 return Some(ExtCarrier::Zenoh(ZenohBody::Reply));
             }
-            if site == body_chain::ERR_SITE {
+            if mark == body_chain::ERR {
                 return Some(ExtCarrier::Zenoh(ZenohBody::Err));
             }
-            if site == body_chain::QUERY_SITE {
+            if mark == body_chain::QUERY {
                 return Some(ExtCarrier::Zenoh(ZenohBody::Query));
             }
         }
@@ -1813,43 +1780,12 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
         entry: &wz_codecs::ext_entry::ExtEntryView<'a>,
     ) {
         let header = entry.header;
-        // An entry of a declaration's chain is screened here and judged after the read
-        // (`Self::declaration_verdict`), when the declaration's kind is known.
-        #[cfg(all(
-            feature = "codec-frame",
-            feature = "codec-declare",
-            feature = "rx-control",
-            any(
-                all(test, feature = "alloc"),
-                feature = "session-unicast",
-                wz_group_frames
-            )
-        ))]
-        if !self.own_chain {
-            self.body_screened |= may_refuse(self.rules, header);
-            return;
-        }
         let marker = self.note(
             carrier,
             header,
             Self::names_put_marker(entry),
             JudgedEntry::of(entry),
         );
-        // A Declare's own chain closes at the entry whose `Z` bit is clear; the chains of the
-        // other messages are told apart by their sites.
-        #[cfg(all(
-            feature = "codec-frame",
-            feature = "codec-declare",
-            feature = "rx-control",
-            any(
-                all(test, feature = "alloc"),
-                feature = "session-unicast",
-                wz_group_frames
-            )
-        ))]
-        if self.carrier == ExtCarrier::Network(NetworkEnvelope::Declare) && header & 0x80 == 0 {
-            self.own_chain = false;
-        }
         #[cfg(all(
             feature = "codec-frame",
             feature = "session-unicast",
@@ -1958,6 +1894,50 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
         // A count of the entries one frame holds, each at least a byte of it: it cannot reach the
         // bound, which it would stay at rather than wrap.
         self.shown = self.shown.saturating_add(1);
+    }
+
+    /// One entry of the chain of the declaration a Declare carries, read after the Declare's own:
+    /// judged against the space of the declaration whose codec `mark` names ([`site_mark`]). An entry
+    /// the screen passes is read on past before the mark is looked at, and no entry is kept, since
+    /// no reader of a Declare asks the hook for one.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-declare",
+        feature = "rx-control",
+        any(
+            all(test, feature = "alloc"),
+            feature = "session-unicast",
+            wz_group_frames
+        )
+    ))]
+    #[inline(never)]
+    fn show_declaration(&mut self, mark: u32, entry: &wz_codecs::ext_entry::ExtEntryView<'a>) {
+        if !may_refuse(self.rules, entry.header) {
+            return;
+        }
+        let carrier = declaration_at(mark);
+        let judged = JudgedEntry::of(entry);
+        let eid = ext_eid(entry.header);
+        // The key an undeclaration carries, the one extension a well-formed declaration has that
+        // the screen does not pass: its reader is asked at once, as the rule asks it of an
+        // extension the message declares.
+        let refusal = match body_rule(carrier, eid) {
+            Some(rule) => self.rules.header(eid).or_else(|| {
+                (!body_reads(self.rules, rule, judged.body))
+                    .then_some(ExtAdmission::MalformedExt { eid })
+            }),
+            None => judge_entry(self.rules, carrier, judged),
+        };
+        if let Some(refusal) = refusal {
+            // The last chain of its message: what it is refused for is the message's verdict,
+            // unless the Declare's own chain or an entry before this one was refused first.
+            let before = self.verdict();
+            self.settled = Some(if before == ExtAdmission::Admissible {
+                refusal
+            } else {
+                before
+            });
+        }
     }
 
     /// One entry of a Query's chain the read showed, decoded: judged, and kept where the read keeps
@@ -2217,6 +2197,60 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
     }
 }
 
+/// The carrier the chain of a Declare's declaration is judged against, by the mark ([`site_mark`])
+/// of the codec its generated read names it by. A declaration of a tag no arm of the Declare names
+/// is read as a Final, so a codec not named here is one too.
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "codec-declare",
+    feature = "rx-control",
+    any(
+        all(test, feature = "alloc"),
+        feature = "session-unicast",
+        wz_group_frames
+    )
+))]
+fn declaration_at(mark: u32) -> ExtCarrier {
+    use wz_codecs as codecs;
+    use DeclarationKind as K;
+    const NAMED: [(u32, DeclarationKind); 8] = [
+        (
+            site_mark(&codecs::undecl_subscriber::UNDECL_SUBSCRIBER_EXTENSIONS_SITE),
+            K::UndeclSubscriber,
+        ),
+        (
+            site_mark(&codecs::undecl_queryable::UNDECL_QUERYABLE_EXTENSIONS_SITE),
+            K::UndeclQueryable,
+        ),
+        (
+            site_mark(&codecs::undecl_token::UNDECL_TOKEN_EXTENSIONS_SITE),
+            K::UndeclToken,
+        ),
+        (
+            site_mark(&codecs::decl_subscriber::DECL_SUBSCRIBER_EXTENSIONS_SITE),
+            K::Subscriber,
+        ),
+        (
+            site_mark(&codecs::decl_queryable::DECL_QUERYABLE_EXTENSIONS_SITE),
+            K::Queryable,
+        ),
+        (
+            site_mark(&codecs::decl_token::DECL_TOKEN_EXTENSIONS_SITE),
+            K::Token,
+        ),
+        (
+            site_mark(&codecs::decl_kexpr::DECL_KEXPR_EXTENSIONS_SITE),
+            K::KeyExpr,
+        ),
+        (
+            site_mark(&codecs::undecl_kexpr::UNDECL_KEXPR_EXTENSIONS_SITE),
+            K::UndeclKeyExpr,
+        ),
+    ];
+    let named = NAMED.iter().find(|(codec, _)| *codec == mark);
+    ExtCarrier::Declaration(named.map_or(K::Final, |(_, kind)| *kind))
+}
+
 /// The hook as the generated read shows it a chain's entries: each decoded, with the bytes it lies
 /// in for as long as the frame, at the chain's site (the chain rule's constant). These impls are the
 /// one place the hook names the codec runtime's trait.
@@ -2298,6 +2332,23 @@ impl<'a> sce_forge_runtime::codec::ChainHook<'a, wz_codecs::ext_entry::ExtEntryV
         entry: &wz_codecs::ext_entry::ExtEntryView<'a>,
         _bytes: &'a [u8],
     ) -> Result<(), sce_forge_runtime::codec::EntryRefused> {
+        #[cfg(all(
+            feature = "codec-frame",
+            feature = "codec-declare",
+            feature = "rx-control",
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                wz_group_frames
+            )
+        ))]
+        if self.carrier == ExtCarrier::Network(NetworkEnvelope::Declare) {
+            let mark = site_mark(&site);
+            if mark != const { site_mark(&wz_codecs::declare::DECLARE_EXTENSIONS_SITE) } {
+                self.show_declaration(mark, entry);
+                return Ok(());
+            }
+        }
         let carrier = self.carrier_at(site);
         self.show(carrier, entry);
         Ok(())
@@ -2847,6 +2898,8 @@ pub(crate) const fn eid_bit(eid: u8) -> u128 {
 /// one) is not this reader's to judge, and reads. The fields are read from the body and from
 /// nothing else, so fields that run past it are refused; the bytes they leave over are
 /// [`AddedRules::rest`]'s.
+// Out of line: inlined in the rule, each identity's arm took a copy of the reader it names.
+#[inline(never)]
 fn body_reads(rules: ChainRules, rule: BodyRule, body: JudgedBody<'_>) -> bool {
     let bytes = match body {
         JudgedBody::Zint(target) => return rule != BodyRule::QueryTarget || target <= 2,
@@ -3352,11 +3405,68 @@ mod tests {
         );
     }
 
+    /// Every codec of the wire documents with an extension chain has a mark of its own, so a hook
+    /// told one by its mark is never shown another's chain as that one's. Turned red by a mark of
+    /// the name's length and last letter alone (`query` and `reply`).
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-declare",
+        feature = "rx-control",
+        any(feature = "alloc", feature = "session-unicast", wz_group_frames)
+    ))]
+    #[test]
+    fn no_two_codecs_with_a_chain_share_a_mark() {
+        let codecs = [
+            "reply",
+            "transport_close",
+            "ext_envelope",
+            "transport_keep_alive",
+            "response_final",
+            "msg_del",
+            "transport_join",
+            "scouting_scout",
+            "request",
+            "transport_open",
+            "oam",
+            "undecl_kexpr",
+            "transport_fragment_header",
+            "interest",
+            "msg_put",
+            "decl_token",
+            "query",
+            "response",
+            "decl_kexpr",
+            "err",
+            "scouting_hello",
+            "push",
+            "transport_init",
+            "undecl_subscriber",
+            "decl_final",
+            "undecl_token",
+            "declare",
+            "transport_oam",
+            "decl_queryable",
+            "decl_subscriber",
+            "undecl_queryable",
+            "transport_frame_header",
+        ];
+        let mark = |codec| {
+            site_mark(&sce_forge_runtime::codec::ChainSite {
+                codec,
+                field: "extensions",
+            })
+        };
+        for (at, one) in codecs.iter().enumerate() {
+            for other in &codecs[at + 1..] {
+                assert_ne!(mark(one), mark(other), "{one} and {other}");
+            }
+        }
+    }
+
     /// Every chain the hook judges against a carrier other than its message's is a zenoh body's
     /// or a declaration's, and each of their spaces is named, so such a chain whose every entry
     /// is read past ends admissible: what `ChainAdmission::new` fixing the end verdict from the
-    /// message alone, and `ChainAdmission::declaration_verdict` answering admissible for any
-    /// kind, rely on. Turned red by a body or a declaration `space` cannot name.
+    /// message alone relies on. Turned red by a body or a declaration `space` cannot name.
     #[test]
     fn every_chain_inside_a_message_ends_admissible() {
         use DeclarationKind as K;
@@ -3388,13 +3498,13 @@ mod tests {
     }
 
     /// A Declare's two chains through the hook: its own judged as the read shows it against the
-    /// Declare's space, then its declaration's against the declaration's space once the read tells
-    /// its kind (`ChainAdmission::declaration_verdict`), as the rule judges each chain's own walk.
-    /// An unknown mandatory extension in both is reported for the Declare's own chain first; the
-    /// keyexpr extension (`0x5F`) is admitted on an UndeclSubscriber, whose space names it, and
-    /// refused on a DeclSubscriber, whose space does not. Turned red by a hook that judges the
-    /// declaration's entries against the Declare's space (`own_chain` never cleared), or one that
-    /// leaves them unjudged (`body_screened` never set).
+    /// Declare's space, then its declaration's against the space of the declaration the site names
+    /// (`ChainAdmission::show_declaration`), as the rule judges each chain's own walk. An unknown
+    /// mandatory extension in both is reported for the Declare's own chain first; the keyexpr
+    /// extension (`0x5F`) is admitted on an UndeclSubscriber, whose space names it, though not an
+    /// unknown mandatory one after it, and is refused on a DeclSubscriber, whose space does not.
+    /// Turned red by a hook that judges the declaration's entries against the Declare's space (a
+    /// site not looked at), or one that leaves them unjudged.
     #[cfg(all(
         feature = "codec-frame",
         feature = "codec-declare",
@@ -3412,15 +3522,25 @@ mod tests {
         let envelope_and_body = [mid | z, 0x1E, 0x82, 0x07, 0x00, 0x1D];
         let undeclared = [&[mid, 0x83, 0x07][..], &keyexpr_ext[..]].concat();
         let declared = [&[mid, 0x82, 0x07, 0x00][..], &keyexpr_ext[..]].concat();
-        let cases: [(&[u8], bool); 3] = [
+        let continued = [
+            &[mid, 0x83, 0x07, keyexpr_ext[0] | z][..],
+            &keyexpr_ext[1..],
+            &[0x1D],
+        ]
+        .concat();
+        let cases: [(&[u8], bool); 4] = [
             (&envelope_and_body, false),
             (&undeclared, true),
+            (&continued, false),
             (&declared, false),
         ];
         for (wire, admitted) in cases {
             let mut cursor = sce_forge_runtime::codec::SceCursor::new(wire);
             let mut view = DeclareView::default();
-            let mut hook = ChainAdmission::declare(ChainRules::BUILD, wire[0]);
+            let mut hook = ChainAdmission::new(
+                ChainRules::BUILD,
+                ExtCarrier::Network(NetworkEnvelope::Declare),
+            );
             DeclareView::decode_with(&mut cursor, &mut view, &mut hook).expect("the declare reads");
             assert_eq!(cursor.remaining(), 0, "{wire:02x?}: read whole");
             let (kind, chain) = match &view.body {
@@ -3432,10 +3552,7 @@ mod tests {
                 }
                 other => panic!("{wire:02x?}: an unexpected declaration {other:?}"),
             };
-            let verdict = hook.declaration_verdict(
-                kind,
-                chain.map(|chain| crate::ext_view::walked(Some(chain))),
-            );
+            let verdict = hook.verdict();
             assert_eq!(
                 verdict == ExtAdmission::Admissible,
                 admitted,
@@ -3465,9 +3582,115 @@ mod tests {
         // The Declare's own chain is reported before its declaration's.
         let mut cursor = sce_forge_runtime::codec::SceCursor::new(&envelope_and_body);
         let mut view = DeclareView::default();
-        let mut hook = ChainAdmission::declare(ChainRules::BUILD, envelope_and_body[0]);
+        let mut hook = ChainAdmission::new(
+            ChainRules::BUILD,
+            ExtCarrier::Network(NetworkEnvelope::Declare),
+        );
         DeclareView::decode_with(&mut cursor, &mut view, &mut hook).expect("the declare reads");
         assert_eq!(hook.verdict(), ExtAdmission::UnknownMandatory { eid: 0x1E });
+    }
+
+    /// The generated read of a Declare names the chain of each declaration it carries by that
+    /// declaration's codec, so the hook judges the chain against that declaration's own space; a
+    /// tag no arm names is read, and judged, as a Final. The keyexpr extension in each chain is one
+    /// the screen does not pass, and one an undeclaration of an entity alone reads. Turned red by a
+    /// codec `declaration_at` names as another declaration, or not at all.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-declare",
+        feature = "rx-control",
+        any(feature = "alloc", feature = "session-unicast", wz_group_frames)
+    ))]
+    #[test]
+    fn the_chain_of_each_declaration_is_judged_as_that_declarations() {
+        use DeclarationKind as K;
+        let sites = [
+            (
+                wz_codecs::decl_kexpr::DECL_KEXPR_EXTENSIONS_SITE,
+                K::KeyExpr,
+            ),
+            (
+                wz_codecs::undecl_kexpr::UNDECL_KEXPR_EXTENSIONS_SITE,
+                K::UndeclKeyExpr,
+            ),
+            (
+                wz_codecs::decl_subscriber::DECL_SUBSCRIBER_EXTENSIONS_SITE,
+                K::Subscriber,
+            ),
+            (
+                wz_codecs::undecl_subscriber::UNDECL_SUBSCRIBER_EXTENSIONS_SITE,
+                K::UndeclSubscriber,
+            ),
+            (
+                wz_codecs::decl_queryable::DECL_QUERYABLE_EXTENSIONS_SITE,
+                K::Queryable,
+            ),
+            (
+                wz_codecs::undecl_queryable::UNDECL_QUERYABLE_EXTENSIONS_SITE,
+                K::UndeclQueryable,
+            ),
+            (wz_codecs::decl_token::DECL_TOKEN_EXTENSIONS_SITE, K::Token),
+            (
+                wz_codecs::undecl_token::UNDECL_TOKEN_EXTENSIONS_SITE,
+                K::UndeclToken,
+            ),
+            (wz_codecs::decl_final::DECL_FINAL_EXTENSIONS_SITE, K::Final),
+        ];
+        for (site, kind) in sites {
+            assert_eq!(
+                declaration_at(site_mark(&site)),
+                ExtCarrier::Declaration(kind)
+            );
+        }
+        let keyexpr_ext: [u8; 5] = [0x5F, 0x03, 0x01, 0x00, 0x61];
+        let entry = wz_codecs::ext_entry::ExtEntryView::decode(
+            &mut sce_forge_runtime::codec::SceCursor::new(&keyexpr_ext),
+        )
+        .expect("the extension reads");
+        // Each declaration with its Z bit: a declared one's id and key expression, an undeclared
+        // one's id.
+        let cases: [(&[u8], K, bool); 10] = [
+            (&[0x80, 0x07, 0x00], K::KeyExpr, false),
+            (&[0x81, 0x07], K::UndeclKeyExpr, false),
+            (&[0x82, 0x07, 0x00], K::Subscriber, false),
+            (&[0x83, 0x07], K::UndeclSubscriber, true),
+            (&[0x84, 0x07, 0x00], K::Queryable, false),
+            (&[0x85, 0x07], K::UndeclQueryable, true),
+            (&[0x86, 0x07, 0x00], K::Token, false),
+            (&[0x87, 0x07], K::UndeclToken, true),
+            (&[0x9A], K::Final, false),
+            (&[0x9B], K::Final, false),
+        ];
+        for (declaration, kind, admitted) in cases {
+            // The verdict on the declaration with `ext` behind it.
+            let judged = |ext: &[u8]| {
+                let wire = [&[wire_const::N_MID_DECLARE][..], declaration, ext].concat();
+                let mut cursor = sce_forge_runtime::codec::SceCursor::new(&wire);
+                let mut view = wz_codecs::declare::DeclareView::default();
+                let mut hook = ChainAdmission::new(
+                    ChainRules::BUILD,
+                    ExtCarrier::Network(NetworkEnvelope::Declare),
+                );
+                wz_codecs::declare::DeclareView::decode_with(&mut cursor, &mut view, &mut hook)
+                    .expect("the declare reads");
+                assert_eq!(cursor.remaining(), 0, "{kind:?}: read whole");
+                hook.verdict()
+            };
+            // An extension no declaration reads is refused in any declaration's chain.
+            assert_eq!(
+                judged(&[0x1D]),
+                ExtAdmission::UnknownMandatory { eid: 0x1D },
+                "{kind:?}"
+            );
+            let verdict = judged(&keyexpr_ext);
+            assert_eq!(verdict == ExtAdmission::Admissible, admitted, "{kind:?}");
+            assert_eq!(
+                verdict,
+                judge_one(ChainRules::BUILD, ExtCarrier::Declaration(kind), &entry)
+                    .unwrap_or(ExtAdmission::Admissible),
+                "{kind:?}: as the rule judges the entry"
+            );
+        }
     }
 
     /// One build judges a chain by whichever set of rules its reader is handed: zenoh-pico's reads

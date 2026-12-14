@@ -31,6 +31,8 @@ use wz_session_core::sink::SampleRef;
 use super::held::span_table;
 #[cfg(feature = "advanced-recovery")]
 use super::held::{Held, Kept, Order};
+#[cfg(feature = "engine-host")]
+use super::plans::AdvPublisherSource;
 use super::walked::WalkedSample;
 #[cfg(feature = "advanced-recovery")]
 use crate::advanced_cache::chunks::Chain;
@@ -45,6 +47,8 @@ use crate::sync::Mutex;
 #[cfg(feature = "advanced-recovery")]
 pub use wz_capi_port::column::{Job, JobOut};
 use wz_host_sync::CalledGuard;
+#[cfg(feature = "engine-host")]
+use wz_session_core::bounded::left_empty;
 #[cfg(feature = "advanced-recovery")]
 use wz_session_core::cache_chunk::CacheTable;
 #[cfg(feature = "engine-host")]
@@ -692,7 +696,7 @@ fn sn_of(key: u64) -> u32 {
 /// The name a source is ordered under, which is also its kind: the subscriber keeps both kinds in
 /// one table ([`State::sources`]), a row of each kind keyed by its own name.
 #[derive(Clone, PartialEq)]
-enum SourceKey {
+pub(super) enum SourceKey {
     /// A publisher that numbers its samples, by the `(zid, eid)` its samples' `source_info`
     /// names.
     Sequenced(EntityGlobalId),
@@ -715,6 +719,30 @@ impl SourceKey {
             Self::Timestamped(_) => Order::Sn,
         }
     }
+
+    /// The name the samples of the publisher an `@adv` key names are ordered under; `None` for a
+    /// key no zid was read from.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn of_publisher(source: &AdvPublisherSource) -> Option<Self> {
+        match source {
+            AdvPublisherSource::Sequenced { zid, eid } => zid.entity(*eid).map(Self::Sequenced),
+            AdvPublisherSource::Timestamped { zid } => Some(Self::Timestamped(zid.clone())),
+            AdvPublisherSource::Unidentified => None,
+        }
+    }
+}
+
+/// The row of `source`, met now, made when it has none: `None` when every row holds samples back or
+/// waits on a get.
+// Out of line: a sample's, a beacon's and a token's meeting of their source are this one body.
+#[cfg(feature = "advanced-recovery")]
+#[inline(never)]
+fn meet<'a>(
+    sources: &'a mut Sources<SourceKey, SourceState>,
+    source: &SourceKey,
+    now_ms: u64,
+) -> Option<Met<'a, SourceState>> {
+    sources.entry_met(source, || SourceState::new(now_ms), |_, row| row.idle())
 }
 
 /// What the first byte of a hold-back span lies on: its table's and its chunks' alignment.
@@ -1634,9 +1662,11 @@ impl State {
     /// sequenced source it meets ([`Self::stage_periodic`]); `contract` is
     /// [`Self::with_contract`]'s.
     ///
+    /// The place is zeroed memory, so a field whose empty state is zero is left as it lies.
+    ///
     /// # Safety
-    /// `hold`'s share and chunks stand while the state does, and nothing but the state reaches them
-    /// but a host reading a record the state keeps for it.
+    /// `place` is zero, and holds none. `hold`'s share and chunks stand while the state does, and
+    /// nothing but the state reaches them but a host reading a record the state keeps for it.
     #[cfg(feature = "engine-host")]
     pub(crate) unsafe fn write_in(
         place: &mut core::mem::MaybeUninit<Self>,
@@ -1648,9 +1678,10 @@ impl State {
         contract: AdvancedContract,
     ) -> &mut Self {
         let at = place.as_mut_ptr();
-        // SAFETY: each field is written once through a pointer to it, inside the place.
+        // SAFETY: each field is written once through a pointer to it, inside the place, or left as
+        // the zeroes its type is empty in.
         unsafe {
-            core::ptr::addr_of_mut!((*at).sources).write(Sources::new());
+            left_empty(core::ptr::addr_of_mut!((*at).sources));
             core::ptr::addr_of_mut!((*at).held).write(hold.held);
             #[cfg(any(test, feature = "callback-outlet"))]
             core::ptr::addr_of_mut!((*at)._own_hold).write(None);
@@ -1660,7 +1691,7 @@ impl State {
             core::ptr::addr_of_mut!((*at).on_sample).write(OnSample::none());
             #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
             core::ptr::addr_of_mut!((*at).miss_handlers).write(MissHandlers::default());
-            core::ptr::addr_of_mut!((*at).lost).write(0);
+            left_empty(core::ptr::addr_of_mut!((*at).lost));
             core::ptr::addr_of_mut!((*at).retransmission).write(retransmission);
             core::ptr::addr_of_mut!((*at).global_pending_queries).write(global_pending_queries);
             core::ptr::addr_of_mut!((*at).max_history_depth).write(max_history_depth);
@@ -1669,8 +1700,8 @@ impl State {
             core::ptr::addr_of_mut!((*at).on_job).write(None);
             core::ptr::addr_of_mut!((*at).contract).write(contract);
         }
-        // Every field is named here, so a field added to the state and not written above fails
-        // to compile rather than leaving its place unwritten.
+        // Every field is named here, so a field added to the state and neither written nor left
+        // empty above fails to compile.
         let _every_field_written = |state: &Self| {
             let Self {
                 sources: _,
@@ -2008,7 +2039,7 @@ impl State {
             tag,
             made,
             value: state,
-        }) = sources.entry_met(&source, || SourceState::new(now_ms), |_, row| row.idle())
+        }) = meet(sources, &source, now_ms)
         else {
             // Every row holds samples back or waits on a get: a source with none goes on as it
             // came, ordered by nothing.
@@ -2384,11 +2415,20 @@ impl State {
         hb_sn: u32,
         now_ms: u64,
     ) -> Option<RecoveryRequest> {
+        // A beacon's zid is one a token decoded, 1..=16 bytes: no other names a source.
+        self.beacon_of(EntityGlobalId::new(zid, eid)?, hb_sn, now_ms)
+    }
+
+    /// [`Self::handle_heartbeat`] of the publisher `source`.
+    pub(super) fn beacon_of(
+        &mut self,
+        source: EntityGlobalId,
+        hb_sn: u32,
+        now_ms: u64,
+    ) -> Option<RecoveryRequest> {
         if !self.retransmission {
             return None;
         }
-        // A beacon's zid is one a token decoded, 1..=16 bytes: no other names a source.
-        let source = EntityGlobalId::new(zid, eid)?;
         // R2617 — A BEACON FROM A SOURCE NOT MET WHILE A HISTORY GET IS OUT ASKS
         // NOTHING: the history get is already fetching that publisher in full,
         // so a per-source `_sn=..hb` GET would ask for the same samples twice.
@@ -2410,19 +2450,23 @@ impl State {
         let global_pull_in_flight = false;
         let contract = self.contract.linked();
         let key = SourceKey::Sequenced(source);
-        let newly_seen = !self.sources.contains_key(&key);
-        if newly_seen && global_pull_in_flight && contract == AdvancedContract::ZenohPico {
+        if global_pull_in_flight
+            && contract == AdvancedContract::ZenohPico
+            && !self.sources.contains_key(&key)
+        {
             return None;
         }
-        let sources = &mut self.sources;
         // A beacon from a source the table has no row for asks nothing: every row is busy.
-        let (slot, state) =
-            sources.entry(&key, || SourceState::new(now_ms), |_, row| row.idle())?;
+        let Met {
+            tag,
+            made,
+            value: state,
+        } = meet(&mut self.sources, &key, now_ms)?;
         // R2621 — a beacon is the publisher saying it is still there, which is
         // exactly what upstream's heartbeat arm refreshes `latest_access` for.
         #[cfg(feature = "advanced-retention")]
         state.retention.touch(now_ms);
-        if newly_seen && global_pull_in_flight {
+        if made && global_pull_in_flight {
             return None;
         }
         // A source nothing of which was delivered: zenoh asks only with no GET
@@ -2446,7 +2490,7 @@ impl State {
         let from_sn = state.last_sn().map(|s| s.wrapping_add(1));
         Some(RecoveryRequest {
             source,
-            tag: sources.tag(slot),
+            tag,
             from_sn,
             to_sn: Some(hb_sn),
         })
@@ -2471,7 +2515,7 @@ impl State {
     ) -> Option<SourceTag> {
         // A token's zid is 1..=16 bytes; no other names a source to recover.
         let source = EntityGlobalId::new(zid, eid)?;
-        self.late_source(SourceKey::Sequenced(source), now_ms)
+        self.late_source(&SourceKey::Sequenced(source), now_ms)
     }
 
     /// R2553 — the same trigger for a TIMESTAMPED publisher, keyed by zid
@@ -2498,7 +2542,7 @@ impl State {
         now_ms: u64,
     ) -> Option<SourceTag> {
         let id = TimestampZid::new(zid)?;
-        self.late_source(SourceKey::Timestamped(id), now_ms)
+        self.late_source(&SourceKey::Timestamped(id), now_ms)
     }
 
     /// The late-publisher trigger of either kind ([`Self::handle_late_publisher`],
@@ -2508,13 +2552,13 @@ impl State {
     /// `// we should query with the appropriate range to avoid unnecessary retransmissions`).
     /// None when every row is busy: the history of a source with none is not asked for.
     #[cfg(feature = "advanced-history")]
-    fn late_source(&mut self, source: SourceKey, now_ms: u64) -> Option<SourceTag> {
+    pub(super) fn late_source(&mut self, source: &SourceKey, now_ms: u64) -> Option<SourceTag> {
         let (sources, mut out) = self.parts();
         let Met {
             tag,
             made,
             value: state,
-        } = sources.entry_met(&source, || SourceState::new(now_ms), |_, row| row.idle())?;
+        } = meet(sources, source, now_ms)?;
         // A sequenced source first met by its token asks for its periodic job before its history
         // is asked for, as zenoh-pico's liveliness callback spawns it
         // (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @

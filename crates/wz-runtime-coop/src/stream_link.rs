@@ -78,7 +78,7 @@ use crate::erased_socket::{ErasedSocket, HoldsSocket, PlacedSockets, SocketFault
 use crate::link_storage::{RxRegion, TxRegion};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::WaitOn;
-use crate::session_drive::{CloseClock, CloseTurn, LinkProto, PostedRead};
+use crate::session_drive::{CloseClock, CloseTurn, LinkProto, OnUnit, PostedRead};
 use crate::udp_link::{ends_fit, SERVICE_WAIT_MS};
 #[cfg(feature = "handshake-sieve")]
 use wz_session_core::handshake_sieve::HandshakeSieve;
@@ -86,6 +86,8 @@ use wz_session_core::handshake_sieve::HandshakeSieve;
 use wz_session_core::serial_link::FrameThrough;
 use wz_session_core::transport_refusal::LinkOpenError;
 use wz_session_core::tx_ring::Clear;
+#[cfg(any(test, feature = "close-tells-peers"))]
+use wz_session_core::tx_ring::RING_RECORDS;
 // The traits the docs name: a flow answers them through the link body it is a variant of.
 #[cfg(doc)]
 use crate::session_drive::SessionDatagramLink;
@@ -1852,9 +1854,8 @@ struct RxHalf<C: CellFlag> {
     /// count.
     #[cfg(test)]
     switches: Cell<usize>,
-    /// Whether the session asked, while a batch is lent, to keep it
-    /// ([`SessionDatagramLink::keep`]): it then stays at the front, lent again by the next receive.
-    keeping: Cell<bool>,
+    /// What the receive under way lends next, as the session asks while it is lent a batch.
+    asked: Cell<Asked>,
     /// The handshake message the link reads through while its unit is longer than the buffer
     /// ([`Through`]), between the receives that read it, until it is passed over; `None` for
     /// any other unit.
@@ -1864,6 +1865,30 @@ struct RxHalf<C: CellFlag> {
     /// ([`StreamFlow::read_handshakes_through`]).
     #[cfg(feature = "handshake-sieve")]
     reads_through: bool,
+}
+
+/// What a receive does next: lend its first batch, and then what the session asked of the batch it
+/// was lent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    /// Nothing is lent yet: the next batch is, read from the stream where the buffer holds none.
+    Lend,
+    /// The batch is passed over, and the next one lent where the buffer holds it whole
+    /// ([`SessionDatagramLink::read_on`]).
+    ReadOn,
+    /// The batch is passed over, and the receive returns.
+    Nothing,
+    /// The batch stays at the front, lent again by the next receive
+    /// ([`SessionDatagramLink::keep`]).
+    Keep,
+}
+
+impl Asked {
+    /// Whether the receive lends the unit it reads next, rather than only saying what lies there.
+    #[inline(always)]
+    fn lends(self) -> bool {
+        matches!(self, Self::Lend | Self::ReadOn)
+    }
 }
 
 /// What a receive found behind the bytes it spent, for the next receive, as zenoh-pico's peer
@@ -1913,6 +1938,10 @@ use tx_half::{TxHalf, TxHold, CLOSE_ENDED, CLOSE_UNTIMED};
 /// The half of a [`StreamFlow`] a send reaches, apart in a module of its own so that what it
 /// keeps is reached only through a hold of it ([`TxHold`]).
 mod tx_half {
+    #[cfg(feature = "close-tells-peers")]
+    use super::CLOSE_BYTES;
+    #[cfg(feature = "close-tells-peers")]
+    use crate::atomic::AtomicU16;
     use crate::atomic::{AtomicBool, Ordering};
     use crate::link_storage::TxRegion;
     use wz_session_core::byte_cells::CellFlag;
@@ -1945,6 +1974,11 @@ mod tx_half {
         /// Whether the close has ended the stream's sending direction, so it is ended once
         /// however many turns wait for its delivery. Read and written under a hold.
         shut: C,
+        /// The Close the link keeps for its ring of one record until the frame in it is written
+        /// ([`TxHold::keep_close`]), its header first: none at zero, which no Close's header is.
+        /// Read and written under a hold.
+        #[cfg(feature = "close-tells-peers")]
+        kept_close: AtomicU16,
         /// Where the frames of room the link promised are counted ([`TxHold::promise`]): the word
         /// of the row that holds the link, lent as the link is placed, counted up under a hold and
         /// down by a permit's drop, which may be on any thread and after the link went
@@ -1969,6 +2003,8 @@ mod tx_half {
                 closing: C::new(false),
                 close_due_us: WordCell::new(CLOSE_UNTIMED),
                 shut: C::new(false),
+                #[cfg(feature = "close-tells-peers")]
+                kept_close: AtomicU16::new(0),
                 #[cfg(wz_room_promises)]
                 promises: wz_session_core::promise_word::PromiseSeat::empty(),
             }
@@ -2057,6 +2093,35 @@ mod tx_half {
             !self.half.shut.load(Ordering::Relaxed) && {
                 self.half.shut.store(true, Ordering::Relaxed);
                 true
+            }
+        }
+
+        /// Keep `close`, the link's last write, until its ring has room for it.
+        #[cfg(feature = "close-tells-peers")]
+        pub(super) fn keep_close(&self, close: [u8; CLOSE_BYTES]) {
+            self.half
+                .kept_close
+                .store(u16::from_be_bytes(close), Ordering::Relaxed);
+        }
+
+        /// The Close the link kept ([`Self::keep_close`]), kept no more.
+        #[cfg(feature = "close-tells-peers")]
+        pub(super) fn take_close(&self) -> Option<[u8; CLOSE_BYTES]> {
+            let kept = self.half.kept_close.load(Ordering::Relaxed);
+            self.half.kept_close.store(0, Ordering::Relaxed);
+            (kept != 0).then_some(kept.to_be_bytes())
+        }
+
+        /// Whether the link keeps its Close ([`Self::keep_close`]).
+        #[inline(always)]
+        pub(super) fn keeps_close(&self) -> bool {
+            #[cfg(feature = "close-tells-peers")]
+            {
+                self.half.kept_close.load(Ordering::Relaxed) != 0
+            }
+            #[cfg(not(feature = "close-tells-peers"))]
+            {
+                false
             }
         }
 
@@ -2333,7 +2398,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 moves: Cell::new(0),
                 #[cfg(test)]
                 switches: Cell::new(0),
-                keeping: Cell::new(false),
+                asked: Cell::new(Asked::Lend),
                 #[cfg(feature = "handshake-sieve")]
                 through: Cell::new(None),
                 #[cfg(feature = "handshake-sieve")]
@@ -2505,7 +2570,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // the compiler inlines there is larger than this body and a call (measured on the twin and
     // the client, size ledger, about 700 B each).
     #[inline(never)]
-    fn receive(&self, f: &mut dyn FnMut(&[u8])) -> bool {
+    fn receive(&self, mut f: OnUnit<'_>) -> bool {
         if self.lost.gone() {
             return false;
         }
@@ -2534,7 +2599,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         // for the next receive (`behind`): one reading of the front serves both. The part of a
         // batch the last receive found there is what a reading would find again, nothing having
         // been read since, so this receive reads the stream for the rest first.
-        let mut lent = false;
+        // A batch the session asks to be read on from (`SessionDatagramLink::read_on`) is followed
+        // by the next where the buffer holds it whole: the stream is not read for it.
+        //
+        // What was lent is kept in the link and not in a flag of the loop: a flag the first turn
+        // sets has the compiler copy the whole loop for the first.
+        self.rx.asked.set(Asked::Lend);
         // The front is read at the end of a turn, so a receive that knows nothing of it starts as
         // past a unit of no bytes. A flag the first turn clears instead, false from the second
         // turn on, has the compiler copy the whole loop for the first.
@@ -2544,25 +2614,26 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         };
         // The loop ends with the front it read last, or none where the next receive reads it again.
         let last = loop {
-            if lent {
-                break Some(unit);
+            match self.rx.asked.get() {
+                Asked::Lend => {}
+                Asked::ReadOn if !matches!(unit, Front::Partial { .. }) => {}
+                _ => break Some(unit),
             }
             match unit {
                 Front::Skip(used) => start = start.wrapping_add(used),
                 Front::Batch { at, len, used } => {
                     let body = start.wrapping_add(at);
                     let end = body.wrapping_add(len);
-                    self.rx.keeping.set(false);
-                    f(bytes.get(body..end).unwrap_or_default());
+                    self.rx.asked.set(Asked::Nothing);
+                    f.call(bytes.get(body..end).unwrap_or_default());
                     // A batch kept is lent again by the next receive; one let go is passed over
                     // there.
-                    if !self.rx.keeping.replace(false) {
+                    if self.rx.asked.get() != Asked::Keep {
                         start = start.wrapping_add(used);
                         self.framing.passed();
                         #[cfg(feature = "handshake-sieve")]
                         self.rx.through.set(None);
                     }
-                    lent = true;
                 }
                 // A handshake message longer than the buffer is read through, what the session
                 // does not run passed over; any other unit is answered as the framing answers a
@@ -2656,7 +2727,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                                 unit = match self.through_step(through, bytes, start, held) {
                                     Ok(now) => {
                                         held = now;
-                                        self.front_of(bytes, start, held, !lent)
+                                        self.front_of(
+                                            bytes,
+                                            start,
+                                            held,
+                                            self.rx.asked.get().lends(),
+                                        )
                                     }
                                     Err(answer) => answer,
                                 };
@@ -2679,7 +2755,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     }
                 }
             }
-            unit = self.front_of(bytes, start, held, !lent);
+            unit = self.front_of(bytes, start, held, self.rx.asked.get().lends());
         };
         // Nothing of the link's own is left in the buffer, no part of a batch and no batch kept:
         // a pooled buffer goes back for any link to read into. The facts of a part of a batch are
@@ -2695,7 +2771,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.rx.behind.set(Behind::after(last));
         #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
         self.keep_pool(&mut buf);
-        lent
+        self.rx.asked.get() != Asked::Lend
     }
 
     /// Take the receive pool the session told the link to keep (`Self::shape_rx_pool`) where the
@@ -3362,12 +3438,20 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // nothing: the Close is not written, as upstream writes none on a link it takes down as
     // unresponsive (`io/zenoh-transport/src/unicast/universal/tx.rs` @
     // `// Do not enqueue a Close frame on an unresponsive pipeline:`), and the peer reads the
-    // stream's end.
+    // stream's end. A ring of one record has no room behind a frame the stream took part of,
+    // however well the stream is read: where the build's sessions tell their end
+    // (`close-tells-peers`) the link keeps the Close, and its close writes it once that frame is
+    // written (`Self::write_kept_close`).
     pub(crate) fn tx_last(&self, close: &[u8]) -> LinkSendOutcome {
         if close.len() != CLOSE_BYTES {
             return LinkSendOutcome::Dropped(LinkDropCause::Oversize);
         }
         let Some(lent) = self.lend_in(CLOSE_BYTES, TxLane::LAST) else {
+            #[cfg(feature = "close-tells-peers")]
+            if let (1, &[header, reason]) = (RING_RECORDS, close) {
+                self.tx.hold().keep_close([header, reason]);
+                return LinkSendOutcome::Sent;
+            }
             return LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot);
         };
         let start = lent.grant.headroom;
@@ -3575,10 +3659,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if due_us == CLOSE_ENDED {
             return CloseTurn::Ended;
         }
-        if tx.begin_close() {
+        // The unit of the framing's own that ends the stream goes behind the Close.
+        if !tx.keeps_close() && tx.begin_close() {
             self.framing.closing();
         }
         let wrote = self.write_owed(&tx);
+        #[cfg(feature = "close-tells-peers")]
+        let (tx, wrote) = self.write_kept_close(tx, wrote);
         // A link shaped by no session waits for nothing, and gives up on nothing. The linger runs
         // from the turn that takes the last byte, or from the first on a closer's clock.
         let wait_us = self.tx.close_wait_us();
@@ -3622,6 +3709,30 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         tx.region().discard();
         tx.set_close_due_us(CLOSE_ENDED);
         CloseTurn::Ended
+    }
+
+    /// The close's turn once `wrote` says what the link owed was written: the Close the link kept
+    /// for its ring of one record (`Self::tx_last`), where it kept one, published in the record the
+    /// last frame left and written as far as the stream takes it. One the ring has no room for then,
+    /// since the session still writes in it, is let go of, and the stream ends without it.
+    #[cfg(feature = "close-tells-peers")]
+    fn write_kept_close<'a>(&'a self, tx: TxHold<'a, C>, wrote: Wrote) -> (TxHold<'a, C>, Wrote) {
+        if !wrote.done {
+            return (tx, wrote);
+        }
+        let Some(close) = tx.take_close() else {
+            return (tx, wrote);
+        };
+        // The send takes a hold of its own.
+        drop(tx);
+        let _ = self.tx_last(&close);
+        let tx = self.tx.hold();
+        let _ = tx.take_close();
+        if tx.begin_close() {
+            self.framing.closing();
+        }
+        let done = self.write_owed(&tx).done;
+        (tx, Wrote { done, took: true })
     }
 
     // Read and let go of what the peer still sends once the link's sending half has ended, as far
@@ -3939,7 +4050,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     pub(crate) fn keep(&self) {
-        self.rx.keeping.set(true);
+        self.rx.asked.set(Asked::Keep);
+    }
+
+    pub(crate) fn read_on(&self) {
+        self.rx.asked.set(Asked::ReadOn);
     }
 
     // Only zenoh's own framing carries the lean transport's length: a framing that frames its
@@ -3988,8 +4103,14 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.socket.room_wait()
     }
 
-    pub(crate) fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
+    pub(crate) fn lend(&self, f: OnUnit<'_>) -> bool {
         self.receive(f)
+    }
+
+    /// [`Self::lend`] into a closure, as the tests read a link.
+    #[cfg(test)]
+    pub(crate) fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
+        self.lend(OnUnit::new(&mut |unit: &[u8]| f(unit)))
     }
 
     pub(crate) fn lost(&self) -> Option<LostCause> {
@@ -6425,6 +6546,39 @@ mod tests {
         assert_eq!(received(&link), None);
     }
 
+    /// A batch the session asks the link to read on from, from inside the lend, is followed in the
+    /// same receive by the next one the buffer holds whole, an empty batch passed over between,
+    /// with no read of the stream: the part of a batch behind waits for the next receive, though
+    /// the stream holds its rest. A receive not asked lends one batch. Turned red by a receive
+    /// that returns after its first batch though asked, one that goes on unasked, or one that
+    /// reads the stream for the part.
+    #[test]
+    fn a_batch_read_on_from_is_followed_by_the_next_the_buffer_holds_whole() {
+        let link = link();
+        let mut wire = batch(b"one");
+        wire.extend(batch(b"two"));
+        wire.extend(batch(b""));
+        wire.extend(batch(b"three"));
+        wire.extend(&batch(b"four")[..3]);
+        queue(&link, &wire);
+        assert_eq!(received(&link).as_deref(), Some(&b"one"[..]), "one unasked");
+        queue(&link, &batch(b"four")[3..]);
+        let reads = link.pipe().reads.get();
+        let mut got = Vec::new();
+        assert!(link.recv_with(&mut |bytes| {
+            got.push(bytes.to_vec());
+            link.read_on();
+        }));
+        assert_eq!(got, [b"two".to_vec(), b"three".to_vec()]);
+        assert_eq!(link.pipe().reads.get(), reads, "from the buffer alone");
+        assert_eq!(
+            received(&link).as_deref(),
+            Some(&b"four"[..]),
+            "the part, once the stream brought its rest"
+        );
+        assert_eq!(received(&link), None);
+    }
+
     /// A batch a receive lent lies where it was lent until the next receive, whatever is asked of
     /// the link meanwhile (a service, whether it holds input), which is what lets its owner hand
     /// the batch's records to their callbacks there; the batch behind it is lent where the stream
@@ -8058,6 +8212,43 @@ mod tests {
         let clear = trying();
         assert_eq!(clear.tx_last(&close), LinkSendOutcome::Sent);
         assert_eq!(clear.pipe().writes.borrow().concat(), batch(&close));
+    }
+
+    /// A Close sent while the stream holds part of a frame leaves behind it, whole, once the stream
+    /// takes the rest within the close's wait, in a ring with room for it (`RING_RECORDS`) and in
+    /// one of one record whose build tells each session's end (`close-tells-peers`). One record
+    /// without it has no place for the Close, which is refused, and the stream ends behind the
+    /// frame. CONTROL: the stream took the frame's first bytes alone before the close. Turned red
+    /// by a link that keeps no Close its ring has no room for (`StreamFlow::tx_last`), or ends its
+    /// stream with the Close still kept (`StreamFlow::write_kept_close`).
+    #[test]
+    fn a_close_behind_a_frame_taken_in_part_is_written_once_the_frame_is() {
+        let told = RING_RECORDS > 1 || cfg!(feature = "close-tells-peers");
+        let link = trying();
+        assert_eq!(send_lent(&link, b"first", Some(3)), LinkSendOutcome::Sent);
+        let close = [wz_session_core::wire_const::T_MID_CLOSE | 0x20, 0x07];
+        let sent = if told {
+            LinkSendOutcome::Sent
+        } else {
+            LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot)
+        };
+        assert_eq!(link.tx_last(&close), sent);
+        assert_eq!(
+            link.pipe().writes.borrow().concat(),
+            batch(b"first")[..3],
+            "CONTROL: the frame's first bytes alone"
+        );
+        link.pipe().takes.set(None);
+        link.close_blocking(0);
+        let mut written = batch(b"first");
+        if told {
+            written.extend(batch(&close));
+        }
+        assert_eq!(
+            link.pipe().writes.borrow().concat(),
+            written,
+            "the rest of the frame, then the Close where the link has a place for it"
+        );
     }
 
     /// A link closed while a frame waits behind the owed one writes both as far as the stream

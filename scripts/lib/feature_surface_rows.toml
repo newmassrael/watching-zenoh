@@ -186,17 +186,19 @@
 # sites are behind an `any(..)` with `resource-snapshot`, which the second clause reads.
 "axis_reachable wz-runtime-coop link-settings" = ""
 
+# `link-times` joins with its OFF_AXIS row: methods of `pub mod faces` and of its site.
+"axis_reachable wz-runtime-coop link-times" = ""
+
 # `listen` and `resource-snapshot` join with their OFF_AXIS row: each has module-level sites
 # in `pub mod faces` (`Accepted`, `MessageCount`) that the derivation probes. `group` has one
 # too, `transport::GroupHalves` in `pub mod transport`, defined there and not in the private
-# module whose method returns it, so its path is gated by `group` alone. `query`, `queryable`
-# and `key-wire-forms` join as `group`'s methods do: every site is a method of
+# module whose method returns it, so its path is gated by `group` alone. `queryable` and
+# `key-wire-forms` join as `group`'s methods do: every site is a method of
 # `TransportState` or `LinkSupervisor`, some behind an `any(..)`, which the second clause reads.
 "axis_reachable wz-runtime-coop listen" = ""
 
 # `listen-host-names` joins with its OFF_AXIS row: its site is inside a `pub mod`, nested.
 "axis_reachable wz-runtime-coop listen-host-names" = ""
-"axis_reachable wz-runtime-coop query" = ""
 "axis_reachable wz-runtime-coop queryable" = ""
 "axis_reachable wz-runtime-coop quic" = ""
 
@@ -735,6 +737,7 @@
 "off_axis wz-capi-pico proto-text" = ""
 "off_axis wz-capi-pico publication-fallback" = ""
 "off_axis wz-capi-pico publication-options" = ""
+"off_axis wz-capi-pico publication-reached-targets" = ""
 
 # `publish-retry` gates, beside `publication-options`, the write doors of
 # `pub mod publication` (`zext_put`, `zext_delete`, `zext_publisher_put`,
@@ -1073,9 +1076,8 @@
 # `faces::MessageCount` and the faces' `message_reading`: both have module-level sites
 # the derivation reads. `group` gates `transport::GroupHalves`, a module-level site of
 # `pub mod transport` the derivation probes, and the group methods of `TransportState`
-# (`open_group`, `add_group`, `groups_due_ms` and the rest), `query` and `queryable`
-# the faces a get or a reply is routed over (`next_up_face`, `next_group_to_ask`,
-# `write_answers`, `group_answer_sink`), and `key-wire-forms` the key-wire form of a
+# (`open_group`, `add_group`, `groups_due_ms` and the rest), `queryable` the faces a
+# reply is routed over (`write_answers`, `group_answer_sink`), and `key-wire-forms` the key-wire form of a
 # face (`TransportState::key_form_of`): methods of an `impl`, some behind an `any(..)`,
 # which the second clause reads off the sites. `held-sessions` gates `pub mod held_gates`
 # (the runtime's table of gates, `SessionKey`, `SessionRead`), `CoopRuntime::held` and the
@@ -1124,13 +1126,17 @@
 "off_axis wz-runtime-coop link-loss-count" = ""
 "off_axis wz-runtime-coop link-pipeline" = ""
 "off_axis wz-runtime-coop link-settings" = ""
+
+# `link-times` joins: a link's wait for room told to its face's place and read back
+# (`faces::SiteFacts`'s methods), selected by `wz-capi-coop`'s feature of the same name; sites
+# inside an `impl`, the shape `udp-listen`'s have.
+"off_axis wz-runtime-coop link-times" = ""
 "off_axis wz-runtime-coop listen" = ""
 
 # `listen-host-names` joins: the reader of a named host in a text to listen on
 # (`locator_text::read_listen_host`, inside a `pub mod`), selected by `wz-capi-coop`'s
 # feature of the same name, which the zenoh crate's engine turns on.
 "off_axis wz-runtime-coop listen-host-names" = ""
-"off_axis wz-runtime-coop query" = ""
 "off_axis wz-runtime-coop queryable" = ""
 
 # `quic` joins the same way: the locator of a QUIC link (`Locator::Quic`, `QuicLocator`,

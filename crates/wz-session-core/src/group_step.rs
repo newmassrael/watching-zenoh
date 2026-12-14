@@ -19,7 +19,7 @@ use core::net::SocketAddr;
 use core::num::NonZeroUsize;
 
 use crate::driver_loop::{EventSink, IterationEvent};
-use crate::due_word::{DueLend, DueWord};
+use crate::due_word::{DueLend, DueWord, DUE_READ_ANEW};
 #[cfg(feature = "session-unicast")]
 use crate::face_read::{FaceRead, FaceRx};
 use crate::group_hold::{Held, Hold};
@@ -153,14 +153,14 @@ pub trait GroupChains<const MAX_PEERS: usize, G: TableGrowth, W: MemberRow> {
         stats: &R,
     ) -> Option<Self::Resume>;
     /// At the group's due: let go of the members whose lease lapsed at `now_ms` and the chains
-    /// past their deadline, each told `events`, and answer the first instant one of those left is
-    /// due, `u64::MAX` for none.
+    /// past their deadline, each told `events`. What is left says when it is next due
+    /// ([`MulticastDispatcher::first_lapse_ms`], [`Self::due_ms`]).
     fn sweep<F: EventSink + ?Sized>(
         &mut self,
         table: &mut TableRef<'_, MAX_PEERS, G, W>,
         now_ms: u64,
         events: &mut Held<'_, F>,
-    ) -> u64;
+    );
     /// The first deadline of a chain, `u64::MAX` for none.
     fn due_ms(&self) -> u64;
     /// Let go of every member's chains: a session of the group ended, or one begins over the rows
@@ -222,7 +222,7 @@ impl<const MAX_PEERS: usize, G: TableGrowth, W: MemberRow> GroupChains<MAX_PEERS
         table: &mut TableRef<'_, MAX_PEERS, G, W>,
         now_ms: u64,
         events: &mut Held<'_, F>,
-    ) -> u64 {
+    ) {
         let mut walk = LapseWalk::new();
         while let Some(departed) =
             table
@@ -233,7 +233,6 @@ impl<const MAX_PEERS: usize, G: TableGrowth, W: MemberRow> GroupChains<MAX_PEERS
                 events.event(IterationEvent::MulticastPeerLost(lost));
             }
         }
-        walk.next_due_ms()
     }
 
     fn due_ms(&self) -> u64 {
@@ -286,9 +285,8 @@ where
         table: &mut TableRef<'_, MAX_PEERS, G, W>,
         now_ms: u64,
         events: &mut Held<'_, F>,
-    ) -> u64 {
-        let lapse_ms = crate::multicast_rx::sweep_group_kept(table, self, now_ms, events);
-        lapse_ms.min(self.due_ms())
+    ) {
+        crate::multicast_rx::sweep_group_kept(table, self, now_ms, events);
     }
 
     fn due_ms(&self) -> u64 {
@@ -345,8 +343,8 @@ where
         table: &mut TableRef<'_, MAX_PEERS, G, W>,
         now_ms: u64,
         events: &mut Held<'_, F>,
-    ) -> u64 {
-        crate::multicast_rx::sweep_group_kept(table, self, now_ms, events)
+    ) {
+        crate::multicast_rx::sweep_group_kept(table, self, now_ms, events);
     }
 
     fn due_ms(&self) -> u64 {
@@ -366,7 +364,8 @@ where
 /// build may carry both of: the Router of the group's face, or each member's own buffers. The
 /// step is made over this one type rather than over each kind, so a holder that carries both
 /// compiles the step's body once; only the chains' own calls differ, and each goes to the kind
-/// the session holds.
+/// the session holds (`crate::multicast_dispatch::MemberChains`): the walk of a datagram is
+/// one body too, whichever kind a fragment in it is staged into.
 #[cfg(feature = "reassembly")]
 pub enum ChosenChains<'c, RouterChains, OwnChains> {
     /// The Router of the group's face.
@@ -375,16 +374,34 @@ pub enum ChosenChains<'c, RouterChains, OwnChains> {
     Own(&'c mut OwnChains),
 }
 
+// Over the two kinds by name and not over any two `GroupChains`: each kind's own walk is the one
+// walk with that kind in it, and a choice between two walks holds both.
 #[cfg(feature = "reassembly")]
-impl<const MAX_PEERS: usize, G, W, RouterChains, OwnChains> GroupChains<MAX_PEERS, G, W>
-    for ChosenChains<'_, RouterChains, OwnChains>
+impl<
+        const MAX_PEERS: usize,
+        G,
+        W,
+        const SLOTS: usize,
+        const CAP: usize,
+        S,
+        P,
+        const OWN_SLOTS: usize,
+        const OWN_CAP: usize,
+        O,
+    > GroupChains<MAX_PEERS, G, W>
+    for ChosenChains<
+        '_,
+        crate::reassembly_dispatch::ReassemblyDispatcher<SLOTS, CAP, S, P>,
+        crate::face_rejoin::MemberRejoin<OWN_SLOTS, OWN_CAP, O>,
+    >
 where
     G: TableGrowth,
-    W: MemberRow,
-    RouterChains: GroupChains<MAX_PEERS, G, W>,
-    OwnChains: GroupChains<MAX_PEERS, G, W, Resume = RouterChains::Resume>,
+    W: MemberRow<Chains = crate::face_rejoin::RejoinPair<O::Chain>>,
+    S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
+    P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
+    O: crate::chain_staging::ReclaimsChains<OWN_SLOTS, OWN_CAP>,
 {
-    type Resume = RouterChains::Resume;
+    type Resume = crate::multicast_rx::GroupResume;
 
     fn walk<E: EventSink + ?Sized, R: MulticastStatsRecorder + ?Sized>(
         &mut self,
@@ -394,10 +411,18 @@ where
         events: &mut E,
         stats: &R,
     ) -> Option<Self::Resume> {
-        match self {
-            Self::Router(router) => router.walk(table, params, read, events, stats),
-            Self::Own(own) => own.walk(table, params, read, events, stats),
-        }
+        crate::multicast_rx::walk_group_kept(
+            table,
+            self,
+            params,
+            read.datagram,
+            crate::multicast_rx::GroupWalk {
+                resume: read.resume,
+                may_stop: read.may_stop,
+            },
+            events,
+            stats,
+        )
     }
 
     fn sweep<F: EventSink + ?Sized>(
@@ -405,30 +430,30 @@ where
         table: &mut TableRef<'_, MAX_PEERS, G, W>,
         now_ms: u64,
         events: &mut Held<'_, F>,
-    ) -> u64 {
-        match self {
-            Self::Router(router) => router.sweep(table, now_ms, events),
-            Self::Own(own) => own.sweep(table, now_ms, events),
-        }
+    ) {
+        crate::multicast_rx::sweep_group_kept(table, self, now_ms, events);
     }
 
     fn due_ms(&self) -> u64 {
         match self {
             Self::Router(router) => router.due_ms(),
-            Self::Own(own) => own.due_ms(),
+            // A member's own buffers have no deadline.
+            Self::Own(_) => u64::MAX,
         }
     }
 
     fn let_go_every(&mut self) {
         match self {
-            Self::Router(router) => router.let_go_every(),
+            Self::Router(router) => {
+                router.abort_every();
+            }
             Self::Own(own) => own.let_go_every(),
         }
     }
 
     fn bound_messages(&mut self, max_bytes: usize) {
         match self {
-            Self::Router(router) => router.bound_messages(max_bytes),
+            Self::Router(router) => router.set_max_message_bytes(max_bytes),
             Self::Own(own) => own.bound_messages(max_bytes),
         }
     }
@@ -504,10 +529,9 @@ pub struct GroupStep<W: WordCell, P> {
     /// owed at once. An instant and not the last JOIN's, so a step reads its sends' due with no
     /// parameter.
     beacon_due_ms: u64,
-    /// The session's one due, as its last reading of its deadlines held it: the first of its
-    /// beacon, its members' first lapse and its chains' first deadline. A receipt moves a lapse
-    /// only later and writes nothing here; what may bring a deadline earlier (a member admitted or
-    /// restating its lease, a JOIN asked, a chain begun, a datagram kept) re-arms it.
+    /// The session's one due, as its last step's end stated it: the first of its sends' due, its
+    /// members' first lapse and its chains' first deadline, each held where it is kept. A JOIN
+    /// asked or a datagram kept has it read anew.
     due: DueWord<W>,
     /// Where the walk of the datagram the socket keeps stopped.
     resume: Option<P>,
@@ -521,6 +545,10 @@ pub struct GroupStep<W: WordCell, P> {
     /// least a millisecond.
     #[cfg(feature = "transport-keepalive")]
     alive_due_ms: u64,
+    /// How many keepalives the group sends in a lease where its endpoint states it; `None` for
+    /// its preset's.
+    #[cfg(all(feature = "link-times", feature = "transport-keepalive"))]
+    keep_alives: Option<u32>,
 }
 
 impl<W: WordCell, P: Copy> GroupStep<W, P> {
@@ -548,7 +576,16 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
             lost_at_open,
             #[cfg(feature = "transport-keepalive")]
             alive_due_ms: 0,
+            #[cfg(all(feature = "link-times", feature = "transport-keepalive"))]
+            keep_alives: None,
         }
+    }
+
+    /// Have the group send `per_lease` keepalives in a lease from its first tick on, as its
+    /// endpoint states, or as its preset sends them for `None`: told before the first step.
+    #[cfg(all(feature = "link-times", feature = "transport-keepalive"))]
+    pub fn state_keep_alives(&mut self, per_lease: Option<u32>) {
+        self.keep_alives = per_lease;
     }
 
     /// Owe a JOIN at the next step, as one the group's holder asks between two beacons.
@@ -576,12 +613,11 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
 
     /// Whether a step at `now_ms` makes a send of its own, as [`Self::step`] decides it: its
     /// beacon a `join_interval_ms` after the last, or the end of its keep-alive tick. What a holder
-    /// that holds its send path for a step's own sends holds it for. A due re-armed by what can
-    /// only bring a lapse or a chain earlier (a member admitted or restating its lease, a chain
-    /// begun, a datagram kept) owes no send: a member's beacon read between two of the session's
-    /// owes the session's own nothing.
+    /// that holds its send path for a step's own sends holds it for. A due that came for a lapse, a
+    /// chain or a datagram kept owes no send: a member's beacon read between two of the session's
+    /// owes the session's own nothing. The due itself is not read: it is never held past these.
     pub fn owes_sends(&self, now_ms: u64) -> bool {
-        self.due.held().is_none_or(|due_ms| now_ms >= due_ms) && now_ms >= self.sends_due_ms()
+        now_ms >= self.sends_due_ms()
     }
 
     /// When the step's next send of its own is due: its beacon, or the end of its keep-alive tick.
@@ -619,7 +655,11 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         G: TableGrowth,
         W2: MemberRow,
     {
-        let Some(conf) = params.keep_alive() else {
+        #[cfg(feature = "link-times")]
+        let conf = params.keep_alive_of(self.keep_alives);
+        #[cfg(not(feature = "link-times"))]
+        let conf = params.keep_alive();
+        let Some(conf) = conf else {
             self.alive_due_ms = u64::MAX;
             return None;
         };
@@ -737,7 +777,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
             return Err(MulticastOutcome::IterationLimit);
         }
         // The held due came: the deadlines are read anew at this step, the word marked as read so
-        // a re-arm meanwhile is not lost to the hold. Before it nothing is read.
+        // a wait made meanwhile ends at no due already past. Before it nothing is read.
         let due_came = self.due.held().is_none_or(|due_ms| now >= due_ms);
         if due_came {
             self.due.begin_read();
@@ -837,9 +877,9 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
     }
 
     /// End the step `begun` began, its reads made, `read_to_bound` where they ended on their
-    /// bound: a lapse a member's admission brought earlier re-armed, and, at the due, the members'
-    /// leases and the chains judged, whatever the step read, departures told `events`, and what
-    /// is left held as the next due.
+    /// bound: at the due, the members' leases and the chains judged, whatever the step read,
+    /// departures told `events`; and the first of what is left, and of what the reads brought,
+    /// held as the next due.
     pub fn settle<L, H, Q, E, const MAX_PEERS: usize, G, W2>(
         &mut self,
         begun: Begun<'_>,
@@ -859,28 +899,22 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         // The reads' records let the lock go, and the step's end reads the table, the chains and the
         // due under it.
         let mut events = Held::of(events);
-        // A member admitted, or one that restated its lease, may lapse before the held due.
-        if table.exclusive(events.hold()).take_lapse_rearm() {
-            self.due.rearm();
-        }
         // The members' leases and the chains are judged at the due, whatever this step read, as a
         // link's lease is: a member heard since its lease was read lapses later, and the walk finds
-        // it so. What is left is held as the next due.
+        // it so.
         if begun.due_came {
-            let lapse_ms = chains.sweep(table, begun.now_ms, &mut events);
-            let sends_ms = self.sends_due_ms();
-            self.due.hold(sends_ms.min(lapse_ms));
+            chains.sweep(table, begun.now_ms, &mut events);
         }
-        // A datagram the socket keeps is read on at once, and a chain a member began before the
-        // held due may come first: either has the due read anew.
-        if self.resume.is_some()
-            || self
-                .due
-                .held()
-                .is_some_and(|due_ms| chains.due_ms() < due_ms)
-        {
-            self.due.rearm();
-        }
+        // What the reads brought, a member's lapse or a chain's deadline, may come before what was
+        // held, as may the first of those the walk left. A datagram the socket keeps is read on at
+        // once.
+        let due_ms = if self.resume.is_some() {
+            DUE_READ_ANEW
+        } else {
+            let lapse_ms = table.exclusive(events.hold()).first_lapse_ms();
+            self.sends_due_ms().min(lapse_ms).min(chains.due_ms())
+        };
+        self.due.state(due_ms);
     }
 
     /// One step of the session over `parts`' table and link, with its holder's parts and its
@@ -1292,100 +1326,6 @@ mod tests {
 
     fn at(port: u16) -> SocketAddr {
         SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), port)
-    }
-
-    /// Chains that answer the calls the step makes of them with what they were made with, and
-    /// count the ones that change them.
-    #[cfg(feature = "reassembly")]
-    struct Recording {
-        due_ms: u64,
-        let_go: u32,
-        bound: Option<usize>,
-    }
-
-    #[cfg(feature = "reassembly")]
-    impl Recording {
-        fn due_at(due_ms: u64) -> Self {
-            Self {
-                due_ms,
-                let_go: 0,
-                bound: None,
-            }
-        }
-    }
-
-    #[cfg(feature = "reassembly")]
-    impl<const MAX_PEERS: usize, G: TableGrowth, W: MemberRow> GroupChains<MAX_PEERS, G, W>
-        for Recording
-    {
-        type Resume = u8;
-
-        fn walk<E: EventSink + ?Sized, R: MulticastStatsRecorder + ?Sized>(
-            &mut self,
-            _table: &mut TableRef<'_, MAX_PEERS, G, W>,
-            _params: &MulticastParams,
-            _read: GroupRead<'_, u8>,
-            _events: &mut E,
-            _stats: &R,
-        ) -> Option<u8> {
-            None
-        }
-
-        fn sweep<F: EventSink + ?Sized>(
-            &mut self,
-            _table: &mut TableRef<'_, MAX_PEERS, G, W>,
-            _now_ms: u64,
-            _events: &mut Held<'_, F>,
-        ) -> u64 {
-            self.due_ms
-        }
-
-        fn due_ms(&self) -> u64 {
-            self.due_ms
-        }
-
-        fn let_go_every(&mut self) {
-            self.let_go += 1;
-        }
-
-        fn bound_messages(&mut self, max_bytes: usize) {
-            self.bound = Some(max_bytes);
-        }
-    }
-
-    /// The chains a session chose answer every call the step makes of them, and the kind it did
-    /// not choose is asked nothing. Turned red by an arm of `ChosenChains` that hands a call to
-    /// the other kind.
-    #[cfg(feature = "reassembly")]
-    #[test]
-    fn chosen_chains_hand_each_call_to_the_kind_the_session_chose() {
-        type Chosen<'c> = ChosenChains<'c, Recording, Recording>;
-        fn exercise(chains: &mut Chosen<'_>) -> u64 {
-            let due =
-                GroupChains::<4, crate::table_growth::FixedTable, core::cell::Cell<u64>>::due_ms(
-                    &*chains,
-                );
-            GroupChains::<4, crate::table_growth::FixedTable, core::cell::Cell<u64>>::let_go_every(
-                chains,
-            );
-            GroupChains::<4, crate::table_growth::FixedTable, core::cell::Cell<u64>>::bound_messages(
-                chains, 512,
-            );
-            due
-        }
-
-        let (mut router, mut own) = (Recording::due_at(7), Recording::due_at(u64::MAX));
-        assert_eq!(exercise(&mut ChosenChains::Router(&mut router)), 7);
-        assert_eq!((router.let_go, router.bound), (1, Some(512)));
-        assert_eq!(
-            (own.let_go, own.bound),
-            (0, None),
-            "the kind not chosen is asked nothing"
-        );
-
-        assert_eq!(exercise(&mut ChosenChains::Own(&mut own)), u64::MAX);
-        assert_eq!((own.let_go, own.bound), (1, Some(512)));
-        assert_eq!(router.let_go, 1, "the kind not chosen is asked nothing");
     }
 
     /// One body steps a group: the first step beacons, and at a later due a member that fell silent
@@ -1907,11 +1847,11 @@ mod tests {
 
         fn sweep<F: EventSink + ?Sized>(
             &mut self,
-            _table: &mut TableRef<'_, MAX_PEERS, G, W>,
-            _now_ms: u64,
-            _events: &mut Held<'_, F>,
-        ) -> u64 {
-            u64::MAX
+            table: &mut TableRef<'_, MAX_PEERS, G, W>,
+            now_ms: u64,
+            events: &mut Held<'_, F>,
+        ) {
+            NoChains.sweep(table, now_ms, events);
         }
 
         fn due_ms(&self) -> u64 {
@@ -1924,9 +1864,11 @@ mod tests {
     }
 
     /// A run ends inside a datagram the socket keeps, whose rest the next step reads, with no wait
-    /// for another, though the hand takes one. The CONTROL is the same run whose walks stop inside
-    /// nothing, which waits on past each. Turned red by a run that waits again past a datagram its
-    /// reads stopped inside (`StepReads::run` without its ask of `kept`).
+    /// for another, though the hand takes one, and that step is due at once, as no wait on the
+    /// socket sees the rest. The CONTROL is the same run whose walks stop inside nothing, which
+    /// waits on past each and holds its next due. Turned red by a run that waits again past a
+    /// datagram its reads stopped inside (`StepReads::run` without its ask of `kept`), or an end
+    /// that holds a due over a datagram kept (`GroupStep::settle`).
     #[cfg(feature = "session-unicast")]
     #[test]
     fn a_run_ends_inside_a_datagram_the_socket_keeps() {
@@ -1954,6 +1896,7 @@ mod tests {
             reads.settle(&mut reader.hand);
             assert_eq!(wire.waits.len(), waits, "stops inside: {stops}");
             assert_eq!(wire.inbound.len(), left, "kept for the next step: {stops}");
+            assert_eq!(step.held_due_ms().is_none(), stops, "due at once: {stops}");
         }
     }
 
@@ -2034,10 +1977,11 @@ mod tests {
     }
 
     /// A step owes a JOIN of its own at the first step, a beacon's interval after the last, and at
-    /// once after one is asked, and a member's JOIN read between two beacons, which re-arms the due
-    /// for the member's lease, owes none. The CONTROL is the due the member's JOIN left to be read
-    /// anew, and the beacon each step that owed one sent. Turned red by a JOIN owed wherever the
-    /// due is to be read anew (`GroupStep::owes_sends`).
+    /// once after one is asked, and a member's JOIN read between two beacons, which brings the due
+    /// down to the member's lapse where the build judges each member by its own, owes none. The
+    /// CONTROL is the due the member's JOIN left, and the beacon each step that owed one sent.
+    /// Turned red by a JOIN owed wherever the due came (`GroupStep::owes_sends`), by a member's
+    /// lapse not brought to the due, or by a due left to be read anew for it (`GroupStep::settle`).
     #[test]
     fn a_members_join_read_between_two_beacons_owes_no_beacon() {
         let interval_ms = params([0xAA, 0xBB, 0xCC, 0xDD]).join_interval_ms;
@@ -2052,18 +1996,26 @@ mod tests {
         assert_eq!(wire.sent.len(), 1, "CONTROL: the first beacon");
         assert!(!step.owes_sends(0), "none until its interval");
 
-        wire.inbound
-            .push_back((join_of([0x11, 0x22, 0x33, 0x44]), at(7447)));
+        let member = MulticastParams {
+            lease_ms: 400,
+            ..params([0x11, 0x22, 0x33, 0x44])
+        };
+        let join = encode_join(
+            &member,
+            &MulticastTxConduits::new(mask_from_res(member.seq_num_res)),
+        );
+        wire.inbound.push_back((join, at(7447)));
         assert!(step_at(&mut dispatcher, &mut wire, &mut step, 100, 1, &mut quiet).is_none());
         assert_eq!(dispatcher.active_peers(), 1, "the member admitted");
+        let due_ms = crate::policy::LeaseExpiry::of_the_build(501, interval_ms);
         assert_eq!(
             step.held_due_ms(),
-            None,
-            "CONTROL: the member's JOIN left the due to be read anew"
+            Some(due_ms),
+            "CONTROL: the member's lapse, or the beacon where the group judges together"
         );
         assert!(
-            !step.owes_sends(100),
-            "a member's JOIN owes the session's own beacon nothing"
+            !step.owes_sends(100) && !step.owes_sends(501),
+            "a member's JOIN and its lapse owe the session's own beacon nothing"
         );
         assert!(
             step.owes_sends(interval_ms),
@@ -2723,10 +2675,68 @@ mod tests {
             (1, 0),
             "the one JOIN"
         );
+        // Judged once a lease, the group's next judgment, its cap after the one made at 30 s, comes
+        // before the JOIN.
+        let due_ms = crate::policy::LeaseExpiry::of_the_build(mine.join_interval_ms, 35_000);
         assert_eq!(
             step.held_due_ms(),
-            Some(mine.join_interval_ms),
-            "the due is the next JOIN"
+            Some(due_ms),
+            "the due is the next JOIN, or the judgment before it, and no tick's end"
         );
+    }
+
+    /// A group whose endpoint states how many keepalives it sends in a lease sends that many in
+    /// one quiet lease, in either preset, the zenoh one, which sends none of its own, among them.
+    /// The CONTROL is each preset with nothing stated. Turned red by a step that reads the preset's
+    /// count alone (`GroupStep::alive_tick`).
+    #[cfg(all(feature = "link-times", feature = "transport-keepalive"))]
+    #[test]
+    fn a_group_sends_as_many_keepalives_in_a_lease_as_its_endpoint_states() {
+        let lease_ms = 3_000;
+        let pico = u32::try_from(
+            params([0xAA, 0xBB, 0xCC, 0xDD])
+                .limits
+                .pico_keepalives_per_lease(),
+        )
+        .expect("a count of a build");
+        for (join_rule, stated, sent) in [
+            (GroupJoinRule::Pico, Some(5), 5),
+            (GroupJoinRule::Zenoh, Some(5), 5),
+            (GroupJoinRule::Pico, None, pico),
+            (GroupJoinRule::Zenoh, None, 0),
+        ] {
+            let mine = MulticastParams {
+                lease_ms,
+                join_interval_ms: 60_000,
+                join_rule,
+                ..params([0xAA, 0xBB, 0xCC, 0xDD])
+            };
+            let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+            let mut wire = Wire::default();
+            let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
+                GroupStep::opened(&mut dispatcher, &mut wire, None);
+            step.state_keep_alives(stated);
+            let mut host = Alive::default();
+            // The first tick begins at the first step and the JOIN is its speech, so the quiet
+            // lease counted is the one after it.
+            for now_ms in (0..=2 * lease_ms).step_by(100) {
+                if now_ms == lease_ms + 100 {
+                    wire.sent.clear();
+                }
+                alive_at(
+                    &mine,
+                    &mut dispatcher,
+                    &mut wire,
+                    &mut step,
+                    &mut host,
+                    now_ms,
+                );
+            }
+            assert_eq!(
+                keep_alives(&wire),
+                sent as usize,
+                "{join_rule:?} {stated:?}"
+            );
+        }
     }
 }

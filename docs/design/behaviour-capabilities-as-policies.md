@@ -124,7 +124,7 @@ default of an existing policy settled (Q1).
 
 No zenoh-pico switch that defaults on is a behaviour capability today: the ones that change
 behaviour and default on (`Z_FEATURE_INTEREST`, `Z_FEATURE_AUTO_RECONNECT`,
-`Z_FEATURE_TCP_NODELAY`, `Z_FEATURE_RX_CACHE`, `Z_FEATURE_SESSION_CHECK`, `Z_FEATURE_BATCHING`,
+`Z_FEATURE_TCP_NODELAY`, `Z_FEATURE_SESSION_CHECK`, `Z_FEATURE_BATCHING`,
 `Z_FEATURE_MATCHING`) are `class = "always"` rows (deploy/wz-config.toml 2544 to 2715): wz has them
 in every build. The rule for one that becomes a capability is in 4.2.
 

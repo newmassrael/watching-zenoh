@@ -641,53 +641,6 @@ impl<T: TransportFaces> TransportState<T> {
         faces.face(0)
     }
 
-    /// The face of the least id past `after` (any, for none) whose link is up, when `remote`:
-    /// how a get walks the faces it asks one at a time, taking the session's lock for each and
-    /// keeping no list of them. A face that comes up during the walk with a greater id is asked
-    /// too, and one that goes is not.
-    #[cfg(feature = "query")]
-    pub fn next_up_face(
-        &self,
-        rows: &FaceRowsOf<T>,
-        remote: bool,
-        after: Option<FaceId>,
-    ) -> Option<FaceId> {
-        if !remote {
-            return None;
-        }
-        rows.placed()
-            .filter(|(_, place)| place.face.up(place.row).is_some())
-            .filter_map(|(_, place)| place.face.id(place.row))
-            .filter(|id| match after {
-                Some(after) => *id > after,
-                None => true,
-            })
-            .min()
-    }
-
-    /// The group of the least id past `after` (any, for none) the session asks queries of
-    /// (`GroupDeclarations::asks_queries`), when `remote`: how a get walks its groups as it walks
-    /// its faces ([`Self::next_up_face`]).
-    #[cfg(all(feature = "query", feature = "group"))]
-    pub fn next_group_to_ask<'g>(
-        groups: impl IntoIterator<Item = &'g GroupOf<T>>,
-        remote: bool,
-        after: Option<FaceId>,
-    ) -> Option<FaceId> {
-        if !remote {
-            return None;
-        }
-        groups
-            .into_iter()
-            .filter(|group| group.asks_queries())
-            .map(GroupRecord::id)
-            .filter(|id| match after {
-                Some(after) => *id > after,
-                None => true,
-            })
-            .min()
-    }
-
     /// The sink an answer to a query that came in on a group under `generation` goes through,
     /// while the group's session runs. A query that came in on a link is answered over that link,
     /// which the session finds by its own record of the face.
@@ -861,17 +814,18 @@ impl<T: TransportFaces> TransportState<T> {
         }
     }
 
-    /// The bound, in milliseconds, the dial of a link to `endpoint`, as the config writes it, and
-    /// its handshake, or the handshake of a link taken on it, are given where its statement states
-    /// one apart from the session's (`link-settings`), the statement of `node`, the node it is
-    /// dialled for, read inside it; `None` for the session's.
+    /// What the life of a link dialled to `endpoint` or taken on it, as the config writes it, reads
+    /// of its statement (`link-settings`), the statement of `node`, the node it is dialled for,
+    /// read inside it.
     #[cfg(feature = "link-settings")]
-    pub fn handshake_bound_ms(
+    pub fn life_times(
         &self,
         endpoint: &str,
         node: Option<&crate::faces::NodeZid>,
-    ) -> Option<u64> {
-        self.link_settings_for(endpoint, node)?.handshake_ms
+    ) -> wz_session_core::link_settings::LifeTimes {
+        self.link_settings_for(endpoint, node)
+            .map(|stated| stated.life_times())
+            .unwrap_or_default()
     }
 
     /// The stack the link to `endpoint`, as the config writes it, rides: its statement's, or the
@@ -1193,22 +1147,39 @@ impl<T: TransportFaces> TransportState<T> {
         #[cfg(feature = "link-settings")]
         let stated = self.link_settings_of(endpoint, node.as_ref());
         // A handshake bound stated for the endpoint holds the link's handshake to it in either
-        // role, as the life of its face holds its dial and its handshake to it.
+        // role, as the life of its face holds its dial and its handshake to it, and a bound of one
+        // of its exchanges ends it there.
         #[cfg(feature = "link-settings")]
-        let timeouts = match stated.and_then(|stated| stated.handshake_ms) {
-            Some(ms) => SessionTimeouts {
-                opening_ms: ms,
-                accepting_inactivity_ms: ms,
+        let timeouts = match stated {
+            Some(stated) => SessionTimeouts {
+                opening_ms: stated.handshake(timeouts.opening_ms),
+                accepting_inactivity_ms: stated.handshake(timeouts.accepting_inactivity_ms),
+                #[cfg(feature = "link-times")]
+                phases: wz_session_core::session_timeouts::PhaseBounds {
+                    init_ms: stated.init_phase_ms,
+                    open_ms: stated.open_phase_ms,
+                },
                 ..timeouts
             },
             None => timeouts,
         };
+        #[cfg(feature = "link-times")]
+        let send_wait_us =
+            stated.and_then(|stated| stated.send_wait_us(stated.lease(params.lease_ms)));
         #[cfg(feature = "link-settings")]
         let params = match stated {
             Some(stated) => SessionInitParams {
                 seq_num_res: stated.width(params.seq_num_res),
                 batch_size: stated.batch(params.batch_size),
                 lease_ms: stated.lease(params.lease_ms),
+                // What a wait made inside the link's own send reads; one made apart from the
+                // link reads the actions' (`SessionLinkActions::stated_send_wait_us`).
+                #[cfg(feature = "link-times")]
+                tx_queue: wz_session_core::session_init_params::TxQueueConf {
+                    wait_before_close_us: send_wait_us
+                        .unwrap_or(params.tx_queue.wait_before_close_us),
+                    ..params.tx_queue
+                },
                 keep_alive: wz_session_core::session_init_params::KeepAliveConf {
                     per_lease: stated.keep_alive.unwrap_or(params.keep_alive.per_lease),
                     ..params.keep_alive
@@ -1241,6 +1212,10 @@ impl<T: TransportFaces> TransportState<T> {
             if let Some(crossing) = stated.crossing {
                 actions.state_crossing(crossing);
             }
+        }
+        #[cfg(feature = "link-times")]
+        if let Some(wait_us) = send_wait_us {
+            actions.state_send_wait(wait_us);
         }
         if let Some(node) = node {
             actions.expect_peer_zid(node);

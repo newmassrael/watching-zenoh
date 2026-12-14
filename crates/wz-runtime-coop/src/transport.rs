@@ -172,11 +172,6 @@ pub trait GroupRecord {
         true
     }
 
-    /// Whether the session asks queries of the group.
-    fn asks_queries(&self) -> bool {
-        false
-    }
-
     /// Where an answer to a query that came in on the group under `generation` goes, while its
     /// session runs: `None` for a query that came in elsewhere.
     fn answer_sink(&self, generation: u64) -> Option<&dyn ResponseSink> {
@@ -263,8 +258,8 @@ mod tests {
         );
     }
 
-    /// A group that asks and answers no query and reports no link reads as one that holds
-    /// nothing of them: no query is asked of it and no answer goes to it.
+    /// A group that answers no query and reports no link reads as one that holds nothing of them:
+    /// no answer goes to it.
     #[test]
     fn a_group_that_states_none_of_its_readings_holds_nothing() {
         struct Bare;
@@ -290,7 +285,6 @@ mod tests {
             fn stop(&self) {}
         }
         let group = Bare;
-        assert!(!group.asks_queries());
         assert!(group.answer_sink(3).is_none());
         assert_eq!(group.id(), 7);
     }

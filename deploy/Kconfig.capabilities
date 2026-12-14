@@ -538,6 +538,7 @@ config WZ_CAP_PUBLICATION_TARGETS
 	bool "publication-targets"
 	default n
 	select WZ_CAP_PUBLICATION_OPTIONS
+	select WZ_CAP_READER_NEVER_WAITS
 	help
 	  One write to a set of nodes, sent to all of them or to none, the session's own subscribers among them where the set names its own node (the targets and target_count members of the options of zext_put, zext_delete, zext_publisher_put and zext_publisher_delete, wz-own doors).
 	  Exported by: pico.
@@ -549,6 +550,14 @@ config WZ_CAP_PUBLICATION_FALLBACK
 	select WZ_CAP_LINK_REPORT
 	help
 	  A write to one node that no link reaches sent to the one multicast group holding it, and what became of each send of a write, link by link (the fallback and link_report members of the options of zext_put, zext_delete, zext_publisher_put and zext_publisher_delete, wz-own doors).
+	  Exported by: pico.
+
+config WZ_CAP_PUBLICATION_REACHED_TARGETS
+	bool "publication-reached-targets"
+	default n
+	select WZ_CAP_PUBLICATION_FALLBACK
+	help
+	  One write to each node of a list that a link reaches, the others passed over, and whether some of its links alone took it (the targets_mode member of the options of zext_put, zext_delete, zext_publisher_put and zext_publisher_delete, wz-own doors).
 	  Exported by: pico.
 
 config WZ_CAP_PUBLISHER_SETTINGS
@@ -818,6 +827,7 @@ config WZ_CAP_APP_TRANSPORT
 	bool "app-transport"
 	default n
 	select WZ_CAP_UNSTABLE_API
+	select WZ_CAP_READER_NEVER_WAITS
 	help
 	  A transport the program supplies in place of the system's sockets: the session calls the program's open, send and close, and the program hands in what its stack received and what happened to each link (zext_transport_*, zext_config_set_transport, wz_capi_c_transport_* and wz_capi_c_config_transport, wz-own doors).
 	  Exported by: pico, c.
@@ -921,6 +931,14 @@ config WZ_CAP_LINK_SETTINGS
 	select WZ_CAP_UNSTABLE_API
 	help
 	  What one link is opened with apart from the session's: the width of the sequence numbers it offers, its first sequence number, the stack that carries it (the program's transport or the system's sockets), its batch, lease and keep-alive, how long its handshake may take, what is made of a link that crossed it, and of a group its beacon interval and member cap, stated whole for its endpoint (zext_config_set_link_settings and zext_link_settings_default, wz-own doors), for every link to one node by its zid (zext_config_set_node_settings), and for a named path of endpoints read as the layer between the session's and each endpoint's (zext_config_set_path); and the buffers of a tcp/ or tls/ link's socket, stated on its endpoint as zenoh states them (so_sndbuf, so_rcvbuf).
+	  Exported by: pico.
+
+config WZ_CAP_LINK_TIMES
+	bool "link-times"
+	default n
+	select WZ_CAP_LINK_SETTINGS
+	help
+	  The times one link is opened with apart from the session's, members of the statement of zext_config_set_link_settings, zext_config_set_node_settings and zext_config_set_path: how long a message that may not be dropped waits for room on it, the waits between two tries of its endpoint, how long each of its handshake's two exchanges may take, how long z_open waits for its first link (0 for not at all, the session dialling on behind it), and how many keep-alives a group sends in a lease. A build without it refuses a statement that names one.
 	  Exported by: pico.
 
 config WZ_CAP_LINK_TASKS
@@ -1151,6 +1169,7 @@ config WZ_CAP_INTEREST_ANSWER
 	default n
 	select WZ_CAP_PEER
 	select WZ_CAP_INTEREST_FUTURE
+	select WZ_CAP_READER_NEVER_WAITS
 	help
 	  The answering end of a peer's Interest on a unicast face: the session's declarations the Interest reaches and its DeclareFinal, and for a future Interest the ones declared later, kept current (wz-own). Off, a peer's Interest on a unicast face is not answered, as zenoh-pico's unicast session does, and a new peer is told the session's declarations once, ended by the DeclareFinal of interest 0.
 	  Exported by: pico, c.
@@ -1189,7 +1208,7 @@ config WZ_CAP_MULTICAST_LOCATOR_KEYS
 	bool "multicast-locator-keys"
 	default n
 	help
-	  A group endpoint's #ttl=, #bind= and #dscp=: the hop limit, the local address of the send socket and the traffic class of what a member sends (wz-own). Off, each is refused by name when the group's endpoint is read, as zenoh-pico's multicast link reads iface and join alone.
+	  A group endpoint's #ttl=, #bind= and #dscp=: the hop limit, the local address of the send socket and the traffic class of what a member sends; and an #iface= that is an address the interface holds, for a group and for a scout (wz-own). Off, each of the three is refused by name when the group's endpoint is read, as zenoh-pico's multicast link reads iface and join alone, and iface is an interface's name.
 	  Exported by: pico.
 
 config WZ_CAP_QUERY_REPLIES_WITH_FINAL
@@ -1287,8 +1306,16 @@ config WZ_CAP_FACE_SEND_PLACES
 	bool "face-send-places"
 	default n
 	select WZ_CAP_PEER
+	select WZ_CAP_READER_NEVER_WAITS
 	help
 	  Each face its own send place: a put to one peer does not wait behind a send to another, a droppable one passes over a peer another send holds, and a declaration holds every peer's place before the session's (wz-own). Off, every face shares one send place, the session's lock, as zenoh-pico sends to every peer under one transmit lock: a put is one leg that writes each peer in turn, and a declaration runs under that lock alone; the multi-threaded library takes one send lock of the session's before that lock, as zenoh-pico's transmit lock, and its read task reads each link without either.
+	  Exported by: pico.
+
+config WZ_CAP_READER_NEVER_WAITS
+	bool "reader-never-waits"
+	default n
+	help
+	  The session's read waits for no link's room: an answer it makes to a query whose link has none is held, the Requests read after it are kept, what a link is owed of the declarations is written once it has room, and a message that waits for one link holds no other sender (wz-own). Off, as zenoh-pico sends, every send ends in the call that makes it: a message that may not be dropped waits there for its link's room, up to the session's wait before close, the read task's answers among them, and the links whose wait is spent are closed; the library links none of the held answers', the kept Requests' or the owed declarations' bodies.
 	  Exported by: pico.
 
 config WZ_CAP_WINDOW_JOINS

@@ -489,26 +489,6 @@ fn a_get_of_one_peer_holds_the_session_once_for_its_links() {
     });
 }
 
-/// A get's walk of the faces finds the link of the face it chose at the place it found the face in,
-/// and finds none there under an id that place does not hold, so a face that left its place
-/// between the choice and the send is asked nothing. The CONTROL is the get's one leg and its end.
-/// Turned red by a read of the place that does not compare the face's id (`FaceWires::up_wire`).
-#[test]
-fn a_gets_walk_finds_a_faces_link_at_its_place_under_its_id_alone() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let (_router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
-        assert_eq!(
-            engine.up_wires_by_place(),
-            vec![(true, false)],
-            "the router's face: its link under its id, none under another"
-        );
-        let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None);
-        assert_eq!(issued, Ok(1), "CONTROL: one leg, the link's peer");
-        sim.reads_until(&engine, "CONTROL: the get to end", || ended(&leg));
-    });
-}
-
 /// A get its Final ends is handed out in one take of the session where it held nothing back, and in
 /// two where it held its reply to its end: the hold that retires it finds that no other get is
 /// ended, and the walk ends there. The CONTROL is each get's end. Turned red by a walk of the ended
@@ -1089,7 +1069,7 @@ fn a_get_cancelled_before_its_answer_is_handed_nothing_after_the_cancel() {
 /// One token cancels each get registered on it, each link naming its own get's row, and no get of
 /// another token: two gets under one token both end with its cancel, and a third under another
 /// token stands until that token's. The CONTROL is the third get, open after the first cancel.
-/// Turned red by a link that names a row other than its own get's (`Session::hold_leg`),
+/// Turned red by a link that names a row other than its own get's (`Session::begin_issue`),
 /// which leaves one of the token's gets open or ends the other token's.
 #[test]
 fn a_token_ends_each_get_its_fans_name_and_no_other() {
@@ -1123,7 +1103,7 @@ fn a_token_ends_each_get_its_fans_name_and_no_other() {
 /// One token reaches the gets of two sessions, each link naming its get by its own session: the
 /// cancel ends both gets, which lie in the same row of their sessions' tables. The CONTROL is a
 /// get of the second session under no token, open after the cancel. Turned red by a link that
-/// names a session other than the one its get was asked of (`Session::hold_leg`), which leaves
+/// names a session other than the one its get was asked of (`Session::begin_issue`), which leaves
 /// one of the two gets open.
 #[test]
 fn a_token_over_two_sessions_ends_the_get_of_each() {
@@ -1818,22 +1798,14 @@ fn a_get_whose_request_went_out_on_no_link_is_refused_with_why() {
         unsent_refusal(Some(SendWireError::ExceedsReassemblyCap)),
         Refusal::ExceedsCapacity
     );
+    assert_eq!(get_outcome(0, Some(unavailable)), Err(Refusal::Unavailable));
     assert_eq!(
-        get_outcome(0, 0, Some(unavailable)),
-        Err(Refusal::Unavailable)
-    );
-    assert_eq!(
-        get_outcome(0, 1, Some(unavailable)),
-        Err(Refusal::TableFull),
-        "a leg no table held is refused first"
-    );
-    assert_eq!(
-        get_outcome(1, 0, Some(unavailable)),
+        get_outcome(1, Some(unavailable)),
         Ok(1),
         "CONTROL: a leg that went out"
     );
     assert_eq!(
-        get_outcome(0, 0, None),
+        get_outcome(0, None),
         Ok(0),
         "CONTROL: a get that asked nobody"
     );
@@ -2392,7 +2364,7 @@ fn a_get_is_told_how_it_ended_before_its_callback_is_dropped() {
 /// refused is told it was refused, its refusal being the call's answer. The CONTROLs are the get
 /// that asked nobody, answered `Ok(0)`, and the refused get's callback, dropped in the call all
 /// the same. Turned red by the issue dropping a callback its cancelled token never let stand
-/// without noting it (`Session::hold_leg`), by a get that reached nobody let go of with no
+/// without noting it (`Session::begin_issue`), by a get that reached nobody let go of with no
 /// end noted (`Session::ask_legs`), or by a refusal told as an end the get never had.
 #[test]
 fn a_get_cancelled_before_it_is_asked_is_told_so_and_a_refused_one_refused() {

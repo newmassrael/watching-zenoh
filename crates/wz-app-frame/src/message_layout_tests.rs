@@ -6,7 +6,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::e2e_profile::{read_json, DocError, Pointer};
-use crate::message_layout::{read, write, written_max, Layout, MessageLayout, Unread, Values};
+use crate::message_layout::{self, write, written_max, Layout, MessageLayout, Unread, Values};
 
 fn layout(text: &str) -> Result<MessageLayout, DocError> {
     let root = read_json(text).expect("JSON");
@@ -37,6 +37,13 @@ fn numbered() -> MessageLayout {
             {"name":"stamp","number":18,"wire":"fixed64"}]}"#,
     )
     .expect("a layout")
+}
+
+/// The values of `payload` by `layout`, and what follows them.
+fn read<'p>(layout: Layout<'_>, payload: &'p [u8]) -> Result<(Values, &'p [u8]), Unread> {
+    let mut values = Values::default();
+    let body = message_layout::read(layout, payload, &mut values)?;
+    Ok((values, body))
 }
 
 fn value(layout: &MessageLayout, values: &Values, name: &str) -> u64 {
@@ -178,7 +185,7 @@ fn what_was_written_is_read_back_and_a_header_read_is_written_as_it_was() {
     for layout in [record(), numbered()] {
         for _ in 0..500 {
             let mut given = Values::default();
-            for (_, cell) in layout.names() {
+            for cell in layout.cells().values() {
                 if !layout.is_fixed(*cell) {
                     // Small values as often as large, so a varint of every length is written.
                     let value = next() >> (next() % 64);
@@ -188,7 +195,7 @@ fn what_was_written_is_read_back_and_a_header_read_is_written_as_it_was() {
             let bytes = written(layout.table(), &given);
             let (read_back, body) = read(layout.table(), &bytes).expect("what was written");
             assert!(body.is_empty());
-            for (name, cell) in layout.names() {
+            for (name, cell) in layout.cells().iter() {
                 if !layout.is_fixed(*cell) {
                     assert_eq!(read_back.get(*cell), given.get(*cell), "{name}");
                 }

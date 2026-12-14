@@ -1520,6 +1520,14 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
                 lease_ms: stated.lease(params.lease_ms),
                 join_interval_ms: stated.join_interval_ms.unwrap_or(params.join_interval_ms),
                 max_sessions: stated.max_members.or(params.max_sessions),
+                #[cfg(feature = "link-times")]
+                tx_queue: wz_session_core::session_init_params::TxQueueConf {
+                    // A group's link is ended by no lease of its own, which bounds no wait.
+                    wait_before_close_us: stated
+                        .send_wait_us(u64::MAX)
+                        .unwrap_or(params.tx_queue.wait_before_close_us),
+                    ..params.tx_queue
+                },
                 ..params
             },
             None => params,
@@ -1652,6 +1660,8 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             shared,
             #[cfg(feature = "transport-stats")]
             InRow(stats.0),
+            #[cfg(feature = "link-times")]
+            stated.and_then(|stated| stated.group_keep_alive),
         );
         let counts = tx.part(Stage::<L, C>::counts);
         let join = GroupJoinPart {
@@ -1931,7 +1941,7 @@ impl<
     /// Whether a Final left in its query's row is still this join's to send:
     /// its query came in under this join's generation, and the join's session has not ended
     /// (`Self::answers_as`).
-    #[cfg(feature = "queryable")]
+    #[cfg(wz_owes_answers)]
     pub(super) fn answers_unsent(
         &self,
         unsent: &wz_session_core::query_plane::UnsentFinal,
@@ -2763,7 +2773,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// group or refused by its codec, which an offer again would refuse the same. One the socket
     /// had no room for stays in that row, as a link's Final its link had no room for does
     /// (`Session::send_answers_owed`), and is counted nowhere.
-    #[cfg(feature = "queryable")]
+    #[cfg(wz_owes_answers)]
     pub(super) fn offer_final(
         &self,
         rid: wz_session_core::wire_id::RequestId,
@@ -2784,13 +2794,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     }
 
     /// Let the group's link go, the send half of its transport, which the row's send place owns,
-    /// its holder the caller: what the driver is handed after it is lost with the link. A link let
-    /// go of already stays so.
+    /// its holder the caller: what the driver is handed after it is lost with the link. One the
+    /// group's session never opened goes as well: its transport holds the stack's link from the
+    /// join on, opened or not. A link let go of already stays so.
     // Out of line: each loss and leave of a group inlined the let go of its link.
     #[inline(never)]
     pub(super) fn close_link(&self) {
         if let Some(mut link) = self.link {
-            link.let_go();
+            link.close();
         }
     }
 
@@ -2852,7 +2863,7 @@ pub(super) trait GroupPush {
 
     /// Offer the Final of the query `rid`, of `qos`, at once: whether it left its query's row
     /// (`GroupTx::offer_final`).
-    #[cfg(feature = "queryable")]
+    #[cfg(wz_owes_answers)]
     fn final_taken(
         &self,
         rid: wz_session_core::wire_id::RequestId,
@@ -2904,7 +2915,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         ));
     }
 
-    #[cfg(feature = "queryable")]
+    #[cfg(wz_owes_answers)]
     fn final_taken(
         &self,
         rid: wz_session_core::wire_id::RequestId,
@@ -3104,6 +3115,10 @@ struct GroupRun<T> {
     /// the messages of the members of a session before it, whose rows are this one's members'
     /// again.
     fresh: bool,
+    /// How many keepalives the group sends in a lease where its endpoint states it
+    /// (`link-times`), told the session's step as it is opened.
+    #[cfg(feature = "link-times")]
+    keep_alives: Option<u32>,
 }
 
 /// The state the session core's one step body keeps for a group's session between its steps.
@@ -3288,6 +3303,7 @@ impl<T> Vacant<'_, T> {
         transport: T,
         shared: JoinShared,
         #[cfg(feature = "transport-stats")] stats: InRow<RunStats>,
+        #[cfg(feature = "link-times")] keep_alives: Option<u32>,
     ) {
         let Self(place) = self;
         place.table = Some(table);
@@ -3299,6 +3315,8 @@ impl<T> Vacant<'_, T> {
             stats,
             step: None,
             fresh: true,
+            #[cfg(feature = "link-times")]
+            keep_alives,
         });
     }
 }
@@ -3398,11 +3416,15 @@ impl<T: GroupTransport> GroupPlace<T> {
         // SAFETY: as above, under the session's lock, and nothing is handed out while the session is
         // opened.
         let dispatcher = prepared.exclusive(unsafe { Hold::assume() });
-        run.step = Some(SessionStep::opened(
+        let step = run.step.insert(SessionStep::opened(
             dispatcher,
             &mut StepLink(&mut run.transport),
             due,
         ));
+        #[cfg(feature = "link-times")]
+        step.state_keep_alives(run.keep_alives);
+        #[cfg(not(feature = "link-times"))]
+        let _ = step;
     }
 
     /// One step of the session the place holds, its members' chains staged in `chains`, the
@@ -4088,7 +4110,8 @@ impl<
     /// send part, so what the transport holds of the stack's goes back before the group is joined
     /// again, and the place stays for that join. Nothing where the slot holds no join unopened.
     pub(super) fn give_up(&mut self) {
-        if self.pending.take().is_some() {
+        if let Some(pending) = self.pending.take() {
+            pending.send.close_link();
             self.place_mut().leave();
         }
     }
@@ -4289,11 +4312,6 @@ impl<
 
     fn joined(&self) -> bool {
         GroupFace::joined(self)
-    }
-
-    #[cfg(feature = "query")]
-    fn asks_queries(&self) -> bool {
-        self.declarations().asks_queries()
     }
 }
 
@@ -5383,6 +5401,8 @@ mod place_tests {
                 shared,
                 #[cfg(feature = "transport-stats")]
                 stats,
+                #[cfg(feature = "link-times")]
+                None,
             );
         place.open(due);
     }
@@ -5942,6 +5962,8 @@ mod place_tests {
                 cells,
                 #[cfg(feature = "transport-stats")]
                 stats,
+                #[cfg(feature = "link-times")]
+                None,
             );
         assert!(!place.holds(), "a join not opened yet holds no session");
         assert!(
@@ -6318,12 +6340,12 @@ mod place_tests {
         );
     }
 
-    /// A chain a member began between two steps is in the session's due: one that comes before
-    /// the held due (here the next beacon, one interval away) has the due read anew, and the next
-    /// step holds the first of the beacon and the Router's first chain deadline, while nothing of
-    /// the members is read before the held due comes. The CONTROL is the due before the chain:
-    /// the beacon's. Turned red by a due that leaves the chains to a sweep on a tick of its own,
-    /// or that reads only the beacon (`GroupPlace::step`).
+    /// A chain a member began is in the session's due from the step that ends after it: one that
+    /// comes before the held due (here the next beacon, one interval away) brings the due down to
+    /// its deadline, with no step made only to read it, while nothing of the members is read
+    /// before the held due comes. The CONTROL is the due before the chain: the beacon's. Turned
+    /// red by a due that leaves the chains to a sweep on a tick of its own, that reads only the
+    /// beacon, or that is left to be read anew (`GroupPlace::step`).
     #[test]
     fn a_chain_begun_between_two_steps_is_in_the_sessions_due() {
         let shell = Shell::new();
@@ -6337,14 +6359,6 @@ mod place_tests {
         let chain_ms = shell.router.borrow().due_ms();
         assert_ne!(chain_ms, u64::MAX, "CONTROL: a chain begun has a deadline");
         assert!(shell.step(&mut place).is_none());
-        if chain_ms < 1_000 {
-            assert_eq!(
-                held_due(&place),
-                None,
-                "a chain first has the due read anew"
-            );
-            assert!(shell.step(&mut place).is_none());
-        }
         assert_eq!(
             held_due(&place),
             Some(chain_ms.min(1_000)),

@@ -193,6 +193,11 @@
       "locked": true,
       "debt": null
     },
+    "group-publisher-put": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
     "group-receive": {
       "allocs_per_round": 0,
       "locked": true,
@@ -383,7 +388,17 @@
       "locked": true,
       "debt": null
     },
+    "publication-fallback": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
     "publication-options": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "publication-reached-targets": {
       "allocs_per_round": 0,
       "locked": true,
       "debt": null
@@ -434,6 +449,11 @@
       "debt": null
     },
     "put-timestamped": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "put-window": {
       "allocs_per_round": 0,
       "locked": true,
       "debt": null
@@ -524,6 +544,16 @@
       "debt": null
     },
     "subscriber-receive-composed": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "subscriber-receive-declared": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "subscriber-receive-publisher": {
       "allocs_per_round": 0,
       "locked": true,
       "debt": null
@@ -733,6 +763,11 @@
         "entity-link-table"
       ]
     },
+    "entropy-source": {
+      "families": [
+        "behaviours-link-redial"
+      ]
+    },
     "event-ring": {
       "families": [
         "event-ring"
@@ -743,6 +778,14 @@
         "behaviours-receive",
         "behaviours-reply",
         "behaviours-subscriber-declare"
+      ]
+    },
+    "face-send-places": {
+      "families": [
+        "put-small",
+        "put-batch",
+        "get",
+        "group-publisher-put"
       ]
     },
     "get-options": {
@@ -953,12 +996,27 @@
         "placed-channels"
       ]
     },
+    "prepared-group-puts": {
+      "families": [
+        "group-publisher-put"
+      ]
+    },
     "proto-text": {
       "reason": "a payload schema and an instance keyer are made from proto text with no session (crates/wz-capi-pico/src/message_payload.rs:481 and crates/wz-capi-pico/src/instance_key.rs:471); what a session does with one goes through the message-payload and instance-key doors, which their own rows hold"
+    },
+    "publication-fallback": {
+      "families": [
+        "publication-fallback"
+      ]
     },
     "publication-options": {
       "families": [
         "publication-options"
+      ]
+    },
+    "publication-reached-targets": {
+      "families": [
+        "publication-reached-targets"
       ]
     },
     "publication-targets": {
@@ -979,6 +1037,11 @@
     "publisher-settings": {
       "families": [
         "publisher-settings"
+      ]
+    },
+    "push-runs": {
+      "families": [
+        "subscriber-receive-publisher"
       ]
     },
     "query": {
@@ -1028,6 +1091,11 @@
     "resource-snapshot": {
       "families": [
         "resource-snapshot"
+      ]
+    },
+    "rx-key-plans": {
+      "families": [
+        "subscriber-receive-declared"
       ]
     },
     "scout": {
@@ -1089,6 +1157,9 @@
       "families": [
         "switch-doors"
       ]
+    },
+    "thread-names": {
+      "reason": "a thread's name is the role's 16 bytes with its number written in, made on the stack of the thread as it starts (crates/wz-host-sync/src/lib.rs:970 and :1077) and handed to the system's own call (crates/wz-host-sync/src/unix.rs:499); the number is a count the role keeps"
     },
     "time-base": {
       "families": [
@@ -1153,6 +1224,11 @@
         "querier-declare",
         "querier-get",
         "matching-listener"
+      ]
+    },
+    "window-joins": {
+      "families": [
+        "put-window"
       ]
     }
   }

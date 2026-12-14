@@ -194,8 +194,7 @@ ruling (coordinator, 2026-11-29): remove the exclusive borrow from the hand-out.
    Close and each lapsed member (`sweep_one`, one member a call) are let go of and only then
    handed; a departed member's declarations are taken out (`take_departed`,
    `take_member_retractions`) and only then their retractions handed; the session's start, stop
-   and loss (`create`, `stop`, `notify_link_lost`) and the lease re-arm (`take_lapse_rearm`)
-   are made where nothing is being handed.
+   and loss (`create`, `stop`, `notify_link_lost`) are made where nothing is being handed.
 4. **Readers read under the session's lock.** `TablePlace::read` answers a shared reference;
    the face reads through it only under the session's lock and lets it go before the lock
    (`GroupFace::table`: `member_count`, `member_zid_from`, `member_snapshots`, `member_rows`,

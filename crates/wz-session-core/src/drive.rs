@@ -17,6 +17,9 @@
 
 use wz_runtime_core::TimeSource;
 
+#[cfg(feature = "codec-frame")]
+use crate::unicast_rx::RxReassembly;
+
 use crate::driver_loop::DriverLoopOutcome;
 use crate::lease::LeaseCheckOutcome;
 #[cfg(all(feature = "transport-keepalive", feature = "link-wire-reports"))]
@@ -212,8 +215,9 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     // session (the batch size only under the pico rule the ABI
     // states, `WiderInitAckBatch::Refuse`; zenoh adopts the
     // smaller batch) — `framing.error` drives Closing with
-    // `CloseReason::Invalid` (wire Close(INVALID)) and the
-    // typed outcome surfaces the reason to the open loop.
+    // `CloseReason::Invalid`, which `establishment-failure` says
+    // whether the peer reads, and the typed outcome surfaces the
+    // reason to the open loop.
     // Unlike the silent-drop admissions below, the reject must
     // advance the FSM: hanging until the handshake timeout
     // would mislabel a non-conforming peer as a silent one.
@@ -895,44 +899,12 @@ fn awaited_in(
     }
 }
 
-/// The two gates a decoded `Frame` passes before its payload is read, in the
-/// order the copying path has always run them: `Some` is the outcome of a frame
-/// that did not pass. Of one that passes, `follows` is set to whether the SN gate found it the
-/// next on its channel, one past the last `Frame` or `Fragment` it admitted there or the first
-/// it saw, rather than past a gap: zenoh-pico's `consecutive`, which a fragment is read under.
-///
-/// - R311y215 / R2927 — a non-DEFAULT priority on a session that negotiated no
-///   QoS is link-fatal (see [`crate::link::LostCause::UnknownPriority`]).
-/// - R311ke / R311y215 — the per-(priority, reliable) conduit SN gate (pico
-///   `_z_sn_precedes`): a stale, duplicate or reordered frame is dropped, and a forward jump on
-///   the reliable channel ends the link when the `reliable-gap-reconnect` policy says so
-///   (`refuse_by_sn`).
-///
-/// A link that ends is the engine's `LinkLost`, handed back in `to_engine` for the caller to give
-/// the engine once the frame that judged the message is gone (see [`control_unit`]).
-#[cfg(feature = "codec-frame")]
-fn refuse_frame<R: SessionRuntime, T: TimeSource>(
-    actions: &SessionLinkActions<R, T>,
-    to_engine: &mut Option<crate::session_fsm_unicast::SessionFsmUnicastEvent>,
-    follows: &mut bool,
-    head: crate::peer_rx::RxHead,
-) -> Option<DriverLoopOutcome> {
-    use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
-    if !actions.negotiated_qos() && head.priority != crate::qos::Priority::DEFAULT {
-        *to_engine = Some(E::LinkLost);
-        return Some(DriverLoopOutcome::LinkLost(
-            crate::link::LostCause::UnknownPriority,
-        ));
-    }
-    refuse_by_sn(actions, to_engine, follows, head)
-}
-
 /// What [`admit_head_in_place`] made of the head of a `Frame` or a `Fragment`.
 #[cfg(feature = "codec-frame")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HeadAdmission {
-    /// The head passed both gates of [`refuse_frame`]: its payload is read. `follows` is whether
-    /// the SN gate found it the next on its channel.
+    /// The head passed both gates of [`admit_head_in_place`]: its payload is read. `follows` is
+    /// whether the SN gate found it the next on its channel.
     Admitted { follows: bool },
     /// The SN gate dropped it: what follows its payload in the batch is read on.
     Dropped,
@@ -940,8 +912,8 @@ enum HeadAdmission {
     Ended,
 }
 
-/// What the gates of [`refuse_frame`] read off the head of a `Frame` or a `Fragment` read where
-/// it lies, and when its datagram was received ([`admit_head_in_place`]).
+/// What the gates of [`admit_head_in_place`] read off the head of a `Frame` or a `Fragment` read
+/// where it lies, and when its datagram was received.
 #[cfg(feature = "codec-frame")]
 #[derive(Clone, Copy)]
 struct HeadGates {
@@ -949,15 +921,18 @@ struct HeadGates {
     received_ms: u64,
 }
 
-/// The head of a `Frame` or a `Fragment` read where it lies ([`dispatch_datagram`]), judged in
-/// one body for both: the unit counted and the link's receive stamp moved to when its datagram was
-/// received, then the gates of [`refuse_frame`], a refusal reported to `on_event` as the copying
-/// path reports it. The path holds no decoded message, so the engine takes the event of a link
-/// that ends at once, before the report.
-// Hinted into its callers: what each does with the verdict folds into it, which comes to fewer bytes
-// than one body out of line and a call from each.
+/// The head of a `Frame` or a `Fragment` read where it lies ([`dispatch_datagram`]), judged for
+/// both: the unit counted and the link's receive stamp moved to when its datagram was received,
+/// then the two gates it passes before its payload is read. A priority other than the default on a
+/// session that negotiated no QoS is link-fatal ([`crate::link::LostCause::UnknownPriority`]), and
+/// its channel's gate is not asked; the per-(priority, reliable) conduit SN gate then judges it
+/// (pico `_z_sn_precedes`). `follows` of one admitted is whether the gate found it the next on its
+/// channel, one past the last `Frame` or `Fragment` it admitted there or the first it saw, rather
+/// than past a gap: zenoh-pico's `consecutive`, which a fragment is read under.
+// Inlined in the read of a `Frame`, the traffic's path, where the next frame on its channel is
+// answered; every other verdict is [`refuse_frame`]'s.
 #[cfg(feature = "codec-frame")]
-#[inline]
+#[inline(always)]
 fn admit_head_in_place<
     R: SessionRuntime,
     T: TimeSource,
@@ -974,68 +949,95 @@ fn admit_head_in_place<
     #[cfg(any(feature = "transport-stats", feature = "resource-snapshot"))]
     note_rx_transport_message(actions);
     actions.stamp_rx_activity_at(received_ms);
-    let mut to_engine = None;
-    let mut follows = false;
-    let Some(refused) = refuse_frame(actions, &mut to_engine, &mut follows, head) else {
-        return HeadAdmission::Admitted { follows };
-    };
-    if let Some(event) = to_engine {
-        step_session(engine, event);
+    let known = actions.negotiated_qos() || head.priority == crate::qos::Priority::DEFAULT;
+    let verdict = known.then(|| actions.admit_rx_head(head));
+    if verdict == Some(crate::sn::RxAdmit::Accept) {
+        return HeadAdmission::Admitted { follows: true };
     }
-    on_event.event(crate::driver_loop::IterationEvent::Poll(&refused));
-    if matches!(refused, DriverLoopOutcome::RxSnRejected { .. }) {
-        HeadAdmission::Dropped
-    } else {
-        HeadAdmission::Ended
-    }
+    refuse_frame(actions, engine, head, verdict, on_event)
 }
 
-/// The per-(priority, reliable) conduit SN gate of a `Frame` or `Fragment`: `Some` is the outcome
-/// of a frame that did not pass.
+/// What becomes of a `Frame` or a `Fragment` whose head is not the next on its channel: `verdict`
+/// is the SN gate's, none for a priority the session negotiated no QoS for.
 ///
-/// `follows` is set to whether the gate found the head the next on its channel. A stale,
-/// duplicate or reordered frame is [`DriverLoopOutcome::RxSnRejected`]. A frame that
+/// A stale, duplicate or reordered frame is [`DriverLoopOutcome::RxSnRejected`]. A frame that
 /// jumped forward on the RELIABLE channel passes, as upstream's does, unless the
 /// `reliable-gap-reconnect` policy reacts to it ([`crate::sn::reacts_to_gap`]): then the frames
 /// the jump skipped are lost for good on a channel that promises them, so the link ends as lost
 /// (as [`crate::link::LostCause::UnknownPriority`] does) and a supervisor that reopens the
 /// session redoes the declaration sync. The frame that showed the jump is dropped with the link.
+///
+/// A refusal is reported to `on_event` as the copying path reports it. The path holds no decoded
+/// message, so the engine takes the event of a link that ends at once, before the report.
 #[cfg(feature = "codec-frame")]
-fn refuse_by_sn<R: SessionRuntime, T: TimeSource>(
+#[cold]
+#[inline(never)]
+fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSink + ?Sized>(
     actions: &SessionLinkActions<R, T>,
-    to_engine: &mut Option<crate::session_fsm_unicast::SessionFsmUnicastEvent>,
-    follows: &mut bool,
+    engine: &mut SessionEngine<R, T>,
     head: crate::peer_rx::RxHead,
-) -> Option<DriverLoopOutcome> {
+    verdict: Option<crate::sn::RxAdmit>,
+    on_event: &mut F,
+) -> HeadAdmission {
     use crate::policy::ReliableGapReconnect as Mode;
-    use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     use crate::sn::RxAdmit;
-    // The mode is the session's, from the snapshot its creator handed it. A build whose domain
-    // holds only `off` (upstream's) reads it as a constant, and the gap test below folds away.
-    let mode = actions.params.policy.reliable_gap_reconnect();
-    // One judgement of the gate whatever the mode: a gap passes unless the mode reacts to it on
-    // the reliable channel.
-    let verdict = actions.admit_rx_head(head);
-    *follows = verdict == RxAdmit::Accept;
-    match verdict {
-        RxAdmit::Accept => None,
-        RxAdmit::Stale => Some(DriverLoopOutcome::RxSnRejected {
-            priority: head.priority,
+    let cause = match verdict {
+        Some(RxAdmit::Accept) => return HeadAdmission::Admitted { follows: true },
+        Some(RxAdmit::Stale) => {
+            on_event.event(crate::driver_loop::IterationEvent::Poll(
+                &DriverLoopOutcome::RxSnRejected {
+                    priority: head.priority,
+                    reliable: head.reliable,
+                    sn: head.sn,
+                },
+            ));
+            return HeadAdmission::Dropped;
+        }
+        // One judgement of the gate whatever the mode: a gap passes unless the mode reacts to it on
+        // the reliable channel.
+        Some(RxAdmit::Gap { .. }) => {
+            // The mode is the session's, from the snapshot its creator handed it. A build whose
+            // domain holds only `off` (upstream's) reads it as a constant, and the test folds away.
+            let mode = actions.params.policy.reliable_gap_reconnect();
+            if !head.reliable
+                || matches!(mode, Mode::Off)
+                || !crate::sn::reacts_to_gap(mode, actions.peer_declarations_settled())
+            {
+                return HeadAdmission::Admitted { follows: false };
+            }
+            crate::link::LostCause::ReliableGap
+        }
+        None => crate::link::LostCause::UnknownPriority,
+    };
+    step_session(
+        engine,
+        crate::session_fsm_unicast::SessionFsmUnicastEvent::LinkLost,
+    );
+    on_event.event(crate::driver_loop::IterationEvent::Poll(
+        &DriverLoopOutcome::LinkLost(cause),
+    ));
+    HeadAdmission::Ended
+}
+
+/// [`admit_head_in_place`] of a `Fragment`, one body for every stage that reads one.
+#[cfg(feature = "reassembly")]
+#[inline(never)]
+fn admit_fragment<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSink + ?Sized>(
+    actions: &SessionLinkActions<R, T>,
+    engine: &mut SessionEngine<R, T>,
+    head: &crate::inbound::FragmentHead<crate::inbound::InPlaceExtChain>,
+    received_ms: u64,
+    on_event: &mut F,
+) -> HeadAdmission {
+    let gates = HeadGates {
+        head: crate::peer_rx::RxHead {
+            priority: head.priority(),
             reliable: head.reliable,
             sn: head.sn,
-        }),
-        RxAdmit::Gap { .. }
-            if head.reliable
-                && !matches!(mode, Mode::Off)
-                && crate::sn::reacts_to_gap(mode, actions.peer_declarations_settled()) =>
-        {
-            *to_engine = Some(E::LinkLost);
-            Some(DriverLoopOutcome::LinkLost(
-                crate::link::LostCause::ReliableGap,
-            ))
-        }
-        RxAdmit::Gap { .. } => None,
-    }
+        },
+        received_ms,
+    };
+    admit_head_in_place(actions, engine, gates, on_event)
 }
 
 /// Which path [`dispatch_datagram`] took one unit down: the count a profile
@@ -1253,6 +1255,7 @@ pub fn dispatch_datagram<
         actions,
         engine,
         reader,
+        &mut (),
         now_ms,
         on_event,
     )
@@ -1302,17 +1305,26 @@ impl<'u> LentDatagram<'u> {
     }
 }
 
-/// [`dispatch_datagram`] of `datagram`, its records carrying the frame it lies in.
+/// [`dispatch_datagram`] of `datagram`, its records carrying the frame it lies in and its
+/// fragments taken by `stage` ([`RxReassembly`]): its bytes counted, a compressed batch inflated,
+/// then each unit dispatched where it lies. A message rejoined from fragments lies in its stage's
+/// buffer, no range of the frame.
+///
+/// One body whichever stage a receive holds, which is asked of a fragment and of the channel of a
+/// `Frame` the SN gate dropped, and of nothing on the path of the traffic.
 #[cfg(feature = "codec-frame")]
+#[inline]
 pub fn dispatch_datagram_in<
     R: SessionRuntime,
     T: TimeSource,
+    G: RxReassembly,
     F: crate::driver_loop::EventSink + ?Sized,
 >(
     datagram: LentDatagram<'_>,
     actions: &SessionLinkActions<R, T>,
     engine: &mut SessionEngine<R, T>,
     reader: &mut DatagramReader,
+    stage: &mut G,
     now_ms: u64,
     on_event: &mut F,
 ) -> DatagramPath {
@@ -1346,7 +1358,7 @@ pub fn dispatch_datagram_in<
                 may_stop: kept,
                 received_ms: now_ms,
             };
-            dispatch_unit(unit, frame, step, actions, engine, &mut NoRouter, on_event)
+            dispatch_unit(unit, frame, step, actions, engine, &mut *stage, on_event)
         },
     );
     #[cfg(all(feature = "alloc", feature = "transport-compression"))]
@@ -1424,19 +1436,17 @@ fn inflate_datagram<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Eve
     engine: &mut SessionEngine<R, T>,
     on_event: &mut F,
 ) -> Result<Option<alloc::vec::Vec<u8>>, DatagramPath> {
-    use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     if !actions.compresses_batches() {
         return Ok(None);
     }
     match crate::compression::decompress_batch(datagram, actions.negotiated_batch_mtu()) {
         Some(batch) => Ok(Some(batch)),
         None => {
-            step_session(engine, E::FramingError);
-            on_event.event(crate::driver_loop::IterationEvent::Poll(
-                &DriverLoopOutcome::ParseError(
-                    crate::parse_error::InboundParseError::CompressionFailed,
-                ),
-            ));
+            end_unread(
+                engine,
+                crate::parse_error::InboundParseError::CompressionFailed,
+                on_event,
+            );
             Err(DatagramPath::Inflated)
         }
     }
@@ -1493,17 +1503,21 @@ fn dispatch_units<F: crate::driver_loop::EventSink + ?Sized>(
 /// ([`dispatch_datagram`], [`dispatch_datagram_reassembling`]): its header read once
 /// ([`read_unit`]) and the unit handed to the arm that reads it, `stage` being what the receive
 /// does with a `Fragment` and with the channel of a `Frame` its SN gate dropped
-/// ([`UnitStage`]). Answered with the path the unit took, how many bytes of `unit` it was, and
+/// ([`RxReassembly`]). Answered with the path the unit took, how many bytes of `unit` it was, and
 /// whether it stopped part-way. A `Fragment`, a lean batch and a refused unit consume what is left
 /// of the datagram; a `Frame` consumes its records, and a control message its own length, the
 /// datagram being read on from where it ended. For a datagram the link keeps, a `Frame` may stop
 /// before a record, the bytes it consumed then being where that record starts, and `step` says
 /// where its records go on from on a later step ([`frame_in_place`]).
+// The arm of a `Frame`, its head's read and its gates are one body with the walk of the datagram:
+// each hands the next everything it was handed, so a call apiece wrote and read it all again for
+// each unit. Every other arm is out of line.
 #[cfg(feature = "codec-frame")]
+#[inline(always)]
 fn dispatch_unit<
     R: SessionRuntime,
     T: TimeSource,
-    G: UnitStage<R, T>,
+    G: RxReassembly,
     F: crate::driver_loop::EventSink + ?Sized,
 >(
     unit: &[u8],
@@ -1513,8 +1527,9 @@ fn dispatch_unit<
     engine: &mut SessionEngine<R, T>,
     stage: &mut G,
     on_event: &mut F,
-) -> (DatagramPath, usize, bool) {
-    match read_unit(unit, actions) {
+) -> UnitRead {
+    // Every arm but the two that read the unit as one message answers for itself.
+    let (path, read) = match read_unit(unit, actions) {
         Unit::Frame(head, payload_at) => {
             let (priority, reliable) = (head.priority(), head.reliable);
             let (dropped, used, stopped) = frame_in_place(
@@ -1529,96 +1544,56 @@ fn dispatch_unit<
             if dropped {
                 stage.frame_dropped(actions, priority, reliable);
             }
-            (DatagramPath::InPlace, used, stopped)
+            return (DatagramPath::InPlace, used, stopped);
         }
         #[cfg(feature = "reassembly")]
         Unit::Fragment(head, payload_at) => {
-            stage.fragment(unit, (head, payload_at), step, actions, engine, on_event)
+            let fragment = FragmentUnit {
+                unit,
+                head,
+                payload_at,
+                step,
+            };
+            return stage.take_fragment(fragment, actions, engine, on_event);
         }
         #[cfg(feature = "transport-lowlatency")]
-        Unit::Lean => (
-            lean_in_place(unit, actions, engine, step.received_ms, on_event),
-            unit.len(),
-            false,
-        ),
-        Unit::Control => (
-            DatagramPath::Control,
-            control_unit(unit, ControlRead::Message, actions, engine, on_event),
-            false,
-        ),
-        Unit::Refused(refused, error) => (
-            DatagramPath::Refused(refused),
-            control_unit(unit, ControlRead::Refused(error), actions, engine, on_event),
-            false,
-        ),
+        Unit::Lean => {
+            let path = lean_in_place(unit, actions, engine, step.received_ms, on_event);
+            return (path, unit.len(), false);
+        }
+        Unit::Control => (DatagramPath::Control, ControlRead::Message),
+        Unit::Refused(refused, error) => {
+            (DatagramPath::Refused(refused), ControlRead::Refused(error))
+        }
+    };
+    let used = control_unit(unit, read, actions, engine, on_event);
+    (path, used, false)
+}
+
+/// An admissible `Fragment` at the front of a unit, as its receive's stage takes it
+/// ([`RxReassembly::take_fragment`]): the unit, its head decoded, where in it its payload starts,
+/// and how the dispatch has the unit read.
+#[cfg(feature = "reassembly")]
+pub struct FragmentUnit<'u> {
+    unit: &'u [u8],
+    head: crate::inbound::FragmentHead<crate::inbound::InPlaceExtChain>,
+    payload_at: usize,
+    step: UnitStep,
+}
+
+#[cfg(feature = "reassembly")]
+impl FragmentUnit<'_> {
+    /// What a stage that cannot be reached answers of the fragment: the rest of the datagram passed
+    /// over, the Router it would be staged in held elsewhere.
+    pub(crate) fn unreached(&self) -> UnitRead {
+        (DatagramPath::RouterHeld, self.unit.len(), false)
     }
 }
 
-/// What a receive does with the units only some receives read ([`dispatch_unit`]): an admissible
-/// `Fragment`, and the chain of the channel whose `Frame` the SN gate dropped. A receive that
-/// holds no reassembly Router ([`NoRouter`]) passes a fragment's gates and drops it, and keeps
-/// no chain to end; one that holds a Router stages the fragment and ends the dropped channel's
-/// chain. A type of its own and not a trait object: a build links one receive of the two, so the
-/// dispatch of a unit is one body there.
+/// How one unit of a datagram was read: the path it took, how many bytes of the datagram it was,
+/// and whether the read stopped part-way through it.
 #[cfg(feature = "codec-frame")]
-trait UnitStage<R: SessionRuntime, T: TimeSource> {
-    /// The admissible `Fragment` at the front of `unit` (its head, and where its payload starts),
-    /// answered as [`dispatch_unit`] answers a unit.
-    #[cfg(feature = "reassembly")]
-    fn fragment<F: crate::driver_loop::EventSink + ?Sized>(
-        &mut self,
-        unit: &[u8],
-        head: (
-            crate::inbound::FragmentHead<crate::inbound::InPlaceExtChain>,
-            usize,
-        ),
-        step: UnitStep,
-        actions: &SessionLinkActions<R, T>,
-        engine: &mut SessionEngine<R, T>,
-        on_event: &mut F,
-    ) -> (DatagramPath, usize, bool);
-
-    /// The SN gate dropped a `Frame` of the channel of `priority` and `reliable`.
-    fn frame_dropped(
-        &mut self,
-        actions: &SessionLinkActions<R, T>,
-        priority: crate::qos::Priority,
-        reliable: bool,
-    );
-}
-
-/// The stage of a receive that holds no reassembly Router ([`dispatch_datagram`]).
-#[cfg(feature = "codec-frame")]
-struct NoRouter;
-
-#[cfg(feature = "codec-frame")]
-impl<R: SessionRuntime, T: TimeSource> UnitStage<R, T> for NoRouter {
-    #[cfg(feature = "reassembly")]
-    fn fragment<F: crate::driver_loop::EventSink + ?Sized>(
-        &mut self,
-        unit: &[u8],
-        (head, _): (
-            crate::inbound::FragmentHead<crate::inbound::InPlaceExtChain>,
-            usize,
-        ),
-        step: UnitStep,
-        actions: &SessionLinkActions<R, T>,
-        engine: &mut SessionEngine<R, T>,
-        on_event: &mut F,
-    ) -> (DatagramPath, usize, bool) {
-        fragment_without_router(&head, actions, engine, step.received_ms, on_event);
-        (DatagramPath::FragmentUnstaged, unit.len(), false)
-    }
-
-    // No chain is staged, so none is ended.
-    fn frame_dropped(
-        &mut self,
-        _actions: &SessionLinkActions<R, T>,
-        _priority: crate::qos::Priority,
-        _reliable: bool,
-    ) {
-    }
-}
+pub type UnitRead = (DatagramPath, usize, bool);
 
 /// A `Fragment` on a path that holds no reassembly Router ([`dispatch_datagram`]). Its head passes
 /// the gates a staged fragment's passes, so a prioritized fragment on a session that negotiated no
@@ -1627,33 +1602,31 @@ impl<R: SessionRuntime, T: TimeSource> UnitStage<R, T> for NoRouter {
 #[cfg(feature = "reassembly")]
 #[cold]
 #[inline(never)]
-fn fragment_without_router<
+pub(crate) fn fragment_without_router<
     R: SessionRuntime,
     T: TimeSource,
     F: crate::driver_loop::EventSink + ?Sized,
 >(
-    head: &crate::inbound::FragmentHead<crate::inbound::InPlaceExtChain>,
+    fragment: &FragmentUnit<'_>,
     actions: &SessionLinkActions<R, T>,
     engine: &mut SessionEngine<R, T>,
-    received_ms: u64,
     on_event: &mut F,
-) {
-    let gates = HeadGates {
-        head: crate::peer_rx::RxHead {
-            priority: head.priority(),
-            reliable: head.reliable,
-            sn: head.sn,
-        },
-        received_ms,
-    };
+) -> UnitRead {
     if matches!(
-        admit_head_in_place(actions, engine, gates, on_event),
+        admit_fragment(
+            actions,
+            engine,
+            &fragment.head,
+            fragment.step.received_ms,
+            on_event,
+        ),
         HeadAdmission::Admitted { .. }
     ) {
         on_event.event(crate::driver_loop::IterationEvent::Poll(
             &DriverLoopOutcome::SideEffectOnly,
         ));
     }
+    (DatagramPath::FragmentUnstaged, fragment.unit.len(), false)
 }
 
 /// [`dispatch_datagram`] for a session that reassembles: the same path for
@@ -1709,7 +1682,7 @@ where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
     P: crate::reassembly_dispatch::ChainPeers,
 {
-    dispatch_datagram_reassembling_in(
+    dispatch_datagram_in(
         LentDatagram::bytes(unit),
         actions,
         engine,
@@ -1720,198 +1693,8 @@ where
     )
 }
 
-/// [`dispatch_datagram_reassembling`] of `datagram`, its records carrying the frame it lies in.
-/// A message rejoined from fragments lies in its chain's buffer, no range of the frame.
-#[cfg(feature = "reassembly")]
-pub fn dispatch_datagram_reassembling_in<
-    R,
-    T,
-    const SLOTS: usize,
-    const CAP: usize,
-    S,
-    P,
-    F: crate::driver_loop::EventSink + ?Sized,
->(
-    datagram: LentDatagram<'_>,
-    actions: &SessionLinkActions<R, T>,
-    engine: &mut SessionEngine<R, T>,
-    reader: &mut DatagramReader,
-    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
-    now_ms: u64,
-    on_event: &mut F,
-) -> DatagramPath
-where
-    R: SessionRuntime,
-    T: TimeSource,
-    S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
-    P: crate::reassembly_dispatch::ChainPeers,
-{
-    dispatch_datagram_staged_in(datagram, actions, engine, reader, reasm, now_ms, on_event)
-}
-
-/// [`dispatch_datagram_reassembling_in`] for a receive whose fragments rejoin in its face's own
-/// buffers (`rejoin`, one for each reliability, `crate::face_rejoin`) rather than in a Router:
-/// every unit takes the same path, and a `Fragment` that passed its gates is read into its
-/// channel's buffer where its unit lies, the message it completes walked where the buffer holds it.
-#[cfg(feature = "reassembly")]
-pub fn dispatch_datagram_rejoining_in<
-    R,
-    T,
-    const SLOTS: usize,
-    const CAP: usize,
-    S,
-    F: crate::driver_loop::EventSink + ?Sized,
->(
-    datagram: LentDatagram<'_>,
-    actions: &SessionLinkActions<R, T>,
-    engine: &mut SessionEngine<R, T>,
-    reader: &mut DatagramReader,
-    rejoin: &mut crate::face_rejoin::FaceRejoin<SLOTS, CAP, S>,
-    now_ms: u64,
-    on_event: &mut F,
-) -> DatagramPath
-where
-    R: SessionRuntime,
-    T: TimeSource,
-    S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
-{
-    dispatch_datagram_staged_in(datagram, actions, engine, reader, rejoin, now_ms, on_event)
-}
-
-/// The dispatch of a datagram whose fragments `stage` takes ([`UnitStage`]): its bytes counted,
-/// a compressed batch inflated, then each unit dispatched where it lies.
-#[cfg(feature = "reassembly")]
-#[inline(always)]
-fn dispatch_datagram_staged_in<
-    R: SessionRuntime,
-    T: TimeSource,
-    G: UnitStage<R, T>,
-    F: crate::driver_loop::EventSink + ?Sized,
->(
-    datagram: LentDatagram<'_>,
-    actions: &SessionLinkActions<R, T>,
-    engine: &mut SessionEngine<R, T>,
-    reader: &mut DatagramReader,
-    stage: &mut G,
-    now_ms: u64,
-    on_event: &mut F,
-) -> DatagramPath {
-    let (unit, frame) = datagram.parts();
-    // A link that keeps its datagram, as [`dispatch_datagram`] reads it.
-    #[cfg(feature = "alloc")]
-    let kept = on_event.holds_datagram();
-    #[cfg(not(feature = "alloc"))]
-    let kept = false;
-    account_datagram(unit, kept, reader, actions);
-    // A compressed batch is inflated first and its units read where the inflated batch lies, as
-    // [`dispatch_datagram`] reads them.
-    #[cfg(all(feature = "alloc", feature = "transport-compression"))]
-    let inflated = match batch_of(unit, kept, reader, actions, engine, on_event) {
-        Ok(inflated) => inflated,
-        Err(path) => return path,
-    };
-    #[cfg(all(feature = "alloc", feature = "transport-compression"))]
-    let (unit, frame) = match &inflated {
-        Some(batch) => (batch.as_slice(), UnitFrame::default()),
-        None => (unit, frame),
-    };
-    let path = dispatch_units(
-        unit,
-        &mut reader.resume,
-        kept,
-        on_event,
-        |unit, from, on_event| {
-            let step = UnitStep {
-                resume: from,
-                may_stop: kept,
-                received_ms: now_ms,
-            };
-            dispatch_unit(unit, frame, step, actions, engine, &mut *stage, on_event)
-        },
-    );
-    #[cfg(all(feature = "alloc", feature = "transport-compression"))]
-    if let Some(batch) = inflated {
-        keep_batch(reader, batch);
-        return DatagramPath::Inflated;
-    }
-    path
-}
-
-/// The stage of a receive that reassembles ([`dispatch_datagram_reassembling`]): a fragment
-/// staged into its chain's slot where its unit lies, and the chain of a channel whose `Frame` the
-/// SN gate dropped ended.
-#[cfg(feature = "reassembly")]
-impl<R, T, const SLOTS: usize, const CAP: usize, S, P> UnitStage<R, T>
-    for ReassemblyDispatcher<SLOTS, CAP, S, P>
-where
-    R: SessionRuntime,
-    T: TimeSource,
-    S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
-    P: crate::reassembly_dispatch::ChainPeers,
-{
-    fn fragment<F: crate::driver_loop::EventSink + ?Sized>(
-        &mut self,
-        unit: &[u8],
-        head: (
-            crate::inbound::FragmentHead<crate::inbound::InPlaceExtChain>,
-            usize,
-        ),
-        step: UnitStep,
-        actions: &SessionLinkActions<R, T>,
-        engine: &mut SessionEngine<R, T>,
-        on_event: &mut F,
-    ) -> (DatagramPath, usize, bool) {
-        fragment_in_place(unit, head, step, actions, engine, self, on_event)
-    }
-
-    fn frame_dropped(
-        &mut self,
-        actions: &SessionLinkActions<R, T>,
-        priority: crate::qos::Priority,
-        reliable: bool,
-    ) {
-        abort_rejected_channel(self, actions, priority, reliable);
-    }
-}
-
-/// The stage of a receive whose fragments rejoin in its face's own buffers
-/// ([`dispatch_datagram_rejoining_in`]): a fragment read into its channel's buffer where its unit
-/// lies, and the partial message of a channel whose `Frame` the SN gate dropped given back.
-#[cfg(feature = "reassembly")]
-impl<R, T, const SLOTS: usize, const CAP: usize, S> UnitStage<R, T>
-    for crate::face_rejoin::FaceRejoin<SLOTS, CAP, S>
-where
-    R: SessionRuntime,
-    T: TimeSource,
-    S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
-{
-    fn fragment<F: crate::driver_loop::EventSink + ?Sized>(
-        &mut self,
-        unit: &[u8],
-        head: (
-            crate::inbound::FragmentHead<crate::inbound::InPlaceExtChain>,
-            usize,
-        ),
-        step: UnitStep,
-        actions: &SessionLinkActions<R, T>,
-        engine: &mut SessionEngine<R, T>,
-        on_event: &mut F,
-    ) -> (DatagramPath, usize, bool) {
-        fragment_in_face(unit, head, step, actions, engine, self, on_event)
-    }
-
-    fn frame_dropped(
-        &mut self,
-        _actions: &SessionLinkActions<R, T>,
-        priority: crate::qos::Priority,
-        reliable: bool,
-    ) {
-        self.clear_channel(reliable, priority);
-    }
-}
-
-/// The admissible `Fragment` at the front of a unit, read into its face's buffer for its
-/// reliability from where it lies ([`dispatch_datagram_rejoining_in`]), in zenoh-pico's order: the
+/// An admissible `Fragment` read into its face's buffer for its
+/// reliability from where it lies (`FaceRejoin`), in zenoh-pico's order: the
 /// channel's gates first, a fragment they drop clearing the channel's buffer; then the buffer's own
 /// checks (`FaceRejoin::fragment`), the first of which reads the SN gate's verdict of whether the
 /// fragment is the next on its channel, a `Frame` before it counted as zenoh-pico counts one; and
@@ -1923,7 +1706,7 @@ where
 #[cfg(feature = "reassembly")]
 #[cold]
 #[inline(never)]
-fn fragment_in_face<
+pub(crate) fn fragment_in_face<
     R,
     T,
     const SLOTS: usize,
@@ -1931,23 +1714,24 @@ fn fragment_in_face<
     S,
     F: crate::driver_loop::EventSink + ?Sized,
 >(
-    unit: &[u8],
-    (head, payload_at): (
-        crate::inbound::FragmentHead<crate::inbound::InPlaceExtChain>,
-        usize,
-    ),
-    step: UnitStep,
+    fragment: FragmentUnit<'_>,
     actions: &SessionLinkActions<R, T>,
     engine: &mut SessionEngine<R, T>,
     rejoin: &mut crate::face_rejoin::FaceRejoin<SLOTS, CAP, S>,
     on_event: &mut F,
-) -> (DatagramPath, usize, bool)
+) -> UnitRead
 where
     R: SessionRuntime,
     T: TimeSource,
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
 {
     use crate::face_rejoin::{FaceFragment, Rejoin};
+    let FragmentUnit {
+        unit,
+        head,
+        payload_at,
+        step,
+    } = fragment;
     let priority = head.priority();
     let markers = head.markers();
     let crate::inbound::FragmentHead {
@@ -1956,15 +1740,7 @@ where
     if leaves_last_fragment(step.may_stop, more, on_event) {
         return (DatagramPath::FragmentInPlace, 0, true);
     }
-    let gates = HeadGates {
-        head: crate::peer_rx::RxHead {
-            priority,
-            reliable,
-            sn,
-        },
-        received_ms: step.received_ms,
-    };
-    let follows = match admit_head_in_place(actions, engine, gates, on_event) {
+    let follows = match admit_fragment(actions, engine, &head, step.received_ms, on_event) {
         HeadAdmission::Admitted { follows } => follows,
         HeadAdmission::Dropped => {
             rejoin.clear_channel(reliable, priority);
@@ -2263,7 +2039,6 @@ fn lean_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventS
     received_ms: u64,
     on_event: &mut F,
 ) -> DatagramPath {
-    use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     let carrier = RecordCarrier {
         reliable: true,
         sn: 0,
@@ -2296,14 +2071,28 @@ fn lean_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventS
             #[cfg(any(feature = "transport-stats", feature = "resource-snapshot"))]
             note_rx_transport_message(actions);
         }
-        Err(parse_err) => {
-            step_session(engine, E::FramingError);
-            on_event.event(crate::driver_loop::IterationEvent::Poll(
-                &DriverLoopOutcome::ParseError(parse_err),
-            ));
-        }
+        Err(parse_err) => end_unread(engine, parse_err, on_event),
     }
     DatagramPath::LowLatencyInPlace
+}
+
+/// The records of a batch do not decode: the session takes `framing.error`, as both reference
+/// implementations end a batch they cannot read, then `on_event` is told why.
+#[cfg(feature = "codec-frame")]
+#[cold]
+#[inline(never)]
+fn end_unread<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSink + ?Sized>(
+    engine: &mut SessionEngine<R, T>,
+    parse_err: crate::parse_error::InboundParseError,
+    on_event: &mut F,
+) {
+    step_session(
+        engine,
+        crate::session_fsm_unicast::SessionFsmUnicastEvent::FramingError,
+    );
+    on_event.event(crate::driver_loop::IterationEvent::Poll(
+        &DriverLoopOutcome::ParseError(parse_err),
+    ));
 }
 
 /// How many bytes of a `Frame`'s `payload` its records take: all of it, or the bytes before the
@@ -2312,7 +2101,11 @@ fn lean_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventS
 /// none, so a receive reads records with one reader whether it lends them or not. A walk that
 /// fails cannot say where the records end, and answers all of it, as a frame whose records do not
 /// decode is read no further.
+// Out of line: no Frame of the traffic is dropped, and the walk it makes is as large as the one that
+// reads a Frame.
 #[cfg(feature = "codec-frame")]
+#[cold]
+#[inline(never)]
 fn pass_over_records<F: crate::driver_loop::EventSink + ?Sized>(
     rules: crate::ext_admit::ChainRules,
     payload: &[u8],
@@ -2344,6 +2137,7 @@ fn pass_over_records<F: crate::driver_loop::EventSink + ?Sized>(
 /// stopped in (its head was admitted then, and its records are read on from there) and when the
 /// datagram was received, the stamp an admitted head moves the link's last receipt to.
 #[cfg(feature = "codec-frame")]
+#[inline(always)]
 fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSink + ?Sized>(
     unit: &[u8],
     frame: UnitFrame<'_>,
@@ -2353,8 +2147,6 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
     engine: &mut SessionEngine<R, T>,
     on_event: &mut F,
 ) -> (bool, usize, bool) {
-    use crate::driver_loop::IterationEvent;
-    use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     let FrameRead {
         records_at,
         resumed,
@@ -2428,10 +2220,7 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
         // step reads from.
         Ok((read, stopped)) => (false, records_at.saturating_add(read), stopped),
         Err(parse_err) => {
-            step_session(engine, E::FramingError);
-            on_event.event(IterationEvent::Poll(&DriverLoopOutcome::ParseError(
-                parse_err,
-            )));
+            end_unread(engine, parse_err, on_event);
             (false, unit.len(), false)
         }
     }
@@ -2590,7 +2379,7 @@ fn leaves_last_fragment<F: crate::driver_loop::EventSink + ?Sized>(
 #[cfg(feature = "reassembly")]
 #[cold]
 #[inline(never)]
-fn fragment_in_place<
+pub(crate) fn fragment_in_place<
     R,
     T,
     const SLOTS: usize,
@@ -2599,23 +2388,24 @@ fn fragment_in_place<
     P,
     F: crate::driver_loop::EventSink + ?Sized,
 >(
-    unit: &[u8],
-    (head, payload_at): (
-        crate::inbound::FragmentHead<crate::inbound::InPlaceExtChain>,
-        usize,
-    ),
-    step: UnitStep,
+    fragment: FragmentUnit<'_>,
     actions: &SessionLinkActions<R, T>,
     engine: &mut SessionEngine<R, T>,
     reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
     on_event: &mut F,
-) -> (DatagramPath, usize, bool)
+) -> UnitRead
 where
     R: SessionRuntime,
     T: TimeSource,
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
     P: crate::reassembly_dispatch::ChainPeers,
 {
+    let FragmentUnit {
+        unit,
+        head,
+        payload_at,
+        step,
+    } = fragment;
     let UnitStep {
         may_stop,
         received_ms: now_ms,
@@ -2672,15 +2462,7 @@ where
     }
     // The copying `Fragment` arm's two gates, in its order; a fragment the SN gate drops clears
     // its channel's chain, as the copying loop's report does.
-    let gates = HeadGates {
-        head: crate::peer_rx::RxHead {
-            priority,
-            reliable,
-            sn,
-        },
-        received_ms: now_ms,
-    };
-    match admit_head_in_place(actions, engine, gates, on_event) {
+    match admit_fragment(actions, engine, &head, now_ms, on_event) {
         HeadAdmission::Admitted { .. } => {}
         HeadAdmission::Dropped => {
             abort_rejected_channel(reasm, actions, priority, reliable);
@@ -2726,6 +2508,7 @@ use crate::unit_walk::Head as Unit;
 /// own extension chain; every other id is the control arm's, which a build that reassembles none
 /// reads a `Fragment` by too, as one more id it reads no data from.
 #[cfg(feature = "codec-frame")]
+#[inline(always)]
 fn read_unit<R: SessionRuntime, T: TimeSource>(
     unit: &[u8],
     actions: &SessionLinkActions<R, T>,
@@ -2742,7 +2525,7 @@ fn read_unit<R: SessionRuntime, T: TimeSource>(
             Some(_) => Unit::Lean,
         };
     }
-    crate::unit_walk::read_head(actions.chain_rules(), unit)
+    crate::unit_walk::read_link_head(actions.chain_rules(), unit)
 }
 
 /// R77/R84 — compare the session's lease baseline against `params.lease` and
@@ -3717,7 +3500,7 @@ use crate::reassembly_dispatch::{Fragment as ReassemblyFragment, ReassemblyDispa
 // whatever `P`, other registers and another block order: instructions on every message for an
 // arm that runs only for a frame the gate dropped. A call keeps that body the same for every `P`.
 #[inline(never)]
-fn abort_rejected_channel<R, T, const SLOTS: usize, const CAP: usize, S, P>(
+pub(crate) fn abort_rejected_channel<R, T, const SLOTS: usize, const CAP: usize, S, P>(
     reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
     actions: &SessionLinkActions<R, T>,
     priority: crate::qos::Priority,
