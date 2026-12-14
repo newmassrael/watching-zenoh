@@ -1998,16 +1998,12 @@ impl<
             return false;
         };
         // By row, as a report walks the members: one loop, with no iterator of the table's shape.
-        let mut row = 0;
-        while let Some(member) = table.member_zid_at(row) {
-            if member.is_some_and(|member| {
+        (0..)
+            .map_while(|row| table.member_zid_at(row))
+            .flatten()
+            .any(|member| {
                 wz_session_core::peer_target::names_node(node.as_slice(), member.as_slice())
-            }) {
-                return true;
-            }
-            row += 1;
-        }
-        false
+            })
     }
 
     /// Ask the group the query `rid` on `keyexpr`, named to the peers as `wire`, asking what

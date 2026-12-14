@@ -92,9 +92,7 @@ impl<'r> ReportedLegs<'r> {
     ) -> Option<(Option<usize>, u16)> {
         let by_member = self.report.by_member();
         let (mut held, mut first, mut count) = (false, None, 0u16);
-        let mut row = 0;
-        while let Some(id) = members.id_at(row) {
-            row += 1;
+        for id in (0..).map_while(|row| members.id_at(row)) {
             let Some(member) = id else {
                 continue;
             };
