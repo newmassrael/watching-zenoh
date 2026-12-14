@@ -14546,8 +14546,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `leg` on the one face `reached` names, under a try of its send place and before any pass is
     /// made of the put's faces: whether it sent the leg. `false`, with nothing sent, for a put to
     /// more faces or none, while a send stands in line for a face's room or the session's reader
-    /// owes the face's link answers, which a put may not pass, and where the face's place is another's, holds no link or holds one the take that read
-    /// `reached` did not find up: the passes answer each (`Self::walk_lent_legs`).
+    /// owes the face's link answers, which a put may not pass, and where the face's place is
+    /// another's, holds no link or holds one the take that read `reached` did not find up: the
+    /// passes answer each (`Self::walk_lent_legs`).
     #[cfg(wz_rest_puts)]
     #[inline(always)]
     pub(super) fn on_one_face(

@@ -5762,7 +5762,7 @@ enum LegFate {
 impl LegFate {
     /// The fate of a send its link answered `sent`, read before `leg_outcome` folds a link that
     /// is down into a skip.
-    #[cfg(any(feature = "push", test))]
+    #[cfg(any(feature = "push", all(test, wz_send_waits, not(wz_one_link))))]
     fn of(sent: &Result<(), SendWireError>) -> Self {
         if sent.is_ok() {
             Self::Took

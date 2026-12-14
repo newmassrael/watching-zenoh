@@ -1294,17 +1294,20 @@ fn a_prepared_put_to_one_face_goes_behind_the_answers_its_link_is_owed() {
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open_ip(sim.config());
         let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
-        // How many of the put's faces it stood back from, and whether it was sent before any pass.
+        // How often a put stood back from its face, and how many were sent before any pass.
+        let counts = || {
+            (
+                engine.takes.passed_behind.load(Ordering::SeqCst),
+                engine.takes.unpassed.load(Ordering::SeqCst),
+            )
+        };
         let put = || {
-            let read = || {
-                (
-                    engine.takes.passed_behind.load(Ordering::SeqCst),
-                    engine.takes.unpassed.load(Ordering::SeqCst),
-                )
-            };
-            let before = read();
-            let _ = engine.publish_filtered(filter, b"v", super::bare());
-            let after = read();
+            let before = counts();
+            assert_eq!(
+                engine.publish_filtered(filter, b"v", super::bare()),
+                FilteredPut::Sent(Ok(0))
+            );
+            let after = counts();
             (after.0 - before.0, after.1 - before.1)
         };
         // The first plans the way and the second is sent by the take that prepares those after it.
@@ -1313,10 +1316,28 @@ fn a_prepared_put_to_one_face_goes_behind_the_answers_its_link_is_owed() {
         let at_rest = usize::from(wz_session_core::session_actions::PUSHES_AT_REST);
         assert_eq!(put(), (0, at_rest), "CONTROL: nothing owed");
         engine.stand_owing(0, true);
-        let (stood_back, unpassed) = put();
+        let before = counts();
+        // On a thread of its own: it waits until the face owes nothing, which this one says.
+        let held_back = {
+            let held = crate::EngineHold::clone(&engine);
+            std::thread::spawn(move || held.publish_filtered(filter, b"v", super::bare()))
+        };
+        let bound = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !held_back.is_finished()
+            && counts().0 == before.0
+            && std::time::Instant::now() < bound
+        {
+            std::thread::yield_now();
+        }
+        let behind = counts();
         engine.stand_owing(0, false);
-        assert!(stood_back >= 1, "the put stands back from the face");
-        assert_eq!(unpassed, 0, "and makes no one step ahead of the answers");
+        let _ = held_back.join().expect("the put ends");
+        assert!(behind.0 > before.0, "the put stands back from the face");
+        assert_eq!(
+            counts().1,
+            before.1,
+            "and makes no one step ahead of the answers"
+        );
         assert_eq!(put(), (0, at_rest), "CONTROL: nothing owed any more");
     });
 }
