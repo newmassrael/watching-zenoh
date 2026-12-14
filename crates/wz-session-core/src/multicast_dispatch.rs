@@ -353,9 +353,12 @@ pub enum JoinRefuse {
     /// ([`MulticastDispatcher::member_cap`]): every row of a table that does not grow is live, or
     /// a stated `transport/multicast/max_sessions` is reached.
     PeerTableFull,
-    /// A member's JOIN states another term than the one it was admitted by
-    /// ([`MulticastDispatcher::judge_rejoin`]): the member stands as it was admitted.
+    /// A member's JOIN states another term than the one it was admitted by, under zenoh's rule
+    /// ([`HeardJoin::judges_rejoin`]): the member stands as it was admitted.
     TermsChanged,
+    /// The JOIN states a term the node does not share ([`JoinTerms::Refused`]): no row is taken
+    /// for it, and a member at its address stands or goes as the caller's rule says.
+    Unshared,
 }
 
 /// The per-peer baselines a validated JOIN advertises and the Router
@@ -452,7 +455,7 @@ impl HeadIngest {
     }
 }
 
-/// Outcome of one [`MulticastDispatcher::ingest_join`] call.
+/// What became of one JOIN ([`MulticastDispatcher::meet_join`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JoinOutcome {
     /// A validated Join from a new peer was admitted: a Free slot went
@@ -468,6 +471,54 @@ pub enum JoinOutcome {
     /// The session FSM is not in `Running`, so no peer may be admitted (the
     /// host must `create` + `notify_link_ready` first).
     SessionNotRunning,
+}
+
+/// A JOIN the receive read from a member's address, as the table meets it
+/// ([`MulticastDispatcher::meet_join`]).
+#[derive(Debug, Clone, Copy)]
+pub struct HeardJoin {
+    /// The zid the JOIN announced: another node's, the caller having filtered its own.
+    pub zid: SessionZid,
+    /// The address the JOIN came from, which keys the member.
+    pub src: SocketAddr,
+    /// Whether the node shares the JOIN's terms.
+    pub terms: JoinTerms,
+    /// Whether the group follows zenoh's rule (`GroupJoinRule::Zenoh`): a new node at a member's
+    /// address replaces it, the cap is met before the terms are read, and a member's later JOIN is
+    /// judged against its admission and seeds nothing. Under zenoh-pico's rule a member's JOIN
+    /// re-seeds it.
+    pub judges_rejoin: bool,
+    /// The protocol PATCH level the JOIN's extension chain announced
+    /// (`crate::multicast_join::join_patch`), [`crate::extpatch::NO_PATCH`] where it carries none.
+    #[cfg(feature = "reassembly")]
+    pub patch: u8,
+    /// When the JOIN was received, on the session's clock.
+    pub now_ms: u64,
+}
+
+/// What the node made of a JOIN's terms (`crate::multicast_join::judge_join`).
+#[derive(Debug, Clone, Copy)]
+pub enum JoinTerms {
+    /// The node shares them: the baselines a member is seeded from, and the per-priority next
+    /// numbers of its JOIN's QoS extension (`None` for a member that offers one conduit).
+    Agreed {
+        baseline: JoinBaseline,
+        qos_next_sns: Option<[crate::sn::MulticastRxPair; crate::qos::Priority::NUM]>,
+    },
+    /// The node does not share them; `lets_go` where its rule lets the member at the JOIN's
+    /// address go for that (`MulticastPeerLostReason::CapabilitiesChanged`).
+    Refused { lets_go: bool },
+}
+
+/// What one JOIN came to ([`MulticastDispatcher::meet_join`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use = "a member the JOIN let go of is told to the session's observer"]
+pub struct JoinMet {
+    /// The departure of the member the JOIN let go of, for the observer to retract what it
+    /// declared; `None` where it let none go, or the member's machine owed none.
+    pub left: Option<MulticastPeerLost>,
+    /// What became of the JOIN itself.
+    pub outcome: JoinOutcome,
 }
 
 /// What the session machine asked of the host's group link on one lifecycle
@@ -538,7 +589,7 @@ impl SessionFsmMulticastActions for SessionBinding {
 /// Host binding for the generated [`MulticastPeerActions`]; one per pool
 /// slot. Each body records its duty, and the Router performs it right after
 /// the event that ran the body: `init_rx_seq` (Discovered entry) seeds the
-/// admitted peer from its JOIN in [`MulticastDispatcher::ingest_join_qos`],
+/// admitted peer from its JOIN in [`MulticastDispatcher::meet_join`],
 /// and `emit_peer_lost` (Expired entry) hands the departure to the eviction's
 /// observer in `PeerSlot::evict`.
 #[derive(Default)]
@@ -1994,110 +2045,236 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         }
     }
 
-    /// Ingest a validated inbound Join from the peer at source address `src`
-    /// announcing zenoh id `zid` (§3.1 RxDispatch).
+    /// Meet a JOIN the receive read from source address `src` (§3.1 RxDispatch), whatever it comes
+    /// to: one body for every JOIN, the member's row looked up once, by its address.
     ///
-    /// The caller (the RX classifier) has already validated the Join
-    /// (version / resolution / batch / qos, §3.2); a mismatch is dropped
-    /// before this call (no transition). The peer is keyed by `src` (the
-    /// zenoh-pico multicast model — `_z_find_peer_entry(addr)`): a Join from
-    /// a NEW address admits a peer (Free -> Discovered -> Active), records
-    /// its `zid`, and stores the advertised baselines from `baseline` (the
-    /// peer machine's §3.2 `init_rx_seq` duty, with the R311ks per-peer lease
-    /// window); a Join from a KNOWN address refreshes
-    /// its lease, re-records the zid, and RE-stores the baselines
-    /// (zenoh-pico re-copies `_sn_rx_sns` AND `_lease` from every JOIN,
-    /// multicast/rx.c:453-456 — the announcer's advertisement is
-    /// authoritative). `now_ms` is the runtime monotonic clock.
-    pub fn ingest_join_qos(
+    /// The caller has judged the JOIN's terms (`crate::multicast_join::judge_join`) and filtered
+    /// the node's own zid. The member is keyed by `src` (the zenoh-pico multicast model,
+    /// `_z_find_peer_entry(addr)`): a JOIN of agreed terms from a NEW address admits a member (Free
+    /// -> Discovered -> Active), records its zid and stores its baselines (the peer machine's §3.2
+    /// `init_rx_seq` duty, with the R311ks per-member lease window); one from a KNOWN address
+    /// refreshes its lease, re-records the zid and RE-stores the baselines (zenoh-pico re-copies
+    /// `_sn_rx_sns` AND `_lease` from every JOIN, multicast/rx.c:453-456 — the announcer's
+    /// advertisement is authoritative). Either way the member's protocol PATCH level is the one
+    /// this JOIN announced, `min(CURRENT_PATCH, announced)` (R2417, the private `PeerSlot::patch`
+    /// field), so a member announcing a level this build does not implement is read at the level
+    /// this build does.
+    ///
+    /// Under zenoh's rule ([`HeardJoin::judges_rejoin`]) three judgements come first and differ:
+    /// another node's JOIN from a member's address, whatever it advertises, lets the member go
+    /// (`MulticastPeerLostReason::Replaced`), which its lease would free only once the address
+    /// falls silent; a JOIN from an address no member holds meets the cap before its terms are read
+    /// and is counted in [`Self::join_refusals`] when the table already holds as many members as it
+    /// may (`io/zenoh-transport/src/multicast/rx.rs` @
+    /// `if zread!(self.peers).len() >= self.manager.config.multicast.max_sessions {`, ahead of
+    /// `if join.version != self.manager.config.version {`); and a member's later JOIN is read
+    /// against the one that admitted it and takes nothing from it
+    /// (`io/zenoh-transport/src/multicast/rx.rs` @ `|| join.ext_qos.is_some() != peer.is_qos()`):
+    /// one that states the member's role and lease and offers conduits per priority as it did is a
+    /// message heard from the member, any other is refused and counted
+    /// ([`Self::incompatible_joins`]), the member standing as it was. Its sequence numbers are left
+    /// where the member's frames moved them: a JOIN is sent apart from the frames, so one that
+    /// arrives late states numbers behind them.
+    ///
+    /// A JOIN of refused terms is counted in [`Self::incompatible_joins`] and lets the member at its
+    /// address go where the caller's rule says so (`JoinTerms::Refused`). Whichever member is let
+    /// go, at most one a JOIN, `on_evict` is handed its row and what the row keeps of its messages
+    /// before the row can be issued again, and its departure is answered in [`JoinMet::left`].
+    pub fn meet_join(
         &mut self,
-        zid: SessionZid,
-        src: SocketAddr,
-        baseline: JoinBaseline,
-        qos_next_sns: Option<[crate::sn::MulticastRxPair; crate::qos::Priority::NUM]>,
-        now_ms: u64,
-    ) -> JoinOutcome {
+        join: HeardJoin,
+        on_evict: impl FnOnce(usize, &mut W::Chains),
+    ) -> JoinMet {
+        let HeardJoin {
+            zid,
+            src,
+            terms,
+            judges_rejoin,
+            #[cfg(feature = "reassembly")]
+            patch,
+            now_ms,
+        } = join;
+        let mut on_evict = Some(on_evict);
+        let mut left = None;
+        let mut found = self.find_by_src(src);
+        if judges_rejoin {
+            let replaced = found.filter(|&idx| {
+                self.peers.get(idx).is_some_and(|peer| {
+                    peer.rx
+                        .zid()
+                        .is_some_and(|held| held.as_slice() != zid.as_slice())
+                })
+            });
+            if let Some(idx) = replaced {
+                left = self.let_go_row(idx, MulticastPeerLostReason::Replaced, on_evict.take());
+                found = None;
+            }
+            if found.is_none() && self.running && !self.has_room() {
+                self.count_refusal();
+                return JoinMet {
+                    left,
+                    outcome: JoinOutcome::Refused(JoinRefuse::PeerTableFull),
+                };
+            }
+        }
+        let (baseline, qos_next_sns) = match terms {
+            JoinTerms::Agreed {
+                baseline,
+                qos_next_sns,
+            } => (baseline, qos_next_sns),
+            JoinTerms::Refused { lets_go } => {
+                self.note_incompatible_join();
+                if let Some(idx) = found.filter(|_| lets_go) {
+                    left = self.let_go_row(
+                        idx,
+                        MulticastPeerLostReason::CapabilitiesChanged,
+                        on_evict.take(),
+                    );
+                }
+                return JoinMet {
+                    left,
+                    outcome: JoinOutcome::Refused(JoinRefuse::Unshared),
+                };
+            }
+        };
         if !self.running {
-            return JoinOutcome::SessionNotRunning;
-        }
-        if let Some(idx) = self.find_by_src(src) {
-            // The row the index found is one of the table's.
-            let Some(peer) = self.peers.get_mut(idx) else {
-                return JoinOutcome::Refreshed;
+            return JoinMet {
+                left,
+                outcome: JoinOutcome::SessionNotRunning,
             };
-            // Known address: a Join is just another inbound message (§3.2
-            // "Active: any msg refresh last_seen"). The FSM stays Active;
-            // the baselines re-store from the fresh advertisement.
-            peer.rx.heard(now_ms);
-            // §5.21 routing-namespace — a re-JOIN from the SAME address but a
-            // DIFFERENT zid is a NEW peer reusing the slot before the old peer's
-            // lease expired: drop the dead peer's per-peer namespace correlation
-            // state so the new peer cannot inherit its blocked-ids (the in-place
-            // twin of the evict() reset, which covers only the lease/Close
-            // recycle). It MUST be conditional on a zid CHANGE: a same-zid JOIN
-            // (the periodic beacon from a live peer) keeps that peer's legitimate
-            // in-flight correlation — an unconditional wipe would itself leak a
-            // phantom undeclare (the inverse bug). Checked BEFORE the zid
-            // overwrite below; `None` lazily re-seeds from the dispatcher
-            // namespace on the next strip, like evict(). (R311y107b session-review
-            // fix: SN state is JOIN-authoritative-reset by seed_from_join, so the
-            // namespace correlation must follow the same identity-reset rule.)
-            #[cfg(feature = "routing-namespace")]
-            if !peer.matches_zid(&zid) {
-                *peer.namespace_ingress.get_mut() = None;
-            }
-            // §5.21 router-multicast-faces — the SAME in-place recycle hazard for the
-            // per-peer DECLARATION state (I3a keyexpr aliases + the S2 remote-sub
-            // table): a re-JOIN from the SAME address with a DIFFERENT zid is a NEW
-            // peer reusing the slot before the old peer's lease expired, so drop the
-            // dead peer's aliases + subscriptions (the in-place twin of evict()'s
-            // clear, which covers only the lease/Close recycle). Conditional on a zid
-            // CHANGE, exactly like the namespace guard above (a same-zid beacon keeps
-            // the live peer's legitimate declarations). WITHOUT this: the recycled
-            // slot would resolve the new peer's aliased Pushes against the dead peer's
-            // DeclKexpr table (mis-resolution / group blackhole), AND keep advertising
-            // the dead peer's group subscription into the unicast mesh (a phantom
-            // interest that never withdraws until the slot itself lease-evicts) — both
-            // violating evict()'s "a recycled index can never inherit / advertise a
-            // dead peer's ..." invariant on the in-place path (the keyexpr_table leak
-            // predates S2 — the I3a R311y196 in-place gap — surfaced with remote_subs).
-            #[cfg(feature = "multicast-declarations")]
-            if !peer.matches_zid(&zid) {
-                peer.keyexpr_table.get_mut().clear();
-                peer.remote_subs.get_mut().clear();
-            }
-            // The zid and role from this JOIN: a same-slot zid reuse is a different peer, and
-            // both the member view and the DR candidate set (§5.21 I3b) must see its role.
-            peer.rx
-                .admit(zid, baseline.whatami, baseline.lease_ms, now_ms);
-            // The re-seed is the Router's refresh, not `init_rx_seq`: the machine
-            // states that duty for a peer entering Discovered, and an Active
-            // peer's JOIN is another inbound message the machine does not see
-            // (Active has no self-transition; last_seen is refreshed the same
-            // way). What it re-stores is the announcer's own advertisement, which
-            // zenoh-pico re-copies at every JOIN, so a peer that restarted its SN
-            // streams is believed rather than refused until its lease runs out.
-            peer.seed_from_join(baseline, qos_next_sns);
-            // A JOIN may restate a shorter lease.
-            self.hold_lapse(baseline.lease_ms, now_ms);
-            return JoinOutcome::Refreshed;
         }
-        let row = if self.has_room() {
-            self.free_row()
-        } else {
-            None
+        let (idx, outcome) = match found {
+            Some(idx) => {
+                // The row the index found is one of the table's.
+                let Some(peer) = self.peers.get_mut(idx) else {
+                    return JoinMet {
+                        left,
+                        outcome: JoinOutcome::Refreshed,
+                    };
+                };
+                if judges_rejoin {
+                    #[cfg(feature = "transport-qos")]
+                    let same_offer = peer.offered_qos == qos_next_sns.is_some();
+                    // A build of one conduit reads no offer, at the admission or here.
+                    #[cfg(not(feature = "transport-qos"))]
+                    let same_offer = qos_next_sns.is_none();
+                    let same_terms = same_offer
+                        && peer.rx.whatami() == Some(baseline.whatami)
+                        && peer.rx.lease_ms() == Some(baseline.lease_ms);
+                    let outcome = if same_terms {
+                        peer.rx.heard(now_ms);
+                        JoinOutcome::Refreshed
+                    } else {
+                        self.note_incompatible_join();
+                        JoinOutcome::Refused(JoinRefuse::TermsChanged)
+                    };
+                    return JoinMet { left, outcome };
+                }
+                // Known address: a Join is just another inbound message (§3.2
+                // "Active: any msg refresh last_seen"). The FSM stays Active;
+                // the baselines re-store from the fresh advertisement.
+                peer.rx.heard(now_ms);
+                // §5.21 routing-namespace — a re-JOIN from the SAME address but a
+                // DIFFERENT zid is a NEW peer reusing the slot before the old peer's
+                // lease expired: drop the dead peer's per-peer namespace correlation
+                // state so the new peer cannot inherit its blocked-ids (the in-place
+                // twin of the evict() reset, which covers only the lease/Close
+                // recycle). It MUST be conditional on a zid CHANGE: a same-zid JOIN
+                // (the periodic beacon from a live peer) keeps that peer's legitimate
+                // in-flight correlation — an unconditional wipe would itself leak a
+                // phantom undeclare (the inverse bug). Checked BEFORE the zid
+                // overwrite below; `None` lazily re-seeds from the dispatcher
+                // namespace on the next strip, like evict(). (R311y107b session-review
+                // fix: SN state is JOIN-authoritative-reset by seed_from_join, so the
+                // namespace correlation must follow the same identity-reset rule.)
+                #[cfg(feature = "routing-namespace")]
+                if !peer.matches_zid(&zid) {
+                    *peer.namespace_ingress.get_mut() = None;
+                }
+                // §5.21 router-multicast-faces — the SAME in-place recycle hazard for the
+                // per-peer DECLARATION state (I3a keyexpr aliases + the S2 remote-sub
+                // table): a re-JOIN from the SAME address with a DIFFERENT zid is a NEW
+                // peer reusing the slot before the old peer's lease expired, so drop the
+                // dead peer's aliases + subscriptions (the in-place twin of evict()'s
+                // clear, which covers only the lease/Close recycle). Conditional on a zid
+                // CHANGE, exactly like the namespace guard above (a same-zid beacon keeps
+                // the live peer's legitimate declarations). WITHOUT this: the recycled
+                // slot would resolve the new peer's aliased Pushes against the dead peer's
+                // DeclKexpr table (mis-resolution / group blackhole), AND keep advertising
+                // the dead peer's group subscription into the unicast mesh (a phantom
+                // interest that never withdraws until the slot itself lease-evicts) — both
+                // violating evict()'s "a recycled index can never inherit / advertise a
+                // dead peer's ..." invariant on the in-place path (the keyexpr_table leak
+                // predates S2 — the I3a R311y196 in-place gap — surfaced with remote_subs).
+                #[cfg(feature = "multicast-declarations")]
+                if !peer.matches_zid(&zid) {
+                    peer.keyexpr_table.get_mut().clear();
+                    peer.remote_subs.get_mut().clear();
+                }
+                // The zid and role from this JOIN: a same-slot zid reuse is a different peer, and
+                // both the member view and the DR candidate set (§5.21 I3b) must see its role.
+                peer.rx
+                    .admit(zid, baseline.whatami, baseline.lease_ms, now_ms);
+                // The re-seed is the Router's refresh, not `init_rx_seq`: the machine
+                // states that duty for a peer entering Discovered, and an Active
+                // peer's JOIN is another inbound message the machine does not see
+                // (Active has no self-transition; last_seen is refreshed the same
+                // way). What it re-stores is the announcer's own advertisement, which
+                // zenoh-pico re-copies at every JOIN, so a peer that restarted its SN
+                // streams is believed rather than refused until its lease runs out.
+                peer.seed_from_join(baseline, qos_next_sns);
+                // A JOIN may restate a shorter lease.
+                self.hold_lapse(baseline.lease_ms, now_ms);
+                (idx, JoinOutcome::Refreshed)
+            }
+            None => {
+                let row = if self.has_room() {
+                    self.free_row()
+                } else {
+                    None
+                };
+                // A free row is one of the table's, so its slot is there.
+                let Some((idx, peer)) =
+                    row.and_then(|idx| self.peers.get_mut(idx).map(|peer| (idx, peer)))
+                else {
+                    self.count_refusal();
+                    return JoinMet {
+                        left,
+                        outcome: JoinOutcome::Refused(JoinRefuse::PeerTableFull),
+                    };
+                };
+                peer.admit(src, zid, baseline, qos_next_sns, now_ms);
+                self.by_src.admitted(src, idx);
+                self.members = self.members.saturating_add(1);
+                self.hold_lapse(baseline.lease_ms, now_ms);
+                (idx, JoinOutcome::Admitted)
+            }
         };
-        // A free row is one of the table's, so its slot is there.
-        let Some((idx, peer)) = row.and_then(|idx| self.peers.get_mut(idx).map(|peer| (idx, peer)))
-        else {
-            self.count_refusal();
-            return JoinOutcome::Refused(JoinRefuse::PeerTableFull);
-        };
-        peer.admit(src, zid, baseline, qos_next_sns, now_ms);
-        self.by_src.admitted(src, idx);
-        self.members = self.members.saturating_add(1);
-        self.hold_lapse(baseline.lease_ms, now_ms);
-        JoinOutcome::Admitted
+        #[cfg(feature = "reassembly")]
+        if let Some(peer) = self.peers.get(idx) {
+            peer.rx.read_chains_at(crate::extpatch::negotiate_patch(
+                crate::extpatch::CURRENT_PATCH,
+                patch,
+            ));
+        }
+        #[cfg(not(feature = "reassembly"))]
+        let _ = idx;
+        JoinMet { left, outcome }
+    }
+
+    /// Let the member in row `idx` go for `reason`, its row and what the row keeps of its messages
+    /// handed to `on_evict` first, where there is one, so its next member cannot go on with them:
+    /// the departure it answers ([`Self::depart`]).
+    fn let_go_row(
+        &mut self,
+        idx: usize,
+        reason: MulticastPeerLostReason,
+        on_evict: Option<impl FnOnce(usize, &mut W::Chains)>,
+    ) -> Option<MulticastPeerLost> {
+        if let (Some(on_evict), Some(chains)) = (on_evict, self.member_chains_mut(idx)) {
+            on_evict(idx, chains);
+        }
+        self.depart(idx, reason)
     }
 
     /// A member was admitted or restated its lease, `lease_ms`, by a JOIN heard at `now_ms`: the
@@ -2116,50 +2293,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             let held_to_ms = lease_ms.min(self.config.lease_ms);
             self.first_lapse_ms = self.first_lapse_ms.min(rule.lost_at(0, now_ms, held_to_ms));
         }
-    }
-
-    /// Judge a JOIN of the member at source address `src` by zenoh's rule
-    /// (`GroupJoinRule::Zenoh`), which reads a member's later JOINs against the one that admitted
-    /// it and takes nothing from them (`io/zenoh-transport/src/multicast/rx.rs` @
-    /// `|| join.ext_qos.is_some() != peer.is_qos()`). One that states the member's role and lease
-    /// and offers conduits per priority as it did is a message heard from the member; any other is
-    /// refused and counted ([`Self::incompatible_joins`]), the member standing as it was. `None`
-    /// when no member of the id `zid` stands at `src`: the JOIN is then an admission's
-    /// ([`Self::ingest_join_qos`]), and a member of another id there is one the caller lets go
-    /// first, since an address is one node's at a time.
-    ///
-    /// The sequence numbers are left where the member's frames moved them. A JOIN is sent apart
-    /// from the frames, so one that arrives late states numbers behind them, and a gate seeded
-    /// from it would admit a second time what it has admitted.
-    pub fn judge_rejoin(
-        &mut self,
-        zid: &SessionZid,
-        src: SocketAddr,
-        baseline: &JoinBaseline,
-        offers_qos: bool,
-        now_ms: u64,
-    ) -> Option<JoinOutcome> {
-        if !self.running {
-            return None;
-        }
-        let peer = self.peers.get(self.find_by_src(src)?)?;
-        if !peer.matches_zid(zid) {
-            return None;
-        }
-        #[cfg(feature = "transport-qos")]
-        let same_offer = peer.offered_qos == offers_qos;
-        // A build of one conduit reads no offer, at the admission or here.
-        #[cfg(not(feature = "transport-qos"))]
-        let same_offer = !offers_qos;
-        let same_terms = same_offer
-            && peer.rx.whatami() == Some(baseline.whatami)
-            && peer.rx.lease_ms() == Some(baseline.lease_ms);
-        if !same_terms {
-            self.note_incompatible_join();
-            return Some(JoinOutcome::Refused(JoinRefuse::TermsChanged));
-        }
-        peer.rx.heard(now_ms);
-        Some(JoinOutcome::Refreshed)
     }
 
     /// The instant no member lapses before, `u64::MAX` where none will: the one due a host holds
@@ -2256,26 +2389,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         self.config.cap_fits::<Grow>(MAX_PEERS)
     }
 
-    /// zenoh's order of a Join's judgements: whether the Join from `src` is turned away before its
-    /// terms are read, because no member holds `src` and the table already holds as many members as
-    /// it may ([`Self::member_cap`]). zenoh asks this first and drops the Join whatever it
-    /// advertises (`io/zenoh-transport/src/multicast/rx.rs` @
-    /// `if zread!(self.peers).len() >= self.manager.config.multicast.max_sessions {`, ahead of
-    /// `if join.version != self.manager.config.version {`). A turned-away Join is counted in
-    /// [`Self::join_refusals`], as [`Self::ingest_join_qos`] counts one; zenoh-pico reads the terms
-    /// first, so its rule leaves the cap to that call alone. A session that is not running, or a
-    /// Join from a member, is not turned away here.
-    pub fn turn_away_at_capacity(&mut self, src: SocketAddr) -> bool {
-        if !self.running || self.find_by_src(src).is_some() {
-            return false;
-        }
-        if self.has_room() {
-            return false;
-        }
-        self.count_refusal();
-        true
-    }
-
     /// A free row for a new member: the first free one, else, when there is none and the table
     /// grows, a row added past the last. `None` when every row of a table that does not grow is
     /// live.
@@ -2294,7 +2407,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// How many JOINs the node's rule refused for what they advertise: another protocol version,
     /// resolution or batch size, or a QoS offer the rule refuses
     /// (`crate::multicast_join::judge_join`; that module needs `storage-profile`), or a member's
-    /// that changes its terms under zenoh's rule ([`Self::judge_rejoin`]).
+    /// that changes its terms under zenoh's rule ([`HeardJoin::judges_rejoin`]).
     pub const fn incompatible_joins(&self) -> u32 {
         self.incompatible_joins
     }
@@ -2304,11 +2417,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         self.incompatible_joins = self.incompatible_joins.saturating_add(1);
     }
 
-    /// The DEFAULT-band `ingest_join` (no per-priority QoS advertisement) — the
-    /// non-qos entry, delegating to [`Self::ingest_join_qos`] with `None`. The
-    /// whole pre-R311y227 surface, the MCU non-qos loop, and the tests use this;
-    /// only the qos RX classifier ([`crate::multicast_rx`]) parses a JOIN
-    /// `ext_qos` and passes the decoded per-priority next-SNs to `ingest_join_qos`.
+    /// [`Self::meet_join`] of a JOIN of agreed terms under zenoh-pico's rule that carries no
+    /// extension: no per-priority QoS advertisement and no PATCH level. What a host that reads
+    /// the extension chain itself, and the tests, admit a member by; the receive
+    /// ([`crate::multicast_rx`]) meets every JOIN whole.
     pub fn ingest_join(
         &mut self,
         zid: SessionZid,
@@ -2316,41 +2428,19 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         baseline: JoinBaseline,
         now_ms: u64,
     ) -> JoinOutcome {
-        self.ingest_join_qos(zid, src, baseline, None, now_ms)
-    }
-
-    /// R2417 — negotiate and store the protocol PATCH level the peer at `src`
-    /// announced on its JOIN (the private `PeerSlot::patch` field, whose own
-    /// doc carries both references' citations for it).
-    ///
-    /// `announced` is the level read off the beacon's extension chain
-    /// (`multicast_join::join_patch`); what is stored is
-    /// `min(CURRENT_PATCH, announced)`, so a peer announcing a level this build
-    /// does not implement is read at the level this build does.
-    ///
-    /// ## Why this is a SECOND call and not a `JoinBaseline` field
-    ///
-    /// [`JoinBaseline`] is built by
-    /// `crate::multicast_join::judge_join` from the DECODED
-    /// `Join`, and the SCXML Join codec has no extension awareness at all — the
-    /// per-priority QoS advertisement rides `ingest_join_qos` as its own
-    /// argument for that same reason (R311y227). The patch level follows the
-    /// established seam rather than teaching the base-body validator to read a
-    /// trailer it cannot see.
-    ///
-    /// A `src` with no admitted peer is a NO-OP, which is what makes the call
-    /// order at the RX site safe: a JOIN that `judge_join` refused leaves no
-    /// slot for this to write into.
-    #[cfg(feature = "reassembly")]
-    pub fn record_peer_patch(&self, src: SocketAddr, announced: u8) {
-        if let Some(idx) = self.find_by_src(src) {
-            if let Some(peer) = self.peers.get(idx) {
-                peer.rx.read_chains_at(crate::extpatch::negotiate_patch(
-                    crate::extpatch::CURRENT_PATCH,
-                    announced,
-                ));
-            }
-        }
+        let join = HeardJoin {
+            zid,
+            src,
+            terms: JoinTerms::Agreed {
+                baseline,
+                qos_next_sns: None,
+            },
+            judges_rejoin: false,
+            #[cfg(feature = "reassembly")]
+            patch: crate::extpatch::NO_PATCH,
+            now_ms,
+        };
+        self.meet_join(join, |_, _| {}).outcome
     }
 
     /// R2417 — whether the peer in slot `peer_idx` negotiated the Fragment
@@ -2516,10 +2606,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     ) -> bool {
         match self.find_by_src(src) {
             Some(idx) => {
-                if let Some(chains) = self.member_chains_mut(idx) {
-                    on_evict(idx, chains);
-                }
-                if let Some(lost) = self.depart(idx, reason) {
+                if let Some(lost) = self.let_go_row(idx, reason, Some(on_evict)) {
                     on_lost(lost);
                 }
                 true
@@ -3503,6 +3590,127 @@ mod tests {
         }
     }
 
+    /// A JOIN of agreed terms from `src` announcing `zid` and stating `baseline`, of zenoh's rule
+    /// where `zenoh`, heard at `now_ms`, with no extension.
+    fn heard(
+        zid: SessionZid,
+        src: SocketAddr,
+        baseline: JoinBaseline,
+        zenoh: bool,
+        now_ms: u64,
+    ) -> HeardJoin {
+        HeardJoin {
+            zid,
+            src,
+            terms: JoinTerms::Agreed {
+                baseline,
+                qos_next_sns: None,
+            },
+            judges_rejoin: zenoh,
+            #[cfg(feature = "reassembly")]
+            patch: crate::extpatch::NO_PATCH,
+            now_ms,
+        }
+    }
+
+    /// A JOIN of zenoh-pico's rule from `src` announcing `zid` and the PATCH level `patch`.
+    #[cfg(feature = "reassembly")]
+    fn announce<const N: usize>(
+        d: &mut MulticastDispatcher<N>,
+        zid: SessionZid,
+        src: SocketAddr,
+        patch: u8,
+    ) -> JoinOutcome {
+        let join = HeardJoin {
+            patch,
+            ..heard(zid, src, sn0(), false, 0)
+        };
+        d.meet_join(join, |_, _| {}).outcome
+    }
+
+    /// Under zenoh's rule another node's JOIN from a member's address lets the member go as
+    /// replaced, its row handed over first, and admits the new node there; a JOIN from an address
+    /// no member holds is an admission and no incompatible JOIN. Under zenoh-pico's rule the same
+    /// JOIN refreshes the row under the new zid. Turned red by another zid's JOIN read as the
+    /// member's rejoin, or by a replaced member whose row is not handed over.
+    #[test]
+    fn another_nodes_join_at_a_members_address_replaces_it_under_zenohs_rule() {
+        let mut d = running_dispatcher::<4>(5_000);
+        let first = d.meet_join(heard(ZID_A, SRC_A, sn0(), true, 0), |_, _| {});
+        assert_eq!(first.outcome, JoinOutcome::Admitted);
+        let row = d.peer_index_by_src(SRC_A);
+        let mut evicted = None;
+        let met = d.meet_join(heard(ZID_B, SRC_A, sn0(), true, 1), |idx, _| {
+            evicted = Some(idx);
+        });
+        assert_eq!(evicted, row, "the replaced member's row is handed over");
+        assert_eq!(
+            met.left.map(|lost| lost.reason),
+            Some(MulticastPeerLostReason::Replaced)
+        );
+        assert_eq!(met.outcome, JoinOutcome::Admitted);
+        assert_eq!(d.peer_zid_by_src(SRC_A), Some(ZID_B.as_slice()));
+        let other = d.meet_join(heard(ZID_C, SRC_B, sn0(), true, 2), |_, _| {});
+        assert_eq!(other.outcome, JoinOutcome::Admitted);
+        assert_eq!(d.incompatible_joins(), 0);
+        assert_eq!(d.active_peers(), 2);
+
+        let mut d = running_dispatcher::<4>(5_000);
+        assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
+        let met = d.meet_join(heard(ZID_B, SRC_A, sn0(), false, 1), |_, _| {
+            panic!("CONTROL: zenoh-pico's rule lets no member go for a new zid")
+        });
+        assert_eq!(
+            met,
+            JoinMet {
+                left: None,
+                outcome: JoinOutcome::Refreshed
+            }
+        );
+        assert_eq!(d.peer_zid_by_src(SRC_A), Some(ZID_B.as_slice()));
+    }
+
+    /// A JOIN of terms the node does not share is counted, admits nothing, and lets the member at
+    /// its address go only where the caller's rule says so, its row handed over first; from an
+    /// address no member holds it lets nothing go. Turned red by a refused JOIN that admits or
+    /// refreshes, one not counted, or one that lets go a member the rule keeps.
+    #[test]
+    fn a_join_of_unshared_terms_lets_its_member_go_only_where_the_rule_says() {
+        let refused = |lets_go: bool, src: SocketAddr, now_ms: u64| HeardJoin {
+            terms: JoinTerms::Refused { lets_go },
+            ..heard(ZID_A, src, sn0(), false, now_ms)
+        };
+        let mut d = running_dispatcher::<4>(5_000);
+        assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
+        let row = d.peer_index_by_src(SRC_A);
+        let kept = d.meet_join(refused(false, SRC_A, 1), |_, _| {
+            panic!("the rule keeps the member")
+        });
+        assert_eq!(
+            kept,
+            JoinMet {
+                left: None,
+                outcome: JoinOutcome::Refused(JoinRefuse::Unshared)
+            }
+        );
+        assert_eq!(d.active_peers(), 1);
+        let mut evicted = None;
+        let gone = d.meet_join(refused(true, SRC_A, 2), |idx, _| evicted = Some(idx));
+        assert_eq!(evicted, row);
+        assert_eq!(
+            gone.left.map(|lost| lost.reason),
+            Some(MulticastPeerLostReason::CapabilitiesChanged)
+        );
+        assert_eq!(gone.outcome, JoinOutcome::Refused(JoinRefuse::Unshared));
+        assert_eq!(d.active_peers(), 0);
+        let none = d.meet_join(refused(true, SRC_B, 3), |_, _| {
+            panic!("no member stands at the address")
+        });
+        assert_eq!(none.left, None);
+        assert_eq!(d.active_peers(), 0);
+        assert_eq!(d.incompatible_joins(), 3);
+    }
+
     /// What the session is handed when the member at `src` sends `messages` in one admitted frame,
     /// lent as the group's receive lends them (`multicast_rx::lend_member_records`, through the
     /// member's scope, declarations, aliases and namespace and the host's gate): each record's
@@ -3858,7 +4066,7 @@ mod tests {
     /// goes: a Join admits one, a refresh adds none, a Close and a lease's end each take one, a
     /// freed row is taken again, and a stop takes all; each reading is the rows a walk finds.
     /// Turned red by a departure that leaves the count (`drop_by_src_evicting`, `sweep_with`), an
-    /// admission that does not raise it (`ingest_join_qos`) or a stop that does not clear it.
+    /// admission that does not raise it (`meet_join`) or a stop that does not clear it.
     #[test]
     fn the_member_count_follows_every_admission_and_departure() {
         let walked = |d: &MulticastDispatcher<4>| d.members().count();
@@ -4681,23 +4889,40 @@ mod tests {
     fn a_new_member_is_turned_away_at_the_cap_before_its_terms() {
         let mut d =
             MulticastDispatcher::<4>::new(MulticastConfig::new(5_000).with_max_sessions(Some(1)));
-        assert!(
-            !d.turn_away_at_capacity(SRC_A),
-            "an Idle session admits nothing to refuse"
+        let refused = |zid: SessionZid, src: SocketAddr| HeardJoin {
+            terms: JoinTerms::Refused { lets_go: false },
+            ..heard(zid, src, sn0(), true, 0)
+        };
+        assert_eq!(
+            d.meet_join(refused(ZID_A, SRC_A), |_, _| {}).outcome,
+            JoinOutcome::Refused(JoinRefuse::Unshared),
+            "an Idle session turns nothing away at the cap"
         );
+        assert_eq!(d.join_refusals(), 0);
         assert_eq!(d.create(), OPEN_LINK);
         assert_eq!(d.notify_link_ready(), NO_LINK_DUTY);
-        assert!(!d.turn_away_at_capacity(SRC_A), "an empty table has room");
-        assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
-        assert!(
-            !d.turn_away_at_capacity(SRC_A),
+        let join = |now_ms| heard(ZID_A, SRC_A, sn0(), true, now_ms);
+        assert_eq!(
+            d.meet_join(join(0), |_, _| {}).outcome,
+            JoinOutcome::Admitted,
+            "an empty table has room"
+        );
+        assert_eq!(
+            d.meet_join(join(1), |_, _| {}).outcome,
+            JoinOutcome::Refreshed,
             "a member's beacon is a refresh"
         );
-        assert!(
-            d.turn_away_at_capacity(SRC_B),
-            "the table holds its one member"
+        assert_eq!(
+            d.meet_join(refused(ZID_B, SRC_B), |_, _| {}).outcome,
+            JoinOutcome::Refused(JoinRefuse::PeerTableFull),
+            "the table holds its one member, whatever the JOIN advertises"
         );
         assert_eq!(d.join_refusals(), 1);
+        assert_eq!(
+            d.incompatible_joins(),
+            1,
+            "the JOIN turned away at the cap was not read for its terms"
+        );
         assert_eq!(d.active_peers(), 1);
     }
 
@@ -5177,7 +5402,8 @@ mod tests {
         }
         #[cfg(feature = "reassembly")]
         {
-            d.record_peer_patch(SRC_A, crate::extpatch::CURRENT_PATCH);
+            let patched = announce(&mut d, ZID_A, SRC_A, crate::extpatch::CURRENT_PATCH);
+            assert_eq!(patched, JoinOutcome::Refreshed);
             assert!(d.peer_honours_fragment_markers(0));
         }
 
@@ -5425,8 +5651,11 @@ mod tests {
     fn a_members_join_is_heard_and_moves_no_number_under_zenohs_rule() {
         let (mut d, late) = member_past_its_join();
         assert_eq!(
-            d.judge_rejoin(&ZID_A, SRC_A, &late, false, 4_000),
-            Some(JoinOutcome::Refreshed)
+            d.meet_join(heard(ZID_A, SRC_A, late, true, 4_000), |_, _| {}),
+            JoinMet {
+                left: None,
+                outcome: JoinOutcome::Refreshed
+            }
         );
         assert_eq!(
             d.admit_member_head(SRC_A, frame_head(true, 1), 4_001)
@@ -5435,7 +5664,8 @@ mod tests {
         );
         let (mut d, late) = member_past_its_join();
         assert_eq!(d.walk_to(5_000, |_| {}, |_| {}), 0);
-        d.judge_rejoin(&ZID_A, SRC_A, &late, false, 6_000);
+        let heard_late = d.meet_join(heard(ZID_A, SRC_A, late, true, 6_000), |_, _| {});
+        assert_eq!(heard_late.outcome, JoinOutcome::Refreshed);
         assert_eq!(d.walk_to(10_500, |_| {}, |_| {}), 0, "heard at 6,000");
         assert_eq!(
             d.walk_to(15_500, |_| {}, |_| {}),
@@ -5444,10 +5674,8 @@ mod tests {
         );
     }
 
-    /// A member's JOIN of another lease is refused and counted under zenoh's rule, not heard, and
-    /// a JOIN from an address no member stands at, or of another node's id, is not this rule's to
-    /// judge. Turned red by a refused JOIN that keeps the member alive, or by one counted that is
-    /// no member's.
+    /// A member's JOIN of another lease is refused and counted under zenoh's rule, not heard.
+    /// Turned red by a refused JOIN that keeps the member alive, or by one not counted.
     #[test]
     fn a_members_changed_join_is_refused_and_unheard_under_zenohs_rule() {
         let (mut d, late) = member_past_its_join();
@@ -5455,13 +5683,14 @@ mod tests {
             lease_ms: 4_999,
             ..late
         };
-        assert_eq!(d.judge_rejoin(&ZID_A, SRC_B, &changed, false, 2), None);
-        assert_eq!(d.judge_rejoin(&ZID_B, SRC_A, &changed, false, 2), None);
         assert_eq!(d.incompatible_joins(), 0);
         assert_eq!(d.walk_to(5_000, |_| {}, |_| {}), 0);
         assert_eq!(
-            d.judge_rejoin(&ZID_A, SRC_A, &changed, false, 6_000),
-            Some(JoinOutcome::Refused(JoinRefuse::TermsChanged))
+            d.meet_join(heard(ZID_A, SRC_A, changed, true, 6_000), |_, _| {}),
+            JoinMet {
+                left: None,
+                outcome: JoinOutcome::Refused(JoinRefuse::TermsChanged)
+            }
         );
         assert_eq!(d.incompatible_joins(), 1);
         assert_eq!(
@@ -6220,7 +6449,7 @@ mod tests {
         /// are that clamp, and a store-what-you-heard implementation passes
         /// every other case in this test.
         #[test]
-        fn record_peer_patch_stores_the_negotiated_minimum() {
+        fn a_joins_patch_level_is_stored_as_the_negotiated_minimum() {
             let mut d = running_dispatcher::<4>(5_000);
             d.ingest_join(ZID_A, SRC_A, sn0(), 0);
             d.ingest_join(ZID_B, SRC_B, sn0(), 0);
@@ -6233,10 +6462,10 @@ mod tests {
                  stay off until a beacon turns them on"
             );
 
-            d.record_peer_patch(SRC_A, crate::extpatch::CURRENT_PATCH);
+            announce(&mut d, ZID_A, SRC_A, crate::extpatch::CURRENT_PATCH);
             assert!(d.peer_honours_fragment_markers(a));
 
-            d.record_peer_patch(SRC_B, crate::extpatch::NO_PATCH);
+            announce(&mut d, ZID_B, SRC_B, crate::extpatch::NO_PATCH);
             assert!(
                 !d.peer_honours_fragment_markers(b),
                 "an explicit patch-0 announcement is not the same as silence \
@@ -6245,7 +6474,7 @@ mod tests {
 
             // Above this build's level: clamped DOWN, and the marker rules are
             // still on because CURRENT carries them.
-            d.record_peer_patch(SRC_B, crate::extpatch::CURRENT_PATCH + 7);
+            announce(&mut d, ZID_B, SRC_B, crate::extpatch::CURRENT_PATCH + 7);
             assert!(
                 d.peer_honours_fragment_markers(b),
                 "an announcement above CURRENT is read AT current, whose rules carry the markers"
@@ -6260,10 +6489,9 @@ mod tests {
                 "eviction clears the negotiated level with the slot"
             );
 
-            // An address holding no peer is a no-op, which is what makes the
-            // RX site's call order safe after a refused admission.
-            d.record_peer_patch(SRC_C, crate::extpatch::CURRENT_PATCH);
-            assert!(d.peer_index_by_src(SRC_C).is_none());
+            // A later JOIN that announces no level reads its member at none: every JOIN restates it.
+            announce(&mut d, ZID_B, SRC_B, crate::extpatch::NO_PATCH);
+            assert!(!d.peer_honours_fragment_markers(b));
         }
 
         /// R2417 — THE DISCRIMINATOR: the same marker-less chain start is
@@ -6293,8 +6521,8 @@ mod tests {
             let mut d = running_dispatcher::<4>(5_000);
             d.ingest_join(ZID_A, SRC_A, sn0(), 0);
             d.ingest_join(ZID_B, SRC_B, sn0(), 0);
-            d.record_peer_patch(SRC_A, crate::extpatch::CURRENT_PATCH);
-            d.record_peer_patch(SRC_B, crate::extpatch::NO_PATCH);
+            announce(&mut d, ZID_A, SRC_A, crate::extpatch::CURRENT_PATCH);
+            announce(&mut d, ZID_B, SRC_B, crate::extpatch::NO_PATCH);
 
             let batch = push_batch_bytes("demo/mc", b"per-peer-marker-gate");
             let (head, tail) = batch.split_at(batch.len() / 2);
