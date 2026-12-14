@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A build with link tasks lays each owned link's reader wake in its face row, so placing a link takes no heap after open.
+'''
+changes = '''
+- wz-capi-coop engine/direct.rs: LinkReader lives in the face row and its waker uses the session's reader vtable; no Arc per link.
+- wz-capi-coop tests/listen_host.rs: an_owned_face_link_reader_takes_no_heap counts allocations through make, clone and wake.
+'''
+verification = '''
+size-verdict --base 36516d8279: nostd/pdef/api/ship all +0 (the code is compiled only with read-team). Named test owned_face in the link-tasks form: 5 run, 5 passed; clippy -D warnings in that form and the default form rc=0.
+'''
+carry = '''
+The Windows multi-thread no-heap-after-open check is read again on the next pin.
+'''
