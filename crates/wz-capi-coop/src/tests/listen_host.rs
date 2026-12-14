@@ -4887,8 +4887,9 @@ fn a_peers_get_whose_one_face_went_before_its_write_asks_nobody() {
 /// and the refused face's peer is asked nothing. The CONTROL is both faces still up after. Turned
 /// red by a refused write left unreported (the get then stands until its deadline, past the wait)
 /// or by a leg counted issued that its link refused.
-// A plan's write is told no refusal by the test's, so the face keeps its link; the send lock's
-// write reads it as its link's own, which ends the link where a refusal excludes.
+// A plan's write, and the request's write after the take under each face's own place, are told
+// no refusal by the test's, so the face keeps its link; the send lock's write reads it as its
+// link's own, which ends the link where a refusal excludes.
 #[cfg(all(wz_plans, debug_assertions, feature = "std"))]
 #[test]
 fn a_gets_leg_refused_at_its_write_is_taken_back_by_the_report_with_the_face_kept() {

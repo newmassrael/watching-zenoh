@@ -9600,6 +9600,21 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> LegAfterTake<C, D> for Reque
     }
 }
 
+#[cfg(all(wz_request_after_take, not(wz_send_lock), feature = "query"))]
+impl RequestLeg<'_, '_> {
+    /// Whether the link of the face at place `at`, which took nothing of the request, leaves the
+    /// view for it (`GetSend::excludes`). The face a test has refuse the request keeps its link
+    /// (`Takes::refuse_own_at`), as a plan's write keeps it (`Session::write_leg_on`): its
+    /// refusal is the report's alone to take back.
+    fn excludes(&self, at: usize) -> bool {
+        #[cfg(test)]
+        if self.refuse_at == at.wrapping_add(1) {
+            return false;
+        }
+        self.send.excludes(at)
+    }
+}
+
 /// Note place `at` in the column `column` holds. Nothing runs between the copy out and the copy
 /// back but the note itself, so no other note can be lost under it.
 #[cfg(feature = "query")]
@@ -18206,7 +18221,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             }
                             Some(LegFate::Took) => {}
                             Some(LegFate::TookNothing) => {
-                                if send.excludes(at) {
+                                if leg.excludes(at) {
                                     self.leg_refused(face, at);
                                 }
                             }
