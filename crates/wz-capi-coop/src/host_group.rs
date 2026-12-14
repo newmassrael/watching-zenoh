@@ -430,7 +430,7 @@ mod tests {
     #[test]
     fn a_build_that_reads_destinations_tells_groups_apart_where_the_host_tells_them() {
         assert_eq!(
-            GroupJoiner::<core::cell::Cell<bool>>::tells_groups_apart(&groups()),
+            <HostGroups<host::UdpSocket> as GroupJoiner>::tells_groups_apart(&groups()),
             cfg!(any(
                 target_os = "linux",
                 target_os = "android",
@@ -445,9 +445,7 @@ mod tests {
     #[cfg(not(feature = "group-shared-port"))]
     #[test]
     fn a_build_that_reads_no_destination_tells_no_groups_apart() {
-        assert!(!GroupJoiner::<core::cell::Cell<bool>>::tells_groups_apart(
-            &groups()
-        ));
+        assert!(!<HostGroups<host::UdpSocket> as GroupJoiner>::tells_groups_apart(&groups()));
     }
 
     /// Each group takes its own loopback over the session's, at the socket: two groups, each of a

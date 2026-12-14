@@ -3122,7 +3122,7 @@ mod tests {
         struct Held<L> {
             _rx: Option<L>,
         }
-        impl<L> GroupTransport for Held<L> {
+        impl<L: RxBytes> GroupTransport for Held<L> {
             fn open(&mut self) -> bool {
                 true
             }
@@ -3136,7 +3136,7 @@ mod tests {
                 false
             }
         }
-        impl<L> crate::group_transport::SplitGroup for Held<L> {
+        impl<L: RxBytes> crate::group_transport::SplitGroup for Held<L> {
             type Receive = NoInput;
         }
 
@@ -3257,7 +3257,7 @@ mod tests {
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[test]
     fn on_use_links_hand_each_group_the_length_its_session_sized() {
-        use crate::group_transport::{GroupBuffer, HeapGroups, NoneLent};
+        use crate::group_transport::{GroupBuffer, HeapGroups, RxBytes};
         use crate::link_cells::{OnHeap, OneTask};
         use alloc::vec::Vec;
         use core::cell::RefCell;
@@ -3287,14 +3287,14 @@ mod tests {
         struct Sizes {
             seen: RefCell<Vec<Option<usize>>>,
         }
-        impl GroupJoiner<NoneLent> for Sizes {
+        impl<L: RxBytes> GroupJoiner<L> for Sizes {
             type Transport = Quiet;
 
             fn join(
                 &self,
                 _group: &wz_session_core::group_locator::GroupLocator,
                 _options: GroupOptions,
-                rx: GroupBuffer<NoneLent>,
+                rx: GroupBuffer<L>,
             ) -> Result<crate::group_transport::GroupHalves<Quiet>, LinkOpenError> {
                 let sized = match rx {
                     GroupBuffer::Sized(bytes) => Some(bytes),
