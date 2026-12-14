@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The owned link event with its cause (the drop that frees it and its type facts, added when a moved owned value was left null) is built only with link-event-cause, as the type it names is: the link_cause module also compiles for app-transport alone, where those two items named what that build does not have and the crate failed to compile.
+'''
+changes = '''
+crates/wz-capi-pico/src/link_cause.rs: cfg(feature = link-event-cause) on free_with_cause and the impl_type_facts of zext_owned_link_event_with_cause_t.
+'''
+verification = '''
+cargo check -p wz-capi-pico with app-transport close-keep-closing config-drive object-pool open-declared session-step time-base: E0425 x6 at main 6274f80756, exit 0 at 6974171f20; the default form builds at both. Build fix only.
+'''
+carry = '''
+none
+'''
