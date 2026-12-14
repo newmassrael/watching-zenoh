@@ -1727,17 +1727,18 @@ impl Getting<'_> {
     ) -> ZResult {
         let engine = source.engine;
         let asked_for = &source.asked_for;
+        // A get of any kind on a prepared session has no one to ask, and would end at once as one
+        // nobody answered: refused as a put on it is. One on a closed session, or one whose close
+        // has begun, is the engine's to refuse.
+        let refused = crate::pubsub::life_refusal(engine.life(), Z_OK);
+        if refused != Z_OK {
+            return refused;
+        }
         let token = self.moved.token.take().map(TokenRef::shared);
         let mut request;
         // The set a snapshot is asked on: a query carries its own.
         let (kind, of, snapshot_links) = match source.asks {
             Asks::Query { shape, fallback } => {
-                // A get on a prepared session is refused as a put on it is; one on a closed session,
-                // or one whose close has begun, is the engine's to refuse.
-                let refused = crate::pubsub::life_refusal(engine.life(), Z_OK);
-                if refused != Z_OK {
-                    return refused;
-                }
                 // A get on a session the application drives while no link of it is up is refused and
                 // counted, as a put is (`wz_capi_coop::Session::write_unlinked`).
                 if engine.write_unlinked() {

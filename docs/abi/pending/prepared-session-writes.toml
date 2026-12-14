@@ -1,5 +1,6 @@
 summary = '''
-A put, a delete, a publisher's put or delete and a get made on a session zext_open left prepared
+A put, a delete, a publisher's put or delete and a get of any kind (a querier's and a liveliness
+get too) made on a session zext_open left prepared
 (ZEXT_OPEN_START_LATER) before zext_session_start are refused ZEXT_ERR_SESSION_NOT_STARTED, with
 nothing taken or sent; after the start they are taken as before. A put or a delete made once the
 session's close has begun answers as one on a closed session, read once at its door. The words of
