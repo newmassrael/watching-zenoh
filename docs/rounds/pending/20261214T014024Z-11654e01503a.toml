@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Record the Windows x64 size rows from one table, lock the doors that reached their budget, and ask the memory four builds at once hold.
+'''
+changes = '''
+- fix(windows): Reserve the size table what four builds at once held.
+- chore(size): Set the x64 Windows rows to the reading of d15c50cbd2.
+'''
+verification = '''
+- The x64 table of 110 builds ran whole at d15c50cbd2: 49 ratios lowered, 23 blank rows filled, 7 doors locked, no budget moved; selftests and 14 static gates green.
+'''
+carry = '''
+- Eight locked doors stay over their budget until they are cut; the x86 table is running.
+'''
