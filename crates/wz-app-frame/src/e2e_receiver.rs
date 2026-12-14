@@ -71,7 +71,7 @@ use wz_session_core::text_out::{show, PieceOut, Pieces};
 
 use crate::e2e_frame::{open_view, BuildError, OpenedView, Values};
 use crate::e2e_judge::{CounterReason, CounterWidthError, Judge, JudgeConfig, Judgment};
-use crate::e2e_profile::{CounterErrors, ExpectedField, Profile};
+use crate::e2e_profile::{CounterErrors, ExpectedField, Field, Profile};
 use crate::e2e_stream_sender::CellValues;
 
 /// The CRC did not match.
@@ -356,6 +356,83 @@ impl Expecting {
 /// The names of the cell's parts, in the order [`CellValues`] holds them, as a refusal names them.
 const CELL_PARTS: [&str; 3] = ["kind", "result", "sender"];
 
+/// Where one part of the message cell lies in the field `judge.expect` judges, for a frame that
+/// states the part expected ([`Receiver::receive_expecting`]): a row the receiver reads from its
+/// profile once, when it is made, so the parts a frame states are a walk of three rows.
+#[derive(Debug, Clone, Copy)]
+struct CellPlace {
+    /// Why no value of the part can be expected, when none can.
+    refused: Option<NoPlace>,
+    /// The part's bits in the field's logical value.
+    clear: u64,
+    /// The part's lowest bit.
+    lsb: u8,
+    /// The most a node states in the part.
+    largest: u64,
+}
+
+/// Why a part of the message cell takes no expected value.
+#[derive(Debug, Clone, Copy)]
+enum NoPlace {
+    /// The cell names no such part.
+    Unnamed,
+    /// The part is derived from the node's address.
+    Derived,
+    /// The entry of `judge.expect` for the cell's field does not judge the part's bits.
+    NotJudged,
+}
+
+impl CellPlace {
+    /// A part the profile's cell does not name.
+    const UNNAMED: Self = Self {
+        refused: Some(NoPlace::Unnamed),
+        clear: 0,
+        lsb: 0,
+        largest: 0,
+    };
+}
+
+/// The row of each part of `profile`'s message cell, in the order [`CellValues`] holds them,
+/// and the entry of `expected_fields` that judges the cell's field (`usize::MAX` for none).
+// Out of line, as is each row: read once per receiver, never per frame.
+#[inline(never)]
+fn cell_places(profile: &Profile, expected_fields: &[ExpectedBits]) -> (usize, [CellPlace; 3]) {
+    let cell = profile.cell();
+    let Some((cell, field)) = cell.and_then(|cell| Some((cell, profile.fields().get(cell.field)?)))
+    else {
+        return (Expecting::MADE.entry, [CellPlace::UNNAMED; 3]);
+    };
+    // A profile lists a field in `judge.expect` once, so one entry judges every part of the cell.
+    let entry = expected_fields
+        .iter()
+        .position(|judged| judged.field == cell.field);
+    let mask = entry.map_or(0, |entry| expected_fields[entry].mask);
+    let places = [cell.kind, cell.result, cell.sender].map(|at| cell_place(field, mask, at));
+    (entry.unwrap_or(Expecting::MADE.entry), places)
+}
+
+/// The row of the part `at` of the cell's `field`, whose judged bits are `mask`.
+#[inline(never)]
+fn cell_place(field: &Field, mask: u64, at: Option<usize>) -> CellPlace {
+    let Some(part) = at.and_then(|at| field.parts.get(at)) else {
+        return CellPlace::UNNAMED;
+    };
+    let clear = part.max_value() << part.lsb;
+    let refused = if part.derive.is_some() {
+        Some(NoPlace::Derived)
+    } else if mask & clear != clear {
+        Some(NoPlace::NotJudged)
+    } else {
+        None
+    };
+    CellPlace {
+        refused,
+        clear,
+        lsb: part.lsb,
+        largest: part.largest(),
+    }
+}
+
 /// The streams a receiver keeps, as its keying asks and its build allows.
 enum Table {
     /// Streams the caller names by index.
@@ -473,6 +550,10 @@ pub struct Receiver {
     expected_ident: Option<ExpectedBits>,
     /// The fields and parts `judge.expect` lists, in its order.
     expected_fields: Vec<ExpectedBits>,
+    /// The entry of `expected_fields` that judges the message cell's field, `usize::MAX` for none.
+    cell_entry: usize,
+    /// Where each part of the message cell lies, for a frame that states it expected.
+    cell_places: [CellPlace; 3],
     /// Whether the slots are bound by a list (else taken in arrival order).
     bound: bool,
     by_sender: bool,
@@ -531,10 +612,13 @@ impl Receiver {
                 true,
             ),
         };
+        let (cell_entry, cell_places) = cell_places(&profile, &plan.expected_fields);
         Ok(Self {
             profile,
             expected_ident: plan.expected_ident,
             expected_fields: plan.expected_fields,
+            cell_entry,
+            cell_places,
             bound,
             by_sender,
             streams,
@@ -836,61 +920,35 @@ impl Receiver {
 
     /// What the parts `expected` states put in place of the receiver's expected values, or why
     /// one of them cannot be.
+    // Out of line: one walk of the cell's rows, not a copy of it for each part in each caller.
+    #[inline(never)]
     fn expecting(&self, expected: &CellValues) -> Result<Expecting, CellRefused> {
-        let named = self
-            .profile
-            .cell()
-            .map_or([None; 3], |cell| [cell.kind, cell.result, cell.sender]);
         let given = [expected.kind, expected.result, expected.sender];
-        let mut stated = Expecting::MADE;
-        for ((part, value), at) in CELL_PARTS.into_iter().zip(given).zip(named) {
-            if let Some(value) = value {
-                let one = self.part_expecting(part, at, value)?;
-                stated = Expecting {
-                    entry: one.entry,
-                    clear: stated.clear | one.clear,
-                    value: stated.value | one.value,
-                };
+        let mut stated = Expecting {
+            entry: self.cell_entry,
+            ..Expecting::MADE
+        };
+        for ((part, value), place) in CELL_PARTS.into_iter().zip(given).zip(&self.cell_places) {
+            let Some(value) = value else {
+                continue;
+            };
+            match place.refused {
+                Some(NoPlace::Unnamed) => return Err(CellRefused::NoPart { part }),
+                Some(NoPlace::Derived) => return Err(CellRefused::Derived { part }),
+                Some(NoPlace::NotJudged) => return Err(CellRefused::NotJudged { part }),
+                None if value > place.largest => {
+                    return Err(CellRefused::DoesNotFit {
+                        part,
+                        value,
+                        max: place.largest,
+                    })
+                }
+                None => {}
             }
+            stated.clear |= place.clear;
+            stated.value |= value << place.lsb;
         }
         Ok(stated)
-    }
-
-    /// What `value`, stated of the cell's `part` (its index `at` in the cell's field), puts in
-    /// place of the receiver's expected value.
-    fn part_expecting(
-        &self,
-        part: &'static str,
-        at: Option<usize>,
-        value: u64,
-    ) -> Result<Expecting, CellRefused> {
-        let field = self.profile.cell().map(|cell| cell.field);
-        let rule = field
-            .and_then(|field| self.profile.fields().get(field))
-            .and_then(|field| field.parts.get(at?));
-        let (Some(field), Some(rule)) = (field, rule) else {
-            return Err(CellRefused::NoPart { part });
-        };
-        if rule.derive.is_some() {
-            return Err(CellRefused::Derived { part });
-        }
-        let clear = rule.max_value() << rule.lsb;
-        let entry = self
-            .expected_fields
-            .iter()
-            .position(|judged| judged.field == field && judged.mask & clear == clear);
-        let Some(entry) = entry else {
-            return Err(CellRefused::NotJudged { part });
-        };
-        let max = rule.largest();
-        if value > max {
-            return Err(CellRefused::DoesNotFit { part, value, max });
-        }
-        Ok(Expecting {
-            entry,
-            clear,
-            value: value << rule.lsb,
-        })
     }
 
     /// The `FAILED_*` bits of an opened frame, the parts of the message cell `stated` gives
