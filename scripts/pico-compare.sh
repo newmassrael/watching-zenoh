@@ -223,7 +223,11 @@
 # measured runs on (the transport of subprofile and opprofile, below; A GROUP'S RECORDS, the operations of the
 # latter there). PICO_CMP_WZ_TURN_ON (`subprofile`, `opprofile`): capabilities, comma-separated, the shipped
 # wz arm is built with turned on over its preset (perf_matrix.py preset-arm --turn-on), to read what a build-chosen
-# capability saves; refused beside the package arm, whose profile states its own. PICO_CMP_SEPARATE_THREADS=1
+# capability saves; refused beside the package arm, whose profile states its own. PICO_CMP_WZ_LIMITS (`rtt`, `thr`,
+# `nodrop`, `profile`, `tids`, `subprofile`, `opprofile`, `opcount`, `perf`, `run-text`, `heap-count`, `parity pico`):
+# limits, ID=value comma-separated, every wz arm of the pico library the run builds holds over its preset (THE LIMITS
+# A RUN STATES, below); refused by every other mode and beside the package arm of `subprofile`, `opprofile` and
+# `opcount`; in `perf` a package's arm X holds its profile's own. PICO_CMP_SEPARATE_THREADS=1
 # (`opprofile`): the op role's callgrind keeps each thread apart, and its line is read by thread too (THE THREADS, below).
 # PICO_CMP_KEYS=N (`subprofile`): the publisher puts on N keys in turn (paced_pub -K: thr/0 to thr/N-1, each its
 # own publisher and so its own declared id) and the subscriber takes thr/*, so every message names another key than
@@ -244,6 +248,64 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root" || exit 2
 
 wz_env="${PICO_CMP_WZ_ENV:-}"
+
+# THE LIMITS A RUN STATES over the preset of the wz library it builds: PICO_CMP_WZ_LIMITS, ID=value words separated
+# by commas (LINK_TX_BATCHES=8,LINK_RX_BATCHES=8), each a limit the declaration names, within its range, read by
+# the one reader (perf_matrix.py wz-limits) into wz_limits, the NAME=value words a build reads. Every wz arm the run
+# builds holds them over its preset, and the config.h its programs are built over states them (limits_header_refusal,
+# which refuses one that does not); the run's head names them, and a build of the run records them, so a run with
+# PICO_CMP_NO_BUILD=1 reads only a build of the same limits. A WZ_LIMIT_* or WZ_POLICY_* of the environment is refused:
+# some arms are built in the environment and others in their preset's alone, so such a value would be measured by one
+# mode and silently not by another. The modes whose wz builds do not take the door refuse it (wz_limits_refusal).
+wz_limits=()
+wz_limits_said=""
+for p in $(compgen -e); do
+    case "$p" in
+        WZ_LIMIT_* | WZ_POLICY_*)
+            echo "pico-compare: NOT-MEASURED, $p is set in the environment; state a limit with PICO_CMP_WZ_LIMITS"
+            exit 2
+            ;;
+    esac
+done
+if [ -n "${PICO_CMP_WZ_LIMITS:-}" ]; then
+    wz_limits_said="$(python3 -I "$root/scripts/host-bench/perf_matrix.py" wz-limits)" \
+        || { echo "pico-compare: NOT-MEASURED, PICO_CMP_WZ_LIMITS='$PICO_CMP_WZ_LIMITS' was refused (said why above)"; exit 2; }
+    read -r -a wz_limits <<<"$wz_limits_said"
+fi
+# wz_limits_refusal <mode> [family]: why the mode does not take PICO_CMP_WZ_LIMITS, or nothing: its wz builds are
+# made where the door does not reach (another ABI's library, or the arms of a tree other than this one).
+wz_limits_refusal() {
+    [ ${#wz_limits[@]} -gt 0 ] || return 0
+    case "$1" in
+        rtt | thr | nodrop | profile | tids | subprofile | opprofile | opcount | perf | run-text | heap-count) return 0 ;;
+        parity) [ "${2:-}" != pico ] || return 0 ;;
+    esac
+    echo "PICO_CMP_WZ_LIMITS states limits of the pico library's wz arms, which \`${1:-}${2:+ $2}\` does not build"
+}
+# limits_header_refusal <config.h>: why the config.h a wz arm's programs are built over does not state each limit the
+# run states at its value, or nothing (wz_config.py with_wz_limits writes the value of every limit of the build it
+# renders): a header that states another value is the header of a build that held the preset's.
+limits_header_refusal() {
+    local word id
+    for word in ${wz_limits[@]+"${wz_limits[@]}"}; do
+        id="${word%%=*}"
+        id="${id#WZ_LIMIT_}"
+        grep -Eq "^#define ZEXT_LIMIT_${id} ${word#*=}( |\$)" "$1" 2>/dev/null \
+            || { echo "$1 does not state ZEXT_LIMIT_$id ${word#*=}, which PICO_CMP_WZ_LIMITS states"; return 0; }
+    done
+}
+# built_limits_refusal <file> <what>: why the build <what> PICO_CMP_NO_BUILD=1 reads, its limits recorded in <file>,
+# is not a build of the limits this run states, or nothing.
+built_limits_refusal() {
+    local built
+    built="$(cat "$1" 2>/dev/null)" || { echo "$2 records no limits it was built under ($1)"; return 0; }
+    [ "$built" = "$wz_limits_said" ] \
+        || echo "PICO_CMP_WZ_LIMITS states '$wz_limits_said', and $2 was built under '$built'"
+}
+why="$(wz_limits_refusal "${1:-}" "${2:-}")"
+[ -z "$why" ] || { echo "pico-compare: NOT-MEASURED, $why"; exit 2; }
+[ ${#wz_limits[@]} -eq 0 ] \
+    || echo "pico-compare: wz limits stated over the preset (PICO_CMP_WZ_LIMITS): $wz_limits_said"
 
 # THE CPUS EACH SIDE OF A PAIR RUNS ON, by the one rule of scripts/host-bench/cpu_layout.py (plan pair). A variable
 # that names them is held to them once checked (online, runnable, off the system's core, no CPU or physical core
@@ -351,6 +413,7 @@ bench_tree_stamp() {
         bench_tree_digest
         echo "engine=${PICO_CMP_ENGINE:-} stdlib=${PICO_CMP_STDLIB:-} external=${WZ_PERF_EXTERNAL_LIB:-}"
         echo "level=${PICO_CMP_LEVEL:-} turned_on=${PICO_CMP_WZ_TURN_ON:-} first_link=${PICO_CMP_FIRST_LINK:-0}"
+        echo "limits=${PICO_CMP_WZ_LIMITS:-}"
         echo "package=${PICO_CMP_PACKAGE_PROFILE:-} platform=${PICO_CMP_PACKAGE_PLATFORM:-}"
         # A profile kept outside the tree is in no digest of it: its content chooses the build too.
         echo "package_file=${PICO_CMP_PACKAGE_PROFILE_FILE:-}"
@@ -510,19 +573,25 @@ stamped_engine() {
 
 # build_libraries: the pico library and the wz library on the bench's engine, with the wz library's config.h.
 build_libraries() {
+    local why
     resolve_wz_engine
     bash scripts/build-zenoh-pico-cli.sh >"$out/build-pico.log" 2>&1 \
         || { echo "pico-compare: NOT-MEASURED, the pico library did not build (see $out/build-pico.log)"; exit 2; }
     wz_args="$(wz_cargo_args "")" \
         || { echo "pico-compare: NOT-MEASURED, no cargo words for the $wz_engine engine"; exit 2; }
-    rm -f "$out/wz-engine" "$out/wz-tree"
+    rm -f "$out/wz-engine" "$out/wz-tree" "$out/wz-limits"
     # shellcheck disable=SC2086 # the cargo words are words on purpose
-    (cd crates && cargo build "${wz_pico_args[@]}" -p wz-capi-pico-lib $wz_args) >"$out/build-wz.log" 2>&1 \
+    (cd crates && env ${wz_limits[@]+"${wz_limits[@]}"} cargo build "${wz_pico_args[@]}" -p wz-capi-pico-lib $wz_args) \
+        >"$out/build-wz.log" 2>&1 \
         || { echo "pico-compare: NOT-MEASURED, the wz library did not build (see $out/build-wz.log)"; exit 2; }
     rm -rf "$out/include-W"
     mkdir -p "$out/include-W/zenoh-pico"
-    python3 -I scripts/lib/wz_config.py --bench-config-h "$wz_engine" >"$out/include-W/zenoh-pico/config.h" \
+    env ${wz_limits[@]+"${wz_limits[@]}"} python3 -I scripts/lib/wz_config.py --bench-config-h "$wz_engine" \
+        >"$out/include-W/zenoh-pico/config.h" \
         || { echo "pico-compare: NOT-MEASURED, the config.h of the wz library did not render"; exit 2; }
+    why="$(limits_header_refusal "$out/include-W/zenoh-pico/config.h")"
+    [ -z "$why" ] || { echo "pico-compare: NOT-MEASURED, $why"; exit 2; }
+    printf '%s\n' "$wz_limits_said" >"$out/wz-limits"
     echo "$wz_engine" >"$out/wz-engine"
     stamp_tree "$out/wz-tree"
 }
@@ -539,7 +608,11 @@ fi
 wz_include=()
 case "${1:-}" in
     rtt | thr | nodrop | profile | tids)
-        [ "${PICO_CMP_NO_BUILD:-0}" != 1 ] || stamped_tree "$out/wz-tree" "the libraries under $out"
+        if [ "${PICO_CMP_NO_BUILD:-0}" = 1 ]; then
+            stamped_tree "$out/wz-tree" "the libraries under $out"
+            why="$(built_limits_refusal "$out/wz-limits" "the wz library under $out")"
+            [ -z "$why" ] || { echo "pico-compare: NOT-MEASURED, $why"; exit 2; }
+        fi
         [ -n "$wz_engine" ] || stamped_engine "$(cat "$out/wz-engine" 2>/dev/null)"
         [ -f "$out/include-W/zenoh-pico/config.h" ] \
             || { echo "pico-compare: NOT-MEASURED, no config.h of the wz library under $out/include-W (build it first)"
@@ -586,6 +659,7 @@ build_shipped() {
         || { cat "$shipped_dir/build.txt"; grep -m 5 -A 12 -E '^error' "$shipped_dir/build-wz.log"
              echo "pico-compare: NOT-MEASURED, the shipped wz arm did not build (see $shipped_dir/build-wz.log)"; exit 2; }
     printf '%s\n' "${PICO_CMP_WZ_TURN_ON:-}" >"$shipped_dir/turned-on"
+    printf '%s\n' "$wz_limits_said" >"$shipped_dir/limits"
     stamp_tree "$shipped_dir/tree-digest"
 }
 # shipped_turn_on_refusal <dir>: why the shipped arm under <dir>, which PICO_CMP_NO_BUILD=1 reads, is not the build
@@ -635,8 +709,9 @@ package_read() {
 package_read
 # package_arm_refusal <profile>: why a package of <profile> cannot be the wz arm of this run, or nothing.
 package_arm_refusal() {
-    if [ -n "${PICO_CMP_STDLIB:-}" ] || [ -n "${PICO_CMP_LEVEL:-}" ] || [ -n "${PICO_CMP_WZ_TURN_ON:-}" ]; then
-        echo "PICO_CMP_STDLIB, PICO_CMP_LEVEL and PICO_CMP_WZ_TURN_ON name a form of the shipped arm, and the profile $1 states its own"
+    if [ -n "${PICO_CMP_STDLIB:-}" ] || [ -n "${PICO_CMP_LEVEL:-}" ] || [ -n "${PICO_CMP_WZ_TURN_ON:-}" ] \
+        || [ -n "${PICO_CMP_WZ_LIMITS:-}" ]; then
+        echo "PICO_CMP_STDLIB, PICO_CMP_LEVEL, PICO_CMP_WZ_TURN_ON and PICO_CMP_WZ_LIMITS name a form of the shipped arm, and the profile $1 states its own"
     elif [ "$shipped_first" = 1 ]; then
         echo "PICO_CMP_FIRST_LINK names a link of the shipped arm, not of the profile $1's package"
     fi
@@ -696,6 +771,8 @@ case "${1:-}" in
                 stamped_tree "$shipped_dir/tree-digest" "the shipped wz arm under $shipped_dir"
                 turn_on_why="$(shipped_turn_on_refusal "$shipped_dir")"
                 [ -z "$turn_on_why" ] || { echo "pico-compare: NOT-MEASURED, $turn_on_why"; exit 2; }
+                why="$(built_limits_refusal "$shipped_dir/limits" "the shipped wz arm under $shipped_dir")"
+                [ -z "$why" ] || { echo "pico-compare: NOT-MEASURED, $why"; exit 2; }
             else
                 bench_build "${shipped_dir##*/}" build_shipped
             fi
@@ -3592,22 +3669,25 @@ perf_external_arm() {
 # (wz_config.py --pico-config-h) in place of the vendored default one, as scripts/pico-c-program.sh compiles a
 # program. Against the vendored header a program allocates the option structs of another arm.
 perf_wz_arm() {
-    local dir="$1" arm="$2" features="$3" report inc args
+    local dir="$1" arm="$2" features="$3" report inc args why
     args="$(wz_cargo_args "$features")" \
         || perf_fail "arm $arm has no build on the $wz_engine engine (wz_config.py --bench-cargo-args $wz_engine '$features')"
     report="$dir/build-wz-$arm.json"
     # shellcheck disable=SC2086 # the cargo words are words on purpose
-    (cd crates && cargo build "${wz_pico_args[@]}" --message-format=json-render-diagnostics -p zenoh-pico-sys \
-        -p wz-capi-pico-lib $args) >"$report" 2>"$dir/build-wz-$arm.log" \
+    (cd crates && env ${wz_limits[@]+"${wz_limits[@]}"} cargo build "${wz_pico_args[@]}" \
+        --message-format=json-render-diagnostics -p zenoh-pico-sys -p wz-capi-pico-lib $args) >"$report" \
+        2>"$dir/build-wz-$arm.log" \
         || perf_fail_log "$dir/build-wz-$arm.log" "wz-capi-pico-lib for arm $arm did not build (see $dir/build-wz-$arm.log)"
     inc="$(python3 -I "$root/scripts/host-bench/perf_matrix.py" pico-sys-include "$report")" \
         || perf_fail "the build of arm $arm named no single pico header arm"
     rm -rf "$dir/include-$arm" "$dir/lib-$arm"
     mkdir -p "$dir/include-$arm" "$dir/lib-$arm"
     cp -R "$inc"/. "$dir/include-$arm"/ || perf_fail "the pico headers of arm $arm did not copy"
-    python3 -I scripts/lib/wz_config.py --bench-config-h "$wz_engine" ${features:+"$features"} \
-        >"$dir/include-$arm/zenoh-pico/config.h" \
+    env ${wz_limits[@]+"${wz_limits[@]}"} python3 -I scripts/lib/wz_config.py --bench-config-h "$wz_engine" \
+        ${features:+"$features"} >"$dir/include-$arm/zenoh-pico/config.h" \
         || perf_fail "the config.h of arm $arm did not render (wz_config.py --bench-config-h $wz_engine '$features')"
+    why="$(limits_header_refusal "$dir/include-$arm/zenoh-pico/config.h")"
+    [ -z "$why" ] || perf_fail "$why"
     cp "$wz_pico_lib/libwz_capi_pico.so" "$dir/lib-$arm/" || perf_fail "the library of arm $arm did not copy"
 }
 
@@ -3645,11 +3725,13 @@ stamped_stdlib() {
 # of that form, its library in <dir>/lib-<arm> and its headers in <dir>/include-<arm> (perf_matrix.py wz-arm, which
 # prints why when it builds nothing).
 perf_matrix_wz_arm() {
-    local dir="$1" arm="$2" features="$3"
+    local dir="$1" arm="$2" features="$3" why
     shift 3
     python3 -I "$root/scripts/host-bench/perf_matrix.py" wz-arm --out "$dir" --arm "$arm" --engine "$wz_engine" \
         --stdlib "$wz_stdlib" ${features:+--features "$features"} "$@" \
         || perf_fail "arm $arm was not built (perf_matrix.py wz-arm said why above)"
+    why="$(limits_header_refusal "$dir/include-$arm/zenoh-pico/config.h")"
+    [ -z "$why" ] || perf_fail "arm $arm: $why"
 }
 
 # perf_frame_pointers: 1 while the arms and their probes are built with frame pointers in every frame (perf_build), the
@@ -4597,7 +4679,7 @@ echo "count_sub: heard a member of the group 9 ms after the start of the program
     selftest_check "bench_tree_digest: the same tree reads as the same digest" "$(bench_tree_digest)" \
         "$(bench_tree_digest)"
     held=""
-    for p in PICO_CMP_ENGINE PICO_CMP_STDLIB PICO_CMP_LEVEL PICO_CMP_WZ_TURN_ON PICO_CMP_FIRST_LINK \
+    for p in PICO_CMP_ENGINE PICO_CMP_STDLIB PICO_CMP_LEVEL PICO_CMP_WZ_TURN_ON PICO_CMP_WZ_LIMITS PICO_CMP_FIRST_LINK \
         PICO_CMP_PACKAGE_PROFILE PICO_CMP_PACKAGE_PROFILE_FILE PICO_CMP_PACKAGE_PLATFORM WZ_PERF_EXTERNAL_LIB; do
         [ "$(unset "$p"; bench_tree_stamp)" != "$(export "$p=other"; bench_tree_stamp)" ] || held="$held $p"
     done
@@ -4796,7 +4878,7 @@ time.sleep(30)' "$port" &
         "$(callgrind_call_table "$dir/idle.callgrind" "$dir/hi.callgrind" 10 0 1 | awk 'NR == 2 { print $1, $2, $3 }')" \
         "3.000 - look"
     selftest_check "package_arm_refusal: a registered profile names the package arm" \
-        "$(unset PICO_CMP_STDLIB PICO_CMP_LEVEL PICO_CMP_WZ_TURN_ON; shipped_first=0; package_arm_refusal host-peer-ext-admin)" ""
+        "$(unset PICO_CMP_STDLIB PICO_CMP_LEVEL PICO_CMP_WZ_TURN_ON PICO_CMP_WZ_LIMITS; shipped_first=0; package_arm_refusal host-peer-ext-admin)" ""
     selftest_check "package_read: no variable names no package, and a registered profile is named and said by its id" \
         "$(unset PICO_CMP_PACKAGE_PROFILE PICO_CMP_PACKAGE_PROFILE_FILE; package_read; echo "${#package_named[@]}$package_profile$package_why")/$(unset PICO_CMP_PACKAGE_PROFILE_FILE; PICO_CMP_PACKAGE_PROFILE=host-peer; package_read; echo "${package_named[*]}/$package_profile/$package_said/$package_why")" \
         "0/--profile host-peer/host-peer/host-peer/"
@@ -4826,17 +4908,33 @@ time.sleep(30)' "$port" &
     selftest_check "bench_tree_stamp: a profile file of other content names another build" \
         "$([ "$held" != "$(PICO_CMP_PACKAGE_PROFILE_FILE="$dir/pkg-bench.conf"; bench_tree_stamp)" ] && echo another)" another
     selftest_check "package_arm_refusal: a level of the shipped arm beside it is refused" \
-        "$(unset PICO_CMP_STDLIB PICO_CMP_WZ_TURN_ON; PICO_CMP_LEVEL=size package_arm_refusal host-peer-ext-admin)" \
-        "PICO_CMP_STDLIB, PICO_CMP_LEVEL and PICO_CMP_WZ_TURN_ON name a form of the shipped arm, and the profile host-peer-ext-admin states its own"
+        "$(unset PICO_CMP_STDLIB PICO_CMP_WZ_TURN_ON PICO_CMP_WZ_LIMITS; PICO_CMP_LEVEL=size package_arm_refusal host-peer-ext-admin)" \
+        "PICO_CMP_STDLIB, PICO_CMP_LEVEL, PICO_CMP_WZ_TURN_ON and PICO_CMP_WZ_LIMITS name a form of the shipped arm, and the profile host-peer-ext-admin states its own"
     selftest_check "package_arm_refusal: a capability turned on in the shipped arm beside it is refused" \
-        "$(unset PICO_CMP_STDLIB PICO_CMP_LEVEL; PICO_CMP_WZ_TURN_ON=prepared-group-puts package_arm_refusal host-peer-ext-admin)" \
-        "PICO_CMP_STDLIB, PICO_CMP_LEVEL and PICO_CMP_WZ_TURN_ON name a form of the shipped arm, and the profile host-peer-ext-admin states its own"
+        "$(unset PICO_CMP_STDLIB PICO_CMP_LEVEL PICO_CMP_WZ_LIMITS; PICO_CMP_WZ_TURN_ON=prepared-group-puts package_arm_refusal host-peer-ext-admin)" \
+        "PICO_CMP_STDLIB, PICO_CMP_LEVEL, PICO_CMP_WZ_TURN_ON and PICO_CMP_WZ_LIMITS name a form of the shipped arm, and the profile host-peer-ext-admin states its own"
     printf 'prepared-group-puts\n' >"$dir/turned-on"
     selftest_check "shipped_turn_on_refusal: an arm built with what is asked stands; another, or none recorded, is refused" \
         "$(PICO_CMP_WZ_TURN_ON=prepared-group-puts shipped_turn_on_refusal "$dir")/$(unset PICO_CMP_WZ_TURN_ON; shipped_turn_on_refusal "$dir")/$(rm -f "$dir/turned-on"; shipped_turn_on_refusal "$dir")" \
         "/PICO_CMP_WZ_TURN_ON='', and the shipped wz arm under $dir was built with 'prepared-group-puts' turned on/the shipped wz arm under $dir records no capability it turned on"
+    selftest_check "package_arm_refusal: limits stated over the shipped arm beside it are refused" \
+        "$(unset PICO_CMP_STDLIB PICO_CMP_LEVEL PICO_CMP_WZ_TURN_ON; shipped_first=0; PICO_CMP_WZ_LIMITS=LINK_TX_BATCHES=8 package_arm_refusal host-peer-ext-admin)" \
+        "PICO_CMP_STDLIB, PICO_CMP_LEVEL, PICO_CMP_WZ_TURN_ON and PICO_CMP_WZ_LIMITS name a form of the shipped arm, and the profile host-peer-ext-admin states its own"
+    # The fault the door closes: a header rendered without the stated value states the preset's, and is refused.
+    printf '%s\n' '#define ZEXT_LIMIT_LINK_TX_BATCHES 8' '#define ZEXT_LIMIT_LINK_RX_BATCHES 1' \
+        '#define ZEXT_LIMIT_MAX_PEERS 0 /* 0: no bound */' >"$dir/limits.h"
+    selftest_check "limits_header_refusal: a header that states each stated limit at its value stands, one that states another is refused, and none stated asks nothing" \
+        "$(wz_limits=(WZ_LIMIT_LINK_TX_BATCHES=8 WZ_LIMIT_MAX_PEERS=0); limits_header_refusal "$dir/limits.h")/$(wz_limits=(WZ_LIMIT_LINK_RX_BATCHES=8); limits_header_refusal "$dir/limits.h")/$(wz_limits=(WZ_LIMIT_LINK_TX_BATCHES=80); limits_header_refusal "$dir/limits.h")/$(wz_limits=(); limits_header_refusal "$dir/absent.h")" \
+        "/$dir/limits.h does not state ZEXT_LIMIT_LINK_RX_BATCHES 8, which PICO_CMP_WZ_LIMITS states/$dir/limits.h does not state ZEXT_LIMIT_LINK_TX_BATCHES 80, which PICO_CMP_WZ_LIMITS states/"
+    printf '%s\n' 'WZ_LIMIT_LINK_TX_BATCHES=8' >"$dir/built-limits"
+    selftest_check "built_limits_refusal: a build of the stated limits stands; another, or none recorded, is refused" \
+        "$(wz_limits_said=WZ_LIMIT_LINK_TX_BATCHES=8; built_limits_refusal "$dir/built-limits" "the build")/$(wz_limits_said=""; built_limits_refusal "$dir/built-limits" "the build")/$(built_limits_refusal "$dir/absent-limits" "the build")" \
+        "/PICO_CMP_WZ_LIMITS states '', and the build was built under 'WZ_LIMIT_LINK_TX_BATCHES=8'/the build records no limits it was built under ($dir/absent-limits)"
+    selftest_check "wz_limits_refusal: the modes that build the pico library's wz arms take stated limits, the others refuse them" \
+        "$(wz_limits=(WZ_LIMIT_LINK_TX_BATCHES=8); for m in thr perf opcount "parity pico" "parity c" nodrop-c perf-arms; do read -r -a w <<<"$m"; [ -n "$(wz_limits_refusal "${w[@]}")" ] && printf '%s,' "$m"; done)/$(wz_limits=(); wz_limits_refusal nodrop-c)" \
+        "parity c,nodrop-c,perf-arms,/"
     selftest_check "package_arm_refusal: the shipped arm's first link beside it is refused" \
-        "$(unset PICO_CMP_STDLIB PICO_CMP_LEVEL PICO_CMP_WZ_TURN_ON; shipped_first=1; package_arm_refusal host-peer-ext-admin)" \
+        "$(unset PICO_CMP_STDLIB PICO_CMP_LEVEL PICO_CMP_WZ_TURN_ON PICO_CMP_WZ_LIMITS; shipped_first=1; package_arm_refusal host-peer-ext-admin)" \
         "PICO_CMP_FIRST_LINK names a link of the shipped arm, not of the profile host-peer-ext-admin's package"
     printf '%s\n' "   Compiling wz-capi-pico v0.0.0" "warning: unused import" \
         "error: unexpected \`cfg\` condition value: \`gone\`" "  --> crates/wz-capi-pico/src/capability.rs:42:1" \
