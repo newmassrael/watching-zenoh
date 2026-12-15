@@ -461,6 +461,9 @@ struct NetState {
     /// The listeners whose descriptor broke for good (`Sim::break_port_at`): each wait finds one
     /// ready, as a host's poll finds a bad descriptor, and each accept fails.
     broken_ports: BTreeSet<usize>,
+    /// The addresses of the stream ends whose writes fail while their reads go on
+    /// (`Sim::fail_writes_of`), as a socket whose sending half the stack shut.
+    failed_writes: BTreeSet<SocketAddr>,
     /// The host whose stream ends' writes are kept (`Sim::record_writes_from`), and what each of
     /// its streams carried away from it, by the stream end's handle.
     recorded_from: Option<IpAddr>,
@@ -629,9 +632,10 @@ impl NetState {
         let WaitOn::Socket(id) = on else {
             return true;
         };
-        self.streams
-            .get(&id)
-            .is_none_or(|end| !self.withheld(end.peer) && self.unread_room(end.other) > 0)
+        self.streams.get(&id).is_none_or(|end| {
+            self.failed_writes.contains(&end.local)
+                || (!self.withheld(end.peer) && self.unread_room(end.other) > 0)
+        })
     }
 
     /// How many bytes more the stream end `other` holds unread before its window is full
@@ -827,7 +831,12 @@ impl NetState {
             .get(&id)
             .map(|end| (end.ended, end.other))
             .ok_or(StreamReset)?;
-        if ended {
+        if ended
+            || self
+                .streams
+                .get(&id)
+                .is_some_and(|end| self.failed_writes.contains(&end.local))
+        {
             return Err(StreamReset);
         }
         if !self.has_room(WaitOn::Socket(id)) {
@@ -3648,6 +3657,14 @@ impl Sim {
             net.broken_ports.insert(id);
             net.moves += 1;
         }
+    }
+
+    /// From now on fail every write of the stream end bound at `at` while its reads go on, as a
+    /// socket whose sending half the stack shut: the peer's bytes keep reaching it, and nothing it
+    /// writes leaves.
+    #[cfg(all(feature = "listen", feature = "push"))]
+    pub(super) fn fail_writes_of(&self, at: SocketAddr) {
+        self.net.state().failed_writes.insert(at);
     }
 
     /// Hand the stream end bound at `at` `bytes` behind what its peer wrote, as if the peer

@@ -257,3 +257,39 @@ fn a_dialled_link_that_reads_a_framing_error_closes_once_and_is_dialled_again() 
         });
     });
 }
+
+/// A client whose link's writes fail while its reads go on loses the link without waiting for a
+/// lease to run out, and dials it again at once, as its reconnect says: the link ends once its
+/// receive finds nothing more queued, and its close, which can deliver nothing more, lingers for
+/// nothing. A put after it reaches the listener; the put whose write failed does not. Turned red by
+/// a failed write that leaves the face up until its lease, or the peer's, ends
+/// (`StreamFlow::receive`, `StreamFlow::owes_write_if_free`), or by a close that lingers over a
+/// stream that failed (`StreamFlow::close_turn`).
+#[test]
+fn a_link_whose_writes_fail_while_it_reads_goes_down_at_once_and_is_dialled_again() {
+    each_seed(|seed| {
+        let (sim, (listener, heard), (client, _), at) = linked(seed);
+        let since = now_ms(&sim);
+        sim.fail_writes_of(at);
+        let _ = put(&client, b"lost");
+        sim.turns_with_time(100, "the client to dial its link again", || {
+            sim.dialled(DIALLER_HOST, LISTENER_AT).made == 2 && both_up(&listener, &client)
+        });
+        let took_ms = now_ms(&sim) - since;
+        assert!(
+            took_ms < client_config().lease_ms,
+            "seed {seed:#x}: the link was dialled again {took_ms} ms after its write failed, \
+             a lease or more"
+        );
+        sim.turns_to_rest();
+        assert_eq!(put(&client, b"after"), Ok(()));
+        sim.turns_until("the listener to hear the put after the loss", || {
+            heard_of(&heard).iter().any(|payload| payload == b"after")
+        });
+        assert_eq!(
+            heard_of(&heard),
+            vec![b"after".to_vec()],
+            "seed {seed:#x}: the put whose write failed is not heard"
+        );
+    });
+}
