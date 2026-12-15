@@ -242,29 +242,31 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
 
     /// What `read`, a read shown this hook, answers of its message, its refusal named
     /// ([`Self::named`]). Out of line: one body for every read. Called by the lent readers of the
-    /// network messages alone, in the forms that compile one.
+    /// network messages and by the in-place reads of a Frame's and a Fragment's head, in the forms
+    /// that compile one.
     #[inline(never)]
     #[cfg_attr(
-        not(all(
-            feature = "codec-frame",
-            any(
-                all(
-                    test,
-                    feature = "alloc",
-                    any(
-                        all(feature = "codec-push", feature = "rx-push"),
-                        feature = "rx-control"
-                    )
-                ),
-                feature = "session-unicast",
-                wz_group_frames
+        not(any(
+            all(
+                feature = "codec-frame",
+                feature = "storage-profile",
+                any(feature = "session-unicast", wz_group_frames)
             ),
-            any(
-                all(feature = "codec-push", feature = "rx-push"),
-                feature = "codec-request",
-                all(feature = "codec-response", feature = "rx-response"),
-                all(feature = "codec-response-final", feature = "rx-response"),
-                feature = "rx-control"
+            all(
+                feature = "codec-frame",
+                test,
+                feature = "alloc",
+                any(
+                    all(feature = "codec-push", feature = "rx-push"),
+                    feature = "rx-control"
+                ),
+                any(
+                    all(feature = "codec-push", feature = "rx-push"),
+                    feature = "codec-request",
+                    all(feature = "codec-response", feature = "rx-response"),
+                    all(feature = "codec-response-final", feature = "rx-response"),
+                    feature = "rx-control"
+                )
             )
         )),
         allow(dead_code)

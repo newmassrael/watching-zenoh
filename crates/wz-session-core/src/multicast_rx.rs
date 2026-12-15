@@ -817,18 +817,14 @@ where
 {
     let rules = dispatcher.get(on_event.hold()).chain_rules();
     match crate::inbound::parse_frame_in_place(rules, datagram.bytes) {
-        Some(Ok((head, payload_at)))
-            if head.ext_admission() == crate::ext_admit::ExtAdmission::Admissible =>
-        {
-            member_frame_in_place::<F, R, Grow, MAX_PEERS, LENT, W>(
-                dispatcher,
-                datagram,
-                (head, payload_at),
-                walk,
-                on_event,
-                stats,
-            )
-        }
+        Some(Ok((head, payload_at))) => member_frame_in_place::<F, R, Grow, MAX_PEERS, LENT, W>(
+            dispatcher,
+            datagram,
+            (head, payload_at),
+            walk,
+            on_event,
+            stats,
+        ),
         _ => FrameRead::ended(MulticastRxNext::Done, datagram.bytes),
     }
 }
@@ -1294,25 +1290,23 @@ fn reassembling_tail<
         }
         MulticastRxNext::Fragment => {
             // A walk that lends stages the fragment from where its datagram lies and lends the
-            // records of a completed chain; one whose own chain a participant must refuse is
-            // dropped whole, as zenoh's decode of a fragment refuses it.
+            // records of a completed chain; one whose own chain a participant must refuse reads as
+            // refused and is dropped whole, as zenoh's decode of a fragment refuses it.
             if LENT {
                 let rules = dispatcher.get(on_event.hold()).chain_rules();
                 if let Some(Ok(fragment)) = crate::inbound::parse_fragment_in_place(rules, msg) {
-                    if fragment.0.ext_admission() == crate::ext_admit::ExtAdmission::Admissible {
-                        stage_member_fragment::<_, MAX_PEERS, _, _, _, _>(
-                            dispatcher,
-                            reasm,
-                            GroupDatagram {
-                                bytes: msg,
-                                src,
-                                now_ms,
-                            },
-                            fragment,
-                            on_event,
-                            stats,
-                        );
-                    }
+                    stage_member_fragment::<_, MAX_PEERS, _, _, _, _>(
+                        dispatcher,
+                        reasm,
+                        GroupDatagram {
+                            bytes: msg,
+                            src,
+                            now_ms,
+                        },
+                        fragment,
+                        on_event,
+                        stats,
+                    );
                 }
             }
         }

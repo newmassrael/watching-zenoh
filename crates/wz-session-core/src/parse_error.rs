@@ -131,6 +131,20 @@ pub enum InboundParseError {
     UndefinedRole,
 }
 
+impl InboundParseError {
+    /// Whether the message was refused for an entry of an extension chain a participant must
+    /// refuse ([`crate::ext_admit::ExtAdmission::refusal`]), and not because its bytes do not
+    /// read: what a reader that counts the two apart asks of a refused head.
+    pub const fn is_chain_refusal(&self) -> bool {
+        matches!(
+            self,
+            Self::UnknownMandatoryExt { .. }
+                | Self::ReservedExtEncoding { .. }
+                | Self::MalformedExt { .. }
+        )
+    }
+}
+
 impl fmt::Display for InboundParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
