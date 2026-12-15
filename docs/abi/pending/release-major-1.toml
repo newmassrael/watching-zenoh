@@ -1,0 +1,6 @@
+summary = '''
+Major 1 has shipped in a release. From here a change that breaks it moves the major to 2; one that
+only adds keeps major 1 and takes the next revision.
+'''
+change = "addition"
+release = true
