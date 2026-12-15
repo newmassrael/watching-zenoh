@@ -408,9 +408,11 @@ impl ConfigState {
             Json5Value::String(text) => text.parse::<std::net::SocketAddr>().is_err(),
             _ => true,
         };
-        let typed: [(&str, &dyn Fn(&Json5Value) -> bool); 2] = [
-            (SESSION_ZID_KEY, &names_an_id_zenoh_refuses),
-            (SCOUTING_ADDRESS_KEY, &names_no_socket_address),
+        // Both refusals capture nothing, so the table holds plain function pointers.
+        type LeafRefusal = fn(&Json5Value) -> bool;
+        let typed: [(&str, LeafRefusal); 2] = [
+            (SESSION_ZID_KEY, names_an_id_zenoh_refuses),
+            (SCOUTING_ADDRESS_KEY, names_no_socket_address),
         ];
         typed.iter().any(|(path, refused)| {
             if matches!(value, Json5Value::Object(entries) if !entries.is_empty()) {
