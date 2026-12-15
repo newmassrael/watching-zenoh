@@ -1375,15 +1375,19 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     /// whose body is a Put or a Del is handed to the subscribers as the Push of that body would
     /// be, on the same key, channel, band and sender, with the same chain
     /// (`crate::network_message::request_publication`). Its Final is the queryables' side's to
-    /// owe. `None` for a record that is no such Request, and in a build that reads no Push off
-    /// the wire, whose subscribers are handed none.
-    #[cfg(all(
-        feature = "codec-request",
-        feature = "request-put-del",
-        feature = "codec-push"
-    ))]
+    /// owe. `None` for a record that is no such Request, in a build whose decoder reads no
+    /// publication in a Request (`request-put-del`, which refuses such a body as it reads it), and
+    /// in a build that reads no Push off the wire, whose subscribers are handed none. Built in
+    /// every form, so that an engine hands what the decoder read whichever crate of the build
+    /// turned the reading on.
     pub fn lend_publication<R>(&self, lend: impl FnOnce(&InPlaceRecord<'_, 'f>) -> R) -> Option<R> {
-        #[cfg(all(feature = "rx-push", feature = "storage-profile"))]
+        #[cfg(all(
+            feature = "codec-request",
+            feature = "request-put-del",
+            feature = "codec-push",
+            feature = "rx-push",
+            feature = "storage-profile"
+        ))]
         {
             let push = crate::network_message::request_publication::publication_read(
                 self.request_read()?,
@@ -1394,7 +1398,13 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
                 ..base
             }))
         }
-        #[cfg(not(all(feature = "rx-push", feature = "storage-profile")))]
+        #[cfg(not(all(
+            feature = "codec-request",
+            feature = "request-put-del",
+            feature = "codec-push",
+            feature = "rx-push",
+            feature = "storage-profile"
+        )))]
         {
             let _ = lend;
             None

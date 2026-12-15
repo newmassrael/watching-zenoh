@@ -1466,8 +1466,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             // nothing of the session answers it, as zenoh-pico's without them drops a query
             // (`vendor/zenoh-pico/src/session/rx.c` @
             // `_Z_DEBUG("_Z_REQUEST_QUERY dropped, queryables not supported");`), so no plane
-            // stages a reply or a Final for it.
-            #[cfg(not(feature = "queryable"))]
+            // stages a reply or a Final for it. A publication's Request is no query: its body is
+            // the subscribers' (`Self::publish_request`) and the session is taken for them.
+            #[cfg(all(not(feature = "queryable"), feature = "push"))]
+            RecordKind::Request if record.lend_publication(|_| ()).is_none() => {
+                return AfterRecord::NOTHING;
+            }
+            #[cfg(not(any(feature = "queryable", feature = "push")))]
             RecordKind::Request => return AfterRecord::NOTHING,
             // A build that asks no get keeps no row a reply or its Final reaches, so nothing of the
             // session reads either and the session is not taken.
@@ -1538,10 +1543,15 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     &IterationEvent::InPlace(*record),
                 );
                 // A publication's subscribers are handed it before its Final is owed, as
-                // zenoh-pico's receive triggers them before it answers the request id.
-                #[cfg(all(feature = "push", feature = "request-put-del"))]
-                let Some(held) = self.publish_request(held, record) else {
-                    return AfterRecord::NOTHING;
+                // zenoh-pico's receive triggers them before it answers the request id; the
+                // session is taken again for that Final.
+                #[cfg(feature = "push")]
+                let held = match self.publish_request(held, record) {
+                    Err(held) => held,
+                    Ok(()) => match self.take_session() {
+                        Some(held) => held,
+                        None => return AfterRecord::NOTHING,
+                    },
                 };
                 #[cfg(wz_owes_answers)]
                 if let Some(held) = self.keep_request(held, record) {
@@ -1651,8 +1661,15 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 held.0.engine.hear_gossip(self.records.face.id(), record);
                 AfterRecord::NOTHING
             }
+            // A publication's Request in a build that answers no query: its body is handed to the
+            // subscribers, and its request id is left unanswered, as no plane of this build writes
+            // a Final. Any other Request was returned before the session was taken.
             #[cfg(not(feature = "queryable"))]
-            RecordKind::Request => AfterRecord::NOTHING,
+            RecordKind::Request => {
+                #[cfg(feature = "push")]
+                drop(self.publish_request(held, record));
+                AfterRecord::NOTHING
+            }
             #[cfg(not(feature = "query"))]
             RecordKind::Response | RecordKind::ResponseFinal => AfterRecord::NOTHING,
         }
@@ -1841,17 +1858,18 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 
     /// A Request whose body is a Put or a Del, under `held`: handed to the subscribers its key
     /// reaches as the Push of that body is (`InPlaceRecord::lend_publication`), the session's lock
-    /// let go of while they run as a Push's are, and the session taken again for the Final the
-    /// queryables' side owes it (`Self::request`). Any other Request is given back under `held`
-    /// unread. `None` once the session closed.
-    #[cfg(all(feature = "push", feature = "queryable", feature = "request-put-del"))]
+    /// let go of while they run as a Push's are. Any other Request is given back under `held`
+    /// unread, and so is every Request where the build's decoder reads no publication in one
+    /// (`wz-session-core`'s `request-put-del`): what is handed follows what was read, whichever
+    /// crate of the build turned the reading on.
+    #[cfg(feature = "push")]
     // Out of line, as each kind's own arm: the Push it lends stays in this frame.
     #[inline(never)]
     fn publish_request(
         &mut self,
         held: LiveCore<'a, L, C, Abi>,
         record: &InPlaceRecord<'_, '_>,
-    ) -> Option<LiveCore<'a, L, C, Abi>> {
+    ) -> Result<(), LiveCore<'a, L, C, Abi>> {
         let engine = self.engine;
         let face = self.records.face;
         let mut held = Some(held);
@@ -1868,10 +1886,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 );
             }
         });
-        match held {
-            Some(held) => Some(held),
-            None => self.take_session(),
-        }
+        held.map_or(Ok(()), Err)
     }
 
     /// A Request, under `held`: its query read under the session's lock and handed to each

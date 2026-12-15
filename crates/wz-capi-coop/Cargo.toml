@@ -419,9 +419,10 @@ lookup-walk = [
 # Final (`vendor/zenoh-pico/src/session/rx.c` @ `case _Z_REQUEST_PUT: {`), and zenoh's refuses
 # (`RequestBody` has the Query alone). The zenoh-pico ABI turns it on; a build without it refuses
 # such a body as it reads it, as zenoh does. Neither end of a query brings it: it is the preset's
-# reading of the wire, not a part of the query plane. The Final is sent where the build answers
-# queries (`queryable`); a build without them hands the body to its subscribers and leaves the
-# request id unanswered.
+# reading of the wire, not a part of the query plane. The engine hands what the decoder read, so a
+# build where another crate turns session-core's reading on hands it all the same. The Final is
+# sent where the build answers queries (`queryable`); a build without them hands the body to its
+# subscribers and leaves the request id unanswered.
 request-put-del = ["wz-session-core/codec-request", "wz-session-core/request-put-del"]
 # The answering end of a query: a queryable, its replies (with their source info, encoding and
 # attachment, and the error reply) and a query a C program keeps past its callback. What
@@ -1814,7 +1815,8 @@ wz-ext-pubsub = { path = "../wz-ext-pubsub", features = ["engine-host", "group-m
 # paths a link's units were read by (`rx-path-counts`), which no library counts. They set the count
 # of moves the delivery plans are read under (`test-doors`), to reach its turn without that many
 # moves. They read the warnings the engine writes (`log`) through the one sink the test binary
-# installs.
+# installs. The stand-in reads each Final the engine writes (`codec-response-final`), so a test of
+# a build that answers no query reads that none came.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = [
     "limit-selection",
     "link-end-names",
@@ -1828,6 +1830,7 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
     "session-unicast-accept",
     "query-queryable",
     "request-put-del",
+    "codec-response-final",
     "declare-queryable",
     "log",
 ] }
