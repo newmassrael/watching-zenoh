@@ -337,4 +337,17 @@ fn every_endpoint_zenoh_pico_refuses_unread_is_one_wz_reads_as_unread() {
         }
     }
     assert!(asked > 0, "CONTROL: rows are refused");
+    // A scheme no link takes: pico reads its metadata, and no config of it, before it finds no
+    // link, and the pico ABI answers it so (`checked_endpoint`).
+    for endpoint in [
+        "nope/127.0.0.1:7447?rel",
+        "nope/127.0.0.1:7447#iface",
+        "nope/127.0.0.1:7447?rel=1#iface",
+    ] {
+        assert_eq!(
+            pico_refusal_code(endpoint, OpenSide::Connect) == unread,
+            read_endpoint(endpoint).metadata_unread(),
+            "{endpoint}"
+        );
+    }
 }

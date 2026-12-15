@@ -283,6 +283,14 @@ pub struct LinkConfig<'a> {
 }
 
 impl<'a> EndpointView<'a> {
+    /// Whether zenoh-pico's reading refuses the metadata, which it reads of every endpoint, its
+    /// scheme's link built or not, with no key and before the config: a span with no `=`
+    /// (`vendor/zenoh-pico/src/link/endpoint.c` @
+    /// `z_result_t _z_locator_metadata_from_string(`).
+    pub fn metadata_unread(&self) -> bool {
+        !self.metadata.is_empty() && !self.metadata.bytes().any(|byte| byte == b'=')
+    }
+
     /// The config as the link of `keys` reads it ([`LinkConfig`]).
     pub fn link_config(&self, keys: &'static [&'static str]) -> LinkConfig<'a> {
         // Read into the value handed back, so no value is built apart and then moved in.
@@ -294,10 +302,7 @@ impl<'a> EndpointView<'a> {
         };
         // Not the pairs of the span (`crate::locator_grammar::pairs`): pico cuts a key at the next
         // `=`, not at the pair's `;`, so the two read `;iface=lo` and `x;iface=lo` apart.
-        // pico reads the metadata with no key before the config, so one with no `=` fails its
-        // parse of the endpoint (`vendor/zenoh-pico/src/link/endpoint.c` @
-        // `z_result_t _z_locator_metadata_from_string(`).
-        if !self.metadata.is_empty() && !self.metadata.bytes().any(|byte| byte == b'=') {
+        if self.metadata_unread() {
             read.stopped = Some(Err(self.metadata));
             return read;
         }
@@ -538,6 +543,9 @@ mod tests {
         assert!(read_endpoint("udp/a:1?rel#iface=lo")
             .link_config(keys)
             .is_malformed());
+        assert!(read_endpoint("vsock/2:7447?rel").metadata_unread());
+        assert!(!read_endpoint("vsock/2:7447?rel=1#x").metadata_unread());
+        assert!(!read_endpoint("vsock/2:7447#x").metadata_unread());
         assert!(!read_endpoint("udp/a:1?rel=1#iface=lo")
             .link_config(keys)
             .is_malformed());

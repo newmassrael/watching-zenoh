@@ -61,10 +61,16 @@ impl PieceOut for PieceSink<'_, '_> {
 // inlined carried the reading of the scheme and the locator text of its own.
 #[inline(never)]
 pub(crate) fn checked_endpoint(endpoint: &str) -> Result<(), crate::result::ZResult> {
-    let scheme = read_endpoint(endpoint).scheme;
-    // A text with no scheme is the engine's to refuse, as an endpoint it cannot read.
-    if scheme != Scheme::Unnamed && !link_built(scheme) {
-        return Err(crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN);
+    let view = read_endpoint(endpoint);
+    // A text with no scheme is the engine's to refuse, as an endpoint it cannot read. pico reads
+    // the metadata of an endpoint of any scheme before it asks for a link, so an unread one is
+    // refused as unread whether or not a link of the build takes the scheme.
+    if view.scheme != Scheme::Unnamed && !link_built(view.scheme) {
+        return Err(if view.metadata_unread() {
+            crate::result::Z_ERR_CONFIG_LOCATOR_INVALID
+        } else {
+            crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN
+        });
     }
     kept_text(
         endpoint,
@@ -788,13 +794,25 @@ mod tests {
     /// build opens, or by a built one refused.
     #[test]
     fn a_scheme_without_a_link_in_this_build_is_unknown() {
-        for unknown in ["vsock/2:7447", "reth/eth0", "tlsx/127.0.0.1:7447"] {
+        for unknown in [
+            "vsock/2:7447",
+            "reth/eth0",
+            "tlsx/127.0.0.1:7447",
+            "vsock/2:7447#x",
+        ] {
             assert_eq!(
                 checked_endpoint(unknown),
                 Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
                 "{unknown}"
             );
         }
+        // pico reads the metadata before it looks for a link, and no config of a scheme it has
+        // no parser for (`vendor/zenoh-pico/src/link/endpoint.c` @
+        // `z_result_t _z_endpoint_from_string(`).
+        assert_eq!(
+            checked_endpoint("vsock/2:7447?rel"),
+            Err(Z_ERR_CONFIG_LOCATOR_INVALID)
+        );
         assert_eq!(checked_endpoint("no-scheme"), Ok(()));
         for (endpoint, built) in [
             ("tcp/127.0.0.1:7447", cfg!(feature = "link-tcp")),
