@@ -31,8 +31,12 @@ image instantiates each engine body once.
 So removing the machinery alone stops near 2.5 times the reference. What makes the duty itself
 larger is structural: the read decides under the session's lock and writes what it decided into a
 record (`LinkTurn`, the duty outbox), which a second body carries out after the lock is let go;
-a face exists in five structures (`FaceTable`, `LinkSupervisor`, `DirectFace`, `FaceSite`,
-the pump's rows) that each body reconciles; the session's own work (accept, periodic jobs, dials
+a face lives in two tables kept parallel by its row number (the session core's `FaceTable`
+of `FacePlace { row, told, up, record }` under the session's lock, whose record is the
+supervisor's of the link and the registry's of what the declarations told the face, and the
+engine's `DirectRows`, `PumpRows<FaceSlots<DirectFace>>`, whose read slot and send site are under
+the face's locks, laid out and made by a lend and a maker of its own), with `LinkSupervisor`'s
+methods and ports over the first, and each body reconciles the two; the session's own work (accept, periodic jobs, dials
 owed) runs in an entry apart from the faces' turns; and the open lays out each table by a lend
 of its own.
 
@@ -54,6 +58,16 @@ one place a send waits), the life (one value of the link machine), the peer's zi
 lease and keep-alive dues, and the interest bits the read waits on. A listen endpoint is a row of
 kind listener whose readable event is an accept. Membership (add, remove) is the session lock's;
 nothing else of the read is.
+
+One table does not mean one borrow. A place has two parts: the part the session's lock guards
+(the life, the dues, the zid, what the declarations told the face), reached through the table as
+today, and the part a read and a send reach without it (the link body, the read slot, the send
+place, the routes), which a `&mut` of the first must never cover. The table's store lays both
+parts of a place out together, at one address computed from the place's number, under one kinds
+column, one bound of held places, one maker and one let-go. What goes is the second table
+(`PumpRows`, `FaceSlots`, `LentOnceRows`, `OnceRows`), its own lend at the open
+(`lay_direct_faces`), its own makers (`count_face_rows`, `make_face_row`), its own held bound and
+the walks that reconcile the two.
 
 The row's fields and the lanes whose parts they are:
 
@@ -110,7 +124,7 @@ back whole.
 | `Session::look`, `carry_look`, `after_look`, `LinkTurn`, the duty outbox, `SessionState::look` and `DirectIo` | `life.step` and its effect on the row |
 | `session_turn`, `serve_session`, `accept_links`, `take_link`, `accept_at`, `listen_again` | a listener row's turn, and step 3 |
 | `TransportTimers::read_due`, `walk_dues`, `left_dues`, `next_due_ms`, `run_due_tickers`, `take_next_due` | step 3 |
-| `FaceTable`, `LinkSupervisor`, `DirectFace`, `FaceSite`, `EngineRows`, `face_link_at` rows | `FaceTable<Row>` |
+| the session core's `FaceTable<FacePlace>`, the engine's `DirectRows` (`PumpRows<FaceSlots<DirectFace>>`, `FaceSite`), the registry's `FaceTable<FaceRec>`, `LinkSupervisor`'s face methods, `face_link_at` | `FaceTable<Row>` |
 | `place_link_session`, `push_face`, `faces_full`, `remove_face`, `drain_closes`, `end_links`, `dial_besides`, `open_ports`, `port_refused`, `listen_row` | `FaceTable`'s add and remove, and `open_row(endpoint, role)` |
 | `assemble`, `lend_session`, `engine_of`, `open_links` | `open` |
 | `Session::close`, `let_go_state`, `CoreGuard` drops | `close` |
