@@ -2664,7 +2664,7 @@ fn pass_join<'a>(
     feature = "alloc",
     all(feature = "codec-frame", feature = "session-unicast")
 ))]
-fn pass_oam<'a, H: wz_codecs::transport_oam::TransportOamHook<'a>>(
+fn pass_oam<'a>(
     cursor: &mut SceCursor<'a>,
     hook: &mut crate::ext_admit::ChainAdmission<'_, 'a>,
 ) -> Result<(), InboundParseError> {
