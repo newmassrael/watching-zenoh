@@ -4259,10 +4259,20 @@ mod tests {
                     profile: "no-such-profile"
                 }
             );
+            // The declared profiles come first; an original's follows where the build holds it,
+            // zenoh-pico's wherever the build runs every default.
+            let held: Vec<String> = PROFILES.iter().map(|p| format!("`{}`", p.id)).collect();
+            assert_eq!(
+                held[..3],
+                ["`standard`", "`fixed-keys`", "`extended`"].map(String::from)
+            );
             assert_eq!(
                 format!("{refusal}"),
-                "the document names the profile `no-such-profile`, and the build has no such \
-                 profile (its profiles: `standard`, `fixed-keys`, `extended`)"
+                format!(
+                    "the document names the profile `no-such-profile`, and the build has no such \
+                     profile (its profiles: {})",
+                    held.join(", ")
+                )
             );
         }
 
@@ -5180,18 +5190,18 @@ mod tests {
 
     /// A caller that names an original's id opens a session that behaves as that original,
     /// whatever snapshot it starts from: the original's profile states every policy a document may
-    /// state at that original's own value. This crate's own build is built at upstream's value of
-    /// each policy only the build decides, so it holds the profile of `zenoh`.
+    /// state at that original's own value. This crate's own build is built at the default of each
+    /// policy only the build decides, zenoh-pico's own, so it holds the profile of `zenoh-pico`.
     #[test]
     fn a_session_opened_under_an_originals_id_behaves_as_that_original() {
-        let zenoh = SessionPolicy::of_original(Original::Zenoh);
+        let pico = SessionPolicy::of_original(Original::ZenohPico);
         for base in [
             SessionPolicy::defaults(),
-            SessionPolicy::of_original(Original::ZenohPico),
+            SessionPolicy::of_original(Original::Zenoh),
             SessionPolicy::of_original(Original::ZenohC),
         ] {
             let overrides = Overrides {
-                profile: Some("zenoh"),
+                profile: Some("zenoh-pico"),
                 ..Overrides::default()
             };
             let resolved = match resolve_under(base, overrides) {
@@ -5205,12 +5215,12 @@ mod tests {
                 let policy = entry.id();
                 assert_eq!(
                     entry.value_in(&resolved.policy),
-                    entry.value_in(&zenoh),
+                    entry.value_in(&pico),
                     "{policy}"
                 );
                 assert_eq!(
                     resolved.provenance.origin(policy),
-                    Some(Origin::Profile("zenoh")),
+                    Some(Origin::Profile("zenoh-pico")),
                     "{policy}"
                 );
             }
