@@ -11940,6 +11940,11 @@ def selftest() -> int:
         expect("the release and its twin ask zenoh-pico for its value switches at the same numbers, so "
                "the zenoh-pico each is compared with is one build",
                arm_values[LIKE_PROFILE] == arm_values[wz_config.PACKAGE_PICO_PROFILE.stem])
+        twin_env = resolve_profile(twin_decl, LIKE_PROFILE)["env"]
+        expect("the twin holds no more of a batch than the number its sessions open at, so it holds what "
+               "the zenoh-pico it is compared with holds",
+               all(int(twin_env.get(lim["kconfig"], lim["default"])) <= wz_config.limit_opening(lim, lim["default"])
+                   for lim in twin_decl["limits"] if lim["id"] in value_ids and "opening" in lim))
         expect("the release and its twin are layout arms of the base pair",
                {LIKE_PROFILE, wz_config.PACKAGE_PICO_PROFILE.stem} <= set(LAYOUT_ARMS))
         # Each single-threaded arm is its multi-threaded profile with the threading switch off and
