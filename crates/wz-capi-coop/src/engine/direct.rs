@@ -1282,6 +1282,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let Some(mut held) = self.take_session() else {
             return;
         };
+        // A member that came or went is held untold in its row of the group's member table, for
+        // the watchers of the faces the hand-out below tells.
+        #[cfg(all(feature = "group", feature = "connectivity"))]
+        if let Some(group) = &self.group {
+            group.notes.tell_member(&event, &held.0.watchers);
+        }
         self.engine
             .dispatch_records(&mut held, &self.records, event);
         // What the event owes the program is called by this read with the session free: the gets

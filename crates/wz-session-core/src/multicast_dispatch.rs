@@ -108,7 +108,7 @@ use crate::multicast_peer::{
 // no-alloc MCU profile (run-ci Layer G.12).
 use crate::duty_outbox::{Duties, DutyOutbox};
 use crate::group_hold::Hold;
-use crate::member_row::{MemberColumn, MemberRow};
+use crate::member_row::{MemberColumn, MemberRow, MemberTold};
 use crate::multicast_peer_lost::{MulticastPeerId, MulticastPeerLost, MulticastPeerLostReason};
 use crate::multicast_peer_rows::PeerRows;
 #[cfg(all(
@@ -587,6 +587,10 @@ struct PeerSlot<W: MemberRow> {
     /// row's type says it keeps them here ([`MemberRow::Chains`]). Empty while no member holds
     /// the row.
     chains: W::Chains,
+    /// What the host's watchers of its faces are still to be told of the row's member
+    /// ([`MemberRow::Told`]): left as it is when the member goes, since that is when it is to be
+    /// told, and keeping the row from the next member while it holds it ([`Self::is_free`]).
+    told: W::Told,
     /// Whether the JOIN that admitted the member offered next numbers per priority.
     #[cfg(feature = "transport-qos")]
     offered_qos: bool,
@@ -667,6 +671,7 @@ impl<W: MemberRow> PeerSlot<W> {
                 src: _,
                 rx: _,
                 chains: _,
+                told: _,
                 #[cfg(feature = "transport-qos")]
                     offered_qos: _,
                 #[cfg(feature = "routing-namespace")]
@@ -694,6 +699,7 @@ impl<W: MemberRow> PeerSlot<W> {
             addr_of_mut!((*at).src).write(None);
             addr_of_mut!((*at).rx).write(crate::peer_rx::PeerRx::new(0));
             addr_of_mut!((*at).chains).write(MemberColumn::EMPTY);
+            addr_of_mut!((*at).told).write(MemberTold::EMPTY);
             #[cfg(feature = "transport-qos")]
             addr_of_mut!((*at).offered_qos).write(false);
             #[cfg(feature = "routing-namespace")]
@@ -748,9 +754,10 @@ impl<W: MemberRow> PeerSlot<W> {
         self.rx.hold_to(baseline.lease_ms);
     }
 
-    /// Whether no member holds the row ([`Self::stands`]).
+    /// Whether a new member may take the row: no member stands in it ([`Self::stands`]), and its
+    /// told column does not keep it for a change of the member before untold.
     fn is_free(&self) -> bool {
-        self.src.is_none()
+        self.src.is_none() && !self.told.holds()
     }
 
     /// Whether a member holds the row: it was admitted and has not gone.
@@ -1785,6 +1792,27 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         self.peers.get(row).map(PeerSlot::member_zid)
     }
 
+    /// The member at row `row` as [`Self::members`] lists it; `None` for a row no member holds
+    /// and past the table's last row ([`Self::rows`]).
+    pub fn member_at(&self, row: usize) -> Option<MulticastMember> {
+        self.peers.get(row).and_then(PeerSlot::as_member)
+    }
+
+    /// The told column of row `row` ([`MemberRow::Told`]); `None` past the table's last row.
+    pub fn told_at(&self, row: usize) -> Option<&W::Told> {
+        self.peers.get(row).map(|peer| &peer.told)
+    }
+
+    /// How many rows the table has now: its fixed rows and those grown past them.
+    pub fn rows(&self) -> usize {
+        self.peers.len()
+    }
+
+    /// The row of the member that sends from `src`; `None` where none stands there.
+    pub fn row_of(&self, src: SocketAddr) -> Option<usize> {
+        self.find_by_src(src)
+    }
+
     /// The least lease a member that stood at the last whole walk of the leases stated, `None`
     /// where none did: what a group whose keep-alive divides the least lease of the group reads
     /// with its own (`vendor/zenoh-pico/src/transport/multicast/lease.c` @
@@ -1948,8 +1976,11 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         if release {
             self.running = false;
             // No member is left to hold an index past the fixed rows, so the grown ones go
-            // before the rest are made free.
-            self.peers.shed_grown();
+            // before the rest are made free; while a row's told column keeps it, every row stays,
+            // as the change it keeps is told by that row.
+            if !self.peers.iter().any(|peer| peer.told.holds()) {
+                self.peers.shed_grown();
+            }
             self.by_src.cleared();
             self.members = 0;
             for peer in self.peers.iter_mut().filter(|peer| peer.stands()) {
@@ -3704,6 +3735,79 @@ mod tests {
             NO_LINK_DUTY,
             "Stopped is final: a second loss releases nothing twice"
         );
+    }
+
+    /// A told column that keeps its row while its mark is set.
+    struct HeldMark(core::cell::Cell<bool>);
+
+    impl MemberTold for HeldMark {
+        const EMPTY: Self = Self(core::cell::Cell::new(false));
+
+        fn holds(&self) -> bool {
+            self.0.get()
+        }
+    }
+
+    /// A row whose told column is a [`HeldMark`].
+    type MarkedRow = crate::member_row::RowWithChains<core::cell::Cell<u64>, (), HeldMark>;
+
+    /// A row whose member went is given to no new member while its told column keeps it, and to
+    /// the next one once it lets it go; a table whose every row stands or is kept refuses the
+    /// JOIN. Turned red by a free row read off the member alone (`PeerSlot::is_free`).
+    #[test]
+    fn a_row_its_told_column_keeps_is_given_to_no_new_member() {
+        let mut d =
+            MulticastDispatcher::<2, FixedTable, MarkedRow>::new(MulticastConfig::new(5_000));
+        assert_eq!(d.create(), OPEN_LINK);
+        assert_eq!(d.notify_link_ready(), NO_LINK_DUTY);
+        assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
+        assert_eq!(d.row_of(SRC_A), Some(0));
+        d.told_at(0).expect("the first row").0.set(true);
+        assert_eq!(d.sweep(1_000_000), 1, "the member's lease ran out");
+        assert!(d.member_at(0).is_none(), "no member stands in the row");
+
+        assert_eq!(
+            d.ingest_join(ZID_B, SRC_B, sn0(), 1_000_000),
+            JoinOutcome::Admitted
+        );
+        assert_eq!(d.row_of(SRC_B), Some(1), "past the row kept");
+        assert_eq!(
+            d.ingest_join(ZID_C, SRC_C, sn0(), 1_000_000),
+            JoinOutcome::Refused(JoinRefuse::PeerTableFull)
+        );
+
+        d.told_at(0).expect("the first row").0.set(false);
+        assert_eq!(
+            d.ingest_join(ZID_C, SRC_C, sn0(), 1_000_000),
+            JoinOutcome::Admitted
+        );
+        assert_eq!(d.row_of(SRC_C), Some(0), "the row let go of is taken");
+        let member = d.member_at(0).expect("the third stands");
+        assert_eq!(member.peer.as_slice(), ZID_C.as_slice());
+        assert_eq!(member.locator, SRC_C);
+        assert!(d.member_at(2).is_none(), "past the last row");
+        assert!(d.told_at(2).is_none(), "past the last row");
+    }
+
+    /// A session's release keeps the rows grown past the fixed ones while a told column keeps one
+    /// of them, so the change it keeps is told by its row. Turned red by a release that sheds the
+    /// grown rows whatever their told columns hold (`MulticastDispatcher::session_duties`).
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_release_keeps_the_grown_rows_while_a_told_column_keeps_one() {
+        let mut d = MulticastDispatcher::<1, GrowingTable, MarkedRow>::new_keyed(
+            MulticastConfig::new(5_000).with_max_sessions(Some(4)),
+            crate::table_hasher::TableHasher::from_seeds(1, 2),
+        );
+        assert_eq!(d.create(), OPEN_LINK);
+        assert_eq!(d.notify_link_ready(), NO_LINK_DUTY);
+        assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
+        assert_eq!(d.ingest_join(ZID_B, SRC_B, sn0(), 0), JoinOutcome::Admitted);
+        assert_eq!(d.rows(), 2, "CONTROL: the second member's row is grown");
+        d.told_at(1).expect("the grown row").0.set(true);
+        assert!(d.stop().release());
+        assert_eq!(d.rows(), 2, "the grown row is kept");
+        assert!(d.member_at(1).is_none(), "and no member stands in it");
     }
 
     /// A link loss during LinkOpening goes straight to Stopped (§3.1), and

@@ -102,6 +102,8 @@ use super::direct::FaceRecords;
 use super::direct::PlaceKey;
 #[cfg(feature = "connectivity")]
 use wz_session_core::face::{member_link_kind, EndpointId, FaceLinkRow};
+#[cfg(feature = "connectivity")]
+use wz_session_core::face_plane::FaceReports;
 use wz_session_mcu::group_drive::{
     GroupDriver, GroupLink, GroupLinkCell, GroupSender, GroupTxCore, GroupTxCounts, GroupTxPace,
     ReadyDriver, ReplyOffer,
@@ -135,8 +137,10 @@ use super::room_wait::GroupsSent;
 pub(super) const GROUP_MEMBERS: usize = caps::MAX_GROUP_MEMBERS;
 
 /// A group's member table: the session core's dispatcher of the group's session, its peer rows the
-/// members it admitted. One table for both forms of the session, so a holder reads either alike. What the session's watchers of its faces are told of the members is
-/// the face table's: each member is a peer row of the group's face there.
+/// members it admitted. One table for both forms of the session, so a holder reads either alike,
+/// and the one record of the members for every reader: the walk of them, the router, and what the
+/// session's watchers of its faces are told, which each row keeps in its told column
+/// (`wz_session_core::face_plane::MemberChanges`).
 type MemberTable = wz_session_core::multicast_dispatch::MulticastDispatcher<
     GROUP_MEMBERS,
     crate::PeerGrowth,
@@ -153,7 +157,17 @@ type MemberColumns = wz_runtime_coop::reassembly_rx::SessionMemberRow<
     <crate::ChainPolicy as wz_runtime_coop::reassembly_rx::ChainStore<
         crate::arena::LinkCellFlag,
     >>::Chains,
+    MemberToldColumn,
 >;
+
+/// What each row of a group's member table keeps of its member for the session's watchers of its
+/// faces: its changes untold where the session tells them (`connectivity`), nothing where it does
+/// not.
+#[cfg(feature = "connectivity")]
+type MemberToldColumn = wz_session_core::face_plane::MemberChanges;
+/// See the form that tells the faces' changes.
+#[cfg(not(feature = "connectivity"))]
+type MemberToldColumn = ();
 
 /// Where a group's member table lies for as long as the session does: in the group's row of the
 /// session's table of groups ([`GroupSlot`]), built there once and renewed for each session after
@@ -2375,7 +2389,6 @@ impl<
 
     /// The group's member table, which this face holds and the group's session is stepped over by
     /// the read; `None` before a session built it.
-    #[cfg(any(feature = "query", feature = "publish-fallback"))]
     fn table(&self) -> Option<&MemberTable> {
         // SAFETY: a face of the group is read under the session's lock. The read that steps the
         // group's session holds that lock whenever it changes the table's rows, and one that hands
@@ -2383,6 +2396,79 @@ impl<
         // another (`TableRef`). The reference is let go of before this face's caller lets the lock
         // go.
         unsafe { self.slot.members().read() }
+    }
+
+    /// The group's members that stand, each with its row of the group's member table, in the order
+    /// of the rows: what every reader of the members walks, the one record of them.
+    pub(super) fn members(
+        &self,
+    ) -> impl Iterator<Item = (usize, wz_session_core::face_table::PeerFacts)> + '_ {
+        let table = self.table();
+        let rows = table.map_or(0, MemberTable::rows);
+        (0..rows).filter_map(move |row| {
+            let member = table?.member_at(row)?;
+            let zid = wz_session_core::session_zid::SessionZid::new(member.peer.as_slice()).ok()?;
+            Some((
+                row,
+                wz_session_core::face_table::PeerFacts {
+                    zid,
+                    addr: member.locator,
+                    whatami: member.whatami,
+                },
+            ))
+        })
+    }
+
+    /// The told column of row `row` of the group's member table.
+    #[cfg(feature = "connectivity")]
+    fn changes(&self, row: usize) -> Option<&wz_session_core::face_plane::MemberChanges> {
+        self.table()?.told_at(row)
+    }
+
+    /// The group's members as the changes taken out of their rows announced them, in the order of
+    /// the rows (`wz_session_core::face_plane::MemberChanges::announced`): what a history of the faces walks.
+    #[cfg(feature = "connectivity")]
+    pub(super) fn announced_members(
+        &self,
+    ) -> impl Iterator<Item = wz_session_core::face_table::PeerFacts> + '_ {
+        let rows = self.table().map_or(0, MemberTable::rows);
+        (0..rows).filter_map(|row| self.changes(row)?.announced())
+    }
+
+    /// The row of the group's member table whose first change untold is the earliest stamped, with
+    /// that stamp: what the hand-out of the faces' changes merges with the faces' own by stamp.
+    #[cfg(feature = "connectivity")]
+    pub(super) fn first_untold_member(&self) -> Option<(u64, usize)> {
+        let rows = self.table().map_or(0, MemberTable::rows);
+        (0..rows)
+            .filter_map(|row| Some((self.changes(row)?.first()?, row)))
+            .min_by_key(|(stamp, _)| *stamp)
+    }
+
+    /// Take the first change untold of row `row` of the group's member table, with the facts of
+    /// its member (`wz_session_core::face_plane::MemberChanges::take_first`).
+    #[cfg(feature = "connectivity")]
+    pub(super) fn take_member_untold(
+        &self,
+        row: usize,
+    ) -> Option<(
+        wz_session_core::face_plane::UntoldChange<()>,
+        wz_session_core::face_table::PeerFacts,
+    )> {
+        self.changes(row)?.take_first()
+    }
+
+    /// Every member of the group went with its session, which lets its rows go and reports no
+    /// departure of them: each departure is held untold, stamped by `reports`, its row kept until
+    /// it is told. A member that went before is not told again.
+    #[cfg(feature = "connectivity")]
+    pub(super) fn members_went(&self, reports: &impl FaceReports) {
+        let rows = self.table().map_or(0, MemberTable::rows);
+        for row in 0..rows {
+            if let Some(changes) = self.changes(row) {
+                changes.went(reports);
+            }
+        }
     }
 
     /// Tell the group `change` in its own words ([`tell_group`]), through `push`, as its
@@ -3608,6 +3694,51 @@ impl<
     /// Note `event` against the group's members (`RowCells::note_members`).
     pub(super) fn note(&self, event: &IterationEvent<'_, '_>) {
         self.reads.cells().note_members(event);
+    }
+
+    /// Hold the change `event` makes of the group's members untold for the session's watchers of
+    /// its faces, stamped by `reports`, in the member's row of the group's member table: an
+    /// arrival in the row the member was admitted to, found by the address it sends from, and a
+    /// departure in the row the table let go of and its told column keeps, named by the tag its
+    /// records were handed under (`MulticastPeerLost::sender`, as the group keeps each member's
+    /// apart). Under the session's lock.
+    #[cfg(feature = "connectivity")]
+    pub(super) fn tell_member(&self, event: &IterationEvent<'_, '_>, reports: &impl FaceReports) {
+        // SAFETY: under the session's lock, which the read that steps the group's session holds
+        // whenever it changes the table's rows; the hand-out of an event holds the table shared,
+        // and this writes nothing but the cells of its rows' told columns.
+        let Some(table) = (unsafe { self.reads.slot.members().read() }) else {
+            return;
+        };
+        match event {
+            IterationEvent::MulticastPeerArrived(arrived) => {
+                let Ok(zid) =
+                    wz_session_core::session_zid::SessionZid::new(arrived.peer.as_slice())
+                else {
+                    return;
+                };
+                let facts = wz_session_core::face_table::PeerFacts {
+                    zid,
+                    addr: arrived.locator,
+                    whatami: arrived.whatami,
+                };
+                if let Some(changes) = table
+                    .row_of(arrived.locator)
+                    .and_then(|row| table.told_at(row))
+                {
+                    changes.came(facts, reports);
+                }
+            }
+            IterationEvent::MulticastPeerLost(lost) => {
+                let row = usize::try_from(lost.sender)
+                    .ok()
+                    .and_then(|tag| tag.checked_sub(1));
+                if let Some(changes) = row.and_then(|row| table.told_at(row)) {
+                    changes.went(reports);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// The member the record being handed came from, by the id its JOIN gave, as the read named it
