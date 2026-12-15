@@ -47,11 +47,11 @@ fn a_lease_turn_sends_the_keep_alive_of_each_silent_tick_with_no_read() {
         let (mut sent, mut left) = (0, 0);
         for _ in 0..4 {
             assert!(
-                (1..=LEASE_MS).contains(&turn.next_in_ms),
-                "the next turn is owed within the tick: {}",
-                turn.next_in_ms
+                (1..=LEASE_MS * 1000).contains(&turn.next_in_us),
+                "the next turn is owed within the tick: {} us",
+                turn.next_in_us
             );
-            sim.advance_ms(turn.next_in_ms);
+            sim.advance_us(turn.next_in_us);
             let before = sim.addressed_to(STAND_IN_AT);
             turn = engine.lease_turn().expect("the session is open");
             left += sim.addressed_to(STAND_IN_AT) - before;
@@ -111,16 +111,22 @@ fn a_lease_turn_ends_a_get_at_its_deadline_with_no_read() {
             let mut waited = 0;
             while !leg.lock().unwrap().ended {
                 assert!(
-                    (1..=DEADLINE_MS).contains(&turn.next_in_ms),
-                    "the next turn is owed by the deadline: {}",
-                    turn.next_in_ms
+                    (1..=DEADLINE_MS * 1000).contains(&turn.next_in_us),
+                    "the next turn is owed by the deadline: {} us",
+                    turn.next_in_us
                 );
-                assert!(waited <= DEADLINE_MS, "open {waited} ms past the ask");
-                sim.advance_ms(turn.next_in_ms);
-                waited += turn.next_in_ms;
+                assert!(
+                    waited <= DEADLINE_MS * 1000,
+                    "open {waited} us past the ask"
+                );
+                sim.advance_us(turn.next_in_us);
+                waited += turn.next_in_us;
                 turn = engine.lease_turn().expect("the session is open");
             }
-            assert!(waited >= DEADLINE_MS, "ended {waited} ms after the ask");
+            assert!(
+                waited >= DEADLINE_MS * 1000,
+                "ended {waited} us after the ask"
+            );
             let replies = leg.lock().unwrap().replies.clone();
             assert_eq!(replies.len(), 1, "{replies:?}");
             assert_eq!(replies[0].0, ReplyKind::Err);
@@ -182,7 +188,7 @@ fn a_lease_turn_between_two_reads_reaches_the_declarations_the_read_told_a_face(
                 !first.lock().unwrap().is_empty()
             },
         );
-        let turned = listener.lease_turn().map(|turn| turn.next_in_ms);
+        let turned = listener.lease_turn().map(|turn| turn.next_in_us);
         assert!(turned.is_ok(), "a turn between two reads: {turned:?}");
         let second = hear(&listener, "lab/second/**");
         sim.turns_until("the client's put to reach the second declaration", || {
