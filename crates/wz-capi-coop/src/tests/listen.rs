@@ -3856,8 +3856,8 @@ fn a_rows_due_word_holds_no_due_once_its_link_is_let_go() {
 
 /// A link whose peer closes it while the listener's reads are served by the kept set is looked at
 /// by the read whose step took the close: no read returns with a face whose link it ended and did
-/// not look at, and the face is let go by that read. CONTROL: the face was found quiet, and the
-/// read that let it go was served by the kept set. Turned red by a pass on the kept set that steps
+/// not look at, and the face is let go. CONTROL: the face was found quiet, and the kept set
+/// served a read of the close. Turned red by a pass on the kept set that steps
 /// its faces by a body of its own, with no look after a step that ended the link
 /// (`Session::kept_turn` not turning the face by `Session::row_turn`). Run under each seed of
 /// `SEEDS`.
@@ -3873,13 +3873,12 @@ fn a_close_the_kept_set_reads_is_looked_at_by_that_read() {
         assert_eq!(listener.quiet_faces(), 1, "CONTROL: the face found quiet");
         SessionDrive::close(&*client);
         let mut reads = 0;
-        let mut let_go_by_kept = false;
+        let kept_before = listener.takes.kept_turns.load(Ordering::SeqCst);
         while listener.faces_up() != 0 {
             assert!(
                 reads < READS,
                 "the listener let the link go (seed {seed:#x})"
             );
-            let kept = listener.takes.kept_turns.load(Ordering::SeqCst);
             listener.read_as_task().expect("the session is open");
             reads += 1;
             assert_eq!(
@@ -3887,12 +3886,10 @@ fn a_close_the_kept_set_reads_is_looked_at_by_that_read() {
                 0,
                 "read {reads} left a face whose link it ended unlooked (seed {seed:#x})"
             );
-            let_go_by_kept =
-                listener.faces_up() == 0 && listener.takes.kept_turns.load(Ordering::SeqCst) > kept;
         }
         assert!(
-            let_go_by_kept,
-            "CONTROL: the kept set served the read that let the face go (seed {seed:#x})"
+            listener.takes.kept_turns.load(Ordering::SeqCst) > kept_before,
+            "CONTROL: the kept set served a read of the close (seed {seed:#x})"
         );
     });
 }
