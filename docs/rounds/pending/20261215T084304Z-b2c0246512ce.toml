@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The C library's shipped texts (examples, headers, release notes, the catalog sample and schema, the generated revision headers) say what the code does, not how this repository checks it: a package's customer reads them. The shipped-names gate gains a third word list, the core's verification vocabulary, held by the C manual check and the package staging check, so the words cannot come back.
+'''
+changes = '''
+Comments of crates/wz-capi-pico/examples/c/*, zext/version.h and revision.h, wz_capi_c.h and its revision header, package/RELEASE-NOTES.md, the catalog sample and schema; scripts/lib/shipped_names.py VERIFICATION_WORDS, wired in capi_manual.py --check and pico_windows_package.py source_text_findings; abi_register.py generated-header template.
+'''
+verification = '''
+The new gate finds 20 on origin/main's texts and 0 after. shipped_names --selftest 93/93, capi_manual --selftest 106, abi_register --selftest 321/321 and --check PASS, pico_windows_package --selftest OK; C files differ from main only in comments; wz-app-frame message_catalog ran=24, wz-capi-pico version_info ran=9; clippy of four crates exit 0.
+'''
+carry = '''
+none
+'''
