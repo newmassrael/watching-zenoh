@@ -3371,6 +3371,79 @@ mod tests {
     /// `declare_build::in_envelope_of` do, its count counting it; an answer's envelope keeps its
     /// own whatever it is asked. Turned red by a declaration arm of the one writer whose envelope
     /// is `envelope(None)` again, or a count that leaves the id out.
+    /// A key named by an id and an empty suffix is written as the id alone, with no `N` flag, as
+    /// zenoh writes it (`commons/zenoh-protocol/src/core/wire_expr.rs` @
+    /// `!self.suffix.as_ref().is_empty()`) and zenoh-pico does
+    /// (`vendor/zenoh-pico/src/protocol/codec/interest.c` @
+    /// `bool has_kesuffix = _z_wireexpr_has_suffix(&interest->_keyexpr);`): an Interest on it,
+    /// aggregated over subscribers, is zenoh-pico's own four bytes, and the exact Interest and a
+    /// subscriber's declaration on it are the ones on the id alone, borrowed and owned alike. The
+    /// CONTROL is the Interest on the id alone. Turned red by a writer that reads `Some("")` as a
+    /// suffix (`wire_key::carried_suffix` left out of `interest`, `interest_exact`, `n_flag`,
+    /// `local_parts`, `build_interest_of_kinds` or `build_declare_subscriber`).
+    #[cfg(all(
+        feature = "declare-subscriber",
+        any(feature = "session-multicast", feature = "tx-lend-only")
+    ))]
+    #[test]
+    fn an_empty_suffix_is_written_as_the_id_alone() {
+        let aggregated = |suffix| {
+            interest(6, InterestKinds::SUBSCRIBERS, true, true, true, 5, suffix)
+                .expect("an Interest")
+                .encode_to_vec()
+        };
+        assert_eq!(
+            aggregated(None),
+            [0x79, 0x06, 0xd3, 0x05],
+            "CONTROL: the Interest on the id alone"
+        );
+        assert_eq!(
+            aggregated(Some("")),
+            [0x79, 0x06, 0xd3, 0x05],
+            "zenoh-pico's Interest on a declared key"
+        );
+        let kinds = InterestKinds::KEYEXPRS | InterestKinds::SUBSCRIBERS;
+        let exact = |suffix| {
+            interest_exact(6, kinds, true, false, Some((5, suffix)))
+                .expect("an Interest")
+                .encode_to_vec()
+        };
+        assert_eq!(exact(Some("")), exact(None), "the exact Interest");
+        assert_eq!(
+            owned_interest(
+                &ibuild::build_interest_exact(6, kinds, true, false, Some((5, Some(""))))
+                    .expect("an Interest")
+            ),
+            exact(None),
+            "the owned Interest"
+        );
+        let declared = |suffix| {
+            written_by(
+                &LentDeclaration::Subscriber {
+                    id: 300,
+                    mapping_id: 5,
+                    suffix,
+                }
+                .written_as(DeclareQosExt::Stamped),
+            )
+            .expect("written")
+        };
+        assert_eq!(declared(Some("")), declared(None), "the declaration");
+        #[cfg(any(
+            feature = "declare-keyexpr",
+            not(feature = "tx-lend-only"),
+            feature = "routing-namespace"
+        ))]
+        assert_eq!(
+            owned_declare(
+                &owned::build_declare_subscriber(DeclareQosExt::Stamped, 300, 5, Some(""))
+                    .expect("a declaration")
+            ),
+            declared(None),
+            "the owned declaration"
+        );
+    }
+
     #[cfg(all(
         feature = "alloc",
         feature = "declare-subscriber",
