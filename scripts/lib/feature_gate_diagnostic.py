@@ -1270,6 +1270,14 @@ DEFERRED: dict[str, dict[str, str]] = {
             "@defer impl-method -- every public item it gates under a simple cfg is a METHOD "
             "or a field, with no `module::name` path to import"
         ),
+        # `carries-link-takeover` lets a link taken off a port take the place of the ones its node
+        # held. What it gates in public is the METHODS `LinkBook::take_over_links` and
+        # `LinkRegistry::taking_over`, and beside them a private field: the admission's types are
+        # in every build that has the admission, so every path stays.
+        "carries-link-takeover": (
+            "@defer impl-method -- every public item it gates under a simple cfg is a METHOD, "
+            "with no `module::name` path to import"
+        ),
         "initial-sn-compact": (
             "@defer cfg-not-twin -- the only path it gates has a `cfg(not(...))` "
             "twin, so the feature swaps an implementation rather than removing "

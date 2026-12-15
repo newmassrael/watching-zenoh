@@ -631,18 +631,18 @@ fn declare_token(session: &IpEngine, keyexpr: &str) {
 
 /// A node whose end of its session went with no word that reached the listener, the listener's
 /// end of the link left open and silent, and that opens a new session from the same zid takes the
-/// held session's place at once where the listener's `link-takeover` is `retire-held` or
-/// `close-held`: the held link goes, the token the held session declared goes with its face, and
-/// the new session's own token and the listener's put are carried over the new link, all with the
-/// clock standing still, long before the held link's lease could end it; with the link admission
-/// on as well. Under `keep-held`, the CONTROL, the listener keeps both links as zenoh-pico's peer
+/// held session's place at once where the listener's `link-takeover` is `retire-held`: the held
+/// link goes, its peer told nothing more, the token the held session declared goes with its face,
+/// and the new session's own token and the listener's put are carried over the new link, all with
+/// the clock standing still, long before the held link's lease could end it; with the link
+/// admission on as well. Under `keep-held`, the CONTROL, the listener keeps both links as zenoh-pico's peer
 /// keeps each link it takes (`vendor/zenoh-pico/src/transport/peer.c` @
 /// `z_result_t _z_transport_peer_unicast_add(`): two faces and the held token, at rest. The node
 /// dials as a client and as a peer alike. Turned red by a listener that judges a link taken off
 /// its port by no other it took from the same node (`LinkSupervisor::read_node`), a retired link
 /// whose face and declarations stay (`LinkSupervisor::take_over`), or an admission that refuses
 /// such a link (`LinkBook::reserve`). Run under each seed of `SEEDS`.
-#[cfg(feature = "liveliness")]
+#[cfg(all(feature = "liveliness", feature = "link-takeover"))]
 #[test]
 fn a_node_that_opens_again_takes_its_silent_sessions_place_under_link_takeover() {
     use wz_session_core::declare::liveliness_sample::LivelinessSampleKind::{Delete, Put};
@@ -651,9 +651,7 @@ fn a_node_that_opens_again_takes_its_silent_sessions_place_under_link_takeover()
     let cases = [
         (LinkTakeover::KeepHeld, false),
         (LinkTakeover::RetireHeld, false),
-        (LinkTakeover::CloseHeld, false),
         (LinkTakeover::RetireHeld, true),
-        (LinkTakeover::CloseHeld, true),
     ];
     let runs = cases
         .iter()
@@ -670,7 +668,7 @@ fn a_node_that_opens_again_takes_its_silent_sessions_place_under_link_takeover()
                     let mut policy = crate::engine::resolve_policy(config);
                     policy
                         .select_link_takeover(value)
-                        .expect("a host build allows every value");
+                        .expect("a build that carries link-takeover allows both values");
                     policy
                         .select_link_admission(LinkAdmission::from(admits))
                         .expect("on is asked only of a build that carries link-admission");
@@ -798,8 +796,8 @@ fn a_listener_tells_a_peer_whose_establishment_fails_why_where_the_policy_says()
 /// the stream's end at both ends; its end at the dialler alone, read as an end or failing as a
 /// reset, the listener told nothing until its lease of the dialler ends the old link; and the
 /// dialler's sends lost with nothing told to either end, until that lease ends it. The dialler is
-/// a client and a peer, and the listener's `link-takeover` each of its values: `retire-held` and
-/// `close-held`, the old link goes when the dialler's new one is up; `keep-held`, at the lease.
+/// a client and a peer, and the listener's `link-takeover` each value its build carries:
+/// `retire-held`, the old link goes when the dialler's new one is up; `keep-held`, at the lease.
 /// The CONTROLs are the same carry before the fault, and the faces the listener held while the old
 /// stream went: two, the old beside the new, only where the listener was told nothing of the fault
 /// and takes no place over; one wherever it was told, or the link was taken over; and the time the
@@ -810,6 +808,12 @@ fn a_listener_tells_a_peer_whose_establishment_fails_why_where_the_policy_says()
 fn a_listener_carries_both_ways_again_after_each_fault_on_its_diallers_stream() {
     use super::sim::StreamFault;
     use wz_session_core::policy::LinkTakeover;
+    // `retire-held` is in the domain of a build that carries link-takeover alone.
+    const TAKEOVERS: &[LinkTakeover] = if cfg!(feature = "link-takeover") {
+        &[LinkTakeover::KeepHeld, LinkTakeover::RetireHeld]
+    } else {
+        &[LinkTakeover::KeepHeld]
+    };
     const LEASE_MS: u64 = 600;
     const TURN_MS: u64 = 10;
     let faults = [
@@ -830,11 +834,7 @@ fn a_listener_carries_both_ways_again_after_each_fault_on_its_diallers_stream() 
     each_seed(|seed| {
         for fault in faults {
             for whatami in [WhatAmI::Client, WhatAmI::Peer] {
-                for takeover in [
-                    LinkTakeover::KeepHeld,
-                    LinkTakeover::RetireHeld,
-                    LinkTakeover::CloseHeld,
-                ] {
+                for &takeover in TAKEOVERS {
                     let run = format!("seed {seed:#x}, {fault:?}, a {whatami:?}, {takeover:?}");
                     let sim = Sim::new(seed);
                     let (listener, endpoint) = world_listener_under(
@@ -845,7 +845,7 @@ fn a_listener_carries_both_ways_again_after_each_fault_on_its_diallers_stream() 
                             let mut policy = crate::engine::resolve_policy(config);
                             policy
                                 .select_link_takeover(takeover)
-                                .expect("a host build allows every value");
+                                .expect("the build carries each value of TAKEOVERS");
                             policy
                         },
                     );

@@ -696,6 +696,26 @@ mod tests {
             InitialFinalEveryPeerLink,
             "carries-initial-final-every-peer-link"
         );
+        // A choice whose first value, `keep-held`, runs none of its capability's code.
+        let carried = cfg!(feature = "carries-link-takeover");
+        assert_eq!(
+            LinkTakeover::DOMAIN.contains(LinkTakeover::RetireHeld),
+            carried && LinkTakeover::STATED_DOMAIN.contains(LinkTakeover::RetireHeld),
+            "carries-link-takeover: retire-held is admitted exactly where the build carries it"
+        );
+        assert_eq!(
+            LinkTakeover::DOMAIN.contains(LinkTakeover::KeepHeld),
+            !carried || LinkTakeover::STATED_DOMAIN.contains(LinkTakeover::KeepHeld),
+            "carries-link-takeover: keep-held is the whole domain where the build does not carry it"
+        );
+        assert_eq!(
+            POLICIES
+                .iter()
+                .any(|entry| entry.id() == <LinkTakeover as PolicyValue>::POLICY),
+            carried,
+            "carries-link-takeover: a reader that names the policy by its id finds it exactly \
+             where the build carries it"
+        );
     }
 
     /// An ABI that stands in for an original opens its sessions at that original's own value of a

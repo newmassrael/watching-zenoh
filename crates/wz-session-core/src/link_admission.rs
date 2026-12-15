@@ -521,10 +521,10 @@ fn rival_says(
 /// established from then on. The initiator's reservation (at the InitAck) is a claim that the
 /// rival acceptor of the same node respects, and it is established at [`LinkBook::confirm`].
 ///
-/// A node whose `link-takeover` is not `keep-held` admits a link taken off a port over the
+/// A node whose `link-takeover` is `retire-held` admits a link taken off a port over the
 /// established links taken off a port from its node, and supersedes them
-/// ([`LinkBook::take_over_links`]): the node opened a new session, its end of the held one gone
-/// with no word that reached this one.
+/// (`LinkBook::take_over_links`, in a build that carries the capability): the node opened a new
+/// session, its end of the held one gone with no word that reached this one.
 ///
 /// A node whose `link-admission` policy is off judges none of this ([`LinkBook::judge_links`]):
 /// each link is admitted as it comes, but the one its dial role dials, which is refused at its
@@ -562,8 +562,8 @@ pub struct LinkBook {
     /// node alone ([`Self::judge_links`]).
     judges: bool,
     /// Whether a link taken off a port takes the place of the established ones taken from the
-    /// same node, the node's `link-takeover` policy other than `keep-held`
-    /// ([`Self::take_over_links`]).
+    /// same node, the node's `link-takeover` policy `retire-held` ([`Self::take_over_links`]).
+    #[cfg(feature = "carries-link-takeover")]
     takes_over: bool,
 }
 
@@ -597,6 +597,7 @@ impl LinkBook {
             rows,
             links: Vec::new(),
             judges: true,
+            #[cfg(feature = "carries-link-takeover")]
             takes_over: false,
         }
     }
@@ -610,12 +611,11 @@ impl LinkBook {
     }
 
     /// Have a link taken off a port take the place of the established links taken off a port from
-    /// the same node where `takes_over`, the node's `link-takeover` other than `keep-held`
-    /// (`retire-held` and `close-held` alike, which differ only in what the held link's peer is
-    /// told, the engine's to say): where the table judges every
-    /// link, those are no rivals of it, and are superseded once it is admitted
+    /// the same node where `takes_over`, the node's `link-takeover` `retire-held`: where the
+    /// table judges every link, those are no rivals of it, and are superseded once it is admitted
     /// ([`Self::reserve`]), their faces ended by the engine as the new link comes up. A table
     /// takes nothing over until told.
+    #[cfg(feature = "carries-link-takeover")]
     pub fn take_over_links(&mut self, takes_over: bool) {
         self.takes_over = takes_over;
     }
@@ -700,7 +700,10 @@ impl LinkBook {
             let says = |rival: &LinkRow| rival_says(ranks, rival, token, way, &key);
             // A link taken off a port, where the node takes over, is no rival's to refuse of the
             // established links taken off a port from its node: it takes their place.
+            #[cfg(feature = "carries-link-takeover")]
             let takes_over = self.takes_over && !dialled;
+            #[cfg(not(feature = "carries-link-takeover"))]
+            let takes_over = false;
             let taken_over = |rival: &LinkRow| {
                 takes_over
                     && rival.token != token
@@ -840,8 +843,9 @@ impl<R: Runtime> LinkRegistry<R> {
     }
 
     /// The admission with a link taken off a port taking the place of the established links taken
-    /// off a port from the same node where `takes_over`, the node's `link-takeover` other than
-    /// `keep-held` ([`LinkBook::take_over_links`]).
+    /// off a port from the same node where `takes_over`, the node's `link-takeover`
+    /// `retire-held` ([`LinkBook::take_over_links`]).
+    #[cfg(feature = "carries-link-takeover")]
     pub fn taking_over(self, takes_over: bool) -> Self {
         R::with_mutex_mut(&self.book, |book| book.take_over_links(takes_over));
         self
@@ -1122,6 +1126,7 @@ mod book_tests {
     /// established link it dialled beside the one taken; and, the CONTROL, every new link of a
     /// table that takes nothing over. Turned red by a reserve that reads no takeover, or that
     /// supersedes a link before another refuses the new one.
+    #[cfg(feature = "carries-link-takeover")]
     #[test]
     fn taking_over_a_link_taken_off_a_port_supersedes_the_one_its_node_held() {
         let state = |node: &LinkBook, token: u64| {

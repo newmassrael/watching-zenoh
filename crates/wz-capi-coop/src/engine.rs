@@ -15202,8 +15202,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             )
             .ok_or_else(|| heap_refused(link_rows.saturating_mul(LinkBook::row_bytes())))?
             .judging(policy.link_admission())
-            .taking_over(policy.link_takeover() != wz_session_core::policy::LinkTakeover::KeepHeld)
         };
+        // A link taken off a port supersedes the ones its node held where the session's
+        // `link-takeover` says so.
+        #[cfg(all(feature = "link-admission", feature = "link-takeover"))]
+        let admission = admission.taking_over(
+            policy.link_takeover() == wz_session_core::policy::LinkTakeover::RetireHeld,
+        );
         #[cfg(feature = "link-admission")]
         let admission = held.place(admission)?;
         // SAFETY: the handle is held by the transport and by each link's lease, in the link's
@@ -15411,7 +15416,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             (*addr_of_mut!((*transport).links)).admit_links(policy.link_admission());
             // A link taken off a port takes the place of one taken from the same node before it
             // where the session's `link-takeover` says so.
-            #[cfg(feature = "listen")]
+            #[cfg(feature = "link-takeover")]
             (*addr_of_mut!((*transport).links)).take_over_links(policy.link_takeover());
             #[cfg(feature = "group")]
             addr_of_mut!((*at).engine.groups).write(group_rows);

@@ -1415,18 +1415,18 @@ impl Default for LossClose {
 /// `keep-held`, as zenoh-pico, zenoh-c and zenoh, leaves the held link standing until its
 /// lease ends it: the new link is a face of its own beside it, as zenoh-pico's peer keeps
 /// each link, or is refused as link-admission says, as zenoh refuses an inbound link past
-/// its one with MAX_LINKS. `retire-held` and `close-held` have the new link take the node's
-/// place once its handshake is done: each held link goes, its face and what it declared
-/// with it, and the new link is kept, before the held link's lease could end it.
-/// `retire-held` writes nothing more on the held link, so no Close of it reaches whatever
-/// answers at the held link's address now; `close-held` tells the held link's peer a Close.
-/// Under link-admission on, the admission supersedes the held links in place of refusing
-/// the new one. A link this session dialled to the node is no link to take over: two that
-/// went opposite ways are judged by link-admission and crossing-links as before. A node
-/// that dials one listener over two endpoints with no admission of its own would have each
-/// link take the other's place; a wz node's dial role yields to a link that holds its node.
-/// A behaviour of the cooperative engine, which the pico ABI runs on: the tokio engine
-/// keeps the held link whatever is named.
+/// its one with MAX_LINKS. `retire-held` has the new link take the node's place once its
+/// handshake is done: each held link goes, its face and what it declared with it, and the
+/// new link is kept, before the held link's lease could end it. Nothing more is written on
+/// the held link, so no Close of it reaches whatever answers at the held link's address
+/// now. Under link-admission on, the admission supersedes the held links in place of
+/// refusing the new one. A link this session dialled to the node is no link to take over:
+/// two that went opposite ways are judged by link-admission and crossing-links as before. A
+/// node that dials one listener over two endpoints with no admission of its own would have
+/// each link take the other's place; a wz node's dial role yields to a link that holds its
+/// node. A behaviour of the cooperative engine, which the pico ABI runs on: the tokio
+/// engine keeps the held link whatever is named. A build without the link-takeover
+/// capability has only keep-held.
 /// Upstream: A link taken off a port from a node held already keeps the held one standing
 /// until its lease ends it: zenoh hands it to the transport it holds to the node
 /// (`io/zenoh-transport/src/unicast/manager.rs` @ `self.init_existing_transport_unicast(`),
@@ -1441,8 +1441,6 @@ pub enum LinkTakeover {
     KeepHeld,
     /// `retire-held`.
     RetireHeld,
-    /// `close-held`.
-    CloseHeld,
 }
 
 impl LinkTakeover {
@@ -1451,12 +1449,11 @@ impl LinkTakeover {
         match self {
             Self::KeepHeld => "keep-held",
             Self::RetireHeld => "retire-held",
-            Self::CloseHeld => "close-held",
         }
     }
 
-    const CHOICES: [&str; 3] = ["keep-held", "retire-held", "close-held"];
-    const ALL: [Self; 3] = [Self::KeepHeld, Self::RetireHeld, Self::CloseHeld];
+    const CHOICES: [&str; 2] = ["keep-held", "retire-held"];
+    const ALL: [Self; 2] = [Self::KeepHeld, Self::RetireHeld];
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_LINK_TAKEOVER");
@@ -11737,17 +11734,17 @@ type LinkTakeoverBound = Bound<LinkTakeover, { LinkTakeover::HELD }>;
 
 impl PolicyValue for LinkTakeover {
     const POLICY: &'static str = "link-takeover";
-    const ALL: &'static [Self] = &[Self::KeepHeld, Self::RetireHeld, Self::CloseHeld];
-    const IDS: &'static [&'static str] = &["keep-held", "retire-held", "close-held"];
-    const NAMES: &'static str = "link-takeover\0keep-held\0retire-held\0close-held";
-    const DOMAIN: Domain<Self> = Domain::from_stated(
+    const ALL: &'static [Self] = &[Self::KeepHeld, Self::RetireHeld];
+    const IDS: &'static [&'static str] = &["keep-held", "retire-held"];
+    const NAMES: &'static str = "link-takeover\0keep-held\0retire-held";
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_LINK_TAKEOVER_ALLOWS_KEEP_HELD"),
             option_env!("WZ_POLICY_LINK_TAKEOVER_ALLOWS_RETIRE_HELD"),
-            option_env!("WZ_POLICY_LINK_TAKEOVER_ALLOWS_CLOSE_HELD"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
+        cfg!(feature = "carries-link-takeover"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
@@ -11764,6 +11761,20 @@ impl PolicyValue for LinkTakeover {
     }
 }
 
+impl LinkTakeover {
+    /// The domain the build states of `link-takeover`, read as though it carried
+    /// `carries-link-takeover`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, which runs none of that code, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_LINK_TAKEOVER_ALLOWS_KEEP_HELD"),
+            option_env!("WZ_POLICY_LINK_TAKEOVER_ALLOWS_RETIRE_HELD"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
 const _: () = assert!(
     LinkTakeover::stated().is_some(),
     "a WZ_POLICY_* value is not one of its policy's choices"
@@ -11774,6 +11785,7 @@ const _: () = assert!(
     "the default of link-takeover is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-link-takeover")]
 impl PolicyField for LinkTakeover {
     const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::LinkTakeover);
 
@@ -13978,7 +13990,7 @@ impl PolicyField for LeaseExpiry {
 
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
-const CARRIED: [bool; 35] = [
+const CARRIED: [bool; 36] = [
     cfg!(feature = "carries-multicast-declarations"),
     cfg!(feature = "carries-local-subscriber"),
     cfg!(feature = "carries-local-queryable"),
@@ -14007,6 +14019,7 @@ const CARRIED: [bool; 35] = [
     cfg!(feature = "carries-group-tx-coalesce"),
     cfg!(feature = "carries-access-acl-multicast"),
     cfg!(feature = "carries-link-admission"),
+    cfg!(feature = "carries-link-takeover"),
     cfg!(feature = "carries-handshake-regions"),
     cfg!(feature = "carries-ext-body-rules"),
     cfg!(feature = "carries-outbound-key-canon"),
@@ -14132,6 +14145,7 @@ pub enum SnapshotField {
     GovernMulticast,
     #[cfg(feature = "carries-link-admission")]
     LinkAdmission,
+    #[cfg(feature = "carries-link-takeover")]
     LinkTakeover,
     #[cfg(feature = "carries-handshake-regions")]
     HandshakeRegions,
@@ -14265,6 +14279,7 @@ impl SnapshotField {
             Self::GovernMulticast => GovernMulticast::NAMES,
             #[cfg(feature = "carries-link-admission")]
             Self::LinkAdmission => LinkAdmission::NAMES,
+            #[cfg(feature = "carries-link-takeover")]
             Self::LinkTakeover => LinkTakeover::NAMES,
             #[cfg(feature = "carries-handshake-regions")]
             Self::HandshakeRegions => HandshakeRegions::NAMES,
@@ -14403,6 +14418,7 @@ impl SnapshotField {
             Self::GovernMulticast => select_at::<GovernMulticast>(policy, index),
             #[cfg(feature = "carries-link-admission")]
             Self::LinkAdmission => select_at::<LinkAdmission>(policy, index),
+            #[cfg(feature = "carries-link-takeover")]
             Self::LinkTakeover => select_at::<LinkTakeover>(policy, index),
             #[cfg(feature = "carries-handshake-regions")]
             Self::HandshakeRegions => select_at::<HandshakeRegions>(policy, index),
@@ -14540,6 +14556,7 @@ impl SnapshotField {
             Self::GovernMulticast => held_at::<GovernMulticast>(policy),
             #[cfg(feature = "carries-link-admission")]
             Self::LinkAdmission => held_at::<LinkAdmission>(policy),
+            #[cfg(feature = "carries-link-takeover")]
             Self::LinkTakeover => held_at::<LinkTakeover>(policy),
             #[cfg(feature = "carries-handshake-regions")]
             Self::HandshakeRegions => held_at::<HandshakeRegions>(policy),
@@ -14575,7 +14592,7 @@ impl SnapshotField {
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 57 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 56 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -14678,6 +14695,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<GovernMulticast>(),
     #[cfg(feature = "carries-link-admission")]
     PolicyEntry::of::<LinkAdmission>(),
+    #[cfg(feature = "carries-link-takeover")]
     PolicyEntry::of::<LinkTakeover>(),
     #[cfg(feature = "carries-handshake-regions")]
     PolicyEntry::of::<HandshakeRegions>(),
@@ -14814,6 +14832,7 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("govern-multicast", "off"),
         #[cfg(feature = "carries-link-admission")]
         Statement::new("link-admission", "off"),
+        #[cfg(feature = "carries-link-takeover")]
         Statement::new("link-takeover", "keep-held"),
         #[cfg(feature = "carries-handshake-regions")]
         Statement::new("handshake-regions", "off"),
@@ -14845,7 +14864,7 @@ const PROFILE_STANDARD: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 55 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 54 + count_set(&CARRIED));
 
 /// The profile `fixed-keys`: For a deployment whose nodes share one dictionary of key ids
 /// and send no declarations: keys go on the wire by their id, a peer that echoes no
@@ -14955,6 +14974,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("govern-multicast", "off"),
         #[cfg(feature = "carries-link-admission")]
         Statement::new("link-admission", "off"),
+        #[cfg(feature = "carries-link-takeover")]
         Statement::new("link-takeover", "keep-held"),
         #[cfg(feature = "carries-handshake-regions")]
         Statement::new("handshake-regions", "off"),
@@ -14986,7 +15006,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 55 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 54 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at its default, as in standard. A
@@ -15092,6 +15112,7 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("govern-multicast", "on"),
         #[cfg(feature = "carries-link-admission")]
         Statement::new("link-admission", "on"),
+        #[cfg(feature = "carries-link-takeover")]
         Statement::new("link-takeover", "keep-held"),
         #[cfg(feature = "carries-handshake-regions")]
         Statement::new("handshake-regions", "on"),
@@ -15123,7 +15144,7 @@ const PROFILE_EXTENDED: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 55 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 54 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub const DECLARED_PROFILES: [Profile; 3] =
