@@ -67,9 +67,10 @@ use wz_session_control::Texts;
 use wz_session_control::{Change, ControlMsg};
 #[cfg(feature = "group")]
 use wz_session_core::declare_form::GroupDeclaration;
-use wz_session_core::extbound::DeclarationCause;
 #[cfg(wz_initial_final)]
-use wz_session_core::extbound::INITIAL_INTEREST_ID;
+use wz_session_core::extbound::{
+    declaration_interest, DeclarationCause, DeclaredFace, INITIAL_INTEREST_ID,
+};
 #[cfg(not(wz_told_at_once))]
 use wz_session_core::link_life::LinkPhase;
 #[cfg(feature = "interest-answer")]
@@ -151,12 +152,12 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
         &self,
         wire: &super::FaceLink<'_, C, L, Abi>,
         delta: &Delta<'_>,
-        cause: DeclarationCause,
+        push_id: Option<u64>,
         ended: &mut bool,
     ) -> Option<bool> {
         let send = OwedSend {
             delta,
-            cause,
+            push_id,
             #[cfg(not(wz_plans))]
             waits: matches!(self, Self::Held { waits: true, .. }),
             no_room: core::cell::Cell::new(false),
@@ -265,6 +266,10 @@ pub(super) struct Replay {
     /// gone with the link. A replay begun again over the same link (a redeclaration) keeps it.
     #[cfg(wz_initial_final)]
     initial_final: bool,
+    /// The interest id the envelope of each declaration of the push carries while the link owes
+    /// that `DeclareFinal`, settled once as the link came up (`Replays::start_link_replay`).
+    #[cfg(wz_initial_final)]
+    push_id: Option<u64>,
     /// Whether the last turn's send was refused and the replay waits to try it again: what holds
     /// back the declarations still owed over this link (`Self::held_back`).
     #[cfg(all(feature = "link-sets", feature = "liveliness"))]
@@ -318,6 +323,8 @@ impl Replay {
             last_progress_ms: 0,
             #[cfg(wz_initial_final)]
             initial_final: false,
+            #[cfg(wz_initial_final)]
+            push_id: None,
             #[cfg(all(feature = "link-sets", feature = "liveliness"))]
             held_back: false,
             #[cfg(feature = "declaration-refusal-excludes")]
@@ -358,10 +365,12 @@ impl Replay {
     }
 
     /// The link has just come up: whether its peer is owed the `DeclareFinal` of the initial
-    /// interest after its replay.
+    /// interest after its replay, and the interest id the envelope of each declaration of that
+    /// push carries.
     #[cfg(wz_initial_final)]
-    fn owe_initial_final(&mut self, owed: bool) {
+    fn owe_initial_final(&mut self, owed: bool, push_id: Option<u64>) {
         self.initial_final = owed;
+        self.push_id = push_id;
     }
 
     /// The end of the transfer, taken once by the write that leaves nothing owed
@@ -515,16 +524,15 @@ impl Replay {
         !self.under_way
     }
 
-    /// Why a turn of this replay tells the peer the declarations it holds: the push the
-    /// `DeclareFinal` of the initial interest ends, while the link owes that Final, and as each
-    /// is made otherwise. The envelope of each declaration is written for it
-    /// (`wz_session_core::extbound::declaration_interest`).
-    pub(super) fn cause(&self) -> DeclarationCause {
+    /// The interest id the envelope of each declaration a turn of this replay tells carries: the
+    /// push's, settled as the link came up, while the link owes the push's `DeclareFinal`, and none
+    /// for a declaration told as it is made.
+    pub(super) fn push_id(&self) -> Option<u64> {
         #[cfg(wz_initial_final)]
         if self.under_way && self.initial_final {
-            return DeclarationCause::InitialPush;
+            return self.push_id;
         }
-        DeclarationCause::Spontaneous
+        None
     }
 
     /// Whether what is still owed over this link waits on a turn the link refused, which the
@@ -1168,12 +1176,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_initial_final)]
     fn start_link_replay(&mut self, at: usize, now_ms: u64, peer_hat: Option<bool>) {
         let owed = self.engine.config.initial_final.owes(at) && peer_hat == Some(true);
+        // The peer hat's face alone is owed the Final, so the push it ends is to that face.
+        let push_id = declaration_interest(
+            DeclarationCause::InitialPush,
+            DeclaredFace::PeerHat,
+            self.engine.policy.initial_push_interest_id(),
+        );
         #[cfg(not(wz_told_at_once))]
         if owed {
             super::tables_mut(&mut self.app).owe_face(at);
         }
         if let Some(replay) = self.started_replay(at, now_ms) {
-            replay.owe_initial_final(owed);
+            replay.owe_initial_final(owed, push_id);
         }
     }
 
@@ -1211,7 +1225,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let link = link_sets::face_link(&*held.row);
         let replay = &mut face.up.replay;
         let turn = !replay.finished();
-        let cause = replay.cause();
+        let push_id = replay.push_id();
         let now_ms = replay.paced_at(now_ms, || self.engine.now_us() / 1000);
         let Some(budget) = replay.budget(now_ms, pacing) else {
             return out;
@@ -1229,14 +1243,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let ended = write_owed(tables, at, link, budget, &mut |read, owed, change| {
             #[cfg(feature = "interest-answer")]
             let took = tell_face_by(
-                &mut |delta| reach.send(&wire, delta, cause, &mut sends_ended),
+                &mut |delta| reach.send(&wire, delta, push_id, &mut sends_ended),
                 change,
                 asked.as_mut().map(|peer| (peer.reborrow(), read)),
             );
             #[cfg(not(feature = "interest-answer"))]
             let took = {
                 let _ = read;
-                reach.send(&wire, change, cause, &mut sends_ended)
+                reach.send(&wire, change, push_id, &mut sends_ended)
             };
             match took {
                 Some(true) => {
@@ -1274,7 +1288,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             WriteEnd::Done => {
                 face.up.replay.finish(&mut self.engine.replays_under_way);
                 if let Some(end) = face.up.replay.take_end() {
-                    if reach.send(&wire, &end, cause, &mut sends_ended) != Some(true) {
+                    if reach.send(&wire, &end, push_id, &mut sends_ended) != Some(true) {
                         face.up.replay.owe_end_again();
                     }
                 }
@@ -1511,8 +1525,8 @@ pub(super) type Delta<'t> = Change<&'t str, NamedKey<'t>>;
 /// sent as a message of an operation's own is, waiting for its link's room.
 struct OwedSend<'d, 't> {
     delta: &'d Delta<'t>,
-    /// Why it is sent, which the envelope of a declaration is written for.
-    cause: DeclarationCause,
+    /// The interest id the envelope of a declaration carries (`Replay::push_id`).
+    push_id: Option<u64>,
     #[cfg(any(wz_in_place, not(any(wz_plans, wz_told_at_once))))]
     waits: bool,
     no_room: core::cell::Cell<bool>,
@@ -1533,7 +1547,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for OwedSend<'_
         }
         // A refusal before this send was another send's.
         let _ = actions.take_room_refused();
-        let took = send_change(self.delta, self.cause, actions);
+        let took = send_change(self.delta, self.push_id, actions);
         // A wait spent in the send is told as no room too, and where the session's expiry ends the
         // link for it, by that end's order.
         let no_room = actions.take_room_refused()
@@ -1574,22 +1588,22 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for ControlMsg<
             ControlMsg::LinkState(_) => return false,
             ControlMsg::KeepAlive => return actions.send_keep_alive().is_ok(),
         };
-        send_change(change, DeclarationCause::Spontaneous, actions)
+        send_change(change, None, actions)
     }
 }
 
-/// Send `change` over `actions`, a declaration in the envelope written for `cause`
-/// (`SessionLinkActions::send_declare_entity_as`): whether the link took it, by the session's one
+/// Send `change` over `actions`, a declaration in the envelope of the interest `push_id` names
+/// (`SessionLinkActions::send_declare_entity_in`): whether the link took it, by the session's one
 /// send of each kind. Out of line: a change of the fan-out's and the transfer's alike is sent by
 /// this one body.
 #[inline(never)]
 fn send_change<C: ClockSource + 'static, D: ?Sized + DynSink>(
     change: &Delta<'_>,
-    cause: DeclarationCause,
+    push_id: Option<u64>,
     actions: &LinkActions<C, D>,
 ) -> bool {
     match *change {
-        Delta::Keyexpr(id, key) => super::tell_keyexpr(actions, id, key, cause),
+        Delta::Keyexpr(id, key) => super::tell_keyexpr(actions, id, key, push_id),
         #[cfg(not(feature = "group"))]
         Delta::Interest(interest) => super::send_interest(interest.into(), actions),
         #[cfg(feature = "group")]
@@ -1603,12 +1617,12 @@ fn send_change<C: ClockSource + 'static, D: ?Sized + DynSink>(
             complete,
             ..
         } => actions
-            .send_declare_entity_as(
+            .send_declare_entity_in(
                 kind,
                 id,
                 super::entity_key_on_link(actions, kind, key),
                 complete,
-                cause,
+                push_id,
             )
             .is_ok(),
         #[cfg(feature = "liveliness")]
@@ -4629,10 +4643,10 @@ mod tests {
         };
         let mut replay = Replay::idle();
         let mut under_way = ReplaysUnderWay::NONE;
-        replay.owe_initial_final(false);
+        replay.owe_initial_final(false, None);
         replay.start(0, &mut under_way);
         assert!(!takes_final(&mut replay), "CONTROL: none was owed");
-        replay.owe_initial_final(true);
+        replay.owe_initial_final(true, None);
         replay.start(0, &mut under_way);
         #[cfg(not(wz_told_at_once))]
         assert!(replay.owes_end(), "a replay begun anew keeps it");
@@ -4645,15 +4659,40 @@ mod tests {
             replay.owe_end_again();
             assert!(takes_final(&mut replay), "one not sent is owed again");
         }
-        replay.owe_initial_final(true);
+        replay.owe_initial_final(true, None);
         assert_eq!(
             replay.refused(false, 0, None, &mut under_way),
             TurnEnd::EndsLink
         );
         assert!(!takes_final(&mut replay), "given up with the link");
-        replay.owe_initial_final(true);
+        replay.owe_initial_final(true, None);
         replay.discard(&mut under_way);
         assert!(!takes_final(&mut replay), "gone with the link");
+    }
+
+    /// The push's interest id is the one settled as the link came up, while the replay is under
+    /// way and the link owes the push's `DeclareFinal`, and none once the Final is taken, for a
+    /// link that owes no Final, or before the replay begins. The CONTROL is the push under way.
+    /// Turned red by a `Replay::push_id` that reads the id without the Final owed, or after it.
+    #[cfg(wz_initial_final)]
+    #[test]
+    fn the_push_id_marks_the_push_alone() {
+        let mut under_way = ReplaysUnderWay::NONE;
+        let mut replay = Replay::idle();
+        replay.owe_initial_final(true, Some(INITIAL_INTEREST_ID));
+        assert_eq!(replay.push_id(), None, "before the replay begins");
+        replay.start(0, &mut under_way);
+        assert_eq!(
+            replay.push_id(),
+            Some(INITIAL_INTEREST_ID),
+            "CONTROL: the push under way"
+        );
+        assert!(matches!(replay.take_end(), Some(Delta::Final(_))));
+        assert_eq!(replay.push_id(), None, "once the Final is taken");
+        let mut unowed = Replay::idle();
+        unowed.owe_initial_final(false, Some(INITIAL_INTEREST_ID));
+        unowed.start(0, &mut under_way);
+        assert_eq!(unowed.push_id(), None, "a link owing no Final");
     }
 
     /// A session that is not paced gives its replay up on the first send the link refuses, even

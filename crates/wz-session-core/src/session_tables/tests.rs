@@ -8723,7 +8723,7 @@ fn an_interest_names_its_rest_by_a_range_of_its_key() {
                 false,
                 Some(InterestName {
                     mapping_id: 5,
-                    suffix: Some(suffix),
+                    suffix: crate::wire_key::KeyText::new(suffix),
                     aggregate: true,
                 }),
                 None,

@@ -412,7 +412,7 @@ impl<'k> NameAsk<'k> {
                 };
                 InterestName {
                     mapping_id,
-                    suffix: Some(suffix),
+                    suffix: crate::wire_key::KeyText::new(suffix),
                     aggregate: name.aggregate,
                 }
             }

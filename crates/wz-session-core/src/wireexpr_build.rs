@@ -48,7 +48,6 @@ pub fn aliased_wireexpr<S: for<'x> WireexprFrom<'x>>(
     suffix: Option<&str>,
     sender_mapping: bool,
 ) -> Result<WireexprOwned<S>, CodecError> {
-    let suffix = crate::wire_key::carried_suffix(suffix);
     let text = suffix.map(Text::try_from).transpose()?;
     let suffix_len = suffix.map(|s| s.len() as u64);
     let body = if sender_mapping {

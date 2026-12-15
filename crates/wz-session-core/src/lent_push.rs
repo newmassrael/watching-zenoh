@@ -196,7 +196,6 @@ pub fn put_with_qos<'a>(
     value: &'a [u8],
     qos: crate::sample::QosLevel,
 ) -> Result<Push<'a>, CodecError> {
-    let suffix = crate::wire_key::carried_suffix(suffix);
     // Mutated only when the QoS extension can ride (`pubsub-qos`).
     #[allow(unused_mut)]
     let mut push = Push {
@@ -554,7 +553,6 @@ fn lay_push(
 ) -> Result<(), CodecError> {
     // The key: the id in the sender's space (the `M` flag), and the suffix when one rides (the
     // `N` flag).
-    let suffix = crate::wire_key::carried_suffix(suffix);
     let local = WireexprLocalParts {
         id: mapping_id,
         suffix: suffix.map(suffix_field).transpose()?.into(),
@@ -1194,11 +1192,12 @@ mod tests {
         assert_eq!(with_extension, 0);
     }
 
-    /// An aliased Put on an id and an empty suffix is the Put on the id alone, with no `N` flag,
-    /// borrowed and owned alike, as zenoh writes it
+    /// A key named by an id and an empty suffix is the id alone (`WireKey::from_parts`, which every
+    /// `NamedKey` a Put names is made by), so its Put carries no `N` flag and no suffix, borrowed
+    /// and owned alike, as zenoh writes it
     /// (`commons/zenoh-codec/src/network/push.rs` @ `if wire_expr.has_suffix() {`). The CONTROL is
-    /// the Put on the id alone. Turned red by a writer that reads `Some("")` as a suffix
-    /// (`wire_key::carried_suffix` left out of `put_with_qos` or `build_push_aliased_with_meta`).
+    /// the Put on the id alone. Turned red by a key that keeps an empty suffix
+    /// (`WireKey::from_parts` reading `Some("")` as text).
     #[test]
     fn an_empty_suffix_is_put_as_the_id_alone() {
         use crate::metadata::PushMetadata;
@@ -1213,23 +1212,21 @@ mod tests {
                 .expect("a Vec grows");
             bytes
         };
-        let owned = |suffix| {
-            let mut bytes = alloc::vec::Vec::new();
-            build_push_aliased_with_meta(7, suffix, b"x", &PushMetadata::default())
-                .expect("an aliased Put builds")
-                .try_as_borrowed()
-                .expect("the owned Put has a view")
-                .encode(&mut sce_forge_runtime::codec::VecSink::new(&mut bytes))
-                .expect("a Vec grows");
-            bytes
-        };
+        let key = crate::wire_key::WireKey::from_parts(7, Some("")).expect("an id");
+        let mut owned = alloc::vec::Vec::new();
+        build_push_aliased_with_meta(key.id(), key.suffix(), b"x", &PushMetadata::default())
+            .expect("an aliased Put builds")
+            .try_as_borrowed()
+            .expect("the owned Put has a view")
+            .encode(&mut sce_forge_runtime::codec::VecSink::new(&mut owned))
+            .expect("a Vec grows");
         assert_eq!(
             lent(None)[0] & 0x20,
             0,
             "CONTROL: the Put on the id alone has no N"
         );
-        assert_eq!(lent(Some("")), lent(None), "the borrowed Put");
-        assert_eq!(owned(Some("")), lent(None), "the owned Put");
+        assert_eq!(lent(key.suffix()), lent(None), "the borrowed Put");
+        assert_eq!(owned, lent(None), "the owned Put");
     }
 
     /// An aliased Put, with and without a suffix and with and without QoS, is the owned

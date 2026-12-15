@@ -167,7 +167,8 @@ impl<'a> RelayPush<'a> {
         let unflagged = received_header(received) & !(FLAG_PUSH_N | FLAG_PUSH_M | FLAG_PUSH_Z);
         let (header, wire_key, keyexpr) = if kept {
             // The received key as it came: its suffix, and the mapping its header named.
-            let suffix = crate::wire_key::carried_suffix(key.suffix)
+            let suffix = key
+                .suffix
                 .map(crate::codec_owned::sent_suffix::<65535>)
                 .transpose()?;
             let header = unflagged

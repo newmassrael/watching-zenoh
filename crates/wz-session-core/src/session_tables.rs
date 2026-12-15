@@ -1743,8 +1743,9 @@ pub struct FilterInterest<'a> {
 pub struct InterestName<'a> {
     /// The declaration, `0` for none.
     pub mapping_id: ExprId,
-    /// What follows the declaration's key; the whole key when `mapping_id` is `0`.
-    pub suffix: Option<&'a str>,
+    /// What follows the declaration's key, the whole key when `mapping_id` is `0`: text, never
+    /// empty, since an empty rest is no rest and the wire writes no suffix for it.
+    pub suffix: Option<crate::wire_key::KeyText<'a>>,
     /// Ask the peer to answer aggregated.
     pub aggregate: bool,
 }
@@ -1754,7 +1755,7 @@ impl<'a> InterestName<'a> {
     pub fn whole(key: &'a str) -> Self {
         Self {
             mapping_id: 0,
-            suffix: Some(key),
+            suffix: crate::wire_key::KeyText::new(key),
             aggregate: false,
         }
     }
@@ -1777,6 +1778,7 @@ fn kept_name(key: &str, name: InterestName<'_>) -> Option<KeptName> {
     let Some(rest) = name.suffix else {
         return Some(kept(name.mapping_id, None));
     };
+    let rest = rest.as_str();
     // Searched as bytes: a text search brings the pattern searcher and the panic formatting of a
     // text slice into every image that holds an Interest. A rest is whole UTF-8, so the place it
     // starts at is a character boundary of `key`.

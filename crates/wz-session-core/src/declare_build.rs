@@ -184,7 +184,6 @@ pub fn build_declare_subscriber(
     keyexpr_mapping_id: crate::wire_id::ExprId,
     keyexpr_suffix: Option<&str>,
 ) -> Result<DeclareOwned, CodecError> {
-    let keyexpr_suffix = crate::wire_key::carried_suffix(keyexpr_suffix);
     let suffix_len = keyexpr_suffix.map(|s| s.len() as u64);
     let suffix_string = keyexpr_suffix
         .map(crate::codec_owned::owned_string)
@@ -269,7 +268,6 @@ pub fn build_declare_queryable(
     keyexpr_mapping_id: crate::wire_id::ExprId,
     keyexpr_suffix: Option<&str>,
 ) -> Result<DeclareOwned, CodecError> {
-    let keyexpr_suffix = crate::wire_key::carried_suffix(keyexpr_suffix);
     let suffix_len = keyexpr_suffix.map(|s| s.len() as u64);
     let suffix_string = keyexpr_suffix
         .map(crate::codec_owned::owned_string)
@@ -372,7 +370,6 @@ pub fn build_declare_token(
     keyexpr_mapping_id: crate::wire_id::ExprId,
     keyexpr_suffix: Option<&str>,
 ) -> Result<DeclareOwned, CodecError> {
-    let keyexpr_suffix = crate::wire_key::carried_suffix(keyexpr_suffix);
     let suffix_len = keyexpr_suffix.map(|s| s.len() as u64);
     let suffix_string = keyexpr_suffix
         .map(crate::codec_owned::owned_string)
@@ -489,7 +486,6 @@ pub fn build_declare_subscriber_nonlocal(
          id=0 is the literal-keyexpr sentinel, which is only representable \
          in the Local arm — call build_declare_subscriber instead",
     );
-    let keyexpr_suffix = crate::wire_key::carried_suffix(keyexpr_suffix);
     let suffix_len = keyexpr_suffix.map(|s| s.len() as u64);
     let suffix_string = keyexpr_suffix
         .map(crate::codec_owned::owned_string)
@@ -538,7 +534,6 @@ pub fn build_declare_queryable_nonlocal(
         "build_declare_queryable_nonlocal requires a non-zero mapping id; \
          id=0 is the literal-keyexpr sentinel — call build_declare_queryable instead",
     );
-    let keyexpr_suffix = crate::wire_key::carried_suffix(keyexpr_suffix);
     let suffix_len = keyexpr_suffix.map(|s| s.len() as u64);
     let suffix_string = keyexpr_suffix
         .map(crate::codec_owned::owned_string)
@@ -584,7 +579,6 @@ pub fn build_declare_token_nonlocal(
         "build_declare_token_nonlocal requires a non-zero mapping id; \
          id=0 is the literal-keyexpr sentinel — call build_declare_token instead",
     );
-    let keyexpr_suffix = crate::wire_key::carried_suffix(keyexpr_suffix);
     let suffix_len = keyexpr_suffix.map(|s| s.len() as u64);
     let suffix_string = keyexpr_suffix
         .map(crate::codec_owned::owned_string)

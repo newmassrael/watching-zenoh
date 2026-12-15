@@ -331,7 +331,11 @@ pub fn sends_initial_interest_final(
     remote: WhatAmI,
     remote_bound: Option<Bound>,
 ) -> bool {
-    DeclaredFace::of(mode, Some(remote), remote_bound) == DeclaredFace::PeerHat
+    mode == WhatAmI::Peer
+        && matches!(
+            region_and_bound_of(mode, remote, remote_bound),
+            Some((Region::North, Bound::North))
+        )
 }
 
 /// Why a session sends a declaration: what the envelope of its `Declare` is written for
@@ -471,6 +475,11 @@ mod tests {
                 DeclaredFace::of(mode, Some(remote), None),
                 face,
                 "{mode:?} meeting {remote:?}"
+            );
+            assert_eq!(
+                sends_initial_interest_final(mode, remote, None),
+                face == DeclaredFace::PeerHat,
+                "{mode:?} meeting {remote:?}: the face the initial interest's Final ends"
             );
         }
         assert_eq!(DeclaredFace::of(Peer, None, None), DeclaredFace::Unplaced);

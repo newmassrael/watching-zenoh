@@ -177,7 +177,6 @@ pub fn build_push_aliased(
         mapping_id != 0,
         "build_push_aliased requires a non-zero mapping id; use build_push_literal for id=0",
     );
-    let suffix = crate::wire_key::carried_suffix(suffix);
     let suffix_len = suffix.map(|s| s.len() as u64);
     let suffix_string = suffix.map(crate::wire::wire_string).transpose()?;
     // Push.header.N (bit 5, 0x20) is the "suffix carrier present"
@@ -312,7 +311,6 @@ pub fn build_push_del_aliased(
         mapping_id != 0,
         "build_push_del_aliased requires a non-zero mapping id; use build_push_del_literal for id=0",
     );
-    let suffix = crate::wire_key::carried_suffix(suffix);
     let suffix_len = suffix.map(|s| s.len() as u64);
     let suffix_string = suffix.map(crate::wire::wire_string).transpose()?;
     // Same N-flag derivation as build_push_aliased: bit 5 set when
@@ -864,7 +862,6 @@ pub fn build_push_shm_aliased(
     );
     let outer_exts = outer_extensions_of(meta)?;
     let z_flag = if outer_exts.is_some() { 0x80u8 } else { 0x00u8 };
-    let suffix = crate::wire_key::carried_suffix(suffix);
     let suffix_len = suffix.map(|s| s.len() as u64);
     let suffix_string = suffix.map(crate::wire::wire_string).transpose()?;
     // The same N flag the aliased Put sets: present exactly when a suffix follows the id.
@@ -903,7 +900,6 @@ pub fn build_push_aliased_with_meta(
     );
     let outer_exts = outer_extensions_of(meta)?;
     let z_flag = if outer_exts.is_some() { 0x80u8 } else { 0x00u8 };
-    let suffix = crate::wire_key::carried_suffix(suffix);
     let suffix_len = suffix.map(|s| s.len() as u64);
     let suffix_string = suffix.map(crate::wire::wire_string).transpose()?;
     let n_flag = if suffix.is_some() { 0x20u8 } else { 0x00u8 };
@@ -968,7 +964,6 @@ pub fn build_push_del_aliased_with_meta(
     );
     let outer_exts = outer_extensions_of(meta)?;
     let z_flag = if outer_exts.is_some() { 0x80u8 } else { 0x00u8 };
-    let suffix = crate::wire_key::carried_suffix(suffix);
     let suffix_len = suffix.map(|s| s.len() as u64);
     let suffix_string = suffix.map(crate::wire::wire_string).transpose()?;
     let n_flag = if suffix.is_some() { 0x20u8 } else { 0x00u8 };
