@@ -1669,9 +1669,21 @@ pub(crate) fn read_open<'cfg>(
         feature = "transport-link-tls",
         feature = "transport-link-quic"
     ))]
-    let tls =
-        crate::tls_config::resolve_session_tls(cfg, &open).map_err(OpenRefused::TlsMaterial)?;
-    let policy = resolve_open(cfg, stated).map_err(OpenRefused::Resolution)?;
+    let resolved = resolve_open(cfg, stated);
+    // The rows of the dials beside a listener follow the listener the policy takes; a material
+    // the reading refuses is answered before a resolution the build refuses, either way.
+    #[cfg(any(
+        feature = "tls-mbedtls",
+        feature = "transport-link-tls",
+        feature = "transport-link-quic"
+    ))]
+    let tls = crate::tls_config::resolve_session_tls(
+        cfg,
+        &open,
+        resolved.as_ref().is_ok_and(SessionPolicy::listen_port_zero),
+    )
+    .map_err(OpenRefused::TlsMaterial)?;
+    let policy = resolved.map_err(OpenRefused::Resolution)?;
     // Whether a dial refuses roots that hold no certificate is the session's policy, on in
     // zenoh-pico's own reading.
     #[cfg(any(
@@ -1776,7 +1788,8 @@ pub(crate) fn read_open<'cfg>(
     // of these keys.
     let persistence =
         open_persistence(cfg, open.dial_whatami, &policy).map_err(OpenRefused::Persistence)?;
-    judged_endpoints(&open, &persistence, group).map_err(OpenRefused::Endpoint)?;
+    judged_endpoints(&open, &persistence, group, policy.listen_port_zero())
+        .map_err(OpenRefused::Endpoint)?;
     Ok(OpenReading {
         open,
         persistence,
@@ -2323,10 +2336,14 @@ pub(crate) fn dialled_endpoints<'a>(
 }
 
 /// The locator an open listens on of `listen`: a group it joins, and a unicast locator unless
-/// pico's open passes it over ([`opens`]), which an open that is not told to fail on it does
-/// ([`judged_endpoints`]).
-pub(crate) fn listened_endpoint(listen: Option<&str>) -> Option<&str> {
-    listen.filter(|endpoint| is_listened_group(endpoint) || opens(endpoint))
+/// pico's open passes it over, which an open that is not told to fail on it does
+/// ([`judged_endpoints`]), a port of 0 taken under `listen-port-zero` on (`port_zero`,
+/// `crate::endpoint::checked_listen_endpoint`).
+pub(crate) fn listened_endpoint(listen: Option<&str>, port_zero: bool) -> Option<&str> {
+    listen.filter(|endpoint| {
+        is_listened_group(endpoint)
+            || crate::endpoint::checked_listen_endpoint(endpoint, port_zero).is_ok()
+    })
 }
 
 /// What pico's open does with the unicast endpoints of `open` it cannot read, under
@@ -2355,11 +2372,15 @@ fn judged_endpoints(
     open: &OpenConfig<'_>,
     persistence: &OpenPersistence,
     group: Option<&str>,
+    port_zero: bool,
 ) -> Result<(), ZResult> {
     if group.is_some() && group == open.listen {
         return Ok(());
     }
-    let listening = match open.listen.map(crate::endpoint::checked_endpoint) {
+    let checked = open
+        .listen
+        .map(|endpoint| crate::endpoint::checked_listen_endpoint(endpoint, port_zero));
+    let listening = match checked {
         Some(Err(code)) if persistence.listen_exit_on_failure => return Err(code),
         Some(Err(_)) | None => false,
         Some(Ok(())) => true,
@@ -2597,11 +2618,14 @@ mod open_persistence_tests {
     fn judged(entries: &[(u8, &str)], persistence: OpenPersistence) -> Result<(), ZResult> {
         let cfg = config(entries);
         let open = open_config(&cfg).expect("a mode pico takes");
-        let joins = opening_policy().connect_multicast_joins();
+        let mut stated = crate::config_limits::Stated::OPENING;
+        let policy = super::resolve_open(&cfg, &mut stated).expect("the build takes the config");
+        let joins = policy.connect_multicast_joins();
         judged_endpoints(
             &open,
             &persistence,
             opened_group(open.listen, open.connect, joins),
+            policy.listen_port_zero(),
         )
     }
 
@@ -2889,7 +2913,7 @@ mod open_persistence_tests {
         ];
         assert_eq!(judged(&dialling, EXITING), Err(code(UNREAD)));
         let listening = [
-            (Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:0"),
+            (Z_CONFIG_LISTEN_KEY, ALSO_GOOD),
             connects[0],
             connects[1],
             connects[2],
@@ -2914,6 +2938,56 @@ mod open_persistence_tests {
         assert_eq!(judged(&alone, PASSING), Err(Z_ERR_TRANSPORT_OPEN_FAILED));
         let dialling = [(Z_CONFIG_LISTEN_KEY, UNKNOWN), (Z_CONFIG_CONNECT_KEY, GOOD)];
         assert_eq!(judged(&dialling, PASSING), Ok(()));
+    }
+
+    /// A listen locator on port 0 names no link at zenoh-pico's own `listen-port-zero`, as pico's
+    /// listen has none for it: it fails an open told to fail on it, and is passed over otherwise.
+    /// Turned red by a listener on port 0 taken at the policy's default.
+    #[test]
+    #[cfg(feature = "link-tcp")]
+    fn a_listener_on_port_0_names_no_link_at_picos_value() {
+        if super::SessionPolicy::defaults().listen_port_zero() {
+            return;
+        }
+        let alone = [(Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:0")];
+        assert_eq!(
+            judged(&alone, EXITING),
+            Err(crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)
+        );
+        assert_eq!(judged(&alone, PASSING), Err(Z_ERR_TRANSPORT_OPEN_FAILED));
+        assert_eq!(
+            judged(&[(Z_CONFIG_LISTEN_KEY, ALSO_GOOD)], EXITING),
+            Ok(()),
+            "CONTROL: a port pico's listen takes"
+        );
+    }
+
+    /// A session whose config states `listen-port-zero` on listens on port 0, as zenoh binds a
+    /// port the system chooses, and a port 0 written otherwise than as digits is refused still.
+    /// Turned red by the policy read of a dial, or not read of the listener.
+    #[test]
+    #[cfg(all(feature = "link-tcp", feature = "config-policy"))]
+    fn a_session_whose_policy_takes_port_0_listens_on_it() {
+        use wz_session_core::policy::ListenPortZero;
+        use wz_session_core::policy_binding::PolicyValue;
+        if !ListenPortZero::DOMAIN.contains(ListenPortZero::On) {
+            return;
+        }
+        let judged_on = |listen: &str| {
+            let mut cfg = config(&[(Z_CONFIG_LISTEN_KEY, listen)]);
+            cfg.policies
+                .state_policy("listen-port-zero", "on")
+                .expect("a policy of the build at a value of its domain");
+            let open = open_config(&cfg).expect("a mode pico takes");
+            let mut stated = crate::config_limits::Stated::OPENING;
+            let policy = super::resolve_open(&cfg, &mut stated).expect("the build takes it");
+            judged_endpoints(&open, &EXITING, None, policy.listen_port_zero())
+        };
+        assert_eq!(judged_on("tcp/127.0.0.1:0"), Ok(()));
+        assert_eq!(
+            judged_on("tcp/127.0.0.1:+0"),
+            Err(crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)
+        );
     }
 
     /// The group a session joins is read of the first locator pico opens a transport on: one past
@@ -2963,12 +3037,12 @@ mod open_persistence_tests {
         // A key pico's open does not read, in the listen key's bucket.
         const MATE: u8 = 0x62;
         let mut stated = crate::config_limits::Stated::OPENING;
-        let two = config(&[(MATE, "x"), (Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:0")]);
+        let two = config(&[(MATE, "x"), (Z_CONFIG_LISTEN_KEY, ALSO_GOOD)]);
         assert_eq!(
             super::read_open(&two, &mut stated).err(),
             Some(super::OpenRefused::Listens)
         );
-        let one = config(&[(Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:0"), (MATE, "x")]);
+        let one = config(&[(Z_CONFIG_LISTEN_KEY, ALSO_GOOD), (MATE, "x")]);
         let mut stated = crate::config_limits::Stated::OPENING;
         assert_eq!(super::read_open(&one, &mut stated).err(), None);
     }
@@ -3214,7 +3288,7 @@ mod read_open_tests {
     fn a_peer_that_does_not_scout_listens_and_dials() {
         let mode = (Z_CONFIG_MODE_KEY, "peer");
         let dial = (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447");
-        let listen = (super::Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:0");
+        let listen = (super::Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:7448");
         assert_eq!(read(&[mode, listen]), Ok(()));
         assert_eq!(read(&[mode, dial]), Ok(()));
         assert_eq!(read(&[mode, listen, dial]), Ok(()));
@@ -3360,7 +3434,7 @@ mod read_open_tests {
         assert_eq!(open(&cfg), Ok(true));
         #[cfg(not(feature = "multicast-transport"))]
         assert_eq!(open(&cfg), Err(OpenRefused::Group));
-        assert_eq!(listened_endpoint(Some(GROUP)), Some(GROUP));
+        assert_eq!(listened_endpoint(Some(GROUP), false), Some(GROUP));
     }
 
     /// A connect locator at a group's address that names its interface is dialled at zenoh-pico's
@@ -5589,7 +5663,7 @@ unsafe fn place_session(
     );
     // A unicast locator pico's reading refuses is passed over, as pico's open goes on past a
     // locator it cannot open; `read_open` refused the config where the open fails on it.
-    let listen = listened_endpoint(listen);
+    let listen = listened_endpoint(listen, request.snapshots.policy().listen_port_zero());
     let passed_over = passed_over_code(stated, listen, group);
     // A build without `peer` is a client build: `z_open` refused a listener and the peer role
     // before this.
@@ -8840,35 +8914,60 @@ pub(crate) fn listening_on_loopback() -> z_owned_session_t {
     listening_on_loopback_with(|_| {})
 }
 
+/// What `open` answers for a listen locator on a loopback port the host has just given back
+/// (`wz_host_test_support::free_port`), asked again on another where the open could not bind it
+/// (`_Z_ERR_TRANSPORT_OPEN_FAILED`), as another process taking the port between the two answers:
+/// the one way a test listens on a port of the host's choosing, which a session of zenoh-pico's own
+/// `listen-port-zero` does not bind for a port of 0. A few times, then the last answer.
+#[cfg(all(
+    test,
+    feature = "peer",
+    any(feature = "link-tcp", feature = "device-requires")
+))]
+pub(crate) fn on_a_free_port(mut open: impl FnMut(&str) -> ZResult) -> ZResult {
+    const TRIES: usize = 8;
+    let mut code = crate::result::Z_ERR_TRANSPORT_OPEN_FAILED;
+    for _ in 0..TRIES {
+        let port = wz_host_test_support::free_port();
+        code = open(&format!("tcp/127.0.0.1:{port}"));
+        if code != crate::result::Z_ERR_TRANSPORT_OPEN_FAILED {
+            break;
+        }
+    }
+    code
+}
+
 /// [`listening_on_loopback`] from a config `amend` wrote to before the open, as a program states
-/// what its session opens under, its limits among them.
+/// what its session opens under, its limits among them; `amend` writes to each config an open on
+/// another port is asked of ([`on_a_free_port`]).
 #[cfg(all(test, feature = "peer"))]
 #[cfg(feature = "link-tcp")]
 pub(crate) fn listening_on_loopback_with(
-    amend: impl FnOnce(*mut crate::abi::z_loaned_config_t),
+    mut amend: impl FnMut(*mut crate::abi::z_loaned_config_t),
 ) -> z_owned_session_t {
     use crate::config::{z_config_default, z_config_loan_mut, z_config_move, zp_config_insert};
-    // SAFETY: every pointer is to a live owned value of this frame, and the open consumes the
-    // config.
-    unsafe {
-        let mut config: z_owned_config_t = core::mem::zeroed();
-        assert_eq!(z_config_default(&mut config), Z_OK);
-        assert_eq!(
-            zp_config_insert(
-                z_config_loan_mut(&mut config),
-                Z_CONFIG_LISTEN_KEY,
-                c"tcp/127.0.0.1:0".as_ptr()
-            ),
-            Z_OK
-        );
-        amend(z_config_loan_mut(&mut config));
-        let mut session = z_owned_session_t::null_value();
-        assert_eq!(
-            z_open(&mut session, z_config_move(&mut config), core::ptr::null()),
-            Z_OK
-        );
-        session
-    }
+    let mut session = z_owned_session_t::null_value();
+    let code = on_a_free_port(|endpoint| {
+        let endpoint = std::ffi::CString::new(endpoint).expect("a locator holds no NUL");
+        // SAFETY: every pointer is to a live owned value of this frame, and the open consumes the
+        // config.
+        unsafe {
+            let mut config: z_owned_config_t = core::mem::zeroed();
+            assert_eq!(z_config_default(&mut config), Z_OK);
+            assert_eq!(
+                zp_config_insert(
+                    z_config_loan_mut(&mut config),
+                    Z_CONFIG_LISTEN_KEY,
+                    endpoint.as_ptr()
+                ),
+                Z_OK
+            );
+            amend(z_config_loan_mut(&mut config));
+            z_open(&mut session, z_config_move(&mut config), core::ptr::null())
+        }
+    });
+    assert_eq!(code, Z_OK);
+    session
 }
 
 /// A `tcp/` endpoint that states zenoh-pico's link timeout, opened over the simulated world.

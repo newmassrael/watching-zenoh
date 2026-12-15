@@ -205,6 +205,27 @@ impl<'a> EndpointView<'a> {
         (port != 0).then_some((host, port))
     }
 
+    /// How zenoh-pico's validators of its `tcp/`, `tls/`, `ws/` and `udp/` links read the address
+    /// ([`PicoAddress`]): cut at its last `:`, a host that is not empty once a `[` and a `]` around
+    /// it are taken off (`vendor/zenoh-pico/src/link/endpoint.c` @ `char *_z_endpoint_parse_host(`)
+    /// and a port read as `strtoul` reads it in base 10, the whole of it, from 1 to 65535
+    /// (`vendor/zenoh-pico/src/link/endpoint.c` @
+    /// `unsigned long port_val = strtoul(port, &endptr, 10);`).
+    pub fn pico_address(&self) -> PicoAddress {
+        let Some(colon) = self.address.bytes().rposition(|byte| byte == b':') else {
+            return PicoAddress::Refused;
+        };
+        let (host, port) = self.address.as_bytes().split_at(colon);
+        let host = match host {
+            [b'[', inner @ .., b']'] => inner,
+            host => host,
+        };
+        if host.is_empty() {
+            return PicoAddress::Refused;
+        }
+        pico_port(port.get(1..).unwrap_or_default())
+    }
+
     /// The text the endpoint read is written back as: its locator, its metadata after a `?` and
     /// its config after a `#`, each as it was written; a `?` or a `#` with nothing after it is
     /// left out, as one names nothing.
@@ -215,6 +236,46 @@ impl<'a> EndpointView<'a> {
             metadata: self.metadata,
             config: ConfigText::Span(self.config),
         }
+    }
+}
+
+/// How zenoh-pico's validators take an address ([`EndpointView::pico_address`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PicoAddress {
+    /// A host and a port they take.
+    Taken,
+    /// A host and a port written as digits alone whose value is 0: refused, where zenoh binds a
+    /// port the system chooses for a listener.
+    PortZero,
+    /// Refused for another reason.
+    Refused,
+}
+
+/// The port text after an address's last `:` as `strtoul` reads it in base 10 for zenoh-pico: a
+/// run of white space and a sign before at least one digit and nothing after the digits, a `-`
+/// turning every value but 0 past the largest port, and a value past it read as one too.
+fn pico_port(port: &[u8]) -> PicoAddress {
+    let start = port
+        .iter()
+        .position(|byte| !matches!(byte, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r'))
+        .unwrap_or(port.len());
+    let (signed, digits) = match port.get(start..).unwrap_or_default() {
+        [sign @ (b'+' | b'-'), digits @ ..] => (Some(*sign), digits),
+        digits => (None, digits),
+    };
+    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+        return PicoAddress::Refused;
+    }
+    let value = digits.iter().fold(0u32, |value, digit| {
+        value
+            .saturating_mul(10)
+            .saturating_add(char::from(*digit).to_digit(10).unwrap_or_default())
+    });
+    match value {
+        0 if start == 0 && signed.is_none() => PicoAddress::PortZero,
+        0 => PicoAddress::Refused,
+        _ if signed == Some(b'-') || value > u32::from(u16::MAX) => PicoAddress::Refused,
+        _ => PicoAddress::Taken,
     }
 }
 
@@ -484,7 +545,7 @@ impl EndpointText<'_> {
 #[cfg(test)]
 mod tests {
     use super::{
-        read_endpoint, AddressText, ConfigText, EndpointText, EndpointView, Scheme,
+        read_endpoint, AddressText, ConfigText, EndpointText, EndpointView, PicoAddress, Scheme,
         LINK_CONFIG_KEYS,
     };
     use crate::locator_grammar::split_locator_parts;
@@ -808,6 +869,53 @@ mod tests {
             "",
         ] {
             assert_eq!(host_port(none), None, "{none}");
+        }
+    }
+
+    /// An address is taken as zenoh-pico's validators take it: a host not empty once its brackets
+    /// are off and a port `strtoul` reads whole, from 1 to 65535, white space and a `+` before it
+    /// read, a port of 0 written as digits alone told apart. Turned red by a host read with its
+    /// brackets, a port read as wz's dial reads it, or a 0 written otherwise told as a port of 0.
+    #[test]
+    fn an_address_is_taken_as_zenoh_picos_validators_take_it() {
+        let read = |text| read_endpoint(text).pico_address();
+        for taken in [
+            "tcp/127.0.0.1:7447",
+            "tcp/[::1]:7447",
+            "udp/h:65535",
+            "tcp/h:1",
+            "tcp/a:b:7447",
+            "tcp/[:7447",
+            "tcp/h: 7447",
+            "tcp/h:\x0b7447",
+            "tcp/h:+7447",
+            "tcp/h:007447",
+            "ws/h:7447#tout=5",
+        ] {
+            assert_eq!(read(taken), PicoAddress::Taken, "{taken}");
+        }
+        for zero in ["tcp/127.0.0.1:0", "udp/[::]:00"] {
+            assert_eq!(read(zero), PicoAddress::PortZero, "{zero}");
+        }
+        for refused in [
+            "tcp/h",
+            "tcp/h:",
+            "tcp/:7447",
+            "tcp/[]:7447",
+            "tcp/h:65536",
+            "tcp/h:99999999999999999999",
+            "tcp/h:7x",
+            "tcp/h:7447 ",
+            "tcp/h:-1",
+            "tcp/h:-0",
+            "tcp/h:+0",
+            "tcp/h: 0",
+            "tcp/h:+",
+            "tcp/h: ",
+            "no-scheme",
+            "",
+        ] {
+            assert_eq!(read(refused), PicoAddress::Refused, "{refused}");
         }
     }
 

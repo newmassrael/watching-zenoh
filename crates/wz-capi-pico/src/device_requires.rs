@@ -174,7 +174,8 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
     // refuses it, is refused here with its code, and what it admitted is described.
     let mut stated = crate::config_limits::Stated::OPENING;
     let reading = read_open(cfg, &mut stated).map_err(refused)?;
-    let reads_files = !tls_files_named(cfg, &reading.open).is_empty();
+    let port_zero = reading.policy.listen_port_zero();
+    let reads_files = !tls_files_named(cfg, &reading.open, port_zero).is_empty();
     // A dial is read with wz's reader of addresses as the session's policy says.
     let dial = Role::Dial {
         reads_addresses: reading.policy.dial_address_reader(),
@@ -199,7 +200,7 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
     let (listened, dials) = match group {
         Some(_) => (None, None),
         None => {
-            let listened = crate::session::listened_endpoint(listen);
+            let listened = crate::session::listened_endpoint(listen, port_zero);
             (
                 listened,
                 Some(crate::session::dialled_endpoints(
@@ -693,7 +694,7 @@ mod tests {
     #[test]
     fn a_listener_on_an_address_requires_its_socket() {
         use crate::config::Z_CONFIG_LISTEN_KEY;
-        let got = requirement_of(&config(&[(Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:0")])).unwrap();
+        let got = requirement_of(&config(&[(Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:7447")])).unwrap();
         assert!(
             got.starts_with("{\"requires\": [\"entropy\", \"sockets-tcp\", \"threads\"]"),
             "{got}"
@@ -909,9 +910,11 @@ mod against_the_open {
     #[test]
     fn a_listener_is_answered_as_the_open_takes_it() {
         use crate::config::Z_CONFIG_LISTEN_KEY;
-        let taken = [(Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:0")];
-        assert_eq!(open(&taken), Z_OK);
-        assert_eq!(door(&taken), Z_OK);
+        assert_eq!(
+            crate::session::on_a_free_port(|at| open(&[(Z_CONFIG_LISTEN_KEY, at)])),
+            Z_OK
+        );
+        assert_eq!(door(&[(Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:7447")]), Z_OK);
         let refused = [(Z_CONFIG_LISTEN_KEY, "vsock/2:0")];
         let opened = open(&refused);
         assert_ne!(opened, Z_OK);

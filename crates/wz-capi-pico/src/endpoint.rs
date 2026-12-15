@@ -6,7 +6,7 @@
 //! session of the cooperative engine dials or listens on, and the text pico reports a group's
 //! link by, each put into its sink ([`PieceSink`]).
 
-use wz_session_core::endpoint::{read_endpoint, Scheme};
+use wz_session_core::endpoint::{read_endpoint, PicoAddress, Scheme};
 use wz_session_core::text_out::PieceOut;
 
 /// Where the text pico keeps of an endpoint (`LinkConfig::text`) is put, a piece at a time.
@@ -60,7 +60,29 @@ impl PieceOut for PieceSink<'_, '_> {
 // Out of line: an open judges each endpoint it was handed through it, and each judgement
 // inlined carried the reading of the scheme and the locator text of its own.
 #[inline(never)]
+///
+/// An address pico's validators of a `tcp/`, `tls/`, `ws/` or `udp/` link refuse
+/// (`wz_session_core::endpoint::EndpointView::pico_address`) names no link of the side either,
+/// `_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN` as pico's open and listen answer it
+/// (`vendor/zenoh-pico/src/link/link.c` @ `ret = _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN;`), a port of
+/// 0 among them: a listen locator takes one under `listen-port-zero` on
+/// ([`checked_listen_endpoint`]).
 pub(crate) fn checked_endpoint(endpoint: &str) -> Result<(), crate::result::ZResult> {
+    checked(endpoint, false)
+}
+
+/// Whether a listen locator can be handed to the engine, as [`checked_endpoint`] reads one, a
+/// port of 0 taken where the session's `listen-port-zero` is on (`port_zero`), as zenoh binds a
+/// port the system chooses.
+pub(crate) fn checked_listen_endpoint(
+    endpoint: &str,
+    port_zero: bool,
+) -> Result<(), crate::result::ZResult> {
+    checked(endpoint, port_zero)
+}
+
+/// [`checked_endpoint`], a port of 0 taken where `port_zero` holds.
+fn checked(endpoint: &str, port_zero: bool) -> Result<(), crate::result::ZResult> {
     let view = read_endpoint(endpoint);
     // A text with no scheme is the engine's to refuse, as an endpoint it cannot read. pico reads
     // the metadata of an endpoint of any scheme before it asks for a link, so an unread one is
@@ -75,8 +97,20 @@ pub(crate) fn checked_endpoint(endpoint: &str) -> Result<(), crate::result::ZRes
     kept_text(
         endpoint,
         &mut wz_session_core::locator_directory::LocatorText::new(),
-    )
-    .map(|_| ())
+    )?;
+    if matches!(
+        view.scheme,
+        Scheme::Tcp | Scheme::Tls | Scheme::Ws | Scheme::Udp
+    ) {
+        match view.pico_address() {
+            PicoAddress::Taken => {}
+            PicoAddress::PortZero if port_zero => {}
+            PicoAddress::PortZero | PicoAddress::Refused => {
+                return Err(crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Whether a connect locator of a peer that listens can be added as a peer of the listen's
@@ -892,6 +926,53 @@ mod tests {
                 Err(Z_ERR_CONFIG_LOCATOR_INVALID)
             );
         }
+    }
+
+    /// An address pico's validators refuse names no link, for a dial and for a listener: a port of
+    /// 0, none, one past 65535, or an empty host, after the reading, which refuses first. A
+    /// listener on a port of 0 written as digits is taken under `listen-port-zero` on. Turned red
+    /// by an address handed to the engine, which answers it as a dial that failed, or by a port of
+    /// 0 taken at the policy's default.
+    #[test]
+    #[cfg(feature = "link-tcp")]
+    fn an_address_picos_validators_refuse_names_no_link() {
+        use super::checked_listen_endpoint;
+        for refused in [
+            "tcp/127.0.0.1:0",
+            "tcp/127.0.0.1",
+            "tcp/127.0.0.1:65536",
+            "tcp/:7447",
+            "tcp/[]:7447",
+        ] {
+            assert_eq!(
+                checked_endpoint(refused),
+                Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+                "{refused}"
+            );
+            assert_eq!(
+                checked_listen_endpoint(refused, false),
+                Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+                "{refused}"
+            );
+        }
+        assert_eq!(checked_listen_endpoint("tcp/127.0.0.1:0", true), Ok(()));
+        assert_eq!(
+            checked_endpoint("tcp/127.0.0.1:0"),
+            Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+            "a dial is not read by the policy"
+        );
+        for refused in ["tcp/127.0.0.1", "tcp/:7447", "tcp/127.0.0.1:+0"] {
+            assert_eq!(
+                checked_listen_endpoint(refused, true),
+                Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+                "{refused}"
+            );
+        }
+        assert_eq!(checked_endpoint("tcp/127.0.0.1:7447"), Ok(()), "CONTROL");
+        assert_eq!(
+            checked_endpoint("tcp/127.0.0.1:0#tout"),
+            Err(Z_ERR_CONFIG_LOCATOR_INVALID)
+        );
     }
 
     /// A text with no config and no metadata is kept where it lies, with nothing written into the

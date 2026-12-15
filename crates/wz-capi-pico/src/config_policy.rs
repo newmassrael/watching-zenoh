@@ -4843,7 +4843,7 @@ mod build_default_tests {
     /// Whether a session opened through the C ABI, its config as `state` leaves it, has one reader.
     #[cfg(all(feature = "peer", feature = "link-tcp"))]
     fn opened_has_one_reader(
-        state: impl FnOnce(*mut crate::abi::z_loaned_config_t),
+        state: impl FnMut(*mut crate::abi::z_loaned_config_t),
     ) -> Option<bool> {
         use crate::session::{
             listening_on_loopback_with, session_handle, z_session_drop, z_session_loan,
