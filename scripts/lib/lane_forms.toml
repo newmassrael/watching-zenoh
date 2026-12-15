@@ -89,6 +89,12 @@
 "forms facade-presets preset-mcu-minimal" = "preset-mcu-minimal"
 "forms facade-presets preset-zenoh-cpp" = "preset-zenoh-cpp"
 
+# The session core as each kit client image on the fixed-memory profile resolves it: cargo's
+# features of wz-session-core for deploy/zephyr-admin-node/rust under the image's own selection,
+# with no allocator, which G.19 checks for the kit's triple and holds this row to.
+"forms kit-image-session-core" = "the session core of each kit client image with no allocator"
+"forms kit-image-session-core zephyr-client-fixed" = "bounded-heapless,codec-close,codec-declare,codec-frame,codec-init-body,codec-keep-alive,codec-open-body,codec-push,codec-request,codec-response,codec-response-final,connect-endpoints,declare-queryable,initial-sn-compact,link-dial-walk,no_std,outbound-key-canon,pubsub-delete,pubsub-encoding,pubsub-put,query-queryable,query-reply-err,rx-in-place,rx-request,session-fixed-storage,session-slot,session-unicast,session-unicast-open,storage-profile,transport-keepalive,transport-tx-lend,tx-lend-only"
+
 # The loopback drops each metadata feature off in turn, then all of them off (`none`): the drops
 # compile only in a build that omits their feature (C1bj).
 "forms loopback-metadata" = "each metadata feature off in turn, then all of them"

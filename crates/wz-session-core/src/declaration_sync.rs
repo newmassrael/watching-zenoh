@@ -7,8 +7,10 @@
 //! # What "synced" means
 //!
 //! A node's declarations are in step with a peer when two things hold: the node has told the peer
-//! everything it holds (no replay is running: [`crate::reconnect::DeclarationCache::replaying`]),
+//! everything it holds (no replay is running: `crate::reconnect::DeclarationCache::replaying`),
 //! and the peer has told the node what the node asked for. The second is what this type tracks.
+//! The type is a list on the heap and is the heap profile's (`alloc`); the reads of a lent Declare
+//! and the watch below are made of no storage, and the slot profile reads a peer's final with them.
 //!
 //! What a node asks a peer for is an `Interest`: the peer answers with the declarations that match
 //! and ends the answer with a `Declare(DeclFinal)` carrying the interest's id. An interest that asks
@@ -30,9 +32,11 @@
 //! This type reads no clock: its callers give it the time, which keeps it testable and keeps the
 //! core free of a clock it would have to be generic over.
 
+#[cfg(feature = "alloc")]
 use alloc::vec::Vec;
 
 /// One interest sent whose final has not arrived.
+#[cfg(feature = "alloc")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PendingFinal {
     interest_id: u64,
@@ -40,11 +44,13 @@ struct PendingFinal {
 }
 
 /// The interests a session has sent and has not yet had a final for.
+#[cfg(feature = "alloc")]
 #[derive(Debug, Default)]
 pub struct DeclarationSync {
     pending: Vec<PendingFinal>,
 }
 
+#[cfg(feature = "alloc")]
 impl DeclarationSync {
     /// A session that has sent no interest: it is synced.
     pub const fn new() -> Self {
@@ -242,12 +248,14 @@ mod generated {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "alloc")]
     const TIMEOUT: u64 = 1_000;
 
     /// The peer's sync is read off the Declare lent where its frame lies: the final of an interest
     /// is seen with its id, a declaration of the initial interest is progress in its scope, and an
     /// event that lends no Declare is neither.
     #[cfg(all(
+        feature = "alloc",
         feature = "codec-declare",
         feature = "declare-final",
         feature = "rx-control",
@@ -307,6 +315,48 @@ mod tests {
             |id| none.push(id),
         );
         assert!(none.is_empty());
+    }
+
+    /// The read of a peer's final takes nothing from the heap, so the slot profile reads it as the
+    /// heap profile does: the final of the initial interest, lent from bytes held in an array,
+    /// names that interest and is progress in its scope. Turned red, at build, by the module or
+    /// the read gated on `alloc` again, in a build of this test without it.
+    #[cfg(all(
+        feature = "codec-declare",
+        feature = "rx-control",
+        feature = "codec-frame"
+    ))]
+    #[test]
+    fn a_final_lent_from_bytes_off_the_heap_names_its_interest() {
+        use crate::driver_loop::{InPlaceRecord, IterationEvent, RecordView};
+        use sce_forge_runtime::codec::SceCursor;
+        use wz_codecs::wire_const::{D_MID_FINAL, FLAG_N_DECLARE_I, N_MID_DECLARE};
+
+        // A Declare with no extension and its `I` flag, the initial interest's id (0, one byte
+        // of VLE) and a DeclFinal body: what a peer ends its initial declarations with.
+        assert_eq!(crate::extbound::INITIAL_INTEREST_ID, 0);
+        let wire = [N_MID_DECLARE | FLAG_N_DECLARE_I, 0x00, D_MID_FINAL];
+        let view =
+            wz_codecs::declare::DeclareView::decode(&mut SceCursor::new(&wire)).expect("decodes");
+        let record = || {
+            IterationEvent::InPlace(InPlaceRecord::of_frame(
+                RecordView::Declare(&view),
+                true,
+                0,
+                crate::qos::Priority::DEFAULT,
+            ))
+        };
+        let mut finals = 0;
+        let mut named = None;
+        finals_in_event(record(), |id| {
+            finals += 1;
+            named = Some(id);
+        });
+        assert_eq!(finals, 1, "one final in one Declare");
+        assert_eq!(named, Some(crate::extbound::INITIAL_INTEREST_ID));
+        let progress = declaration_progress_in(record());
+        assert!(progress.declared, "a lent declaration is progress");
+        assert!(progress.initial_scope, "the initial interest's scope begun");
     }
 
     /// A window that runs out ends the sync as empty only under the when-begun mode, on an
@@ -371,6 +421,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "alloc")]
     #[test]
     fn a_session_that_sent_no_interest_is_synced() {
         let sync = DeclarationSync::new();
@@ -378,6 +429,7 @@ mod tests {
         assert_eq!(sync.outstanding(0, TIMEOUT), 0);
     }
 
+    #[cfg(feature = "alloc")]
     #[test]
     fn an_interest_sent_is_waited_for_until_its_final_arrives() {
         let mut sync = DeclarationSync::new();
@@ -388,6 +440,7 @@ mod tests {
         assert!(sync.is_synced(500, TIMEOUT));
     }
 
+    #[cfg(feature = "alloc")]
     #[test]
     fn a_final_for_an_interest_never_sent_or_already_answered_changes_nothing() {
         let mut sync = DeclarationSync::new();
@@ -398,6 +451,7 @@ mod tests {
         assert!(sync.is_synced(0, TIMEOUT));
     }
 
+    #[cfg(feature = "alloc")]
     #[test]
     fn every_interest_is_waited_for_not_only_the_last() {
         let mut sync = DeclarationSync::new();
@@ -412,6 +466,7 @@ mod tests {
         assert!(sync.is_synced(10, TIMEOUT));
     }
 
+    #[cfg(feature = "alloc")]
     #[test]
     fn an_interest_that_waited_the_whole_timeout_is_given_up_on() {
         let mut sync = DeclarationSync::new();
@@ -422,6 +477,7 @@ mod tests {
         assert_eq!(sync.outstanding(1_100, TIMEOUT), 0);
     }
 
+    #[cfg(feature = "alloc")]
     #[test]
     fn the_deadline_is_per_interest_so_a_late_one_is_not_cut_short_by_an_old_one() {
         let mut sync = DeclarationSync::new();
@@ -433,6 +489,7 @@ mod tests {
         assert!(sync.is_synced(1_900, TIMEOUT));
     }
 
+    #[cfg(feature = "alloc")]
     #[test]
     fn sending_an_interest_again_restarts_its_wait() {
         let mut sync = DeclarationSync::new();
@@ -442,6 +499,7 @@ mod tests {
         assert!(sync.is_synced(1_900, TIMEOUT));
     }
 
+    #[cfg(feature = "alloc")]
     #[test]
     fn a_withdrawn_interest_is_no_longer_waited_for_and_a_new_session_waits_for_nothing() {
         let mut sync = DeclarationSync::new();
@@ -453,6 +511,7 @@ mod tests {
         assert!(sync.is_synced(10, TIMEOUT));
     }
 
+    #[cfg(feature = "alloc")]
     #[test]
     fn a_clock_that_went_back_does_not_wrap_into_a_timeout() {
         let mut sync = DeclarationSync::new();
