@@ -797,6 +797,50 @@ mod tests {
         assert_eq!(refusal_code(OpenRefusal::GossipTarget), Z_ENETWORK);
         assert_eq!(refusal_code(OpenRefusal::RepeatedLinkWeight), Z_ENETWORK);
     }
+
+    /// A session of this ABI opens at zenoh-c's own value of each policy whose declared default
+    /// moved to zenoh-pico's own, so what a plain build runs did not move with the core's
+    /// defaults. A value is read where the build's domain holds it, which an environment that
+    /// states the policy narrows to the stated value. Turned red by an open resolved over the
+    /// declared default rather than zenoh-c's, or by a table that lost zenoh-c's own value of one.
+    #[test]
+    fn a_session_opens_at_zenoh_cs_own_values_not_the_declared_defaults() {
+        use wz_session_core::policy::{original_default, POLICIES};
+
+        const MOVED: [(&str, &str); 17] = [
+            ("tx-expiry-keeps-session", "off"),
+            ("multicast-link-requires-iface", "off"),
+            ("crossing-links", "tie-by-zid"),
+            ("handshake-cookie", "stateless"),
+            ("held-publish-drop", "held-faces"),
+            ("aggregate-filter-match", "intersects"),
+            ("lookup-after-loss", "off"),
+            ("tls-empty-roots-refused", "off"),
+            ("declare-qos-ext", "stamped"),
+            ("held-replies-at-deadline", "deliver"),
+            ("redeclared-key-announce", "once"),
+            ("reply-err-key", "query-key"),
+            ("retraction-naming", "none"),
+            ("entity-key-declaration", "zenoh"),
+            ("link-refusal", "close-with-reason"),
+            ("establishment-failure", "close-with-reason"),
+            ("lease-expiry", "after-last-receipt"),
+        ];
+        let opened = wz_open_plan::open_plan::resolve_policy(None, STANDS_IN_FOR);
+        for (id, own) in MOVED {
+            assert_eq!(original_default(id, STANDS_IN_FOR), Some(own), "{id}");
+            let Some(entry) = POLICIES.iter().find(|entry| entry.is_named(id)) else {
+                // The one of them a capability carries has no row in a build without it, which
+                // runs its first value alone, `off`, zenoh-c's own.
+                assert_eq!(id, "tls-empty-roots-refused");
+                assert!(!opened.tls_empty_roots_refused());
+                continue;
+            };
+            if entry.domain().contains(own) {
+                assert_eq!(entry.value_in(&opened), own, "{id}");
+            }
+        }
+    }
 }
 
 #[cfg(all(test, feature = "config-verdict"))]

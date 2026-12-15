@@ -14,7 +14,7 @@ config WZ_POLICY_RUN_TIME_SELECTION
 	  Whether a stage after the build selects a policy (a document, a config door). A
 	  policy that turns on what a capability carries defaults to on where none does, so
 	  the configuration that selects the capability selects its behaviour; elsewhere it
-	  defaults to upstream's behaviour until a stage turns it on.
+	  defaults to its declared default until a stage turns it on.
 
 choice WZ_POLICY_MULTICAST_LOOPBACK
 	prompt "multicast-loopback"
@@ -97,9 +97,9 @@ config WZ_POLICY_TX_EXPIRY_KEEPS_SESSION
 	default y
 	help
 	  What happens when a blocking message finds no room within its deadline. Off,
-	  the session is closed as unresponsive and the send reports success. On, the
-	  message is dropped, the send reports that the transport was not available,
-	  and the session stays open: a slow link costs the message and not the
+	  as zenoh, the session is closed as unresponsive and the send reports success.
+	  On, as zenoh-pico, the message is dropped, the send reports that the transport
+	  was not available, and the session stays open: a slow link costs the message and not the
 	  session. A link that stays blocked is closed after TX_EXPIRY_CLOSE_AFTER such
 	  messages in a row, when that limit is not 0. A multicast group never closes
 	  either way.
@@ -1397,7 +1397,7 @@ choice WZ_POLICY_HANDSHAKE_COOKIE
 	default WZ_POLICY_HANDSHAKE_COOKIE_FIXED
 	help
 	  What cookie a node puts in the InitAck of a link it accepts, and what it takes
-	  back. `stateless` is upstream's: the cookie carries what the acceptor
+	  back. `stateless` is zenoh's: the cookie carries what the acceptor
 	  negotiated, sealed, the acceptor holds nothing of the accept until the OpenSyn,
 	  and only an OpenSyn that echoes that cookie is admitted. `fixed` sends the
 	  session's configured cookie (the session parameters' cookie, empty unless the
@@ -1525,15 +1525,15 @@ choice WZ_POLICY_HELD_PUBLISH_DROP
 	  that waits on one of its faces, in an engine that holds every face under one
 	  lock. `held-faces` drops it on the faces the send waits on and keeps it, in
 	  HANDED_LEG_BYTES of room the session reserves when it opens, until whoever
-	  holds the session next sends it to the other faces, as each of upstream's
+	  holds the session next sends it to the other faces, as each of zenoh's
 	  transports drops only on its own queue. `every-face` drops it on every face at
 	  once and reserves no room, as zenoh-pico, whose peers share one transmit lock,
 	  does.
-	  Upstream: Gives each transport a transmission queue of its own, so a droppable
-	  message that one transport's full queue drops is still queued on the session's
-	  other transports: `held-faces`. zenoh-pico's peers of one unicast transport
-	  share one transmit lock, and a droppable message that finds it held is dropped
-	  for all of them (`vendor/zenoh-pico/src/transport/common/tx.c` @
+	  Upstream: zenoh gives each transport a transmission queue of its own, so a
+	  droppable message that one transport's full queue drops is still queued on the
+	  session's other transports: `held-faces`. zenoh-pico's peers of one unicast
+	  transport share one transmit lock, and a droppable message that finds it held
+	  is dropped for all of them (`vendor/zenoh-pico/src/transport/common/tx.c` @
 	  `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`):
 	  `every-face`.
 
@@ -2273,7 +2273,7 @@ config WZ_POLICY_LOOKUP_AFTER_LOSS
 	default y
 	help
 	  What a client that states no endpoint and found its node by scouting does once
-	  it loses that node. Off, as upstream, it stays open without a node and looks
+	  it loses that node. Off, as zenoh, it stays open without a node and looks
 	  for none. On, it scouts again as its open did and opens a link to the first
 	  node that answers, which may be another node than the one it lost; a locator
 	  it reached before is not dialled again for its own sake, so a node that moved
@@ -2794,7 +2794,7 @@ config WZ_POLICY_TLS_MATERIAL_AT_LINK_ALLOWS_ON
 
 config WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED
 	bool "tls-empty-roots-refused"
-	default y if !WZ_POLICY_RUN_TIME_SELECTION
+	default y
 	depends on WZ_CAP_TLS_EMPTY_ROOTS_REFUSED
 	help
 	  Whether a dial refuses roots that hold no certificate: a root_ca_certificate
@@ -2803,7 +2803,8 @@ config WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED
 	  config names no roots does. On, as zenoh-pico, each such dial is refused: roots
 	  named and none got are taken for a mistake. A listener under mutual TLS refuses
 	  such roots either way, as it has nothing to verify a client by. A build
-	  without the tls-empty-roots-refused capability has only off.
+	  without the tls-empty-roots-refused capability runs no such check and has
+	  only off, whatever the default.
 	  Upstream: zenoh's dial verifies a server against the public authorities and
 	  the certificates its roots hold, so roots that hold none leave it the public
 	  authorities alone (`io/zenoh-links/zenoh-link-tls/src/utils.rs` @
@@ -2830,7 +2831,7 @@ choice WZ_POLICY_DECLARE_QOS_EXT
 	prompt "declare-qos-ext"
 	default WZ_POLICY_DECLARE_QOS_EXT_IMPLIED
 	help
-	  How a session's Declares state their QoS. `stamped` is upstream's: every
+	  How a session's Declares state their QoS. `stamped` is zenoh's: every
 	  Declare the session writes carries the QoS extension of a declaration, control
 	  priority and blocking, and a Declare that arrives without one is read at the
 	  default QoS. `implied`, as zenoh-pico, writes no QoS extension on a Declare,
@@ -2910,7 +2911,7 @@ choice WZ_POLICY_REDECLARED_KEY_ANNOUNCE
 	help
 	  What a session sends when its program declares a key the session declared
 	  already, for another publisher, subscriber, queryable or token, or for a part
-	  of an advanced publisher or subscriber. `once` is upstream's: the key's
+	  of an advanced publisher or subscriber. `once` is zenoh's: the key's
 	  declaration gains one more holder and nothing is sent. `again`, as zenoh-pico
 	  does, sends the key's declaration once more under the id it already has, so a
 	  peer reads the bytes zenoh-pico's session sends. Either way the key keeps one
@@ -3109,7 +3110,7 @@ choice WZ_POLICY_RETRACTION_NAMING
 	default WZ_POLICY_RETRACTION_NAMING_DECLARED
 	help
 	  What a session's retraction of a subscriber, a queryable or a liveliness token
-	  names beside the entity's id. `none` is upstream's: no key, beside an empty key
+	  names beside the entity's id. `none` is zenoh's: no key, beside an empty key
 	  for a subscriber and a queryable and the id alone for a token. `declared`, as
 	  zenoh-pico, names the key as the declaring library names the entity's own key:
 	  the id of the key expression declared for it and the rest of the key, or the
@@ -3164,7 +3165,7 @@ choice WZ_POLICY_ENTITY_KEY_DECLARATION
 	default WZ_POLICY_ENTITY_KEY_DECLARATION_ZENOH_PICO
 	help
 	  Which key expression a session declares for an entity of its own, and which
-	  key it announces the entity on. `zenoh` is upstream's: a subscriber and a
+	  key it announces the entity on. `zenoh` is zenoh's own: a subscriber and a
 	  queryable declare their key up to its first wild chunk and are announced on
 	  that declaration, by its id alone where the key has no wild chunk and by its
 	  id and the rest of the key otherwise; a liveliness token and a liveliness
@@ -3211,7 +3212,7 @@ choice WZ_POLICY_LINK_REFUSAL
 	help
 	  What a listening session tells a peer whose connection it has no room for:
 	  it holds as many links as max_faces admits, or no place or memory for another.
-	  `close-with-reason` is upstream's: the session reads what the peer sent, writes
+	  `close-with-reason` is zenoh's: the session reads what the peer sent, writes
 	  a Close of the link with the reason MAX_LINKS, which the peer's handshake reads
 	  in place of its answer, and closes the connection. `fin`, as zenoh-pico's
 	  accept task does, closes the connection unread, and the peer reads the end of
@@ -3254,7 +3255,7 @@ choice WZ_POLICY_ESTABLISHMENT_FAILURE
 	help
 	  What a session tells its peer when the establishment of a unicast link fails:
 	  a message out of its step, sizes or extensions it refuses, or an answer that
-	  does not come in time. `close-with-reason` is upstream's: the peer is sent a
+	  does not come in time. `close-with-reason` is zenoh's: the peer is sent a
 	  Close with the reason, then the link is closed. `fin`, as zenoh-pico's dial
 	  and accept do, writes nothing and closes the link, and the peer reads the end
 	  of the stream. The session's own record of why the link ended is the same

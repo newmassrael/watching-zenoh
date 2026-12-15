@@ -275,9 +275,9 @@ pub fn of_build(
             .collect(),
         policies: items::POLICIES
             .iter()
-            .map(|(id, env_name, values, upstream)| {
-                let unstated =
-                    original_value(abi, env_name, &has_feature, &stated).unwrap_or(upstream);
+            .map(|(id, env_name, values, default)| {
+                let unstated = original_value(abi, env_name, &has_feature, &stated)
+                    .unwrap_or_else(|| built_default(env_name, values, default, &has_feature));
                 let value = policy_value(env_name, stated(env_name).as_deref(), values, unstated);
                 refuse_uncarried(env_name, &value, values, &has_feature);
                 (*id, value)
@@ -396,9 +396,29 @@ fn allows_name(env_name: &str, value: &str) -> String {
     )
 }
 
-/// A value other than upstream's of a policy that turns on what a capability's code carries
+/// The value a build runs the policy stated by `env_name` at where nothing states one and its
+/// original has no value of its own there: its declared `default`, except a policy that turns on
+/// what a capability's code carries (`items::CARRIED`) in a build without that capability, which
+/// folds to its first value, the one that runs none of that code, as the session core's build
+/// folds it whatever the default.
+fn built_default(
+    env_name: &str,
+    values: &[&'static str],
+    default: &'static str,
+    has_feature: &impl Fn(&str) -> bool,
+) -> &'static str {
+    let uncarried = items::CARRIED
+        .iter()
+        .any(|&(name, capability)| name == env_name && !has_feature(capability));
+    match values.first() {
+        Some(&first) if uncarried => first,
+        _ => default,
+    }
+}
+
+/// A value other than the first of a policy that turns on what a capability's code carries
 /// (`items::CARRIED`), in a build without that capability, is refused as the session core's build
-/// refuses it: there the policy's domain is upstream's value alone.
+/// refuses it: there the policy's domain is its first value alone.
 fn refuse_uncarried(
     env_name: &str,
     value: &str,
@@ -672,7 +692,8 @@ mod tests {
     /// The zenoh-c ABI's build, whose core holds the declared default of every limit; the pico
     /// ABI's holds zenoh-pico's bounds where that has them
     /// (`a_core_that_serves_the_pico_abi_alone_holds_zenoh_picos_own_bounds`). Each policy is at
-    /// its original's own value where that has one and the build carries its code, else upstream's.
+    /// its original's own value where that has one and the build carries its code, else its
+    /// default, and a policy whose capability the build lacks at its first value.
     #[test]
     fn a_build_that_states_nothing_has_every_default_and_its_originals_policies() {
         let s = of_build("c", |_| false, |_| None);
@@ -682,12 +703,13 @@ mod tests {
             .zip(items::LIMITS)
             .all(|((_, v), (_, _, d))| v == d));
         assert!(s.policies.iter().zip(items::POLICIES).all(
-            |((_, v), (_, env_name, _, upstream))| {
-                let carried = !items::CARRIED.iter().any(|(name, _)| name == env_name);
+            |((_, v), (_, env_name, values, default))| {
+                let uncarried = items::CARRIED.iter().any(|(name, _)| name == env_name);
                 let own = items::ORIGINAL_DEFAULTS
                     .iter()
-                    .find(|(name, of, _)| carried && name == env_name && *of == "zenoh-c");
-                v == own.map_or(upstream, |(_, _, own)| own)
+                    .find(|(name, of, _)| !uncarried && name == env_name && *of == "zenoh-c");
+                let unstated = if uncarried { values[0] } else { *default };
+                v == own.map_or(unstated, |(_, _, own)| own)
             }
         ));
         assert!(s.capabilities.iter().all(|(_, on)| !on));
@@ -704,51 +726,72 @@ mod tests {
     }
 
     /// A build that states nothing runs a policy at the own value of the original its ABI stands
-    /// in for where its domain holds it, as its sessions open at it: zenoh-pico's
-    /// `handshake-cookie` in every pico build, one that keeps only its defaults among them (no
-    /// selecting feature, `WZ_POLICY_DOMAINS=defaults`, a platform with no operating system),
-    /// since the ABI's build keeps its original's value beside the defaults; and the declared
-    /// default in a zenoh-c build and in a pico build whose allowance leaves the value out. A
-    /// statement of either value is read as stated. Turned red by a statement that ignores the
-    /// original, drops its value from a build that keeps only its defaults, or states it outside
-    /// the build's domain.
+    /// in for where its domain holds it, as its sessions open at it: zenoh-c's
+    /// `handshake-cookie` in every zenoh-c build, one that keeps only its defaults among them
+    /// (`WZ_POLICY_DOMAINS=defaults`) too, since the ABI's build keeps its original's value beside
+    /// the defaults; and the declared default, zenoh-pico's, in every pico build and in a zenoh-c
+    /// build whose allowance leaves the value out. A statement of either value is read as stated.
+    /// Turned red by a statement that ignores the original, drops its value from a build that
+    /// keeps only its defaults, or states it outside the build's domain.
     #[test]
     fn a_build_that_states_nothing_runs_its_originals_own_value_where_its_domain_holds_it() {
         let (env_name, original, own) = items::ORIGINAL_DEFAULTS
             .iter()
             .copied()
-            .find(|&(name, _, _)| name == "WZ_POLICY_HANDSHAKE_COOKIE")
-            .expect("zenoh-pico's own handshake-cookie");
-        assert_eq!((original, own), ("zenoh-pico", "fixed"));
+            .find(|&(name, of, _)| name == "WZ_POLICY_HANDSHAKE_COOKIE" && of == "zenoh-c")
+            .expect("zenoh-c's own handshake-cookie");
+        assert_eq!((original, own), ("zenoh-c", "stateless"));
         let id = "handshake-cookie";
         let declared = items::POLICIES
             .iter()
             .find(|(of, _, _, _)| *of == id)
-            .map(|(_, _, _, upstream)| *upstream)
+            .map(|(_, _, _, default)| *default)
             .expect("declared");
+        assert_eq!(declared, "fixed");
         let selecting = |name: &str| name == "os-host" || name == "config-policy";
-        assert_eq!(policy_of(&of_build("pico", selecting, |_| None), id), own);
-        assert_eq!(policy_of(&of_build("c", |_| false, |_| None), id), declared);
+        assert_eq!(policy_of(&of_build("c", |_| false, |_| None), id), own);
+        assert_eq!(
+            policy_of(&of_build("pico", selecting, |_| None), id),
+            declared
+        );
         let host = |name: &str| name == "os-host";
-        assert_eq!(policy_of(&of_build("pico", host, |_| None), id), own);
-        let zephyr = |name: &str| name == "os-zephyr";
-        assert_eq!(policy_of(&of_build("pico", zephyr, |_| None), id), own);
+        assert_eq!(policy_of(&of_build("pico", host, |_| None), id), declared);
         let defaults =
             |name: &str| (name == items::POLICY_DOMAINS_ENV).then(|| String::from("defaults"));
-        assert_eq!(policy_of(&of_build("pico", selecting, defaults), id), own);
+        assert_eq!(policy_of(&of_build("c", |_| false, defaults), id), own);
         let full = |name: &str| (name == items::POLICY_DOMAINS_ENV).then(|| String::from("full"));
-        assert_eq!(policy_of(&of_build("pico", host, full), id), own);
+        assert_eq!(policy_of(&of_build("c", |_| false, full), id), own);
         let allows = allows_name(env_name, own);
         let left_out = |name: &str| (name == allows).then(|| String::from("off"));
-        assert_eq!(
-            policy_of(&of_build("pico", selecting, left_out), id),
-            declared
-        );
+        assert_eq!(policy_of(&of_build("c", |_| false, left_out), id), declared);
         let stated = |name: &str| (name == env_name).then(|| declared.to_owned());
-        assert_eq!(
-            policy_of(&of_build("pico", selecting, stated), id),
-            declared
-        );
+        assert_eq!(policy_of(&of_build("c", |_| false, stated), id), declared);
+    }
+
+    /// A policy that turns on what a capability carries and defaults to its value that runs the
+    /// code (`tls-empty-roots-refused`, on as zenoh-pico) is that value in a build with the
+    /// capability, and folds to its first value, `off`, in one without it, where the policy has
+    /// no behaviour: such a build is stated, not refused. Turned red by a statement that reads
+    /// the declared default where the build lacks the capability (`built_default`).
+    #[test]
+    fn a_carried_policy_folds_to_its_first_value_in_a_build_without_its_capability() {
+        let id = "tls-empty-roots-refused";
+        let &(env_name, capability) = items::CARRIED
+            .iter()
+            .find(|(name, _)| *name == "WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED")
+            .expect("a carried policy");
+        let declared = items::POLICIES
+            .iter()
+            .find(|(_, name, _, _)| *name == env_name)
+            .map(|(_, _, _, default)| *default)
+            .expect("declared");
+        assert_eq!(declared, "on");
+        let with = |name: &str| name == capability;
+        assert_eq!(policy_of(&of_build("pico", with, |_| None), id), "on");
+        assert_eq!(policy_of(&of_build("pico", |_| false, |_| None), id), "off");
+        assert_eq!(policy_of(&of_build("core", |_| false, |_| None), id), "off");
+        let off = |name: &str| (name == env_name).then(|| "off".to_owned());
+        assert_eq!(policy_of(&of_build("pico", with, off), id), "off");
     }
 
     #[test]

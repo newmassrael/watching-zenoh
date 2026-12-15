@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The core's policy defaults are the zenoh-pico values (owner ruling 2026-12-15: the release default is pico): the 17 policies whose default differed now default to pico's value, and zenoh's and zenoh-c's values live in their original_default columns, so the preset profiles zenoh and zenoh-c still open at them. Rule C2 becomes "default = zenoh-pico's value"; a policy a capability carries folds to its only value in a build without that capability. The named profiles standard, fixed-keys and extended follow the defaults. Builds that open with defaults() change wire behaviour (session-lwip, session-mcu, runtime-coop, capi-coop defaults path, capi-core defaults path, fuzz, footprint-probe); capi-pico, capi-c, wz-zenoh and ap-demo keep their values, held by tests.
+'''
+changes = '''
+deploy/wz-config.toml defaults and original_default columns with generated Kconfig, defconfig, schema and policy_generated.rs; scripts/lib/wz_config.py rule C2 and the carried fold (built_default); profiles standard, fixed-keys, extended; session-core original rows and tests; conformance-build fold; capi-c and ap-demo tests that they open at their own values.
+'''
+verification = '''
+Red first: the 17-default test failed under the old defaults (tx-expiry-keeps-session). session-core named tests 11 passed in three forms, conformance-build 22, capi-c 1, ap-demo 1; clippy per touched crate; wz_config selftest 969/969 and --check. Size against 0fc5878262: nostd +0, pdef +0, api +0, ship +0.
+'''
+carry = '''
+Tests elsewhere that open with defaults() and assert a zenoh value are found by hosted CI and moved to the zenoh preset as their own round. session-choice lands on top of this.
+'''
