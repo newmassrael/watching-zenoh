@@ -59,7 +59,7 @@ C toolchains (`input_tools`) and the settings of the environment cargo and the c
 path is named by the directory of the build it lies under, so a tree built in two places has one
 digest; a commit that changes only what the build does not read (a document) leaves it as it was.
 A file a unit's dep-info or a build script names that the digest leaves out refuses the package
-(`input_record`), and so does a unit whose dep-info is not where cargo keeps it. The record the
+(`input_record`), and so does a unit no dep-info names a file of. The record the
 digest is made of is kept beside the package, in `OUT/inputs/<name>.inputs.json`, so the digest of
 another tree is read with no build (`build_inputs.recheck`). `core.commit` and `built_from` stay
 as the package's provenance, the commit it was made from, and key nothing.
@@ -5337,7 +5337,7 @@ def input_record(runs: list[build_inputs.CargoRun], roots: build_inputs.Roots, m
     """The record of a build that ran the cargo commands `runs` and read `more` beside them, in the
     environment `env`, with `tools` (`build_inputs.record`). A file the build's dep-info or build
     scripts name that the record does not hold refuses it (`build_inputs.misses`), and so does a
-    unit whose dep-info is not where cargo keeps it."""
+    unit no dep-info names a file of (`build_inputs.DepInfos`)."""
     reads = build_inputs.Reads()
     try:
         for made in runs:
@@ -8330,11 +8330,16 @@ def repro_cases(expect: Callable[[str, bool], None]) -> None:
            and c_compiler_identity([{**pinned, "toolset": "14.0.1"}], None) == {"msvc": "none", "cmake": "none"})
     with tempfile.TemporaryDirectory() as tmp:
         place = pathlib.Path(tmp).resolve() / "w"
-        deps = place / "target" / "release" / "deps"
-        deps.mkdir(parents=True)
+        # The library as cargo 1.100 leaves it: linked in its unit's directory beside rustc's dep-info,
+        # which names it, and copied up into the profile's directory, which the report names.
+        built = place / "target" / "release" / "build" / "l" / "0123456789abcdef" / "out"
+        built.mkdir(parents=True)
         (place / "src").mkdir()
         (place / "src" / "lib.rs").write_text("// l\n", encoding="utf-8")
-        (deps / "l.d").write_text("src/lib.rs:\n\n# env-dep:WZ_LIMIT_X=3\n", encoding="utf-8")
+        (built / "l.dll").write_bytes(b"MZ")
+        (built / "l.d").write_text(f"{built / 'l.d'}: src/lib.rs\n\n{built / 'l.dll'}: src/lib.rs\n\nsrc/lib.rs:\n\n"
+                                   "# env-dep:WZ_LIMIT_X=3\n", encoding="utf-8")
+        os.link(built / "l.dll", place / "target" / "release" / "l.dll")
         unit = json.dumps({"reason": "compiler-artifact", "package_id": "l",
                            "target": {"name": "l", "kind": ["cdylib"]}, "manifest_path": str(place / "Cargo.toml"),
                            "filenames": [str(place / "target" / "release" / "l.dll")]})
@@ -8346,13 +8351,12 @@ def repro_cases(expect: Callable[[str, bool], None]) -> None:
                "and its tools, and no variable that only says how the run is made",
                "checkout/src/lib.rs" in held["files"] and held["env"] == {"WZ_LIMIT_X": "3", "RUSTFLAGS": "-C x"}
                and held["tools"] == {"rustc": "r"} and INPUT_DIGEST_RE.match(held["digest"]) is not None)
-        (deps / "l.d").unlink()
+        (built / "l.d").unlink()
         try:
             input_record([made], roots, build_inputs.Reads(), {}, {})
-            expect("a build whose unit's dep-info is not where cargo keeps it is refused its record", False)
+            expect("a build whose unit no dep-info names a file of is refused its record", False)
         except Refusal as err:
-            expect("a build whose unit's dep-info is not where cargo keeps it is refused its record",
-                   "dep-info" in str(err))
+            expect("a build whose unit no dep-info names a file of is refused its record", "dep-info" in str(err))
     def artifact(name: str, kind: str, src: str | None) -> str:
         return json.dumps({"reason": "compiler-artifact", "filenames": [f"/t/release/{name}.dll"],
                            "target": {"name": name, "kind": [kind], **({"src_path": src} if src else {})}})

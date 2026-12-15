@@ -21,12 +21,13 @@ No list is kept by hand; each part is the build's own record of what it read.
   * rustc's dep-info of every unit cargo reports in the build (`compiler-artifact` messages of
     cargo's JSON report, a unit cargo did not compile again among them): every source file the
     crate's compile opened (its modules, `include!`, `include_str!`, `include_bytes!`) and every
-    variable `env!` and `option_env!` read (`# env-dep:`), with its value (`unit_dep_info`,
-    `parse_dep_info`);
+    variable `env!` and `option_env!` read (`# env-dep:`), with its value (`parse_dep_info`). The
+    dep-info of a file cargo reports is the one that names it, or the file it is a copy of, as
+    written (`DepInfos`): no place or name of cargo's layout is assumed;
   * the declarations of every build script that ran or is answered from its last run
-    (`build-script-executed`, its `output` beside its `OUT_DIR`): each `rerun-if-changed` path, a
-    directory read whole, and each `rerun-if-env-changed` variable with its value in the build's
-    environment. A build script that declares no path is run again by cargo on any change of its
+    (`build-script-executed`, what it printed beside its `OUT_DIR`, `SCRIPT_OUTPUTS`): each
+    `rerun-if-changed` path, a directory read whole, and each `rerun-if-env-changed` variable with
+    its value in the build's environment. A build script that declares no path is run again by cargo on any change of its
     package, so its package's directory counts as read whole (`script_declarations`);
   * what cargo itself reads: the manifest of every package of the report, the workspace's
     manifest and lock, the configuration files the command names (`--config FILE`), and the
@@ -75,11 +76,13 @@ same reads the same.
 
 from __future__ import annotations
 
+import filecmp
 import hashlib
 import json
 import os
 import pathlib
 import re
+import shutil
 import sys
 import tempfile
 import threading
@@ -294,12 +297,23 @@ def _words(text: str) -> list[str]:
     return words
 
 
-def parse_dep_info(text: str) -> tuple[list[str], dict[str, str | None]]:
-    """The files a dep-info file rustc wrote names as read, each once in its order, and the
-    variables it read (`# env-dep:NAME=VALUE`, or `NAME` alone for one that was not set). rustc
-    writes `OUTPUT: INPUT INPUT ...` for each file it wrote, then `INPUT:` for each file it read; the
-    colon that ends a target is followed by a space or the line's end, which a drive's is not. A
-    comment of another kind (`# checksum:`) is passed over; a line with no target is refused."""
+@dataclass(frozen=True)
+class DepInfo:
+    """What a dep-info file rustc wrote says: the files it was written for (`outputs`, the dep-info
+    itself among them), the files the compile read, each once in its order, and the variables it
+    read with their values (None for one that was not set)."""
+    outputs: tuple[str, ...]
+    files: tuple[str, ...]
+    env: Mapping[str, str | None]
+
+
+def parse_dep_info(text: str) -> DepInfo:
+    """A dep-info file rustc wrote. rustc writes `OUTPUT: INPUT INPUT ...` for each file it wrote,
+    then `INPUT:` for each file it read, then `# env-dep:NAME=VALUE` (`NAME` alone for one that was
+    not set) for each variable; the colon that ends a target is followed by a space or the line's
+    end, which a drive's is not. A comment of another kind (`# checksum:`) is passed over; a line
+    with no target is refused."""
+    outputs: dict[str, None] = {}
     files: dict[str, None] = {}
     env: dict[str, str | None] = {}
     for number, line in enumerate(text.splitlines(), 1):
@@ -312,12 +326,13 @@ def parse_dep_info(text: str) -> tuple[list[str], dict[str, str | None]]:
             continue
         cut = line.find(": ")
         if cut >= 0:
+            outputs.update(dict.fromkeys(_words(line[:cut])))
             files.update(dict.fromkeys(_words(line[cut + 2:])))
         elif line.endswith(":"):
             files.update(dict.fromkeys(_words(line[:-1])))
         else:
             raise InputError(f"line {number} of a dep-info file names no target: {line[:120]!r}")
-    return list(files), env
+    return DepInfo(tuple(outputs), tuple(files), env)
 
 
 def script_declarations(text: str) -> tuple[list[str], list[str]]:
@@ -349,32 +364,90 @@ def messages(report: str) -> Iterator[dict]:
                 yield message
 
 
-def unit_dep_info(message: Mapping) -> list[pathlib.Path]:
-    """Where rustc wrote the dep-info of the unit a `compiler-artifact` message reports: beside each
-    file it names that lies in cargo's directory of units (`deps`, or a build script's own under
-    `build`), and for one cargo copied up into the profile's directory, in that directory's `deps`; as
-    `<crate>-<hash>.d`, or `<crate>.d` for a unit cargo names with no hash (a path package's cdylib).
-    A build script's program has no extension on a host whose programs have none."""
-    target = message.get("target") or {}
-    crate = str(target.get("name", "")).replace("-", "_")
-    named = re.compile(rf"^(?:lib)?({re.escape(crate)}(?:-[0-9a-f]{{16}})?)(?:\.|$)")
-    found: dict[pathlib.Path, None] = {}
-    for name in message.get("filenames") or []:
-        path = pathlib.Path(name)
-        match = named.match(path.name)
-        if not crate or match is None:
-            continue
-        directory = path.parent
-        if directory.name != "deps" and directory.parent.name != "build":
-            directory = directory / "deps"
-        found[directory / f"{match.group(1)}.d"] = None
-    return list(found)
+def _same_bytes(one: str, other: str) -> bool:
+    try:
+        return os.path.getsize(one) == os.path.getsize(other) and filecmp.cmp(one, other, shallow=False)
+    except OSError:
+        return False
 
 
-def script_output(message: Mapping) -> pathlib.Path:
-    """The output of the build script a `build-script-executed` message reports: `output` beside its
-    `OUT_DIR`."""
-    return pathlib.Path(str(message.get("out_dir", ""))).parent / "output"
+class DepInfos:
+    """The dep-info files rustc wrote for a build, each read once, found by the files a unit's
+    report names; no place or name of a layout of cargo's is assumed. rustc writes a unit's dep-info
+    into the directory it writes the unit's files to and names every file it wrote in it (its
+    `OUTPUT` lines); cargo copies some of them up (a program, a dynamic library) into a directory
+    above, by a hard link or, where it cannot link, a copy. So a file is found by the dep-info below
+    its own directory that names it or a file it is a link of, by the file's identity, and failing
+    that by one of the same bytes. Relative outputs are of `base`; a file that is not rustc's
+    dep-info (a C compiler's, in an `OUT_DIR`) is passed over."""
+
+    def __init__(self, base: str, windows: bool) -> None:
+        self.base = base
+        self.windows = windows
+        self._read: dict[str, DepInfo | None] = {}
+        self._named: dict[str, list[tuple[str, str]]] = {}
+        self._by_file: dict[str, dict[tuple[int, int], str]] = {}
+
+    def info(self, path: str) -> DepInfo | None:
+        if path not in self._read:
+            try:
+                with open(path, encoding="utf-8", errors="surrogateescape") as f:
+                    self._read[path] = parse_dep_info(f.read())
+            except (OSError, InputError):
+                self._read[path] = None
+        return self._read[path]
+
+    def _below(self, directory: str) -> list[tuple[str, str]]:
+        """Each (dep-info, file it names as written) of the dep-info files below `directory`."""
+        if directory not in self._named:
+            named = []
+            for current, dirs, names in os.walk(directory):
+                dirs.sort()
+                for name in sorted(names):
+                    info = self.info(os.path.join(current, name)) if name.endswith(".d") else None
+                    if info is not None:
+                        named += [(os.path.join(current, name), _absolute(out, self.base, self.windows))
+                                  for out in info.outputs]
+            self._named[directory] = named
+        return self._named[directory]
+
+    def _identities(self, directory: str) -> dict[tuple[int, int], str]:
+        if directory not in self._by_file:
+            ids: dict[tuple[int, int], str] = {}
+            for path, out in self._below(directory):
+                try:
+                    found = os.stat(out)
+                except OSError:
+                    continue
+                ids.setdefault((found.st_dev, found.st_ino), path)
+            self._by_file[directory] = ids
+        return self._by_file[directory]
+
+    def of(self, file: str) -> str | None:
+        """The dep-info file of the unit that wrote `file`, or the file `file` is a copy of; None
+        where no dep-info names either."""
+        try:
+            found = os.stat(file)
+        except OSError:
+            return None
+        directory = os.path.dirname(file)
+        same = self._identities(directory).get((found.st_dev, found.st_ino))
+        if same is not None:
+            return same
+        return next((path for path, out in self._below(directory) if _same_bytes(out, file)), None)
+
+
+#: Where cargo keeps what a build script printed, from the directory that holds its `OUT_DIR`:
+#: `run/stdout` in the build directory cargo 1.100 lays out, `output` in the one before it. Cargo's
+#: report names the `OUT_DIR` alone, so a layout with neither is a finding (`dep_info_reads`).
+SCRIPT_OUTPUTS = ("run/stdout", "output")
+
+
+def script_output(message: Mapping) -> pathlib.Path | None:
+    """What the build script a `build-script-executed` message reports printed (`SCRIPT_OUTPUTS`);
+    None where neither place holds it."""
+    held = pathlib.Path(str(message.get("out_dir", ""))).parent
+    return next((held / rel for rel in SCRIPT_OUTPUTS if (held / rel).is_file()), None)
 
 
 def _absolute(path: str, base: str, windows: bool) -> str:
@@ -421,31 +494,34 @@ class Reads:
 def dep_info_reads(run: CargoRun, windows: bool = os.name == "nt") -> Reads:
     """What the units of `run` read by their own records alone: every file of every unit's dep-info,
     the variables it names, and every path its build scripts declare (a directory read whole); a
-    build script that declares none reads its package. A unit whose dep-info is not where cargo
-    keeps it, and a build script with no output, are findings: the read is not known."""
+    build script that declares none reads its package. A unit no dep-info names a file of
+    (`DepInfos`), and a build script with no output, are findings: the read is not known."""
     reads = Reads()
     found = list(messages(run.report))
+    infos = DepInfos(run.workspace_root, windows)
     roots = {m.get("package_id"): pathlib.Path(str(m["manifest_path"])).parent
              for m in found if m.get("reason") == "compiler-artifact" and m.get("manifest_path")}
     for message in found:
         if message.get("reason") == "compiler-artifact":
-            infos = unit_dep_info(message)
-            present = [info for info in infos if info.is_file()]
+            named = [str(name) for name in message.get("filenames") or []]
+            present = list(dict.fromkeys(path for path in map(infos.of, named) if path is not None))
             if not present:
                 reads.findings.append(
                     f"cargo reports {(message.get('target') or {}).get('name')} of {message.get('package_id')} "
-                    f"and rustc's dep-info of it is not where cargo keeps it "
-                    f"({', '.join(str(info) for info in infos) or 'no file of it is named'})")
-            for info in present:
-                files, env = parse_dep_info(info.read_text(encoding="utf-8", errors="surrogateescape"))
-                reads.files.update(_absolute(path, run.workspace_root, windows) for path in files)
-                reads.env.update(env)
+                    f"and no dep-info rustc wrote names a file of it ({', '.join(named) or 'it names none'})")
+            for path in present:
+                info = infos.info(path)
+                if info is None:
+                    continue
+                reads.files.update(_absolute(read, run.workspace_root, windows) for read in info.files)
+                reads.env.update(info.env)
         elif message.get("reason") == "build-script-executed":
             output = script_output(message)
             root = roots.get(message.get("package_id"))
-            if root is None or not output.is_file():
+            if root is None or output is None:
+                held = pathlib.Path(str(message.get("out_dir", ""))).parent
                 reads.findings.append(f"the build script of {message.get('package_id')} left no output to read "
-                                      f"its declarations from ({output})")
+                                      f"its declarations from (none of {', '.join(SCRIPT_OUTPUTS)} in {held})")
                 continue
             paths, names = script_declarations(output.read_text(encoding="utf-8", errors="surrogateescape"))
             if not paths:
@@ -754,18 +830,20 @@ def selftest() -> int:
         if not condition:
             failures.append(label)
 
-    files, env = parse_dep_info(
+    said = parse_dep_info(
         "/t/deps/liba-0123456789abcdef.rlib: src/lib.rs src/b\\ c.rs /o/gen.rs\n\n"
         "/t/deps/a-0123456789abcdef.d: src/lib.rs src/b\\ c.rs /o/gen.rs\n\n"
         "src/lib.rs:\nsrc/b\\ c.rs:\n/o/gen.rs:\nsrc/only_listed.rs:\n\n"
         "# env-dep:OUT_DIR=/o\n# env-dep:WZ_X\n# env-dep:A\\nB=1\\\\2\n# checksum:sha256=00 file_len:1 src/lib.rs\n")
     # Red when an output's line is read as inputs only, or an input line is passed over.
-    expect("a dep-info names each file read once, a space inside a path kept, and each variable read with "
-           "its value or none",
-           files == ["src/lib.rs", "src/b c.rs", "/o/gen.rs", "src/only_listed.rs"]
-           and env == {"OUT_DIR": "/o", "WZ_X": None, "A\nB": "1\\2"})
-    windows_files, _ = parse_dep_info("C:\\t\\deps\\a.d: C:\\w\\src\\lib.rs\n\nC:\\w\\src\\lib.rs:\n")
-    expect("a drive's colon is no target's end", windows_files == ["C:\\w\\src\\lib.rs"])
+    expect("a dep-info names the files it was written for, each file read once, a space inside a path kept, "
+           "and each variable read with its value or none",
+           said.outputs == ("/t/deps/liba-0123456789abcdef.rlib", "/t/deps/a-0123456789abcdef.d")
+           and said.files == ("src/lib.rs", "src/b c.rs", "/o/gen.rs", "src/only_listed.rs")
+           and said.env == {"OUT_DIR": "/o", "WZ_X": None, "A\nB": "1\\2"})
+    windows_said = parse_dep_info("C:\\t\\deps\\a.d: C:\\w\\src\\lib.rs\n\nC:\\w\\src\\lib.rs:\n")
+    expect("a drive's colon is no target's end",
+           windows_said.files == ("C:\\w\\src\\lib.rs",) and windows_said.outputs == ("C:\\t\\deps\\a.d",))
     expect("a dep-info line with no target is refused", _refused(lambda: parse_dep_info("no target here\n")))
 
     paths, names = script_declarations("cargo:rerun-if-changed=build.rs\ncargo::rerun-if-changed=../v\n"
@@ -779,21 +857,6 @@ def selftest() -> int:
                 "filenames": filenames, **more}
 
     hashed = "0123456789abcdef"
-    expect("a unit's dep-info is beside its files in deps, in a build script's own directory, and in deps "
-           "below the profile's directory for a file cargo copied up",
-           unit_dep_info(artifact("wz-a", [f"/t/x/rel/deps/libwz_a-{hashed}.rlib",
-                                          f"/t/x/rel/deps/libwz_a-{hashed}.rmeta"]))
-           == [pathlib.Path(f"/t/x/rel/deps/wz_a-{hashed}.d")]
-           and unit_dep_info(artifact("build-script-build",
-                                      [f"/t/rel/build/wz-a-{hashed}/build_script_build-{hashed}"]))
-           == [pathlib.Path(f"/t/rel/build/wz-a-{hashed}/build_script_build-{hashed}.d")]
-           and unit_dep_info(artifact("build-script-build",
-                                      [f"C:/t/rel/build/a-{hashed}/build_script_build-{hashed}.exe"]))
-           == [pathlib.Path(f"C:/t/rel/build/a-{hashed}/build_script_build-{hashed}.d")]
-           and unit_dep_info(artifact("wz_capi", ["/t/x/rel/wz_capi.dll", "/t/x/rel/wz_capi.dll.lib",
-                                                 "/t/x/rel/wz_capi.pdb"]))
-           == [pathlib.Path("/t/x/rel/deps/wz_capi.d")]
-           and unit_dep_info(artifact("other", ["/t/x/rel/deps/libwz_a.rlib"])) == [])
 
     roots = Roots.of([("checkout", "/w"), ("workspace", "/w"), ("target", "/w/target"), ("cargo-home", "/h/.cargo"),
                       ("sysroot", "/r"), ("rustc", "/rustc/abc")], ["/w/out"], windows=False)
@@ -831,14 +894,18 @@ def selftest() -> int:
         base = pathlib.Path(tmp)
 
         def lay_out(top: pathlib.Path) -> tuple[Roots, CargoRun, dict[str, str]]:
-            """A build of a workspace laid out as cargo leaves it: a member with a module, a source
-            generated in the tree and a build script that reads a vendored directory and a variable,
-            a registry package, and a member whose build script declares nothing."""
+            """A build of a workspace laid out as cargo 1.100 leaves it (each unit's files and dep-info in
+            a directory of its own, a build script's run beside its OUT_DIR), with one unit and one run
+            in the layout before it: a member with a module, a source generated in the tree and a build
+            script that reads a vendored directory and a variable, a dynamic library and a program cargo
+            copied up (one as a hard link, one as a copy), a registry package, and a member whose build
+            script declares nothing."""
             w, home, t = top / "w", top / "home" / ".cargo", top / "w" / "target"
             sources = {
                 "Cargo.toml": "[workspace]\n", "Cargo.lock": "# lock\n", "docs/notes.md": "notes\n",
                 "crates/a/Cargo.toml": "[package]\nname = \"a\"\n", "crates/a/src/lib.rs": "mod b;\n",
                 "crates/a/src/b.rs": "// b\n", "crates/a/build.rs": "// reads vendor\n",
+                "crates/a/src/dll.rs": "// the dynamic library\n", "crates/a/src/bin/tool.rs": "// the program\n",
                 "crates/a/README.md": "a\n", "vendor/v/x.h": "#define X 1\n", "vendor/v/sub/y.h": "#define Y 1\n",
                 "out/a/gen.rs": "// generated in the tree\n",
                 "crates/s/Cargo.toml": "[package]\nname = \"s\"\n", "crates/s/src/lib.rs": "// s\n",
@@ -853,35 +920,68 @@ def selftest() -> int:
             (registry / "src").mkdir(parents=True)
             (registry / "src" / "lib.rs").write_text("// r\n", encoding="utf-8")
             (registry / "Cargo.toml").write_text("[package]\nname = \"r\"\n", encoding="utf-8")
-            deps = t / "x" / "rel" / "deps"
-            deps.mkdir(parents=True)
-            a_out = t / "x" / "rel" / "build" / f"a-{hashed}" / "out"
-            a_out.mkdir(parents=True)
-            (a_out / "made.rs").write_text("// made by the script\n", encoding="utf-8")
-            (a_out.parent / "output").write_text(
+            profile = t / "x" / "rel"
+
+            def unit(directory: pathlib.Path, crate: str, made: list[str], reads: list[str],
+                     env: tuple[str, ...] = ()) -> list[str]:
+                """A unit's files and the dep-info rustc writes beside them, which names each."""
+                directory.mkdir(parents=True, exist_ok=True)
+                for name in made:
+                    (directory / name).write_bytes(str(directory / name).encode())
+                written = [str(directory / crate) + ".d", *(str(directory / name) for name in made)]
+                (directory / f"{crate}.d").write_text(
+                    "".join(f"{out}: {' '.join(reads)}\n\n" for out in written)
+                    + "".join(f"{read}:\n" for read in reads) + "\n" + "".join(f"# env-dep:{e}\n" for e in env),
+                    encoding="utf-8")
+                return [str(directory / name) for name in made]
+
+            a_run = profile / "build" / "a" / "3333333333333333"
+            (a_run / "out").mkdir(parents=True)
+            (a_run / "out" / "made.rs").write_text("// made by the script\n", encoding="utf-8")
+            (a_run / "run").mkdir()
+            (a_run / "run" / "stdout").write_text(
                 "cargo:rerun-if-changed=build.rs\ncargo:rerun-if-changed=../../vendor/v\n"
                 "cargo:rerun-if-env-changed=WZ_LIMIT_X\n", encoding="utf-8")
-            s_out = t / "x" / "rel" / "build" / f"s-{hashed}" / "out"
-            s_out.mkdir(parents=True)
-            (s_out.parent / "output").write_text("cargo:rustc-cfg=x\n", encoding="utf-8")
-            (deps / f"a-{hashed}.d").write_text(
-                f"{deps}/liba-{hashed}.rlib: crates/a/src/lib.rs crates/a/src/b.rs\n\n"
-                "crates/a/src/lib.rs:\ncrates/a/src/b.rs:\n"
-                f"{w}/crates/a/../../out/a/gen.rs:\n{a_out}/made.rs:\n\n# env-dep:OUT_DIR={a_out}\n"
-                f"# env-dep:CARGO_MANIFEST_DIR={w}/crates/a\n", encoding="utf-8")
-            (deps / f"r-{hashed}.d").write_text(f"{registry}/src/lib.rs:\n", encoding="utf-8")
-            (deps / f"s-{hashed}.d").write_text("crates/s/src/lib.rs:\n", encoding="utf-8")
+            (a_run / "run" / "root-output").write_text(str(a_run / "out"), encoding="utf-8")
+            a_lib = unit(profile / "build" / "a" / hashed / "out", f"a-{hashed}",
+                         [f"liba-{hashed}.rlib", f"liba-{hashed}.rmeta"],
+                         ["crates/a/src/lib.rs", "crates/a/src/b.rs", f"{w}/crates/a/../../out/a/gen.rs",
+                          f"{a_run}/out/made.rs"],
+                         (f"OUT_DIR={a_run}/out", f"CARGO_MANIFEST_DIR={w}/crates/a"))
+            a_script = unit(profile / "build" / "a" / "2222222222222222" / "out", "build_script_build",
+                            ["build_script_build"], ["crates/a/build.rs"])
+            dll = unit(profile / "build" / "a" / "4444444444444444" / "out", "a_dll", ["a_dll.dll"],
+                       ["crates/a/src/dll.rs"], ("WZ_DLL_NAME=a",))[0]
+            os.link(dll, profile / "a_dll.dll")
+            # An earlier build's library of the same bytes, which a match by bytes alone would take.
+            earlier = profile / "build" / "a" / "0000000000000000" / "out"
+            unit(earlier, "a_dll", ["a_dll.dll"], ["crates/a/src/dll.rs"])
+            shutil.copyfile(dll, earlier / "a_dll.dll")
+            (profile / "a_dll.pdb").write_bytes(b"symbols cargo copied up too")
+            tool = unit(profile / "build" / "a" / "5555555555555555" / "out", "tool", ["tool"],
+                        ["crates/a/src/bin/tool.rs"])[0]
+            shutil.copyfile(tool, profile / "tool")
+            # A C compiler's dependency file in a build script's OUT_DIR is no dep-info of rustc's.
+            (a_run / "out" / "x.d").write_text("x.o: x.c \\\n  x.h\n", encoding="utf-8")
+            r_lib = unit(profile / "deps", f"r-{hashed}", [f"libr-{hashed}.rlib"], [f"{registry}/src/lib.rs"])
+            s_lib = unit(profile / "build" / "s" / hashed / "out", f"s-{hashed}", [f"libs-{hashed}.rlib"],
+                         ["crates/s/src/lib.rs"])
+            s_run = profile / "build" / f"s-{hashed}"
+            (s_run / "out").mkdir(parents=True)
+            (s_run / "output").write_text("cargo:rustc-cfg=x\n", encoding="utf-8")
+            a_id, s_id = f"path+file://{w}/crates/a#a@0.1.0", f"path+file://{w}/crates/s#s@0.1.0"
+            a_manifest = f"{w}/crates/a/Cargo.toml"
             report = "\n".join(json.dumps(m) for m in (
-                artifact("a", [f"{deps}/liba-{hashed}.rlib"], package_id=f"path+file://{w}/crates/a#a@0.1.0",
-                         manifest_path=f"{w}/crates/a/Cargo.toml"),
-                artifact("r", [f"{deps}/libr-{hashed}.rlib"], package_id="registry+x#r@1.0.0",
-                         manifest_path=f"{registry}/Cargo.toml", fresh=True),
-                artifact("s", [f"{deps}/libs-{hashed}.rlib"], package_id=f"path+file://{w}/crates/s#s@0.1.0",
-                         manifest_path=f"{w}/crates/s/Cargo.toml"),
-                {"reason": "build-script-executed", "package_id": f"path+file://{w}/crates/a#a@0.1.0",
-                 "out_dir": str(a_out)},
-                {"reason": "build-script-executed", "package_id": f"path+file://{w}/crates/s#s@0.1.0",
-                 "out_dir": str(s_out)},
+                artifact("build-script-build", a_script, package_id=a_id, manifest_path=a_manifest),
+                {"reason": "build-script-executed", "package_id": a_id, "out_dir": str(a_run / "out")},
+                artifact("a", a_lib, package_id=a_id, manifest_path=a_manifest),
+                artifact("a_dll", [str(profile / "a_dll.dll"), str(profile / "a_dll.pdb")], package_id=a_id,
+                         manifest_path=a_manifest),
+                artifact("tool", [str(profile / "tool")], package_id=a_id, manifest_path=a_manifest),
+                artifact("r", r_lib, package_id="registry+x#r@1.0.0", manifest_path=f"{registry}/Cargo.toml",
+                         fresh=True),
+                artifact("s", s_lib, package_id=s_id, manifest_path=f"{w}/crates/s/Cargo.toml"),
+                {"reason": "build-script-executed", "package_id": s_id, "out_dir": str(s_run / "out")},
                 {"reason": "build-finished", "success": True}))
             run = CargoRun("cargo said this first\n" + report,
                            ("cargo", "rustc", "--config", ".cargo/config.toml", "--config", "x.y = 1",
@@ -906,6 +1006,7 @@ def selftest() -> int:
                f"product among them ({misses(measured, first, here)})",
                misses(measured, first, here) == []
                and {"checkout/crates/a/src/lib.rs", "checkout/crates/a/src/b.rs", "checkout/out/a/gen.rs",
+                    "checkout/crates/a/src/dll.rs", "checkout/crates/a/src/bin/tool.rs",
                     "checkout/crates/a/build.rs", "cargo-home/registry/src/i/r-1.0.0/src/lib.rs",
                     "checkout/crates/s/src/lib.rs", "checkout/Cargo.lock", "checkout/.cargo/config.toml",
                     "checkout/rust-toolchain.toml", "cargo-home/config.toml"} <= set(first["files"])
@@ -926,8 +1027,8 @@ def selftest() -> int:
         (w / "docs" / "notes.md").write_text("notes, changed\n", encoding="utf-8")
         (w / "docs" / "more.md").write_text("a new document\n", encoding="utf-8")
         (w / "crates" / "a" / "README.md").write_text("a, changed\n", encoding="utf-8")
-        (w / "target" / "x" / "rel" / "build" / f"a-{hashed}" / "out" / "made.rs").write_text("// again\n",
-                                                                                            encoding="utf-8")
+        (w / "target" / "x" / "rel" / "build" / "a" / "3333333333333333" / "out" / "made.rs").write_text(
+            "// again\n", encoding="utf-8")
         expect("a change of a document, of a file no crate reads and of a product leaves the digest",
                made(here, run, tools)["digest"] == first["digest"])
         expect("the tree as it is rechecks to the digest it was recorded with, nothing moved",
@@ -978,12 +1079,41 @@ def selftest() -> int:
                and elsewhere["env"] == first["env"])
         expect("a record is read in another place's tree as there", recheck(first, other_here) == (first["digest"], []))
 
+        profile = w / "target" / "x" / "rel"
+        infos = DepInfos(run.workspace_root, windows=False)
+        # Red when a file is looked for by a name or a place of cargo's layout, not by the dep-info that names it.
+        expect("a unit's dep-info is the one in its files' own directory that names them, in the layout of "
+               "cargo 1.100 and the one before it",
+               infos.of(str(profile / "build" / "a" / hashed / "out" / f"liba-{hashed}.rmeta"))
+               == str(profile / "build" / "a" / hashed / "out" / f"a-{hashed}.d")
+               and infos.of(str(profile / "deps" / f"libr-{hashed}.rlib")) == str(profile / "deps" / f"r-{hashed}.d"))
+        # Red when a file cargo copied up is looked for beside the copy alone, or a link by its bytes.
+        expect("a file cargo copied up is found by the dep-info naming the file it copies, a hard link or the "
+               "same bytes, and a file no dep-info names, or one of other bytes, by none",
+               infos.of(str(profile / "a_dll.dll"))
+               == str(profile / "build" / "a" / "4444444444444444" / "out" / "a_dll.d")
+               and infos.of(str(profile / "tool"))
+               == str(profile / "build" / "a" / "5555555555555555" / "out" / "tool.d")
+               and infos.of(str(profile / "a_dll.pdb")) is None and infos.of(str(profile / "absent")) is None)
+        expect("a C compiler's dependency file in an OUT_DIR is passed over, not refused",
+               infos.info(str(profile / "build" / "a" / "3333333333333333" / "out" / "x.d")) is None)
+        expect("what a copied-up library and program read is the build's, a variable among it",
+               {f"{w}/crates/a/src/dll.rs", f"{w}/crates/a/src/bin/tool.rs"} <= measured.files
+               and measured.env.get("WZ_DLL_NAME") == "a")
+
         gone = CargoRun(run.report.replace(f"liba-{hashed}", "liba-fedcba9876543210"), run.command, run.cwd,
                         run.env, run.workspace_root)
         unknown = dep_info_reads(gone, windows=False)
-        expect("a unit whose dep-info is not where cargo keeps it is a finding, and its record is refused",
-               len(unknown.findings) == 1 and "dep-info" in unknown.findings[0]
+        expect("a unit no dep-info names a file of is a finding, and its record is refused",
+               len(unknown.findings) == 1 and "no dep-info" in unknown.findings[0]
                and _refused(lambda: record(unknown, here, tools)))
+        silent = CargoRun(run.report + "\n" + json.dumps({"reason": "build-script-executed", "package_id":
+                                                          f"path+file://{w}/crates/s#s@0.1.0",
+                                                          "out_dir": str(profile / "nowhere" / "out")}),
+                          run.command, run.cwd, run.env, run.workspace_root)
+        quiet = dep_info_reads(silent, windows=False)
+        expect("a build script whose run left nothing it printed in either layout's place is a finding",
+               len(quiet.findings) == 1 and "left no output" in quiet.findings[0])
         expect("a record whose digest is not of its inputs, or of another format, is refused",
                _refused(lambda: recheck({**first, "digest": DIGEST_PREFIX + "0" * 64}, here))
                and _refused(lambda: recheck({**first, "format_version": 0}, here)))
@@ -997,7 +1127,7 @@ def selftest() -> int:
                 (w / "written.txt").write_text("written\n", encoding="utf-8")
                 os.listdir(w / "vendor" / "v")
                 os.listdir(w / "crates")
-                (w / "target" / "x" / "rel" / "deps" / f"a-{hashed}.d").read_text(encoding="utf-8")
+                (w / "target" / "x" / "rel" / "deps" / f"r-{hashed}.d").read_text(encoding="utf-8")
                 (w / ".git" / "HEAD").read_text(encoding="utf-8")
             (w / "Cargo.lock").read_text(encoding="utf-8")
             logged = log.reads(here)
