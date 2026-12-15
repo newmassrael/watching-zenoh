@@ -96,26 +96,29 @@ impl Default for MulticastLoopback {
     }
 }
 
-/// `reliable-gap-reconnect`: What a node does when a frame on the reliable channel arrives
-/// with a sequence number that jumped forward, which means frames were lost on the way.
-/// `off` accepts the jump, which is upstream's behaviour. `until-declarations-synced`
-/// treats the jump as a lost link only while the peer has not yet sent the end of its
-/// initial declarations, so a session whose declaration sync was cut short is reopened and
-/// the sync is redone, and a jump after that is accepted. `always` treats every forward
-/// jump on the reliable channel as a lost link. The frame that showed the jump is dropped,
-/// and the supervisor of a reconnecting session opens the session again and redoes the
-/// declaration sync. A frame that does not advance the number is dropped as before, and the
-/// best-effort channels are not affected. Only the tokio engine reconnects, so another
-/// engine ends the link and leaves it to the application. The tokio and cooperative engines
-/// report the end of the peer's declarations; for any other engine
-/// `until-declarations-synced` is `always`. The end is awaited on a link this node accepted
-/// and on one it dialled to a peer; a link it dialled to a router or a client is settled
-/// from its start, and no jump on it ends it. `until-declarations-synced-when-begun` is
-/// `until-declarations-synced` on a link this node dialled; on a link it accepted, a peer
-/// that lets DECLARATION_SYNC_RX_NO_PROGRESS_MS pass without sending any declaration of its
-/// initial interest is taken to have none to send, which settles the sync, while a peer
-/// that began them is held to their end as under `until-declarations-synced`. With that
-/// limit at 0 nothing settles an accepted link early.
+/// `reliable-gap-reconnect`: What a node does when a frame on the reliable channel of a
+/// unicast link, one it dialled to a peer or one a listener accepted, arrives with a
+/// sequence number that jumped forward, which means frames were lost on the way. `off`
+/// accepts the jump, which is upstream's behaviour. `until-declarations-synced` treats the
+/// jump as a lost link only while the peer has not yet sent the end of its initial
+/// declarations, so a session whose declaration sync was cut short is reopened and the sync
+/// is redone, and a jump after that is accepted. `always` treats every forward jump on the
+/// reliable channel as a lost link. The frame that showed the jump is dropped, and the
+/// supervisor of a reconnecting session opens the session again and redoes the declaration
+/// sync. A frame that does not advance the number is dropped as before, and the best-effort
+/// channels are not affected. Only the tokio engine reconnects, so another engine ends the
+/// link and leaves it to the application. The tokio and cooperative engines report the end
+/// of the peer's declarations; for any other engine `until-declarations-synced` is
+/// `always`. The end is awaited on a link this node accepted and on one it dialled to a
+/// peer; a link it dialled to a router or a client is settled from its start, and no jump
+/// on it ends it. `until-declarations-synced-when-begun` is `until-declarations-synced` on
+/// a link this node dialled; on a link it accepted, a peer that lets
+/// DECLARATION_SYNC_RX_NO_PROGRESS_MS pass without sending any declaration of its initial
+/// interest is taken to have none to send, which settles the sync, while a peer that began
+/// them is held to their end as under `until-declarations-synced`. With that limit at 0
+/// nothing settles an accepted link early. A multicast group has no link to reopen: under
+/// every value a member whose reliable channel jumps is kept, the gap is skipped to the new
+/// number and the member's later samples are delivered.
 /// Upstream: Accepts a forward jump of the reliable channel's sequence number without a
 /// word: the frames in between are lost, the session stays open and nothing is repaired, so
 /// a peer's declaration lost that way is never noticed.

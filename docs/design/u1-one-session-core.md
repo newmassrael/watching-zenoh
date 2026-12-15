@@ -1940,8 +1940,7 @@ reasoning, so (1) was taken back and the held parts are the confined value's las
 | `ask_liveliness_subscriber` | `engine.rs` | session: app; calls: announce | `Declarations` |
 | `members_went` | `engine.rs` | session: faces, watchers | wz-session-core `FaceTable::peers_went` |
 | `upkeep_group` | `engine.rs` | engine: groups, retired_groups, lose_link; session: faces; calls: members_went, rejoin_group_at, join_group, hold_group_room | `Groups` |
-| `ask_filters_of` | `engine.rs` | engine: policy; session: app | `Groups` |
-| `ask_group` | `engine.rs` | engine: groups; session: faces, take_entity_id; calls: ask_liveliness_of, ask_filters_of | `Groups` |
+| `ask_group` | `engine.rs` | engine: groups; session: faces, take_entity_id; calls: ask_liveliness_of | `Groups` |
 | `ask_liveliness_of` | `engine.rs` | session: app | `Groups` |
 | `rejoin_group_at` | `engine.rs` | engine: groups; session: faces | `Groups` |
 | `listen_again` | `engine.rs` | engine: transport; calls: port_refused_at | `LinkPlan` |

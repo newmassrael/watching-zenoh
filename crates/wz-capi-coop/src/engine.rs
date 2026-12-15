@@ -11581,27 +11581,10 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     where
         C: Clone;
 
-    /// Ask `group`, through `push`, for the declarations each write filter of the session's
-    /// entities asks for, in the group's own words (`GroupFace::tell`): by the id the filter
-    /// spent, as its declaration asked the groups, with the key as the group is told it. None
-    /// under `write-filter-scope = off`, which asks no group, as a filter's declaration asks none
-    /// then. Asked again of a group once a member let go of for a gap arrived again: that member
-    /// declares nothing to a node it holds no change of, and its declarations were retracted
-    /// here when it was let go of.
-    #[cfg(feature = "group")]
-    fn ask_filters_of(
-        &self,
-        group: &GroupFace<SinkOf<L>, C, GroupOf<L>, Abi>,
-        push: &dyn group::GroupPush,
-    ) where
-        C: Clone;
-
     /// What the group at place `at` owes its members, asked through `push`, the group's send part
     /// as the read's hold of the group's row's send place reaches it, with the session taken after
     /// that place (`Session::group_last`): its members' keyexprs once the join's first JOIN has
-    /// left, and, for a join again, the tokens of each of the session's liveliness subscribers. A
-    /// member let go of for a gap that arrived again (`GroupFace::renew_asks`) owes the group all
-    /// of these again and the asks of the session's write filters ([`Self::ask_filters_of`]).
+    /// left, and, for a join again, the tokens of each of the session's liveliness subscribers.
     #[cfg(feature = "group")]
     fn ask_group(&mut self, at: usize, push: &dyn group::GroupPush)
     where
@@ -11982,38 +11965,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
     }
 
     #[cfg(feature = "group")]
-    fn ask_filters_of(
-        &self,
-        group: &GroupFace<SinkOf<L>, C, GroupOf<L>, Abi>,
-        push: &dyn group::GroupPush,
-    ) where
-        C: Clone,
-    {
-        if self.engine.policy.write_filter_scope() == WriteFilterScope::Off {
-            return;
-        }
-        let tables = tables(&self.app);
-        for (_, row) in tables.kept_write_filter_rows() {
-            if let Some(id) = row.group_ask_id() {
-                let wire = group::wire_key_of(tables.filter_wire_of(row));
-                let ask = group::FilterAsk {
-                    id: u64::from(id),
-                    plane: row.plane(),
-                    keyexpr: row.key(),
-                    names: wire.names_in(row.key()),
-                };
-                group.tell(
-                    push,
-                    &Delta::Filter {
-                        links: None,
-                        groups: Some(ask),
-                    },
-                );
-            }
-        }
-    }
-
-    #[cfg(feature = "group")]
     fn ask_group(&mut self, at: usize, push: &dyn group::GroupPush)
     where
         C: Clone,
@@ -12021,21 +11972,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         let Some(group) = group_at(&self.faces, &self.engine.groups, at) else {
             return;
         };
-        let again = group.renew_asks();
         if group.owes_keyexpr_ask() {
             if let Some(interest_id) = tables_mut(&mut self.app).take_entity_id() {
                 group.ask_keyexprs(push, u64::from(interest_id));
             }
         }
         #[cfg(feature = "liveliness")]
-        {
-            let owed = group.take_liveliness_ask();
-            if owed || again {
-                self.ask_liveliness_of(group, push);
-            }
-        }
-        if again {
-            self.ask_filters_of(group, push);
+        if group.take_liveliness_ask() {
+            self.ask_liveliness_of(group, push);
         }
     }
 

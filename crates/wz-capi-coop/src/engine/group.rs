@@ -80,7 +80,7 @@ use wz_session_core::qos::Priority;
 #[cfg(feature = "queryable")]
 use wz_session_core::response_sink::ResponseSink;
 use wz_session_core::sample::SampleKind;
-use wz_session_core::session_tables::{Plane, Retracting, WireForm};
+use wz_session_core::session_tables::{Plane, Retracting};
 use wz_session_core::table_growth::TableGrowth;
 use wz_session_core::transport_tx::OutboundMessage;
 use wz_session_core::tx_deadline::PushOutcome;
@@ -729,9 +729,6 @@ pub(super) struct RowCells {
     /// The word of the group's row the session holds its due in, as the read slot that steps it
     /// lends it to the join it seats (`GroupPump::lend_to_face`); `None` before the seat.
     row_due: Cell<Option<RowDue>>,
-    /// Whether a member let go for a gap arrived again, which owes the group the asks a join of
-    /// it makes ([`GroupFace::renew_asks`]).
-    asks_again: Cell<bool>,
     /// The member the datagram being read came from, as the read names it ahead of each datagram's
     /// records (`IterationEvent::MulticastSource`): what a get addressed to one node, asked of the
     /// group, takes the replies and the Final of that member alone by ([`GroupNotes::sender`]).
@@ -769,15 +766,14 @@ pub(super) struct RowCells {
 }
 
 impl RowCells {
-    /// The cells of a group joined now: no input marked, no stop, no end, no due lent, no asks
-    /// owed again, no JOIN asked, nothing received.
+    /// The cells of a group joined now: no input marked, no stop, no end, no due lent, no JOIN
+    /// asked, nothing received.
     fn new() -> Self {
         Self {
             took: Cell::new(false),
             stop: Cell::new(false),
             ended: Cell::new(None),
             row_due: Cell::new(None),
-            asks_again: Cell::new(false),
             #[cfg(wz_group_senders)]
             sender: Cell::new(None),
             join_asked: AtomicBool::new(false),
@@ -800,7 +796,6 @@ impl RowCells {
         self.stop.set(false);
         self.ended.set(None);
         self.row_due.set(None);
-        self.asks_again.set(false);
         *self.join_asked.get_mut() = false;
         #[cfg(wz_tx_coalesce)]
         {
@@ -882,22 +877,15 @@ impl RowCells {
         &self.meter
     }
 
-    /// Note `event` against the join's members, before it is handed out: the return of a member
-    /// let go for a gap on its reliable channel, which the member table tells, owes the group the
-    /// asks a join makes. A member let go of for a gap held declarations this node then retracted, and
-    /// zenoh-pico asks nothing of a member that arrives, so nothing else tells it what that
-    /// member declared. A member that left another way is owed nothing: its arrival is a JOIN
-    /// as any first one, which the member answers by declaring as it does to every new peer. Where
-    /// a get may take one member's answers alone, the member each datagram came from is kept.
+    /// Note `event` against the join's members, before it is handed out: where a get may take one
+    /// member's answers alone, the member each datagram came from is kept.
     fn note_members(&self, event: &IterationEvent<'_, '_>) {
-        match event {
-            IterationEvent::MulticastPeerArrived(arrived) if arrived.after_gap => {
-                self.asks_again.set(true);
-            }
-            #[cfg(wz_group_senders)]
-            IterationEvent::MulticastSource(member) => self.sender.set(Some(*member)),
-            _ => {}
+        #[cfg(wz_group_senders)]
+        if let IterationEvent::MulticastSource(member) = event {
+            self.sender.set(Some(*member));
         }
+        #[cfg(not(wz_group_senders))]
+        let _ = event;
     }
 }
 
@@ -2422,34 +2410,14 @@ impl<
     }
 
     /// Whether the join owes the group an ask the read's turn makes through the row's send place:
-    /// its members' keyexprs once its first JOIN has left, the tokens of the session's liveliness
-    /// subscribers, or both again for a member let go of for a gap that arrived again
-    /// ([`Self::renew_asks`]). Read under the session's lock, owing nothing it reads.
+    /// its members' keyexprs once its first JOIN has left, or the tokens of the session's
+    /// liveliness subscribers. Read under the session's lock, owing nothing it reads.
     pub(super) fn owes_asks(&self) -> bool {
-        if self.cells().asks_again.get() {
-            return true;
-        }
         #[cfg(feature = "liveliness")]
         if self.liveliness_ask_owed.get() {
             return true;
         }
         self.keyexpr_ask_owed.get() && self.counts().announced() && !self.has_ended()
-    }
-
-    /// Whether a member let go of for a gap on its reliable channel arrived again since this was
-    /// last asked (`RowCells::note_members`), which owes the group again what a join of it asks:
-    /// its members' keyexprs, owed again here where the group is told keyexprs, and what the
-    /// caller asks once this answers `true`, the tokens of the session's liveliness subscribers
-    /// and the declarations its write filters ask for. Asked ahead of the asks, by the read's
-    /// turn (`Groups::ask_group`).
-    pub(super) fn renew_asks(&self) -> bool {
-        if !self.cells().asks_again.replace(false) {
-            return false;
-        }
-        if self.declarations.declares_keyexprs() {
-            self.keyexpr_ask_owed.set(true);
-        }
-        true
     }
 
     /// Ask the group for its members' keyexprs, the ones held now, by `interest_id`, as
@@ -4693,17 +4661,6 @@ fn tell_group(told: GroupDeclarations, push: &dyn GroupPush, change: &Delta<'_>)
 /// ([`Delta::Filter`]).
 pub(super) type FilterAsk<'a> = wz_session_control::FilterAsk<&'a str>;
 
-/// The ABI's form of a key the session's tables name `form` on the wire, for a group asked again
-/// for the declarations on a write filter's key (`Groups::ask_filters_of`): the declaration's id
-/// and the rest of the key by its length, read against the key handed beside it
-/// ([`WireKey::names_in`]), so the tables stay the one place the form lies and nothing of the key
-/// is copied.
-// Out of line: each entity a group is told of inlined the cut of its key's tail.
-#[inline(never)]
-pub(super) fn wire_key_of(form: WireForm<'_>) -> WireKey {
-    WireKey::aliased_tail(form.mapping, form.suffix.len())
-}
-
 pub(super) use wz_session_control::Asked;
 
 /// Whether a group whose declarations are `told` was asked what `asked` names
@@ -4785,23 +4742,12 @@ pub(super) fn awaited_alone(
 }
 
 #[cfg(test)]
-mod gap_asks_tests {
+mod row_cells_tests {
     use super::*;
-    use wz_session_core::multicast_peer_arrived::MulticastPeerArrived;
-    use wz_session_core::multicast_peer_lost::MulticastPeerId;
-
-    fn arrived(after_gap: bool) -> MulticastPeerArrived {
-        MulticastPeerArrived {
-            peer: MulticastPeerId::from_wire(&[1, 0x5a]),
-            whatami: wz_session_core::WhatAmI::Peer,
-            locator: SocketAddr::from(([10, 0, 0, 1], 7447)),
-            after_gap,
-        }
-    }
 
     /// A join renews the row's cells where they lie as a join not begun: an input marked, a stop,
-    /// an end, a JOIN asked, an arrival again owed its asks and a frame owed the next step, each
-    /// left by the join before, read as none. The CONTROL is each read before the renewal. Turned
+    /// an end, a JOIN asked and a frame owed the next step, each left by the join before, read as
+    /// none. The CONTROL is each read before the renewal. Turned
     /// red by a renewal that leaves one of them (`RowCells::renew`).
     #[test]
     fn a_join_renews_the_rows_cells_as_a_join_not_begun() {
@@ -4810,17 +4756,16 @@ mod gap_asks_tests {
         row.stop.set(true);
         row.write_end(MulticastOutcome::Stopped);
         row.ask_join();
-        row.asks_again.set(true);
         #[cfg(wz_tx_coalesce)]
         assert!(row.owe_drive() && row.owes_drive(), "CONTROL: a frame owed");
         assert!(
-            row.took.get() && row.stop.get() && row.end_written() && row.asks_again.get(),
+            row.took.get() && row.stop.get() && row.end_written(),
             "CONTROL: the join before left its marks"
         );
         row.renew();
         #[cfg(wz_tx_coalesce)]
         assert!(!row.owes_drive(), "no frame owed");
-        assert!(!row.took.get() && !row.stop.get() && !row.asks_again.get());
+        assert!(!row.took.get() && !row.stop.get());
         assert!(!row.end_written(), "no end");
         assert!(!row.take_join_ask(), "no JOIN asked");
     }
@@ -4840,18 +4785,6 @@ mod gap_asks_tests {
         row.drove();
         assert!(!row.owes_drive(), "the step sent it");
         assert!(row.owe_drive(), "the next frame asks again");
-    }
-
-    /// The return of a member let go of for a gap, as the member table tells it, owes the group
-    /// the asks a join makes; any other arrival owes none. Turned red by an arrival read without
-    /// `MulticastPeerArrived::after_gap` (`RowCells::note_members`).
-    #[test]
-    fn only_an_arrival_after_a_gap_owes_the_asks_again() {
-        let cells = RowCells::new();
-        cells.note_members(&IterationEvent::MulticastPeerArrived(arrived(false)));
-        assert!(!cells.asks_again.get(), "a first arrival owes no asks");
-        cells.note_members(&IterationEvent::MulticastPeerArrived(arrived(true)));
-        assert!(cells.asks_again.get(), "a return after a gap owes them");
     }
 }
 
