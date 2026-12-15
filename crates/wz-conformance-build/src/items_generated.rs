@@ -925,8 +925,8 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "handshake-cookie",
         "WZ_POLICY_HANDSHAKE_COOKIE",
-        &["stateless", "fixed"],
-        "fixed",
+        &["stateless", "fixed", "unchecked"],
+        "unchecked",
     ),
     (
         "key-wire-form",

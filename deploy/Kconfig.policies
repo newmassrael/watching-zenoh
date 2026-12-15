@@ -1602,7 +1602,7 @@ config WZ_POLICY_HANDSHAKE_STRAY_MESSAGE_ALLOWS_IGNORE_AND_REPLAY
 
 choice WZ_POLICY_HANDSHAKE_COOKIE
 	prompt "handshake-cookie"
-	default WZ_POLICY_HANDSHAKE_COOKIE_FIXED
+	default WZ_POLICY_HANDSHAKE_COOKIE_UNCHECKED
 	help
 	  What cookie a node puts in the InitAck of a link it accepts, and what it takes
 	  back. `stateless` is zenoh's: the cookie carries what the acceptor
@@ -1611,12 +1611,15 @@ choice WZ_POLICY_HANDSHAKE_COOKIE
 	  session's configured cookie (the session parameters' cookie, empty unless the
 	  configuration states one), admits an OpenSyn only when its cookie is exactly
 	  that value (an empty cookie for an empty value), and holds what it negotiated
-	  on its own side until the OpenSyn, so a peer that echoes no cookie can open. A
-	  held accept is one handshake in flight, so it is bounded by the bound on
-	  accepts in their handshake and is let go when the OpenAck goes out or the
-	  accept times out. Under `fixed` the cookie binds nothing to the handshake: a
-	  peer that knows the value can open, as one that echoes the cookie can under
-	  `stateless`.
+	  on its own side until the OpenSyn, so a peer that echoes no cookie can open.
+	  `unchecked` is zenoh-pico's: it sends and holds as `fixed` does and admits the
+	  OpenSyn of the accept it holds whatever cookie that OpenSyn carries. A held
+	  accept is one handshake in flight, so it is bounded by the bound on accepts in
+	  their handshake and is let go when the OpenAck goes out or the accept times
+	  out; under either held value an OpenSyn with no accept held opens nothing.
+	  Under `fixed` the cookie binds nothing to the handshake: a peer that knows the
+	  value can open, as one that echoes the cookie can under `stateless`, and under
+	  `unchecked` any peer whose InitSyn was answered can.
 	  Upstream: Puts what an acceptor negotiated into its InitAck cookie, sealed and
 	  bound to the handshake, keeps nothing of the accept until the OpenSyn, and
 	  admits an OpenSyn only when it echoes that cookie.
@@ -1626,6 +1629,9 @@ config WZ_POLICY_HANDSHAKE_COOKIE_STATELESS
 
 config WZ_POLICY_HANDSHAKE_COOKIE_FIXED
 	bool "fixed"
+
+config WZ_POLICY_HANDSHAKE_COOKIE_UNCHECKED
+	bool "unchecked"
 
 endchoice
 
@@ -1642,6 +1648,14 @@ config WZ_POLICY_HANDSHAKE_COOKIE_ALLOWS_FIXED
 	default y
 	help
 	  Whether `fixed` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_HANDSHAKE_COOKIE_ALLOWS_UNCHECKED
+	bool "handshake-cookie allows unchecked" if !WZ_POLICY_HANDSHAKE_COOKIE_UNCHECKED
+	default y
+	help
+	  Whether `unchecked` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 

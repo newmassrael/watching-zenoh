@@ -23,6 +23,7 @@ mod coop_storage_pico_put_then_get;
 mod droppable_twice_and_diff;
 mod group_leave_twice_and_diff;
 mod hal_timer_routing;
+mod handshake_cookie_twice_and_diff;
 mod initial_push_remote_twice_and_diff;
 mod ip_protocol_opinion_split;
 mod join_sn_resolution_zenohd_differential;

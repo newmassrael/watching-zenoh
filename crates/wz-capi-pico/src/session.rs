@@ -468,8 +468,11 @@ const _: () = assert!(
 const _: () = assert!(
     HandshakeCookie::STATED
         || HandshakeCookie::own_allowance_stated(STANDS_IN_FOR)
-        || matches!(opening_policy().handshake_cookie(), HandshakeCookie::Fixed),
-    "a session of the pico ABI opens at zenoh-pico's own handshake-cookie, `fixed`"
+        || matches!(
+            opening_policy().handshake_cookie(),
+            HandshakeCookie::Unchecked
+        ),
+    "a session of the pico ABI opens at zenoh-pico's own handshake-cookie, `unchecked`"
 );
 const _: () = assert!(
     AggregateFilterMatch::STATED

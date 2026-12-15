@@ -728,7 +728,7 @@ fn a_pair_of_pumps_costs_the_heap_nothing_as_tasks_of_a_static_runtime() {
         }
     });
     // An acceptor that mints a stateless cookie builds it on the heap profile's heap; one that
-    // answers with its configured cookie (`handshake-cookie = fixed`, zenoh-pico's own) mints
+    // answers with its configured cookie (a held `handshake-cookie`, zenoh-pico's own) mints
     // none, and its handshake then costs the heap nothing on either profile.
     let what = "handshake, InitSyn to OpenAck, by executor passes";
     if acceptor_actions.fixed_cookie() {

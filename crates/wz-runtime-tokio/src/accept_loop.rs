@@ -7427,8 +7427,9 @@ mod tests {
         assert_eq!(summary.accepted, 3);
     }
 
-    /// `handshake-cookie = fixed` holds what each accept negotiated on the node's side, so a
-    /// flood of InitSyns that never send an OpenSyn is what that holding must not outgrow: each is
+    /// `handshake-cookie = fixed`, as `unchecked` does, holds what each accept negotiated on the
+    /// node's side, so a flood of InitSyns that never send an OpenSyn is what that holding must
+    /// not outgrow: each is
     /// an accept in its handshake, and the pending bound refuses the one past it as it refuses a
     /// silent link. The held ones are answered (their InitAck is read), the refused one is closed.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

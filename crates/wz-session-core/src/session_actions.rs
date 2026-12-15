@@ -579,9 +579,9 @@ impl<R: SessionRuntime> core::future::Future for OutOfBandSignalled<'_, R> {
 ))]
 const HANDSHAKE_LANE: Priority = Priority::Control;
 
-/// What the cookie-nonce slot holds under `handshake-cookie = fixed` between the InitAck and the
-/// OpenSyn admitted after it: no nonce is minted there, and the slot says that an accept is
-/// pending, so the configured cookie admits one OpenSyn per InitAck and none after the
+/// What the cookie-nonce slot holds under a held `handshake-cookie` (`fixed` or `unchecked`)
+/// between the InitAck and the OpenSyn admitted after it: no nonce is minted there, and the slot
+/// says that an accept is pending, so one OpenSyn is admitted per InitAck and none after the
 /// establishment (the admission spends the slot as it spends a nonce).
 #[cfg(feature = "session-unicast-accept")]
 const FIXED_COOKIE_PENDING: u64 = 0;
@@ -9907,7 +9907,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         )
     ))]
     pub(crate) fn admit_open_syn(&self, lease: u64, initial_sn: u64) {
-        // Under `handshake-cookie = fixed` the acceptor held what it negotiated and the
+        // Under a held `handshake-cookie` the acceptor held what it negotiated and the
         // cookie carries nothing to restore, as in a build without the stateless acceptor
         // (`accept-cookie`), which holds every accept.
         #[cfg(feature = "accept-cookie")]
@@ -20643,10 +20643,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
             // final HERE, which is what makes this the right site and not an
             // earlier one: each capability above is staged from the
             // post-InitSyn merge, and the comments on those lines say so.
-            // `handshake-cookie = fixed`: no cookie is minted. The InitAck carries the session's
-            // configured cookie (the `None` below falls back to it), nothing carried is released
-            // after the send, and the nonce slot marks the accept as pending until an OpenSyn
-            // is admitted, so the same value cannot admit a second OpenSyn after it.
+            // A held `handshake-cookie` (`fixed` or `unchecked`): no cookie is minted. The
+            // InitAck carries the session's configured cookie (the `None` below falls back to
+            // it), nothing carried is released after the send, and the nonce slot marks the
+            // accept as pending until an OpenSyn is admitted, so no second OpenSyn is admitted
+            // after it.
             //
             // The minting half is the stateless acceptor's (`accept-cookie`); a build without it
             // holds every accept, below, as `fixed` does.
@@ -20745,7 +20746,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
                 a.release_multilink_accept_state();
             }
             // Without the stateless acceptor (`accept-cookie`, off in the zenoh-pico preset)
-            // every accept is held as under `handshake-cookie = fixed`, whatever the policy states
+            // every accept is held, `handshake-cookie = stateless` as `fixed`
             // (`SessionLinkActions::fixed_cookie`): nothing is drawn and nothing minted, the
             // InitAck carries the session's configured cookie, empty unless the configuration
             // states one, as zenoh-pico's acceptor answers with an empty cookie
@@ -21008,26 +21009,34 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// Whether this session answers an InitSyn with its configured cookie and holds what it
-    /// negotiated itself (`handshake-cookie = fixed`), from the snapshot it was handed. Always,
-    /// whatever the snapshot states, in a build without the stateless acceptor (`accept-cookie`,
-    /// off in the zenoh-pico preset), which mints and reads no cookie.
+    /// negotiated itself (`handshake-cookie = fixed` or `unchecked`), from the snapshot it was
+    /// handed. Always, whatever the snapshot states, in a build without the stateless acceptor
+    /// (`accept-cookie`, off in the zenoh-pico preset), which mints and reads no cookie.
     pub fn fixed_cookie(&self) -> bool {
         !cfg!(feature = "accept-cookie")
-            || matches!(
+            || !matches!(
                 self.params.policy.handshake_cookie(),
-                crate::policy::HandshakeCookie::Fixed
+                crate::policy::HandshakeCookie::Stateless
             )
     }
 
-    /// `cookie_valid` under `handshake-cookie = fixed`: an accept is pending (its InitAck went
-    /// out and no OpenSyn has been admitted since), and the OpenSyn's cookie is exactly the
-    /// configured one, an absent cookie reading as an empty one. Nothing is decoded: the
-    /// acceptor holds the state the cookie would have carried.
+    /// `cookie_valid` of a held accept: an accept is pending (its InitAck went out and no
+    /// OpenSyn has been admitted since), and under `handshake-cookie = fixed` the OpenSyn's
+    /// cookie is exactly the configured one, an absent cookie reading as an empty one. Under
+    /// `unchecked` the pending accept is enough, as zenoh-pico's acceptor reads no cookie off
+    /// its OpenSyn. Nothing is decoded: the acceptor holds the state the cookie would have
+    /// carried.
     #[cfg(feature = "session-unicast-accept")]
     fn fixed_cookie_echoed(&self) -> bool {
         let pending = self.fact_cookie_nonce(|slot| *slot == Some(FIXED_COOKIE_PENDING));
         if !pending {
             return false;
+        }
+        if matches!(
+            self.params.policy.handshake_cookie(),
+            crate::policy::HandshakeCookie::Unchecked
+        ) {
+            return true;
         }
         let configured: &[u8] = &self.params.cookie;
         self.fact_inbound_opensyn_cookie(|echoed| echoed.as_deref().unwrap_or(&[]) == configured)

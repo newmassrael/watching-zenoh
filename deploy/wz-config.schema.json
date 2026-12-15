@@ -497,9 +497,10 @@
               "description": "What cookie a node puts in the InitAck of a link it accepts, and what it takes back.",
               "enum": [
                 "stateless",
-                "fixed"
+                "fixed",
+                "unchecked"
               ],
-              "default": "fixed",
+              "default": "unchecked",
               "x-zext-scope": "link",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",

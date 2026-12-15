@@ -557,6 +557,29 @@ fn bundle_with_open_initial_sn(
     Some((actions, link))
 }
 
+/// [`bundle`] whose session states `value` for the cookie its acceptor sends and admits
+/// (`handshake-cookie`); `None` where the build's domain leaves it out.
+#[cfg(all(
+    feature = "codec-init-body",
+    feature = "codec-open-body",
+    feature = "session-unicast-accept"
+))]
+fn bundle_with_handshake_cookie(
+    value: crate::policy::HandshakeCookie,
+) -> Option<(
+    Arc<SessionLinkActions<PlainRuntime, StillClock>>,
+    Arc<CountingLink>,
+)> {
+    let link = Arc::new(CountingLink::default());
+    let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+    let mut params = params();
+    params.policy.select_handshake_cookie(value).ok()?;
+    let actions =
+        SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
+            .expect("the heap has room");
+    Some((actions, link))
+}
+
 /// [`bundle`] whose session states `value` for the lease it holds its peer for (`link-lease`);
 /// `None` where the build's domain leaves it out.
 #[cfg(feature = "codec-open-body")]
@@ -3732,8 +3755,8 @@ fn the_heap_paths_opening_handshake_reaches_the_link() {
 /// What an acceptor holds between its InitAck and the OpenSyn, by its build. With the stateless
 /// acceptor (`accept-cookie`) under the policy's `stateless`, the InitAck mints a cookie under a
 /// nonce drawn for the handshake: the test's source is dry, so none is drawn and no OpenSyn is
-/// admitted. Without it, as the zenoh-pico preset builds the session core, every accept is held as
-/// under `handshake-cookie = fixed` whatever the policy states: nothing is drawn, the accept is
+/// admitted. Without it, as the zenoh-pico preset builds the session core, every accept is held, as
+/// under `handshake-cookie = fixed` or `unchecked`: nothing is drawn, the accept is
 /// marked pending, and the OpenSyn that echoes the session's configured cookie (empty here) is
 /// admitted, as zenoh-pico's acceptor answers with an empty cookie. Turned red by a
 /// `fixed_cookie` that reads the policy alone in a build without the stateless acceptor, or by a
@@ -3749,9 +3772,9 @@ fn an_acceptor_without_the_stateless_cookie_holds_its_accept() {
     use wz_codecs::wire_const::{FLAG_T_INIT_S, PROTOCOL_VERSION, T_MID_INIT, T_MID_OPEN};
 
     let held = !cfg!(feature = "accept-cookie")
-        || matches!(
+        || !matches!(
             params().policy.handshake_cookie(),
-            crate::policy::HandshakeCookie::Fixed
+            crate::policy::HandshakeCookie::Stateless
         );
     let (actions, _link) = bundle();
     let mut binding = super::SessionActionsBinding::<PlainRuntime, StillClock>::new(
@@ -3797,14 +3820,18 @@ fn an_acceptor_without_the_stateless_cookie_holds_its_accept() {
     );
 }
 
-/// The refusal beside the admission above: an OpenSyn whose cookie is not the one the InitAck
-/// carried opens nothing. Without the stateless acceptor (`accept-cookie`, off in the zenoh-pico
-/// preset) the accept is held and marked pending, and the OpenSyn's cookie is compared with the
-/// session's configured one (empty here), so one byte the acceptor never sent is refused while the
-/// mark stands. With it under the policy's `stateless`, the dry source drew no nonce and nothing
-/// was minted, so that OpenSyn is refused too. Its name extends the test above so that the
-/// non-default legs' filter of the held build runs both. Turned red by a held accept that admits
-/// any OpenSyn while it is pending (`fixed_cookie_echoed` reading the mark alone).
+/// The refusal beside the admission above, by the policy's value: an OpenSyn whose cookie is not
+/// the one the InitAck carried opens nothing under `fixed` and `stateless`, and opens the
+/// accept under `unchecked`, as zenoh-pico's acceptor reads no cookie off its OpenSyn. Without
+/// the stateless acceptor (`accept-cookie`, off in the zenoh-pico preset) every accept is held and
+/// marked pending, `stateless` as `fixed`, and under `fixed` the OpenSyn's cookie is compared
+/// with the session's configured one (empty here), so one byte the acceptor never sent is refused
+/// while the mark stands. With it under `stateless`, the dry source drew no nonce and nothing was
+/// minted, so that OpenSyn is refused too. Under every value an OpenSyn before any InitAck opens
+/// nothing. Its name extends the test above so that the non-default legs' filter of the held build
+/// runs both. Turned red by a `fixed` accept that admits any OpenSyn while it is pending, an
+/// `unchecked` one that compares the cookie (`fixed_cookie_echoed`), or one that admits with no
+/// accept pending.
 #[cfg(all(
     feature = "codec-init-body",
     feature = "codec-open-body",
@@ -3812,51 +3839,68 @@ fn an_acceptor_without_the_stateless_cookie_holds_its_accept() {
 ))]
 #[test]
 fn an_acceptor_without_the_stateless_cookie_holds_its_accept_from_another_cookie() {
+    use crate::policy::HandshakeCookie;
     use crate::session_fsm_unicast::SessionFsmUnicastActions;
     use wz_codecs::wire_const::{FLAG_T_INIT_S, PROTOCOL_VERSION, T_MID_INIT, T_MID_OPEN};
 
-    let held = !cfg!(feature = "accept-cookie")
-        || matches!(
-            params().policy.handshake_cookie(),
-            crate::policy::HandshakeCookie::Fixed
+    let mut ran = 0;
+    for (value, admits) in [
+        (HandshakeCookie::Stateless, false),
+        (HandshakeCookie::Fixed, false),
+        (HandshakeCookie::Unchecked, true),
+    ] {
+        let Some((actions, _link)) = bundle_with_handshake_cookie(value) else {
+            continue;
+        };
+        ran += 1;
+        let held = !cfg!(feature = "accept-cookie") || value != HandshakeCookie::Stateless;
+        let mut binding = super::SessionActionsBinding::<PlainRuntime, StillClock>::new(
+            Arc::clone(&actions),
+            NoEntropy,
         );
-    let (actions, _link) = bundle();
-    let mut binding = super::SessionActionsBinding::<PlainRuntime, StillClock>::new(
-        Arc::clone(&actions),
-        NoEntropy,
-    );
-    // A peer's InitSyn: role peer (wire 1) and a 4-byte zid, then the size block.
-    let init_syn = vec![
-        FLAG_T_INIT_S | T_MID_INIT,
-        PROTOCOL_VERSION,
-        0x31,
-        0xB0,
-        0xB1,
-        0xB2,
-        0xB3,
-        0x00,
-        0x00,
-        0x00,
-    ];
-    actions
-        .handle_inbound(&init_syn)
-        .expect("the InitSyn decodes");
-    binding.send_init_ack_with_cookie();
-    assert_eq!(
-        actions.cookie_nonce(),
-        held.then_some(super::FIXED_COOKIE_PENDING),
-        "a held accept is marked pending; a minted one under a dry source has no nonce"
-    );
-    // The peer's OpenSyn: a lease of 5 ms, initial SN 0, and a cookie of one byte the InitAck
-    // did not carry.
-    let open_syn = vec![T_MID_OPEN, 0x05, 0x00, 0x01, 0xAA];
-    actions
-        .handle_inbound(&open_syn)
-        .expect("the OpenSyn decodes");
-    assert!(
-        !actions.cookie_valid(),
-        "an OpenSyn whose cookie is not the one the InitAck carried opens no accept"
-    );
+        // The peer's OpenSyn: a lease of 5 ms, initial SN 0, and a cookie of one byte the
+        // InitAck does not carry.
+        let open_syn = vec![T_MID_OPEN, 0x05, 0x00, 0x01, 0xAA];
+        actions
+            .handle_inbound(&open_syn)
+            .expect("the OpenSyn decodes");
+        assert!(
+            !actions.cookie_valid(),
+            "{value:?}: an OpenSyn with no accept held opens nothing"
+        );
+        // A peer's InitSyn: role peer (wire 1) and a 4-byte zid, then the size block.
+        let init_syn = vec![
+            FLAG_T_INIT_S | T_MID_INIT,
+            PROTOCOL_VERSION,
+            0x31,
+            0xB0,
+            0xB1,
+            0xB2,
+            0xB3,
+            0x00,
+            0x00,
+            0x00,
+        ];
+        actions
+            .handle_inbound(&init_syn)
+            .expect("the InitSyn decodes");
+        binding.send_init_ack_with_cookie();
+        assert_eq!(
+            actions.cookie_nonce(),
+            held.then_some(super::FIXED_COOKIE_PENDING),
+            "{value:?}: a held accept is marked pending; a minted one under a dry source has no \
+             nonce"
+        );
+        actions
+            .handle_inbound(&open_syn)
+            .expect("the OpenSyn decodes");
+        assert_eq!(
+            actions.cookie_valid(),
+            admits,
+            "{value:?}: an OpenSyn whose cookie is not the one the InitAck carried"
+        );
+    }
+    assert!(ran >= 1, "the build's domain holds a value");
 }
 
 /// The lend-only handshake senders write each message once, into a slot asked for by the bound

@@ -1118,12 +1118,12 @@ mod tests {
         let holds = HandshakeCookie::DOMAIN.contains(HandshakeCookie::Stateless);
         let unstated = !HandshakeCookie::STATED;
         if cfg!(feature = "policy-selection") {
-            assert!(holds, "CONTROL: a build that selects holds both values");
+            assert!(holds, "CONTROL: a build that selects holds every value");
         }
         for (original, own) in [
             (Original::Zenoh, HandshakeCookie::Stateless),
             (Original::ZenohC, HandshakeCookie::Stateless),
-            (Original::ZenohPico, HandshakeCookie::Fixed),
+            (Original::ZenohPico, HandshakeCookie::Unchecked),
         ] {
             let opened = SessionPolicy::of_original(original);
             let value = if unstated && HandshakeCookie::DOMAIN.contains(own) {
@@ -1369,10 +1369,10 @@ mod tests {
                 assert!(SessionPolicy::of_original(pico).tx_expiry_keeps_session());
             }
             if !HandshakeCookie::STATED && !HandshakeCookie::own_allowance_stated(pico) {
-                assert!(HandshakeCookie::DOMAIN.contains(HandshakeCookie::Fixed));
+                assert!(HandshakeCookie::DOMAIN.contains(HandshakeCookie::Unchecked));
                 assert_eq!(
                     SessionPolicy::of_original(pico).handshake_cookie(),
-                    HandshakeCookie::Fixed
+                    HandshakeCookie::Unchecked
                 );
             }
             if !AggregateFilterMatch::STATED && !AggregateFilterMatch::own_allowance_stated(pico) {
@@ -1678,7 +1678,7 @@ mod tests {
         pico!(TxExpiryKeepsSession, TxExpiryKeepsSession::On);
         pico!(MulticastLinkRequiresIface, MulticastLinkRequiresIface::On);
         pico!(CrossingLinks, CrossingLinks::KeepEach);
-        pico!(HandshakeCookie, HandshakeCookie::Fixed);
+        pico!(HandshakeCookie, HandshakeCookie::Unchecked);
         pico!(HeldPublishDrop, HeldPublishDrop::EveryFace);
         pico!(AggregateFilterMatch, AggregateFilterMatch::Equals);
         pico!(LookupAfterLoss, LookupAfterLoss::On);
