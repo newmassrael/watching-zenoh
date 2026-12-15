@@ -31,18 +31,21 @@ use core::net::SocketAddr;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use wz_runtime_coop::session_drive::LinkProto;
-use wz_runtime_coop::stream_link::{StreamDial, StreamEnds, StreamListen, StreamSocket};
+use wz_runtime_coop::stream_link::{DialPeer, StreamDial, StreamEnds, StreamListen, StreamSocket};
 use wz_session_core::policy::TcpKeepalive;
 use wz_session_core::policy_binding::PolicyValue;
 use wz_session_core::session_init_params::{TcpConnection, TcpMss};
 use wz_session_core::transport_refusal::LinkOpenError;
+use zephyr_sys::errno::EINPROGRESS;
 use zephyr_sys::socket::{
-    accept, bind, connect, getpeername, getsockname, listen, poll, recv, send, setsockopt,
-    shutdown, PollFd, SockLen, IPPROTO_TCP, MSG_DONTWAIT, POLLIN, POLLOUT, SHUT_WR, SOCK_STREAM,
-    SOL_SOCKET, SO_KEEPALIVE, SO_REUSEADDR, TCP_NODELAY,
+    accept, bind, connect, getpeername, getsockname, getsockopt, listen, poll, recv, send,
+    setsockopt, shutdown, PollFd, SockLen, IPPROTO_TCP, MSG_DONTWAIT, POLLIN, POLLOUT, SHUT_WR,
+    SOCK_STREAM, SOL_SOCKET, SO_ERROR, SO_KEEPALIVE, SO_REUSEADDR, TCP_NODELAY,
 };
 
-use crate::net::{name_of, open_socket, RawAddr, ZephyrNetError};
+use crate::net::{
+    name_of, open_socket, wz_net_errno, wz_net_set_nonblocking, RawAddr, ZephyrNetError,
+};
 
 /// One connected TCP socket on Zephyr's net stack, of the family of the address it connected to
 /// (an IPv6 one on an image built with `CONFIG_NET_IPV6`).
@@ -141,12 +144,53 @@ impl ZephyrTcpSocket {
         Self::connect_with(to, TcpKeepalive::DEFAULT)
     }
 
-    /// [`Self::connect`] over a socket kept alive as `keepalive` says (`keep_alive`).
+    /// [`Self::connect`] over a socket kept alive as `keepalive` says (`keep_alive`). The
+    /// connect waits as long as the stack's does (`CONFIG_NET_SOCKETS_CONNECT_TIMEOUT`).
     pub fn connect_with(to: SocketAddr, keepalive: TcpKeepalive) -> Result<Self, ZephyrNetError> {
         let peer = RawAddr::of(to)?;
+        let mut this = Self::unconnected(to, keepalive)?;
+        // SAFETY: `peer` is a live socket address of the length passed.
+        let rc = unsafe { connect(this.fd, peer.as_ptr(), peer.size()) };
+        if rc != 0 {
+            return Err(ZephyrNetError::Connect(rc));
+        }
+        this.name_ends()?;
+        Ok(this)
+    }
+
+    /// [`Self::connect_with`], the connection waited for at most `wait_ms` (`c_int::MAX` at
+    /// most): the connect is begun without waiting and given up once that time is spent
+    /// ([`ZephyrNetError::ConnectTimedOut`]), rather than waited for as long as the stack's own
+    /// connect waits. The socket waits in its calls again once connected, as one
+    /// [`Self::connect_with`] makes does.
+    pub fn connect_within(
+        to: SocketAddr,
+        keepalive: TcpKeepalive,
+        wait_ms: u64,
+    ) -> Result<Self, ZephyrNetError> {
+        let peer = RawAddr::of(to)?;
+        let mut this = Self::unconnected(to, keepalive)?;
+        set_nonblocking(this.fd, true)?;
+        // SAFETY: `peer` is a live socket address of the length passed.
+        let rc = unsafe { connect(this.fd, peer.as_ptr(), peer.size()) };
+        if rc != 0 {
+            // SAFETY: reads the calling thread's `errno`, set by the `connect` above.
+            if unsafe { wz_net_errno() } != EINPROGRESS {
+                return Err(ZephyrNetError::Connect(rc));
+            }
+            connect_ended(this.fd, wait_ms)?;
+        }
+        set_nonblocking(this.fd, false)?;
+        this.name_ends()?;
+        Ok(this)
+    }
+
+    /// A TCP socket of `to`'s family to connect, with `TCP_NODELAY` and kept alive as
+    /// `keepalive` says, owned from here so an early return closes it. Its ends are `to` until
+    /// [`Self::name_ends`] reads them.
+    fn unconnected(to: SocketAddr, keepalive: TcpKeepalive) -> Result<Self, ZephyrNetError> {
         let fd = stream_socket(&to)?;
-        // Owned from here, so an early return closes it.
-        let mut this = Self {
+        let this = Self {
             fd,
             local: to,
             peer: to,
@@ -155,14 +199,14 @@ impl ZephyrTcpSocket {
         };
         set_nodelay(fd)?;
         keep_alive(fd, keepalive)?;
-        // SAFETY: `peer` is a live socket address of the length passed.
-        let rc = unsafe { connect(fd, peer.as_ptr(), peer.size()) };
-        if rc != 0 {
-            return Err(ZephyrNetError::Connect(rc));
-        }
-        this.local = name_of(fd, getsockname).map_err(ZephyrNetError::SockName)?;
-        this.peer = name_of(fd, getpeername).map_err(ZephyrNetError::PeerName)?;
         Ok(this)
+    }
+
+    /// Read the connected socket's two ends off the stack.
+    fn name_ends(&mut self) -> Result<(), ZephyrNetError> {
+        self.local = name_of(self.fd, getsockname).map_err(ZephyrNetError::SockName)?;
+        self.peer = name_of(self.fd, getpeername).map_err(ZephyrNetError::PeerName)?;
+        Ok(())
     }
 
     /// The socket of a connection a listener took: `fd` is its own descriptor, which this owns
@@ -201,6 +245,47 @@ impl ZephyrTcpSocket {
     fn poll_readable(&self, timeout_ms: c_int) -> Result<bool, ZephyrNetError> {
         poll_in(self.fd, timeout_ms)
     }
+}
+
+/// Have `fd` wait in no call (`on`), or wait again.
+fn set_nonblocking(fd: c_int, on: bool) -> Result<(), ZephyrNetError> {
+    // SAFETY: plain FFI with value arguments, on a descriptor the caller owns.
+    let rc = unsafe { wz_net_set_nonblocking(fd, c_int::from(on)) };
+    if rc != 0 {
+        return Err(ZephyrNetError::Blocking(rc));
+    }
+    Ok(())
+}
+
+/// Wait up to `wait_ms` (`c_int::MAX` at most) for the connect begun on `fd` without waiting to
+/// end: `Ok` once the connection is made, [`ZephyrNetError::ConnectTimedOut`] when the time ran
+/// out first, and the error the stack ended it with (`SO_ERROR`) otherwise. A poll for room is
+/// the wait, as Zephyr's stack reports a connect's end on it. Never inlined, so an image that dials
+/// from several places holds the wait once.
+#[inline(never)]
+fn connect_ended(fd: c_int, wait_ms: u64) -> Result<(), ZephyrNetError> {
+    if !poll_out(fd, c_int::try_from(wait_ms).unwrap_or(c_int::MAX))? {
+        return Err(ZephyrNetError::ConnectTimedOut);
+    }
+    let mut error: c_int = 0;
+    let mut len = size_of::<c_int>() as SockLen;
+    // SAFETY: `error` and `len` are live and writable, and `len` is `error`'s size.
+    let rc = unsafe {
+        getsockopt(
+            fd,
+            SOL_SOCKET,
+            SO_ERROR,
+            &mut error as *mut c_int as *mut c_void,
+            &mut len,
+        )
+    };
+    if rc != 0 {
+        return Err(ZephyrNetError::ConnectEnded(rc));
+    }
+    if error != 0 {
+        return Err(ZephyrNetError::ConnectEnded(error));
+    }
+    Ok(())
 }
 
 /// Whether `fd` has anything for a read or an accept to report within `timeout_ms`.
@@ -374,15 +459,34 @@ impl StreamDial for ZephyrTcpDial {
     const IPV6: bool = cfg!(wz_net_ipv6);
 
     fn dial(&self, to: SocketAddr) -> Result<ZephyrTcpSocket, LinkOpenError> {
-        ZephyrTcpSocket::connect_with(to, self.keepalive).map_err(|e| match e {
-            // The stack had no socket to give: worth a later try, as a full table is.
-            ZephyrNetError::Socket(_) => LinkOpenError::Exhausted,
-            // A family the image was built without, and an end the stack cannot name, stay so.
-            ZephyrNetError::NoFamily | ZephyrNetError::ScopeTooWide(_) => {
-                LinkOpenError::Unsupported
-            }
-            _ => LinkOpenError::Refused,
-        })
+        ZephyrTcpSocket::connect_with(to, self.keepalive).map_err(dial_refused)
+    }
+
+    // The stack's blocking connect waits out its own time (`CONFIG_NET_SOCKETS_CONNECT_TIMEOUT`),
+    // not the session's: a dial given a bound begins the connect without waiting and gives it up
+    // once that time is spent. `u64::MAX` is no bound, the stack's connect as `dial` makes it.
+    fn dial_within_for(
+        &self,
+        to: SocketAddr,
+        _peer: DialPeer<'_>,
+        wait_ms: u64,
+    ) -> Result<ZephyrTcpSocket, LinkOpenError> {
+        if wait_ms == u64::MAX {
+            return self.dial(to);
+        }
+        ZephyrTcpSocket::connect_within(to, self.keepalive, wait_ms).map_err(dial_refused)
+    }
+}
+
+/// What a dial answers for the connect that failed with `e`.
+fn dial_refused(e: ZephyrNetError) -> LinkOpenError {
+    match e {
+        // The stack had no socket to give: worth a later try, as a full table is.
+        ZephyrNetError::Socket(_) => LinkOpenError::Exhausted,
+        // A family the image was built without, and an end the stack cannot name, stay so.
+        ZephyrNetError::NoFamily | ZephyrNetError::ScopeTooWide(_) => LinkOpenError::Unsupported,
+        // A connection not made in its time is one the other end did not take, worth a later try.
+        _ => LinkOpenError::Refused,
     }
 }
 
@@ -642,6 +746,75 @@ mod tests {
         assert!(
             socket.write(b"after").expect("a write") > 0,
             "and a write takes bytes"
+        );
+    }
+
+    /// The wait of a connect begun without waiting is held to the time the dial was given, as the
+    /// stack reports its end: by room to write. A socket with no room within that time (here a
+    /// connection the peer reads nothing of, as a connect not made yet has none) is given up after
+    /// it, no sooner and no later, and one with room ends the wait at once, its `SO_ERROR` clear.
+    /// Turned red by a `connect_ended` that waits other than its `wait_ms` (not at all, or
+    /// without bound), or that takes no room for a connection made.
+    #[test]
+    fn a_connect_begun_without_waiting_is_given_up_once_its_time_is_spent() {
+        let (socket, _peer) = pair();
+        let (done, ended) = mpsc::channel();
+        std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            let made = connect_ended(socket.fd, 5_000);
+            let at_once = started.elapsed();
+            let chunk = [0x5a_u8; 64 * 1024];
+            while poll_out(socket.fd, 0).expect("a poll") {
+                // SAFETY: `chunk` is live and readable for its length; the send does not wait.
+                unsafe {
+                    send(
+                        socket.fd,
+                        chunk.as_ptr() as *const c_void,
+                        chunk.len(),
+                        MSG_DONTWAIT,
+                    )
+                };
+            }
+            let started = std::time::Instant::now();
+            let given_up = connect_ended(socket.fd, 300);
+            done.send((made, at_once, given_up, started.elapsed(), socket))
+                .expect("the test waits");
+        });
+        let (made, at_once, given_up, waited, _socket) = ended
+            .recv_timeout(Duration::from_secs(10))
+            .expect("each wait ended within its time");
+        assert_eq!(made, Ok(()), "a connection made");
+        assert!(
+            at_once < Duration::from_secs(1),
+            "ended at once: {at_once:?}"
+        );
+        assert_eq!(given_up, Err(ZephyrNetError::ConnectTimedOut));
+        assert!(
+            waited >= Duration::from_millis(250) && waited < Duration::from_secs(5),
+            "waited its 300 ms: {waited:?}"
+        );
+    }
+
+    /// A connect not made in its time is refused as one the other end did not take, worth a later
+    /// try; a stack with no socket is exhausted, and a family the image lacks is unsupported.
+    /// Turned red by a `dial_refused` that answers a timed-out connect otherwise.
+    #[test]
+    fn a_connect_given_up_is_refused_as_one_not_taken() {
+        assert_eq!(
+            dial_refused(ZephyrNetError::ConnectTimedOut),
+            LinkOpenError::Refused
+        );
+        assert_eq!(
+            dial_refused(ZephyrNetError::ConnectEnded(111)),
+            LinkOpenError::Refused
+        );
+        assert_eq!(
+            dial_refused(ZephyrNetError::Socket(-1)),
+            LinkOpenError::Exhausted
+        );
+        assert_eq!(
+            dial_refused(ZephyrNetError::NoFamily),
+            LinkOpenError::Unsupported
         );
     }
 }
