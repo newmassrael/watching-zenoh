@@ -5,9 +5,9 @@
 //! entered before `main` by the door itself (`crate::abi::owned_row!`, in the body of each null,
 //! check, take and drop), and one row a type beside its facts (`crate::abi::impl_type_facts!`),
 //! so a type a family makes is walked without a line of the test naming it, and a type whose drop
-//! or null enters no row is named. The headers a program of the build compiles against name the
-//! types that must be walked: every type they declare a null or a check of has that door here. A
-//! test build's alone: the library has no registry.
+//! or null enters no row is named. What the build provides names the types that must be walked:
+//! every type a zenoh-pico library of the build's configuration defines, or zext.h declares, a
+//! null or a check of has that door here. A test build's alone: the library has no registry.
 //!
 //! The rule every row is held to, zenoh-pico's
 //! (`vendor/zenoh-pico/include/zenoh-pico/api/olv_macros.h` @ `*obj = src->_this;`): a null writes the gravestone, every byte zero; a move leaves its
@@ -419,10 +419,8 @@ mod tests {
         assert!(!counted_instead());
     }
 
-    /// The owned types the text declares a door `kind` (`null` or `check`) of: the type of the
-    /// first parameter of each `*_internal_*_<kind>` declaration, a call's argument being no
-    /// owned type's name.
-    fn declared(text: &str, kind: &str) -> BTreeSet<String> {
+    /// The words and the marks of `text`, as far as the doors below need C's tokens.
+    fn tokens(text: &str) -> Vec<&str> {
         let mut tokens: Vec<&str> = Vec::new();
         let mut start = None;
         for (at, c) in text.char_indices() {
@@ -439,54 +437,174 @@ mod tests {
                 tokens.push(&text[at..at + c.len_utf8()]);
             }
         }
+        if let Some(from) = start {
+            tokens.push(&text[from..]);
+        }
+        tokens
+    }
+
+    /// The lines of a preprocessed unit that came from the files `keep` takes, by the line
+    /// markers the C preprocessor writes (`# <line> "<file>"`).
+    fn from_files(preprocessed: &str, keep: impl Fn(&str) -> bool) -> String {
+        let mut kept = String::new();
+        let mut keeping = false;
+        for line in preprocessed.lines() {
+            if let Some(file) = line
+                .strip_prefix("# ")
+                .and_then(|marker| marker.split('"').nth(1))
+            {
+                keeping = keep(file);
+            } else if keeping {
+                kept.push_str(line);
+                kept.push('\n');
+            }
+        }
+        kept
+    }
+
+    /// The owned types `text` has a door `kind` (`null` or `check`) of, the type of the
+    /// first parameter of each `*_internal_*_<kind>`: those it declares (`;` after the
+    /// parameters), or with `bodies` those it defines outside a `static` (`{` after them). A
+    /// call's argument names no owned type, and a `static` body is no door of a library.
+    fn owned_doors(text: &str, kind: &str, bodies: bool) -> BTreeSet<String> {
+        let tokens = tokens(text);
         let suffix = format!("_{kind}");
         let mut types = BTreeSet::new();
         for (at, token) in tokens.iter().enumerate() {
-            if !(token.contains("_internal_") && token.ends_with(&suffix)) {
-                continue;
-            }
-            if tokens.get(at + 1) != Some(&"(") {
+            if !(token.contains("_internal_") && token.ends_with(&suffix))
+                || tokens.get(at + 1) != Some(&"(")
+            {
                 continue;
             }
             let mut params = tokens[at + 2..]
                 .iter()
                 .copied()
                 .skip_while(|token| *token == "const" || *token == "struct");
-            let ty = params.next().filter(|ty| ty.contains("_owned_"));
-            if let (Some(ty), Some("*")) = (ty, params.next()) {
+            let Some(ty) = params.next().filter(|ty| ty.contains("_owned_")) else {
+                continue;
+            };
+            if params.next() != Some("*") {
+                continue;
+            }
+            let mut depth = 0usize;
+            let close = tokens[at + 1..].iter().position(|token| {
+                match *token {
+                    "(" => depth += 1,
+                    ")" => depth -= 1,
+                    _ => {}
+                }
+                depth == 0
+            });
+            let after = close.and_then(|close| tokens.get(at + 2 + close).copied());
+            let is_static = tokens[..at]
+                .iter()
+                .rev()
+                .take_while(|token| !matches!(**token, ";" | "{" | "}"))
+                .any(|token| *token == "static");
+            let door = if bodies {
+                after == Some("{") && !is_static
+            } else {
+                after == Some(";")
+            };
+            if door {
                 types.insert(ty.to_owned());
             }
         }
         types
     }
 
-    /// The declaration reader's own control: a declaration is read, a call and another door are
-    /// not.
+    /// The door reader's own control: a declaration is read and a call is not, a body outside a
+    /// `static` is read and a `static inline` one is not, and the lines of the files a line
+    /// marker names are kept apart from the rest.
     #[test]
-    fn a_declaration_is_read_and_a_call_is_not() {
-        let text = "void z_internal_a_null(z_owned_a_t *obj);\n\
+    fn a_door_is_read_and_a_call_is_not() {
+        let text = "# 1 \"zenoh-pico.h\"\n\
+                    void z_internal_a_null(z_owned_a_t *obj);\n\
                     _Bool z_internal_a_check(const z_owned_a_t *obj);\n\
+                    static inline void z_internal_b_null(z_owned_b_t *v) { v->_val = 0; }\n\
                     static inline void z_b_take(z_owned_b_t *o, z_moved_b_t *s) {\n\
                     *o = s->_this; z_internal_b_null(&s->_this); }\n\
-                    void zext_internal_c_null(zext_owned_c_t *this_);\n";
-        let nulls: Vec<String> = declared(text, "null").into_iter().collect();
-        assert_eq!(nulls, ["z_owned_a_t", "zext_owned_c_t"]);
-        let checks: Vec<String> = declared(text, "check").into_iter().collect();
+                    # 1 \"zext/c.h\" 1\n\
+                    void zext_internal_c_null(zext_owned_c_t *this_);\n\
+                    # 9 \"api.c\" 2\n\
+                    void z_internal_d_null(z_owned_d_t *obj) { obj->_rc = (struct r){0}; }\n";
+        let declared: Vec<String> = owned_doors(text, "null", false).into_iter().collect();
+        assert_eq!(declared, ["z_owned_a_t", "zext_owned_c_t"]);
+        let checks: Vec<String> = owned_doors(text, "check", false).into_iter().collect();
         assert_eq!(checks, ["z_owned_a_t"]);
+        let defined: Vec<String> = owned_doors(text, "null", true).into_iter().collect();
+        assert_eq!(defined, ["z_owned_d_t"]);
+        let zext = from_files(text, |file| file.starts_with("zext/"));
+        let declared: Vec<String> = owned_doors(&zext, "null", false).into_iter().collect();
+        assert_eq!(declared, ["zext_owned_c_t"]);
     }
 
-    /// Every owned type the headers a program of this build compiles against declare a null or
-    /// a check of has that door in the registry, so the walk above reaches each one: the list is
-    /// the headers', and a type they declare that no door of the registry names fails here. The
-    /// headers are zenoh-pico.h and zext.h under the config.h `wz_config.py --pico-config-h`
-    /// renders for the build's features, read by the host C compiler; a missing interpreter or
-    /// compiler fails the test. Turned red by a null or check door whose `owned_row!` is gone
-    /// (`z_internal_session_null`'s), or by a door the headers declare and the build lacks.
+    /// The text the host C compiler preprocesses `source` into, against the build's config.h in
+    /// `overlay`, as a program of the build is; a compiler that cannot be started or that refuses
+    /// the source fails the test.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn preprocessed(overlay: &std::path::Path, source: &std::path::Path) -> String {
+        let platform = if cfg!(target_os = "macos") {
+            "-DZENOH_MACOS"
+        } else {
+            "-DZENOH_LINUX"
+        };
+        let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
+        let read = std::process::Command::new(&cc)
+            .args(["-std=gnu11", "-E", platform, "-I"])
+            .arg(overlay)
+            .arg("-I")
+            .arg(wz_codegen_build::data_dir("vendor/zenoh-pico/include"))
+            .arg("-I")
+            .arg(wz_codegen_build::data_dir("crates/wz-capi-core/include"))
+            .arg(source)
+            .output()
+            .unwrap_or_else(|e| panic!("the host C compiler `{cc}` could not be started: {e}"));
+        assert!(
+            read.status.success(),
+            "{} does not preprocess:\n{}",
+            source.display(),
+            String::from_utf8_lossy(&read.stderr)
+        );
+        String::from_utf8_lossy(&read.stdout).into_owned()
+    }
+
+    /// The C sources under `dir` that name an owned function, a door or its macro.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn owned_sources(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+        let entries = std::fs::read_dir(dir)
+            .unwrap_or_else(|e| panic!("{} could not be read: {e}", dir.display()));
+        for entry in entries {
+            let path = entry.expect("a directory entry").path();
+            if path.is_dir() {
+                owned_sources(&path, found);
+            } else if path.extension().is_some_and(|ext| ext == "c") {
+                let text = std::fs::read_to_string(&path)
+                    .unwrap_or_else(|e| panic!("{} could not be read: {e}", path.display()));
+                if text.contains("_internal_") || text.contains("_Z_OWNED_FUNCTIONS") {
+                    found.push(path);
+                }
+            }
+        }
+    }
+
+    /// Every owned type the build provides a null or a check of has that door in the registry, so
+    /// the walk above reaches each one: the list is upstream's and the headers', and a type of it
+    /// no door of the registry names fails here. zenoh-pico declares the owned functions of
+    /// capabilities a build may lack whatever its config.h says
+    /// (`vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @
+    /// `_Z_OWNED_FUNCTIONS_DEF(cancellation_token)`) and its library defines them
+    /// only under the switch, so its list is what its own sources define, outside a `static`,
+    /// under the config.h `wz_config.py --pico-config-h` renders for this build's features: what a
+    /// zenoh-pico library of that configuration provides. wz's own list is what zext.h declares
+    /// there, each declaration under the switch of its capability. A handler's doors are
+    /// `static inline` code of the header, no door of the library; the oracle walk of
+    /// wz-integration-tests reaches them. A missing interpreter or compiler fails the test.
+    /// Turned red by a null or check door whose `owned_row!` is gone (`z_internal_session_null`'s),
+    /// or by a door a zenoh-pico library of the configuration has and the build lacks.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
-    fn every_owned_type_the_headers_declare_is_walked() {
-        use std::process::Command;
-
+    fn every_owned_type_the_build_provides_is_walked() {
         let features: Vec<&str> = env!("WZ_CAPI_PICO_FEATURES")
             .split(',')
             .filter(|feature| !feature.is_empty())
@@ -496,7 +614,7 @@ mod tests {
             .copied()
             .filter(|feature| *feature != "default")
             .collect();
-        let mut render = Command::new("python3");
+        let mut render = std::process::Command::new("python3");
         render
             .arg(wz_codegen_build::data("scripts/lib/wz_config.py"))
             .arg("--pico-config-h");
@@ -517,64 +635,83 @@ mod tests {
         std::fs::create_dir_all(overlay.join("zenoh-pico")).expect("the overlay directory");
         std::fs::write(overlay.join("zenoh-pico/config.h"), &rendered.stdout)
             .expect("the build's config.h");
+
+        let mut sources = Vec::new();
+        owned_sources(
+            &wz_codegen_build::data_dir("vendor/zenoh-pico/src"),
+            &mut sources,
+        );
+        sources.sort();
+        let mut upstream_nulls = BTreeSet::new();
+        let mut upstream_checks = BTreeSet::new();
+        for source in &sources {
+            let text = preprocessed(&overlay, source);
+            let own = from_files(&text, |file| std::path::Path::new(file) == source.as_path());
+            upstream_nulls.extend(owned_doors(&own, "null", true));
+            upstream_checks.extend(owned_doors(&own, "check", true));
+        }
+        for control in ["z_owned_session_t", "z_owned_config_t", "z_owned_string_t"] {
+            assert!(
+                upstream_nulls.contains(control) && upstream_checks.contains(control),
+                "CONTROL: the {} zenoh-pico source(s) read define no null and check of `{control}`, \
+                 which every library defines; {} null(s) and {} check(s) were read",
+                sources.len(),
+                upstream_nulls.len(),
+                upstream_checks.len()
+            );
+        }
+
         let program = scratch.path().join("owned_types.c");
         std::fs::write(&program, "#include \"zenoh-pico.h\"\n#include \"zext.h\"\n")
             .expect("the program");
-        let platform = if cfg!(target_os = "macos") {
-            "-DZENOH_MACOS"
-        } else {
-            "-DZENOH_LINUX"
-        };
-        let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
-        let read = Command::new(&cc)
-            .args(["-std=gnu11", "-E", platform, "-I"])
-            .arg(&overlay)
-            .arg("-I")
-            .arg(wz_codegen_build::data_dir("vendor/zenoh-pico/include"))
-            .arg("-I")
-            .arg(wz_codegen_build::data_dir("crates/wz-capi-core/include"))
-            .arg(&program)
-            .output()
-            .unwrap_or_else(|e| panic!("the host C compiler `{cc}` could not be started: {e}"));
+        let core_include = wz_codegen_build::data_dir("crates/wz-capi-core/include");
+        let zext = from_files(&preprocessed(&overlay, &program), |file| {
+            std::path::Path::new(file).starts_with(&core_include)
+        });
         assert!(
-            read.status.success(),
-            "the headers do not preprocess:\n{}",
-            String::from_utf8_lossy(&read.stderr)
+            zext.contains("zext_"),
+            "CONTROL: no line of the preprocessed program came from {}",
+            core_include.display()
         );
-        let text = String::from_utf8_lossy(&read.stdout);
-        let nulls = declared(&text, "null");
-        let checks = declared(&text, "check");
-        for control in ["z_owned_session_t", "z_owned_config_t", "z_owned_string_t"] {
-            assert!(
-                nulls.contains(control) && checks.contains(control),
-                "CONTROL: the headers read declare no null and check of `{control}`, which \
-                 every build declares; {} null(s) and {} check(s) were read",
-                nulls.len(),
-                checks.len()
-            );
-        }
+
         let doors = doors();
+        let lists = [
+            (
+                "a zenoh-pico library of the configuration defines",
+                upstream_nulls,
+                true,
+            ),
+            (
+                "a zenoh-pico library of the configuration defines",
+                upstream_checks,
+                false,
+            ),
+            ("zext.h declares", owned_doors(&zext, "null", false), true),
+            ("zext.h declares", owned_doors(&zext, "check", false), false),
+        ];
         let mut found = Vec::new();
-        for ty in &nulls {
-            if !matches!(doors.get(ty), Some(row) if !row.nulls.is_empty()) {
-                found.push(format!(
-                    "{ty}: the headers declare its null, the registry has none"
-                ));
-            }
-        }
-        for ty in &checks {
-            if !matches!(doors.get(ty), Some(row) if !row.checks.is_empty()) {
-                found.push(format!(
-                    "{ty}: the headers declare its check, the registry has none"
-                ));
+        let mut types = BTreeSet::new();
+        for (whose, list, null) in &lists {
+            for ty in list {
+                types.insert(ty.clone());
+                let walked = doors.get(ty).is_some_and(|row| {
+                    if *null {
+                        !row.nulls.is_empty()
+                    } else {
+                        !row.checks.is_empty()
+                    }
+                });
+                if !walked {
+                    let kind = if *null { "null" } else { "check" };
+                    found.push(format!("{ty}: {whose} its {kind}, the registry has none"));
+                }
             }
         }
         assert!(
             found.is_empty(),
-            "{} of the {} owned type(s) the headers of the build {features:?} declare are not \
-             walked:\n{}",
+            "{} of the {} owned type(s) the build {features:?} provides are not walked:\n{}",
             found.len(),
-            nulls.len(),
+            types.len(),
             found.join("\n")
         );
     }

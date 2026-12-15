@@ -1944,6 +1944,29 @@ mod tests {
 
     crate::abi::impl_type_facts!(RetireBlockOwned, block retire_closed);
 
+    /// The null and check doors of the retire rows' types, as a family gives its own, so the
+    /// registry's walk holds these types to the rule as it holds every family's.
+    macro_rules! retire_null_check {
+        ($Owned:ty, $null:ident, $check:ident) => {
+            unsafe fn $null(obj: *mut $Owned) {
+                crate::abi::owned_row!(null $Owned, $null);
+                crate::abi::obj_null(obj.cast(), <$Owned>::facts());
+            }
+
+            unsafe fn $check(obj: *const $Owned) -> bool {
+                crate::abi::owned_row!(check $Owned, $check);
+                crate::abi::obj_check(obj.cast())
+            }
+        };
+    }
+
+    retire_null_check!(RetireOwned, wz_test_retire_null, wz_test_retire_check);
+    retire_null_check!(
+        RetireBlockOwned,
+        wz_test_retire_block_null,
+        wz_test_retire_block_check
+    );
+
     crate::abi::retire_doors! {
         /// An undeclaration row of the test's type.
         wz_test_retire_undeclare(RetireMoved => RetireOwned) -> crate::result::ZResult;
