@@ -2650,6 +2650,199 @@ fn a_keep_outside_its_callback_is_refused() {
     });
 }
 
+/// Answer the query `row` names, whose key is `key`, with `payload` under it, from a thread of its
+/// own that this call waits for: what a program does that hands its query to a worker.
+fn reply_beside<L: CoopLinks + 'static>(
+    engine: &Session<L, SetClock>,
+    row: QueryRow,
+    key: &str,
+    payload: &[u8],
+) -> Result<(), ReplyError> {
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| engine.reply_query(row, key, &AnswerParts::keyed(key, payload).into()))
+            .join()
+            .expect("the replying thread returns")
+    })
+}
+
+/// A reply made by another thread while the callback runs, by the row the callback was handed,
+/// leaves before the query's Final: zenoh's query answers wherever it is held
+/// (`zenoh/src/api/queryable.rs` @ `pub(crate) inner: Arc<QueryInner>,`), and so does
+/// zenoh-pico's, counted by reference (`vendor/zenoh-pico/src/api/api.c` @
+/// `_Z_OWNED_FUNCTIONS_RC_IMPL(query)`). Turned red by a reply that finds its query by the
+/// calling thread alone, which refuses the other thread's with `ReplyError::NoQuery`.
+#[test]
+fn a_reply_from_another_thread_inside_the_callback_leaves_before_the_final() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let replied: Arc<Mutex<Option<Result<(), ReplyError>>>> = Arc::default();
+        let slot = replied.clone();
+        declare(&engine, "demo/beside/**", move |engine, query, row| {
+            let answered = reply_beside(engine, row, query.keyexpr, b"beside");
+            *slot.lock().unwrap() = Some(answered);
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        router.send(Command::Query(40, "demo/beside/a"));
+        sim.steps_until(&engine, 0, "the query's final", || {
+            router.seen(|s| s.answers.contains(&"final"))
+        });
+        sim.rest(&engine);
+        assert_eq!(
+            *replied.lock().unwrap(),
+            Some(Ok(())),
+            "seed {seed:#x}: the other thread's reply is taken"
+        );
+        assert_eq!(router.seen(|s| s.answers.clone()), vec!["reply", "final"]);
+    });
+}
+
+/// A keep taken by another thread while the callback runs holds the query's Final past the
+/// callback, and a reply by the kept row, made after the callback returned, leaves before it; the
+/// Final follows the release. The CONTROL is the wait with the keep held, which sends nothing.
+/// Turned red by a keep that finds its query by the calling thread alone (`Ok(None)`).
+#[test]
+fn a_keep_from_another_thread_inside_the_callback_holds_the_final_for_a_later_reply() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
+        let slot = kept.clone();
+        declare(&engine, "demo/aside/**", move |engine, _query, row| {
+            let session: &Session<_, SetClock> = engine;
+            let held = std::thread::scope(|scope| {
+                scope
+                    .spawn(|| session.keep_query(row))
+                    .join()
+                    .expect("the keeping thread returns")
+            });
+            *slot.lock().unwrap() = Some(
+                held.expect("room to keep the query")
+                    .expect("the query its callback answers"),
+            );
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        router.send(Command::Query(41, "demo/aside/a"));
+        sim.steps_until(&engine, 0, "the other thread to keep the query", || {
+            kept.lock().unwrap().is_some()
+        });
+        sim.rest(&engine);
+        assert!(
+            router.seen(|s| s.answers.is_empty()),
+            "CONTROL: seed {seed:#x}: the kept query's Final waits"
+        );
+        let held = kept.lock().unwrap().take().expect("the kept query");
+        reply_kept(&engine, held, "demo/aside/a", b"later").expect("a reply by the kept row");
+        sim.steps_until(&engine, 0, "the late reply", || {
+            router.seen(|s| s.answers.len()) >= 1
+        });
+        engine.release_query(held);
+        sim.steps_until(&engine, 0, "the final", || {
+            router.seen(|s| s.answers.len()) >= 2
+        });
+        sim.rest(&engine);
+        assert_eq!(router.seen(|s| s.answers.clone()), vec!["reply", "final"]);
+    });
+}
+
+/// A query kept in its callback is answered after the callback returned from a thread that is not
+/// the session's, and its Final leaves only after the last keep is let go of: two keeps, the first
+/// released after the reply, and the Final after the second. The CONTROL is the wait after the
+/// first release, which sends nothing. Turned red by a reply outside the callback that ends a hold
+/// of its own, or one refused for the thread it is made on.
+#[test]
+fn a_query_kept_past_its_callback_answers_any_thread_and_ends_with_its_last_keep() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let kept: Arc<Mutex<Option<(QueryRow, QueryRow)>>> = Arc::default();
+        let slot = kept.clone();
+        declare(&engine, "demo/after/**", move |engine, _query, row| {
+            let first = engine.keep_query(row).expect("room to keep the query");
+            let second = engine.keep_query(row).expect("room to keep it again");
+            *slot.lock().unwrap() = first.zip(second);
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        router.send(Command::Query(42, "demo/after/a"));
+        sim.steps_until(&engine, 0, "the callback to keep the query twice", || {
+            kept.lock().unwrap().is_some()
+        });
+        let (first, second) = kept.lock().unwrap().take().expect("both keeps");
+        reply_beside(&engine, first, "demo/after/a", b"late").expect("a reply from another thread");
+        sim.steps_until(&engine, 0, "the reply", || {
+            router.seen(|s| s.answers.len()) >= 1
+        });
+        engine.release_query(first);
+        sim.rest(&engine);
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            vec!["reply"],
+            "CONTROL: seed {seed:#x}: one keep is still held"
+        );
+        engine.release_query(second);
+        sim.steps_until(&engine, 0, "the final", || {
+            router.seen(|s| s.answers.len()) >= 2
+        });
+        sim.rest(&engine);
+        assert_eq!(router.seen(|s| s.answers.clone()), vec!["reply", "final"]);
+    });
+}
+
+/// A row that names the query's request id on another generation of its link names no query the
+/// session answers, inside the callback or after it: its keep keeps nothing and its reply is
+/// refused, so a row made up or left from an earlier session of the link reaches no query of this
+/// one. The CONTROL is the reply by the row the callback was handed, which leaves.
+#[test]
+fn a_row_of_another_generation_keeps_and_answers_nothing() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        type Tried = (
+            Result<Option<QueryRow>, wz_capi_port::Refusal>,
+            Result<(), ReplyError>,
+        );
+        let tried: Arc<Mutex<Vec<Tried>>> = Arc::default();
+        let slot = tried.clone();
+        declare(&engine, "demo/stale/**", move |engine, query, row| {
+            for generation in [
+                row.generation.wrapping_add(1),
+                row.generation.wrapping_sub(1),
+            ] {
+                let stale = QueryRow { generation, ..row };
+                let keep = engine.keep_query(stale);
+                let reply = reply_own(engine, query, stale, b"stale");
+                slot.lock().unwrap().push((keep, reply));
+            }
+            reply_own(engine, query, row, b"own").expect("CONTROL: the handed row answers");
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        router.send(Command::Query(43, "demo/stale/a"));
+        sim.steps_until(&engine, 0, "the query's final", || {
+            router.seen(|s| s.answers.contains(&"final"))
+        });
+        sim.rest(&engine);
+        assert_eq!(
+            *tried.lock().unwrap(),
+            vec![(Ok(None), Err(ReplyError::NoQuery)); 2],
+            "seed {seed:#x}: neither generation keeps or answers"
+        );
+        assert_eq!(router.seen(|s| s.answers.clone()), vec!["reply", "final"]);
+    });
+}
+
 /// Answer the query `row` names, whose key is `query_key`, with `payload` under `key`.
 fn reply_under<L: CoopLinks + 'static>(
     engine: &Session<L, SetClock>,
