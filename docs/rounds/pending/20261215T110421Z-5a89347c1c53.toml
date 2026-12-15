@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The Windows package is keyed by the files its build read, as the compiler's dep-info names them; a unit a compiler cache gave back is read where its dep-info lies.
+'''
+changes = '''
+scripts/lib/build_inputs.py reads each unit's dep-info by the files it names and the cache's relocated dep-info; pico_windows_package.py --dll-check-release records each arm's input digest; tool budget and run-ci lane.
+'''
+verification = '''
+C1pd (pico_windows_package.py --dll-check-release) at f41854fac7: exit 0 in 1358 s, every arm's headers match its DLL's exports and each x64 and x86 arm's input digest holds every file its build read. No image source changed.
+'''
+carry = '''
+None.
+'''
