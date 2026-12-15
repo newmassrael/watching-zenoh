@@ -1687,5 +1687,111 @@ mod tests {
             );
             assert_eq!(near_saw, None, "nothing failed here");
         }
+
+        /// A stream an owner's set let go of while a send of it stood stays on the owner's port
+        /// until that send ended, which nothing cancels, and is back on its session's port at the
+        /// session's first look after, with no write of the link: every byte arrives and the send
+        /// is taken whole. CONTROL: the set moved it off the session's port, and while the far end
+        /// reads nothing it is not back. Turned red by a let-go that leaves the stream on the
+        /// owner's port for good when the move is refused for the send standing, or by a return
+        /// that waits for the link's next write.
+        #[cfg(feature = "owner-ports")]
+        #[test]
+        fn a_stream_let_go_of_while_its_send_stands_goes_back_to_its_sessions_port() {
+            use std::time::{Duration, Instant};
+            use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, ReadySet, WaitOn};
+            let chunk = std::vec![0x3cu8; 1 << 20];
+            let (near, far) = pair();
+            let waits = super::super::WindowsWaits::holding(8);
+            let on = WaitOn::Socket(near.socket);
+            waits.attach(on);
+            let port = waits.port.as_ref().expect("a port");
+            let set = super::super::posted::OwnerSet::made()
+                .expect("this host moves sockets between ports");
+            assert!(set.hold(on, 7, true), "CONTROL: the set holds it");
+            assert!(!port.holds(near.socket), "CONTROL: off the session's port");
+            let (sent, at) = stand_a_send(&near, &chunk);
+            set.let_go(on);
+            waits.wait(&[LinkWait::input(on)], 20_000);
+            assert!(
+                !port.holds(near.socket),
+                "CONTROL: not back while the send stands"
+            );
+            let reader = read_on_a_thread(far, sent + (chunk.len() - at));
+            let started = Instant::now();
+            while !port.holds(near.socket) && started.elapsed() < Duration::from_secs(5) {
+                waits.wait(&[LinkWait::input(on)], 10_000);
+            }
+            assert!(
+                port.holds(near.socket),
+                "back on the session's port once its send ended, with no write"
+            );
+            // SAFETY: the bytes the send stood for, handed again.
+            let taken = unsafe { near.write_posted(&chunk[at..]) };
+            assert_eq!(
+                taken,
+                Ok(Some(chunk.len() - at)),
+                "the send was not cancelled"
+            );
+            let (read, _far) = reader.join().expect("the reader");
+            assert_eq!(read, Ok(()), "every byte arrived");
+        }
+
+        /// A stream returning to its session's port reads what the far end sent meanwhile, in the
+        /// call, with nothing lost: its session's wait looks at it and its read takes the bytes
+        /// while its send still stands. CONTROL: it is off the session's port with its send
+        /// standing. Turned red by a returning stream that posts its receive on the owner's port,
+        /// which no wait of its session dequeues, so the bytes never reach its read.
+        #[cfg(feature = "owner-ports")]
+        #[test]
+        fn a_returning_stream_reads_what_comes_meanwhile() {
+            use std::time::{Duration, Instant};
+            use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, ReadySet, WaitOn};
+            const SAID: &[u8] = b"meanwhile";
+            // Declared before the stream, which may read into it until it goes.
+            let mut buf = [0u8; 64];
+            let chunk = std::vec![0x3cu8; 1 << 20];
+            let (near, mut far) = pair();
+            let waits = super::super::WindowsWaits::holding(8);
+            let on = WaitOn::Socket(near.socket);
+            waits.attach(on);
+            let port = waits.port.as_ref().expect("a port");
+            let set = super::super::posted::OwnerSet::made()
+                .expect("this host moves sockets between ports");
+            assert!(set.hold(on, 9, true), "CONTROL: the set holds it");
+            let (sent, at) = stand_a_send(&near, &chunk);
+            set.let_go(on);
+            assert!(!port.holds(near.socket), "CONTROL: returning");
+            far.write_all(SAID).expect("the far end writes");
+            let mut got = std::vec::Vec::new();
+            let started = Instant::now();
+            while got.len() < SAID.len() && started.elapsed() < Duration::from_secs(5) {
+                waits.wait(&[LinkWait::input(on)], 10_000);
+                // SAFETY: `buf` is handed to every read and outlives the stream.
+                match unsafe { near.read_posted(&mut buf) } {
+                    Ok(Some(n)) => {
+                        assert_ne!(n, 0, "the stream ended");
+                        got.extend_from_slice(&buf[..n]);
+                    }
+                    Ok(None) => {}
+                    Err(error) => panic!("the read failed: {error:?}"),
+                }
+            }
+            assert_eq!(got, SAID, "what came meanwhile, whole");
+            assert!(
+                !port.holds(near.socket),
+                "read while the send still stood"
+            );
+            let reader = read_on_a_thread(far, sent + (chunk.len() - at));
+            let started = Instant::now();
+            while !port.holds(near.socket) && started.elapsed() < Duration::from_secs(5) {
+                waits.wait(&[LinkWait::input(on)], 10_000);
+            }
+            // SAFETY: the bytes the send stood for, handed again.
+            let taken = unsafe { near.write_posted(&chunk[at..]) };
+            assert_eq!(taken, Ok(Some(chunk.len() - at)), "the send went whole");
+            let (read, _far) = reader.join().expect("the reader");
+            assert_eq!(read, Ok(()), "every byte arrived");
+        }
     }
 }
