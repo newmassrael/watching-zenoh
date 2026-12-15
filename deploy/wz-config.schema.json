@@ -1149,6 +1149,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
+            "initial-push-remote": {
+              "description": "Which remotes a peer session pushes its declarations to as it meets them, the push the DeclareFinal of the initial interest ends.",
+              "enum": [
+                "any-role",
+                "north-bound-peer"
+              ],
+              "default": "any-role",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
             "link-refusal": {
               "description": "What a listening session tells a peer whose connection it has no room for: it holds as many links as max_faces admits, or no place or memory for another.",
               "enum": [

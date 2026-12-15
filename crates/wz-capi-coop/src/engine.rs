@@ -648,8 +648,8 @@ pub enum DialSet {
 /// Which of a session's peer links is told the `DeclareFinal` of the initial interest once the
 /// replay of the session's declarations has told it everything ([`CoopConfig::initial_final`]):
 /// the rule of the API the session is opened through, which the ABI states. A link is told it only
-/// where the session and its remote meet as the peer hat's two north-bound peers
-/// (`wz_session_core::extbound::sends_initial_interest_final`), and only by a build that listens,
+/// where the session pushes to its remote, as its `initial-push-remote` policy reads the two
+/// (`wz_session_core::policy::InitialPushRemote::pushes_to`), and only by a build that listens,
 /// joins groups or answers Interests (`wz_initial_final`, build.rs).
 ///
 /// Held as the places it tells, so the open settles it in one write and a link coming up reads it

@@ -3244,11 +3244,11 @@ pub(crate) struct OpenRequest {
 }
 
 /// Which new face of a session of this ABI under `policy` the declarations it tells are ended for
-/// with the `DeclareFinal` of the initial interest, when the two meet as the peer hat's two
-/// north-bound peers. Off, zenoh-pico's rule: it ends its push to every peer link it adds as a
-/// peer, accepted or opened, with that Final (`vendor/zenoh-pico/src/session/interest.c` @
+/// with the `DeclareFinal` of the initial interest, where the session pushes to the remote at all
+/// (its `initial-push-remote`). Off, zenoh-pico's rule: it ends its push to every peer link it
+/// adds as a peer, accepted or opened, with that Final (`vendor/zenoh-pico/src/session/interest.c` @
 /// `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`), pushes nothing to its first
-/// transport, and sends none in client mode, which the rule does not either. A session whose
+/// transport, and sends none in client mode, which `initial-push-remote` does not either. A session whose
 /// `initial-final-every-peer-link` is on, which only a build with the capability admits, tells
 /// every peer link the Final, the first transport too, as zenoh's peer tells every new face it
 /// meets as a peer (`zenoh/src/net/routing/hat/peer/mod.rs` @ `let do_initial_interest =`).

@@ -1260,6 +1260,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "zero",
     ),
     (
+        "initial-push-remote",
+        "WZ_POLICY_INITIAL_PUSH_REMOTE",
+        &["any-role", "north-bound-peer"],
+        "any-role",
+    ),
+    (
         "link-refusal",
         "WZ_POLICY_LINK_REFUSAL",
         &["close-with-reason", "fin"],
@@ -1417,6 +1423,12 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_ENTITY_KEY_DECLARATION", "zenoh", "zenoh"),
     ("WZ_POLICY_INITIAL_PUSH_INTEREST_ID", "zenoh-c", "none"),
     ("WZ_POLICY_INITIAL_PUSH_INTEREST_ID", "zenoh", "none"),
+    (
+        "WZ_POLICY_INITIAL_PUSH_REMOTE",
+        "zenoh-c",
+        "north-bound-peer",
+    ),
+    ("WZ_POLICY_INITIAL_PUSH_REMOTE", "zenoh", "north-bound-peer"),
     ("WZ_POLICY_LINK_REFUSAL", "zenoh-c", "close-with-reason"),
     ("WZ_POLICY_LINK_REFUSAL", "zenoh", "close-with-reason"),
     (

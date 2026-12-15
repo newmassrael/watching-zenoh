@@ -200,6 +200,23 @@ impl Droppable {
     }
 }
 
+impl InitialPushRemote {
+    /// Whether a session of role `mode` pushes what it declares to a remote it meets and ends the
+    /// push with the `DeclareFinal` of the initial interest, where `peer_hat` says whether the two
+    /// meet as the peer hat's two north-bound peers (`crate::extbound::sends_initial_interest_final`),
+    /// `None` while the remote's role has not arrived. zenoh-pico's peer pushes to every peer link
+    /// it adds without reading the remote's role (`vendor/zenoh-pico/src/transport/manager.c` @
+    /// `(void)_z_interest_push_declarations_to_peer(`), a router and a client too, and its client
+    /// adds none; zenoh's peer pushes to the north-bound peer alone
+    /// (`zenoh/src/net/routing/hat/peer/mod.rs` @ `let do_initial_interest =`).
+    pub const fn pushes_to(self, mode: crate::WhatAmI, peer_hat: Option<bool>) -> bool {
+        match self {
+            Self::AnyRole => matches!(mode, crate::WhatAmI::Peer) && peer_hat.is_some(),
+            Self::NorthBoundPeer => matches!(peer_hat, Some(true)),
+        }
+    }
+}
+
 impl LivelinessInterestKeyexprs {
     /// Whether the engine of the zenoh-c ABI opens a session under this value, `every_link_shared`
     /// saying whether its `key-wire-form` and the value stated for each of its endpoints are all
@@ -784,6 +801,35 @@ mod tests {
         }
     }
 
+    /// Under `any-role` a peer pushes to every remote whose role arrived, a router and a client
+    /// too; under `north-bound-peer` to the peer it meets as the peer hat's alone. A client and a
+    /// router push to none under either, nor does a peer whose remote's role has not arrived.
+    /// Turned red by an `InitialPushRemote::pushes_to` that reads the remote's role under
+    /// `any-role`, or pushes from a session that is no peer.
+    #[test]
+    fn a_push_reaches_the_remotes_the_initial_push_remote_policy_names() {
+        use crate::WhatAmI::{Client, Peer, Router};
+        for (mode, peer_hat, by_any_role, by_north_bound_peer) in [
+            (Peer, Some(true), true, true),
+            (Peer, Some(false), true, false),
+            (Peer, None, false, false),
+            (Client, Some(false), false, false),
+            (Client, None, false, false),
+            (Router, Some(false), false, false),
+        ] {
+            assert_eq!(
+                InitialPushRemote::AnyRole.pushes_to(mode, peer_hat),
+                by_any_role,
+                "any-role, {mode:?} meeting {peer_hat:?}"
+            );
+            assert_eq!(
+                InitialPushRemote::NorthBoundPeer.pushes_to(mode, peer_hat),
+                by_north_bound_peer,
+                "north-bound-peer, {mode:?} meeting {peer_hat:?}"
+            );
+        }
+    }
+
     /// An ABI that stands in for an original opens its sessions at that original's own value of a
     /// policy (its `original_default` in deploy/wz-config.toml) where the build's environment states
     /// none and the build's domain holds it, and at the build default otherwise; every other policy
@@ -956,6 +1002,20 @@ mod tests {
         assert_eq!(
             original_default("droppable", Original::ZenohC),
             Some("best-effort-or-drop")
+        );
+        // zenoh-pico pushes to every peer link it adds; zenoh's peer to a north-bound peer alone,
+        // and zenoh-c opens zenoh's.
+        assert_eq!(
+            original_default("initial-push-remote", Original::ZenohPico),
+            None
+        );
+        assert_eq!(
+            original_default("initial-push-remote", Original::Zenoh),
+            Some("north-bound-peer")
+        );
+        assert_eq!(
+            original_default("initial-push-remote", Original::ZenohC),
+            Some("north-bound-peer")
         );
         // zenoh-pico's Open announces 0; zenoh's a hash of the two zids, and zenoh-c opens zenoh's.
         assert_eq!(
@@ -1216,6 +1276,9 @@ mod tests {
             build
                 .select_droppable(own_or_build(original, Droppable::STATED))
                 .expect("inside the domain");
+            build
+                .select_initial_push_remote(own_or_build(original, InitialPushRemote::STATED))
+                .expect("inside the domain");
             assert_eq!(
                 opened,
                 build,
@@ -1266,6 +1329,7 @@ mod tests {
                     "open-initial-sn",
                     "link-lease",
                     "droppable",
+                    "initial-push-remote",
                 ]
                 .contains(policy),
                 "{policy} of {}: an original's value this test does not expect",
@@ -1359,6 +1423,13 @@ mod tests {
                 assert_eq!(
                     SessionPolicy::of_original(pico).link_refusal(),
                     LinkRefusal::Fin
+                );
+            }
+            if !InitialPushRemote::STATED && !InitialPushRemote::own_allowance_stated(pico) {
+                assert!(InitialPushRemote::DOMAIN.contains(InitialPushRemote::AnyRole));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).initial_push_remote(),
+                    InitialPushRemote::AnyRole
                 );
             }
             if !Droppable::STATED && !Droppable::own_allowance_stated(pico) {
@@ -1620,6 +1691,7 @@ mod tests {
         pico!(OpenInitialSn, OpenInitialSn::Zero);
         pico!(LinkLease, LinkLease::DiallerAdopts);
         pico!(Droppable, Droppable::CongestionControl);
+        pico!(InitialPushRemote, InitialPushRemote::AnyRole);
         pico!(LinkRefusal, LinkRefusal::Fin);
         pico!(EstablishmentFailure, EstablishmentFailure::Fin);
         let tls = if cfg!(feature = "carries-tls-empty-roots-refused") {

@@ -11973,6 +11973,39 @@ zenoh-c = "none"
 zenoh = "none"
 
 [[policy]]
+id = "initial-push-remote"
+kind = "choice"
+kconfig = "WZ_POLICY_INITIAL_PUSH_REMOTE"
+choices = ["any-role", "north-bound-peer"]
+default = "any-role"
+upstream = "A peer pushes what it declares to a new face and ends the push with the DeclareFinal of the initial interest only where it and the remote meet as two north-bound peers (`zenoh/src/net/routing/hat/peer/mod.rs` @ `let do_initial_interest =`), so a router or a client it meets is told neither."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: the push's ids and its DeclareFinal are on the wire or are not.
+wire = "visible"
+since = 2
+help = '''
+Which remotes a peer session pushes its declarations to as it meets them, the
+push the DeclareFinal of the initial interest ends. `any-role`, as zenoh-pico,
+pushes to every peer link it adds, whatever role the remote announced: a router
+and a client too. `north-bound-peer`, as zenoh's peer, pushes only to a peer it
+meets as a north-bound peer. Which of the session's links the push goes to at
+all is its initial-final-every-peer-link policy; a client session pushes to
+none under either value.
+'''
+
+[policy.original_default]
+# zenoh-pico pushes to a peer link it opens and to one it accepts without reading the remote's
+# role (`vendor/zenoh-pico/src/transport/manager.c` @
+# `(void)_z_interest_push_declarations_to_peer(`, and
+# `vendor/zenoh-pico/src/transport/unicast/accept.c` @
+# `(void)_z_interest_push_declarations_to_peer(_z_transport_common_get_session(&ztu->_common), (void *)new_peer);`).
+zenoh-pico = "any-role"
+zenoh-c = "north-bound-peer"
+zenoh = "north-bound-peer"
+
+[[policy]]
 id = "link-refusal"
 kind = "choice"
 kconfig = "WZ_POLICY_LINK_REFUSAL"
@@ -12221,6 +12254,7 @@ tls-empty-roots-refused = "on"
 declare-qos-ext = "implied"
 redeclared-key-announce = "again"
 initial-push-interest-id = "zero"
+initial-push-remote = "any-role"
 reply-err-key = "empty"
 reply-err-qos = "data-block"
 liveliness-interest-keyexprs = "ask"
@@ -12332,6 +12366,7 @@ tls-empty-roots-refused = "on"
 declare-qos-ext = "implied"
 redeclared-key-announce = "again"
 initial-push-interest-id = "zero"
+initial-push-remote = "any-role"
 reply-err-key = "empty"
 reply-err-qos = "data-block"
 liveliness-interest-keyexprs = "ask"
@@ -12439,6 +12474,7 @@ tls-empty-roots-refused = "on"
 declare-qos-ext = "implied"
 redeclared-key-announce = "again"
 initial-push-interest-id = "zero"
+initial-push-remote = "any-role"
 reply-err-key = "empty"
 reply-err-qos = "data-block"
 liveliness-interest-keyexprs = "ask"

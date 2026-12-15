@@ -3794,6 +3794,47 @@ config WZ_POLICY_INITIAL_PUSH_INTEREST_ID_ALLOWS_ZERO
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+choice WZ_POLICY_INITIAL_PUSH_REMOTE
+	prompt "initial-push-remote"
+	default WZ_POLICY_INITIAL_PUSH_REMOTE_ANY_ROLE
+	help
+	  Which remotes a peer session pushes its declarations to as it meets them, the
+	  push the DeclareFinal of the initial interest ends. `any-role`, as zenoh-pico,
+	  pushes to every peer link it adds, whatever role the remote announced: a router
+	  and a client too. `north-bound-peer`, as zenoh's peer, pushes only to a peer it
+	  meets as a north-bound peer. Which of the session's links the push goes to at
+	  all is its initial-final-every-peer-link policy; a client session pushes to
+	  none under either value.
+	  Upstream: A peer pushes what it declares to a new face and ends the push with
+	  the DeclareFinal of the initial interest only where it and the remote meet as
+	  two north-bound peers (`zenoh/src/net/routing/hat/peer/mod.rs` @
+	  `let do_initial_interest =`), so a router or a client it meets is told
+	  neither.
+
+config WZ_POLICY_INITIAL_PUSH_REMOTE_ANY_ROLE
+	bool "any-role"
+
+config WZ_POLICY_INITIAL_PUSH_REMOTE_NORTH_BOUND_PEER
+	bool "north-bound-peer"
+
+endchoice
+
+config WZ_POLICY_INITIAL_PUSH_REMOTE_ALLOWS_ANY_ROLE
+	bool "initial-push-remote allows any-role" if !WZ_POLICY_INITIAL_PUSH_REMOTE_ANY_ROLE
+	default y
+	help
+	  Whether `any-role` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_INITIAL_PUSH_REMOTE_ALLOWS_NORTH_BOUND_PEER
+	bool "initial-push-remote allows north-bound-peer" if !WZ_POLICY_INITIAL_PUSH_REMOTE_NORTH_BOUND_PEER
+	default y
+	help
+	  Whether `north-bound-peer` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 choice WZ_POLICY_LINK_REFUSAL
 	prompt "link-refusal"
 	default WZ_POLICY_LINK_REFUSAL_FIN
