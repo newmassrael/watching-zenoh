@@ -253,9 +253,12 @@ if [[ -n "$nda_base" ]]; then
 else
     # No base to diff against means the whole history is the range, and a
     # first push of an entire repo is not a case this gate can usefully
-    # narrow. Say so rather than printing a green line for work not done.
-    echo "pre-push: nda-scan has no diff base (new ref, no origin/main);" >&2
-    echo "          the range is unbounded and this gate did NOT run." >&2
+    # narrow. What it publishes is then ungraded, so it is not judged (2), as
+    # gate 0q refuses a queue ref whose range cannot be bounded.
+    echo "pre-push: [gate 0] nda-scan has no diff base (new ref, no origin/main);" >&2
+    echo "          the range is unbounded, so what this push publishes is ungraded." >&2
+    _prepush_refuse 2
+    _prepush_settle
 fi
 
 # ─── gate 0b — home-directory paths (R2064) ─────────────────────────
