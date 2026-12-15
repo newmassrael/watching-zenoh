@@ -2371,6 +2371,77 @@ mod tests {
         }
     }
 
+    /// A reply stamped by an id of no set byte, which names no clock, is refused at the door with
+    /// the one failure zenoh-c's `z_query_reply` answers
+    /// (`zenoh-c/src/queryable.rs` @ `if let Err(e) = reply.wait() {`), and nothing of it is queued: no zenoh
+    /// reply carries such a timestamp, whose id is a `uhlc::ID`, never zero
+    /// (`commons/zenoh-codec/src/core/timestamp.rs` @ `let id = uhlc::ID::try_from(&id[..size]).map_err(|_| DidntRead)?;`).
+    /// The CONTROL is the same reply under an id with one byte set. Turned red by a door, a put's
+    /// or a delete's, that queues a reply whatever its timestamp names.
+    #[test]
+    fn a_reply_stamped_by_an_id_that_names_no_clock_is_refused_at_the_door() {
+        let view = QueryRef::new(11, "demo/**", wz_session_core::sample::QosLevel::DEFAULT);
+        let mut marshal = QueryMarshal::new(&view);
+        marshal.bind();
+        let key = std::ffi::CString::new("demo/a").unwrap();
+        let mut ke = crate::abi::z_view_keyexpr_t::null_value();
+        // SAFETY: a live local and a NUL-terminated key.
+        assert_eq!(
+            unsafe { crate::keyexpr::z_view_keyexpr_from_str(&mut ke, key.as_ptr()) },
+            Z_OK
+        );
+        let mut answered = Vec::new();
+        for first in [1_u8, 0] {
+            let mut stamp = crate::timestamp::z_timestamp_t::from_parts(7, &[first]);
+            let text = std::ffi::CString::new("stamped").unwrap();
+            // SAFETY: every pointer is a live local; the payload is moved into the reply.
+            let code = unsafe {
+                let mut payload: crate::abi::z_owned_bytes_t = std::mem::zeroed();
+                assert_eq!(
+                    crate::bytes::z_bytes_copy_from_str(&mut payload, text.as_ptr()),
+                    Z_OK
+                );
+                let mut options: z_query_reply_options_t = std::mem::zeroed();
+                z_query_reply_options_default(&mut options);
+                options.timestamp = &mut stamp;
+                z_query_reply(
+                    marshal.as_loaned(),
+                    crate::keyexpr::z_view_keyexpr_loan(&ke),
+                    (&mut payload as *mut crate::abi::z_owned_bytes_t).cast::<z_moved_bytes_t>(),
+                    &mut options,
+                )
+            };
+            answered.push((code, marshal.replies.get_mut().len()));
+        }
+        assert_eq!(
+            answered[0],
+            (Z_OK, 1),
+            "CONTROL: a reply stamped by a named clock is queued"
+        );
+        assert_eq!(
+            answered[1],
+            (crate::result::Z_EGENERIC, 1),
+            "a reply stamped by no clock is refused, and nothing of it is queued"
+        );
+        let mut stamp = crate::timestamp::z_timestamp_t::from_parts(7, &[0]);
+        // SAFETY: every pointer is a live local.
+        let code = unsafe {
+            let mut options: z_query_reply_del_options_t = std::mem::zeroed();
+            z_query_reply_del_options_default(&mut options);
+            options.timestamp = &mut stamp;
+            z_query_reply_del(
+                marshal.as_loaned(),
+                crate::keyexpr::z_view_keyexpr_loan(&ke),
+                &mut options,
+            )
+        };
+        assert_eq!(
+            (code, marshal.replies.get_mut().len()),
+            (crate::result::Z_EGENERIC, 1),
+            "nor is a delete stamped by no clock"
+        );
+    }
+
     /// R2261 — a query whose source info is whatever the test hands it.
     ///
     /// Written here rather than reused from the pico side because the point is
