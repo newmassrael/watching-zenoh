@@ -773,14 +773,37 @@ fn received_by(peer: &StandIn) -> Vec<Vec<u8>> {
     })
 }
 
+/// Blocking puts by `publisher`, whose links take nothing more, until one waits for room, at
+/// most [`PUT_AT_MOST`]: what that put was answered, how long it took on the world's clock, and
+/// its payload. The puts that fill the links wait for nothing, so the clock stands until one
+/// waits.
+#[cfg(all(feature = "link-times", feature = "listen"))]
+fn waited_put(
+    sim: &Sim,
+    publisher: &EngineHold<IpEngine>,
+) -> (Result<(), FanoutError>, u64, Vec<u8>) {
+    let clock = sim.clock();
+    for n in 0..PUT_AT_MOST {
+        let payload = format!("stalled {n}").into_bytes();
+        let started = clock.now_us();
+        let answer = Put::Options.put(publisher, &payload);
+        let took_us = clock.now_us() - started;
+        if took_us > 0 {
+            return (answer, took_us, payload);
+        }
+    }
+    panic!("no put waited on links that take nothing");
+}
+
 /// A blocking put on two links that take nothing waits on each for the wait of that link: the
 /// link whose wait is spent first is refused the put then, and the put goes on waiting on the
 /// other, whose peer reads again later and is sent it. With the first link's wait the shorter by
 /// its statement, the put ends once the second took it, before the session's whole wait; with the
 /// second's the longer by its statement, the second takes it after the session's whole wait was
-/// spent on the first. The caller is told of the link that was refused. Turned red by one wait
-/// for every link, by a wait that ends every link at the first one's, or by a last pass that
-/// asks a link whose wait is not spent as one whose wait is.
+/// spent on the first. The caller is answered as sent, as the second link took the put
+/// (`SendWait::answer`). Turned red by one wait for every link, by a wait that ends every link
+/// at the first one's, or by a last pass that asks a link whose wait is not spent as one whose
+/// wait is.
 #[cfg(all(feature = "link-times", feature = "listen"))]
 #[test]
 fn a_blocking_put_waits_on_each_link_for_that_links_wait() {
@@ -799,10 +822,9 @@ fn a_blocking_put_waits_on_each_link_for_that_links_wait() {
             sim.rest(&publisher);
             sim.withhold_room(STAND_IN_AT);
             sim.withhold_room(SECOND_AT);
-            // The puts that fill the links wait for nothing, so the clock stands until one waits.
             sim.room_again_at(SECOND_AT, sim.clock().now_us() + reads_at_us);
-            let (refusal, took_us, payload) = refused_put(&sim, &publisher);
-            assert_eq!(refusal, FanoutError::Expired);
+            let (answer, took_us, payload) = waited_put(&sim, &publisher);
+            assert_eq!(answer, Ok(()), "the second link took it");
             assert!(
                 (reads_at_us..most_us).contains(&took_us),
                 "links stated {first:?} and {second:?}: the put ended after {took_us} us"

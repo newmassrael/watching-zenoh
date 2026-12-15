@@ -259,9 +259,14 @@ impl SendWait {
 
     /// What the message's send answers its caller once its passes are done, `outcome` being what
     /// they came to: a drop on a face behind another sender that the queue profile tells
-    /// (`FanoutError::HeldConduit`), or a group whose link was lost (`FanoutError::LinkLost`),
-    /// is answered as sent where another face's link took the message, and told only where none
-    /// did, as zenoh-pico's put fails only where it wrote the message to no peer. A retry spent
+    /// (`FanoutError::HeldConduit`), a group whose link was lost (`FanoutError::LinkLost`), a
+    /// face whose wait for room was spent (`FanoutError::Expired`) or whose link refused the send
+    /// (`FanoutError::ExceedsCapacity`, `leg_outcome`), is answered as sent where another face's
+    /// link took the message, and told only where none did, as zenoh-pico's put fails only where
+    /// it wrote the message to no peer: it writes each peer of its transport and answers by none
+    /// of their writes (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `static z_result_t _z_transport_tx_flush_buffer(_z_transport_common_t *ztc, _z_transport_peer_unicast_slist_t *peers) {`),
+    /// and hands its own subscribers what it so sent. A retry spent
     /// with no face's link taking the message (`FanoutError::RetrySpent`) is answered so too where
     /// a group beside the faces took it. A caller told of
     /// a drop sends again, which would hand the faces that took the message a second copy.
@@ -269,7 +274,10 @@ impl SendWait {
     pub(super) fn answer(&self, outcome: Result<usize, FanoutError>) -> Result<usize, FanoutError> {
         // Two equalities, not one pattern of both: the pattern decodes the error's niche first.
         if self.took.get()
-            && (outcome == Err(FanoutError::HeldConduit) || outcome == Err(FanoutError::LinkLost))
+            && (outcome == Err(FanoutError::HeldConduit)
+                || outcome == Err(FanoutError::LinkLost)
+                || outcome == Err(FanoutError::Expired)
+                || outcome == Err(FanoutError::ExceedsCapacity))
         {
             return Ok(0);
         }
@@ -1225,10 +1233,12 @@ mod tests {
         drop.after_pass(0, &droppable);
         assert_eq!(drop.left_us(), 300, "no chain went past the furthest");
     }
-    /// A drop told on a face (`FanoutError::HeldConduit`) is told while no face's link took the
-    /// message, one with no room or one that took nothing among them, and answered as sent once a
-    /// face's link took it; no other answer is moved. Turned red by an answer that tells every
-    /// drop, or by one that reads a face with no room as one that took the message.
+    /// A drop told on a face (`FanoutError::HeldConduit`), a face's spent wait and a link's
+    /// refusal are told while no face's link took the message, one with no room or one that took
+    /// nothing among them, and answered as sent once a face's link took it; a refusal of the
+    /// sender's own (`FanoutError::NoRoom`) is not moved. Turned red by an answer that tells
+    /// every drop or expiry, or by one that reads a face with no room as one that took the
+    /// message.
     #[cfg(all(feature = "push", not(wz_dial_alone)))]
     #[test]
     fn a_drop_told_on_a_face_is_answered_sent_once_another_face_took_the_message() {
@@ -1247,6 +1257,16 @@ mod tests {
             Err(FanoutError::LinkLost),
             "no face took it past the lost group"
         );
+        assert_eq!(
+            wait.answer(Err(FanoutError::Expired)),
+            Err(FanoutError::Expired),
+            "no face took it within its wait"
+        );
+        assert_eq!(
+            wait.answer(Err(FanoutError::ExceedsCapacity)),
+            Err(FanoutError::ExceedsCapacity),
+            "no face's link took it"
+        );
         wait.answered(LegFate::Took, None, || None);
         assert_eq!(wait.answer(Err(FanoutError::HeldConduit)), Ok(0));
         assert_eq!(
@@ -1256,8 +1276,18 @@ mod tests {
         );
         assert_eq!(
             wait.answer(Err(FanoutError::Expired)),
-            Err(FanoutError::Expired),
-            "only a told drop is answered as sent"
+            Ok(0),
+            "a face took what another's spent wait did not"
+        );
+        assert_eq!(
+            wait.answer(Err(FanoutError::ExceedsCapacity)),
+            Ok(0),
+            "a face took what another's link refused"
+        );
+        assert_eq!(
+            wait.answer(Err(FanoutError::NoRoom)),
+            Err(FanoutError::NoRoom),
+            "the sender's own refusal is told"
         );
         assert_eq!(wait.answer(Ok(0)), Ok(0));
     }
