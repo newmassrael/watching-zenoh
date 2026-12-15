@@ -309,6 +309,9 @@ fn main() {
     if one_record {
         println!("cargo:rustc-cfg=wz_one_record");
     }
+    // Said to the runtime crates (`links`), whose stream links write the several records of a
+    // ring in one write only where a ring holds several.
+    println!("cargo:many_records={}", u8::from(!one_record));
 
     // Whether a link's send place writes its batch in a record of its link's ring
     // (`transport_tx::RingLend`): a build of one ring whose conduits each route to the binding's

@@ -3355,8 +3355,25 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     }
                 }
             });
+            #[cfg(all(
+                not(feature = "posted-writes"),
+                not(feature = "quic"),
+                not(wz_many_records)
+            ))]
+            tx.region()
+                .write_first(|rest| match self.socket.write(rest) {
+                    Ok(taken) => {
+                        short = taken < rest.len();
+                        took |= taken > 0;
+                        taken
+                    }
+                    Err(e) => {
+                        failed = Some(e);
+                        0
+                    }
+                });
             // Every record published one after another goes to the stream in one write.
-            #[cfg(all(not(feature = "posted-writes"), not(feature = "quic")))]
+            #[cfg(all(not(feature = "posted-writes"), not(feature = "quic"), wz_many_records))]
             tx.region().write_published(|parts| {
                 let handed = parts
                     .iter()
@@ -3718,6 +3735,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // A frame the link could not write in that one write is handed over as any frame is: one of a
     // stream whose writes stand or that carries lanes, one before the link's opening is answered,
     // and one behind a unit of the framing's own.
+    #[cfg(wz_many_records)]
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     pub(crate) fn tx_slot_park(
         &self,
@@ -8517,8 +8535,9 @@ mod tests {
     /// stream is handed them in one gathered write. CONTROL: a stream that writes the parts one by
     /// one is handed the same bytes, a write each. Turned red by a link that writes what it owes a
     /// record at a time (`TxRegion::write_first` in `StreamFlow::write_owed`). A build whose
-    /// streams post their writes or carry lanes writes a record at a time.
-    #[cfg(not(any(feature = "quic", feature = "posted-writes")))]
+    /// streams post their writes or carry lanes, or whose ring keeps one record, writes a record
+    /// at a time.
+    #[cfg(all(wz_many_records, not(any(feature = "quic", feature = "posted-writes"))))]
     #[test]
     fn frames_owed_together_leave_in_one_write() {
         for gathers in [true, false] {
@@ -8543,7 +8562,7 @@ mod tests {
 
     /// Hand `link` a frame of `bytes` it lends ([`lend`]) as a batch a window filled, which may
     /// wait in the ring for the batches behind it.
-    #[cfg(not(any(feature = "quic", feature = "posted-writes")))]
+    #[cfg(all(wz_many_records, not(any(feature = "quic", feature = "posted-writes"))))]
     fn park_lent(link: &StreamFlow, bytes: &[u8]) -> LinkSendOutcome {
         let grant = lend(link, bytes);
         link.tx_slot_park(
@@ -8557,20 +8576,15 @@ mod tests {
 
     /// A batch a window filled waits in the ring, unwritten and owing no write, so neither the
     /// link's service nor the owner's wait on room writes it; the frame handed over behind it
-    /// writes both in one write. A ring of one record has no room behind its batch, which is
-    /// written at once. Turned red by a park that writes while the ring has room
+    /// writes both in one write. Turned red by a park that writes while the ring has room
     /// (`TxRegion::park`), by a parked batch the service writes (`StreamFlow::owes_held` that
     /// counts it), or by a frame behind it written on its own.
-    #[cfg(not(any(feature = "quic", feature = "posted-writes")))]
+    #[cfg(all(wz_many_records, not(any(feature = "quic", feature = "posted-writes"))))]
     #[test]
     fn a_batch_left_for_later_leaves_with_the_frame_behind_it() {
         let link = trying();
         link.pipe().gathers.set(true);
         assert_eq!(park_lent(&link, b"one"), LinkSendOutcome::Sent);
-        if wz_session_core::tx_ring::RING_RECORDS == 1 {
-            assert_eq!(*link.pipe().writes.borrow(), [batch(b"one")]);
-            return;
-        }
         assert!(link.pipe().writes.borrow().is_empty(), "left for later");
         assert!(
             !link.owes_write(),
@@ -8594,7 +8608,7 @@ mod tests {
     /// that leaves it none writes them all, in the order they were lent, in one write. Turned red
     /// by a park that answers room where the ring has none, which leaves the window's next batch
     /// no room to be lent, or by a write of the last batch alone.
-    #[cfg(not(any(feature = "quic", feature = "posted-writes")))]
+    #[cfg(all(wz_many_records, not(any(feature = "quic", feature = "posted-writes"))))]
     #[test]
     fn a_ring_full_of_batches_left_for_later_writes_them_in_one_write() {
         let link = trying();
@@ -8610,25 +8624,19 @@ mod tests {
             );
         }
         assert_eq!(*link.pipe().writes.borrow(), [parked.concat()]);
-        assert!(
-            wz_session_core::tx_ring::RING_RECORDS == 1 || parked.len() > 1,
-            "several batches together"
-        );
+        assert!(parked.len() > 1, "several batches together");
         assert!(ring_is_free(&link));
     }
 
     /// A KeepAlive behind batches left for later is let go and they are written in its place: a
     /// stream that sent nothing for a lease's quarter speaks the line with them. Turned red by a
     /// KeepAlive let go with the batches still waiting.
-    #[cfg(not(any(feature = "quic", feature = "posted-writes")))]
+    #[cfg(all(wz_many_records, not(any(feature = "quic", feature = "posted-writes"))))]
     #[test]
     fn a_keep_alive_behind_a_batch_left_for_later_writes_the_batch() {
         let link = trying();
         let keep = wz_session_core::wire_const::T_MID_KEEP_ALIVE;
         assert_eq!(park_lent(&link, b"one"), LinkSendOutcome::Sent);
-        if wz_session_core::tx_ring::RING_RECORDS == 1 {
-            return;
-        }
         assert_eq!(send_lent(&link, &[keep], None), LinkSendOutcome::Sent);
         assert_eq!(
             link.pipe().writes.borrow().concat(),

@@ -23,6 +23,13 @@
 
 const WRAP_ACTIONS: &str = "DEP_WZ_SESSION_CORE_WRAP_ACTIONS";
 
+/// Whether a link's transmit ring keeps several records in this build, as the session core's
+/// build script says it (`wz_one_record` off there): read as the cfg `wz_many_records`, under
+/// which a stream link writes the records its ring published in one write of its stream and
+/// leaves a batch a window filled in its ring for the batches behind it. A ring of one record
+/// has neither, so a build of it carries none of that code.
+const MANY_RECORDS: &str = "DEP_WZ_SESSION_CORE_MANY_RECORDS";
+
 /// The features of this crate an item an engine implements or writes is under, and the metadata
 /// key each is stated as.
 const IMPLEMENTED_ITEMS: [(&str, &str); 4] = [
@@ -57,5 +64,10 @@ fn main() {
     println!("cargo:rerun-if-env-changed={WRAP_ACTIONS}");
     if std::env::var(WRAP_ACTIONS).is_ok_and(|declared| declared == "1") {
         println!("cargo:rustc-cfg=wz_wrap_actions");
+    }
+    println!("cargo:rustc-check-cfg=cfg(wz_many_records)");
+    println!("cargo:rerun-if-env-changed={MANY_RECORDS}");
+    if std::env::var(MANY_RECORDS).is_ok_and(|many| many == "1") {
+        println!("cargo:rustc-cfg=wz_many_records");
     }
 }
