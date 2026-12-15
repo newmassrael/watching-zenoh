@@ -474,6 +474,70 @@ impl Drop for Trust {
     }
 }
 
+/// The most bytes of a pre-shared key a session holds: Mbed TLS's bound in a build whose hashes are
+/// SHA-256 alone (`MBEDTLS_PSK_MAX_LEN`, `vendor/mbedtls/include/mbedtls/ssl.h` @
+/// `#define MBEDTLS_PSK_MAX_LEN 32 /* 256 bits */`).
+#[cfg(feature = "psk")]
+pub const PSK_KEY_MAX: usize = 32;
+
+/// The most bytes of the identity a pre-shared key is named by.
+#[cfg(feature = "psk")]
+pub const PSK_IDENTITY_MAX: usize = 128;
+
+/// A pre-shared key (RFC 4279) and the identity it is named by, each held in a buffer of its own
+/// (nothing here allocates). The key's bytes are wiped when the value is dropped.
+#[cfg(feature = "psk")]
+pub struct Psk {
+    key: [u8; PSK_KEY_MAX],
+    key_len: usize,
+    identity: [u8; PSK_IDENTITY_MAX],
+    identity_len: usize,
+}
+
+#[cfg(feature = "psk")]
+impl Psk {
+    /// The key `key` named by `identity`. A key or an identity of no bytes, or one longer than
+    /// its buffer ([`PSK_KEY_MAX`], [`PSK_IDENTITY_MAX`]), is [`TlsError::NoTrust`].
+    pub fn new(key: &[u8], identity: &[u8]) -> Result<Self, TlsError> {
+        if key.is_empty()
+            || key.len() > PSK_KEY_MAX
+            || identity.is_empty()
+            || identity.len() > PSK_IDENTITY_MAX
+        {
+            return Err(TlsError::NoTrust);
+        }
+        let mut psk = Self {
+            key: [0; PSK_KEY_MAX],
+            key_len: key.len(),
+            identity: [0; PSK_IDENTITY_MAX],
+            identity_len: identity.len(),
+        };
+        psk.key[..key.len()].copy_from_slice(key);
+        psk.identity[..identity.len()].copy_from_slice(identity);
+        Ok(psk)
+    }
+
+    fn key(&self) -> &[u8] {
+        &self.key[..self.key_len]
+    }
+
+    /// The identity the key is named by.
+    pub fn identity(&self) -> &[u8] {
+        &self.identity[..self.identity_len]
+    }
+}
+
+#[cfg(feature = "psk")]
+impl Drop for Psk {
+    fn drop(&mut self) {
+        for byte in &mut self.key {
+            // SAFETY: a live byte of this value's own buffer; the volatile write keeps the wipe
+            // from being dropped as a store nothing reads.
+            unsafe { ptr::write_volatile(byte, 0) };
+        }
+    }
+}
+
 /// What a transport call did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Io {
@@ -635,7 +699,33 @@ impl<'id, T: Transport> Session<'id, T> {
         })
     }
 
-    /// The part of opening a session the two openers share: the transport callbacks, the role,
+    /// A session of `role` whose ends prove the pre-shared key `psk` and present no certificate:
+    /// TLS 1.2 and the suite TLS_PSK_WITH_AES_128_GCM_SHA256 alone. The open copies the key and
+    /// its identity, so the session borrows neither. A client names the key by its identity and
+    /// a server requires that identity; a peer of another key or identity fails the handshake.
+    /// The peer has no zid of a key ([`Session::peer_zid`] is
+    /// [`TlsError::NoPeerCertificate`]): the key it proved is the verdict.
+    #[cfg(feature = "psk")]
+    pub fn open_psk(role: Role, psk: &Psk) -> Result<Self, TlsError> {
+        let (key, identity) = (psk.key(), psk.identity());
+        Self::open_with(role, |out, role, io| {
+            // SAFETY: a live out-pointer, a key and an identity readable for their lengths, which
+            // the library copies, and an `Io` it copies.
+            unsafe {
+                ffi::wz_tls_session_open_psk(
+                    out,
+                    role,
+                    key.as_ptr(),
+                    key.len(),
+                    identity.as_ptr(),
+                    identity.len(),
+                    io,
+                )
+            }
+        })
+    }
+
+    /// The part of opening a session the openers share: the transport callbacks, the role,
     /// and the pointer the library hands back.
     fn open_with(
         role: Role,

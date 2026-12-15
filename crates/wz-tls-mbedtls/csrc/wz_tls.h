@@ -173,6 +173,20 @@ int wz_tls_session_open_chain(struct wz_tls_session **out, int role,
 			      const struct wz_tls_identity *own, const struct wz_tls_trust *trust,
 			      const struct wz_tls_server_name *name, const struct wz_tls_io *io);
 
+#if defined(WZ_TLS_PSK)
+/**
+ * A session of `role` whose ends prove one pre-shared key (RFC 4279) and present no certificate:
+ * TLS 1.2, the suite TLS_PSK_WITH_AES_128_GCM_SHA256 alone. `psk` is the key, `identity` the name
+ * a client sends for it and a server requires; both are copied by the open. A key or an identity
+ * of no bytes is WZ_TLS_E_NO_TRUST, a key longer than the library holds
+ * MBEDTLS_ERR_SSL_BAD_INPUT_DATA. A peer that proves another key, or names another identity,
+ * fails the handshake.
+ */
+int wz_tls_session_open_psk(struct wz_tls_session **out, int role, const unsigned char *psk,
+			    size_t psk_len, const unsigned char *identity, size_t identity_len,
+			    const struct wz_tls_io *io);
+#endif
+
 /** Point the session at `io`'s context for the calls that follow. */
 void wz_tls_session_set_io_ctx(struct wz_tls_session *s, void *ctx);
 

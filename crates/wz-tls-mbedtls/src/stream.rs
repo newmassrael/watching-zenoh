@@ -19,6 +19,9 @@
 //!   ([`ChainTrust`]), as a zenoh router's and a zenoh-pico `tls/` link's does. The peer's zid
 //!   is not derived from its key (a router's is its own), so the stream offers no credential zid
 //!   and the session takes the zid the peer states; the chain was the proof.
+//! - [`TlsDial::psk`], pre-shared key (feature `psk`): both ends prove one key (RFC 4279) over
+//!   TLS 1.2 and present no certificate, so the stream offers no credential zid and the session
+//!   takes the zid the peer states; the key was the proof.
 //!
 //! Mbed TLS seals records into a ring of ciphertext the channel holds and opens them from another
 //! (`wire`), both in memory its dial took for it, so a call into the library is a computation
@@ -41,6 +44,8 @@ pub use wz_runtime_coop::tls_stream::{AcceptBudget, AcceptTimer, ClockedAccept, 
 use wz_session_core::byte_cells::ByteSource;
 use wz_session_core::transport_refusal::LinkOpenError;
 
+#[cfg(feature = "psk")]
+use crate::channel::Psk;
 use crate::channel::{Identity, Role, ServerName, Session, Step, TlsError, Trust, Zid};
 use crate::wire::{RingBytes, Wire, RING_BYTES};
 
@@ -276,6 +281,8 @@ pub struct ChainTrust {
 enum Policy {
     Pinned(&'static Identity),
     Chain(ChainTrust),
+    #[cfg(feature = "psk")]
+    Psk(&'static Psk),
 }
 
 impl Policy {
@@ -287,6 +294,9 @@ impl Policy {
     ) -> Result<Session<'static, Wire>, TlsError> {
         match *self {
             Policy::Pinned(identity) => Session::open(role, identity),
+            // No name is sent or checked: no certificate is read.
+            #[cfg(feature = "psk")]
+            Policy::Psk(psk) => Session::open_psk(role, psk),
             Policy::Chain(chain) => {
                 // A mutual policy missing a half is a configuration error, not a plain TLS end:
                 // silently dropping the client certificate would be a quiet downgrade.
@@ -437,6 +447,13 @@ impl MbedPolicy {
     pub const fn chain(trust: ChainTrust) -> Self {
         Self::of(Policy::Chain(trust))
     }
+
+    /// The policy whose ends prove the pre-shared key `psk`, its streams' rings taken as
+    /// [`Self::chain`]'s are.
+    #[cfg(feature = "psk")]
+    pub const fn psk(psk: &'static Psk) -> Self {
+        Self::of(Policy::Psk(psk))
+    }
 }
 
 impl ChannelPolicy for MbedPolicy {
@@ -477,6 +494,12 @@ impl<D> TlsDial<D> {
     /// The chain-verified channel over the streams `inner` connects.
     pub const fn chain(inner: D, trust: ChainTrust) -> Self {
         Self(tls::TlsDial::new(inner, MbedPolicy::chain(trust)))
+    }
+
+    /// The channel of the pre-shared key `psk` over the streams `inner` connects.
+    #[cfg(feature = "psk")]
+    pub const fn psk(inner: D, psk: &'static Psk) -> Self {
+        Self(tls::TlsDial::new(inner, MbedPolicy::psk(psk)))
     }
 }
 

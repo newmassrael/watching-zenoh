@@ -73,14 +73,15 @@ pub struct ServerName {
 /// whatever thread. Each declaration below is both the foreign function (in `raw`) and the
 /// locked function the rest of the crate calls, so a call added here cannot skip the lock.
 macro_rules! locked_calls {
-    ($( fn $name:ident($($arg:ident: $ty:ty),* $(,)?) $(-> $ret:ty)?; )*) => {
+    ($( $(#[$attr:meta])* fn $name:ident($($arg:ident: $ty:ty),* $(,)?) $(-> $ret:ty)?; )*) => {
         mod raw {
             use super::*;
             extern "C" {
-                $( pub fn $name($($arg: $ty),*) $(-> $ret)?; )*
+                $( $(#[$attr])* pub fn $name($($arg: $ty),*) $(-> $ret)?; )*
             }
         }
         $(
+            $(#[$attr])*
             /// # Safety
             ///
             /// The contract of the C function of this name (`csrc/wz_tls.h`).
@@ -141,6 +142,16 @@ locked_calls! {
         out: *mut *mut Session,
         role: c_int,
         own: *const Identity,
+        io: *const Io,
+    ) -> c_int;
+    #[cfg(feature = "psk")]
+    fn wz_tls_session_open_psk(
+        out: *mut *mut Session,
+        role: c_int,
+        psk: *const u8,
+        psk_len: usize,
+        identity: *const u8,
+        identity_len: usize,
         io: *const Io,
     ) -> c_int;
     fn wz_tls_session_set_io_ctx(s: *mut Session, ctx: *mut c_void);

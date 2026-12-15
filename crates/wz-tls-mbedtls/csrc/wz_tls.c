@@ -731,6 +731,62 @@ int wz_tls_session_open_chain(struct wz_tls_session **out, int role,
 	return session_open(out, role, ANSWER_CHAIN, own, trust, name, io);
 }
 
+#if defined(WZ_TLS_PSK)
+/* The one suite a session of a pre-shared key offers and takes. */
+static const int psk_suites[] = { MBEDTLS_TLS_PSK_WITH_AES_128_GCM_SHA256, 0 };
+
+int wz_tls_session_open_psk(struct wz_tls_session **out, int role, const unsigned char *psk,
+			    size_t psk_len, const unsigned char *identity, size_t identity_len,
+			    const struct wz_tls_io *io)
+{
+	int endpoint = role == WZ_TLS_SERVER ? MBEDTLS_SSL_IS_SERVER : MBEDTLS_SSL_IS_CLIENT;
+	struct wz_tls_session *s;
+	int rc;
+
+	if (!started) {
+		return WZ_TLS_E_STATE;
+	}
+	if (psk == NULL || psk_len == 0 || identity == NULL || identity_len == 0) {
+		return WZ_TLS_E_NO_TRUST;
+	}
+	s = mbedtls_calloc(1, sizeof(*s));
+	if (s == NULL) {
+		return MBEDTLS_ERR_SSL_ALLOC_FAILED;
+	}
+	mbedtls_ssl_config_init(&s->conf);
+	mbedtls_ssl_init(&s->ssl);
+	s->io = *io;
+
+	rc = mbedtls_ssl_config_defaults(&s->conf, endpoint, MBEDTLS_SSL_TRANSPORT_STREAM,
+					 MBEDTLS_SSL_PRESET_DEFAULT);
+	if (rc == 0) {
+		/* The key is the proof: no certificate is asked for or read. A server that has the
+		 * key configured requires the identity a client names to be its own
+		 * (`vendor/mbedtls/library/ssl_tls12_server.c` @
+		 * `static int ssl_parse_client_psk_identity(`). */
+		mbedtls_ssl_conf_min_tls_version(&s->conf, MBEDTLS_SSL_VERSION_TLS1_2);
+		mbedtls_ssl_conf_max_tls_version(&s->conf, MBEDTLS_SSL_VERSION_TLS1_2);
+		mbedtls_ssl_conf_ciphersuites(&s->conf, psk_suites);
+		mbedtls_ssl_conf_authmode(&s->conf, MBEDTLS_SSL_VERIFY_NONE);
+		rc = mbedtls_ssl_conf_psk(&s->conf, psk, psk_len, identity, identity_len);
+	}
+	if (rc == 0) {
+		rc = mbedtls_ssl_setup(&s->ssl, &s->conf);
+	}
+	if (rc == 0 && endpoint == MBEDTLS_SSL_IS_CLIENT) {
+		/* No certificate is read, so no name is checked or sent. */
+		rc = mbedtls_ssl_set_hostname(&s->ssl, NULL);
+	}
+	if (rc != 0) {
+		wz_tls_session_free(s);
+		return rc;
+	}
+	mbedtls_ssl_set_bio(&s->ssl, s, bio_send, bio_recv, NULL);
+	*out = s;
+	return 0;
+}
+#endif
+
 void wz_tls_session_set_io_ctx(struct wz_tls_session *s, void *ctx)
 {
 	s->io.ctx = ctx;

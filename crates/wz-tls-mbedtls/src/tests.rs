@@ -617,3 +617,134 @@ mod quic {
         assert_eq!(packet.len() + header.len(), first, "every slot came back");
     }
 }
+
+/// Sessions of a pre-shared key (`psk`): TLS 1.2 and the one suite, the key the proof.
+#[cfg(feature = "psk")]
+mod psk {
+    use super::*;
+    use crate::channel::{Psk, PSK_IDENTITY_MAX, PSK_KEY_MAX};
+
+    const KEY: [u8; 16] = *b"0123456789abcdef";
+
+    /// Drive both handshakes until both are done or one fails: the first failure, the client's
+    /// before the server's of one round.
+    fn handshake_outcome<'a>(
+        client: &mut Session<'_, End<'a>>,
+        client_end: &End<'a>,
+        server: &mut Session<'_, End<'a>>,
+        server_end: &End<'a>,
+    ) -> Result<(), TlsError> {
+        let (mut client_done, mut server_done) = (false, false);
+        for _ in 0..64 {
+            if !client_done {
+                client_done = client.handshake(client_end)? == Step::Done(());
+            }
+            if !server_done {
+                server_done = server.handshake(server_end)? == Step::Done(());
+            }
+            if client_done && server_done {
+                return Ok(());
+            }
+        }
+        panic!(
+            "the handshake neither finished nor failed: client {client_done}, server {server_done}"
+        );
+    }
+
+    /// The outcome of a client holding `client` against a server holding `server`.
+    fn meet(client: &Psk, server: &Psk) -> Result<(), TlsError> {
+        let (to_server, to_client) = (Ring::default(), Ring::default());
+        let client_end = End {
+            out: &to_server,
+            inn: &to_client,
+        };
+        let server_end = End {
+            out: &to_client,
+            inn: &to_server,
+        };
+        let mut c = Session::open_psk(Role::Client, client).expect("a client session");
+        let mut s = Session::open_psk(Role::Server, server).expect("a server session");
+        handshake_outcome(&mut c, &client_end, &mut s, &server_end)
+    }
+
+    /// Two ends of one key and identity finish a TLS 1.2 handshake on the one suite, name no key
+    /// of a certificate, and carry data both ways. Turned red by a session left on TLS 1.3 or
+    /// offered another suite (`wz_tls_session_open_psk`), or one that asks for a certificate.
+    #[test]
+    fn two_ends_of_one_key_finish_on_the_psk_suite_and_carry_data() {
+        let _library = library();
+        let psk = Psk::new(&KEY, b"wz-node").expect("a key and its identity");
+        let (to_server, to_client) = (Ring::default(), Ring::default());
+        let client_end = End {
+            out: &to_server,
+            inn: &to_client,
+        };
+        let server_end = End {
+            out: &to_client,
+            inn: &to_server,
+        };
+        let mut client = Session::open_psk(Role::Client, &psk).expect("a client session");
+        let mut server = Session::open_psk(Role::Server, &psk).expect("a server session");
+        handshake(&mut client, &client_end, &mut server, &server_end);
+        for end in [&client, &server] {
+            assert_eq!(
+                end.suite().and_then(|s| s.to_str().ok()),
+                Some("TLS-PSK-WITH-AES-128-GCM-SHA256")
+            );
+            assert_eq!(end.peer_zid(), Err(TlsError::NoPeerCertificate));
+        }
+        let hello = [0xa5u8; 700];
+        assert_eq!(client.write(&client_end, &hello), Ok(Step::Done(700)));
+        let mut buf = [0u8; 1024];
+        assert_eq!(server.read(&server_end, &mut buf), Ok(Step::Done(700)));
+        assert_eq!(&buf[..700], &hello[..]);
+        assert_eq!(server.write(&server_end, b"back"), Ok(Step::Done(4)));
+        assert_eq!(client.read(&client_end, &mut buf), Ok(Step::Done(4)));
+        assert_eq!(&buf[..4], b"back");
+    }
+
+    /// A peer that holds another key fails the handshake, and so does a client that names another
+    /// identity; the same key and identity is the CONTROL. Turned red by a server that takes any
+    /// identity, or a handshake that finishes without proving the key.
+    #[test]
+    fn a_peer_of_another_key_or_identity_fails_the_handshake() {
+        let _library = library();
+        let own = Psk::new(&KEY, b"wz-node").unwrap();
+        assert_eq!(
+            meet(&own, &Psk::new(&KEY, b"wz-node").unwrap()),
+            Ok(()),
+            "CONTROL"
+        );
+        let other_key = Psk::new(b"fedcba9876543210", b"wz-node").unwrap();
+        assert!(meet(&own, &other_key).is_err(), "another key");
+        let other_name = Psk::new(&KEY, b"wz-other").unwrap();
+        assert!(meet(&other_name, &own).is_err(), "another identity");
+    }
+
+    /// A key or an identity of no bytes, or past its buffer, makes no value; one at its buffer's
+    /// length does. Turned red by a bound off by one (`Psk::new`).
+    #[test]
+    fn a_key_or_identity_empty_or_past_its_buffer_makes_no_value() {
+        let at_key = [7u8; PSK_KEY_MAX];
+        let at_identity = [b'i'; PSK_IDENTITY_MAX];
+        assert!(
+            Psk::new(&at_key, &at_identity).is_ok(),
+            "CONTROL: at the bounds"
+        );
+        let past_key = [7u8; PSK_KEY_MAX + 1];
+        let past_identity = [b'i'; PSK_IDENTITY_MAX + 1];
+        for (key, identity) in [
+            (&[][..], &b"id"[..]),
+            (&KEY[..], &[][..]),
+            (&past_key[..], &b"id"[..]),
+            (&KEY[..], &past_identity[..]),
+        ] {
+            assert!(
+                matches!(Psk::new(key, identity), Err(TlsError::NoTrust)),
+                "{} {}",
+                key.len(),
+                identity.len()
+            );
+        }
+    }
+}

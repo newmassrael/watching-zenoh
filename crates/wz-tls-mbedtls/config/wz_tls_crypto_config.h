@@ -69,6 +69,14 @@
 #define PSA_WANT_ALG_ECB_NO_PADDING             1
 #endif
 
+/* TLS 1.2's key schedule for a pre-shared key (`psk` feature of the crate, which defines
+ * WZ_TLS_PSK): the master secret derived from the key (RFC 4279, 2) and the keys of the records
+ * from the master secret, each by TLS 1.2's PRF over HMAC-SHA-256 (RFC 5246, 5). */
+#if defined(WZ_TLS_PSK)
+#define PSA_WANT_ALG_TLS12_PRF                  1
+#define PSA_WANT_ALG_TLS12_PSK_TO_MS            1
+#endif
+
 /* PSA Crypto itself, with its random generator: a CTR_DRBG seeded from the platform's entropy
  * (the operating system's on a host, as the kit's is its TRNG). On Windows the library's own
  * source calls `BCryptGenRandom`, which loads `bcrypt.dll`; there the channel's C side supplies the

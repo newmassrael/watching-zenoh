@@ -20,7 +20,23 @@
 #define MBEDTLS_SSL_KEEP_PEER_CERTIFICATE
 
 /* The one suite the channel offers and takes. */
+#if !defined(WZ_TLS_PSK)
 #define MBEDTLS_SSL_CIPHERSUITES MBEDTLS_TLS1_3_AES_128_GCM_SHA256
+#endif
+
+/* Pre-shared keys (`psk` feature of the crate, which defines WZ_TLS_PSK): RFC 4279's key exchange
+ * is TLS 1.2's, so that version is built beside 1.3, with the one suite a session of a pre-shared
+ * key offers and takes (TLS_PSK_WITH_AES_128_GCM_SHA256, RFC 5487). Each session states its own
+ * version and suite (`csrc/wz_tls.c`): a certificate session stays TLS 1.3 alone, and a
+ * pre-shared key session TLS 1.2 alone. */
+#if defined(WZ_TLS_PSK)
+#define MBEDTLS_SSL_PROTO_TLS1_2
+#define MBEDTLS_KEY_EXCHANGE_PSK_ENABLED
+/* The master secret bound to the whole handshake (RFC 7627), as the library's default does. */
+#define MBEDTLS_SSL_EXTENDED_MASTER_SECRET
+#define MBEDTLS_SSL_CIPHERSUITES MBEDTLS_TLS1_3_AES_128_GCM_SHA256, \
+	MBEDTLS_TLS_PSK_WITH_AES_128_GCM_SHA256
+#endif
 
 /* The host name a dial names goes into its hello (RFC 6066 section 3), as zenoh-pico's dial sends it
  * over the stock configuration, which defines this: without it the name is still checked against
