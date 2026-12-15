@@ -495,6 +495,12 @@ impl World {
         Self::carrying(STREAMS)
     }
 
+    /// A world of streams whose listening session listens on, and every other session dials,
+    /// `locator`: the world's address in a text with parts of its own.
+    pub(crate) fn streams_at(locator: &'static CStr) -> Arc<Self> {
+        Self::carrying(Network { locator, ..STREAMS })
+    }
+
     /// A world of datagrams.
     #[cfg(feature = "udp-listen")]
     pub(crate) fn datagram() -> Arc<Self> {
