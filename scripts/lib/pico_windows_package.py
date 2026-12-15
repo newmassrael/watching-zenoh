@@ -78,7 +78,8 @@ and holds the DLL and its import library to what `--build` refuses a package's f
 (`linked_findings`): an import of Visual Studio's C runtime, an import of an API set of the C runtime
 by a name the set does not export, a DLL that does not take part in Control Flow Guard
 (`guard_findings`), a mapped path of the build or an
-internal name, and a name of the core in its strings, and the link's map to naming functions the
+internal name, a name of the core in its strings, and what tells how the release image is made
+(`shipped_names.release_image_findings`), and the link's map to naming functions the
 list lays out, which `--build` orders its second link by. It holds the DLL's exports to what the
 package's headers declare, as the package test does, the headers read by this host's C preprocessor
 (`build_header_doors`), and does the same for each arm of a profile that has one zenoh-pico switch
@@ -400,6 +401,13 @@ on a finding.
   so a header names wz's header by the name the package gives it. `--dll-repro` builds the DLL twice
   and holds the two to the same bytes, and `--compare-builds` holds two `--build` outputs to each
   other.
+* The release build's DLL tells a reader nothing of how it is made (owner, 2026-12-15): it holds no
+  virtual root of the toolchain, no source path of the toolchain's library under any root and no
+  panic's report (`shipped_names.release_image_findings`, `release_image_refusal`), since the
+  library's panic handler reads nothing of a panic in a release build and so none of the places a
+  panic would be handed is linked. `--build` refuses such a DLL, and `--dll-check-release` finds
+  it. A build that asks for the panic's report formatted (`PANIC_REPORT_FEATURE`) keeps the places
+  of its panics by design, and its package is not held to this.
 * The notices are derived, never listed: the packages are the normal-dependency graph of the build
   (`cargo tree` with the profile's features for the target, procedural macros apart), each joined
   with its manifest (`cargo metadata`) for its licence expression, source, and the licence, copyright
@@ -582,6 +590,11 @@ ENGINE_FEATURE = wz_config.BASE_ENGINE_FEATURE
 # The feature of the host's library with `std` (`host-std`), which links `std` and so builds no
 # library of a package.
 STD_FEATURE = "host-std"
+# The feature that has a panic of the library write its report with its place and its message
+# (`wz-cdylib-runtime`'s feature of this name): a build that names it keeps the places of its
+# panics, the toolchain's source paths among them, so its release DLL is not held to
+# `release_image_refusal`.
+PANIC_REPORT_FEATURE = "panic-report-formatted"
 # How a library without `std` is built (Cargo.toml, crates/.cargo/capi-nostd.toml), each build a
 # package ships by the directory it ships in: the release build alone, with the profile of the
 # Windows image's level (`capi_library_build.IMAGES`; abort, since nothing without `std` unwinds,
@@ -1014,7 +1027,7 @@ EXAMPLE_WARNINGS = "/W4 /WX"
 # sessions in one process: a session of that arm that dials waits in `z_open` for an answer the other
 # session of the same thread could never give, so it is one program run as two processes, in the
 # roles `PAIRED_EXAMPLES` names.
-SINGLE_THREAD_EXAMPLE = CRATES / CRATE / "tests" / "c" / "pico_coop_single_thread.c"
+SINGLE_THREAD_EXAMPLE = CRATES / CRATE / "tests" / "c" / "pico_single_thread.c"
 PAIRED_EXAMPLES = {SINGLE_THREAD_EXAMPLE.name: ("listen", "dial")}
 # The static assertions that hold the Rust layer's word counts to the program's header.
 LAYOUT_PINS = CRATES / CRATE / "csrc" / "pico_layout_pins.c"
@@ -1048,12 +1061,34 @@ EXT_DIR = EXT_HEADER.parent / "zext"
 # under its own name for an extension library to include; EXT_HEADER does not include it.
 SPI_HEADER = EXT_HEADER.parent / "zext_spi.h"
 PICO_TREE = ROOT / "vendor" / "zenoh-pico"
-# Files copied as they are: (path in the package, source).
+# The capabilities a program reads a configuration document through: the message catalog's
+# (`zext_message_catalog_new`) and the run-time configuration's (`zext_config_apply_document`,
+# `zext_config_apply_file`, `zext_runtime_limits_apply_document`).
+CATALOG_DOOR = "message-catalog"
+CONFIG_DOCUMENT_DOOR = "config-document"
+# The catalog sample, which the check program is handed (`run_programs`).
+CATALOG_SAMPLE = "config/message-catalog.sample.json5"
+
+
+@dataclass(frozen=True)
+class FixedFile:
+    """A file a package copies as it is: its path in the package, its source, the capability a
+    program reads it through and what the usage notes call it. A build without that capability
+    has no door that reads the file, so its package does not carry it (`fixed_files_of`)."""
+    rel: str
+    src: pathlib.Path
+    capability: str
+    what: str
+
+
 # The licence files are not among them: a package ships the licence its maker gives it (`Licensing`).
 FIXED_FILES = (
-    ("config/message-catalog.sample.json5", CRATES / "wz-app-frame" / "catalog" / "synthetic.json5"),
-    ("config/message-catalog.schema.json", ROOT / "deploy" / "message-catalog.schema.json"),
-    ("config/config.schema.json", ROOT / "deploy" / "wz-config.schema.json"),
+    FixedFile(CATALOG_SAMPLE, CRATES / "wz-app-frame" / "catalog" / "synthetic.json5", CATALOG_DOOR,
+              "a message catalog sample"),
+    FixedFile("config/message-catalog.schema.json", ROOT / "deploy" / "message-catalog.schema.json", CATALOG_DOOR,
+              "the schema of the message catalog"),
+    FixedFile("config/config.schema.json", ROOT / "deploy" / "wz-config.schema.json", CONFIG_DOCUMENT_DOOR,
+              "the schema of the run-time configuration"),
 )
 # The directories of the files a program or a tool reads besides the binaries: the headers and the
 # configuration documents, read as text by `shipped_text_findings`.
@@ -1068,7 +1103,6 @@ HISTORY_WORDS = 8
 # The texts a package carries that are zenoh-pico's words and not the core's, as `stage_pico_headers`
 # lays them out: the design words of the core are not looked for there.
 UPSTREAM_TEXTS = ("include/zenoh-pico.h", "include/zenoh-pico/")
-CATALOG_SAMPLE = "config/message-catalog.sample.json5"
 
 # A file a package ships that states its licence, copyright or notices, by its name.
 LICENSE_FILE_RE = re.compile(r"^(licen[cs]e|copying|copyright|notice|unlicense)([-._].*)?$", re.IGNORECASE)
@@ -1329,6 +1363,9 @@ LICENCE_MARKS = ("<!-- licence: files -->", "<!-- licence: spdx -->", "<!-- lice
 # as (`dll_notes`, `package_dll`), which a text in wz's default names cannot say: it is of the
 # product version the package's maker gives.
 DLL_MARK = "<!-- library: dll -->"
+# The row of the usage notes' table of the package's files that its configuration documents take:
+# one row a document the package carries, none when it carries none (`config_rows`).
+CONFIG_ROWS_MARK = "| <!-- config: files --> |\n"
 
 
 @dataclass(frozen=True)
@@ -1619,6 +1656,23 @@ def dll_notes(text: str, dll: str) -> str:
     out = text.replace(DLL_MARK, dll)
     if "<!-- library:" in out:
         raise Refusal("the notes keep a mark of the library that names nothing the package gives")
+    return out
+
+
+def config_rows(text: str, statement: object) -> str:
+    """The usage notes `text` with their row marked `CONFIG_ROWS_MARK` written as one row a
+    configuration document the build of `statement` carries (`fixed_files_of`), each with the
+    capability a program reads it through, and none where it carries none. Notes that mark the row
+    other than once, or keep a mark of another kind, are refused."""
+    marked = text.count(CONFIG_ROWS_MARK)
+    if marked != 1:
+        raise Refusal(f"the notes mark the row of the configuration documents {marked} times, not once "
+                      f"({CONFIG_ROWS_MARK.strip()})")
+    out = text.replace(CONFIG_ROWS_MARK, "".join(
+        f"| `{fixed.rel}` | {fixed.what}, which a program reads through the `{fixed.capability}` capability |\n"
+        for fixed in fixed_files_of(statement)))
+    if "<!-- config:" in out:
+        raise Refusal("the notes keep a mark of the configuration documents that names nothing the package gives")
     return out
 
 
@@ -2313,6 +2367,33 @@ def statement_multi_threaded(statement: object) -> bool:
     return statement_capability(statement, THREAD_SWITCH)
 
 
+def fixed_files_of(statement: object) -> list[FixedFile]:
+    """The files of `FIXED_FILES` a package of the build of `statement` carries: those whose
+    capability the statement states the build has (`statement_capability`), every one of them where
+    it is None, as `--check` stages every text a package may ship. The one judgement of whether a
+    package carries a document, what its notes list and whether its check program reads it."""
+    return [fixed for fixed in FIXED_FILES if statement is None or statement_capability(statement, fixed.capability)]
+
+
+def fixed_file_findings(directory: pathlib.Path, statement: object) -> list[str]:
+    """The files of `FIXED_FILES` the package `directory` carries and the build of `statement` has
+    no door to read, and those it does not carry that the build reads (`fixed_files_of`)."""
+    try:
+        carried = fixed_files_of(statement)
+    except Refusal as err:
+        return [str(err)]
+    out = []
+    for fixed in FIXED_FILES:
+        present = (directory / fixed.rel).is_file()
+        if fixed in carried and not present:
+            out.append(f"no {fixed.rel}, which a program of this build reads through its {fixed.capability} "
+                       "capability")
+        elif fixed not in carried and present:
+            out.append(f"{fixed.rel} is read through the {fixed.capability} capability, which the build statement "
+                       "states the build lacks: a package of this build does not carry it")
+    return out
+
+
 def thread_arm_findings(statement: object, header: str, exports: dict[str, list[str]]) -> list[str]:
     """What keeps a package from being, in every file a program reads, the threading arm its build
     statement states (`statement_multi_threaded`): its config.h defines `THREAD_MACRO` once, as the
@@ -2407,8 +2488,9 @@ def package_findings(directory: pathlib.Path, grants: Grants | None = None) -> l
     (`package_statement`), then one threading arm in that statement, its
     config.h and the exports of each build's first library (`thread_arm_findings`), since a
     library of either arm has one file name, an example of a capability the build lacks
-    (`example_findings`) or of a function its `config.h` has off (`config_off_findings`), a file
-    its notes name that it does not carry (`reference_findings`), the core's names in what it ships
+    (`example_findings`) or of a function its `config.h` has off (`config_off_findings`), a
+    configuration document of a capability the build lacks or one missing of a capability it has
+    (`fixed_file_findings`), a file its notes name that it does not carry (`reference_findings`), the core's names in what it ships
     (`package_core_name_findings`), a library of a build no package ships
     (`unshipped_library_findings`), and its licence grants as its build judged them, against
     `grants` when given (`grant_findings`)."""
@@ -2441,6 +2523,7 @@ def package_findings(directory: pathlib.Path, grants: Grants | None = None) -> l
         return [f"its threading arm cannot be read: {err}"]
     return (thread_arm_findings(statement, header_path.read_text(encoding="utf-8"), exports)
             + example_findings(directory, statement)
+            + fixed_file_findings(directory, statement)
             + config_off_findings(directory)
             + reference_findings(directory)
             + grant_findings(directory, manifest, grants)
@@ -2604,8 +2687,6 @@ BUILD_PARTS = ("carries", "examples", "checked", "limits")
 # quoted section): the notes of a package say what they say themselves, so they read whole in a
 # package whose maker ships other documents than the usage notes (`foreign_section_findings`).
 FOREIGN_SECTION_RE = re.compile(r"(?:`[^`\s]+\.md`|\bmanual(?:'s)?)[,:]?\s+\"[^\"]+\"")
-# The capability whose door reads the catalog sample (`CATALOG_SAMPLE`) the check program is handed.
-CATALOG_DOOR = "message-catalog"
 # The capabilities the notes of a build read to say how its sessions find their peers.
 GOSSIP_CAPABILITY = "gossip"
 SCOUT_CAPABILITY = "scout"
@@ -2617,10 +2698,10 @@ LIMITS_DOOR = "config-limits"
 LIMITS_KEY = "ZEXT_CONFIG_LIMITS_KEY"
 # How the sessions of each threading arm are stepped, the first limit the notes of a build state.
 THREAD_LIMITS = {
-    True: ("- Sessions run on the cooperative engine and are stepped by their read task, as in zenoh-pico's "
+    True: ("- Sessions are stepped by their read task, as in zenoh-pico's "
            "multi-threaded arm. zenoh-pico's single-threaded arm, where the program steps each session with "
            "`zp_read` and `zp_spin_once` and every callback runs inside those calls, is a build of its own."),
-    False: ("- Sessions run on the cooperative engine and are stepped by the program, as in zenoh-pico's "
+    False: ("- Sessions are stepped by the program, as in zenoh-pico's "
             "single-threaded arm: `zp_read`, `zp_send_keep_alive` and `zp_spin_once` on the program's own "
             "thread, every callback inside those calls, and no thread the library starts. zenoh-pico's "
             "multi-threaded arm, stepped by its read task, is a build of its own."),
@@ -2737,11 +2818,11 @@ def carries_lines(statement: dict, decl: dict) -> list[str]:
 
 def checked_lines(statement: dict) -> list[str]:
     """What the notes of a build say its check program held: the conformance digest where the build
-    answers it, and the catalog sample where it reads a catalog."""
+    answers it, and the catalog sample where the package carries it (`fixed_files_of`)."""
     held = []
     if statement_capability(statement, DIGEST_DOOR):
         held.append(f"holds the library to the conformance digest of `{STATEMENT}`")
-    if statement_capability(statement, CATALOG_DOOR):
+    if any(fixed.rel == CATALOG_SAMPLE for fixed in fixed_files_of(statement)):
         sample = CATALOG_SAMPLE.replace("/", "\\")
         held.append(f"reads `{sample}` through it")
     return [f"The check program {' and '.join(held)}."] if held else []
@@ -3067,9 +3148,8 @@ def release_notes(template: str, facts: dict) -> str:
         built,
         f"- Conformance digest: `{statement['digest']}`" + (" (what `zext_conformance_digest()` answers)" if answers
                                                         else " (the build has no `zext_conformance_digest()`)"),
-        f"- Engine: {statement['engine']}",
-        f"- Rust standard library: `{files[0]}` links none: `core` and `alloc` over the system's own "
-        f"calls (`{ENGINE_FEATURE}`), the process heap as its allocator, a panic ends the process",
+        f"- Standard library: `{files[0]}` links no language's: it runs over the system's own calls, the "
+        "process heap is its allocator, and a fault it cannot recover from ends the process",
         f"- Capabilities ({len(on)}): " + ", ".join(f"`{c}`" for c in on),
         "- Limits off their default: " + ("; ".join(limits) if limits else "none"),
         "- Policies off upstream's: " + ("; ".join(policies) if policies else "none"),
@@ -4760,16 +4840,17 @@ def stage_source_texts(stage: pathlib.Path, naming: Naming, licensing: Licensing
     """The texts a package ships that are its source's and no build's, written under `stage` as
     the package ships them, in `naming`'s names and with `licensing`'s licence tags: zenoh-pico's
     headers, wz's own (`EXT_HEADER`, `SPI_HEADER`, the headers of `EXT_DIR`), the configuration
-    documents (`FIXED_FILES`), and the usage notes and the examples of the threading arm `multi`
-    the build of `statement` carries (`build_examples`), every one of them where it is None.
+    documents (`fixed_files_of`), the usage notes, which list them (`config_rows`), and the examples
+    of the threading arm `multi` the build of `statement` carries (`build_examples`), every one of
+    them where it is None.
     What a build adds (its `config.h`, the libraries, the notices, the facts of the release notes)
     is `build`'s; `--check` stages these alone, with no build."""
     stage_headers(stage, naming, licensing)
-    for rel, src in FIXED_FILES:
-        copy(src, stage / rel)
+    for fixed in fixed_files_of(statement):
+        copy(fixed.src, stage / fixed.rel)
+    notes = config_rows(arm_text(README.read_text(encoding="utf-8"), multi), statement)
     (stage / "README.md").write_text(
-        licensed_notes(dll_notes(named_text(arm_text(README.read_text(encoding="utf-8"), multi), naming),
-                                 package_dll(naming)), licensing),
+        licensed_notes(dll_notes(named_text(notes, naming), package_dll(naming)), licensing),
         encoding="utf-8", newline="\n")
     for src in package_examples(multi) if statement is None else build_examples(multi, statement)[0]:
         copy_named(src, stage / "examples" / src.name, naming.ext_header, licensing)
@@ -4790,12 +4871,14 @@ def source_text_findings(stage: pathlib.Path, naming: Naming, licensing: Licensi
     read alike), and, in the headers and the configuration documents, a directory of the source
     tree and a default name the package does not ship under (`renamed_away`); and in every text the
     core writes for a package, zenoh-pico's headers apart (`UPSTREAM_TEXTS`), a word of the core's
-    design (`shipped_names.design_word_path_findings`); and, in the usage and the release notes, a
+    design (`shipped_names.design_word_path_findings`) and a word of its implementation
+    (`shipped_names.implementation_word_path_findings`); and, in the usage and the release notes, a
     pointer at a section of another document (`foreign_section_findings`); and a header cl would
     read in its host's code page (`header_encoding_findings`)."""
     own = package_own_words((naming.library, naming.ext_library), naming.ext_header, naming.crate, licensing.own)
     out = shipped_names.core_name_path_findings(stage, own, stage)
     out += shipped_names.design_word_path_findings(stage, stage, UPSTREAM_TEXTS)
+    out += shipped_names.implementation_word_path_findings(stage, stage, UPSTREAM_TEXTS)
     for directory in SHIPPED_TEXT_DIRS:
         if (stage / directory).is_dir():
             out += shipped_names.text_path_findings(stage / directory, stage, renamed_away(naming))
@@ -5425,15 +5508,29 @@ def dll_check_commands(features: list[str], env: dict[str, str], target: str, ta
                                  (*capi_library_build.first_link_args(link_map), *DLL_CHECK_LINK_ARGS))
 
 
+def release_image_refusal(features: list[str], where: str, image: bytes, file: str) -> list[str]:
+    """What `build` refuses the `where` build's DLL `image`, shipped as `file`, of a library of
+    `features` for, as the release image of a library without `std`
+    (`shipped_names.release_image_findings`): nothing of another build than the release's, nor of a
+    build that asks for the panic's report formatted (`PANIC_REPORT_FEATURE`), which keeps the
+    places of its panics by design."""
+    if where != "release" or PANIC_REPORT_FEATURE in features:
+        return []
+    return shipped_names.release_image_findings(image, file)
+
+
 def linked_findings(linked: LinkedLibrary, rule: shipped_names.Rule, own: tuple[str, ...]) -> list[str]:
     """What `build` refuses a package for in the DLL and the import library of the one library's link
     `linked`: an import or an export that keeps the DLL from loading on a machine without Visual
     Studio (`library_findings`), what keeps it from taking part in Control Flow Guard
-    (`guard_findings`), a mapped path of the build or an internal name (`rule`), and a name of the
-    core (`shipped_names.core_name_findings`), the package's own words `own` apart. Each finding names
-    its file by its file name."""
+    (`guard_findings`), a mapped path of the build or an internal name (`rule`), a name of the
+    core (`shipped_names.core_name_findings`), the package's own words `own` apart, and what tells
+    how the DLL is made (`shipped_names.release_image_findings`), since the DLL is a release
+    profile's, which asks for no panic's report formatted. Each finding names its file by its file
+    name."""
     image = linked.dll.read_bytes()
     out = [f"{linked.dll.name}: {finding}" for finding in library_findings(image) + guard_findings(image)]
+    out += shipped_names.release_image_findings(image, linked.dll.name)
     for path in (linked.dll, linked.implib):
         out += shipped_names.path_findings(path, rule, path.parent)
         out += shipped_names.core_name_findings(path.read_bytes(), path.name, own)
@@ -6103,6 +6200,9 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
             misnamed += resource_name_findings(shipped[0].read_bytes(), file)
         if misnamed:
             raise Refusal(f"the {where} build's {file}: " + "; ".join(misnamed))
+        told = release_image_refusal(features, where, dll.read_bytes(), file)
+        if told:
+            raise Refusal(f"the {where} build's {file} tells how it is made: " + "; ".join(told))
         found = [finding for path in shipped for finding in shipped_names.path_findings(path, ship_check, stage)]
         if found:
             raise Refusal(f"the {where} build's {library} holds what a shipped file must not: " + "; ".join(found))
@@ -8972,9 +9072,9 @@ def selftest() -> int:
            and "judging" not in notes)
     expect("a build that states no form is the one library, its DLL named with the ABI major",
            "- Form: one library, `wz_capi_pico-1.dll`" in notes)
-    expect("the notes say the library links no standard library and name its engine",
-           "- Rust standard library: `wz_capi_pico-1.dll` links none: `core` and `alloc` over the system's "
-           "own calls (`os-host`)" in notes)
+    expect("the notes say the library links no standard library, and name no engine",
+           "- Standard library: `wz_capi_pico-1.dll` links no language's: it runs over the system's own "
+           "calls" in notes and "Engine" not in notes)
     split_notes = release_notes("# Notes\n", {
         "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True, "toolchain": {"rustc": "rustc 1.0.0"},
         "target": "x86_64-pc-windows-msvc", "profile": "host-peer-ext-admin", "features": ["std"],
@@ -8993,7 +9093,7 @@ def selftest() -> int:
         "statement": statement, "form": "single", "libraries": ("pinned_pico",), "abi_major": 2})
     expect("a package of another name's notes name its library and not wz's",
            "- Form: one library, `pinned_pico-2.dll`" in named_notes
-           and "`pinned_pico-2.dll` links none" in named_notes and "wz_capi_pico" not in named_notes)
+           and "`pinned_pico-2.dll` links no language's" in named_notes and "wz_capi_pico" not in named_notes)
     expect("a package named by its ABI major says so, and states the major it is of",
            "- File name: `pinned_pico-2.dll`, of the ABI major 2" in named_notes
            and "- ABI: major 2\n" in named_notes)
@@ -9127,6 +9227,10 @@ def selftest() -> int:
             expect(f"a word of the core's design in a text the core writes is a finding in {label}, and in "
                    f"zenoh-pico's headers none ({found})",
                    [f.split(": ")[:2] for f in found] == [["README.md:1", shipped_names.DESIGN_WORD_KIND]])
+            (stage / "README.md").write_text("Each session runs on the coop engine.\n", encoding="utf-8")
+            found = [f.split(": ")[:2] for f in source_text_findings(stage, naming, CHECK_LICENSING)]
+            expect(f"a word of the core's implementation in a text the core writes is a finding in {label} ({found})",
+                   found == [["README.md:1", shipped_names.IMPLEMENTATION_WORD_KIND]] * 2)
             (stage / "README.md").unlink()
             node.write_text(node_red, encoding="utf-8")
             example.write_text(example_red, encoding="utf-8")
@@ -9374,6 +9478,65 @@ def selftest() -> int:
         expect("the notes' names of files the package does not carry are found, and the rest are not",
                reference_findings(shipped_tree) == ["README.md names `manual.md`, which the package does not carry",
                                                     "README.md names `docs/`, which the package does not carry"])
+    # A package carries a configuration document only where its build has the capability a program
+    # reads it through, so a build without the catalog ships no catalog sample nor its schema; its
+    # notes list what it carries and its own check refuses a document its build has no door for.
+    everything = ["config/config.schema.json", "config/message-catalog.sample.json5",
+                  "config/message-catalog.schema.json"]
+    with tempfile.TemporaryDirectory() as tmp:
+        stated_as = {"bare": built_statement([THREAD_SWITCH]),
+                     "catalog": built_statement([THREAD_SWITCH, CATALOG_DOOR]),
+                     "documents": built_statement([THREAD_SWITCH, CATALOG_DOOR, CONFIG_DOCUMENT_DOOR]),
+                     "check": None}
+        documents_of = {}
+        for label, stated in stated_as.items():
+            stage = pathlib.Path(tmp) / label
+            stage_source_texts(stage, Naming(), CHECK_LICENSING, True, stated)
+            documents_of[label] = sorted(p.relative_to(stage).as_posix() for p in stage.glob("config/*"))
+        expect(f"a package carries the configuration documents of the capabilities its build has, every one "
+               f"where no build is named ({documents_of})",
+               documents_of == {"bare": [], "catalog": everything[1:], "documents": everything, "check": everything})
+        bare_notes = (pathlib.Path(tmp) / "bare" / "README.md").read_text(encoding="utf-8")
+        catalog_notes = (pathlib.Path(tmp) / "catalog" / "README.md").read_text(encoding="utf-8")
+        expect("the usage notes list each configuration document the package carries with the capability it is "
+               "read through, and none it does not carry",
+               "config/" not in bare_notes and "<!-- config:" not in bare_notes
+               and f"| `{CATALOG_SAMPLE}` | a message catalog sample, which a program reads through the "
+                   f"`{CATALOG_DOOR}` capability |" in catalog_notes
+               and "config/config.schema.json" not in catalog_notes)
+        for label in ("bare", "catalog"):
+            stage = pathlib.Path(tmp) / label
+            for rel in build_added_files(Naming(), CHECK_LICENSING):
+                (stage / rel).parent.mkdir(parents=True, exist_ok=True)
+                (stage / rel).touch()
+        expect("the usage notes of a build with fewer documents name no file its package does not carry",
+               reference_findings(pathlib.Path(tmp) / "bare") == []
+               and reference_findings(pathlib.Path(tmp) / "catalog") == [])
+        carrying = fixed_file_findings(pathlib.Path(tmp) / "documents", stated_as["bare"])
+        expect(f"a package that carries a configuration document its build has no capability to read is refused, "
+               f"by the file and the capability ({carrying})",
+               carrying == [f"{fixed.rel} is read through the {fixed.capability} capability, which the build "
+                            "statement states the build lacks: a package of this build does not carry it"
+                            for fixed in FIXED_FILES]
+               and sorted(fixed.rel for fixed in FIXED_FILES) == everything)
+        missing = fixed_file_findings(pathlib.Path(tmp) / "bare", stated_as["documents"])
+        expect(f"a package that lacks a configuration document its build reads is refused ({missing})",
+               missing == [f"no {fixed.rel}, which a program of this build reads through its {fixed.capability} "
+                           "capability" for fixed in FIXED_FILES])
+        expect("a package that carries the configuration documents of its build's capabilities and no other is not "
+               "refused",
+               all(fixed_file_findings(pathlib.Path(tmp) / label, stated_as[label]) == []
+                   for label in ("bare", "catalog", "documents")))
+    expect("the check program is said to read the catalog sample only where the package carries it",
+           any(CATALOG_SAMPLE.replace("/", "\\") in line for line in checked_lines(built_statement([CATALOG_DOOR])))
+           and checked_lines(built_statement([CONFIG_DOCUMENT_DOOR])) == [])
+    for rows_marked, why in (("| a |\n", "0 times"), (CONFIG_ROWS_MARK * 2, "2 times"),
+                             (CONFIG_ROWS_MARK + "<!-- config: other -->\n", "names nothing")):
+        try:
+            config_rows(rows_marked, None)
+            expect(f"notes {rows_marked!r} are refused", False)
+        except Refusal as err:
+            expect(f"notes {rows_marked!r} are refused, saying why ({err})", why in str(err))
     single_source = SINGLE_THREAD_EXAMPLE.read_text(encoding="utf-8")
     expect("the roles the single-threaded example is run in are the ones its source takes, and it is "
            "a program of that arm",
@@ -10210,6 +10373,11 @@ def selftest() -> int:
                                                                         own_words)]
         expect(f"a log module in the core's name among a DLL's strings is a finding of the DLL ({found})",
                found == [[linked.dll.name, shipped_names.CORE_NAME_KIND]] * 2)
+        linked.dll.write_bytes(pe_with_tables(system, ["z_open"]) + b"\0panicked at :...\0")
+        found = [finding.split(": ")[:2] for finding in linked_findings(linked, shipped_names.Rule(own=(LIBRARY,)),
+                                                                        own_words)]
+        expect(f"a panic's report among a release DLL's strings is a finding of the DLL ({found})",
+               found == [[linked.dll.name, "the start of a panic's report"]])
         linked.dll.write_bytes(pe_with_tables(system + ["VCRUNTIME140.dll"], ["z_open"]))
         expect("a DLL the Linux host links that imports Visual Studio's C runtime is a finding",
                len(linked_findings(linked, shipped_names.Rule(own=(LIBRARY,)), own_words)) == 1)
@@ -10217,6 +10385,17 @@ def selftest() -> int:
         unguarded = linked_findings(linked, shipped_names.Rule(own=(LIBRARY,)), own_words)
         expect(f"a DLL the Linux host links without Control Flow Guard is a finding of the DLL ({unguarded})",
                len(unguarded) == 2 and all(finding.startswith(f"{linked.dll.name}: ") for finding in unguarded))
+    told = b"\0/rustc/" + b"0" * 40 + b"/library/core/src/x.rs\0panicked at :...\0"
+    expect("a release DLL of a library without the formatted report is refused for what tells how it is "
+           "made, each run by its rule",
+           [f.split(": ")[1] for f in release_image_refusal(["os-host"], "release", told, "w.dll")]
+           == ["the toolchain's virtual root", "a source path of the toolchain's library",
+               "the start of a panic's report"])
+    expect("a build that asks for the formatted report, and a build that is not the release's, are not "
+           "held to it",
+           release_image_refusal(["os-host", PANIC_REPORT_FEATURE], "release", told, "w.dll") == []
+           and release_image_refusal(["os-host"], "debug", told, "w.dll") == []
+           and release_image_refusal(["os-host"], "release", b"\0z_open\0", "w.dll") == [])
     ship = pathlib.Path("/t/ship.toml")
     stable = StableLink(pathlib.Path("/t/wz-stable-link/release/wz-stable-link"), pathlib.Path("/t/ship.args"))
     links = dll_check_commands(["os-host", "door"], {"WZ_LIMIT_X": "3"}, "x86_64-pc-windows-msvc",

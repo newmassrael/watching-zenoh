@@ -4613,9 +4613,34 @@ mod build_default_tests {
     use super::PolicyStatements;
     use wz_session_core::policy::{
         ConcurrentReads, HandshakeCookie, Original, RedeclaredKeyAnnounce, SessionPolicy,
-        TxExpiryKeepsSession, ORIGINAL_DEFAULTS, POLICIES,
+        TxExpiryKeepsSession, ORIGINAL_DEFAULTS, ORIGINAL_PROFILES, POLICIES,
     };
     use wz_session_core::policy_binding::PolicyValue;
+    use wz_session_core::policy_document::{resolve_under, Overrides};
+
+    /// A caller that names the profile of zenoh-pico opens at the policies a config that states
+    /// nothing opens at, whatever snapshot it starts from: this ABI's build holds the profile, and
+    /// the profile states zenoh-pico's own value of every policy a document may state.
+    #[test]
+    fn naming_zenoh_picos_profile_opens_as_a_config_that_states_nothing() {
+        let held = ORIGINAL_PROFILES
+            .iter()
+            .find(|one| one.original == Original::ZenohPico)
+            .expect("a profile of each original");
+        assert_eq!(held.departure, None);
+        let opened = SessionPolicy::of_original(Original::ZenohPico);
+        for base in [SessionPolicy::defaults(), opened] {
+            let overrides = Overrides {
+                profile: Some("zenoh-pico"),
+                ..Overrides::default()
+            };
+            let resolved = match resolve_under(base, overrides) {
+                Ok(resolved) => resolved,
+                Err(refusals) => panic!("{refusals:?}"),
+            };
+            assert_eq!(resolved.policy, opened);
+        }
+    }
 
     /// A config that states nothing opens under the policies and the limits a session of this ABI
     /// opens under: through the resolver in a build with the doors, and with no resolver in one

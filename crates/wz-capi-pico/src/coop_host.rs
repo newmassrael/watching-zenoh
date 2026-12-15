@@ -59,14 +59,24 @@ mod os_host {
     #[cfg(not(feature = "link-tcp"))]
     const TCP_DIAL: TcpDial = wz_capi_coop::ip_links::NoDial;
 
-    /// Links bound on every IPv4 interface of the host, whose `tcp/` dial is the host's. A dial to
-    /// an IPv6 locator binds the unspecified IPv6 address, so both families are reached.
-    pub(crate) fn links() -> Links {
-        Made::new(core::net::Ipv4Addr::UNSPECIFIED, tcp_dial())
+    /// Links bound on every IPv4 interface of the host, whose `tcp/` dial is the host's, under the
+    /// session's `policy`. A dial to an IPv6 locator binds the unspecified IPv6 address, so both
+    /// families are reached.
+    pub(crate) fn links(policy: &wz_session_core::policy::SessionPolicy) -> Links {
+        Made::new(core::net::Ipv4Addr::UNSPECIFIED, tcp_dial(policy))
             .counted_by::<wz_capi_coop::LinkCount>()
     }
 
-    pub(crate) fn tcp_dial() -> TcpDial {
+    /// The host's `tcp/` dial, its sockets and ports kept alive as the session's `tcp-keepalive`
+    /// states.
+    #[cfg(feature = "link-tcp")]
+    pub(crate) fn tcp_dial(policy: &wz_session_core::policy::SessionPolicy) -> TcpDial {
+        TCP_DIAL.keeping_alive(policy.tcp_keepalive())
+    }
+
+    /// No stream dial in a build without `link-tcp`, and so nothing to keep alive.
+    #[cfg(not(feature = "link-tcp"))]
+    pub(crate) fn tcp_dial(_policy: &wz_session_core::policy::SessionPolicy) -> TcpDial {
         TCP_DIAL
     }
 
@@ -82,11 +92,20 @@ mod os_host {
     pub(crate) type WithWs<S> = wz_runtime_posix::host::WsLinks<S, wz_capi_coop::LinkCount>;
 
     /// `links`, and WebSocket links over the host's TCP beside them, whose listeners answer as
-    /// many opening requests at once as `handshakes`, the session's `accept_pending`.
+    /// many opening requests at once as `handshakes`, the session's `accept_pending`, and whose
+    /// connections and ports are kept alive as `policy`'s `tcp-keepalive` states.
     #[cfg(feature = "transport-link-ws")]
-    pub(crate) fn with_ws<S>(links: S, handshakes: usize) -> WithWs<S> {
-        wz_runtime_posix::host::WsLinks::<()>::new((), wz_runtime_posix::host::WsOpen, handshakes)
-            .counted_by::<wz_capi_coop::LinkCount, S>(links)
+    pub(crate) fn with_ws<S>(
+        links: S,
+        handshakes: usize,
+        policy: &wz_session_core::policy::SessionPolicy,
+    ) -> WithWs<S> {
+        wz_runtime_posix::host::WsLinks::<()>::new(
+            (),
+            wz_runtime_posix::host::WsOpen::DEFAULT.keeping_alive(policy.tcp_keepalive()),
+            handshakes,
+        )
+        .counted_by::<wz_capi_coop::LinkCount, S>(links)
     }
 
     /// The links `S` with links over the host's named FIFOs beside them, which `unixpipe/`
@@ -210,8 +229,10 @@ mod zephyr_host {
     pub(crate) type Epoch = wz_runtime_zephyr::ZephyrEpoch;
 
     /// Links bound on every interface of the node, as pico's Zephyr links bind (the stack picks
-    /// the source address of each dial), whose `tcp/` dial is Zephyr's stream socket.
-    pub(crate) fn links() -> Links {
+    /// the source address of each dial), whose `tcp/` dial is Zephyr's stream socket. Its sockets
+    /// keep the build's `tcp-keepalive` whatever the session's `policy` selects: Zephyr's dial
+    /// holds no value of its own.
+    pub(crate) fn links(_policy: &wz_session_core::policy::SessionPolicy) -> Links {
         Made::new(core::net::Ipv4Addr::UNSPECIFIED, TCP_DIAL)
             .counted_by::<wz_capi_coop::LinkCount>()
     }

@@ -32,7 +32,14 @@ use wz_node_time::node_clock::NodeHlcRef;
 use wz_session_core::face::{FaceEventKind, FaceRowSink, NumberedRow};
 
 use wz_session_core::limits::SessionLimits;
-use wz_session_core::policy::SessionPolicy;
+use wz_session_core::policy::{EntityKeyDeclaration, SessionPolicy};
+use wz_session_core::policy_binding::{Bound, PolicyValue};
+
+/// A session's `entity-key-declaration` as its doors carry it: no byte, and the build's one value
+/// at each reading, where the build's domain of the policy is one value, so a door's rule folds to
+/// that value's.
+pub(crate) type EntityKeys =
+    Bound<EntityKeyDeclaration, { <EntityKeyDeclaration as PolicyValue>::HELD }>;
 use wz_session_core::session_init_params::OutboundKeyGate;
 use wz_session_core::WhatAmI;
 
@@ -127,6 +134,10 @@ pub(crate) struct PicoSessionExt {
     /// alike. A build without the gate holds none.
     #[cfg(feature = "outbound-key-canon")]
     key_gate: OutboundKeyGate,
+    /// The session's `entity-key-declaration`, which every door that declares an entity reads
+    /// (`crate::door::EntityFacts::key_rule`): held in no byte where the build's domain of the
+    /// policy is one value.
+    entity_keys: EntityKeys,
 }
 
 /// Whether a session under `policy` holds a node clock. A registrable clock (`clock-source`) is
@@ -251,29 +262,6 @@ impl PicoSessionExt {
         let time = crate::last_timestamp::SessionTime::try_new().ok_or(ExtRefused::NoRoom)?;
         #[cfg(not(feature = "advanced"))]
         let time = crate::last_timestamp::SessionTime::new();
-        // The snapshot is read by the clock and by a door a policy governs: a build with neither
-        // reads none of it.
-        #[cfg(not(any(
-            feature = "advanced",
-            feature = "outbound-key-canon",
-            feature = "get-to-peer",
-            feature = "publish-retry",
-            feature = "publication-options",
-            all(
-                feature = "query",
-                any(
-                    feature = "switch-doors",
-                    feature = "e2e-sender",
-                    feature = "e2e-receiver",
-                    feature = "e2e-supervision",
-                    feature = "instance-key",
-                    feature = "message-catalog",
-                    feature = "replay-cache",
-                    feature = "transfer-endpoint"
-                )
-            )
-        )))]
-        let _ = policy;
         // The limits are read by the door that reports the session's facts alone.
         #[cfg(not(all(
             feature = "query",
@@ -315,6 +303,8 @@ impl PicoSessionExt {
         let time_grammar = crate::advanced_block::reads_time_grammar(&policy);
         #[cfg(feature = "outbound-key-canon")]
         let key_gate = OutboundKeyGate::of_policy(&policy);
+        // A snapshot's value is inside the build's domain, so the build default is never taken.
+        let entity_keys = Bound::select(policy.entity_key_declaration()).unwrap_or_default();
         // Every field named, so a field added to the state and not written here does not compile.
         let _every_field = |ext: &Self| {
             let Self {
@@ -368,6 +358,7 @@ impl PicoSessionExt {
                     time_grammar: _,
                 #[cfg(feature = "outbound-key-canon")]
                     key_gate: _,
+                entity_keys: _,
             } = ext;
         };
         let at = at.as_ptr();
@@ -425,8 +416,15 @@ impl PicoSessionExt {
             addr_of_mut!((*at).time_grammar).write(time_grammar);
             #[cfg(feature = "outbound-key-canon")]
             addr_of_mut!((*at).key_gate).write(key_gate);
+            addr_of_mut!((*at).entity_keys).write(entity_keys);
         }
         Ok(())
+    }
+
+    /// The session's `entity-key-declaration`, as its open resolved it: what its doors declare an
+    /// entity's key by.
+    pub(crate) const fn entity_keys(&self) -> EntityKeys {
+        self.entity_keys
     }
 
     /// The gate the session holds a key a door declares, asks or sends to: its policy's where the

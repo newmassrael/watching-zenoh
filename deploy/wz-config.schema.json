@@ -13,11 +13,14 @@
           "const": 1
         },
         "profile": {
-          "description": "The profile the document starts from: a named set of policy values the build declares, which the document's own policies override.",
+          "description": "The profile the document starts from: a named set of policy values the build declares, which the document's own policies override. The profile of an original, named by its id, opens a session that behaves as that original where the build holds it.",
           "enum": [
             "standard",
             "fixed-keys",
-            "extended"
+            "extended",
+            "zenoh-pico",
+            "zenoh-c",
+            "zenoh"
           ]
         },
         "policies": {
@@ -31,6 +34,18 @@
                 "off"
               ],
               "default": "os-default",
+              "x-zext-scope": "link",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "none"
+            },
+            "tcp-keepalive": {
+              "description": "Whether each TCP socket a node dials, listens on or accepts asks the operating system to probe an idle connection.",
+              "enum": [
+                "on",
+                "os-default"
+              ],
+              "default": "on",
               "x-zext-scope": "link",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -54,7 +69,7 @@
                 "off",
                 "on"
               ],
-              "default": "off",
+              "default": "on",
               "x-zext-scope": "session",
               "x-zext-binding": "live",
               "x-zext-mutability": "hot",
@@ -104,14 +119,14 @@
                 "off",
                 "on"
               ],
-              "default": "off",
+              "default": "on",
               "x-zext-scope": "link",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
               "x-zext-wire": "none"
             },
             "reliable-gap-reconnect": {
-              "description": "What a node does when a frame on the reliable channel arrives with a sequence number that jumped forward, which means frames were lost on the way.",
+              "description": "What a node does when a frame on the reliable channel of a unicast link, one it dialled to a peer or one a listener accepted, arrives with a sequence number that jumped forward, which means frames were lost on the way.",
               "enum": [
                 "off",
                 "until-declarations-synced",
@@ -387,7 +402,7 @@
                 "tie-by-zid",
                 "keep-each"
               ],
-              "default": "tie-by-zid",
+              "default": "keep-each",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -436,7 +451,7 @@
                 "stateless",
                 "fixed"
               ],
-              "default": "stateless",
+              "default": "fixed",
               "x-zext-scope": "link",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -457,12 +472,12 @@
               "x-zext-wire": "visible"
             },
             "held-publish-drop": {
-              "description": "What a droppable publish is dropped on when it finds the session held by a send that waits on one of its faces, in an engine that holds every face under one lock.",
+              "description": "What a droppable publish is dropped on when it finds the session held by a send that waits on one of its faces, in a session that holds every face under one lock.",
               "enum": [
                 "held-faces",
                 "every-face"
               ],
-              "default": "held-faces",
+              "default": "every-face",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -499,7 +514,7 @@
                 "intersects",
                 "equals"
               ],
-              "default": "intersects",
+              "default": "equals",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -715,7 +730,7 @@
                 "off",
                 "on"
               ],
-              "default": "off",
+              "default": "on",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -923,7 +938,7 @@
                 "off",
                 "on"
               ],
-              "default": "off",
+              "default": "on",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -935,7 +950,7 @@
                 "stamped",
                 "implied"
               ],
-              "default": "stamped",
+              "default": "implied",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -947,7 +962,7 @@
                 "once",
                 "again"
               ],
-              "default": "once",
+              "default": "again",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -959,7 +974,7 @@
                 "query-key",
                 "empty"
               ],
-              "default": "query-key",
+              "default": "empty",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -1001,13 +1016,62 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
+            "retraction-naming": {
+              "description": "What a session's retraction of a subscriber, a queryable or a liveliness token names beside the entity's id.",
+              "enum": [
+                "none",
+                "declared",
+                "whole"
+              ],
+              "default": "declared",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "entity-key-declaration": {
+              "description": "Which key expression a session declares for an entity of its own, and which key it announces the entity on.",
+              "enum": [
+                "zenoh",
+                "zenoh-pico"
+              ],
+              "default": "zenoh-pico",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "close-tells-peers": {
+              "description": "Whether a session's close tells the peer of each of its links with a Close before it lets the link go.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "initial-final-every-peer-link": {
+              "description": "Which links a peer session tells the end of its initial declarations, the DeclareFinal of the initial interest.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
             "link-refusal": {
               "description": "What a listening session tells a peer whose connection it has no room for: it holds as many links as max_faces admits, or no place or memory for another.",
               "enum": [
                 "close-with-reason",
                 "fin"
               ],
-              "default": "close-with-reason",
+              "default": "fin",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -1019,7 +1083,7 @@
                 "close-with-reason",
                 "fin"
               ],
-              "default": "close-with-reason",
+              "default": "fin",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -1381,7 +1445,7 @@
               "x-zext-wire": "none"
             },
             "PLAN_SLOTS": {
-              "description": "The operations of a session of the C ABI's cooperative engine that write to its faces at once: each decides what it sends under the session's lock into one of these slots, reserved when the session opens, and writes it to each face after the lock.",
+              "description": "The operations of a session of the C ABI that write to its faces at once: each decides what it sends under the session's lock into one of these slots, reserved when the session opens, and writes it to each face after the lock.",
               "oneOf": [
                 {
                   "type": "integer",
@@ -1628,7 +1692,7 @@
               "x-zext-wire": "none"
             },
             "GROUP_READS_PER_MOVE": {
-              "description": "How many datagrams of a multicast group in a row a read of the C ABI's cooperative engine takes, a step each, before it moves the session's links, timers and sweeps again.",
+              "description": "How many datagrams of a multicast group in a row a read of a session of the C ABI takes, a step each, before it moves the session's links, timers and sweeps again.",
               "type": "integer",
               "minimum": 1,
               "maximum": 255,
@@ -1891,7 +1955,7 @@
               "x-zext-wire": "none"
             },
             "RX_POOL_BUFFERS": {
-              "description": "How many receive buffers, each of the batch a session advertises, the links of a session share when its engine lends their buffers from the session's memory at open.",
+              "description": "How many receive buffers, each of the batch a session advertises, the links of a session share when the library lends their buffers from the session's memory at open.",
               "type": "integer",
               "minimum": 1,
               "maximum": 4294967295,
@@ -1904,7 +1968,7 @@
               "x-zext-wire": "none"
             },
             "REASSEMBLY_CHAINS": {
-              "description": "How many buffers, each as long as PICO_FRAG_MAX_BYTES, the links of a session share to rejoin fragmented messages in when its engine lends them from the session's memory at open: one pool for the session, whatever its faces.",
+              "description": "How many buffers, each as long as PICO_FRAG_MAX_BYTES, the links of a session share to rejoin fragmented messages in when the library lends them from the session's memory at open: one pool for the session, whatever its faces.",
               "oneOf": [
                 {
                   "type": "integer",
@@ -2504,7 +2568,7 @@
               "x-zext-wire": "negotiated"
             },
             "PICO_SOCKET_TIMEOUT_MS": {
-              "description": "How long, in milliseconds, one read step of the cooperative zenoh-pico session waits on its link before it returns with nothing, as zenoh-pico's Z_CONFIG_SOCKET_TIMEOUT.",
+              "description": "How long, in milliseconds, one read step of a zenoh-pico session waits on its link before it returns with nothing, as zenoh-pico's Z_CONFIG_SOCKET_TIMEOUT.",
               "type": "integer",
               "minimum": 0,
               "maximum": 4294967295,
@@ -2517,7 +2581,7 @@
               "x-zext-wire": "timing"
             },
             "PICO_CONNECT_TIMEOUT_MS": {
-              "description": "How long, in milliseconds, each open of an endpoint by a zenoh-pico session waits for the dial and the handshake before it fails, on either engine, as zenoh-pico's Z_TRANSPORT_CONNECT_TIMEOUT.",
+              "description": "How long, in milliseconds, each open of an endpoint by a zenoh-pico session waits for the dial and the handshake before it fails, as zenoh-pico's Z_TRANSPORT_CONNECT_TIMEOUT.",
               "type": "integer",
               "minimum": 1,
               "maximum": 4294967295,

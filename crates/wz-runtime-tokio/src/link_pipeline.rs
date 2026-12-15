@@ -1474,6 +1474,59 @@ mod tests {
         );
     }
 
+    /// `tcp-keepalive` at each of its values, on the three sockets a `tcp/` link opens: `on` keeps
+    /// the dialled stream, the listener and the stream it accepts alive, as zenoh-pico sets
+    /// `SO_KEEPALIVE` on the three, and `os-default` leaves them as the kernel opens a socket,
+    /// which keeps none alive. Options built without a value keep the build's. Turned red by a
+    /// `configure_stream` that sets nothing, or one that sets the option at `os-default`.
+    #[tokio::test]
+    async fn dialed_and_accepted_streams_keep_alive_as_the_value_they_were_given() {
+        use wz_session_core::policy::TcpKeepalive;
+        use wz_session_core::policy_binding::PolicyValue;
+        let keeps = |std: std::net::TcpStream| {
+            socket2::Socket::from(std)
+                .keepalive()
+                .expect("read SO_KEEPALIVE")
+        };
+        let built = bind_tcp(
+            "127.0.0.1:0".parse().expect("loopback addr"),
+            &LinkSocket::NONE,
+        )
+        .await
+        .expect("bind loopback");
+        let listening = socket2::Socket::from(built.into_std().expect("into_std"));
+        assert_eq!(
+            listening.keepalive().expect("read SO_KEEPALIVE"),
+            TcpKeepalive::DEFAULT == TcpKeepalive::On,
+            "the build's value"
+        );
+        for (keepalive, on) in [(TcpKeepalive::On, true), (TcpKeepalive::OsDefault, false)] {
+            let options = LinkSocket::NONE.keeping_alive(keepalive);
+            let listener = bind_tcp("127.0.0.1:0".parse().expect("loopback addr"), &options)
+                .await
+                .expect("bind loopback");
+            let addr = listener.local_addr().expect("local addr");
+            let client = tokio::spawn(async move {
+                dial_tcp(addr, &LinkSocket::NONE.keeping_alive(keepalive)).await
+            });
+            let (server, _peer) = accept_tcp_on(&listener).await.expect("accept one peer");
+            let client_stream = client.await.expect("client task").expect("client dial");
+            let listening = socket2::Socket::from(listener.into_std().expect("into_std"));
+            assert_eq!(
+                listening.keepalive().expect("read"),
+                on,
+                "{keepalive:?}: listener"
+            );
+            let dialled = keeps(client_stream.into_std().expect("into_std"));
+            assert_eq!(dialled, on, "{keepalive:?}: dialled");
+            assert_eq!(
+                keeps(server.into_std().expect("into_std")),
+                on,
+                "{keepalive:?}: accepted"
+            );
+        }
+    }
+
     /// `bind_tcp` sets `SO_REUSEADDR` on its listener. NON-vacuous HERE (unlike
     /// R311pz's reverted vacuous version): the listener is now built through
     /// `TcpSocket` for the custom [`LISTEN_BACKLOG`], and `TcpSocket` does NOT

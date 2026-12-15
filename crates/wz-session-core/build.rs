@@ -19,6 +19,9 @@
 #[path = "src/ext_chains_cfg.rs"]
 mod ext_chains_cfg;
 
+#[path = "src/profile_rows.rs"]
+mod profile_rows;
+
 fn on(feature: &str) -> bool {
     std::env::var_os(feature).is_some()
 }
@@ -385,4 +388,55 @@ fn main() {
         println!("cargo:rerun-if-changed={}", table.display());
         println!("cargo:rustc-env=WZ_STATIC_KEY_TABLE={}", table.display());
     }
+
+    build_profiles();
+}
+
+/// The profiles the build declares (`src/profile_table.rs`): the `[[profile]]` rows of the file
+/// `WZ_SESSION_PROFILES_FILE` names, written as Rust into `build_profiles.rs` of the output
+/// directory, or none where it names no file. A relative path is read from this crate's directory,
+/// as `WZ_STATIC_KEY_IDS` is. The cfg `wz_profile_limits` says a row states a limit, which a
+/// resolution then reads as a layer of its own, and `wz_build_profiles` that a file was named,
+/// whose path is handed to the crate as `WZ_SESSION_PROFILES_PATH`, which its test of the rows
+/// reads them back from. A file that cannot be read, or a row that is none, stops the build with
+/// the line it is on.
+fn build_profiles() {
+    println!("cargo:rerun-if-changed=src/profile_rows.rs");
+    println!("cargo:rerun-if-env-changed=WZ_SESSION_PROFILES_FILE");
+    println!("cargo:rustc-check-cfg=cfg(wz_build_profiles)");
+    println!("cargo:rustc-check-cfg=cfg(wz_profile_limits)");
+    let out_dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default());
+    let written = out_dir.join("build_profiles.rs");
+    let text = match std::env::var_os("WZ_SESSION_PROFILES_FILE") {
+        None => profile_rows::emit_none(),
+        Some(named) => {
+            let crate_dir = std::path::PathBuf::from(
+                std::env::var_os("CARGO_MANIFEST_DIR").unwrap_or_default(),
+            );
+            // `join` keeps an absolute path as it is.
+            let file = crate_dir.join(named);
+            println!("cargo:rerun-if-changed={}", file.display());
+            let source = file.display().to_string();
+            let read = std::fs::read_to_string(&file).unwrap_or_else(|error| {
+                panic!("WZ_SESSION_PROFILES_FILE names {source}, which cannot be read: {error}")
+            });
+            let rows = profile_rows::read(&read)
+                .unwrap_or_else(|why| panic!("the profiles of {source} are refused: {why}"));
+            let most = match std::env::var("CARGO_CFG_TARGET_POINTER_WIDTH").as_deref() {
+                Ok("16") => u64::from(u16::MAX),
+                Ok("32") => u64::from(u32::MAX),
+                _ => u64::MAX,
+            };
+            let text = profile_rows::emit(&rows, &source, most)
+                .unwrap_or_else(|why| panic!("the profiles of {source} are refused: {why}"));
+            println!("cargo:rustc-cfg=wz_build_profiles");
+            if rows.iter().any(|row| !row.limits.is_empty()) {
+                println!("cargo:rustc-cfg=wz_profile_limits");
+            }
+            println!("cargo:rustc-env=WZ_SESSION_PROFILES_PATH={source}");
+            text
+        }
+    };
+    std::fs::write(&written, text)
+        .unwrap_or_else(|error| panic!("{} cannot be written: {error}", written.display()));
 }

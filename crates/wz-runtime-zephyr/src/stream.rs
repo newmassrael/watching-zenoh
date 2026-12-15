@@ -19,7 +19,8 @@
 //! and the link owes the rest, which it waits for room to write outside the write
 //! ([`StreamSocket::wait_writable`]), so a peer that reads slowly holds up no read and no other
 //! link of the thread. `TCP_NODELAY` is set, as zenoh and zenoh-pico
-//! set it on every TCP link.
+//! set it on every TCP link, and `SO_KEEPALIVE` as the build's `tcp-keepalive` states
+//! where the image's stack has keep-alive (`keep_alive`).
 //!
 //! [`net`]: crate::net
 
@@ -31,12 +32,14 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use wz_runtime_coop::session_drive::LinkProto;
 use wz_runtime_coop::stream_link::{StreamDial, StreamEnds, StreamListen, StreamSocket};
+use wz_session_core::policy::TcpKeepalive;
+use wz_session_core::policy_binding::PolicyValue;
 use wz_session_core::session_init_params::{TcpConnection, TcpMss};
 use wz_session_core::transport_refusal::LinkOpenError;
 use zephyr_sys::socket::{
     accept, bind, connect, getpeername, getsockname, listen, poll, recv, send, setsockopt,
     shutdown, PollFd, SockLen, IPPROTO_TCP, MSG_DONTWAIT, POLLIN, POLLOUT, SHUT_WR, SOCK_STREAM,
-    SOL_SOCKET, SO_REUSEADDR, TCP_NODELAY,
+    SOL_SOCKET, SO_KEEPALIVE, SO_REUSEADDR, TCP_NODELAY,
 };
 
 use crate::net::{name_of, open_socket, RawAddr, ZephyrNetError};
@@ -96,6 +99,36 @@ fn set_reuseaddr(fd: c_int) -> Result<(), ZephyrNetError> {
     Ok(())
 }
 
+/// `SO_KEEPALIVE` on `fd` where `keepalive` is `on`, as zenoh-pico's POSIX, Windows, lwIP and
+/// ESP32 ports set it on the socket they dial, the one they listen on and each they accept
+/// (`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @
+/// `if (setsockopt(con_socket, SOL_SOCKET, SO_KEEPALIVE, (void *)&flags, sizeof(flags)) < 0) {`);
+/// `os-default` leaves the stack's setting, as zenoh's TCP link does. Zephyr takes the option
+/// only on an image built with `CONFIG_NET_TCP_KEEPALIVE`
+/// (`subsys/net/lib/sockets/sockets_inet.c` @ `case ZSOCK_SO_KEEPALIVE:`), which the board's
+/// build hands this crate as `wz_net_tcp_keepalive`; an image without it has no keep-alive to turn on and every socket
+/// keeps the stack's, as zenoh-pico's Zephyr port, which sets none, leaves them.
+fn keep_alive(fd: c_int, keepalive: TcpKeepalive) -> Result<(), ZephyrNetError> {
+    if keepalive == TcpKeepalive::OsDefault || !cfg!(any(wz_net_tcp_keepalive, test)) {
+        return Ok(());
+    }
+    let one: c_int = 1;
+    // SAFETY: `one` is a live `c_int` and the length passed is its size.
+    let rc = unsafe {
+        setsockopt(
+            fd,
+            SOL_SOCKET,
+            SO_KEEPALIVE,
+            &one as *const c_int as *const c_void,
+            size_of::<c_int>() as SockLen,
+        )
+    };
+    if rc != 0 {
+        return Err(ZephyrNetError::KeepAlive(rc));
+    }
+    Ok(())
+}
+
 /// A TCP socket of `at`'s family: the descriptor, or the stack's refusal.
 fn stream_socket(at: &SocketAddr) -> Result<c_int, ZephyrNetError> {
     open_socket(at, SOCK_STREAM, IPPROTO_TCP)
@@ -115,6 +148,7 @@ impl ZephyrTcpSocket {
             _close: crate::fd::FdClose::new(fd),
         };
         set_nodelay(fd)?;
+        keep_alive(fd, TcpKeepalive::DEFAULT)?;
         // SAFETY: `peer` is a live socket address of the length passed.
         let rc = unsafe { connect(fd, peer.as_ptr(), peer.size()) };
         if rc != 0 {
@@ -142,6 +176,7 @@ impl ZephyrTcpSocket {
             _close: crate::fd::FdClose::new(fd),
         };
         set_nodelay(fd)?;
+        keep_alive(fd, TcpKeepalive::DEFAULT)?;
         this.local = name_of(fd, getsockname).map_err(ZephyrNetError::SockName)?;
         this.peer = match peer {
             Some(peer) => peer,
@@ -351,6 +386,7 @@ impl ZephyrTcpListener {
             _close: crate::fd::FdClose::new(fd),
         };
         set_reuseaddr(fd)?;
+        keep_alive(fd, TcpKeepalive::DEFAULT)?;
         // SAFETY: `local` is a live socket address of the length passed.
         let rc = unsafe { bind(fd, local.as_ptr(), local.size()) };
         if rc != 0 {
@@ -451,6 +487,37 @@ mod tests {
             _close: crate::fd::FdClose::new(fd),
         };
         (socket, accepted)
+    }
+
+    /// Whether `SO_KEEPALIVE` is on for `fd`, as the stack reports it.
+    fn keepalive_of(fd: c_int) -> bool {
+        let mut on: c_int = 0;
+        let mut len = size_of::<c_int>() as SockLen;
+        // SAFETY: `on` and `len` are live and writable, and `len` is `on`'s size.
+        let rc = unsafe {
+            zephyr_sys::socket::getsockopt(
+                fd,
+                SOL_SOCKET,
+                SO_KEEPALIVE,
+                &mut on as *mut c_int as *mut c_void,
+                &mut len,
+            )
+        };
+        assert_eq!(rc, 0, "the stack reports the option");
+        on != 0
+    }
+
+    /// `tcp-keepalive` at each of its values, on a stack that takes the option (a host's, as an
+    /// image built with `CONFIG_NET_TCP_KEEPALIVE` is): `on` keeps the connection alive and
+    /// `os-default` leaves the stack's own, which keeps none. Turned red by a `keep_alive` that
+    /// sets nothing, or one that sets the option at `os-default`.
+    #[test]
+    fn a_stream_keeps_alive_as_the_value_it_was_given() {
+        for (keepalive, on) in [(TcpKeepalive::On, true), (TcpKeepalive::OsDefault, false)] {
+            let (socket, _peer) = pair();
+            assert_eq!(keep_alive(socket.fd, keepalive), Ok(()), "{keepalive:?}");
+            assert_eq!(keepalive_of(socket.fd), on, "{keepalive:?}");
+        }
     }
 
     /// A stream names the TCP connection it is by its own address's family, and reads no MSS:

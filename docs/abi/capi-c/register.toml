@@ -420,6 +420,20 @@ milliseconds have passed since it came up. Off, as in zenoh-c, link_history_ms s
 WZ_CAPI_C_E_UNSUPPORTED.
 '''
 
+[[revision]]
+revision = 31
+major = 1
+records = ["c-log-target-machine"]
+summary = '''
+The records the state machines that run a session's protocol write reach a program's log closure
+(zc_init_log_with_callback) and the printed log (zc_init_log_from_env_or) under the target
+"machine", where they had the target "sce": the target says what a record is about, as "session"
+and "link" do. A filter that names "sce" admits them as it did, so a program's RUST_LOG text keeps
+its meaning.
+A change of meaning, approved by the owner, 2026-12-15: A target a program reads names a part of what the library does, not a component the library is
+built from, so another library implementing the header can write the same targets.
+'''
+
 [[correction]]
 revision = 22
 records = ["capi-c-22-approver-by-role"]

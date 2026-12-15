@@ -12,14 +12,14 @@ SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
   `i686-pc-windows-msvc` in the x86 one. "This build" below names the target of this package. A
   program of Visual Studio's Debug configuration links it as a Release one does; no debug build of
   the library ships.
-- The library in the one form a release carries: a single library, built without Rust's standard
-  library, on the cooperative engine over the system's own calls, its memory from the process heap
-  and a panic ending the process. Its file name carries the version it is named by ("This build",
+- The library in the one form a release carries: a single library that links no language's
+  standard library, runs over the system's own calls, takes its memory from the process heap and
+  ends the process on a fault it cannot recover from. Its file name carries the version it is named by ("This build",
   "File name"): the library's, `<name>-<major>.dll` from 1.0 on and `<name>-0_<minor>.dll` before
   it, or the ABI major, `<name>-<major>.dll`; "ABI" states the ABI major and revision apart.
 <!-- build: carries -->
-- A message catalog sample, the usage notes, the licence of the library and the notices of every
-  package it links.
+- The usage notes, the configuration documents of the capabilities this build has (`README.md`
+  lists them), the licence of the library and the notices of every package it links.
 <!-- build: examples -->
 
 ## How it was checked

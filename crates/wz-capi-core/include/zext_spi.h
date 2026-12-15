@@ -38,7 +38,7 @@
  * string an additional function writes is made by the core's z_string_* and
  * dropped by the program with the core's z_string_drop; storage the program
  * hands a function stays the program's); no object of a language runtime (a
- * FILE, a heap block of one C runtime to be freed by another, a Rust value)
+ * FILE, a heap block of one C runtime to be freed by another)
  * crosses; and the version of the interface is asked, by the loader through
  * zext_interface_major_1 and at run time through zext_additional_interface.
  */
@@ -97,8 +97,8 @@ typedef struct zext_interface_version_t {
  * then those bytes, and a caller whose struct_size comes back short of it, a
  * library of an earlier minor version included, reads the gate as off.
  * targeted_publication says whether a put the session makes may be addressed
- * to one node (targeted-publication on), and link_peer_carried whether its
- * engine carries the node at the far end of the link each sample came over
+ * to one node (targeted-publication on), and link_peer_carried whether the
+ * library carries the node at the far end of the link each sample came over
  * (zext_sample_get_link_peer answers it); both added in minor version 9 in
  * bytes minor version 8 left zero, so a library of an earlier minor version
  * answers them off, and written in a build with a transfer endpoint, the

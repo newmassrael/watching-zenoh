@@ -4551,14 +4551,15 @@
 "wz-capi-pico:files::attachment_absent_reads_as_empty:::5a1be054 session-step" = ""
 "wz-capi-pico:files::attachment_absent_reads_as_empty:::5a1be054 time-base" = ""
 
-# A session's close tells the peer of each of its links with a Close (`close-tells-peers`), read off
-# what the closing session's transport hands its program, between sessions of the simulated world
-# of `it` (`files::close_tells_peers::`); the default build's legs of `it` hold the close that
-# tells nothing.
+# A session's close tells the peer of each of its links with a Close where its session states
+# `close-tells-peers` on, and not where it states off, read off what the closing session's transport
+# hands its program, between sessions of the simulated world of `it` (`files::close_tells_peers::`);
+# the legs of `it` with the policy door and without the capability hold its refusal of on.
 "wz-capi-pico:files::close_tells_peers:::c4ed70a5" = "wz-capi-pico|hook|files::close_tells_peers::|"
 "wz-capi-pico:files::close_tells_peers:::c4ed70a5 app-transport" = ""
 "wz-capi-pico:files::close_tells_peers:::c4ed70a5 close-tells-peers" = ""
 "wz-capi-pico:files::close_tells_peers:::c4ed70a5 config-drive" = ""
+"wz-capi-pico:files::close_tells_peers:::c4ed70a5 config-policy" = ""
 "wz-capi-pico:files::close_tells_peers:::c4ed70a5 object-pool" = ""
 "wz-capi-pico:files::close_tells_peers:::c4ed70a5 session-step" = ""
 "wz-capi-pico:files::close_tells_peers:::c4ed70a5 time-base" = ""
@@ -4589,6 +4590,7 @@
 "wz-capi-pico:files::decl_watch_doors:::095ffda9 advanced" = ""
 "wz-capi-pico:files::decl_watch_doors:::095ffda9 app-transport" = ""
 "wz-capi-pico:files::decl_watch_doors:::095ffda9 config-drive" = ""
+"wz-capi-pico:files::decl_watch_doors:::095ffda9 config-policy" = ""
 "wz-capi-pico:files::decl_watch_doors:::095ffda9 connectivity" = ""
 "wz-capi-pico:files::decl_watch_doors:::095ffda9 declarations-synced-event" = ""
 "wz-capi-pico:files::decl_watch_doors:::095ffda9 link-tcp" = ""
@@ -4631,17 +4633,18 @@
 "wz-capi-pico:files::decl_watch_doors:::89e120c3 unstable-api" = ""
 
 # A peer that only dials ends what it tells its first transport with the end of its initial
-# declarations under zenoh's rule (`initial-final-every-peer-link`), the watch of the simulated
-# world of `it` told the sync (`files::decl_watch_doors::`); the legs above hold the rule of the
-# build without it, where no sync is told over the first transport.
-"wz-capi-pico:files::decl_watch_doors::a_peer_that_only_dials_ends_its_initial_declarations_as_the_build_says:ccdec9cc" = "wz-capi-pico|hook|files::decl_watch_doors::a_peer_that_only_dials_ends_its_initial_declarations_as_the_build_says|"
-"wz-capi-pico:files::decl_watch_doors::a_peer_that_only_dials_ends_its_initial_declarations_as_the_build_says:ccdec9cc app-transport" = ""
-"wz-capi-pico:files::decl_watch_doors::a_peer_that_only_dials_ends_its_initial_declarations_as_the_build_says:ccdec9cc config-drive" = ""
-"wz-capi-pico:files::decl_watch_doors::a_peer_that_only_dials_ends_its_initial_declarations_as_the_build_says:ccdec9cc declarations-synced-event" = ""
-"wz-capi-pico:files::decl_watch_doors::a_peer_that_only_dials_ends_its_initial_declarations_as_the_build_says:ccdec9cc initial-final-every-peer-link" = ""
-"wz-capi-pico:files::decl_watch_doors::a_peer_that_only_dials_ends_its_initial_declarations_as_the_build_says:ccdec9cc object-pool" = ""
-"wz-capi-pico:files::decl_watch_doors::a_peer_that_only_dials_ends_its_initial_declarations_as_the_build_says:ccdec9cc session-step" = ""
-"wz-capi-pico:files::decl_watch_doors::a_peer_that_only_dials_ends_its_initial_declarations_as_the_build_says:ccdec9cc time-base" = ""
+# declarations under zenoh's rule where its session states `initial-final-every-peer-link` on, and
+# not where it states off, two sessions of one build (`files::decl_watch_doors::`); the legs above
+# hold the build without the capability, which refuses on.
+"wz-capi-pico:files::decl_watch_doors::each_dialling_peer_of_one_build_ends_its_initial_declarations_as_its_policy_says:62826eb0" = "wz-capi-pico|hook|files::decl_watch_doors::each_dialling_peer_of_one_build_ends_its_initial_declarations_as_its_policy_says|"
+"wz-capi-pico:files::decl_watch_doors::each_dialling_peer_of_one_build_ends_its_initial_declarations_as_its_policy_says:62826eb0 app-transport" = ""
+"wz-capi-pico:files::decl_watch_doors::each_dialling_peer_of_one_build_ends_its_initial_declarations_as_its_policy_says:62826eb0 config-drive" = ""
+"wz-capi-pico:files::decl_watch_doors::each_dialling_peer_of_one_build_ends_its_initial_declarations_as_its_policy_says:62826eb0 config-policy" = ""
+"wz-capi-pico:files::decl_watch_doors::each_dialling_peer_of_one_build_ends_its_initial_declarations_as_its_policy_says:62826eb0 declarations-synced-event" = ""
+"wz-capi-pico:files::decl_watch_doors::each_dialling_peer_of_one_build_ends_its_initial_declarations_as_its_policy_says:62826eb0 initial-final-every-peer-link" = ""
+"wz-capi-pico:files::decl_watch_doors::each_dialling_peer_of_one_build_ends_its_initial_declarations_as_its_policy_says:62826eb0 object-pool" = ""
+"wz-capi-pico:files::decl_watch_doors::each_dialling_peer_of_one_build_ends_its_initial_declarations_as_its_policy_says:62826eb0 session-step" = ""
+"wz-capi-pico:files::decl_watch_doors::each_dialling_peer_of_one_build_ends_its_initial_declarations_as_its_policy_says:62826eb0 time-base" = ""
 
 # A reply and a sample with no encoding after one with an encoding, between two sessions of
 # the simulated world of `it` (`files::encoding_absent_reads_as_default::`): the program's
@@ -8055,6 +8058,7 @@
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-advanced-node-clock" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-advanced-source-retention" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-advanced-time-grammar" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-close-tells-peers" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-concurrent-reads" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-dial-address-reader" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-dial-in-flight" = ""
@@ -8062,6 +8066,7 @@
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-group-tx-coalesce" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-handshake-regions" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-handshake-sieve" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-initial-final-every-peer-link" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-interest-answer" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-interest-future" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-link-admission" = ""

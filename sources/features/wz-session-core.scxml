@@ -27,6 +27,7 @@
   <sce:feature name="carries-advanced-node-clock"/>
   <sce:feature name="carries-advanced-source-retention"/>
   <sce:feature name="carries-advanced-time-grammar"/>
+  <sce:feature name="carries-close-tells-peers"/>
   <sce:feature name="carries-concurrent-reads"/>
   <sce:feature name="carries-dial-address-reader"/>
   <sce:feature name="carries-dial-in-flight"/>
@@ -34,6 +35,7 @@
   <sce:feature name="carries-group-tx-coalesce"/>
   <sce:feature name="carries-handshake-regions"/>
   <sce:feature name="carries-handshake-sieve"/>
+  <sce:feature name="carries-initial-final-every-peer-link"/>
   <sce:feature name="carries-interest-answer"/>
   <sce:feature name="carries-interest-future"/>
   <sce:feature name="carries-link-admission"/>

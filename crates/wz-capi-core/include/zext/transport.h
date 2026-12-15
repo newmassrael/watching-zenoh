@@ -85,13 +85,12 @@ typedef uint8_t zext_link_address_family_t;
  * On a listener of either kind the program names each stream, or each
  * source that sends datagrams to it, with zext_transport_accepted, and
  * hands in what arrives on the link that returns.
- * Either engine of the library runs a session over it. z_open refuses a config
- * whose transport cannot carry what it names: another scheme (tls/, serial/,
- * ...), or a kind this build has no link of (a udp/ dial or a datagram
- * listener on the tokio engine without the udp link, a group in a build
- * without the multicast-transport capability, which a build that names
- * nothing has, the cooperative engine joining the group over the program's
- * transport as over the system's sockets), with
+ * The library runs a session over it. z_open refuses a config whose transport
+ * cannot carry what it names: another scheme (tls/, serial/, ...), or a kind
+ * this build has no link of (a group in a build without the
+ * multicast-transport capability, which a build that names nothing has; a
+ * session joins a group over the program's transport as over the system's
+ * sockets), with
  * ZEXT_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN
  * (-92), as the same locator over the system's sockets is; a config with
  * neither connect nor listen (it would scout on the system's sockets) with
@@ -212,7 +211,7 @@ typedef uint8_t zext_link_address_family_t;
  * it is not lost: that send is made again at once.
  *
  * THREADS. The session calls open, send, close and drained from its own
- * threads (on the cooperative engine, the thread that steps the session), one
+ * threads (the thread that steps the session), one
  * call at a time per link, and never while it holds a lock of its own: a call
  * may call back into the transport (report CLOSED from inside close, hand
  * bytes to another link from inside send). The program's calls may come from
@@ -361,7 +360,7 @@ zext_transport_event(const zext_loaned_transport_t *transport, zext_link_t link,
 #endif /* ZEXT_FEATURE_APP_TRANSPORT */
 
 /* Why a link went: a kind, and the stack's own number for it (errno, a
- * Winsock code, the program's own), 0 for none. Both engines read a socket's
+ * Winsock code, the program's own), 0 for none. The library reads a socket's
  * failure into a kind through one table; the number is kept as the stack gave
  * it. Sized by the program as every zext struct is: struct_size first,
  * sizeof(zext_link_cause_t) when written. */

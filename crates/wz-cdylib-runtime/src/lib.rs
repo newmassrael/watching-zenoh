@@ -33,10 +33,13 @@
 //!
 //! A panic ends the process, as a failed assertion in zenoh-pico does: a library without `std`
 //! does not unwind (docs/c-abi-engine-and-memory.md, section 3), and what is left to panic is a
-//! defect, since memory and the wire are refused by code. The place the panic was raised, and in
-//! the build that formats a report its message, are written to standard error first, and on Windows to a debugger, from a buffer on the stack. The
-//! personality routine the toolchain's prebuilt `core` names on a POSIX host is answered here too,
-//! and it aborts.
+//! defect, since memory and the wire are refused by code. A debug build writes the place the panic
+//! was raised, and the build that formats a report its message too, to standard error first, and
+//! on Windows to a debugger, from a buffer on the stack. A release build writes nothing and reads
+//! nothing of the panic, so no place or message of any panic is linked into its image: a person
+//! reading the shipped library learns from it neither the sources nor the toolchain it was built
+//! from, and a crash is located by the symbols kept apart from it. The personality routine the
+//! toolchain's prebuilt `core` names on a POSIX host is answered here too, and it aborts.
 //!
 //! `host-std`: the library that links this crate is a host's with `std`, whose C runtime is
 //! `std`'s, so the one an MSVC target links in Visual Studio's place is not loaded beside it.
@@ -337,18 +340,23 @@ pub fn abort() -> ! {
 
 /// The most bytes a panic's report takes, its line end and the NUL after it included: what fits of
 /// the panic's message and place, on the stack, since what panicked may be the heap itself.
+#[cfg(any(test, debug_assertions, feature = "panic-report-formatted"))]
 const PANIC_REPORT_BYTES: usize = 512;
 
 /// What ends a report cut short at [`PANIC_REPORT_BYTES`].
+#[cfg(any(test, debug_assertions, feature = "panic-report-formatted"))]
 const PANIC_REPORT_CUT: &[u8] = b"...";
 
 /// What ends every report: a line's end, and the NUL a call that reads a C string stops at.
+#[cfg(any(test, debug_assertions, feature = "panic-report-formatted"))]
 const PANIC_REPORT_END: &[u8] = b"\n\0";
 
 /// A panic's report, written into a buffer of its own and never the heap: the place the panic was
 /// raised and, in the build that formats it (`panic-report-formatted`), its message, as `std`'s
 /// handler writes them, as far as the buffer holds them, cut at a character's start and marked when
-/// cut, then a line's end and a NUL.
+/// cut, then a line's end and a NUL. A release build without that feature writes none
+/// ([`panicked`]).
+#[cfg(any(test, debug_assertions, feature = "panic-report-formatted"))]
 pub(crate) struct PanicReport {
     bytes: [u8; PANIC_REPORT_BYTES],
     /// The bytes written, the end included once the report is whole.
@@ -357,12 +365,13 @@ pub(crate) struct PanicReport {
     cut: bool,
 }
 
+#[cfg(any(test, debug_assertions, feature = "panic-report-formatted"))]
 impl PanicReport {
-    /// The report of a panic raised at `place`: the place alone. The shipped library is held to no
+    /// The report of a panic raised at `place`: the place alone, a debug build's. The shipped library is held to no
     /// panic reachable from its input, so a report only locates a defect, which the place does.
     /// No message is read, not even a literal one: a handler that reads none leaves the arguments of
     /// every panic of the image unread, so the code that would format them is not linked.
-    #[cfg(any(test, not(feature = "panic-report-formatted")))]
+    #[cfg(any(test, all(debug_assertions, not(feature = "panic-report-formatted"))))]
     pub(crate) fn of(place: Option<&core::panic::Location<'_>>) -> Self {
         Self::at(place).ended()
     }
@@ -510,13 +519,27 @@ impl core::fmt::Write for PanicReport {
 
 /// Where a panic's report stands: none begun, one being written, or one written. The latch of
 /// the library this crate is linked into: two libraries of a process each have their own.
+#[cfg(any(debug_assertions, feature = "panic-report-formatted"))]
 static PANIC_REPORTED: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 
-/// End the process for a panic of the C library (`c_library_runtime!`), its report written
-/// first (`end_reported`). In line in the handler, so the report's body is handed the place
-/// alone: the panic's information, which holds its arguments, reaches no call, and no panic of the
-/// image keeps the code that would format them. The build that formats a report
-/// (`panic-report-formatted`) hands its message on as well.
+/// End the process for a panic of the C library (`c_library_runtime!`) in a release build: at
+/// once, with no report. The panic's information is not read, so in the library linked as one
+/// program (fat LTO) no place and no message a panic would hand the handler stays referenced, and
+/// none is in the image: not the sources of the library's own crates, and not the paths of the
+/// toolchain's prebuilt library, which a stable toolchain cannot map to another name. In line in
+/// the handler, so the handler is the abort.
+#[cfg(not(any(debug_assertions, feature = "panic-report-formatted")))]
+#[inline(always)]
+pub fn panicked(_info: &core::panic::PanicInfo<'_>) -> ! {
+    abort()
+}
+
+/// End the process for a panic of the C library (`c_library_runtime!`) in a debug build, its
+/// report written first (`end_reported`). In line in the handler, so the report's body is handed
+/// the place alone: the panic's information, which holds its arguments, reaches no call, and no
+/// panic of the image keeps the code that would format them. The build that formats a report
+/// (`panic-report-formatted`, a release build's too) hands its message on as well.
+#[cfg(any(debug_assertions, feature = "panic-report-formatted"))]
 #[inline(always)]
 pub fn panicked(info: &core::panic::PanicInfo<'_>) -> ! {
     #[cfg(not(feature = "panic-report-formatted"))]
@@ -530,7 +553,7 @@ pub fn panicked(info: &core::panic::PanicInfo<'_>) -> ! {
 }
 
 /// The report of a panic raised at `place` written, then the process ended.
-#[cfg(not(feature = "panic-report-formatted"))]
+#[cfg(all(debug_assertions, not(feature = "panic-report-formatted")))]
 #[cold]
 #[inline(never)]
 fn reported_at(place: Option<&core::panic::Location<'_>>) -> ! {
@@ -550,6 +573,7 @@ fn reported_formatted(info: &core::panic::PanicInfo<'_>) -> ! {
 /// without a console still shows it. The report is made on the stack. A panic raised while a
 /// report is written, on another thread or by the report's own formatting, writes none: it waits a
 /// bounded while for the first to be written, then ends the process.
+#[cfg(any(debug_assertions, feature = "panic-report-formatted"))]
 #[inline(always)]
 fn end_reported(report: impl FnOnce() -> PanicReport) -> ! {
     use core::sync::atomic::Ordering;
@@ -581,7 +605,7 @@ fn end_reported(report: impl FnOnce() -> PanicReport) -> ! {
 }
 
 /// Write `bytes` to the process's standard error, as far as it takes them.
-#[cfg(unix)]
+#[cfg(all(unix, any(debug_assertions, feature = "panic-report-formatted")))]
 fn to_stderr(mut bytes: &[u8]) {
     while !bytes.is_empty() {
         // SAFETY: `bytes` is readable for its length.
@@ -595,7 +619,7 @@ fn to_stderr(mut bytes: &[u8]) {
 
 /// Write `bytes` to the process's standard error, where it has one: a program without a console
 /// has none, and is told through the debugger alone.
-#[cfg(windows)]
+#[cfg(all(windows, any(debug_assertions, feature = "panic-report-formatted")))]
 fn to_stderr(bytes: &[u8]) {
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::Storage::FileSystem::WriteFile;
@@ -624,7 +648,7 @@ fn to_stderr(bytes: &[u8]) {
 
 /// Hand `line` to a debugger of the process, which shows it whether or not the program has a
 /// console; nothing where none is attached.
-#[cfg(windows)]
+#[cfg(all(windows, any(debug_assertions, feature = "panic-report-formatted")))]
 fn to_debugger(line: &core::ffi::CStr) {
     // SAFETY: `line` is a C string, read until its NUL.
     unsafe {
@@ -647,8 +671,8 @@ extern crate wz_msvc_runtime;
 
 /// The items a program without `std` needs from its last Rust crate: the global allocator over the
 /// host's heap (the one `z_malloc` hands a program on a POSIX host, the process heap on Windows),
-/// a panic handler that writes the panic's report and aborts the process, as a failed assertion in
-/// zenoh-pico does (`panicked`), and on a POSIX
+/// a panic handler that aborts the process, as a failed assertion in zenoh-pico does, after writing
+/// the panic's report in a debug build (`panicked`), and on a POSIX
 /// host the personality routine the toolchain's prebuilt `core` names in its unwind tables, which
 /// nothing calls because nothing unwinds, and on Linux with the GNU C
 /// library the unwinder's `_Unwind_Resume` its cleanup paths name, for the same reason. Expanded

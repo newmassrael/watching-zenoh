@@ -70,10 +70,13 @@ use crate::{
 use std::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 
 /// What a world carries: the locator its listening session listens on and every other session
-/// dials (synthetic), the kinds the program is asked to open a listener and a dial of it as, and
-/// the scheme it names the remote end of each link its listener accepts in.
+/// dials (synthetic), the endpoint every session's config states for it, the kinds the program is
+/// asked to open a listener and a dial of it as, and the scheme it names the remote end of each
+/// link its listener accepts in. The program is asked for the locator alone: a part the endpoint
+/// states beside it is the link's, which the engine reads and the program never sees.
 struct Network {
     locator: &'static CStr,
+    stated: &'static CStr,
     listen: zext_link_kind_t,
     dial: zext_link_kind_t,
     scheme: &'static str,
@@ -82,6 +85,7 @@ struct Network {
 /// A world of streams.
 const STREAMS: Network = Network {
     locator: c"tcp/192.0.2.1:7447",
+    stated: c"tcp/192.0.2.1:7447",
     listen: ZEXT_LINK_STREAM_LISTEN,
     dial: ZEXT_LINK_STREAM_DIAL,
     scheme: "tcp",
@@ -91,6 +95,7 @@ const STREAMS: Network = Network {
 #[cfg(feature = "udp-listen")]
 const DATAGRAMS: Network = Network {
     locator: c"udp/192.0.2.1:7447",
+    stated: c"udp/192.0.2.1:7447",
     listen: crate::app_transport::ZEXT_LINK_DATAGRAM_LISTEN,
     dial: crate::app_transport::ZEXT_LINK_DATAGRAM,
     scheme: "udp",
@@ -493,6 +498,12 @@ impl World {
     /// A world of streams.
     pub(crate) fn new() -> Arc<Self> {
         Self::carrying(STREAMS)
+    }
+
+    /// A world of streams whose sessions' configs state `stated`: the world's locator with parts
+    /// of its own, which the program is not asked about.
+    pub(crate) fn streams_stating(stated: &'static CStr) -> Arc<Self> {
+        Self::carrying(Network { stated, ..STREAMS })
     }
 
     /// A world of datagrams.
@@ -926,7 +937,7 @@ impl World {
                 zp_config_insert(
                     z_config_loan_mut(&mut config),
                     key,
-                    self.network.locator.as_ptr()
+                    self.network.stated.as_ptr()
                 ),
                 Z_OK
             );

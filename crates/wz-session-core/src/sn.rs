@@ -503,9 +503,9 @@ pub const fn reacts_to_gap(
 }
 
 /// Whether the build lets a session hold a `reliable-gap-reconnect` that reacts to a gap: where
-/// its domain is `off` alone, no link ends for one and no member of a group is let go of for one,
-/// and none of what keeps such a member's return apart, or tells a link's session that its peer's
-/// declarations are settled, is in the image.
+/// its domain is `off` alone, no link ends for one, and none of what tells a link's session that
+/// its peer's declarations are settled is in the image. A member of a group is never let go of
+/// for a gap: the policy reopens a unicast link, and a group has none.
 pub const GAPS_ARE_REACTED_TO: bool = {
     use crate::policy::ReliableGapReconnect as Mode;
     let domain = <Mode as crate::policy_binding::PolicyValue>::DOMAIN;

@@ -1741,6 +1741,42 @@ library's own; shown where the host names a thread and left out elsewhere, never
 program built before it sizes the struct short of the name and states none.
 '''
 
+[[revision]]
+revision = 104
+major = 1
+records = ["close-values-in-every-build"]
+summary = '''
+ZEXT_CLOSE_STAY_CLOSING, ZEXT_CLOSE_PENDING_REFUSE_KEPT and ZEXT_CLOSE_WAIT_FOREVER are defined in
+every build, under no capability's guard, so a program compiles by the same values whatever the
+build turns on. A build without session-state reads none of them: zext_close refuses an
+on_failure of ZEXT_CLOSE_STAY_CLOSING, a pending of ZEXT_CLOSE_PENDING_REFUSE_KEPT and any
+timeout_ms other than 0 with Z_EINVAL, nothing undeclared or closed, as it did.
+'''
+
+[[revision]]
+revision = 105
+major = 1
+records = ["log-module-machine", "version-info-names-no-engine"]
+summary = '''
+The records the state machines that run a session's protocol write reach a program's log sink
+(zext_log_set_callback) with the module "machine", where they had the module "sce": the module says
+what a record is about, as "session", "link" and "log" do. The values, the struct and the functions
+are as they were.
+A change of meaning, approved by the owner, 2026-12-15: A module a program reads names a part of what the library does, not a component the library is
+built from, so another library implementing the header can write the same modules.
+
+zext_version_info_t names no engine: its last member, which held a value of zext_engine_t, is
+reserved, a uint32_t the library writes 0, and zext_engine_t and its two values are no longer
+defined. The struct keeps its size and its members' offsets, so a program built against an earlier
+revision that reads only the major, the revision and the layout keeps working; one that names the
+type, a value of it or the member is rebuilt and reads what a library does from
+zext_capability_present and the codes its functions answer.
+A break, approved by the owner, 2026-12-15: A header describes what a program can rely on, not how a library is built: another library may
+implement the same header, and a program that branched on which engine ran its sessions held to a
+fact no function of the contract stated. Every library of this family ran one value of it, so the
+member told a program nothing it could act on.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]

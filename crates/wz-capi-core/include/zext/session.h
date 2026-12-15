@@ -38,9 +38,9 @@ typedef uint8_t zext_declaration_kind_t;
  *
  * This section states the order in which a program that runs its own
  * scheduler calls zenoh-pico's run API on the pico C ABI, and what each call
- * does on each engine (the example periodic.c runs it). Its one function of
- * this library's own, declared at its end, steps a session the program opened
- * without its read task.
+ * does (the example periodic.c runs it). Its one function of this library's
+ * own, declared at its end, steps a session the program opened without its
+ * read task.
  *
  *   1 open       z_open. Multi-threaded arm: the read task starts with the
  *                session unless the open options say not to.
@@ -61,19 +61,14 @@ typedef uint8_t zext_declaration_kind_t;
  *   5 end        zp_batch_stop, the undeclarations, zp_stop_read_task if
  *                wanted, z_close.
  *
- * THE TWO ENGINES. The cooperative engine does the single-threaded arm's work
+ * WHERE THE WORK IS DONE. In the single-threaded arm the library does its work
  * in the calls: zp_read and zp_spin_once read and run the callbacks on the
- * caller's thread, zp_send_keep_alive sends one. The tokio engine reads,
- * keeps the lease and runs the callbacks on a thread of its own in either arm:
- * its zp_read, zp_send_keep_alive and zp_spin_once answer for a live session
- * and do no work, and its zp_send_join asks a joined group for a Join. A
- * program built for the single-threaded arm's promise that callbacks run only
- * inside its own calls therefore locks what its callbacks share, or reads
- * through channels, when its library runs the tokio engine. In the
- * multi-threaded arm zenoh-pico has no call that steps
- * the session on the program's thread: the program sends and pulls, the read
- * task does the rest. The cooperative engine has one, zext_session_step: a
- * library carries both ways, and the program picks one at each open. */
+ * caller's thread, and zp_send_keep_alive sends one, so a callback runs only
+ * inside a call of the program's. In the multi-threaded arm zenoh-pico has no
+ * call that steps the session on the program's thread: the program sends and
+ * pulls, the read task does the rest. This library has one,
+ * zext_session_step: it carries both ways, and the program picks one at each
+ * open. */
 
 /* The codes of THE DRIVE OF A SESSION below, ZEXT_ERR_APP_DRIVEN,
  * ZEXT_ERR_NOT_DRIVE_THREAD and ZEXT_ERR_STEP_REENTERED, and the step's
@@ -115,8 +110,8 @@ typedef struct zext_session_step_report_t {
  *
  * Z_OK once the step ran; ZEXT_ERR_READ_TASK_RUNS while the session's read
  * task runs (the open started it, or zp_start_read_task did since), nothing
- * read; ZEXT_ERR_SESSION_CLOSED for a closed session; ZEXT_ERR_UNSUPPORTED on
- * the tokio engine, which runs the session on a thread of its own;
+ * read; ZEXT_ERR_SESSION_CLOSED for a closed session; ZEXT_ERR_UNSUPPORTED
+ * from a library that runs every session on a thread of its own;
  * ZEXT_ERR_NULL for a NULL session; Z_EINVAL for a report whose struct_size is
  * short of the struct, the session not stepped then.
  * Requires: session-step, Z_FEATURE_MULTI_THREAD, whose read task it stands
@@ -132,7 +127,7 @@ zext_session_step(const z_loaned_session_t *session, uint32_t timeout_ms,
  * By default the library drives a session: its read task reads, keeps the
  * lease and the keep-alive, dials a lost link again and runs the callbacks.
  * A config given ZEXT_DRIVE_APPLICATION opens a session the application
- * drives instead, on the cooperative engine:
+ * drives instead:
  *
  *   the open     starts no read task, whatever its options say, and only
  *                begins the dial: it returns Z_OK with the link not up yet,
@@ -218,8 +213,8 @@ zext_session_step(const z_loaned_session_t *session, uint32_t timeout_ms,
 
 /* The session opened from config is driven as drive says. Z_OK;
  * ZEXT_ERR_NULL for a NULL config; Z_EINVAL for a value that is neither;
- * ZEXT_ERR_UNSUPPORTED for ZEXT_DRIVE_APPLICATION on the tokio engine. A
- * second call replaces the first.
+ * ZEXT_ERR_UNSUPPORTED for ZEXT_DRIVE_APPLICATION from a library that runs
+ * every session on a thread of its own. A second call replaces the first.
  * Requires: config-drive, Z_FEATURE_MULTI_THREAD. Stable. */
 #if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1 && \
     defined(ZEXT_FEATURE_CONFIG_DRIVE) && ZEXT_FEATURE_CONFIG_DRIVE == 1
@@ -229,8 +224,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_config_set_drive(z_loaned_config_t *config,
 
 /* ================================================ the tasks of a session
  *
- * The tasks of a session, run on threads the program makes. The cooperative
- * engine runs a read task per session ("read"), which reads every link of
+ * The tasks of a session, run on threads the program makes. The library runs
+ * a read task per session ("read"), which reads every link of
  * the session, keeps each lease, dials a lost link again and runs what is
  * due, and, where link-tasks is built, after it the receive task of each
  * path that asks one (zext_config_set_path), named as its path is, then the
@@ -245,7 +240,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_config_set_drive(z_loaned_config_t *config,
  * that could not make its thread withdraws the arm. Once run has returned the
  * library holds nothing of the thread. Every function answers ZEXT_ERR_NULL
  * for a NULL session or out, Z_EINVAL for an index past the count, and
- * ZEXT_ERR_UNSUPPORTED on the tokio engine.
+ * ZEXT_ERR_UNSUPPORTED from a library that runs every session on a thread
+ * of its own.
  * Requires (each function): session-step, Z_FEATURE_MULTI_THREAD. Stable. */
 #if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1 && \
     defined(ZEXT_FEATURE_SESSION_STEP) && ZEXT_FEATURE_SESSION_STEP == 1
@@ -348,15 +344,15 @@ typedef struct zext_task_attributes_t {
  * is refused, never left unset: here where it can be judged before a thread is
  * made, and by the start otherwise, the task then not running
  * (ZEXT_ERR_UNSUPPORTED for an attribute the host has no form of, Z_EINVAL for
- * a value it does not take, Z_ERR_FAILED_TO_SPAWN_TASK for one refused to the
- * process). Z_OK; ZEXT_ERR_NULL for a NULL session or attributes; Z_EINVAL for
- * an index past the count, a struct_size under the struct's, a malformed
- * member (a name with no NUL or a byte that is not printable ASCII), or a
- * value the host does not take; ZEXT_ERR_UNSUPPORTED for an
- * attribute the host has no form of, reserved bytes set, a deadline in a build
- * without task-deadlines or on a platform that keeps none, or on the tokio
- * engine; Z_EINVAL for a deadline stated of a path's task. A refused call
- * changes nothing.
+ * a value it does not take, ZEXT_ERR_FAILED_TO_SPAWN_TASK for one refused to
+ * the process). Z_OK; ZEXT_ERR_NULL for a NULL session or attributes;
+ * Z_EINVAL for an index past the count, a struct_size under the struct's, a
+ * malformed member (a name with no NUL or a byte that is not printable ASCII),
+ * or a value the host does not take; ZEXT_ERR_UNSUPPORTED for an attribute the
+ * host has no form of, reserved bytes set, a deadline in a build without
+ * task-deadlines or on a platform that keeps none, and any attributes in a
+ * library that runs every session on a thread of its own; Z_EINVAL for a
+ * deadline stated of a path's task. A refused call changes nothing.
  * Requires: task-attributes, Z_FEATURE_MULTI_THREAD. Unstable. */
 ZEXT_API z_result_t ZEXT_CALL zext_session_task_set_attributes(
     const z_loaned_session_t *session, size_t index,
@@ -375,8 +371,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_session_task_set_attributes(
  * lower share keeps the caches declared, and the kept rows it no longer covers
  * stay out of an application's reach. Z_OK; ZEXT_ERR_NULL for a NULL session;
  * Z_EINVAL for a share past the rows kept, nothing changed;
- * ZEXT_ERR_SESSION_CLOSED for a closed session; ZEXT_ERR_UNSUPPORTED on the
- * tokio engine, which keeps no row for caches.
+ * ZEXT_ERR_SESSION_CLOSED for a closed session; ZEXT_ERR_UNSUPPORTED from a
+ * library that keeps no row for caches.
  * Requires: Z_FEATURE_QUERYABLE. Stable. */
 #if defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1
 ZEXT_API z_result_t ZEXT_CALL zext_session_set_history_queryables(
@@ -465,28 +461,30 @@ typedef struct zext_open_options_t {
 typedef uint32_t zext_close_failure_t;
 #define ZEXT_CLOSE_CONTINUE ((zext_close_failure_t)0)  /* every step, then the close */
 #define ZEXT_CLOSE_KEEP_OPEN ((zext_close_failure_t)1) /* stop, the session open */
-#if defined(ZEXT_FEATURE_SESSION_STATE) && ZEXT_FEATURE_SESSION_STATE == 1
-/* closing first; stop, the session left closing. Since revision
-   @abi-revision(session-state) */
+/* closing first; stop, the session left closing (session-state). Defined in
+   every build, so a program compiles by one value; a build without
+   session-state refuses it with Z_EINVAL, nothing undeclared or closed.
+   Since revision @abi-revision(session-state) */
 #define ZEXT_CLOSE_STAY_CLOSING ((zext_close_failure_t)2)
-#endif
 
 /* What zext_close does with a get or a query the session still owes its
  * program (zext_close_options_t's pending). */
 typedef uint32_t zext_close_pending_t;
 #define ZEXT_CLOSE_PENDING_END ((zext_close_pending_t)0)    /* ended, as z_close */
 #define ZEXT_CLOSE_PENDING_REFUSE ((zext_close_pending_t)1) /* the close refused */
-#if defined(ZEXT_FEATURE_SESSION_STATE) && ZEXT_FEATURE_SESSION_STATE == 1
 /* refused while the program keeps a query, a get ended; with
-   ZEXT_CLOSE_STAY_CLOSING and a timeout_ms other than 0 alone. Since revision
+   ZEXT_CLOSE_STAY_CLOSING and a timeout_ms other than 0 alone. Defined in
+   every build, as ZEXT_CLOSE_STAY_CLOSING is, and refused as it is by a build
+   without session-state. Since revision
    @abi-revision(close-waits-for-threads) */
 #define ZEXT_CLOSE_PENDING_REFUSE_KEPT ((zext_close_pending_t)2)
 
 /* The timeout_ms of a close that waits for the session's threads and
- * callbacks for as long as they take. Since revision
- * @abi-revision(close-waits-for-threads). */
+ * callbacks for as long as they take. Defined in every build: a timeout_ms
+ * is read only with ZEXT_CLOSE_STAY_CLOSING, so a build without
+ * session-state refuses it with Z_EINVAL as any other timeout_ms. Since
+ * revision @abi-revision(close-waits-for-threads). */
 #define ZEXT_CLOSE_WAIT_FOREVER ((uint32_t)0xFFFFFFFFu)
-#endif
 
 /* What zext_close adds to z_close, sized by the program: the entities of
  * declarations, an array of count elements, are undeclared before the
@@ -531,11 +529,11 @@ zext_close_options_default(zext_close_options_t *options);
  * entity, or no callback for a subscriber or a queryable; Z_EINVAL for an
  * element's struct_size short of the struct or not the same in every element,
  * a reserved byte set, or a kind no ZEXT_DECLARE_* names; ZEXT_ERR_UNSUPPORTED
- * for a kind this build does not declare, and for declarations on the tokio
- * engine. An array refused for its sizes is left as it was. Z_EINVAL, before
- * anything is taken, for a start no ZEXT_OPEN_START_* names or a reserved
- * byte set. With ZEXT_OPEN_START_LATER the session is prepared: made, its
- * memory taken and its array declared, with no link opened, no socket bound
+ * for a kind this build does not declare, and from a library that takes no
+ * declarations at the open. An array refused for its sizes is left as it
+ * was. Z_EINVAL, before anything is taken, for a start no ZEXT_OPEN_START_*
+ * names or a reserved byte set. With ZEXT_OPEN_START_LATER the session is
+ * prepared: made, its memory taken and its array declared, with no link opened, no socket bound
  * and no read task started; every declare function works on it, nothing is
  * sent, and zext_session_start starts it. A put, a delete, a publisher's put
  * or delete and a get on it before its start are refused
@@ -607,7 +605,9 @@ zext_session_start(const z_loaned_session_t *session);
  * ext NULL, or a count of 0 with no member set, is z_close.
  * ZEXT_ERR_NULL for a NULL session or a NULL array of a count; Z_EINVAL for an
  * ext whose struct_size is short of the struct (its base is the struct
- * before on_failure), a member no ZEXT_CLOSE_* names, a reserved byte set, a
+ * before on_failure), a member no ZEXT_CLOSE_* of the build reads (in a build
+ * without session-state, ZEXT_CLOSE_STAY_CLOSING and
+ * ZEXT_CLOSE_PENDING_REFUSE_KEPT among them), a reserved byte set, a
  * timeout_ms or a ZEXT_CLOSE_PENDING_REFUSE_KEPT with another on_failure than
  * ZEXT_CLOSE_STAY_CLOSING, a ZEXT_CLOSE_PENDING_REFUSE_KEPT with a timeout_ms
  * of 0, or an array whose sizes zext_open refuses; ZEXT_ERR_UNSUPPORTED for an

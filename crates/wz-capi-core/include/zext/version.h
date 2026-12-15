@@ -3,8 +3,8 @@
  * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
  *
  * zext/version.h -- which library a program runs on: its ABI major, its
- * revision, the layout of the structs a program allocates, its engine and
- * the capabilities it was built with; and the build's conformance digest. The
+ * revision, the layout of the structs a program allocates and the
+ * capabilities it was built with; and the build's conformance digest. The
  * interface between the library's core and a library of the additional
  * features is in zext_spi.h, which a program does not include.
  *
@@ -115,13 +115,6 @@ typedef uint32_t zext_layout_t;
                      ZEXT_LAYOUT_HEADER_ADMIN_SPACE |                       \
                      ZEXT_LAYOUT_HEADER_POINTER_64))
 
-/* THE ENGINE the library runs its sessions on: the cooperative engine, which
- * every C ABI preset builds, or the tokio engine. Since revision
- * @abi-revision(zext-final-form). */
-typedef uint32_t zext_engine_t;
-#define ZEXT_ENGINE_COOPERATIVE ((zext_engine_t)1)
-#define ZEXT_ENGINE_TOKIO ((zext_engine_t)2)
-
 /* THE CAPABILITIES. Each capability of the library has a stable
  * id, declared in every build whatever the build has: an id is a
  * constant and costs nothing in the library. An id is never reused and never
@@ -145,13 +138,13 @@ typedef uint32_t zext_capability_t;
  *   abi_major  the library's ABI major (ZEXT_ABI_MAJOR of its header)
  *   revision   the library's revision (ZEXT_ABI_REVISION of its header)
  *   layout     the ZEXT_LAYOUT_* bits of the arm the library is
- *   engine     a ZEXT_ENGINE_* */
+ *   reserved   zero */
 typedef struct zext_version_info_t {
     size_t struct_size;
     uint32_t abi_major;
     uint32_t revision;
     zext_layout_t layout;
-    zext_engine_t engine;
+    uint32_t reserved;
 } zext_version_info_t;
 
 /* ================================================ functions */

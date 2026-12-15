@@ -232,7 +232,7 @@ pub(super) fn open_member(
 }
 
 /// [`open_member`] under `policy`, the session's policies in place of the build's defaults: what
-/// the tests of a member let go of for a gap open a member with (`tests/group.rs`).
+/// the tests of a member whose reliable channel jumps open a member with (`tests/group.rs`).
 #[cfg(feature = "threads")]
 pub(super) fn open_member_under(
     network: &Arc<Network>,

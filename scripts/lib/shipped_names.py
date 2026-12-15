@@ -7,6 +7,7 @@ path of its build and no internal name (docs/design/capi-library-shipping.md sec
 
     shipped_names.py --check PATH... [--own NAME]... [--internal NAME]... [--names-file FILE]
     shipped_names.py --uninhabited PATH...
+    shipped_names.py --release-image PATH...
     shipped_names.py --imports PATH...
     shipped_names.py --selftest
 
@@ -70,11 +71,25 @@ checked file by file.
 * In a text the core writes for a package (`design_word_path_findings`): a word of the core's own
   design (`DESIGN_WORDS`): a rule's id, 'door' for a function, a path of its design documents.
   Another project's text the package carries (zenoh-pico's headers) is not read.
+* In a text of a library's contract, which capi_manual.py reads (its headers and the examples a
+  package ships; `implementation_words`), and in every text the core writes for a package, which
+  pico_windows_package.py reads (`implementation_word_path_findings`): a word of the core's own
+  implementation (`IMPLEMENTATION_WORDS`): the name of an engine, the core's word for what runs a
+  session, the language the library is written in, a component of the library and a file of a
+  library's sources.
 * The compiler's message for a value of a type that has none (`attempted to instantiate uninhabited
   type`): an unoptimised build keeps it wherever its code declares such a value made, naming the
   type by its crate's path, and no type that has no value may reach such code in any image (owner,
   2026-12-02). A debug image, which keeps its paths and symbols, is held to this rule alone
   (`--uninhabited`).
+* In the release image of a library without `std` (`release_image_findings`, `--release-image`),
+  besides the rules above: what tells a reader the toolchain it was built with and how it is made
+  (owner, 2026-12-15), which the rules above leave to the toolchain as its public names: the
+  toolchain's virtual root (`/rustc/<commit>`), a source path of the toolchain's library under any
+  root, and the start of a panic's report (`panicked at`). Each is the place of a panic or its
+  report, which such a library's panic handler does not read in a release build, so none is linked.
+  A build that asks for the report (`panic-report-formatted`) keeps them by design and is not held
+  to this rule.
 
 Exit 0 when nothing is found, 1 on a finding, 2 on a refusal.
 """
@@ -195,6 +210,17 @@ def pinned_toolchain_library() -> re.Pattern[str]:
 #: its code declares one made (`MaybeUninit::assume_init` of such a type), the type named after it.
 UNINHABITED = re.compile(r"attempted to instantiate uninhabited type")
 UNINHABITED_KIND = "the compiler's message for a value of a type that has none"
+#: (rule, pattern) of what the release image of a library without `std` holds none of
+#: (`release_image_findings`): the toolchain's virtual root, under which its prebuilt library names
+#: its sources; a source path of the toolchain's library under any root, the ship rule's neutral
+#: name included, since the path itself names the language; and the start of the line a panic
+#: handler writes, its own and `core`'s.
+RELEASE_IMAGE_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("the toolchain's virtual root", re.compile(r"/rustc/[0-9a-f]{7,40}(?![0-9a-f])")),
+    ("a source path of the toolchain's library",
+     re.compile(r"(?<![A-Za-z0-9_])library[\\/](?:core|alloc|std|compiler_builtins)[\\/]src[\\/]")),
+    ("the start of a panic's report", re.compile(r"panicked at")),
+)
 #: The names of the engine's machines, `wz-<word>` standing alone (not inside a longer word), and a
 #: vendor keyword in the core's name (`x-<core>-<word>`), whose public namespace is the extension's.
 INTERNAL_PATTERNS: tuple[str, ...] = (
@@ -240,6 +266,26 @@ DESIGN_WORDS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b[Oo]pen[- ]debt\b|\bdebt item\b"), "an item of the core's debt register"),
 )
 DESIGN_WORD_KIND = "a word of the core's design"
+#: The words of the core's own implementation, which no text of a library's contract says: its
+#: headers and the examples its package ships are what another implementation of the same contract
+#: is held to and what a program's author reads, so they state a behaviour by the capability, the
+#: policy or the value that states it, and never by the engine that runs a session, the language
+#: the library is written in, a component of it or a file of its sources, or of another library's
+#: (src/..., which says how that library does it, not what a program sees). A name that spells a
+#: word inside it (the cargo feature engine-tokio, a capability) is a name and not the word.
+IMPLEMENTATION_WORDS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(?<![\w-])(?:tokio|cooperative|coop)(?![\w-])", re.I),
+     "the name of an engine of the core's; state the behaviour by a capability or a policy"),
+    (re.compile(r"(?<![\w-])engines?(?![\w-])", re.I),
+     "the core's word for what runs a session; say the library or the session"),
+    (re.compile(r"(?<![\w-])(?:rust|rustc|cargo|crates?)(?![\w-])", re.I),
+     "the language the library is written in; say what a program sees"),
+    (re.compile(r"(?<![\w-])(?:sce|statecharts?|scxml)(?![\w-])", re.I),
+     "a component of the library; say what it does"),
+    (re.compile(r"(?<![\w./-])(?:src|vendor)/[\w./-]*\w"),
+     "a file of a library's sources; say what that library does"),
+)
+IMPLEMENTATION_WORD_KIND = "a word of the core's implementation"
 BARE_RULE = "the id of a rule of the core's design, named bare; say what the rule asks"
 
 
@@ -395,6 +441,21 @@ def uninhabited_findings(data: bytes, what: str) -> list[str]:
     out = [f"{what}: {UNINHABITED_KIND}: {message!r}" for message in found[:SHOWN]]
     if len(found) > SHOWN:
         out.append(f"{what}: {UNINHABITED_KIND}: {len(found) - SHOWN} more")
+    return out
+
+
+def release_image_findings(data: bytes, what: str) -> list[str]:
+    """What the bytes of the release image named `what` hold of `RELEASE_IMAGE_RULES`, each run
+    once a rule and past `SHOWN` a rule counted."""
+    counted: dict[str, int] = {}
+    out: list[str] = []
+    for run in runs(data):
+        for kind, pattern in RELEASE_IMAGE_RULES:
+            if pattern.search(run):
+                counted[kind] = counted.get(kind, 0) + 1
+                if counted[kind] <= SHOWN:
+                    out.append(f"{what}: {kind}: {run!r}")
+    out += [f"{what}: {kind}: {count - SHOWN} more" for kind, count in counted.items() if count > SHOWN]
     return out
 
 
@@ -696,6 +757,36 @@ def design_words(text: str, ids: Iterable[str] = ()) -> list[tuple[int, str, str
     return sorted((text.count("\n", 0, start) + 1, word, why) for start, _, word, why in found)
 
 
+def implementation_words(text: str) -> list[tuple[int, str, str]]:
+    """(line, word, why) of each word of `IMPLEMENTATION_WORDS` in `text`, its lines counted from 1."""
+    found = [(match.start(), match.group(0), why)
+             for pattern, why in IMPLEMENTATION_WORDS for match in pattern.finditer(text)]
+    return sorted((text.count("\n", 0, start) + 1, word, why) for start, word, why in found)
+
+
+def implementation_word_path_findings(path: pathlib.Path, root: pathlib.Path | None = None,
+                                      upstream: Iterable[str] = ()) -> list[str]:
+    """`implementation_words` of a text file, or of every text file under a directory (`is_text`),
+    read with each underscore a space so a word of a name is found (zext_engine_t says 'engine'),
+    each named by its path from `root` (the path itself when not given) with the line; a file whose
+    path is in `upstream`, or under a directory of it (one ending in '/'), is another project's
+    words and is not read."""
+    upstream = tuple(upstream)
+    if path.is_dir():
+        out: list[str] = []
+        for child in sorted(p for p in path.rglob("*") if p.is_file()):
+            out += implementation_word_path_findings(child, root or path, upstream)
+        return out
+    name = path.relative_to(root).as_posix() if root is not None else str(path)
+    if any(name == u or (u.endswith("/") and name.startswith(u)) for u in upstream):
+        return []
+    data = path.read_bytes()
+    if not is_text(data):
+        return []
+    return [f"{name}:{line}: {IMPLEMENTATION_WORD_KIND}: {word!r}, {why}"
+            for line, word, why in implementation_words(data.decode("utf-8").replace("_", " "))]
+
+
 def design_word_path_findings(path: pathlib.Path, root: pathlib.Path | None = None,
                               upstream: Iterable[str] = ()) -> list[str]:
     """`design_words` of a text file, or of every text file under a directory (`is_text`), each
@@ -936,6 +1027,18 @@ def selftest() -> int:
                                                ("L2", "V3a"))]
            == [(1, "L2"), (2, "V3a"), (2, "rule V3a")]
            and design_words("the L2 forms") == [])
+    expect("an engine's name, the core's word for it, the language and a component of the library are "
+           "implementation words in any case; a name that spells one inside it, and a longer word, are not",
+           [(n, w) for n, w, _ in implementation_words("the tokio engine\nRust's extern, a Cooperative build\n"
+                                                       "the SCE runtime, its statecharts; a crate")]
+           == [(1, "engine"), (1, "tokio"), (2, "Cooperative"), (2, "Rust"), (3, "SCE"), (3, "crate"),
+               (3, "statecharts")]
+           and implementation_words("engine-tokio, switch-engines, trust, crusty, scene, coopt, a sceptic") == [])
+    expect("a file of a library's sources is an implementation word; a public header's path and a word "
+           "that ends in src are not",
+           [w for _, w, _ in implementation_words("as its open does (src/net/primitives.c, _z_query)\n"
+                                                  "see vendor/x.h")] == ["src/net/primitives.c", "vendor/x.h"]
+           and implementation_words("zenoh-pico/utils/result.h, a gsrc/x, include/zenoh-pico.h") == [])
     with tempfile.TemporaryDirectory() as tmp:
         tree = pathlib.Path(tmp)
         (tree / "include" / "upstream").mkdir(parents=True)
@@ -1112,6 +1215,23 @@ def selftest() -> int:
     expect("past the shown messages, the rest are counted",
            uninhabited_findings(b"\x00".join([message] * (SHOWN + 2)), "d")[-1]
            == f"d: {UNINHABITED_KIND}: 2 more")
+    commit = "0123456789abcdef0123456789abcdef01234567"
+    release_image = (b"\x00/rustc/" + commit.encode() + b"/library/core\\src\\slice\\iter.rs\x00"
+                     + b"_/library/alloc/src/raw_vec/mod.rs\x00panicked at :...\x00")
+    expect("a release image's toolchain root, its library's source paths under any root and a panic's "
+           "report are findings there, each by its rule",
+           [f.split(": ")[1] for f in release_image_findings(release_image, "r")]
+           == ["the toolchain's virtual root", "a source path of the toolchain's library",
+               "a source path of the toolchain's library", "the start of a panic's report"])
+    expect("a release image is read as UTF-16LE too",
+           [f.split(": ")[1] for f in release_image_findings("x panicked at y".encode("utf-16-le"), "r")]
+           == ["the start of a panic's report"])
+    expect("a word that only spells one of them, a library's own word and a short hex run are no finding",
+           release_image_findings(b"\x00the task panicked\x00library/corex/src/\x00/rustc/abc\x00"
+                                  b"mylibrary/core/src/\x00", "r") == [])
+    expect("past the shown runs of a rule, the rest are counted",
+           release_image_findings(b"\x00".join([b"panicked at x%d" % i for i in range(SHOWN + 3)]), "r")[-1]
+           == "r: the start of a panic's report: 3 more")
     with tempfile.TemporaryDirectory() as tmp:
         top = pathlib.Path(tmp)
         (top / "lib").mkdir()
@@ -1333,6 +1453,7 @@ def main(argv: list[str]) -> int:
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", nargs="+", metavar="PATH")
     mode.add_argument("--uninhabited", nargs="+", metavar="PATH")
+    mode.add_argument("--release-image", nargs="+", metavar="PATH")
     mode.add_argument("--imports", nargs="+", metavar="PATH")
     mode.add_argument("--selftest", action="store_true")
     ap.add_argument("--own", action="append", default=[], metavar="NAME")
@@ -1349,6 +1470,17 @@ def main(argv: list[str]) -> int:
                 print(f"shipped-names: {path} does not exist", file=sys.stderr)
                 return 2
             for finding in uninhabited_path_findings(path):
+                print(f"  shipped-names FAIL: {finding}", file=sys.stderr)
+                rc = 1
+        return rc
+    if args.release_image:
+        rc = 0
+        for name in args.release_image:
+            path = pathlib.Path(name)
+            if not path.is_file():
+                print(f"shipped-names: {path} is not a file", file=sys.stderr)
+                return 2
+            for finding in release_image_findings(path.read_bytes(), str(path)):
                 print(f"  shipped-names FAIL: {finding}", file=sys.stderr)
                 rc = 1
         return rc

@@ -551,6 +551,19 @@ pub fn write_unixpipe_path_with_config<W: TextOut + ?Sized>(
     }
 }
 
+/// zenoh-pico's key of its `tcp/`, `udp/` and `ws/` links' config, the wake period of a blocking
+/// receive (`vendor/zenoh-pico/include/zenoh-pico/link/config/tcp.h` @
+/// `#define TCP_CONFIG_TOUT_STR "tout"`), which a runtime that never blocks to receive has nothing
+/// to carry out for (`endpoint::Scheme::pico_config_keys` says why no peer observes it). zenoh's
+/// links read no such key and pass it over, as every key they do not read
+/// (`io/zenoh-links/zenoh-link-tcp/src/utils.rs` @
+/// `pub(crate) async fn new(config: &'a Config<'a>) -> ZResult<Self> {`), so both presets open an
+/// endpoint that states it, and an engine takes it whatever its value: pico reads one with
+/// `strtoul`, which takes any text (`vendor/zenoh-pico/src/link/unicast/tcp.c` @
+/// `tout = (uint32_t)strtoul(tout_as_str, NULL, 10);`), and zenoh reads none, so no preset refuses
+/// a value.
+pub const TOUT_KEY: &str = "tout";
+
 /// zenoh's two buffer keys of a stream socket, which its tcp and tls links read from an endpoint's
 /// config and from their kind's configuration rendered under it
 /// (`io/zenoh-link-commons/src/lib.rs` @ `pub const TCP_SO_SND_BUF: &str = "so_sndbuf";` and the

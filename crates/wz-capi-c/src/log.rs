@@ -23,8 +23,8 @@ use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_OK};
 ///
 /// The filter is a comma list of directives, each a level (`error` to `trace`, or `off`), a
 /// target, or `target=level`: a record's target is one of the few words the library names its
-/// records by (`session`, `link`), so a directive naming one of upstream's module paths admits
-/// nothing of wz's.
+/// records by (`session`, `link`, `machine`), so a directive naming one of upstream's module paths
+/// admits nothing of wz's.
 ///
 /// # Safety
 /// `fallback_filter` must be null or a NUL-terminated string.
@@ -525,7 +525,11 @@ mod handed {
             filter
         }
 
+        /// Name `target` at `level`, in place of an earlier directive of it. A word the library
+        /// once named records by names the target that took them (`diag::told_target`), so a
+        /// filter written for it admits them still.
         fn set(&mut self, target: &str, level: Option<Level>) {
+            let target = diag::told_target(target);
             self.targets.retain(|(named, _)| named != target);
             self.targets.push((target.to_owned(), level));
         }
@@ -869,5 +873,22 @@ mod tests {
         assert!(!upper.admits("session", Level::Info));
         assert!(upper.admits("link", Level::Debug));
         assert!(!upper.admits("link", Level::Trace));
+    }
+
+    /// A directive that names the state machines' records by their runtime's own name, as a
+    /// filter written before they were told under `machine` did, admits them still, and one that
+    /// names `machine` admits them as any target's. Turned red by a filter that keeps that name
+    /// as a target no record carries.
+    #[cfg(feature = "os-host")]
+    #[test]
+    fn a_filter_naming_the_machines_records_by_their_old_name_admits_them() {
+        use wz_session_core::diag::{Level, MACHINE_TARGET};
+        let old = handed::Filter::parse("warn,sce=trace");
+        assert!(old.admits(MACHINE_TARGET, Level::Trace));
+        assert!(!old.admits("session", Level::Info));
+        let named = handed::Filter::parse("error,machine=debug");
+        assert!(named.admits(MACHINE_TARGET, Level::Debug));
+        assert!(!named.admits(MACHINE_TARGET, Level::Trace));
+        assert!(!named.admits("session", Level::Warn));
     }
 }

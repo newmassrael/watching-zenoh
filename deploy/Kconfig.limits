@@ -234,7 +234,7 @@ config WZ_LIMIT_PLAN_SLOTS
 	int "PLAN_SLOTS"
 	default 4
 	help
-	  The operations of a session of the C ABI's cooperative engine that write to
+	  The operations of a session of the C ABI that write to
 	  its faces at once: each decides what it sends under the session's lock into
 	  one of these slots, reserved when the session opens, and writes it to each
 	  face after the lock. The program's threads that call the session at once are
@@ -709,8 +709,8 @@ config WZ_LIMIT_GROUP_READS_PER_MOVE
 	range 1 255
 	default 16
 	help
-	  How many datagrams of a multicast group in a row a read of the C ABI's
-	  cooperative engine takes, a step each, before it moves the session's links,
+	  How many datagrams of a multicast group in a row a read of a session of the
+	  C ABI takes, a step each, before it moves the session's links,
 	  timers and sweeps again. A group's burst is read as one receive of a link's is:
 	  the links move once, by the step that finds the group's socket empty or the one
 	  past this many. A timer, a get's deadline, a sweep and what the program handed
@@ -722,7 +722,7 @@ config WZ_LIMIT_GROUP_RECEIVE_BURST
 	range 1 1024
 	default 16
 	help
-	  How many datagrams of a multicast group the C ABI's cooperative engine takes
+	  How many datagrams of a multicast group a session of the C ABI takes
 	  off the group's joined socket in one call, in a build with the group-rx-burst
 	  capability on a host whose sockets take several at once (recvmmsg on Linux and
 	  Android), and the slots of the group's batch each group's receive buffer holds
@@ -1035,8 +1035,8 @@ config WZ_LIMIT_RX_POOL_BUFFERS
 	default 4
 	help
 	  How many receive buffers, each of the batch a session advertises, the links of a
-	  session share when its engine lends their buffers from the session's memory at
-	  open. A link holds one only while it holds part of a batch the stream has not
+	  session share when the library lends their buffers from the session's memory
+	  at open. A link holds one only while it holds part of a batch the stream has not
 	  finished, or a batch or datagram it was asked to keep; it reads into a free one
 	  otherwise. A link that finds none free reads nothing until one is: what its peer
 	  sent waits in the network stack, and nothing is lost. A pool larger than the
@@ -1048,7 +1048,7 @@ config WZ_LIMIT_REASSEMBLY_CHAINS
 	default 3
 	help
 	  How many buffers, each as long as PICO_FRAG_MAX_BYTES, the links of a session
-	  share to rejoin fragmented messages in when its engine lends them from the
+	  share to rejoin fragmented messages in when the library lends them from the
 	  session's memory at open: one pool for the session, whatever its faces. A
 	  chain holds one from its first fragment until it ends, and the message it
 	  rejoined keeps it until its records are handed out. With the reassembly
@@ -1579,7 +1579,7 @@ config WZ_LIMIT_PICO_SOCKET_TIMEOUT_MS
 	range 0 4294967295
 	default 100
 	help
-	  How long, in milliseconds, one read step of the cooperative zenoh-pico session
+	  How long, in milliseconds, one read step of a zenoh-pico session
 	  waits on its link before it returns with nothing, as zenoh-pico's
 	  Z_CONFIG_SOCKET_TIMEOUT. The tokio engine has no such wait: its read is woken
 	  by what arrives.
@@ -1590,7 +1590,7 @@ config WZ_LIMIT_PICO_CONNECT_TIMEOUT_MS
 	default 10000
 	help
 	  How long, in milliseconds, each open of an endpoint by a zenoh-pico session
-	  waits for the dial and the handshake before it fails, on either engine, as
+	  waits for the dial and the handshake before it fails, as
 	  zenoh-pico's Z_TRANSPORT_CONNECT_TIMEOUT.
 
 config WZ_LIMIT_RECONNECT_INTERVAL_MS

@@ -114,7 +114,7 @@ mod host {
     ) -> Links {
         let counted = Made::new(
             core::net::Ipv4Addr::UNSPECIFIED,
-            wz_runtime_posix::host::TcpDial::of_layer(layer),
+            wz_runtime_posix::host::TcpDial::of_layer(layer).keeping_alive(policy.tcp_keepalive()),
         )
         .counted_by::<wz_capi_coop::LinkCount>();
         super::group::joined(counted, policy)

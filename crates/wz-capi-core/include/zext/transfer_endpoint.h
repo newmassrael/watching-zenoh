@@ -629,7 +629,7 @@ ZEXT_API void ZEXT_CALL zext_transfer_binding_options_default(
  * key that is not UTF-8 or that no put names (empty, or with a wildcard), or
  * a struct_size short of the options, refusal saying why;
  * ZEXT_ERR_UNSUPPORTED for a reserved byte of the options set, a session
- * whose engine names no link's node, and a time base in a build without the
+ * whose library names no link's node, and a time base in a build without the
  * time base; ZEXT_ERR_POLICY_OFF for a protocol that puts to one node on a
  * session whose targeted-publication is off; the code of a declaration the
  * session refused. Nothing is declared on an error. */

@@ -20,6 +20,9 @@
 //! (`wz_session_core::diag_warn!`), so the one feature decides for all of them, and
 //! the gate `log_facade_gate` (`scripts/wz-verify.sh`) refuses a call of the facade past them.
 //!
+//! The state machines' runtime writes its records through the same facade under a target of its
+//! own, which the `Logger` hands on as [`MACHINE_TARGET`] ([`told_target`]).
+//!
 //! A library that hands the records to its program installs the one sink of the process here
 //! (`install`), a `Logger` over its own `Sink`, and sets the level below which a record is
 //! refused before its message is formatted (`set_level`); it names no logging crate of its own.
@@ -40,6 +43,27 @@ pub const LINK_TARGET: &str = "link";
 /// diagnostic never takes its target from the module that wrote it, so a record names one of a
 /// few words a program reads (this, [`LINK_TARGET`]) and no path of the library's crates.
 pub const SESSION_TARGET: &str = "session";
+
+/// The target of the records of the state machines that run a session's protocol: their steps, the
+/// events that moved them and what they refused.
+pub const MACHINE_TARGET: &str = "machine";
+
+/// The target the state machines' runtime writes its records under, its logger's own name
+/// (`vendor/sce/backends/rust/runtime/src/helpers/logger.rs` @ `target: "sce"`), which says how
+/// the library is built rather than what a record is about.
+const MACHINE_RUNTIME_TARGET: &str = "sce";
+
+/// The target a program is told for `target`: the state machines' runtime's own name as
+/// [`MACHINE_TARGET`], every other target as it is. A logger hands each record on under it, and a
+/// filter a program states reads its words through it, so a filter written for the runtime's name
+/// admits the records it admitted before.
+pub fn told_target(target: &str) -> &str {
+    if target == MACHINE_RUNTIME_TARGET {
+        MACHINE_TARGET
+    } else {
+        target
+    }
+}
 
 /// How serious a diagnostic is, the most serious first: the levels of the macros above, and the
 /// facade's, which they are handed to.
@@ -123,8 +147,11 @@ impl<S: Sink> log::Log for Logger<S> {
     }
 
     fn log(&self, record: &log::Record<'_>) {
-        self.0
-            .write(Level::of(record.level()), record.target(), *record.args());
+        self.0.write(
+            Level::of(record.level()),
+            told_target(record.target()),
+            *record.args(),
+        );
     }
 
     fn flush(&self) {
@@ -346,6 +373,20 @@ mod tests {
             Err(()) => crate::diag_error!("refused {node}"),
         }
         assert_eq!(node, "node", "the argument is still the caller's");
+    }
+
+    /// The state machines' runtime's own name is told as `machine`, and every other target as it
+    /// is. Turned red by a record handed on under the runtime's name, or by another target renamed.
+    #[test]
+    fn the_state_machines_records_are_told_under_machine() {
+        use crate::diag::{told_target, LINK_TARGET, MACHINE_TARGET, SESSION_TARGET};
+        assert_eq!(MACHINE_TARGET, "machine");
+        assert_eq!(told_target("sce"), MACHINE_TARGET);
+        assert_eq!(told_target(MACHINE_TARGET), MACHINE_TARGET);
+        assert_eq!(told_target(SESSION_TARGET), SESSION_TARGET);
+        assert_eq!(told_target(LINK_TARGET), LINK_TARGET);
+        assert_eq!(told_target("sce::x"), "sce::x");
+        assert_eq!(told_target("wz::test"), "wz::test");
     }
 
     /// Without the `log` feature a diagnostic neither evaluates nor formats its arguments.

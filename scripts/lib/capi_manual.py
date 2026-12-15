@@ -26,6 +26,12 @@ keyed by, so a manual kept elsewhere reads them at the commit it pins.
   function, a path of its design documents; and no comment of a header another library of a
   release ships, every header under the 'include/' of the crate of each bundle of
   'deploy/offline-build.json' (BUNDLES), says one either, its rule ids read after 'rule' alone;
+- no comment, string or character literal, or word of an identifier of a text of a library's
+  contract says a word of the core's own implementation (shipped_names.IMPLEMENTATION_WORDS): an
+  engine's name, the core's word for what runs a session, the language the library is written in,
+  a component of the library. Those texts are the shipped headers, the examples a package ships
+  (EXAMPLES) and the headers of the zenoh-c ABI's library: another implementation implements the
+  same headers, so a behaviour is stated by the capability, the policy or the value that states it;
 - the register reads;
 - the export holds to its committed schema, and the schema to its version: its digest is the one
   'deploy/capi-reference-versions.json' recorded for that version, and every version recorded at
@@ -94,6 +100,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from wz_config import read_decl_toml  # noqa: E402
 import abi_register  # noqa: E402  (the register's reader, and what a revision says to a reader)
+import capi_abi_baseline_gate  # noqa: E402  (the header rules of a guard and an error name, one each)
 import capi_headers  # noqa: E402  (a header as a package ships it, each note's revision written in)
 import shipped_names  # noqa: E402  (the words of the core's design no shipped text says)
 
@@ -116,6 +123,15 @@ PICO_INCLUDE = Path("vendor/zenoh-pico/include")
 # The C examples a package ships: a name of the library's they define (an environment variable an
 # example reads, say) is one a page may name, as the package carries it.
 EXAMPLES = Path("crates/wz-capi-pico/examples/c")
+# The other texts of a library's contract a package carries beside its headers and EXAMPLES: the
+# program-supplied transport and the single-threaded program it ships as examples, the
+# configuration documents and the usage and release notes it renders (pico_windows_package.py's
+# TRANSPORT_EXAMPLE, SINGLE_THREAD_EXAMPLE, FIXED_FILES and PACKAGE_DOCS), read for the words of the
+# implementation as the headers are.
+CONTRACT_TEXTS = (Path("crates/wz-capi-pico/tests/c/pico_app_transport.c"), Path("deploy/wz-config.schema.json"),
+                  CATALOG_SCHEMA, Path("crates/wz-capi-pico/package/README.md"),
+                  Path("crates/wz-capi-pico/package/RELEASE-NOTES.md"),
+                  Path("crates/wz-capi-pico/tests/c/pico_single_thread.c"))
 SCHEMA = "wz-manual/1"
 LANGS = ("en", "ko")
 ARMS = {"multi": "multi-threaded", "single": "single-threaded"}
@@ -563,6 +579,75 @@ def documentation_findings(headers: list[Header], rel: str) -> list[str]:
     return out
 
 
+def decl_kind(decl: Decl) -> str:
+    """What a declaration of a header declares: a macro, a type, a function or another declaration."""
+    text = " ".join(strip_c_comments(decl.code).split())
+    if text.startswith("#"):
+        return "macro"
+    if re.match(r"(?:typedef|struct|union|enum)\b", text):
+        return "type"
+    return "function" if "(" in text else "declaration"
+
+
+def guard_rule_findings(headers: list[Header]) -> list[str]:
+    """The ABI baseline's rule that only a function stands under a ZEXT_FEATURE_* guard
+    (`capi_abi_baseline_gate.guard_findings`), asked of the shipped headers' text with no compiler:
+    the baseline asks it of the declarations one probe compiles, so an arm whose probes leave a
+    capability off, or a host no lane builds before the landing, met it only after."""
+    decls, code = [], {}
+    for header in headers:
+        path = str(header.path)
+        code[path] = capi_abi_baseline_gate.split_comments(header.text.split("\n"))[0]
+        for unit in header.units:
+            for decl in unit.decls:
+                kind = decl_kind(decl)
+                if kind != "macro":
+                    decls += [(kind, name, path, decl.line) for name in decl.names]
+    return capi_abi_baseline_gate.guard_findings(decls, code)
+
+
+# An integer constant as a header's text defines it, read with no compiler: an object-like macro that
+# has a value, or an enumerator (its name first in the body of an enum or after a comma there).
+OBJECT_MACRO = re.compile(r"^[ \t]*#[ \t]*define[ \t]+([A-Za-z_]\w*)(?![\w(])[ \t]*\S", re.M)
+ENUM_BODY = re.compile(r"\benum\b[^{;]*\{([^}]*)\}")
+ENUMERATOR = re.compile(r"(?:^|,)\s*([A-Za-z_]\w*)\s*(?==|,|$)")
+# The error names zext's headers alone define (capi_abi_baseline_gate.ERROR_NAME_RE holds them too).
+OWN_ERROR_PREFIX = "ZEXT_ERR_"
+
+
+def defined_constants(texts: list[str]) -> set[str]:
+    """The names the C headers of 'texts' define as an integer constant (OBJECT_MACRO, ENUMERATOR)."""
+    names: set[str] = set()
+    for text in texts:
+        code = strip_c_comments(text)
+        names.update(OBJECT_MACRO.findall(code))
+        for body in ENUM_BODY.findall(code):
+            names.update(ENUMERATOR.findall(body))
+    return names
+
+
+def error_rule_findings(root: Path, headers: list[Header]) -> list[str]:
+    """The ABI baseline's rule that an error a comment of the shipped headers names is an integer
+    constant a shipped header defines (`capi_abi_baseline_gate.error_findings`), asked of the
+    headers' text and zenoh-pico's with no compiler: the baseline asks it only where a lane runs the
+    pinned compiler, so a door's text that names a code no program can compare with by that name
+    reached a package before the core refused it. Where zenoh-pico's headers are absent (the
+    reference is judged without them) only zext's own names (ZEXT_ERR_*) are asked, which no header
+    but zext's defines; the rest stay the baseline's."""
+    try:
+        pico = [p.read_text(encoding="utf-8", errors="replace") for p in pico_headers(root)]
+    except Refusal:
+        pico = None
+    defined = defined_constants([h.text for h in headers] + (pico or []))
+
+    def undefined(names: set[str]) -> set[str]:
+        asked = names if pico is not None else {n for n in names if n.startswith(OWN_ERROR_PREFIX)}
+        return asked - defined
+
+    notes = {str(h.path): capi_abi_baseline_gate.split_comments(h.text.split("\n"))[1] for h in headers}
+    return capi_abi_baseline_gate.error_findings(notes, undefined)
+
+
 # The document the rules' ids are the headings of ('### E2. ...'): an id a comment names bare, with
 # no 'rule' before it ('the L2 forms'), is read against them (`shipped_names.design_words`).
 CONVENTIONS = Path("docs/design/zext-conventions.md")
@@ -606,6 +691,43 @@ def comment_findings(text: str, shown: str, ids: tuple[str, ...] = ()) -> list[s
         first = text.count("\n", 0, comment.start())
         for line, word, why in shipped_names.design_words(comment.group(0), ids):
             out.append(f"{shown}:{first + line}: says {word!r}, {why}")
+    return out
+
+
+# What a program's author reads of a C text, in one scan: its comments, its string and character
+# literals, and the identifiers of its code.
+C_TOKEN = re.compile(r"""(?P<comment>/\*.*?\*/|//[^\n]*)|(?P<literal>"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')"""
+                     r"|(?P<name>[A-Za-z_]\w*)", re.S)
+
+
+def implementation_findings(text: str, shown: str) -> list[str]:
+    """Each word of the core's implementation (`shipped_names.implementation_words`) the C text
+    `text` says to a program's author, by the line of the file `shown` names: in a comment, in a
+    string or character literal, or as a word of an identifier of its code or named in its prose,
+    whose words its underscores part (zext_engine_t says 'engine')."""
+    out = []
+    for token in C_TOKEN.finditer(text):
+        said = token.group(0).replace("_", " ")
+        first = text.count("\n", 0, token.start())
+        for line, word, why in shipped_names.implementation_words(said):
+            out.append(f"{shown}:{first + line}: says {word!r}, {shipped_names.IMPLEMENTATION_WORD_KIND}: {why}")
+    return out
+
+
+def implementation_vocabulary_findings(root: Path, headers: list[Header], rel: str) -> list[str]:
+    """`implementation_findings` of every text of a library's contract: the shipped headers
+    (`headers`, under `rel`), every file of the examples a package ships (`EXAMPLES`), the headers
+    of the zenoh-c ABI's library (`abi_register.CAPI_C.headers`) and the texts a package carries
+    beside them (`CONTRACT_TEXTS`, those of a tree that has them)."""
+    out = []
+    for header in headers:
+        out += implementation_findings(header.text, f"{rel}/{header.shown}")
+    paths = [path for path in sorted((root / EXAMPLES).iterdir()) if path.is_file()] if (root / EXAMPLES).is_dir() else []
+    top = root / abi_register.CAPI_C.headers
+    paths += sorted(top.glob("*.h")) if top.is_dir() else []
+    paths += [root / text for text in CONTRACT_TEXTS if (root / text).is_file()]
+    for path in paths:
+        out += implementation_findings(path.read_text(encoding="utf-8"), path.relative_to(root).as_posix())
     return out
 
 
@@ -824,14 +946,19 @@ def load_sections(root: Path, directory: Path, extras: list[Path]) -> tuple[dict
     return title, ordered, findings
 
 
-def pico_names(root: Path) -> set[str]:
+def pico_headers(root: Path) -> list[Path]:
+    """zenoh-pico's headers, the config template among them; none is a Refusal."""
     include = root / PICO_INCLUDE
     files = sorted(list(include.rglob("*.h")) + list(include.rglob("*.h.in"))) if include.is_dir() else []
     if not files:
         raise Refusal(f"{PICO_INCLUDE.as_posix()} holds no header: zenoh-pico's names cannot be read "
                       "(git submodule update --init vendor/zenoh-pico)")
+    return files
+
+
+def pico_names(root: Path) -> set[str]:
     names: set[str] = set()
-    for path in files:
+    for path in pico_headers(root):
         names.update(re.findall(r"[A-Za-z_][A-Za-z0-9_]*",
                                 strip_c_comments(path.read_text(encoding="utf-8", errors="replace"))))
     return names
@@ -1864,6 +1991,9 @@ def export_document(root: Path) -> tuple[dict, list[str]]:
     findings += documentation_findings(headers, INCLUDE.as_posix())
     config = config_facts(root)
     findings += vocabulary_findings(headers, config, INCLUDE.as_posix(), rule_ids(root))
+    findings += implementation_vocabulary_findings(root, headers, INCLUDE.as_posix())
+    findings += guard_rule_findings(headers)
+    findings += error_rule_findings(root, headers)
     revisions = [] if register is None else [
         dict(row, summary=abi_register.shown_summary(register, row["revision"])) for row in register["revisions"]]
     last = revisions[-1] if revisions else {}
@@ -2266,6 +2396,8 @@ FIXTURE_DECL = ("[[limit]]\nid = \"MAX_A\"\nkconfig = \"WZ_LIMIT_MAX_A\"\nkind =
 FIXTURE_BUNDLE_CRATE = CRATES / "wz-x"
 FIXTURE_BUNDLE_HEADER = ("/* x.h -- the functions of library x. */\n"
                          "int x_door_count(void); /* How many, on a link of the L2 kind. */\n")
+# A header of the zenoh-c ABI's library.
+FIXTURE_C_HEADER = "/* c.h -- the functions of the zenoh-c ABI's library. */\nint zc_count(void);\n"
 FIXTURE_KO_USE = "# 사용하기\n\n시험용 라이브러리를 사용할 때 읽습니다.\n\n## 단계\n\n- 하나\n- 둘\n"
 
 
@@ -2287,6 +2419,7 @@ def lay_fixture(root: Path) -> None:
     put(root / BUNDLES, json.dumps({"bundles": [{"id": "x", "package": "wz-x"}]}))
     put(root / FIXTURE_BUNDLE_CRATE / "Cargo.toml", '[package]\nversion = "1.0.0"\nname = "wz-x"\n\n[lib]\nname = "x"\n')
     put(root / FIXTURE_BUNDLE_CRATE / "include" / "x.h", FIXTURE_BUNDLE_HEADER)
+    put(root / abi_register.CAPI_C.headers / "c.h", FIXTURE_C_HEADER)
     put(root / WORKSPACE_MANIFEST, '[workspace.package]\nversion = "9.8.7"\n')
     schema_text = (ROOT / REFERENCE_SCHEMA).read_text(encoding="utf-8")
     put(root / REFERENCE_SCHEMA, schema_text)
@@ -2409,6 +2542,62 @@ def selftest() -> int:
                has(found, "zext/a.h:", "zext_thing_bare has no comment"), found)
         found = findings_with(a_path, FIXTURE_A.replace("/* A handle, opaque.", "/* A handle, see below."))
         expect("a comment's change is no finding of the English", found == [], found)
+
+        def guards(text: str) -> list[str]:
+            units, _ = parse_header(text, "zext/a.h", "ref-a")
+            return guard_rule_findings([Header("zext/a.h", a_path, "ref-a", units, text)])
+
+        found = guards(FIXTURE_A.replace(
+            "#endif /* INCLUDE_ZEXT_A_H */",
+            "#if defined(ZEXT_FEATURE_THING) && ZEXT_FEATURE_THING == 1\n"
+            "/* A limit of a thing. */\n#define ZEXT_THING_LIMIT 4\n"
+            "/* A thing's kind. */\ntypedef uint8_t zext_thing_kind_t;\n"
+            "/* Whether a thing has a kind. */\n#define ZEXT_HAS_THING_KIND 1\n#endif\n\n"
+            "#endif /* INCLUDE_ZEXT_A_H */"))
+        expect("RED: a macro and a type under a feature guard are each a finding",
+               has(found, "a.h:", "macro ZEXT_THING_LIMIT stands under", "ZEXT_FEATURE_THING")
+               and has(found, "a.h:", "type zext_thing_kind_t stands under"), found)
+        expect("a function and a capability macro under one are not",
+               not has(found, "zext_thing_open") and not has(found, "ZEXT_HAS_THING_KIND"), found)
+        expect("CONTROL: a guard that holds a function alone is no finding", guards(FIXTURE_A) == [],
+               guards(FIXTURE_A))
+        expect("a header's integer constants are its valued object-like macros and its enumerators",
+               defined_constants(["#define A_ONE (-1) /* x */\n#define A_EMPTY\n#define A_FN(x) (x)\n"
+                                  "/* #define A_SAID 2 */\ntypedef enum { _A_TWO = -2, A_THREE,\n"
+                                  "  A_FOUR = (A_THREE - 1) } a_t;\n"])
+               == {"A_ONE", "_A_TWO", "A_THREE", "A_FOUR"})
+
+        def errors(text: str) -> list[str]:
+            units, _ = parse_header(text, "zext/a.h", "ref-a")
+            return error_rule_findings(root, [Header("zext/a.h", a_path, "ref-a", units, text)])
+
+        pico_codes = root / PICO_INCLUDE / "zenoh-pico" / "utils" / "result.h"
+        put(pico_codes, "typedef enum { _Z_ERR_GENERIC = -128, Z_EINVAL = -75 } _z_res_t;\n")
+        try:
+            said = FIXTURE_A.replace("/* How a thing is driven. */",
+                                     "/* How a thing is driven: Z_EINVAL for an unknown one,\n"
+                                     " * ZEXT_ERR_FAR when it is too far, _Z_ERR_GENERIC otherwise. */")
+            expect("CONTROL: an error a comment names that zext's or zenoh-pico's headers define is no "
+                   "finding", errors(said) == [], errors(said))
+            line = said.split("\n").index(" * ZEXT_ERR_FAR when it is too far, _Z_ERR_GENERIC otherwise. */") + 1
+            found = errors(said.replace("ZEXT_ERR_FAR when", "ZEXT_ERR_NEAR when"))
+            expect("RED: an error a comment names that no shipped header defines is a finding at its line",
+                   has(found, f"error name: a.h:{line}:", "names ZEXT_ERR_NEAR"), found)
+            found = errors(said.replace("_Z_ERR_GENERIC otherwise", "Z_ERR_GENERIC otherwise"))
+            expect("RED: zenoh-pico's reserved name without its underscore is none it defines",
+                   has(found, "names Z_ERR_GENERIC") and not has(found, "_Z_ERR_GENERIC"), found)
+            pico_include, pico_aside = root / PICO_INCLUDE, root / "pico-aside"
+            pico_include.rename(pico_aside)
+            try:
+                found = errors(said.replace("_Z_ERR_GENERIC otherwise", "Z_ERR_GENERIC otherwise")
+                               .replace("ZEXT_ERR_FAR when", "ZEXT_ERR_NEAR when"))
+                expect("without zenoh-pico's headers only zext's own error names are asked",
+                       has(found, "names ZEXT_ERR_NEAR") and not has(found, "Z_EINVAL")
+                       and not has(found, "names Z_ERR_GENERIC"), found)
+            finally:
+                pico_aside.rename(pico_include)
+        finally:
+            pico_codes.unlink()
         index = book / "en" / "index.md"
         for bad, needle in (("Call " + BT + "zext_nothing" + BT + ".", "names zext_nothing"),
                             ("Call " + BT + "zext_none_*" + BT + ".", "a prefix of nothing"),
@@ -2650,6 +2839,45 @@ def selftest() -> int:
                    [f for f in found if "says" in f] == [f"crates/wz-x/include/x.h:2: says 'rule L2', "
                                                          f"{shipped_names.DESIGN_WORDS[0][1]}"], found)
             (root / CONVENTIONS).unlink()
+            driven = FIXTURE_A.split("\n").index("/* How a thing is driven. */") + 1
+            found = reference_with(a_path, FIXTURE_A.replace("/* How a thing is driven. */",
+                                                             "/* How the tokio engine drives a thing. */"))
+            expect("an engine's name and the core's word for it in a shipped comment are findings at their line",
+                   has(found, f"zext/a.h:{driven}: says 'tokio'") and has(found, f"zext/a.h:{driven}: says 'engine'")
+                   and len(found) == 2, found)
+            put(a_path, FIXTURE_A.replace("/* How a thing is driven. */", "/* How a Rust thing is driven. */"))
+            expect("--check exits 1 on such a comment", run(["--check"], root, sink, sink, base_versions=no_base) == 1)
+            put(a_path, FIXTURE_A)
+            found = reference_with(a_path, FIXTURE_A.replace(
+                "#define ZEXT_DRIVE_TWO ((zext_drive_t)1)",
+                '#define ZEXT_DRIVE_TWO ((zext_drive_t)1)\n#define ZEXT_ENGINE_TWO ((zext_drive_t)2) /* two */\n'
+                '#define ZEXT_DRIVE_MODULE "sce" /* a module */'))
+            expect("a word of an identifier and a string literal of a shipped header are findings",
+                   has(found, "zext/a.h:", "says 'ENGINE'") and has(found, "zext/a.h:", "says 'sce'")
+                   and len(found) == 2, found)
+            found = reference_with(a_path, FIXTURE_A.replace(
+                "/* How a thing is driven. */", "/* How a thing is driven, with switch-engines, trusted. */"))
+            expect("a capability whose name spells an implementation word, and a longer word, are no finding",
+                   found == [], found)
+            demo = root / EXAMPLES / "demo.c"
+            demo_text = demo.read_text(encoding="utf-8")
+            found = reference_with(demo, demo_text + "/* Written in Rust. */\n")
+            expect("a comment of an example a package ships is a finding at its line",
+                   has(found, f"{EXAMPLES.as_posix()}/{demo.name}:{demo_text.count(chr(10)) + 1}: says 'Rust'")
+                   and len(found) == 1, found)
+            c_path = root / abi_register.CAPI_C.headers / "c.h"
+            found = reference_with(c_path, FIXTURE_C_HEADER.replace("library. */", "library, on the coop engine. */"))
+            expect("a comment of a header of the zenoh-c ABI's library is a finding",
+                   has(found, f"{c_path.name}:", "says 'coop'") and has(found, f"{c_path.name}:", "says 'engine'")
+                   and len(found) == 2, found)
+            schema = root / CATALOG_SCHEMA
+            found = reference_with(schema, '{"title": "Message catalog", "description": "Read by the coop engine"}\n')
+            expect("a configuration document a package carries is read as a header is",
+                   has(found, f"{CATALOG_SCHEMA.as_posix()}:1: says 'coop'")
+                   and has(found, f"{CATALOG_SCHEMA.as_posix()}:1: says 'engine'") and len(found) == 2, found)
+            found = reference_with(demo, demo_text + "/* Its open does it so (src/net/open.c). */\n")
+            expect("a file of a library's sources an example names is a finding",
+                   has(found, f"{demo.name}:", "says 'src/net/open.c'") and len(found) == 1, found)
             found = reference_with(root / BUNDLES, json.dumps({"bundles": [{"id": "x", "package": "wz-x"},
                                                                           {"id": "z", "package": "wz-z"}]}))
             expect("a bundle whose package no crate is is a finding, not a header left unread",

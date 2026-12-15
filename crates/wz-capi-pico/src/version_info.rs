@@ -33,13 +33,6 @@ pub const ZEXT_LAYOUT_ADMIN_SPACE: zext_layout_t = 1 << 4;
 /// A target whose pointers are 64 bits wide.
 pub const ZEXT_LAYOUT_POINTER_64: zext_layout_t = 1 << 5;
 
-/// The engine a library runs its sessions on.
-pub type zext_engine_t = u32;
-/// The cooperative engine, which every C ABI preset builds.
-pub const ZEXT_ENGINE_COOPERATIVE: zext_engine_t = 1;
-/// The tokio engine.
-pub const ZEXT_ENGINE_TOKIO: zext_engine_t = 2;
-
 /// A capability's stable id, a `ZEXT_CAP_*` of `zext/version.h`; 0 is none.
 pub type zext_capability_t = u32;
 
@@ -55,8 +48,8 @@ pub struct zext_version_info_t {
     pub revision: u32,
     /// The `ZEXT_LAYOUT_*` bits of the arm this library is.
     pub layout: zext_layout_t,
-    /// A `ZEXT_ENGINE_*`.
-    pub engine: zext_engine_t,
+    /// Zero: the word keeps the struct free of padding on every target.
+    pub reserved: u32,
 }
 
 const _: () = assert!(size_of::<zext_version_info_t>() == size_of::<usize>() + 16);
@@ -83,11 +76,8 @@ pub const LAYOUT: zext_layout_t = bit_if(LAYOUT_SWITCHES[0].1, ZEXT_LAYOUT_MULTI
     | bit_if(LAYOUT_SWITCHES[4].1, ZEXT_LAYOUT_ADMIN_SPACE)
     | bit_if(cfg!(target_pointer_width = "64"), ZEXT_LAYOUT_POINTER_64);
 
-/// The engine of this build.
-pub const ENGINE: zext_engine_t = ZEXT_ENGINE_COOPERATIVE;
-
 /// Write which library this is into `out`, whose `struct_size` the program has set: the ABI
-/// major, the revision, the layout bits and the engine. In every build.
+/// major, the revision and the layout bits, its reserved word zero. In every build.
 ///
 /// Returns `Z_OK`; `Z_ERR_NULL` (`ZEXT_ERR_NULL`) for a null `out`; `Z_EINVAL` for a
 /// `struct_size` short of the struct, nothing written.
@@ -107,7 +97,7 @@ pub unsafe extern "C" fn zext_version_info(out: *mut zext_version_info_t) -> ZRe
             abi_major: WZ_CAPI_PICO_ABI_MAJOR,
             revision: WZ_CAPI_PICO_ABI_REVISION,
             layout: LAYOUT,
-            engine: ENGINE,
+            reserved: 0,
         });
         Z_OK
     })
@@ -224,15 +214,33 @@ mod tests {
         assert_eq!(ZEXT_LAYOUT_POINTER_64, 1 << LAYOUT_SWITCHES.len());
     }
 
+    /// The header names no engine: the struct's last word is reserved, and no type or constant
+    /// tells a program what runs its sessions. Turned red by an engine type, constant or member
+    /// written into `zext/version.h` again.
     #[test]
-    fn the_header_engine_ids_are_this_crates() {
-        for (name, ours) in [
-            ("ZEXT_ENGINE_COOPERATIVE", ZEXT_ENGINE_COOPERATIVE),
-            ("ZEXT_ENGINE_TOKIO", ZEXT_ENGINE_TOKIO),
-        ] {
-            let stated = defined(VERSION_H, name).unwrap_or_else(|| panic!("{name} is defined"));
-            assert_eq!(typed_value(stated), ours, "{name}");
-        }
+    fn the_header_names_no_engine() {
+        assert!(!VERSION_H.contains("zext_engine_t"));
+        assert!(!VERSION_H.contains("ZEXT_ENGINE_"));
+        let body = VERSION_H
+            .split_once("typedef struct zext_version_info_t {")
+            .and_then(|(_, rest)| rest.split_once("} zext_version_info_t;"))
+            .map(|(body, _)| body)
+            .expect("the struct's definition");
+        let members: Vec<&str> = body
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
+        assert_eq!(
+            members,
+            [
+                "size_t struct_size;",
+                "uint32_t abi_major;",
+                "uint32_t revision;",
+                "zext_layout_t layout;",
+                "uint32_t reserved;",
+            ]
+        );
     }
 
     /// Every capability of the catalog the pico ABI exports has one id in the header, and no id
@@ -267,7 +275,9 @@ mod tests {
         assert_eq!(ids.len(), declared.len(), "an id is given once");
     }
 
-    /// A struct of this build's size is written whole and told so.
+    /// A struct of this build's size is written whole and told so, its reserved word zero
+    /// whatever the program left there. Turned red by a door that leaves the reserved word as it
+    /// was or writes anything but zero into it.
     #[test]
     fn the_door_writes_which_library_this_is() {
         let mut info = zext_version_info_t {
@@ -275,7 +285,7 @@ mod tests {
             abi_major: 0,
             revision: 0,
             layout: 0,
-            engine: 0,
+            reserved: u32::MAX,
         };
         // SAFETY: `info` is a live struct of its stated size.
         assert_eq!(unsafe { zext_version_info(&mut info) }, Z_OK);
@@ -286,7 +296,7 @@ mod tests {
                 abi_major: WZ_CAPI_PICO_ABI_MAJOR,
                 revision: WZ_CAPI_PICO_ABI_REVISION,
                 layout: LAYOUT,
-                engine: ENGINE,
+                reserved: 0,
             }
         );
     }
@@ -313,7 +323,6 @@ mod tests {
             assert_eq!(LAYOUT & bit != 0, on, "bit {bit:#x}");
         }
         assert_eq!(LAYOUT & !0x3f, 0, "no bit beyond the six");
-        assert_eq!(ENGINE, ZEXT_ENGINE_COOPERATIVE);
     }
 
     /// A program newer than this library hands a longer struct: this build's fields are written,
@@ -331,7 +340,7 @@ mod tests {
                 abi_major: 0,
                 revision: 0,
                 layout: 0,
-                engine: 0,
+                reserved: 0,
             },
             later: 0xA5A5,
         };

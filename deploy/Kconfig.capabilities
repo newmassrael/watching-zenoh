@@ -263,7 +263,7 @@ config WZ_CAP_PANIC_REPORT_FORMATTED
 	bool "panic-report-formatted"
 	default n
 	help
-	  A panic of the host's C library reports its message formatted with its arguments (core::fmt), for a debug build (wz-own). Off, the report is the place the panic was raised alone: the handler reads no message, so the arguments of no panic of the image are formatted and no formatting is linked for them.
+	  A panic of the host's C library reports its message formatted with its arguments (core::fmt), for a debug build (wz-own). Off, a debug build reports the place the panic was raised alone and a release build reports nothing: the handler reads no message, so the arguments of no panic of the image are formatted and no formatting is linked for them, and a release build reads no place either, so no source path is in its image.
 	  Exported by: pico.
 
 config WZ_CAP_DECLARATIONS_SYNCED_EVENT
@@ -1460,14 +1460,14 @@ config WZ_CAP_CLOSE_TELLS_PEERS
 	bool "close-tells-peers"
 	default n
 	help
-	  A session's close tells the peer of each of its links with a Close before it lets the link go, as zenoh's close does (wz-own in the pico preset). Off, the close writes nothing on its links and each peer reads the link's end alone, as zenoh-pico's close does.
+	  The code of a close that tells the peer of each of its links with a Close before it lets the link go, as zenoh's close does (wz-own in the pico preset), which a session runs where its policy of the same name is on. Off, that policy is off alone: the close writes nothing on its links and each peer reads the link's end alone, as zenoh-pico's close does.
 	  Exported by: pico.
 
 config WZ_CAP_INITIAL_FINAL_EVERY_PEER_LINK
 	bool "initial-final-every-peer-link"
 	default n
 	help
-	  Every link a peer session meets a peer on, its first transport too, is told the end of the session's initial declarations (the DeclareFinal of the initial interest), as zenoh's peer tells every new face (wz-own in the pico preset). Off, the first transport is told none, as zenoh-pico pushes nothing to it, and every other peer link is told it.
+	  A peer session whose policy of the same name is on tells every link it meets a peer on, its first transport too, the end of the session's initial declarations (the DeclareFinal of the initial interest), as zenoh's peer tells every new face (wz-own in the pico preset). Off, that policy is off alone: the first transport is told none, as zenoh-pico pushes nothing to it, and every other peer link is told it.
 	  Exported by: pico.
 
 config WZ_CAP_LEASE_EXPIRY_CLOSE

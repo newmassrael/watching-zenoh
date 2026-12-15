@@ -590,17 +590,17 @@ const PICO_WIRE_DIALECT: wz_session_core::wire_dialect::WireDialect =
 /// pico's transmit model and the width of the sequence numbers its handshake advertises, under
 /// `policy` and `limits`, the two snapshots of the open: what both engines' opens are given.
 /// The queue is built in this ABI's dialect, so a link's end says nothing to its peer, as
-/// zenoh-pico's close writes nothing on its transport. A build with `close-tells-peers` tells the
-/// peer of each link with a Close as the link ends, as zenoh's close tells every link
+/// zenoh-pico's close writes nothing on its transport. A session whose `close-tells-peers` is on,
+/// which only a build with the capability admits, tells the peer of each link with a Close as the
+/// link ends, as zenoh's close tells every link
 /// (`io/zenoh-transport/src/unicast/universal/transport.rs` @
 /// `let msg: TransportMessage = Close {`); the rest of its wire stays zenoh-pico's.
 fn pico_link_policy(policy: &SessionPolicy, limits: &SessionLimits) -> (TxQueueConf, SnResolution) {
-    let queue = TxQueueConf::pico_of_snapshot_in(policy, limits, PICO_WIRE_DIALECT);
-    #[cfg(feature = "close-tells-peers")]
-    let queue = TxQueueConf {
-        tells_its_end: true,
-        ..queue
-    };
+    let mut queue = TxQueueConf::pico_of_snapshot_in(policy, limits, PICO_WIRE_DIALECT);
+    // A build whose domain of the policy is off alone reads a constant here and writes nothing.
+    if policy.close_tells_peers() {
+        queue.tells_its_end = true;
+    }
     (queue, policy.sn_resolution())
 }
 
@@ -3171,21 +3171,22 @@ pub(crate) struct OpenRequest {
     gossip: Option<wz_router_core::gossip::GossipPolicy>,
 }
 
-/// Which new face of a session of this ABI the declarations it tells are ended for with the
-/// `DeclareFinal` of the initial interest, when the two meet as the peer hat's two north-bound
-/// peers: zenoh-pico ends its push to every peer link it adds as a peer, accepted or opened, with
-/// that Final (`vendor/zenoh-pico/src/session/interest.c` @
-/// `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`), pushes nothing to its
-/// first transport, and sends none in client mode, which the rule does not either.
-#[cfg(not(feature = "initial-final-every-peer-link"))]
-const INITIAL_FINAL: wz_capi_coop::InitialFinal =
-    wz_capi_coop::InitialFinal::BESIDE_THE_FIRST_TRANSPORT;
-
-/// With `initial-final-every-peer-link`, every peer link is told the Final, the first transport
-/// too, as zenoh's peer tells every new face it meets as a peer
-/// (`zenoh/src/net/routing/hat/peer/mod.rs` @ `let do_initial_interest =`).
-#[cfg(feature = "initial-final-every-peer-link")]
-const INITIAL_FINAL: wz_capi_coop::InitialFinal = wz_capi_coop::InitialFinal::EVERY_PEER_LINK;
+/// Which new face of a session of this ABI under `policy` the declarations it tells are ended for
+/// with the `DeclareFinal` of the initial interest, when the two meet as the peer hat's two
+/// north-bound peers. Off, zenoh-pico's rule: it ends its push to every peer link it adds as a
+/// peer, accepted or opened, with that Final (`vendor/zenoh-pico/src/session/interest.c` @
+/// `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`), pushes nothing to its first
+/// transport, and sends none in client mode, which the rule does not either. A session whose
+/// `initial-final-every-peer-link` is on, which only a build with the capability admits, tells
+/// every peer link the Final, the first transport too, as zenoh's peer tells every new face it
+/// meets as a peer (`zenoh/src/net/routing/hat/peer/mod.rs` @ `let do_initial_interest =`).
+const fn initial_final(policy: &SessionPolicy) -> wz_capi_coop::InitialFinal {
+    if policy.initial_final_every_peer_link() {
+        wz_capi_coop::InitialFinal::EVERY_PEER_LINK
+    } else {
+        wz_capi_coop::InitialFinal::BESIDE_THE_FIRST_TRANSPORT
+    }
+}
 
 /// The clock every wait of a session's links over the program's transport counts on: its time
 /// base, for a session on one (`time_base`), so an open the program has not reported up is given
@@ -5285,7 +5286,6 @@ unsafe fn place_session(
         tls: &request.tls,
         #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
         clock: &clock,
-        #[cfg(feature = "multicast-transport")]
         policy: &policy,
         #[cfg(feature = "transport-link-ws")]
         accept_pending,
@@ -5425,8 +5425,8 @@ unsafe fn place_session(
                 // the first machine and this open takes.
                 process_rows: purpose.process_rows(),
                 // A peer this session meets as a peer is told the Final of the initial interest
-                // after its replay, but over its first transport (see the rule).
-                initial_final: INITIAL_FINAL,
+                // after its replay, over its first transport only where its policy says so.
+                initial_final: initial_final(&policy),
                 // The pico ABI reads which reply keys a query accepts as zenoh-pico does: only a
                 // bare `_anyke`, and each token of a liveliness get judged against its key.
                 reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect::Pico,
@@ -5748,8 +5748,8 @@ struct LinkStage<'a> {
     /// The session's clock, which times an inbound `tls/` handshake.
     #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
     clock: &'a SessionClockOf,
-    /// The session's policies, under which its groups are joined.
-    #[cfg(feature = "multicast-transport")]
+    /// The session's policies, under which its `tcp/` sockets are kept alive and its groups are
+    /// joined.
     policy: &'a SessionPolicy,
     #[cfg(feature = "transport-link-ws")]
     accept_pending: usize,
@@ -5799,7 +5799,6 @@ fn session_links(stage: LinkStage<'_>) -> Result<PicoLinks, ZResult> {
         tls,
         #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
         clock,
-        #[cfg(feature = "multicast-transport")]
         policy,
         #[cfg(feature = "transport-link-ws")]
         accept_pending,
@@ -5810,7 +5809,7 @@ fn session_links(stage: LinkStage<'_>) -> Result<PicoLinks, ZResult> {
         #[cfg(all(feature = "app-transport", feature = "link-settings"))]
         both_stacks,
     } = stage;
-    let links = crate::coop_host::links().with_rx_capacity(limits.pico_unicast_batch_bytes());
+    let links = crate::coop_host::links(policy).with_rx_capacity(limits.pico_unicast_batch_bytes());
     // The `tls/` link: the secure channel over the host's streams, for the dial and the listen,
     // made from the material the config's keys named. A config whose material cannot make a
     // channel (half a listener, a key that is not its chain's) fails the open, as a malformed
@@ -5818,7 +5817,7 @@ fn session_links(stage: LinkStage<'_>) -> Result<PicoLinks, ZResult> {
     // An inbound handshake is timed on the session's clock, as the session's own handshake is.
     #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
     let links = match wz_capi_coop::tls::HostTls::from_session(
-        crate::coop_host::tcp_dial(),
+        crate::coop_host::tcp_dial(policy),
         tls,
         limits.pico_accept_timeout_ms() as u64,
         clock,
@@ -5849,7 +5848,7 @@ fn session_links(stage: LinkStage<'_>) -> Result<PicoLinks, ZResult> {
     // WebSocket links run over the host's TCP beside its sockets, waited for as those are, each
     // listener answering as many opening requests at once as the session admits handshakes.
     #[cfg(feature = "transport-link-ws")]
-    let links = crate::coop_host::with_ws(links, accept_pending).waited_by_owner();
+    let links = crate::coop_host::with_ws(links, accept_pending, policy).waited_by_owner();
     // The host's ttys are links beside its sockets, waited for as those are: a `serial/` locator
     // is dialled and listened on over them, any other over the sockets.
     #[cfg(feature = "transport-link-serial")]
@@ -8100,17 +8099,33 @@ mod build_numbers {
     /// What an open is given of its links follows the snapshot it is handed and not the build:
     /// the width its handshake advertises and the two policies its transmit queue carries. The
     /// queue is built in this ABI's dialect whatever the snapshot, so a link's end says nothing to
-    /// its peer, unless the build tells it (`close-tells-peers`). Turned red by a queue built in
-    /// no dialect, or one that tells the peer whatever the build (`pico_link_policy`).
+    /// its peer, unless the snapshot's `close-tells-peers` is on, which only a build with the
+    /// capability admits. Turned red by a queue built in no dialect, or one that tells the peer
+    /// whatever the snapshot (`pico_link_policy`).
     #[test]
     fn the_links_of_an_open_follow_the_snapshot_it_is_handed() {
-        let tells = cfg!(feature = "close-tells-peers");
+        let tells = SessionPolicy::defaults().close_tells_peers();
         assert_eq!(
             pico_link_policy(&SessionPolicy::defaults(), &SessionLimits::defaults())
                 .0
                 .tells_its_end,
             tells,
-            "a link's end tells its peer only where the build says so, zenoh-pico's close nothing"
+            "a link's end tells its peer only where the snapshot says so, zenoh-pico's close nothing"
+        );
+        let mut telling = SessionPolicy::defaults();
+        let admitted = telling
+            .select_close_tells_peers(wz_session_core::policy::CloseTellsPeers::On)
+            .is_ok();
+        assert!(
+            !admitted || cfg!(feature = "close-tells-peers"),
+            "a build without the capability admits off alone"
+        );
+        assert_eq!(
+            pico_link_policy(&telling, &SessionLimits::defaults())
+                .0
+                .tells_its_end,
+            admitted,
+            "a snapshot that turns the policy on tells the peer of each link its end"
         );
         let build = SessionPolicy::defaults();
         let other = if build.sn_resolution() == SnResolution::Bits16 {
@@ -8310,6 +8325,33 @@ pub(crate) fn listening_on_loopback_with(
             Z_OK
         );
         session
+    }
+}
+
+/// A `tcp/` endpoint that states zenoh-pico's link timeout, opened over the simulated world.
+#[cfg(all(
+    test,
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "time-base"
+))]
+mod link_timeout_key_tests {
+    use crate::sim_world::World;
+
+    /// A listener and a client of a `tcp/` endpoint that states `tout` open, the client's link
+    /// on the listener, as zenoh-pico's do: its TCP link reads the key
+    /// (`vendor/zenoh-pico/src/link/unicast/tcp.c` @
+    /// `tout_as_str = _z_str_intmap_get(&zl->_endpoint._config, TCP_CONFIG_TOUT_KEY);`) and the
+    /// engine takes it. Turned red by an engine that refuses a config part naming the key.
+    #[test]
+    fn a_tcp_endpoint_that_states_a_link_timeout_opens() {
+        let world = World::streams_stating(c"tcp/192.0.2.1:7447#tout=1000");
+        let listener = world.listening();
+        let client = world.dialling();
+        world.end([listener, client]);
     }
 }
 

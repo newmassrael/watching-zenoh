@@ -74,6 +74,9 @@ pub mod socket {
     /// connection of an earlier listener still holds. The image needs
     /// `CONFIG_NET_CONTEXT_REUSEADDR`, which `NET_TCP` turns on by default.
     pub const SO_REUSEADDR: c_int = 2;
+    /// `ZSOCK_SO_KEEPALIVE`, at level [`SOL_SOCKET`]: probe a connection while it idles. The
+    /// image takes it only with `CONFIG_NET_TCP_KEEPALIVE`.
+    pub const SO_KEEPALIVE: c_int = 9;
     /// `ZSOCK_TCP_NODELAY`, at level [`IPPROTO_TCP`]: send a segment without
     /// waiting to join it with the next write.
     pub const TCP_NODELAY: c_int = 1;
@@ -239,6 +242,14 @@ pub mod socket {
             optname: c_int,
             optval: *const c_void,
             optlen: SockLen,
+        ) -> c_int;
+        /// Read a socket option, the other half of [`setsockopt`], defined beside it.
+        pub fn getsockopt(
+            sock: c_int,
+            level: c_int,
+            optname: c_int,
+            optval: *mut c_void,
+            optlen: *mut SockLen,
         ) -> c_int;
         pub fn poll(fds: *mut PollFd, nfds: c_int, timeout_ms: c_int) -> c_int;
         pub fn close(fd: c_int) -> c_int;

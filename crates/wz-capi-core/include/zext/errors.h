@@ -36,11 +36,11 @@
  * its name here. Z_OK, Z_CHANNEL_DISCONNECTED, Z_CHANNEL_NODATA, Z_EINVAL,
  * Z_ETIMEDOUT and Z_ERR_CANCELLED are zenoh-pico's public names and are used
  * as they are. Since revision
- * @abi-revision(pico-open-codes), a z_open on ZEXT_ENGINE_TOKIO
- * answers a dialled handshake that did not complete as zenoh-pico's open
- * does: ZEXT_ERR_MESSAGE_UNEXPECTED when the far end answered out of step (a
- * Close where its answer should come, as a node answers that refuses the
- * link), ZEXT_ERR_TRANSPORT_RX_FAILED when the link was lost first and
+ * @abi-revision(pico-open-codes), z_open answers a dialled handshake that
+ * did not complete as zenoh-pico's open does: ZEXT_ERR_MESSAGE_UNEXPECTED
+ * when the far end answered out of step (a Close where its answer should
+ * come, as a node answers that refuses the link),
+ * ZEXT_ERR_TRANSPORT_RX_FAILED when the link was lost first and
  * ZEXT_ERR_TRANSPORT_RX_DURATION_EXPIRED when no answer came within the
  * open's bound. */
 #define ZEXT_ERR_GENERIC (-128)                   /* _Z_ERR_GENERIC */
@@ -98,7 +98,7 @@
 
 #define ZEXT_ERR_POLICY_OFF (-9)   /* the build's policy does not allow what
                                       the call states; nothing was sent */
-#define ZEXT_ERR_UNSUPPORTED (-10) /* the session's engine, or this build, does
+#define ZEXT_ERR_UNSUPPORTED (-10) /* the library, or this build of it, does
                                       not do what the call asks; nothing was
                                       declared or sent */
 #define ZEXT_ERR_NOT_FOUND (-11)   /* a look-up found nothing: no message of

@@ -1145,6 +1145,39 @@ impl<S: LimitIds> LimitEntry<S> {
         self.row.domain()
     }
 
+    /// Whether the limit's id is `id`, in a constant too: what a table the build evaluates when it
+    /// is compiled finds a limit by.
+    pub const fn is_named(&self, id: &str) -> bool {
+        let at = self.row.id_at as usize;
+        let Some((_, from)) = S::IDS.as_bytes().split_at_checked(at) else {
+            return false;
+        };
+        let Some((own, _)) = from.split_at_checked(self.row.id_len as usize) else {
+            return false;
+        };
+        let (mut own, mut asked) = (own, id.as_bytes());
+        loop {
+            match (own, asked) {
+                ([], []) => return true,
+                ([byte, own_rest @ ..], [want, asked_rest @ ..]) if *byte == *want => {
+                    own = own_rest;
+                    asked = asked_rest;
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    /// Whether a stage after the build may select `value`, in a constant too: `Ok` where
+    /// [`Self::select`] would take it, else why it would not. A limit no machine reads from the
+    /// snapshot is not asked here; [`Self::read_from_snapshot`] answers for it.
+    pub const fn admits(&self, value: LimitValue) -> Result<(), Outside> {
+        match self.row.admits(value) {
+            Ok(_) => Ok(()),
+            Err((_, why)) => Err(why),
+        }
+    }
+
     /// Selects `value` in `snapshot`. A refusal leaves `snapshot` as it was. `None` for a limit no
     /// machine reads from the snapshot ([`Self::read_from_snapshot`]), which has no selector: a
     /// value selected in a field nothing reads would be accepted and never applied.
@@ -1357,6 +1390,13 @@ impl LimitRow {
     /// value as its quota does, so every bit set is `unbounded`; a parameter has no `unbounded`,
     /// refused before its domain is asked, whatever the domain keeps.
     fn admit(&self, value: LimitValue, id: &'static str) -> Result<usize, OutsideLimitDomain> {
+        self.admits(value)
+            .map_err(|(refused, why)| self.outside(refused, why, id))
+    }
+
+    /// [`Self::admit`] in a constant: the word, or the value as it was judged and why it was
+    /// refused.
+    const fn admits(&self, value: LimitValue) -> Result<usize, (LimitValue, Outside)> {
         let (stated, word) = match (self.kind(), value) {
             (LimitKind::Bound, _) => {
                 let quota = Quota::of_value(value);
@@ -1364,12 +1404,12 @@ impl LimitRow {
             }
             (LimitKind::Parameter, LimitValue::Integer(word)) => (value, word),
             (LimitKind::Parameter, LimitValue::Unbounded) => {
-                return Err(self.outside(value, Outside::UnboundedParameter, id));
+                return Err((value, Outside::UnboundedParameter));
             }
         };
         match self.domain().check(stated) {
             Ok(()) => Ok(word),
-            Err(why) => Err(self.outside(stated, why, id)),
+            Err(why) => Err((stated, why)),
         }
     }
 

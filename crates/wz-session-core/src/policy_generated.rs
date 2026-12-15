@@ -6,12 +6,14 @@
 
 //! The policies of a build as the code reads them: each is a field of [`SessionPolicy`], the
 //! snapshot a creator hands each machine. Its build defaults ([`SessionPolicy::defaults`]) are
-//! the values the build's environment states as `WZ_POLICY_<NAME>`, or upstream's behaviour where
-//! it states none, and a test names another value with the field's `select_*`.
+//! the values the build's environment states as `WZ_POLICY_<NAME>`, or the declared default,
+//! zenoh-pico's own value, where it states none, and a test names another value with the
+//! field's `select_*`.
 //!
 //! A reader that names a policy by its id, as the open-stage document does, dispatches on the
-//! policy's row of [`POLICIES`]; [`PROFILES`] holds the named sets of policy values the
-//! declaration states (`[[profile]]`), which a document starts from.
+//! policy's row of [`POLICIES`]; [`PROFILES`] holds the named sets of policy values a document
+//! starts from: those the declaration states (`[[profile]]`), the profile of each original the
+//! build can behave as, and those the build declares (`crate::profile_table`).
 //!
 //! Each policy's value type, an `Off` and `On` enum of its own for a bool policy, implements
 //! [`PolicyValue`]: the domain the build allows (`WZ_POLICY_<NAME>_ALLOWS_<VALUE>`, an unset name
@@ -26,6 +28,9 @@ use crate::policy_binding::{
     OutsideDomain, PolicyEntry, PolicyField, PolicyValue, Scope, Wire,
 };
 use crate::policy_document::{PolicySet, Profile, Statement};
+use crate::profile_table::{
+    departure, held_count, joined, OriginalProfile, OwnValue, BUILD_PROFILES,
+};
 
 /// What `WZ_POLICY_DOMAINS` states: whether an allowance the build does not state keeps
 /// only the build default, else whether the target has no operating system or nothing in
@@ -91,26 +96,69 @@ impl Default for MulticastLoopback {
     }
 }
 
-/// `reliable-gap-reconnect`: What a node does when a frame on the reliable channel arrives
-/// with a sequence number that jumped forward, which means frames were lost on the way.
-/// `off` accepts the jump, which is upstream's behaviour. `until-declarations-synced`
-/// treats the jump as a lost link only while the peer has not yet sent the end of its
-/// initial declarations, so a session whose declaration sync was cut short is reopened and
-/// the sync is redone, and a jump after that is accepted. `always` treats every forward
-/// jump on the reliable channel as a lost link. The frame that showed the jump is dropped,
-/// and the supervisor of a reconnecting session opens the session again and redoes the
-/// declaration sync. A frame that does not advance the number is dropped as before, and the
-/// best-effort channels are not affected. Only the tokio engine reconnects, so another
-/// engine ends the link and leaves it to the application. The tokio and cooperative engines
-/// report the end of the peer's declarations; for any other engine
-/// `until-declarations-synced` is `always`. The end is awaited on a link this node accepted
-/// and on one it dialled to a peer; a link it dialled to a router or a client is settled
-/// from its start, and no jump on it ends it. `until-declarations-synced-when-begun` is
-/// `until-declarations-synced` on a link this node dialled; on a link it accepted, a peer
-/// that lets DECLARATION_SYNC_RX_NO_PROGRESS_MS pass without sending any declaration of its
-/// initial interest is taken to have none to send, which settles the sync, while a peer
-/// that began them is held to their end as under `until-declarations-synced`. With that
-/// limit at 0 nothing settles an accepted link early.
+/// `tcp-keepalive`: Whether each TCP socket a node dials, listens on or accepts asks the
+/// operating system to probe an idle connection. `on` sets the keep-alive option on every
+/// one, so a peer that vanished without closing (a powered-off host, a cut cable) is found
+/// by the operating system as well as by the lease. `os-default` leaves the operating
+/// system's setting alone, which on most systems is off.
+/// Upstream: Never sets SO_KEEPALIVE on a TCP socket it dials, listens on or accepts. zenoh
+/// and zenoh-c keep the operating system's setting there (`os-default`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TcpKeepalive {
+    /// `on`.
+    On,
+    /// `os-default`.
+    OsDefault,
+}
+
+impl TcpKeepalive {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::On => "on",
+            Self::OsDefault => "os-default",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["on", "os-default"];
+    const ALL: [Self; 2] = [Self::On, Self::OsDefault];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_TCP_KEEPALIVE");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::On)
+    }
+}
+
+impl Default for TcpKeepalive {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// `reliable-gap-reconnect`: What a node does when a frame on the reliable channel of a
+/// unicast link, one it dialled to a peer or one a listener accepted, arrives with a
+/// sequence number that jumped forward, which means frames were lost on the way. `off`
+/// accepts the jump, which is upstream's behaviour. `until-declarations-synced` treats the
+/// jump as a lost link only while the peer has not yet sent the end of its initial
+/// declarations, so a session whose declaration sync was cut short is reopened and the sync
+/// is redone, and a jump after that is accepted. `always` treats every forward jump on the
+/// reliable channel as a lost link. The frame that showed the jump is dropped, and the
+/// supervisor of a reconnecting session opens the session again and redoes the declaration
+/// sync. A frame that does not advance the number is dropped as before, and the best-effort
+/// channels are not affected. Only the tokio engine reconnects, so another engine ends the
+/// link and leaves it to the application. The tokio and cooperative engines report the end
+/// of the peer's declarations; for any other engine `until-declarations-synced` is
+/// `always`. The end is awaited on a link this node accepted and on one it dialled to a
+/// peer; a link it dialled to a router or a client is settled from its start, and no jump
+/// on it ends it. `until-declarations-synced-when-begun` is `until-declarations-synced` on
+/// a link this node dialled; on a link it accepted, a peer that lets
+/// DECLARATION_SYNC_RX_NO_PROGRESS_MS pass without sending any declaration of its initial
+/// interest is taken to have none to send, which settles the sync, while a peer that began
+/// them is held to their end as under `until-declarations-synced`. With that limit at 0
+/// nothing settles an accepted link early. A multicast group has no link to reopen: under
+/// every value a member whose reliable channel jumps is kept, the gap is skipped to the new
+/// number and the member's later samples are delivered.
 /// Upstream: Accepts a forward jump of the reliable channel's sequence number without a
 /// word: the frames in between are lost, the session stays open and nothing is repaired, so
 /// a peer's declaration lost that way is never noticed.
@@ -799,7 +847,7 @@ impl CrossingLinks {
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_CROSSING_LINKS");
-        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::TieByZid)
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::KeepEach)
     }
 }
 
@@ -960,7 +1008,7 @@ impl Default for HandshakeStrayMessage {
 }
 
 /// `handshake-cookie`: What cookie a node puts in the InitAck of a link it accepts, and
-/// what it takes back. `stateless` is upstream's: the cookie carries what the acceptor
+/// what it takes back. `stateless` is zenoh's: the cookie carries what the acceptor
 /// negotiated, sealed, the acceptor holds nothing of the accept until the OpenSyn, and only
 /// an OpenSyn that echoes that cookie is admitted. `fixed` sends the session's configured
 /// cookie (the session parameters' cookie, empty unless the configuration states one),
@@ -995,7 +1043,7 @@ impl HandshakeCookie {
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_HANDSHAKE_COOKIE");
-        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Stateless)
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Fixed)
     }
 }
 
@@ -1073,16 +1121,16 @@ impl Default for KeyWireForm {
 }
 
 /// `held-publish-drop`: What a droppable publish is dropped on when it finds the session
-/// held by a send that waits on one of its faces, in an engine that holds every face under
+/// held by a send that waits on one of its faces, in a session that holds every face under
 /// one lock. `held-faces` drops it on the faces the send waits on and keeps it, in
 /// HANDED_LEG_BYTES of room the session reserves when it opens, until whoever holds the
-/// session next sends it to the other faces, as each of upstream's transports drops only on
+/// session next sends it to the other faces, as each of zenoh's transports drops only on
 /// its own queue. `every-face` drops it on every face at once and reserves no room, as
 /// zenoh-pico, whose peers share one transmit lock, does.
-/// Upstream: Gives each transport a transmission queue of its own, so a droppable message
-/// that one transport's full queue drops is still queued on the session's other transports:
-/// `held-faces`. zenoh-pico's peers of one unicast transport share one transmit lock, and a
-/// droppable message that finds it held is dropped for all of them
+/// Upstream: zenoh gives each transport a transmission queue of its own, so a droppable
+/// message that one transport's full queue drops is still queued on the session's other
+/// transports: `held-faces`. zenoh-pico's peers of one unicast transport share one transmit
+/// lock, and a droppable message that finds it held is dropped for all of them
 /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
 /// `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`):
 /// `every-face`.
@@ -1108,7 +1156,7 @@ impl HeldPublishDrop {
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_HELD_PUBLISH_DROP");
-        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::HeldFaces)
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::EveryFace)
     }
 }
 
@@ -1209,7 +1257,7 @@ impl AggregateFilterMatch {
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_AGGREGATE_FILTER_MATCH");
-        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Intersects)
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Equals)
     }
 }
 
@@ -1394,7 +1442,7 @@ impl DeclareQosExt {
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_DECLARE_QOS_EXT");
-        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Stamped)
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Implied)
     }
 }
 
@@ -1437,7 +1485,7 @@ impl HeldRepliesAtDeadline {
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_HELD_REPLIES_AT_DEADLINE");
-        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Deliver)
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Discard)
     }
 }
 
@@ -1450,11 +1498,11 @@ impl Default for HeldRepliesAtDeadline {
 
 /// `redeclared-key-announce`: What a session sends when its program declares a key the
 /// session declared already, for another publisher, subscriber, queryable or token, or for
-/// a part of an advanced publisher or subscriber. `once` is upstream's: the key's
-/// declaration gains one more holder and nothing is sent. `again`, as zenoh-pico does,
-/// sends the key's declaration once more under the id it already has, so a peer reads the
-/// bytes zenoh-pico's session sends. Either way the key keeps one id and one declaration in
-/// the session.
+/// a part of an advanced publisher or subscriber. `once` is zenoh's: the key's declaration
+/// gains one more holder and nothing is sent. `again`, as zenoh-pico does, sends the key's
+/// declaration once more under the id it already has, so a peer reads the bytes
+/// zenoh-pico's session sends. Either way the key keeps one id and one declaration in the
+/// session.
 /// Upstream: Counts one more holder of a key expression the session declared already and
 /// sends no declaration of it again (`zenoh/src/api/session.rs` @
 /// `Some((expr_id, res)) if force || res.declared => {`).
@@ -1480,7 +1528,7 @@ impl RedeclaredKeyAnnounce {
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_REDECLARED_KEY_ANNOUNCE");
-        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Once)
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Again)
     }
 }
 
@@ -1521,7 +1569,7 @@ impl ReplyErrKey {
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_REPLY_ERR_KEY");
-        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::QueryKey)
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Empty)
     }
 }
 
@@ -1665,7 +1713,7 @@ impl Default for DeclaredKeyRetire {
 }
 
 /// `retraction-naming`: What a session's retraction of a subscriber, a queryable or a
-/// liveliness token names beside the entity's id. `none` is upstream's: no key, beside an
+/// liveliness token names beside the entity's id. `none` is zenoh's: no key, beside an
 /// empty key for a subscriber and a queryable and the id alone for a token. `declared`, as
 /// zenoh-pico, names the key as the declaring library names the entity's own key: the id of
 /// the key expression declared for it and the rest of the key, or the whole key where none
@@ -1674,8 +1722,9 @@ impl Default for DeclaredKeyRetire {
 /// text wherever `declared` names a key, so a peer reads it without the declaration. Every
 /// peer finds the entity by its id under each value, and a key that cannot be composed
 /// within the bound of a key goes by the id alone. The retraction of a key expression and
-/// the end of an Interest carry no key under any value. The library is built with one
-/// value, which no session or document chooses.
+/// the end of an Interest carry no key under any value. A session opens at the value its
+/// document or profile states, else at the build's; a build that keeps one value has no
+/// other.
 /// Upstream: Retracts a liveliness token by its id alone (`zenoh/src/api/session.rs` @
 /// `ext_wire_expr: WireExprType::null(),`), and a subscriber and a queryable by the id
 /// beside an empty key, which every peer reads as no key (`zenoh/src/api/session.rs` @
@@ -1705,7 +1754,7 @@ impl RetractionNaming {
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_RETRACTION_NAMING");
-        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::None)
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Declared)
     }
 }
 
@@ -1717,16 +1766,17 @@ impl Default for RetractionNaming {
 }
 
 /// `entity-key-declaration`: Which key expression a session declares for an entity of its
-/// own, and which key it announces the entity on. `zenoh` is upstream's: a subscriber and a
-/// queryable declare their key up to its first wild chunk and are announced on that
+/// own, and which key it announces the entity on. `zenoh` is zenoh's own: a subscriber and
+/// a queryable declare their key up to its first wild chunk and are announced on that
 /// declaration, by its id alone where the key has no wild chunk and by its id and the rest
 /// of the key otherwise; a liveliness token and a liveliness subscriber's Interest declare
 /// nothing and name the key the program handed, whole, or by its declaration where the
 /// program declared it. `zenoh-pico` declares the same prefix for a subscriber but
 /// announces it on the key the program handed, and declares the whole key for a token and
 /// for a liveliness subscriber, announced on that declaration. A publisher, a querier, a
-/// get and a queryable go as both libraries send them under either value. The library is
-/// built with one value, which no session or document chooses.
+/// get and a queryable go as both libraries send them under either value. A session opens
+/// at the value its document or profile states, else at the build's; a build that keeps one
+/// value has no other.
 /// Upstream: Declares a subscriber's and a queryable's key up to its first wild chunk and
 /// announces the entity on that declaration (`zenoh/src/api/builders/subscriber.rs` @
 /// `key_expr = self.session.declare_nonwild_prefix(key_expr)?;`), and announces a
@@ -1755,7 +1805,7 @@ impl EntityKeyDeclaration {
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_ENTITY_KEY_DECLARATION");
-        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Zenoh)
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::ZenohPico)
     }
 }
 
@@ -1768,8 +1818,8 @@ impl Default for EntityKeyDeclaration {
 
 /// `link-refusal`: What a listening session tells a peer whose connection it has no room
 /// for: it holds as many links as max_faces admits, or no place or memory for another.
-/// `close-with-reason` is upstream's: the session reads what the peer sent, writes a Close
-/// of the link with the reason MAX_LINKS, which the peer's handshake reads in place of its
+/// `close-with-reason` is zenoh's: the session reads what the peer sent, writes a Close of
+/// the link with the reason MAX_LINKS, which the peer's handshake reads in place of its
 /// answer, and closes the connection. `fin`, as zenoh-pico's accept task does, closes the
 /// connection unread, and the peer reads the end of the stream. A link the link admission
 /// refuses, a second link to a node the session holds, is told the same way at either end
@@ -1802,7 +1852,7 @@ impl LinkRefusal {
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_LINK_REFUSAL");
-        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::CloseWithReason)
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Fin)
     }
 }
 
@@ -1815,7 +1865,7 @@ impl Default for LinkRefusal {
 
 /// `establishment-failure`: What a session tells its peer when the establishment of a
 /// unicast link fails: a message out of its step, sizes or extensions it refuses, or an
-/// answer that does not come in time. `close-with-reason` is upstream's: the peer is sent a
+/// answer that does not come in time. `close-with-reason` is zenoh's: the peer is sent a
 /// Close with the reason, then the link is closed. `fin`, as zenoh-pico's dial and accept
 /// do, writes nothing and closes the link, and the peer reads the end of the stream. The
 /// session's own record of why the link ended is the same under either value. An
@@ -1847,7 +1897,7 @@ impl EstablishmentFailure {
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_ESTABLISHMENT_FAILURE");
-        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::CloseWithReason)
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Fin)
     }
 }
 
@@ -1942,7 +1992,7 @@ impl LeaseExpiry {
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_LEASE_EXPIRY");
-        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::AfterLastReceipt)
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::OnceALease)
     }
 }
 
@@ -1992,14 +2042,22 @@ const SERVED_ALONE: Option<Original> = match (
 /// Each policy whose value in an original's own build is not its declared default: the
 /// policy, the original and that value.
 pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
-    ("tx-expiry-keeps-session", Original::ZenohPico, "on"),
-    ("multicast-link-requires-iface", Original::ZenohPico, "on"),
-    ("crossing-links", Original::ZenohPico, "keep-each"),
-    ("handshake-cookie", Original::ZenohPico, "fixed"),
-    ("held-publish-drop", Original::ZenohPico, "every-face"),
+    ("tcp-keepalive", Original::ZenohC, "os-default"),
+    ("tcp-keepalive", Original::Zenoh, "os-default"),
+    ("tx-expiry-keeps-session", Original::ZenohC, "off"),
+    ("tx-expiry-keeps-session", Original::Zenoh, "off"),
+    ("multicast-link-requires-iface", Original::ZenohC, "off"),
+    ("multicast-link-requires-iface", Original::Zenoh, "off"),
+    ("crossing-links", Original::ZenohC, "tie-by-zid"),
+    ("crossing-links", Original::Zenoh, "tie-by-zid"),
+    ("handshake-cookie", Original::ZenohC, "stateless"),
+    ("handshake-cookie", Original::Zenoh, "stateless"),
+    ("held-publish-drop", Original::ZenohC, "held-faces"),
+    ("held-publish-drop", Original::Zenoh, "held-faces"),
     ("querier-matching-includes", Original::ZenohC, "on"),
     ("querier-matching-includes", Original::Zenoh, "on"),
-    ("aggregate-filter-match", Original::ZenohPico, "equals"),
+    ("aggregate-filter-match", Original::ZenohC, "intersects"),
+    ("aggregate-filter-match", Original::Zenoh, "intersects"),
     ("local-subscriber", Original::ZenohC, "on"),
     ("local-subscriber", Original::Zenoh, "on"),
     ("local-queryable", Original::ZenohC, "on"),
@@ -2028,16 +2086,34 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("link-admission", Original::Zenoh, "on"),
     ("tls-material-at-link", Original::ZenohC, "on"),
     ("tls-material-at-link", Original::Zenoh, "on"),
-    ("tls-empty-roots-refused", Original::ZenohPico, "on"),
-    ("declare-qos-ext", Original::ZenohPico, "implied"),
-    ("held-replies-at-deadline", Original::ZenohPico, "discard"),
-    ("redeclared-key-announce", Original::ZenohPico, "again"),
-    ("reply-err-key", Original::ZenohPico, "empty"),
-    ("retraction-naming", Original::ZenohPico, "declared"),
-    ("entity-key-declaration", Original::ZenohPico, "zenoh-pico"),
-    ("link-refusal", Original::ZenohPico, "fin"),
-    ("establishment-failure", Original::ZenohPico, "fin"),
-    ("lease-expiry", Original::ZenohPico, "once-a-lease"),
+    ("tls-empty-roots-refused", Original::ZenohC, "off"),
+    ("tls-empty-roots-refused", Original::Zenoh, "off"),
+    ("declare-qos-ext", Original::ZenohC, "stamped"),
+    ("declare-qos-ext", Original::Zenoh, "stamped"),
+    ("held-replies-at-deadline", Original::ZenohC, "deliver"),
+    ("held-replies-at-deadline", Original::Zenoh, "deliver"),
+    ("redeclared-key-announce", Original::ZenohC, "once"),
+    ("redeclared-key-announce", Original::Zenoh, "once"),
+    ("reply-err-key", Original::ZenohC, "query-key"),
+    ("reply-err-key", Original::Zenoh, "query-key"),
+    ("retraction-naming", Original::ZenohC, "none"),
+    ("retraction-naming", Original::Zenoh, "none"),
+    ("entity-key-declaration", Original::ZenohC, "zenoh"),
+    ("entity-key-declaration", Original::Zenoh, "zenoh"),
+    ("link-refusal", Original::ZenohC, "close-with-reason"),
+    ("link-refusal", Original::Zenoh, "close-with-reason"),
+    (
+        "establishment-failure",
+        Original::ZenohC,
+        "close-with-reason",
+    ),
+    (
+        "establishment-failure",
+        Original::Zenoh,
+        "close-with-reason",
+    ),
+    ("lease-expiry", Original::ZenohC, "after-last-receipt"),
+    ("lease-expiry", Original::Zenoh, "after-last-receipt"),
 ];
 
 /// The value `original`'s own build gives the policy named `policy` where it is not the
@@ -2059,6 +2135,10 @@ pub struct SessionPolicy {
     /// `multicast-loopback`. Upstream: Never sets IP_MULTICAST_LOOP on a multicast socket,
     /// so each sending socket keeps the operating system's setting.
     multicast_loopback: MulticastLoopbackBound,
+    /// `tcp-keepalive`. Upstream: Never sets SO_KEEPALIVE on a TCP socket it dials, listens
+    /// on or accepts. zenoh and zenoh-c keep the operating system's setting there
+    /// (`os-default`).
+    tcp_keepalive: TcpKeepaliveBound,
     /// `tx-no-progress-deadline`. Upstream: Gives a blocking message one wait_before_close
     /// for the whole of it, however many fragments go out: its deadline has no cap to
     /// extend by, so a fragment out leaves the deadline where it is.
@@ -2197,11 +2277,11 @@ pub struct SessionPolicy {
     /// declared to that peer first, or by the whole key; a peer reads an id only when it
     /// was declared to it, and refuses one it never was.
     key_wire_form: KeyWireFormBound,
-    /// `held-publish-drop`. Upstream: Gives each transport a transmission queue of its own,
-    /// so a droppable message that one transport's full queue drops is still queued on the
-    /// session's other transports: `held-faces`. zenoh-pico's peers of one unicast
-    /// transport share one transmit lock, and a droppable message that finds it held is
-    /// dropped for all of them (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `held-publish-drop`. Upstream: zenoh gives each transport a transmission queue of
+    /// its own, so a droppable message that one transport's full queue drops is still
+    /// queued on the session's other transports: `held-faces`. zenoh-pico's peers of one
+    /// unicast transport share one transmit lock, and a droppable message that finds it
+    /// held is dropped for all of them (`vendor/zenoh-pico/src/transport/common/tx.c` @
     /// `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`):
     /// `every-face`.
     held_publish_drop: HeldPublishDropBound,
@@ -2449,6 +2529,16 @@ pub struct SessionPolicy {
     /// handed, declaring none (`zenoh/src/api/session.rs` @
     /// `wire_expr: key_expr.to_wire(self).to_owned(),`).
     entity_key_declaration: EntityKeyDeclarationBound,
+    /// `close-tells-peers`. Upstream: zenoh-pico's close writes nothing on its transport
+    /// and its peer reads the end of the link alone
+    /// (`vendor/zenoh-pico/src/session/utils.c` @
+    /// `z_result_t _z_session_close(_z_session_t *zn) {`).
+    close_tells_peers: CloseTellsPeersBound,
+    /// `initial-final-every-peer-link`. Upstream: zenoh-pico pushes nothing to its first
+    /// transport and ends its push to every other peer link with the DeclareFinal of the
+    /// initial interest (`vendor/zenoh-pico/src/session/interest.c` @
+    /// `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`).
+    initial_final_every_peer_link: InitialFinalEveryPeerLinkBound,
     /// `link-refusal`. Upstream: Closes a link past the count it holds with a Close that
     /// says why (`io/zenoh-transport/src/unicast/universal/transport.rs` @
     /// `return Err((e.into(), l, asl, close::reason::MAX_LINKS));`).
@@ -2472,10 +2562,11 @@ pub struct SessionPolicy {
 
 impl SessionPolicy {
     /// The build defaults: each policy's value as the build's environment states it
-    /// (`WZ_POLICY_<NAME>`), else upstream's behaviour.
+    /// (`WZ_POLICY_<NAME>`), else its declared default.
     pub const fn from_build() -> Self {
         Self {
             multicast_loopback: Bound::build_default(),
+            tcp_keepalive: Bound::build_default(),
             tx_no_progress_deadline: Bound::build_default(),
             tx_expiry_keeps_session: Bound::build_default(),
             declaration_sync_pacing: Bound::build_default(),
@@ -2558,6 +2649,8 @@ impl SessionPolicy {
             declared_key_retire: Bound::build_default(),
             retraction_naming: Bound::build_default(),
             entity_key_declaration: Bound::build_default(),
+            close_tells_peers: Bound::build_default(),
+            initial_final_every_peer_link: Bound::build_default(),
             link_refusal: Bound::build_default(),
             establishment_failure: Bound::build_default(),
             link_activation: Bound::build_default(),
@@ -2576,6 +2669,7 @@ impl SessionPolicy {
     /// environment states none (the policy's `of_original`), else the build default.
     pub const fn of_original(original: Original) -> Self {
         Self {
+            tcp_keepalive: Bound::inside(TcpKeepalive::of_original(original)),
             tx_expiry_keeps_session: Bound::inside(TxExpiryKeepsSession::of_original(original)),
             multicast_link_requires_iface: Bound::inside(MulticastLinkRequiresIface::of_original(
                 original,
@@ -2627,6 +2721,20 @@ impl SessionPolicy {
         value: MulticastLoopback,
     ) -> Result<(), OutsideDomain<MulticastLoopback>> {
         self.multicast_loopback = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `tcp-keepalive` as this snapshot holds it.
+    pub const fn tcp_keepalive(&self) -> TcpKeepalive {
+        self.tcp_keepalive.get()
+    }
+
+    /// Selects `tcp-keepalive`, when the build's domain holds `value`.
+    pub fn select_tcp_keepalive(
+        &mut self,
+        value: TcpKeepalive,
+    ) -> Result<(), OutsideDomain<TcpKeepalive>> {
+        self.tcp_keepalive = Bound::select(value)?;
         Ok(())
     }
 
@@ -3769,6 +3877,34 @@ impl SessionPolicy {
         Ok(())
     }
 
+    /// `close-tells-peers` as this snapshot holds it: `true` for `on`.
+    pub const fn close_tells_peers(&self) -> bool {
+        self.close_tells_peers.get().is_on()
+    }
+
+    /// Selects `close-tells-peers`, when the build's domain holds `value`.
+    pub fn select_close_tells_peers(
+        &mut self,
+        value: CloseTellsPeers,
+    ) -> Result<(), OutsideDomain<CloseTellsPeers>> {
+        self.close_tells_peers = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `initial-final-every-peer-link` as this snapshot holds it: `true` for `on`.
+    pub const fn initial_final_every_peer_link(&self) -> bool {
+        self.initial_final_every_peer_link.get().is_on()
+    }
+
+    /// Selects `initial-final-every-peer-link`, when the build's domain holds `value`.
+    pub fn select_initial_final_every_peer_link(
+        &mut self,
+        value: InitialFinalEveryPeerLink,
+    ) -> Result<(), OutsideDomain<InitialFinalEveryPeerLink>> {
+        self.initial_final_every_peer_link = Bound::select(value)?;
+        Ok(())
+    }
+
     /// `link-refusal` as this snapshot holds it.
     pub const fn link_refusal(&self) -> LinkRefusal {
         self.link_refusal.get()
@@ -3886,10 +4022,106 @@ impl PolicyField for MulticastLoopback {
     }
 }
 
+/// How `tcp-keepalive` is held: in no byte when its domain is one value.
+type TcpKeepaliveBound = Bound<TcpKeepalive, { TcpKeepalive::HELD }>;
+
+impl PolicyValue for TcpKeepalive {
+    const POLICY: &'static str = "tcp-keepalive";
+    const ALL: &'static [Self] = &[Self::On, Self::OsDefault];
+    const IDS: &'static [&'static str] = &["on", "os-default"];
+    const NAMES: &'static str = "tcp-keepalive\0on\0os-default";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_TCP_KEEPALIVE_ALLOWS_ON"),
+            option_env!("WZ_POLICY_TCP_KEEPALIVE_ALLOWS_OS_DEFAULT"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_TCP_KEEPALIVE_ALLOWS_OS_DEFAULT"),
+        Self::OsDefault as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_TCP_KEEPALIVE_ALLOWS_OS_DEFAULT"),
+        Self::OsDefault as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::On,
+    };
+    const SCOPE: Scope = Scope::Link;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::None;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl TcpKeepalive {
+    /// Whether the build's environment states `tcp-keepalive` (`WZ_POLICY_TCP_KEEPALIVE`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_TCP_KEEPALIVE").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::OsDefault,
+            Original::Zenoh => Self::OsDefault,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_TCP_KEEPALIVE_ALLOWS_OS_DEFAULT"),
+            Original::Zenoh => option_env!("WZ_POLICY_TCP_KEEPALIVE_ALLOWS_OS_DEFAULT"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+}
+
+const _: () = assert!(
+    TcpKeepalive::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<TcpKeepalive>(TcpKeepalive::DEFAULT as usize),
+    "the default of tcp-keepalive is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for TcpKeepalive {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::TcpKeepalive);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_tcp_keepalive(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.tcp_keepalive.get()
+    }
+}
+
 /// `tx-no-progress-deadline` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TxNoProgressDeadline {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -3919,7 +4151,7 @@ impl TxNoProgressDeadline {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_TX_NO_PROGRESS_DEADLINE");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -3998,7 +4230,7 @@ impl PolicyField for TxNoProgressDeadline {
 /// `tx-expiry-keeps-session` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TxExpiryKeepsSession {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -4028,7 +4260,7 @@ impl TxExpiryKeepsSession {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_TX_EXPIRY_KEEPS_SESSION");
-        policy_bool(stated)
+        policy_bool(stated, true)
     }
 }
 
@@ -4068,13 +4300,18 @@ impl PolicyValue for TxExpiryKeepsSession {
         DEFAULTS_ONLY,
     )
     .keeping(
-        option_env!("WZ_POLICY_TX_EXPIRY_KEEPS_SESSION_ALLOWS_ON"),
-        Self::On as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh-pico"),
+        option_env!("WZ_POLICY_TX_EXPIRY_KEEPS_SESSION_ALLOWS_OFF"),
+        Self::Off as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_TX_EXPIRY_KEEPS_SESSION_ALLOWS_OFF"),
+        Self::Off as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(on) => Self::from_bool(on),
-        None => Self::Off,
+        None => Self::On,
     };
     const SCOPE: Scope = Scope::Session;
     const BINDING: Binding = Binding::Live;
@@ -4097,7 +4334,8 @@ impl TxExpiryKeepsSession {
     /// holds it, else the build default.
     pub const fn of_original(original: Original) -> Self {
         let own = match original {
-            Original::ZenohPico => Self::On,
+            Original::ZenohC => Self::Off,
+            Original::Zenoh => Self::Off,
             _ => Self::DEFAULT,
         };
         if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
@@ -4111,7 +4349,8 @@ impl TxExpiryKeepsSession {
     /// then decides alone whether the domain holds it.
     pub const fn own_allowance_stated(original: Original) -> bool {
         let stated = match original {
-            Original::ZenohPico => option_env!("WZ_POLICY_TX_EXPIRY_KEEPS_SESSION_ALLOWS_ON"),
+            Original::ZenohC => option_env!("WZ_POLICY_TX_EXPIRY_KEEPS_SESSION_ALLOWS_OFF"),
+            Original::Zenoh => option_env!("WZ_POLICY_TX_EXPIRY_KEEPS_SESSION_ALLOWS_OFF"),
             _ => None,
         };
         stated.is_some()
@@ -4143,7 +4382,7 @@ impl PolicyField for TxExpiryKeepsSession {
 /// `declaration-sync-pacing` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeclarationSyncPacing {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -4173,7 +4412,7 @@ impl DeclarationSyncPacing {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_DECLARATION_SYNC_PACING");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -4252,7 +4491,7 @@ impl PolicyField for DeclarationSyncPacing {
 /// `declaration-sync-final-in-burst` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeclarationSyncFinalInBurst {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -4282,7 +4521,7 @@ impl DeclarationSyncFinalInBurst {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_DECLARATION_SYNC_FINAL_IN_BURST");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -4364,7 +4603,7 @@ impl PolicyField for DeclarationSyncFinalInBurst {
 /// `datagram-fragment-pacing` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DatagramFragmentPacing {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -4394,7 +4633,7 @@ impl DatagramFragmentPacing {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_DATAGRAM_FRAGMENT_PACING");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -4473,7 +4712,7 @@ impl PolicyField for DatagramFragmentPacing {
 /// `multicast-link-requires-iface` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MulticastLinkRequiresIface {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -4503,7 +4742,7 @@ impl MulticastLinkRequiresIface {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_MULTICAST_LINK_REQUIRES_IFACE");
-        policy_bool(stated)
+        policy_bool(stated, true)
     }
 }
 
@@ -4544,13 +4783,18 @@ impl PolicyValue for MulticastLinkRequiresIface {
         DEFAULTS_ONLY,
     )
     .keeping(
-        option_env!("WZ_POLICY_MULTICAST_LINK_REQUIRES_IFACE_ALLOWS_ON"),
-        Self::On as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh-pico"),
+        option_env!("WZ_POLICY_MULTICAST_LINK_REQUIRES_IFACE_ALLOWS_OFF"),
+        Self::Off as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_MULTICAST_LINK_REQUIRES_IFACE_ALLOWS_OFF"),
+        Self::Off as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(on) => Self::from_bool(on),
-        None => Self::Off,
+        None => Self::On,
     };
     const SCOPE: Scope = Scope::Link;
     const BINDING: Binding = Binding::Open;
@@ -4573,7 +4817,8 @@ impl MulticastLinkRequiresIface {
     /// holds it, else the build default.
     pub const fn of_original(original: Original) -> Self {
         let own = match original {
-            Original::ZenohPico => Self::On,
+            Original::ZenohC => Self::Off,
+            Original::Zenoh => Self::Off,
             _ => Self::DEFAULT,
         };
         if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
@@ -4587,7 +4832,8 @@ impl MulticastLinkRequiresIface {
     /// then decides alone whether the domain holds it.
     pub const fn own_allowance_stated(original: Original) -> bool {
         let stated = match original {
-            Original::ZenohPico => option_env!("WZ_POLICY_MULTICAST_LINK_REQUIRES_IFACE_ALLOWS_ON"),
+            Original::ZenohC => option_env!("WZ_POLICY_MULTICAST_LINK_REQUIRES_IFACE_ALLOWS_OFF"),
+            Original::Zenoh => option_env!("WZ_POLICY_MULTICAST_LINK_REQUIRES_IFACE_ALLOWS_OFF"),
             _ => None,
         };
         stated.is_some()
@@ -4687,7 +4933,7 @@ impl PolicyField for ReliableGapReconnect {
 /// `entity-link-restriction` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntityLinkRestriction {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -4717,7 +4963,7 @@ impl EntityLinkRestriction {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_ENTITY_LINK_RESTRICTION");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -4796,7 +5042,7 @@ impl PolicyField for EntityLinkRestriction {
 /// `targeted-query` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TargetedQuery {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -4826,7 +5072,7 @@ impl TargetedQuery {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_TARGETED_QUERY");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -4905,7 +5151,7 @@ impl PolicyField for TargetedQuery {
 /// `targeted-publication` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TargetedPublication {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -4935,7 +5181,7 @@ impl TargetedPublication {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_TARGETED_PUBLICATION");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -5014,7 +5260,7 @@ impl PolicyField for TargetedPublication {
 /// `publisher-admission-retry` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PublisherAdmissionRetry {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -5044,7 +5290,7 @@ impl PublisherAdmissionRetry {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_PUBLISHER_ADMISSION_RETRY");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -5124,7 +5370,7 @@ impl PolicyField for PublisherAdmissionRetry {
 /// `multi-route-atomic-tx` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MultiRouteAtomicTx {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -5154,7 +5400,7 @@ impl MultiRouteAtomicTx {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_MULTI_ROUTE_ATOMIC_TX");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -5233,7 +5479,7 @@ impl PolicyField for MultiRouteAtomicTx {
 /// `entity-timestamp-opt-in` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntityTimestampOptIn {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -5263,7 +5509,7 @@ impl EntityTimestampOptIn {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_ENTITY_TIMESTAMP_OPT_IN");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -5342,7 +5588,7 @@ impl PolicyField for EntityTimestampOptIn {
 /// `reply-auto-timestamp` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReplyAutoTimestamp {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -5372,7 +5618,7 @@ impl ReplyAutoTimestamp {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_REPLY_AUTO_TIMESTAMP");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -5772,7 +6018,7 @@ impl PolicyField for ReplayReplyShape {
 /// `replay-serve-holds-sends` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReplayServeHoldsSends {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -5802,7 +6048,7 @@ impl ReplayServeHoldsSends {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_REPLAY_SERVE_HOLDS_SENDS");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -6267,13 +6513,18 @@ impl PolicyValue for CrossingLinks {
         DEFAULTS_ONLY,
     )
     .keeping(
-        option_env!("WZ_POLICY_CROSSING_LINKS_ALLOWS_KEEP_EACH"),
-        Self::KeepEach as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh-pico"),
+        option_env!("WZ_POLICY_CROSSING_LINKS_ALLOWS_TIE_BY_ZID"),
+        Self::TieByZid as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_CROSSING_LINKS_ALLOWS_TIE_BY_ZID"),
+        Self::TieByZid as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
-        None => Self::TieByZid,
+        None => Self::KeepEach,
     };
     const SCOPE: Scope = Scope::Session;
     const BINDING: Binding = Binding::Open;
@@ -6296,7 +6547,8 @@ impl CrossingLinks {
     /// holds it, else the build default.
     pub const fn of_original(original: Original) -> Self {
         let own = match original {
-            Original::ZenohPico => Self::KeepEach,
+            Original::ZenohC => Self::TieByZid,
+            Original::Zenoh => Self::TieByZid,
             _ => Self::DEFAULT,
         };
         if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
@@ -6310,7 +6562,8 @@ impl CrossingLinks {
     /// then decides alone whether the domain holds it.
     pub const fn own_allowance_stated(original: Original) -> bool {
         let stated = match original {
-            Original::ZenohPico => option_env!("WZ_POLICY_CROSSING_LINKS_ALLOWS_KEEP_EACH"),
+            Original::ZenohC => option_env!("WZ_POLICY_CROSSING_LINKS_ALLOWS_TIE_BY_ZID"),
+            Original::Zenoh => option_env!("WZ_POLICY_CROSSING_LINKS_ALLOWS_TIE_BY_ZID"),
             _ => None,
         };
         stated.is_some()
@@ -6516,13 +6769,18 @@ impl PolicyValue for HandshakeCookie {
         DEFAULTS_ONLY,
     )
     .keeping(
-        option_env!("WZ_POLICY_HANDSHAKE_COOKIE_ALLOWS_FIXED"),
-        Self::Fixed as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh-pico"),
+        option_env!("WZ_POLICY_HANDSHAKE_COOKIE_ALLOWS_STATELESS"),
+        Self::Stateless as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_HANDSHAKE_COOKIE_ALLOWS_STATELESS"),
+        Self::Stateless as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
-        None => Self::Stateless,
+        None => Self::Fixed,
     };
     const SCOPE: Scope = Scope::Link;
     const BINDING: Binding = Binding::Open;
@@ -6545,7 +6803,8 @@ impl HandshakeCookie {
     /// holds it, else the build default.
     pub const fn of_original(original: Original) -> Self {
         let own = match original {
-            Original::ZenohPico => Self::Fixed,
+            Original::ZenohC => Self::Stateless,
+            Original::Zenoh => Self::Stateless,
             _ => Self::DEFAULT,
         };
         if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
@@ -6559,7 +6818,8 @@ impl HandshakeCookie {
     /// then decides alone whether the domain holds it.
     pub const fn own_allowance_stated(original: Original) -> bool {
         let stated = match original {
-            Original::ZenohPico => option_env!("WZ_POLICY_HANDSHAKE_COOKIE_ALLOWS_FIXED"),
+            Original::ZenohC => option_env!("WZ_POLICY_HANDSHAKE_COOKIE_ALLOWS_STATELESS"),
+            Original::Zenoh => option_env!("WZ_POLICY_HANDSHAKE_COOKIE_ALLOWS_STATELESS"),
             _ => None,
         };
         stated.is_some()
@@ -6660,13 +6920,18 @@ impl PolicyValue for HeldPublishDrop {
         DEFAULTS_ONLY,
     )
     .keeping(
-        option_env!("WZ_POLICY_HELD_PUBLISH_DROP_ALLOWS_EVERY_FACE"),
-        Self::EveryFace as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh-pico"),
+        option_env!("WZ_POLICY_HELD_PUBLISH_DROP_ALLOWS_HELD_FACES"),
+        Self::HeldFaces as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_HELD_PUBLISH_DROP_ALLOWS_HELD_FACES"),
+        Self::HeldFaces as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
-        None => Self::HeldFaces,
+        None => Self::EveryFace,
     };
     const SCOPE: Scope = Scope::Session;
     const BINDING: Binding = Binding::Open;
@@ -6689,7 +6954,8 @@ impl HeldPublishDrop {
     /// holds it, else the build default.
     pub const fn of_original(original: Original) -> Self {
         let own = match original {
-            Original::ZenohPico => Self::EveryFace,
+            Original::ZenohC => Self::HeldFaces,
+            Original::Zenoh => Self::HeldFaces,
             _ => Self::DEFAULT,
         };
         if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
@@ -6703,7 +6969,8 @@ impl HeldPublishDrop {
     /// then decides alone whether the domain holds it.
     pub const fn own_allowance_stated(original: Original) -> bool {
         let stated = match original {
-            Original::ZenohPico => option_env!("WZ_POLICY_HELD_PUBLISH_DROP_ALLOWS_EVERY_FACE"),
+            Original::ZenohC => option_env!("WZ_POLICY_HELD_PUBLISH_DROP_ALLOWS_HELD_FACES"),
+            Original::Zenoh => option_env!("WZ_POLICY_HELD_PUBLISH_DROP_ALLOWS_HELD_FACES"),
             _ => None,
         };
         stated.is_some()
@@ -6789,7 +7056,7 @@ impl PolicyField for WriteFilterScope {
 /// `querier-matching-includes` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QuerierMatchingIncludes {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -6819,7 +7086,7 @@ impl QuerierMatchingIncludes {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_QUERIER_MATCHING_INCLUDES");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -6956,13 +7223,18 @@ impl PolicyValue for AggregateFilterMatch {
         DEFAULTS_ONLY,
     )
     .keeping(
-        option_env!("WZ_POLICY_AGGREGATE_FILTER_MATCH_ALLOWS_EQUALS"),
-        Self::Equals as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh-pico"),
+        option_env!("WZ_POLICY_AGGREGATE_FILTER_MATCH_ALLOWS_INTERSECTS"),
+        Self::Intersects as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_AGGREGATE_FILTER_MATCH_ALLOWS_INTERSECTS"),
+        Self::Intersects as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
-        None => Self::Intersects,
+        None => Self::Equals,
     };
     const SCOPE: Scope = Scope::Session;
     const BINDING: Binding = Binding::Open;
@@ -6985,7 +7257,8 @@ impl AggregateFilterMatch {
     /// holds it, else the build default.
     pub const fn of_original(original: Original) -> Self {
         let own = match original {
-            Original::ZenohPico => Self::Equals,
+            Original::ZenohC => Self::Intersects,
+            Original::Zenoh => Self::Intersects,
             _ => Self::DEFAULT,
         };
         if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
@@ -6999,7 +7272,8 @@ impl AggregateFilterMatch {
     /// then decides alone whether the domain holds it.
     pub const fn own_allowance_stated(original: Original) -> bool {
         let stated = match original {
-            Original::ZenohPico => option_env!("WZ_POLICY_AGGREGATE_FILTER_MATCH_ALLOWS_EQUALS"),
+            Original::ZenohC => option_env!("WZ_POLICY_AGGREGATE_FILTER_MATCH_ALLOWS_INTERSECTS"),
+            Original::Zenoh => option_env!("WZ_POLICY_AGGREGATE_FILTER_MATCH_ALLOWS_INTERSECTS"),
             _ => None,
         };
         stated.is_some()
@@ -7031,7 +7305,7 @@ impl PolicyField for AggregateFilterMatch {
 /// `multicast-declarations` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MulticastDeclarations {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -7061,7 +7335,7 @@ impl MulticastDeclarations {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_MULTICAST_DECLARATIONS");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -7119,7 +7393,7 @@ impl PolicyValue for MulticastDeclarations {
 impl MulticastDeclarations {
     /// The domain the build states of `multicast-declarations`, read as though it carried
     /// `carries-multicast-declarations`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, upstream's, alone.
+    /// that domain is the first value, which runs none of that code, alone.
     pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_MULTICAST_DECLARATIONS_ALLOWS_OFF"),
@@ -7156,7 +7430,7 @@ impl PolicyField for MulticastDeclarations {
 /// `local-subscriber` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LocalSubscriber {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -7186,7 +7460,7 @@ impl LocalSubscriber {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_LOCAL_SUBSCRIBER");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -7258,7 +7532,7 @@ impl PolicyValue for LocalSubscriber {
 impl LocalSubscriber {
     /// The domain the build states of `local-subscriber`, read as though it carried
     /// `carries-local-subscriber`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, upstream's, alone.
+    /// that domain is the first value, which runs none of that code, alone.
     pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_LOCAL_SUBSCRIBER_ALLOWS_OFF"),
@@ -7328,7 +7602,7 @@ impl PolicyField for LocalSubscriber {
 /// `local-queryable` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LocalQueryable {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -7358,7 +7632,7 @@ impl LocalQueryable {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_LOCAL_QUERYABLE");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -7430,7 +7704,7 @@ impl PolicyValue for LocalQueryable {
 impl LocalQueryable {
     /// The domain the build states of `local-queryable`, read as though it carried
     /// `carries-local-queryable`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, upstream's, alone.
+    /// that domain is the first value, which runs none of that code, alone.
     pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_LOCAL_QUERYABLE_ALLOWS_OFF"),
@@ -7500,7 +7774,7 @@ impl PolicyField for LocalQueryable {
 /// `advanced-source-retention` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AdvancedSourceRetention {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -7530,7 +7804,7 @@ impl AdvancedSourceRetention {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_ADVANCED_SOURCE_RETENTION");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -7589,7 +7863,7 @@ impl PolicyValue for AdvancedSourceRetention {
 impl AdvancedSourceRetention {
     /// The domain the build states of `advanced-source-retention`, read as though it carried
     /// `carries-advanced-source-retention`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, upstream's, alone.
+    /// that domain is the first value, which runs none of that code, alone.
     pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_ADVANCED_SOURCE_RETENTION_ALLOWS_OFF"),
@@ -7626,7 +7900,7 @@ impl PolicyField for AdvancedSourceRetention {
 /// `advanced-node-clock` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AdvancedNodeClock {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -7656,7 +7930,7 @@ impl AdvancedNodeClock {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_ADVANCED_NODE_CLOCK");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -7714,7 +7988,7 @@ impl PolicyValue for AdvancedNodeClock {
 impl AdvancedNodeClock {
     /// The domain the build states of `advanced-node-clock`, read as though it carried
     /// `carries-advanced-node-clock`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, upstream's, alone.
+    /// that domain is the first value, which runs none of that code, alone.
     pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_ADVANCED_NODE_CLOCK_ALLOWS_OFF"),
@@ -7751,7 +8025,7 @@ impl PolicyField for AdvancedNodeClock {
 /// `advanced-time-grammar` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AdvancedTimeGrammar {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -7781,7 +8055,7 @@ impl AdvancedTimeGrammar {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_ADVANCED_TIME_GRAMMAR");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -7839,7 +8113,7 @@ impl PolicyValue for AdvancedTimeGrammar {
 impl AdvancedTimeGrammar {
     /// The domain the build states of `advanced-time-grammar`, read as though it carried
     /// `carries-advanced-time-grammar`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, upstream's, alone.
+    /// that domain is the first value, which runs none of that code, alone.
     pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_ADVANCED_TIME_GRAMMAR_ALLOWS_OFF"),
@@ -7876,7 +8150,7 @@ impl PolicyField for AdvancedTimeGrammar {
 /// `scout-group-socket` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScoutGroupSocket {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -7906,7 +8180,7 @@ impl ScoutGroupSocket {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_SCOUT_GROUP_SOCKET");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -7964,7 +8238,7 @@ impl PolicyValue for ScoutGroupSocket {
 impl ScoutGroupSocket {
     /// The domain the build states of `scout-group-socket`, read as though it carried
     /// `carries-scout-group-socket`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, upstream's, alone.
+    /// that domain is the first value, which runs none of that code, alone.
     pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_SCOUT_GROUP_SOCKET_ALLOWS_OFF"),
@@ -8001,7 +8275,7 @@ impl PolicyField for ScoutGroupSocket {
 /// `scout-wildcard-ask` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScoutWildcardAsk {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -8031,7 +8305,7 @@ impl ScoutWildcardAsk {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_SCOUT_WILDCARD_ASK");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -8103,7 +8377,7 @@ impl PolicyValue for ScoutWildcardAsk {
 impl ScoutWildcardAsk {
     /// The domain the build states of `scout-wildcard-ask`, read as though it carried
     /// `carries-scout-wildcard-ask`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, upstream's, alone.
+    /// that domain is the first value, which runs none of that code, alone.
     pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_SCOUT_WILDCARD_ASK_ALLOWS_OFF"),
@@ -8173,7 +8447,7 @@ impl PolicyField for ScoutWildcardAsk {
 /// `scout-rx-verdicts` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScoutRxVerdicts {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -8203,7 +8477,7 @@ impl ScoutRxVerdicts {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_SCOUT_RX_VERDICTS");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -8261,7 +8535,7 @@ impl PolicyValue for ScoutRxVerdicts {
 impl ScoutRxVerdicts {
     /// The domain the build states of `scout-rx-verdicts`, read as though it carried
     /// `carries-scout-rx-verdicts`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, upstream's, alone.
+    /// that domain is the first value, which runs none of that code, alone.
     pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_SCOUT_RX_VERDICTS_ALLOWS_OFF"),
@@ -8298,7 +8572,7 @@ impl PolicyField for ScoutRxVerdicts {
 /// `scouting-ext-read-past` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScoutingExtReadPast {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -8328,7 +8602,7 @@ impl ScoutingExtReadPast {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_SCOUTING_EXT_READ_PAST");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -8386,7 +8660,7 @@ impl PolicyValue for ScoutingExtReadPast {
 impl ScoutingExtReadPast {
     /// The domain the build states of `scouting-ext-read-past`, read as though it carried
     /// `carries-scouting-ext-read-past`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, upstream's, alone.
+    /// that domain is the first value, which runs none of that code, alone.
     pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_SCOUTING_EXT_READ_PAST_ALLOWS_OFF"),
@@ -8423,7 +8697,7 @@ impl PolicyField for ScoutingExtReadPast {
 /// `tx-fragment-credit` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TxFragmentCredit {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -8453,7 +8727,7 @@ impl TxFragmentCredit {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_TX_FRAGMENT_CREDIT");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -8511,7 +8785,7 @@ impl PolicyValue for TxFragmentCredit {
 impl TxFragmentCredit {
     /// The domain the build states of `tx-fragment-credit`, read as though it carried
     /// `carries-tx-fragment-credit`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, upstream's, alone.
+    /// that domain is the first value, which runs none of that code, alone.
     pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_TX_FRAGMENT_CREDIT_ALLOWS_OFF"),
@@ -8548,7 +8822,7 @@ impl PolicyField for TxFragmentCredit {
 /// `tx-held-wait` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TxHeldWait {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -8578,7 +8852,7 @@ impl TxHeldWait {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_TX_HELD_WAIT");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -8636,7 +8910,7 @@ impl PolicyValue for TxHeldWait {
 impl TxHeldWait {
     /// The domain the build states of `tx-held-wait`, read as though it carried
     /// `carries-tx-held-wait`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, upstream's, alone.
+    /// that domain is the first value, which runs none of that code, alone.
     pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_TX_HELD_WAIT_ALLOWS_OFF"),
@@ -8673,7 +8947,7 @@ impl PolicyField for TxHeldWait {
 /// `dial-in-flight` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DialInFlight {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -8703,7 +8977,7 @@ impl DialInFlight {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_DIAL_IN_FLIGHT");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -8761,7 +9035,7 @@ impl PolicyValue for DialInFlight {
 impl DialInFlight {
     /// The domain the build states of `dial-in-flight`, read as though it carried
     /// `carries-dial-in-flight`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, upstream's, alone.
+    /// that domain is the first value, which runs none of that code, alone.
     pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_DIAL_IN_FLIGHT_ALLOWS_OFF"),
@@ -8798,7 +9072,7 @@ impl PolicyField for DialInFlight {
 /// `dial-address-reader` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DialAddressReader {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -8828,7 +9102,7 @@ impl DialAddressReader {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_DIAL_ADDRESS_READER");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -8886,7 +9160,7 @@ impl PolicyValue for DialAddressReader {
 impl DialAddressReader {
     /// The domain the build states of `dial-address-reader`, read as though it carried
     /// `carries-dial-address-reader`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, upstream's, alone.
+    /// that domain is the first value, which runs none of that code, alone.
     pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_DIAL_ADDRESS_READER_ALLOWS_OFF"),
@@ -8923,7 +9197,7 @@ impl PolicyField for DialAddressReader {
 /// `handshake-sieve` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HandshakeSieve {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -8953,7 +9227,7 @@ impl HandshakeSieve {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_HANDSHAKE_SIEVE");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -9025,7 +9299,7 @@ impl PolicyValue for HandshakeSieve {
 impl HandshakeSieve {
     /// The domain the build states of `handshake-sieve`, read as though it carried
     /// `carries-handshake-sieve`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, upstream's, alone.
+    /// that domain is the first value, which runs none of that code, alone.
     pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_HANDSHAKE_SIEVE_ALLOWS_OFF"),
@@ -9095,7 +9369,7 @@ impl PolicyField for HandshakeSieve {
 /// `interest-future` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InterestFuture {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -9125,7 +9399,7 @@ impl InterestFuture {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_INTEREST_FUTURE");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -9197,7 +9471,7 @@ impl PolicyValue for InterestFuture {
 impl InterestFuture {
     /// The domain the build states of `interest-future`, read as though it carried
     /// `carries-interest-future`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, upstream's, alone.
+    /// that domain is the first value, which runs none of that code, alone.
     pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_INTEREST_FUTURE_ALLOWS_OFF"),
@@ -9267,7 +9541,7 @@ impl PolicyField for InterestFuture {
 /// `interest-answer` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InterestAnswer {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -9297,7 +9571,7 @@ impl InterestAnswer {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_INTEREST_ANSWER");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -9369,7 +9643,7 @@ impl PolicyValue for InterestAnswer {
 impl InterestAnswer {
     /// The domain the build states of `interest-answer`, read as though it carried
     /// `carries-interest-answer`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, upstream's, alone.
+    /// that domain is the first value, which runs none of that code, alone.
     pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_INTEREST_ANSWER_ALLOWS_OFF"),
@@ -9439,7 +9713,7 @@ impl PolicyField for InterestAnswer {
 /// `lookup-after-loss` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LookupAfterLoss {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -9469,7 +9743,7 @@ impl LookupAfterLoss {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_LOOKUP_AFTER_LOSS");
-        policy_bool(stated)
+        policy_bool(stated, true)
     }
 }
 
@@ -9509,13 +9783,18 @@ impl PolicyValue for LookupAfterLoss {
         DEFAULTS_ONLY,
     )
     .keeping(
-        option_env!("WZ_POLICY_LOOKUP_AFTER_LOSS_ALLOWS_ON"),
-        Self::On as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh-pico"),
+        option_env!("WZ_POLICY_LOOKUP_AFTER_LOSS_ALLOWS_OFF"),
+        Self::Off as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_LOOKUP_AFTER_LOSS_ALLOWS_OFF"),
+        Self::Off as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(on) => Self::from_bool(on),
-        None => Self::Off,
+        None => Self::On,
     };
     const SCOPE: Scope = Scope::Session;
     const BINDING: Binding = Binding::Open;
@@ -9538,7 +9817,8 @@ impl LookupAfterLoss {
     /// holds it, else the build default.
     pub const fn of_original(original: Original) -> Self {
         let own = match original {
-            Original::ZenohPico => Self::On,
+            Original::ZenohC => Self::Off,
+            Original::Zenoh => Self::Off,
             _ => Self::DEFAULT,
         };
         if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
@@ -9552,7 +9832,8 @@ impl LookupAfterLoss {
     /// then decides alone whether the domain holds it.
     pub const fn own_allowance_stated(original: Original) -> bool {
         let stated = match original {
-            Original::ZenohPico => option_env!("WZ_POLICY_LOOKUP_AFTER_LOSS_ALLOWS_ON"),
+            Original::ZenohC => option_env!("WZ_POLICY_LOOKUP_AFTER_LOSS_ALLOWS_OFF"),
+            Original::Zenoh => option_env!("WZ_POLICY_LOOKUP_AFTER_LOSS_ALLOWS_OFF"),
             _ => None,
         };
         stated.is_some()
@@ -9944,7 +10225,7 @@ impl PolicyField for LossClose {
 /// `listen-in-background` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListenInBackground {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -9974,7 +10255,7 @@ impl ListenInBackground {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_LISTEN_IN_BACKGROUND");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -10046,7 +10327,7 @@ impl PolicyValue for ListenInBackground {
 impl ListenInBackground {
     /// The domain the build states of `listen-in-background`, read as though it carried
     /// `carries-listen-in-background`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, upstream's, alone.
+    /// that domain is the first value, which runs none of that code, alone.
     pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_LISTEN_IN_BACKGROUND_ALLOWS_OFF"),
@@ -10116,7 +10397,7 @@ impl PolicyField for ListenInBackground {
 /// `accept-pending-close` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AcceptPendingClose {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -10146,7 +10427,7 @@ impl AcceptPendingClose {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_ACCEPT_PENDING_CLOSE");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -10218,7 +10499,7 @@ impl PolicyValue for AcceptPendingClose {
 impl AcceptPendingClose {
     /// The domain the build states of `accept-pending-close`, read as though it carried
     /// `carries-accept-pending-close`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, upstream's, alone.
+    /// that domain is the first value, which runs none of that code, alone.
     pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_ACCEPT_PENDING_CLOSE_ALLOWS_OFF"),
@@ -10288,7 +10569,7 @@ impl PolicyField for AcceptPendingClose {
 /// `concurrent-reads` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConcurrentReads {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -10318,7 +10599,7 @@ impl ConcurrentReads {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_CONCURRENT_READS");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -10390,7 +10671,7 @@ impl PolicyValue for ConcurrentReads {
 impl ConcurrentReads {
     /// The domain the build states of `concurrent-reads`, read as though it carried
     /// `carries-concurrent-reads`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, upstream's, alone.
+    /// that domain is the first value, which runs none of that code, alone.
     pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_CONCURRENT_READS_ALLOWS_OFF"),
@@ -10460,7 +10741,7 @@ impl PolicyField for ConcurrentReads {
 /// `query-replies-with-final` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QueryRepliesWithFinal {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -10490,7 +10771,7 @@ impl QueryRepliesWithFinal {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_QUERY_REPLIES_WITH_FINAL");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -10548,7 +10829,7 @@ impl PolicyValue for QueryRepliesWithFinal {
 impl QueryRepliesWithFinal {
     /// The domain the build states of `query-replies-with-final`, read as though it carried
     /// `carries-query-replies-with-final`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, upstream's, alone.
+    /// that domain is the first value, which runs none of that code, alone.
     pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_QUERY_REPLIES_WITH_FINAL_ALLOWS_OFF"),
@@ -10585,7 +10866,7 @@ impl PolicyField for QueryRepliesWithFinal {
 /// `reassembly-router` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReassemblyRouter {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -10615,7 +10896,7 @@ impl ReassemblyRouter {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_REASSEMBLY_ROUTER");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -10673,7 +10954,7 @@ impl PolicyValue for ReassemblyRouter {
 impl ReassemblyRouter {
     /// The domain the build states of `reassembly-router`, read as though it carried
     /// `carries-reassembly-router`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, upstream's, alone.
+    /// that domain is the first value, which runs none of that code, alone.
     pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_REASSEMBLY_ROUTER_ALLOWS_OFF"),
@@ -10710,7 +10991,7 @@ impl PolicyField for ReassemblyRouter {
 /// `multicast-send-hold` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MulticastSendHold {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -10740,7 +11021,7 @@ impl MulticastSendHold {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_MULTICAST_SEND_HOLD");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -10798,7 +11079,7 @@ impl PolicyValue for MulticastSendHold {
 impl MulticastSendHold {
     /// The domain the build states of `multicast-send-hold`, read as though it carried
     /// `carries-multicast-send-hold`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, upstream's, alone.
+    /// that domain is the first value, which runs none of that code, alone.
     pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_MULTICAST_SEND_HOLD_ALLOWS_OFF"),
@@ -10835,7 +11116,7 @@ impl PolicyField for MulticastSendHold {
 /// `group-tx-coalesce` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GroupTxCoalesce {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -10865,7 +11146,7 @@ impl GroupTxCoalesce {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_GROUP_TX_COALESCE");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -10930,7 +11211,7 @@ impl PolicyValue for GroupTxCoalesce {
 impl GroupTxCoalesce {
     /// The domain the build states of `group-tx-coalesce`, read as though it carried
     /// `carries-group-tx-coalesce`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, upstream's, alone.
+    /// that domain is the first value, which runs none of that code, alone.
     pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_GROUP_TX_COALESCE_ALLOWS_OFF"),
@@ -10998,7 +11279,7 @@ impl PolicyField for GroupTxCoalesce {
 /// `govern-multicast` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GovernMulticast {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -11028,7 +11309,7 @@ impl GovernMulticast {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_GOVERN_MULTICAST");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -11086,7 +11367,7 @@ impl PolicyValue for GovernMulticast {
 impl GovernMulticast {
     /// The domain the build states of `govern-multicast`, read as though it carried
     /// `carries-access-acl-multicast`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, upstream's, alone.
+    /// that domain is the first value, which runs none of that code, alone.
     pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_GOVERN_MULTICAST_ALLOWS_OFF"),
@@ -11123,7 +11404,7 @@ impl PolicyField for GovernMulticast {
 /// `link-admission` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkAdmission {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -11153,7 +11434,7 @@ impl LinkAdmission {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_LINK_ADMISSION");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -11225,7 +11506,7 @@ impl PolicyValue for LinkAdmission {
 impl LinkAdmission {
     /// The domain the build states of `link-admission`, read as though it carried
     /// `carries-link-admission`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, upstream's, alone.
+    /// that domain is the first value, which runs none of that code, alone.
     pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_LINK_ADMISSION_ALLOWS_OFF"),
@@ -11295,7 +11576,7 @@ impl PolicyField for LinkAdmission {
 /// `handshake-regions` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HandshakeRegions {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -11325,7 +11606,7 @@ impl HandshakeRegions {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_HANDSHAKE_REGIONS");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -11383,7 +11664,7 @@ impl PolicyValue for HandshakeRegions {
 impl HandshakeRegions {
     /// The domain the build states of `handshake-regions`, read as though it carried
     /// `carries-handshake-regions`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, upstream's, alone.
+    /// that domain is the first value, which runs none of that code, alone.
     pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_HANDSHAKE_REGIONS_ALLOWS_OFF"),
@@ -11420,7 +11701,7 @@ impl PolicyField for HandshakeRegions {
 /// `ext-body-rules` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExtBodyRules {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -11450,7 +11731,7 @@ impl ExtBodyRules {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_EXT_BODY_RULES");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -11508,7 +11789,7 @@ impl PolicyValue for ExtBodyRules {
 impl ExtBodyRules {
     /// The domain the build states of `ext-body-rules`, read as though it carried
     /// `carries-ext-body-rules`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, upstream's, alone.
+    /// that domain is the first value, which runs none of that code, alone.
     pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_EXT_BODY_RULES_ALLOWS_OFF"),
@@ -11545,7 +11826,7 @@ impl PolicyField for ExtBodyRules {
 /// `outbound-key-canon` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OutboundKeyCanon {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -11575,7 +11856,7 @@ impl OutboundKeyCanon {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_OUTBOUND_KEY_CANON");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -11633,7 +11914,7 @@ impl PolicyValue for OutboundKeyCanon {
 impl OutboundKeyCanon {
     /// The domain the build states of `outbound-key-canon`, read as though it carried
     /// `carries-outbound-key-canon`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, upstream's, alone.
+    /// that domain is the first value, which runs none of that code, alone.
     pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_OUTBOUND_KEY_CANON_ALLOWS_OFF"),
@@ -11670,7 +11951,7 @@ impl PolicyField for OutboundKeyCanon {
 /// `tls-material-at-link` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TlsMaterialAtLink {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -11700,7 +11981,7 @@ impl TlsMaterialAtLink {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_TLS_MATERIAL_AT_LINK");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -11772,7 +12053,7 @@ impl PolicyValue for TlsMaterialAtLink {
 impl TlsMaterialAtLink {
     /// The domain the build states of `tls-material-at-link`, read as though it carried
     /// `carries-tls-material-at-link`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, upstream's, alone.
+    /// that domain is the first value, which runs none of that code, alone.
     pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_TLS_MATERIAL_AT_LINK_ALLOWS_OFF"),
@@ -11842,7 +12123,7 @@ impl PolicyField for TlsMaterialAtLink {
 /// `tls-empty-roots-refused` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TlsEmptyRootsRefused {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -11872,7 +12153,7 @@ impl TlsEmptyRootsRefused {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED");
-        policy_bool(stated)
+        policy_bool(stated, cfg!(feature = "carries-tls-empty-roots-refused"))
     }
 }
 
@@ -11913,15 +12194,22 @@ impl PolicyValue for TlsEmptyRootsRefused {
         cfg!(feature = "carries-tls-empty-roots-refused"),
     )
     .keeping(
-        option_env!("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED_ALLOWS_ON"),
-        Self::On as usize,
+        option_env!("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED_ALLOWS_OFF"),
+        Self::Off as usize,
         !Self::STATED
-            && cfg!(feature = "original-zenoh-pico")
+            && cfg!(feature = "original-zenoh-c")
+            && cfg!(feature = "carries-tls-empty-roots-refused"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED_ALLOWS_OFF"),
+        Self::Off as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh")
             && cfg!(feature = "carries-tls-empty-roots-refused"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(on) => Self::from_bool(on),
-        None => Self::Off,
+        None => Self::On,
     };
     const SCOPE: Scope = Scope::Session;
     const BINDING: Binding = Binding::Open;
@@ -11937,7 +12225,7 @@ impl PolicyValue for TlsEmptyRootsRefused {
 impl TlsEmptyRootsRefused {
     /// The domain the build states of `tls-empty-roots-refused`, read as though it carried
     /// `carries-tls-empty-roots-refused`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, upstream's, alone.
+    /// that domain is the first value, which runs none of that code, alone.
     pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED_ALLOWS_OFF"),
@@ -11958,7 +12246,8 @@ impl TlsEmptyRootsRefused {
     /// holds it, else the build default.
     pub const fn of_original(original: Original) -> Self {
         let own = match original {
-            Original::ZenohPico => Self::On,
+            Original::ZenohC => Self::Off,
+            Original::Zenoh => Self::Off,
             _ => Self::DEFAULT,
         };
         if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
@@ -11972,7 +12261,8 @@ impl TlsEmptyRootsRefused {
     /// then decides alone whether the domain holds it.
     pub const fn own_allowance_stated(original: Original) -> bool {
         let stated = match original {
-            Original::ZenohPico => option_env!("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED_ALLOWS_ON"),
+            Original::ZenohC => option_env!("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED_ALLOWS_OFF"),
+            Original::Zenoh => option_env!("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED_ALLOWS_OFF"),
             _ => None,
         };
         stated.is_some()
@@ -12019,13 +12309,18 @@ impl PolicyValue for DeclareQosExt {
         DEFAULTS_ONLY,
     )
     .keeping(
-        option_env!("WZ_POLICY_DECLARE_QOS_EXT_ALLOWS_IMPLIED"),
-        Self::Implied as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh-pico"),
+        option_env!("WZ_POLICY_DECLARE_QOS_EXT_ALLOWS_STAMPED"),
+        Self::Stamped as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_DECLARE_QOS_EXT_ALLOWS_STAMPED"),
+        Self::Stamped as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
-        None => Self::Stamped,
+        None => Self::Implied,
     };
     const SCOPE: Scope = Scope::Session;
     const BINDING: Binding = Binding::Open;
@@ -12048,7 +12343,8 @@ impl DeclareQosExt {
     /// holds it, else the build default.
     pub const fn of_original(original: Original) -> Self {
         let own = match original {
-            Original::ZenohPico => Self::Implied,
+            Original::ZenohC => Self::Stamped,
+            Original::Zenoh => Self::Stamped,
             _ => Self::DEFAULT,
         };
         if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
@@ -12062,7 +12358,8 @@ impl DeclareQosExt {
     /// then decides alone whether the domain holds it.
     pub const fn own_allowance_stated(original: Original) -> bool {
         let stated = match original {
-            Original::ZenohPico => option_env!("WZ_POLICY_DECLARE_QOS_EXT_ALLOWS_IMPLIED"),
+            Original::ZenohC => option_env!("WZ_POLICY_DECLARE_QOS_EXT_ALLOWS_STAMPED"),
+            Original::Zenoh => option_env!("WZ_POLICY_DECLARE_QOS_EXT_ALLOWS_STAMPED"),
             _ => None,
         };
         stated.is_some()
@@ -12108,14 +12405,19 @@ impl PolicyValue for HeldRepliesAtDeadline {
         BUILD_DEFAULTS_ONLY,
     )
     .keeping(
-        option_env!("WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DISCARD"),
-        Self::Discard as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh-pico"),
+        option_env!("WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DELIVER"),
+        Self::Deliver as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DELIVER"),
+        Self::Deliver as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(_) if !Self::STATED => Self::unstated(),
         Some(value) => value,
-        None => Self::Deliver,
+        None => Self::Discard,
     };
     const SCOPE: Scope = Scope::Runtime;
     const BINDING: Binding = Binding::Build;
@@ -12138,7 +12440,8 @@ impl HeldRepliesAtDeadline {
     /// holds it, else the build default.
     pub const fn of_original(original: Original) -> Self {
         let own = match original {
-            Original::ZenohPico => Self::Discard,
+            Original::ZenohC => Self::Deliver,
+            Original::Zenoh => Self::Deliver,
             _ => Self::DEFAULT,
         };
         if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
@@ -12152,7 +12455,8 @@ impl HeldRepliesAtDeadline {
     /// then decides alone whether the domain holds it.
     pub const fn own_allowance_stated(original: Original) -> bool {
         let stated = match original {
-            Original::ZenohPico => option_env!("WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DISCARD"),
+            Original::ZenohC => option_env!("WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DELIVER"),
+            Original::Zenoh => option_env!("WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DELIVER"),
             _ => None,
         };
         stated.is_some()
@@ -12161,17 +12465,18 @@ impl HeldRepliesAtDeadline {
     /// The value the build runs where its environment states no value of the policy: the own
     /// value of the original whose ABI it serves alone (`SERVED_ALONE`), where it states
     /// nothing of that value's allowance, as a policy only the build decides is built at one
-    /// value; else upstream's.
+    /// value; else the declared default.
     const fn unstated() -> Self {
         let Some(original) = SERVED_ALONE else {
-            return Self::Deliver;
+            return Self::Discard;
         };
         let own = match original {
-            Original::ZenohPico => Self::Discard,
-            _ => Self::Deliver,
+            Original::ZenohC => Self::Deliver,
+            Original::Zenoh => Self::Deliver,
+            _ => Self::Discard,
         };
         if Self::own_allowance_stated(original) {
-            Self::Deliver
+            Self::Discard
         } else {
             own
         }
@@ -12217,13 +12522,18 @@ impl PolicyValue for RedeclaredKeyAnnounce {
         DEFAULTS_ONLY,
     )
     .keeping(
-        option_env!("WZ_POLICY_REDECLARED_KEY_ANNOUNCE_ALLOWS_AGAIN"),
-        Self::Again as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh-pico"),
+        option_env!("WZ_POLICY_REDECLARED_KEY_ANNOUNCE_ALLOWS_ONCE"),
+        Self::Once as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_REDECLARED_KEY_ANNOUNCE_ALLOWS_ONCE"),
+        Self::Once as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
-        None => Self::Once,
+        None => Self::Again,
     };
     const SCOPE: Scope = Scope::Session;
     const BINDING: Binding = Binding::Open;
@@ -12246,7 +12556,8 @@ impl RedeclaredKeyAnnounce {
     /// holds it, else the build default.
     pub const fn of_original(original: Original) -> Self {
         let own = match original {
-            Original::ZenohPico => Self::Again,
+            Original::ZenohC => Self::Once,
+            Original::Zenoh => Self::Once,
             _ => Self::DEFAULT,
         };
         if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
@@ -12260,7 +12571,8 @@ impl RedeclaredKeyAnnounce {
     /// then decides alone whether the domain holds it.
     pub const fn own_allowance_stated(original: Original) -> bool {
         let stated = match original {
-            Original::ZenohPico => option_env!("WZ_POLICY_REDECLARED_KEY_ANNOUNCE_ALLOWS_AGAIN"),
+            Original::ZenohC => option_env!("WZ_POLICY_REDECLARED_KEY_ANNOUNCE_ALLOWS_ONCE"),
+            Original::Zenoh => option_env!("WZ_POLICY_REDECLARED_KEY_ANNOUNCE_ALLOWS_ONCE"),
             _ => None,
         };
         stated.is_some()
@@ -12306,13 +12618,18 @@ impl PolicyValue for ReplyErrKey {
         DEFAULTS_ONLY,
     )
     .keeping(
-        option_env!("WZ_POLICY_REPLY_ERR_KEY_ALLOWS_EMPTY"),
-        Self::Empty as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh-pico"),
+        option_env!("WZ_POLICY_REPLY_ERR_KEY_ALLOWS_QUERY_KEY"),
+        Self::QueryKey as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_REPLY_ERR_KEY_ALLOWS_QUERY_KEY"),
+        Self::QueryKey as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
-        None => Self::QueryKey,
+        None => Self::Empty,
     };
     const SCOPE: Scope = Scope::Session;
     const BINDING: Binding = Binding::Open;
@@ -12335,7 +12652,8 @@ impl ReplyErrKey {
     /// holds it, else the build default.
     pub const fn of_original(original: Original) -> Self {
         let own = match original {
-            Original::ZenohPico => Self::Empty,
+            Original::ZenohC => Self::QueryKey,
+            Original::Zenoh => Self::QueryKey,
             _ => Self::DEFAULT,
         };
         if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
@@ -12349,7 +12667,8 @@ impl ReplyErrKey {
     /// then decides alone whether the domain holds it.
     pub const fn own_allowance_stated(original: Original) -> bool {
         let stated = match original {
-            Original::ZenohPico => option_env!("WZ_POLICY_REPLY_ERR_KEY_ALLOWS_EMPTY"),
+            Original::ZenohC => option_env!("WZ_POLICY_REPLY_ERR_KEY_ALLOWS_QUERY_KEY"),
+            Original::Zenoh => option_env!("WZ_POLICY_REPLY_ERR_KEY_ALLOWS_QUERY_KEY"),
             _ => None,
         };
         stated.is_some()
@@ -12553,20 +12872,24 @@ impl PolicyValue for RetractionNaming {
             option_env!("WZ_POLICY_RETRACTION_NAMING_ALLOWS_WHOLE"),
         ],
         Self::DEFAULT as usize,
-        BUILD_DEFAULTS_ONLY,
+        DEFAULTS_ONLY,
     )
     .keeping(
-        option_env!("WZ_POLICY_RETRACTION_NAMING_ALLOWS_DECLARED"),
-        Self::Declared as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh-pico"),
+        option_env!("WZ_POLICY_RETRACTION_NAMING_ALLOWS_NONE"),
+        Self::None as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_RETRACTION_NAMING_ALLOWS_NONE"),
+        Self::None as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
     );
     const DEFAULT: Self = match Self::stated() {
-        Some(_) if !Self::STATED => Self::unstated(),
         Some(value) => value,
-        None => Self::None,
+        None => Self::Declared,
     };
     const SCOPE: Scope = Scope::Session;
-    const BINDING: Binding = Binding::Build;
+    const BINDING: Binding = Binding::Open;
     const MUTABILITY: Mutability = Mutability::Fixed;
     const WIRE: Wire = Wire::Visible;
     const BOUNDARY: Option<&'static str> = None;
@@ -12586,7 +12909,8 @@ impl RetractionNaming {
     /// holds it, else the build default.
     pub const fn of_original(original: Original) -> Self {
         let own = match original {
-            Original::ZenohPico => Self::Declared,
+            Original::ZenohC => Self::None,
+            Original::Zenoh => Self::None,
             _ => Self::DEFAULT,
         };
         if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
@@ -12600,29 +12924,11 @@ impl RetractionNaming {
     /// then decides alone whether the domain holds it.
     pub const fn own_allowance_stated(original: Original) -> bool {
         let stated = match original {
-            Original::ZenohPico => option_env!("WZ_POLICY_RETRACTION_NAMING_ALLOWS_DECLARED"),
+            Original::ZenohC => option_env!("WZ_POLICY_RETRACTION_NAMING_ALLOWS_NONE"),
+            Original::Zenoh => option_env!("WZ_POLICY_RETRACTION_NAMING_ALLOWS_NONE"),
             _ => None,
         };
         stated.is_some()
-    }
-
-    /// The value the build runs where its environment states no value of the policy: the own
-    /// value of the original whose ABI it serves alone (`SERVED_ALONE`), where it states
-    /// nothing of that value's allowance, as a policy only the build decides is built at one
-    /// value; else upstream's.
-    const fn unstated() -> Self {
-        let Some(original) = SERVED_ALONE else {
-            return Self::None;
-        };
-        let own = match original {
-            Original::ZenohPico => Self::Declared,
-            _ => Self::None,
-        };
-        if Self::own_allowance_stated(original) {
-            Self::None
-        } else {
-            own
-        }
     }
 }
 
@@ -12662,20 +12968,24 @@ impl PolicyValue for EntityKeyDeclaration {
             option_env!("WZ_POLICY_ENTITY_KEY_DECLARATION_ALLOWS_ZENOH_PICO"),
         ],
         Self::DEFAULT as usize,
-        BUILD_DEFAULTS_ONLY,
+        DEFAULTS_ONLY,
     )
     .keeping(
-        option_env!("WZ_POLICY_ENTITY_KEY_DECLARATION_ALLOWS_ZENOH_PICO"),
-        Self::ZenohPico as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh-pico"),
+        option_env!("WZ_POLICY_ENTITY_KEY_DECLARATION_ALLOWS_ZENOH"),
+        Self::Zenoh as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_ENTITY_KEY_DECLARATION_ALLOWS_ZENOH"),
+        Self::Zenoh as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
     );
     const DEFAULT: Self = match Self::stated() {
-        Some(_) if !Self::STATED => Self::unstated(),
         Some(value) => value,
-        None => Self::Zenoh,
+        None => Self::ZenohPico,
     };
     const SCOPE: Scope = Scope::Session;
-    const BINDING: Binding = Binding::Build;
+    const BINDING: Binding = Binding::Open;
     const MUTABILITY: Mutability = Mutability::Fixed;
     const WIRE: Wire = Wire::Visible;
     const BOUNDARY: Option<&'static str> = None;
@@ -12695,7 +13005,8 @@ impl EntityKeyDeclaration {
     /// holds it, else the build default.
     pub const fn of_original(original: Original) -> Self {
         let own = match original {
-            Original::ZenohPico => Self::ZenohPico,
+            Original::ZenohC => Self::Zenoh,
+            Original::Zenoh => Self::Zenoh,
             _ => Self::DEFAULT,
         };
         if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
@@ -12709,31 +13020,11 @@ impl EntityKeyDeclaration {
     /// then decides alone whether the domain holds it.
     pub const fn own_allowance_stated(original: Original) -> bool {
         let stated = match original {
-            Original::ZenohPico => {
-                option_env!("WZ_POLICY_ENTITY_KEY_DECLARATION_ALLOWS_ZENOH_PICO")
-            }
+            Original::ZenohC => option_env!("WZ_POLICY_ENTITY_KEY_DECLARATION_ALLOWS_ZENOH"),
+            Original::Zenoh => option_env!("WZ_POLICY_ENTITY_KEY_DECLARATION_ALLOWS_ZENOH"),
             _ => None,
         };
         stated.is_some()
-    }
-
-    /// The value the build runs where its environment states no value of the policy: the own
-    /// value of the original whose ABI it serves alone (`SERVED_ALONE`), where it states
-    /// nothing of that value's allowance, as a policy only the build decides is built at one
-    /// value; else upstream's.
-    const fn unstated() -> Self {
-        let Some(original) = SERVED_ALONE else {
-            return Self::Zenoh;
-        };
-        let own = match original {
-            Original::ZenohPico => Self::ZenohPico,
-            _ => Self::Zenoh,
-        };
-        if Self::own_allowance_stated(original) {
-            Self::Zenoh
-        } else {
-            own
-        }
     }
 }
 
@@ -12759,6 +13050,257 @@ impl PolicyField for EntityKeyDeclaration {
     }
 }
 
+/// `close-tells-peers` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseTellsPeers {
+    /// `off`.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl CloseTellsPeers {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_CLOSE_TELLS_PEERS");
+        policy_bool(stated, false)
+    }
+}
+
+impl From<bool> for CloseTellsPeers {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<CloseTellsPeers> for bool {
+    fn from(value: CloseTellsPeers) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for CloseTellsPeers {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `close-tells-peers` is held: in no byte when its domain is one value.
+type CloseTellsPeersBound = Bound<CloseTellsPeers, { CloseTellsPeers::HELD }>;
+
+impl PolicyValue for CloseTellsPeers {
+    const POLICY: &'static str = "close-tells-peers";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "close-tells-peers\0off\0on";
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_CLOSE_TELLS_PEERS_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_CLOSE_TELLS_PEERS_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-close-tells-peers"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl CloseTellsPeers {
+    /// The domain the build states of `close-tells-peers`, read as though it carried
+    /// `carries-close-tells-peers`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, which runs none of that code, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_CLOSE_TELLS_PEERS_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_CLOSE_TELLS_PEERS_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    CloseTellsPeers::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<CloseTellsPeers>(CloseTellsPeers::DEFAULT as usize),
+    "the default of close-tells-peers is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+#[cfg(feature = "carries-close-tells-peers")]
+impl PolicyField for CloseTellsPeers {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::CloseTellsPeers);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_close_tells_peers(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.close_tells_peers.get()
+    }
+}
+
+/// `initial-final-every-peer-link` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InitialFinalEveryPeerLink {
+    /// `off`.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl InitialFinalEveryPeerLink {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_INITIAL_FINAL_EVERY_PEER_LINK");
+        policy_bool(stated, false)
+    }
+}
+
+impl From<bool> for InitialFinalEveryPeerLink {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<InitialFinalEveryPeerLink> for bool {
+    fn from(value: InitialFinalEveryPeerLink) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for InitialFinalEveryPeerLink {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `initial-final-every-peer-link` is held: in no byte when its domain is one value.
+type InitialFinalEveryPeerLinkBound =
+    Bound<InitialFinalEveryPeerLink, { InitialFinalEveryPeerLink::HELD }>;
+
+impl PolicyValue for InitialFinalEveryPeerLink {
+    const POLICY: &'static str = "initial-final-every-peer-link";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "initial-final-every-peer-link\0off\0on";
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_INITIAL_FINAL_EVERY_PEER_LINK_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_INITIAL_FINAL_EVERY_PEER_LINK_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-initial-final-every-peer-link"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl InitialFinalEveryPeerLink {
+    /// The domain the build states of `initial-final-every-peer-link`, read as though it carried
+    /// `carries-initial-final-every-peer-link`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, which runs none of that code, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_INITIAL_FINAL_EVERY_PEER_LINK_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_INITIAL_FINAL_EVERY_PEER_LINK_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    InitialFinalEveryPeerLink::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<InitialFinalEveryPeerLink>(InitialFinalEveryPeerLink::DEFAULT as usize),
+    "the default of initial-final-every-peer-link is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+#[cfg(feature = "carries-initial-final-every-peer-link")]
+impl PolicyField for InitialFinalEveryPeerLink {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::InitialFinalEveryPeerLink);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_initial_final_every_peer_link(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.initial_final_every_peer_link.get()
+    }
+}
+
 /// How `link-refusal` is held: in no byte when its domain is one value.
 type LinkRefusalBound = Bound<LinkRefusal, { LinkRefusal::HELD }>;
 
@@ -12776,13 +13318,18 @@ impl PolicyValue for LinkRefusal {
         DEFAULTS_ONLY,
     )
     .keeping(
-        option_env!("WZ_POLICY_LINK_REFUSAL_ALLOWS_FIN"),
-        Self::Fin as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh-pico"),
+        option_env!("WZ_POLICY_LINK_REFUSAL_ALLOWS_CLOSE_WITH_REASON"),
+        Self::CloseWithReason as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_LINK_REFUSAL_ALLOWS_CLOSE_WITH_REASON"),
+        Self::CloseWithReason as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
-        None => Self::CloseWithReason,
+        None => Self::Fin,
     };
     const SCOPE: Scope = Scope::Session;
     const BINDING: Binding = Binding::Open;
@@ -12805,7 +13352,8 @@ impl LinkRefusal {
     /// holds it, else the build default.
     pub const fn of_original(original: Original) -> Self {
         let own = match original {
-            Original::ZenohPico => Self::Fin,
+            Original::ZenohC => Self::CloseWithReason,
+            Original::Zenoh => Self::CloseWithReason,
             _ => Self::DEFAULT,
         };
         if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
@@ -12819,7 +13367,8 @@ impl LinkRefusal {
     /// then decides alone whether the domain holds it.
     pub const fn own_allowance_stated(original: Original) -> bool {
         let stated = match original {
-            Original::ZenohPico => option_env!("WZ_POLICY_LINK_REFUSAL_ALLOWS_FIN"),
+            Original::ZenohC => option_env!("WZ_POLICY_LINK_REFUSAL_ALLOWS_CLOSE_WITH_REASON"),
+            Original::Zenoh => option_env!("WZ_POLICY_LINK_REFUSAL_ALLOWS_CLOSE_WITH_REASON"),
             _ => None,
         };
         stated.is_some()
@@ -12865,13 +13414,18 @@ impl PolicyValue for EstablishmentFailure {
         DEFAULTS_ONLY,
     )
     .keeping(
-        option_env!("WZ_POLICY_ESTABLISHMENT_FAILURE_ALLOWS_FIN"),
-        Self::Fin as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh-pico"),
+        option_env!("WZ_POLICY_ESTABLISHMENT_FAILURE_ALLOWS_CLOSE_WITH_REASON"),
+        Self::CloseWithReason as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_ESTABLISHMENT_FAILURE_ALLOWS_CLOSE_WITH_REASON"),
+        Self::CloseWithReason as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
-        None => Self::CloseWithReason,
+        None => Self::Fin,
     };
     const SCOPE: Scope = Scope::Session;
     const BINDING: Binding = Binding::Open;
@@ -12894,7 +13448,8 @@ impl EstablishmentFailure {
     /// holds it, else the build default.
     pub const fn of_original(original: Original) -> Self {
         let own = match original {
-            Original::ZenohPico => Self::Fin,
+            Original::ZenohC => Self::CloseWithReason,
+            Original::Zenoh => Self::CloseWithReason,
             _ => Self::DEFAULT,
         };
         if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
@@ -12908,7 +13463,12 @@ impl EstablishmentFailure {
     /// then decides alone whether the domain holds it.
     pub const fn own_allowance_stated(original: Original) -> bool {
         let stated = match original {
-            Original::ZenohPico => option_env!("WZ_POLICY_ESTABLISHMENT_FAILURE_ALLOWS_FIN"),
+            Original::ZenohC => {
+                option_env!("WZ_POLICY_ESTABLISHMENT_FAILURE_ALLOWS_CLOSE_WITH_REASON")
+            }
+            Original::Zenoh => {
+                option_env!("WZ_POLICY_ESTABLISHMENT_FAILURE_ALLOWS_CLOSE_WITH_REASON")
+            }
             _ => None,
         };
         stated.is_some()
@@ -13007,14 +13567,19 @@ impl PolicyValue for LeaseExpiry {
         BUILD_DEFAULTS_ONLY,
     )
     .keeping(
-        option_env!("WZ_POLICY_LEASE_EXPIRY_ALLOWS_ONCE_A_LEASE"),
-        Self::OnceALease as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh-pico"),
+        option_env!("WZ_POLICY_LEASE_EXPIRY_ALLOWS_AFTER_LAST_RECEIPT"),
+        Self::AfterLastReceipt as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_LEASE_EXPIRY_ALLOWS_AFTER_LAST_RECEIPT"),
+        Self::AfterLastReceipt as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(_) if !Self::STATED => Self::unstated(),
         Some(value) => value,
-        None => Self::AfterLastReceipt,
+        None => Self::OnceALease,
     };
     const SCOPE: Scope = Scope::Link;
     const BINDING: Binding = Binding::Build;
@@ -13037,7 +13602,8 @@ impl LeaseExpiry {
     /// holds it, else the build default.
     pub const fn of_original(original: Original) -> Self {
         let own = match original {
-            Original::ZenohPico => Self::OnceALease,
+            Original::ZenohC => Self::AfterLastReceipt,
+            Original::Zenoh => Self::AfterLastReceipt,
             _ => Self::DEFAULT,
         };
         if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
@@ -13051,7 +13617,8 @@ impl LeaseExpiry {
     /// then decides alone whether the domain holds it.
     pub const fn own_allowance_stated(original: Original) -> bool {
         let stated = match original {
-            Original::ZenohPico => option_env!("WZ_POLICY_LEASE_EXPIRY_ALLOWS_ONCE_A_LEASE"),
+            Original::ZenohC => option_env!("WZ_POLICY_LEASE_EXPIRY_ALLOWS_AFTER_LAST_RECEIPT"),
+            Original::Zenoh => option_env!("WZ_POLICY_LEASE_EXPIRY_ALLOWS_AFTER_LAST_RECEIPT"),
             _ => None,
         };
         stated.is_some()
@@ -13060,17 +13627,18 @@ impl LeaseExpiry {
     /// The value the build runs where its environment states no value of the policy: the own
     /// value of the original whose ABI it serves alone (`SERVED_ALONE`), where it states
     /// nothing of that value's allowance, as a policy only the build decides is built at one
-    /// value; else upstream's.
+    /// value; else the declared default.
     const fn unstated() -> Self {
         let Some(original) = SERVED_ALONE else {
-            return Self::AfterLastReceipt;
+            return Self::OnceALease;
         };
         let own = match original {
-            Original::ZenohPico => Self::OnceALease,
-            _ => Self::AfterLastReceipt,
+            Original::ZenohC => Self::AfterLastReceipt,
+            Original::Zenoh => Self::AfterLastReceipt,
+            _ => Self::OnceALease,
         };
         if Self::own_allowance_stated(original) {
-            Self::AfterLastReceipt
+            Self::OnceALease
         } else {
             own
         }
@@ -13135,6 +13703,8 @@ const CARRIED: [bool; 33] = [
     cfg!(feature = "carries-outbound-key-canon"),
     cfg!(feature = "carries-tls-material-at-link"),
     cfg!(feature = "carries-tls-empty-roots-refused"),
+    cfg!(feature = "carries-close-tells-peers"),
+    cfg!(feature = "carries-initial-final-every-peer-link"),
 ];
 
 /// How many of `flags` are set.
@@ -13156,6 +13726,7 @@ const fn count_set(flags: &[bool]) -> usize {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SnapshotField {
     MulticastLoopback,
+    TcpKeepalive,
     TxNoProgressDeadline,
     TxExpiryKeepsSession,
     DeclarationSyncPacing,
@@ -13271,6 +13842,10 @@ pub enum SnapshotField {
     DeclaredKeyRetire,
     RetractionNaming,
     EntityKeyDeclaration,
+    #[cfg(feature = "carries-close-tells-peers")]
+    CloseTellsPeers,
+    #[cfg(feature = "carries-initial-final-every-peer-link")]
+    InitialFinalEveryPeerLink,
     LinkRefusal,
     EstablishmentFailure,
     LinkActivation,
@@ -13282,6 +13857,7 @@ impl SnapshotField {
     pub(crate) const fn names(self) -> &'static str {
         match self {
             Self::MulticastLoopback => MulticastLoopback::NAMES,
+            Self::TcpKeepalive => TcpKeepalive::NAMES,
             Self::TxNoProgressDeadline => TxNoProgressDeadline::NAMES,
             Self::TxExpiryKeepsSession => TxExpiryKeepsSession::NAMES,
             Self::DeclarationSyncPacing => DeclarationSyncPacing::NAMES,
@@ -13397,6 +13973,10 @@ impl SnapshotField {
             Self::DeclaredKeyRetire => DeclaredKeyRetire::NAMES,
             Self::RetractionNaming => RetractionNaming::NAMES,
             Self::EntityKeyDeclaration => EntityKeyDeclaration::NAMES,
+            #[cfg(feature = "carries-close-tells-peers")]
+            Self::CloseTellsPeers => CloseTellsPeers::NAMES,
+            #[cfg(feature = "carries-initial-final-every-peer-link")]
+            Self::InitialFinalEveryPeerLink => InitialFinalEveryPeerLink::NAMES,
             Self::LinkRefusal => LinkRefusal::NAMES,
             Self::EstablishmentFailure => EstablishmentFailure::NAMES,
             Self::LinkActivation => LinkActivation::NAMES,
@@ -13409,6 +13989,7 @@ impl SnapshotField {
     pub(crate) fn select(self, policy: &mut SessionPolicy, index: usize) -> bool {
         match self {
             Self::MulticastLoopback => select_at::<MulticastLoopback>(policy, index),
+            Self::TcpKeepalive => select_at::<TcpKeepalive>(policy, index),
             Self::TxNoProgressDeadline => select_at::<TxNoProgressDeadline>(policy, index),
             Self::TxExpiryKeepsSession => select_at::<TxExpiryKeepsSession>(policy, index),
             Self::DeclarationSyncPacing => select_at::<DeclarationSyncPacing>(policy, index),
@@ -13530,6 +14111,12 @@ impl SnapshotField {
             Self::DeclaredKeyRetire => select_at::<DeclaredKeyRetire>(policy, index),
             Self::RetractionNaming => select_at::<RetractionNaming>(policy, index),
             Self::EntityKeyDeclaration => select_at::<EntityKeyDeclaration>(policy, index),
+            #[cfg(feature = "carries-close-tells-peers")]
+            Self::CloseTellsPeers => select_at::<CloseTellsPeers>(policy, index),
+            #[cfg(feature = "carries-initial-final-every-peer-link")]
+            Self::InitialFinalEveryPeerLink => {
+                select_at::<InitialFinalEveryPeerLink>(policy, index)
+            }
             Self::LinkRefusal => select_at::<LinkRefusal>(policy, index),
             Self::EstablishmentFailure => select_at::<EstablishmentFailure>(policy, index),
             Self::LinkActivation => select_at::<LinkActivation>(policy, index),
@@ -13541,6 +14128,7 @@ impl SnapshotField {
     pub(crate) fn held(self, policy: &SessionPolicy) -> usize {
         match self {
             Self::MulticastLoopback => held_at::<MulticastLoopback>(policy),
+            Self::TcpKeepalive => held_at::<TcpKeepalive>(policy),
             Self::TxNoProgressDeadline => held_at::<TxNoProgressDeadline>(policy),
             Self::TxExpiryKeepsSession => held_at::<TxExpiryKeepsSession>(policy),
             Self::DeclarationSyncPacing => held_at::<DeclarationSyncPacing>(policy),
@@ -13656,6 +14244,10 @@ impl SnapshotField {
             Self::DeclaredKeyRetire => held_at::<DeclaredKeyRetire>(policy),
             Self::RetractionNaming => held_at::<RetractionNaming>(policy),
             Self::EntityKeyDeclaration => held_at::<EntityKeyDeclaration>(policy),
+            #[cfg(feature = "carries-close-tells-peers")]
+            Self::CloseTellsPeers => held_at::<CloseTellsPeers>(policy),
+            #[cfg(feature = "carries-initial-final-every-peer-link")]
+            Self::InitialFinalEveryPeerLink => held_at::<InitialFinalEveryPeerLink>(policy),
             Self::LinkRefusal => held_at::<LinkRefusal>(policy),
             Self::EstablishmentFailure => held_at::<EstablishmentFailure>(policy),
             Self::LinkActivation => held_at::<LinkActivation>(policy),
@@ -13666,12 +14258,13 @@ impl SnapshotField {
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 54 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 55 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
 pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<MulticastLoopback>(),
+    PolicyEntry::of::<TcpKeepalive>(),
     PolicyEntry::of::<TxNoProgressDeadline>(),
     PolicyEntry::of::<TxExpiryKeepsSession>(),
     PolicyEntry::of::<DeclarationSyncPacing>(),
@@ -13787,26 +14380,31 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<DeclaredKeyRetire>(),
     PolicyEntry::of::<RetractionNaming>(),
     PolicyEntry::of::<EntityKeyDeclaration>(),
+    #[cfg(feature = "carries-close-tells-peers")]
+    PolicyEntry::of::<CloseTellsPeers>(),
+    #[cfg(feature = "carries-initial-final-every-peer-link")]
+    PolicyEntry::of::<InitialFinalEveryPeerLink>(),
     PolicyEntry::of::<LinkRefusal>(),
     PolicyEntry::of::<EstablishmentFailure>(),
     PolicyEntry::of::<LinkActivation>(),
     PolicyEntry::of::<LeaseExpiry>(),
 ];
 
-/// The profile `standard`: Every policy at upstream's behaviour, stated explicitly, so a
-/// document that names it behaves as the original whatever the build states as its
-/// defaults. Where upstream has no such behaviour, the value is the one wz had before the
-/// policy existed.
+/// The profile `standard`: Every policy at its default, zenoh-pico's own value, stated
+/// explicitly, so a document that names it behaves as the core's default build whatever the
+/// build states as its defaults. Where zenoh-pico has no such behaviour, the value is the
+/// one wz had before the policy existed.
 const PROFILE_STANDARD: Profile = Profile {
     id: "standard",
     statements: PolicySet::declared(&[
         Statement::new("multicast-loopback", "os-default"),
+        Statement::new("tcp-keepalive", "on"),
         Statement::new("tx-no-progress-deadline", "off"),
-        Statement::new("tx-expiry-keeps-session", "off"),
+        Statement::new("tx-expiry-keeps-session", "on"),
         Statement::new("declaration-sync-pacing", "off"),
         Statement::new("declaration-sync-final-in-burst", "off"),
         Statement::new("datagram-fragment-pacing", "off"),
-        Statement::new("multicast-link-requires-iface", "off"),
+        Statement::new("multicast-link-requires-iface", "on"),
         Statement::new("reliable-gap-reconnect", "off"),
         Statement::new("entity-link-restriction", "off"),
         Statement::new("targeted-query", "off"),
@@ -13829,16 +14427,16 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("routing-table-sharing", "rwlock"),
         Statement::new("reassembly-pool-overflow", "reject"),
         Statement::new("link-tie-order", "zid-number"),
-        Statement::new("crossing-links", "tie-by-zid"),
+        Statement::new("crossing-links", "keep-each"),
         Statement::new("query-unanswerable-final", "none"),
         Statement::new("zid-derivation", "random"),
         Statement::new("handshake-stray-message", "fail"),
-        Statement::new("handshake-cookie", "stateless"),
+        Statement::new("handshake-cookie", "fixed"),
         Statement::new("key-wire-form", "declared"),
-        Statement::new("held-publish-drop", "held-faces"),
+        Statement::new("held-publish-drop", "every-face"),
         Statement::new("write-filter-scope", "session"),
         Statement::new("querier-matching-includes", "off"),
-        Statement::new("aggregate-filter-match", "intersects"),
+        Statement::new("aggregate-filter-match", "equals"),
         #[cfg(feature = "carries-multicast-declarations")]
         Statement::new("multicast-declarations", "off"),
         #[cfg(feature = "carries-local-subscriber")]
@@ -13906,39 +14504,46 @@ const PROFILE_STANDARD: Profile = Profile {
         #[cfg(feature = "carries-tls-material-at-link")]
         Statement::new("tls-material-at-link", "off"),
         #[cfg(feature = "carries-tls-empty-roots-refused")]
-        Statement::new("tls-empty-roots-refused", "off"),
-        Statement::new("declare-qos-ext", "stamped"),
-        Statement::new("redeclared-key-announce", "once"),
-        Statement::new("reply-err-key", "query-key"),
+        Statement::new("tls-empty-roots-refused", "on"),
+        Statement::new("declare-qos-ext", "implied"),
+        Statement::new("redeclared-key-announce", "again"),
+        Statement::new("reply-err-key", "empty"),
         Statement::new("liveliness-interest-keyexprs", "ask"),
         Statement::new("declared-key-announce", "at-declare"),
         Statement::new("declared-key-retire", "at-undeclare"),
-        Statement::new("link-refusal", "close-with-reason"),
-        Statement::new("establishment-failure", "close-with-reason"),
+        Statement::new("retraction-naming", "declared"),
+        Statement::new("entity-key-declaration", "zenoh-pico"),
+        #[cfg(feature = "carries-close-tells-peers")]
+        Statement::new("close-tells-peers", "off"),
+        #[cfg(feature = "carries-initial-final-every-peer-link")]
+        Statement::new("initial-final-every-peer-link", "off"),
+        Statement::new("link-refusal", "fin"),
+        Statement::new("establishment-failure", "fin"),
         Statement::new("link-activation", "at-open"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 50 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 53 + count_set(&CARRIED));
 
 /// The profile `fixed-keys`: For a deployment whose nodes share one dictionary of key ids
 /// and send no declarations: keys go on the wire by their id, a peer that echoes no
 /// handshake cookie can open, a node's zid starts with its own address and decides crossing
 /// dials by it, the write filter asks no peer, a query on an id nobody declared is answered
 /// at once, and a reconnect replays this node's declarations in turns. Every other policy
-/// is at upstream's behaviour, as in standard. A document that names it also states the key
-/// ids and the node's own address.
+/// is at its default, as in standard. A document that names it also states the key ids and
+/// the node's own address.
 const PROFILE_FIXED_KEYS: Profile = Profile {
     id: "fixed-keys",
     statements: PolicySet::declared(&[
         Statement::new("multicast-loopback", "os-default"),
+        Statement::new("tcp-keepalive", "on"),
         Statement::new("tx-no-progress-deadline", "off"),
-        Statement::new("tx-expiry-keeps-session", "off"),
+        Statement::new("tx-expiry-keeps-session", "on"),
         Statement::new("declaration-sync-pacing", "on"),
         Statement::new("declaration-sync-final-in-burst", "off"),
         Statement::new("datagram-fragment-pacing", "off"),
-        Statement::new("multicast-link-requires-iface", "off"),
+        Statement::new("multicast-link-requires-iface", "on"),
         Statement::new("reliable-gap-reconnect", "off"),
         Statement::new("entity-link-restriction", "off"),
         Statement::new("targeted-query", "off"),
@@ -13961,16 +14566,16 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("routing-table-sharing", "rwlock"),
         Statement::new("reassembly-pool-overflow", "reject"),
         Statement::new("link-tie-order", "zid-bytes"),
-        Statement::new("crossing-links", "tie-by-zid"),
+        Statement::new("crossing-links", "keep-each"),
         Statement::new("query-unanswerable-final", "empty-final"),
         Statement::new("zid-derivation", "address-ports"),
         Statement::new("handshake-stray-message", "fail"),
         Statement::new("handshake-cookie", "fixed"),
         Statement::new("key-wire-form", "shared"),
-        Statement::new("held-publish-drop", "held-faces"),
+        Statement::new("held-publish-drop", "every-face"),
         Statement::new("write-filter-scope", "off"),
         Statement::new("querier-matching-includes", "off"),
-        Statement::new("aggregate-filter-match", "intersects"),
+        Statement::new("aggregate-filter-match", "equals"),
         #[cfg(feature = "carries-multicast-declarations")]
         Statement::new("multicast-declarations", "off"),
         #[cfg(feature = "carries-local-subscriber")]
@@ -14038,35 +14643,42 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         #[cfg(feature = "carries-tls-material-at-link")]
         Statement::new("tls-material-at-link", "off"),
         #[cfg(feature = "carries-tls-empty-roots-refused")]
-        Statement::new("tls-empty-roots-refused", "off"),
-        Statement::new("declare-qos-ext", "stamped"),
-        Statement::new("redeclared-key-announce", "once"),
-        Statement::new("reply-err-key", "query-key"),
+        Statement::new("tls-empty-roots-refused", "on"),
+        Statement::new("declare-qos-ext", "implied"),
+        Statement::new("redeclared-key-announce", "again"),
+        Statement::new("reply-err-key", "empty"),
         Statement::new("liveliness-interest-keyexprs", "ask"),
         Statement::new("declared-key-announce", "at-declare"),
         Statement::new("declared-key-retire", "at-undeclare"),
-        Statement::new("link-refusal", "close-with-reason"),
-        Statement::new("establishment-failure", "close-with-reason"),
+        Statement::new("retraction-naming", "declared"),
+        Statement::new("entity-key-declaration", "zenoh-pico"),
+        #[cfg(feature = "carries-close-tells-peers")]
+        Statement::new("close-tells-peers", "off"),
+        #[cfg(feature = "carries-initial-final-every-peer-link")]
+        Statement::new("initial-final-every-peer-link", "off"),
+        Statement::new("link-refusal", "fin"),
+        Statement::new("establishment-failure", "fin"),
         Statement::new("link-activation", "at-open"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 50 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 53 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
-/// each as its policy's help says, and every other policy at upstream's behaviour, as in
-/// standard. A build without one of those capabilities refuses the profile.
+/// each as its policy's help says, and every other policy at its default, as in standard. A
+/// build without one of those capabilities refuses the profile.
 const PROFILE_EXTENDED: Profile = Profile {
     id: "extended",
     statements: PolicySet::declared(&[
         Statement::new("multicast-loopback", "os-default"),
+        Statement::new("tcp-keepalive", "on"),
         Statement::new("tx-no-progress-deadline", "off"),
-        Statement::new("tx-expiry-keeps-session", "off"),
+        Statement::new("tx-expiry-keeps-session", "on"),
         Statement::new("declaration-sync-pacing", "off"),
         Statement::new("declaration-sync-final-in-burst", "off"),
         Statement::new("datagram-fragment-pacing", "off"),
-        Statement::new("multicast-link-requires-iface", "off"),
+        Statement::new("multicast-link-requires-iface", "on"),
         Statement::new("reliable-gap-reconnect", "off"),
         Statement::new("entity-link-restriction", "off"),
         Statement::new("targeted-query", "off"),
@@ -14089,16 +14701,16 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("routing-table-sharing", "rwlock"),
         Statement::new("reassembly-pool-overflow", "reject"),
         Statement::new("link-tie-order", "zid-number"),
-        Statement::new("crossing-links", "tie-by-zid"),
+        Statement::new("crossing-links", "keep-each"),
         Statement::new("query-unanswerable-final", "none"),
         Statement::new("zid-derivation", "random"),
         Statement::new("handshake-stray-message", "fail"),
-        Statement::new("handshake-cookie", "stateless"),
+        Statement::new("handshake-cookie", "fixed"),
         Statement::new("key-wire-form", "declared"),
-        Statement::new("held-publish-drop", "held-faces"),
+        Statement::new("held-publish-drop", "every-face"),
         Statement::new("write-filter-scope", "session"),
         Statement::new("querier-matching-includes", "off"),
-        Statement::new("aggregate-filter-match", "intersects"),
+        Statement::new("aggregate-filter-match", "equals"),
         #[cfg(feature = "carries-multicast-declarations")]
         Statement::new("multicast-declarations", "on"),
         #[cfg(feature = "carries-local-subscriber")]
@@ -14166,21 +14778,1664 @@ const PROFILE_EXTENDED: Profile = Profile {
         #[cfg(feature = "carries-tls-material-at-link")]
         Statement::new("tls-material-at-link", "off"),
         #[cfg(feature = "carries-tls-empty-roots-refused")]
+        Statement::new("tls-empty-roots-refused", "on"),
+        Statement::new("declare-qos-ext", "implied"),
+        Statement::new("redeclared-key-announce", "again"),
+        Statement::new("reply-err-key", "empty"),
+        Statement::new("liveliness-interest-keyexprs", "ask"),
+        Statement::new("declared-key-announce", "at-first-entity"),
+        Statement::new("declared-key-retire", "at-close"),
+        Statement::new("retraction-naming", "declared"),
+        Statement::new("entity-key-declaration", "zenoh-pico"),
+        #[cfg(feature = "carries-close-tells-peers")]
+        Statement::new("close-tells-peers", "on"),
+        #[cfg(feature = "carries-initial-final-every-peer-link")]
+        Statement::new("initial-final-every-peer-link", "on"),
+        Statement::new("link-refusal", "fin"),
+        Statement::new("establishment-failure", "fin"),
+        Statement::new("link-activation", "at-open"),
+    ]),
+};
+
+// The set holds a statement only when the build has its policy and value, once.
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 53 + count_set(&CARRIED));
+
+/// Every profile the declaration states, which a document names by its id (`zext/profile`).
+pub const DECLARED_PROFILES: [Profile; 3] =
+    [PROFILE_STANDARD, PROFILE_FIXED_KEYS, PROFILE_EXTENDED];
+
+/// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
+/// default among the policy's values.
+const OWN_ZENOH_PICO: [OwnValue; 88] = [
+    OwnValue::new(
+        "multicast-loopback",
+        "os-default",
+        <MulticastLoopback as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tcp-keepalive",
+        "on",
+        <TcpKeepalive as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tx-no-progress-deadline",
+        "off",
+        <TxNoProgressDeadline as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tx-expiry-keeps-session",
+        "on",
+        <TxExpiryKeepsSession as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "declaration-sync-pacing",
+        "off",
+        <DeclarationSyncPacing as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "declaration-sync-final-in-burst",
+        "off",
+        <DeclarationSyncFinalInBurst as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "datagram-fragment-pacing",
+        "off",
+        <DatagramFragmentPacing as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "multicast-link-requires-iface",
+        "on",
+        <MulticastLinkRequiresIface as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "reliable-gap-reconnect",
+        "off",
+        <ReliableGapReconnect as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "entity-link-restriction",
+        "off",
+        <EntityLinkRestriction as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "targeted-query",
+        "off",
+        <TargetedQuery as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "targeted-publication",
+        "off",
+        <TargetedPublication as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "publisher-admission-retry",
+        "off",
+        <PublisherAdmissionRetry as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "multi-route-atomic-tx",
+        "off",
+        <MultiRouteAtomicTx as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "entity-timestamp-opt-in",
+        "off",
+        <EntityTimestampOptIn as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "reply-auto-timestamp",
+        "off",
+        <ReplyAutoTimestamp as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "subscriber-overload",
+        "block",
+        <SubscriberOverload as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new("key-set", "open", <KeySet as PolicyValue>::DEFAULT as usize),
+    OwnValue::new(
+        "sn-resolution",
+        "bits-32",
+        <SnResolution as PolicyValue>::DEFAULT.position(),
+    ),
+    OwnValue::new(
+        "supervision-after-expiry",
+        "latch",
+        <SupervisionAfterExpiry as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "e2e-supervision-notify",
+        "status-only",
+        <E2eSupervisionNotify as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "replay-reply-shape",
+        "frame-per-sample",
+        <ReplayReplyShape as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "replay-serve-holds-sends",
+        "off",
+        <ReplayServeHoldsSends as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "replay-live-before-answer",
+        "deliver",
+        <ReplayLiveBeforeAnswer as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "event-ring-full",
+        "overwrite-oldest",
+        <EventRingFull as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "clock-quality-stamping",
+        "always",
+        <ClockQualityStamping as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "routing-face-drive",
+        "task-per-face",
+        <RoutingFaceDrive as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "routing-table-sharing",
+        "rwlock",
+        <RoutingTableSharing as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "reassembly-pool-overflow",
+        "reject",
+        <ReassemblyPoolOverflow as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "link-tie-order",
+        "zid-number",
+        <LinkTieOrder as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "crossing-links",
+        "keep-each",
+        <CrossingLinks as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "query-unanswerable-final",
+        "none",
+        <QueryUnanswerableFinal as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "zid-derivation",
+        "random",
+        <ZidDerivation as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "handshake-stray-message",
+        "fail",
+        <HandshakeStrayMessage as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "handshake-cookie",
+        "fixed",
+        <HandshakeCookie as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "key-wire-form",
+        "declared",
+        <KeyWireForm as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "held-publish-drop",
+        "every-face",
+        <HeldPublishDrop as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "write-filter-scope",
+        "session",
+        <WriteFilterScope as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "querier-matching-includes",
+        "off",
+        <QuerierMatchingIncludes as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "aggregate-filter-match",
+        "equals",
+        <AggregateFilterMatch as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "multicast-declarations",
+        "off",
+        <MulticastDeclarations as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "local-subscriber",
+        "off",
+        <LocalSubscriber as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "local-queryable",
+        "off",
+        <LocalQueryable as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "advanced-source-retention",
+        "off",
+        <AdvancedSourceRetention as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "advanced-node-clock",
+        "off",
+        <AdvancedNodeClock as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "advanced-time-grammar",
+        "off",
+        <AdvancedTimeGrammar as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "scout-group-socket",
+        "off",
+        <ScoutGroupSocket as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "scout-wildcard-ask",
+        "off",
+        <ScoutWildcardAsk as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "scout-rx-verdicts",
+        "off",
+        <ScoutRxVerdicts as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "scouting-ext-read-past",
+        "off",
+        <ScoutingExtReadPast as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tx-fragment-credit",
+        "off",
+        <TxFragmentCredit as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tx-held-wait",
+        "off",
+        <TxHeldWait as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "dial-in-flight",
+        "off",
+        <DialInFlight as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "dial-address-reader",
+        "off",
+        <DialAddressReader as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "handshake-sieve",
+        "off",
+        <HandshakeSieve as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "interest-future",
+        "off",
+        <InterestFuture as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "interest-answer",
+        "off",
+        <InterestAnswer as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "lookup-after-loss",
+        "on",
+        <LookupAfterLoss as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "no-redial",
+        "off",
+        <NoRedial as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "listen-in-background",
+        "off",
+        <ListenInBackground as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "accept-pending-close",
+        "off",
+        <AcceptPendingClose as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "concurrent-reads",
+        "off",
+        <ConcurrentReads as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "query-replies-with-final",
+        "off",
+        <QueryRepliesWithFinal as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "reassembly-router",
+        "off",
+        <ReassemblyRouter as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "multicast-send-hold",
+        "off",
+        <MulticastSendHold as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "group-tx-coalesce",
+        "off",
+        <GroupTxCoalesce as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "govern-multicast",
+        "off",
+        <GovernMulticast as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "link-admission",
+        "off",
+        <LinkAdmission as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "handshake-regions",
+        "off",
+        <HandshakeRegions as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "ext-body-rules",
+        "off",
+        <ExtBodyRules as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "outbound-key-canon",
+        "off",
+        <OutboundKeyCanon as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tls-material-at-link",
+        "off",
+        <TlsMaterialAtLink as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tls-empty-roots-refused",
+        "on",
+        <TlsEmptyRootsRefused as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "declare-qos-ext",
+        "implied",
+        <DeclareQosExt as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "held-replies-at-deadline",
+        "discard",
+        <HeldRepliesAtDeadline as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "redeclared-key-announce",
+        "again",
+        <RedeclaredKeyAnnounce as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "reply-err-key",
+        "empty",
+        <ReplyErrKey as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "liveliness-interest-keyexprs",
+        "ask",
+        <LivelinessInterestKeyexprs as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "declared-key-announce",
+        "at-declare",
+        <DeclaredKeyAnnounce as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "declared-key-retire",
+        "at-undeclare",
+        <DeclaredKeyRetire as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "retraction-naming",
+        "declared",
+        <RetractionNaming as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "entity-key-declaration",
+        "zenoh-pico",
+        <EntityKeyDeclaration as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "close-tells-peers",
+        "off",
+        <CloseTellsPeers as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "initial-final-every-peer-link",
+        "off",
+        <InitialFinalEveryPeerLink as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "link-refusal",
+        "fin",
+        <LinkRefusal as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "establishment-failure",
+        "fin",
+        <EstablishmentFailure as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "link-activation",
+        "at-open",
+        <LinkActivation as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "lease-expiry",
+        "once-a-lease",
+        <LeaseExpiry as PolicyValue>::DEFAULT as usize,
+    ),
+];
+
+/// The profile `zenoh-pico`: every policy a document may state at `zenoh-pico`'s own value,
+/// so a session opened under it behaves as `zenoh-pico` whatever the build's defaults are.
+const PROFILE_OF_ZENOH_PICO: Profile = Profile {
+    id: "zenoh-pico",
+    statements: PolicySet::declared(&[
+        Statement::new("multicast-loopback", "os-default"),
+        Statement::new("tcp-keepalive", "on"),
+        Statement::new("tx-no-progress-deadline", "off"),
+        Statement::new("tx-expiry-keeps-session", "on"),
+        Statement::new("declaration-sync-pacing", "off"),
+        Statement::new("declaration-sync-final-in-burst", "off"),
+        Statement::new("datagram-fragment-pacing", "off"),
+        Statement::new("multicast-link-requires-iface", "on"),
+        Statement::new("reliable-gap-reconnect", "off"),
+        Statement::new("entity-link-restriction", "off"),
+        Statement::new("targeted-query", "off"),
+        Statement::new("targeted-publication", "off"),
+        Statement::new("publisher-admission-retry", "off"),
+        Statement::new("multi-route-atomic-tx", "off"),
+        Statement::new("entity-timestamp-opt-in", "off"),
+        Statement::new("reply-auto-timestamp", "off"),
+        Statement::new("subscriber-overload", "block"),
+        Statement::new("key-set", "open"),
+        Statement::new("sn-resolution", "bits-32"),
+        Statement::new("supervision-after-expiry", "latch"),
+        Statement::new("e2e-supervision-notify", "status-only"),
+        Statement::new("replay-reply-shape", "frame-per-sample"),
+        Statement::new("replay-serve-holds-sends", "off"),
+        Statement::new("replay-live-before-answer", "deliver"),
+        Statement::new("event-ring-full", "overwrite-oldest"),
+        Statement::new("clock-quality-stamping", "always"),
+        Statement::new("routing-face-drive", "task-per-face"),
+        Statement::new("routing-table-sharing", "rwlock"),
+        Statement::new("reassembly-pool-overflow", "reject"),
+        Statement::new("link-tie-order", "zid-number"),
+        Statement::new("crossing-links", "keep-each"),
+        Statement::new("query-unanswerable-final", "none"),
+        Statement::new("zid-derivation", "random"),
+        Statement::new("handshake-stray-message", "fail"),
+        Statement::new("handshake-cookie", "fixed"),
+        Statement::new("key-wire-form", "declared"),
+        Statement::new("held-publish-drop", "every-face"),
+        Statement::new("write-filter-scope", "session"),
+        Statement::new("querier-matching-includes", "off"),
+        Statement::new("aggregate-filter-match", "equals"),
+        Statement::new("multicast-declarations", "off"),
+        Statement::new("local-subscriber", "off"),
+        Statement::new("local-queryable", "off"),
+        Statement::new("advanced-source-retention", "off"),
+        Statement::new("advanced-node-clock", "off"),
+        Statement::new("advanced-time-grammar", "off"),
+        Statement::new("scout-group-socket", "off"),
+        Statement::new("scout-wildcard-ask", "off"),
+        Statement::new("scout-rx-verdicts", "off"),
+        Statement::new("scouting-ext-read-past", "off"),
+        Statement::new("tx-fragment-credit", "off"),
+        Statement::new("tx-held-wait", "off"),
+        Statement::new("dial-in-flight", "off"),
+        Statement::new("dial-address-reader", "off"),
+        Statement::new("handshake-sieve", "off"),
+        Statement::new("interest-future", "off"),
+        Statement::new("interest-answer", "off"),
+        Statement::new("lookup-after-loss", "on"),
+        Statement::new("no-redial", "off"),
+        Statement::new("listen-in-background", "off"),
+        Statement::new("accept-pending-close", "off"),
+        Statement::new("concurrent-reads", "off"),
+        Statement::new("query-replies-with-final", "off"),
+        Statement::new("reassembly-router", "off"),
+        Statement::new("multicast-send-hold", "off"),
+        Statement::new("group-tx-coalesce", "off"),
+        Statement::new("govern-multicast", "off"),
+        Statement::new("link-admission", "off"),
+        Statement::new("handshake-regions", "off"),
+        Statement::new("ext-body-rules", "off"),
+        Statement::new("outbound-key-canon", "off"),
+        Statement::new("tls-material-at-link", "off"),
+        Statement::new("tls-empty-roots-refused", "on"),
+        Statement::new("declare-qos-ext", "implied"),
+        Statement::new("redeclared-key-announce", "again"),
+        Statement::new("reply-err-key", "empty"),
+        Statement::new("liveliness-interest-keyexprs", "ask"),
+        Statement::new("declared-key-announce", "at-declare"),
+        Statement::new("declared-key-retire", "at-undeclare"),
+        Statement::new("retraction-naming", "declared"),
+        Statement::new("entity-key-declaration", "zenoh-pico"),
+        Statement::new("close-tells-peers", "off"),
+        Statement::new("initial-final-every-peer-link", "off"),
+        Statement::new("link-refusal", "fin"),
+        Statement::new("establishment-failure", "fin"),
+        Statement::new("link-activation", "at-open"),
+    ]),
+};
+
+/// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
+/// among the policy's values.
+const OWN_ZENOH_C: [OwnValue; 88] = [
+    OwnValue::new(
+        "multicast-loopback",
+        "os-default",
+        <MulticastLoopback as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tcp-keepalive",
+        "os-default",
+        <TcpKeepalive as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tx-no-progress-deadline",
+        "off",
+        <TxNoProgressDeadline as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tx-expiry-keeps-session",
+        "off",
+        <TxExpiryKeepsSession as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "declaration-sync-pacing",
+        "off",
+        <DeclarationSyncPacing as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "declaration-sync-final-in-burst",
+        "off",
+        <DeclarationSyncFinalInBurst as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "datagram-fragment-pacing",
+        "off",
+        <DatagramFragmentPacing as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "multicast-link-requires-iface",
+        "off",
+        <MulticastLinkRequiresIface as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "reliable-gap-reconnect",
+        "off",
+        <ReliableGapReconnect as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "entity-link-restriction",
+        "off",
+        <EntityLinkRestriction as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "targeted-query",
+        "off",
+        <TargetedQuery as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "targeted-publication",
+        "off",
+        <TargetedPublication as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "publisher-admission-retry",
+        "off",
+        <PublisherAdmissionRetry as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "multi-route-atomic-tx",
+        "off",
+        <MultiRouteAtomicTx as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "entity-timestamp-opt-in",
+        "off",
+        <EntityTimestampOptIn as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "reply-auto-timestamp",
+        "off",
+        <ReplyAutoTimestamp as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "subscriber-overload",
+        "block",
+        <SubscriberOverload as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new("key-set", "open", <KeySet as PolicyValue>::DEFAULT as usize),
+    OwnValue::new(
+        "sn-resolution",
+        "bits-32",
+        <SnResolution as PolicyValue>::DEFAULT.position(),
+    ),
+    OwnValue::new(
+        "supervision-after-expiry",
+        "latch",
+        <SupervisionAfterExpiry as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "e2e-supervision-notify",
+        "status-only",
+        <E2eSupervisionNotify as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "replay-reply-shape",
+        "frame-per-sample",
+        <ReplayReplyShape as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "replay-serve-holds-sends",
+        "off",
+        <ReplayServeHoldsSends as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "replay-live-before-answer",
+        "deliver",
+        <ReplayLiveBeforeAnswer as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "event-ring-full",
+        "overwrite-oldest",
+        <EventRingFull as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "clock-quality-stamping",
+        "always",
+        <ClockQualityStamping as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "routing-face-drive",
+        "task-per-face",
+        <RoutingFaceDrive as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "routing-table-sharing",
+        "rwlock",
+        <RoutingTableSharing as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "reassembly-pool-overflow",
+        "reject",
+        <ReassemblyPoolOverflow as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "link-tie-order",
+        "zid-number",
+        <LinkTieOrder as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "crossing-links",
+        "tie-by-zid",
+        <CrossingLinks as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "query-unanswerable-final",
+        "none",
+        <QueryUnanswerableFinal as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "zid-derivation",
+        "random",
+        <ZidDerivation as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "handshake-stray-message",
+        "fail",
+        <HandshakeStrayMessage as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "handshake-cookie",
+        "stateless",
+        <HandshakeCookie as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "key-wire-form",
+        "declared",
+        <KeyWireForm as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "held-publish-drop",
+        "held-faces",
+        <HeldPublishDrop as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "write-filter-scope",
+        "session",
+        <WriteFilterScope as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "querier-matching-includes",
+        "on",
+        <QuerierMatchingIncludes as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "aggregate-filter-match",
+        "intersects",
+        <AggregateFilterMatch as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "multicast-declarations",
+        "off",
+        <MulticastDeclarations as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "local-subscriber",
+        "on",
+        <LocalSubscriber as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "local-queryable",
+        "on",
+        <LocalQueryable as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "advanced-source-retention",
+        "off",
+        <AdvancedSourceRetention as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "advanced-node-clock",
+        "off",
+        <AdvancedNodeClock as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "advanced-time-grammar",
+        "off",
+        <AdvancedTimeGrammar as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "scout-group-socket",
+        "off",
+        <ScoutGroupSocket as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "scout-wildcard-ask",
+        "on",
+        <ScoutWildcardAsk as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "scout-rx-verdicts",
+        "off",
+        <ScoutRxVerdicts as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "scouting-ext-read-past",
+        "off",
+        <ScoutingExtReadPast as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tx-fragment-credit",
+        "off",
+        <TxFragmentCredit as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tx-held-wait",
+        "off",
+        <TxHeldWait as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "dial-in-flight",
+        "off",
+        <DialInFlight as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "dial-address-reader",
+        "off",
+        <DialAddressReader as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "handshake-sieve",
+        "on",
+        <HandshakeSieve as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "interest-future",
+        "on",
+        <InterestFuture as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "interest-answer",
+        "on",
+        <InterestAnswer as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "lookup-after-loss",
+        "off",
+        <LookupAfterLoss as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "no-redial",
+        "off",
+        <NoRedial as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "listen-in-background",
+        "on",
+        <ListenInBackground as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "accept-pending-close",
+        "on",
+        <AcceptPendingClose as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "concurrent-reads",
+        "on",
+        <ConcurrentReads as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "query-replies-with-final",
+        "off",
+        <QueryRepliesWithFinal as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "reassembly-router",
+        "off",
+        <ReassemblyRouter as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "multicast-send-hold",
+        "off",
+        <MulticastSendHold as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "group-tx-coalesce",
+        "off",
+        <GroupTxCoalesce as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "govern-multicast",
+        "off",
+        <GovernMulticast as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "link-admission",
+        "on",
+        <LinkAdmission as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "handshake-regions",
+        "off",
+        <HandshakeRegions as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "ext-body-rules",
+        "off",
+        <ExtBodyRules as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "outbound-key-canon",
+        "off",
+        <OutboundKeyCanon as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tls-material-at-link",
+        "on",
+        <TlsMaterialAtLink as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tls-empty-roots-refused",
+        "off",
+        <TlsEmptyRootsRefused as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "declare-qos-ext",
+        "stamped",
+        <DeclareQosExt as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "held-replies-at-deadline",
+        "deliver",
+        <HeldRepliesAtDeadline as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "redeclared-key-announce",
+        "once",
+        <RedeclaredKeyAnnounce as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "reply-err-key",
+        "query-key",
+        <ReplyErrKey as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "liveliness-interest-keyexprs",
+        "ask",
+        <LivelinessInterestKeyexprs as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "declared-key-announce",
+        "at-declare",
+        <DeclaredKeyAnnounce as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "declared-key-retire",
+        "at-undeclare",
+        <DeclaredKeyRetire as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "retraction-naming",
+        "none",
+        <RetractionNaming as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "entity-key-declaration",
+        "zenoh",
+        <EntityKeyDeclaration as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "close-tells-peers",
+        "off",
+        <CloseTellsPeers as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "initial-final-every-peer-link",
+        "off",
+        <InitialFinalEveryPeerLink as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "link-refusal",
+        "close-with-reason",
+        <LinkRefusal as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "establishment-failure",
+        "close-with-reason",
+        <EstablishmentFailure as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "link-activation",
+        "at-open",
+        <LinkActivation as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "lease-expiry",
+        "after-last-receipt",
+        <LeaseExpiry as PolicyValue>::DEFAULT as usize,
+    ),
+];
+
+/// The profile `zenoh-c`: every policy a document may state at `zenoh-c`'s own value, so a
+/// session opened under it behaves as `zenoh-c` whatever the build's defaults are.
+const PROFILE_OF_ZENOH_C: Profile = Profile {
+    id: "zenoh-c",
+    statements: PolicySet::declared(&[
+        Statement::new("multicast-loopback", "os-default"),
+        Statement::new("tcp-keepalive", "os-default"),
+        Statement::new("tx-no-progress-deadline", "off"),
+        Statement::new("tx-expiry-keeps-session", "off"),
+        Statement::new("declaration-sync-pacing", "off"),
+        Statement::new("declaration-sync-final-in-burst", "off"),
+        Statement::new("datagram-fragment-pacing", "off"),
+        Statement::new("multicast-link-requires-iface", "off"),
+        Statement::new("reliable-gap-reconnect", "off"),
+        Statement::new("entity-link-restriction", "off"),
+        Statement::new("targeted-query", "off"),
+        Statement::new("targeted-publication", "off"),
+        Statement::new("publisher-admission-retry", "off"),
+        Statement::new("multi-route-atomic-tx", "off"),
+        Statement::new("entity-timestamp-opt-in", "off"),
+        Statement::new("reply-auto-timestamp", "off"),
+        Statement::new("subscriber-overload", "block"),
+        Statement::new("key-set", "open"),
+        Statement::new("sn-resolution", "bits-32"),
+        Statement::new("supervision-after-expiry", "latch"),
+        Statement::new("e2e-supervision-notify", "status-only"),
+        Statement::new("replay-reply-shape", "frame-per-sample"),
+        Statement::new("replay-serve-holds-sends", "off"),
+        Statement::new("replay-live-before-answer", "deliver"),
+        Statement::new("event-ring-full", "overwrite-oldest"),
+        Statement::new("clock-quality-stamping", "always"),
+        Statement::new("routing-face-drive", "task-per-face"),
+        Statement::new("routing-table-sharing", "rwlock"),
+        Statement::new("reassembly-pool-overflow", "reject"),
+        Statement::new("link-tie-order", "zid-number"),
+        Statement::new("crossing-links", "tie-by-zid"),
+        Statement::new("query-unanswerable-final", "none"),
+        Statement::new("zid-derivation", "random"),
+        Statement::new("handshake-stray-message", "fail"),
+        Statement::new("handshake-cookie", "stateless"),
+        Statement::new("key-wire-form", "declared"),
+        Statement::new("held-publish-drop", "held-faces"),
+        Statement::new("write-filter-scope", "session"),
+        Statement::new("querier-matching-includes", "on"),
+        Statement::new("aggregate-filter-match", "intersects"),
+        Statement::new("multicast-declarations", "off"),
+        Statement::new("local-subscriber", "on"),
+        Statement::new("local-queryable", "on"),
+        Statement::new("advanced-source-retention", "off"),
+        Statement::new("advanced-node-clock", "off"),
+        Statement::new("advanced-time-grammar", "off"),
+        Statement::new("scout-group-socket", "off"),
+        Statement::new("scout-wildcard-ask", "on"),
+        Statement::new("scout-rx-verdicts", "off"),
+        Statement::new("scouting-ext-read-past", "off"),
+        Statement::new("tx-fragment-credit", "off"),
+        Statement::new("tx-held-wait", "off"),
+        Statement::new("dial-in-flight", "off"),
+        Statement::new("dial-address-reader", "off"),
+        Statement::new("handshake-sieve", "on"),
+        Statement::new("interest-future", "on"),
+        Statement::new("interest-answer", "on"),
+        Statement::new("lookup-after-loss", "off"),
+        Statement::new("no-redial", "off"),
+        Statement::new("listen-in-background", "on"),
+        Statement::new("accept-pending-close", "on"),
+        Statement::new("concurrent-reads", "on"),
+        Statement::new("query-replies-with-final", "off"),
+        Statement::new("reassembly-router", "off"),
+        Statement::new("multicast-send-hold", "off"),
+        Statement::new("group-tx-coalesce", "off"),
+        Statement::new("govern-multicast", "off"),
+        Statement::new("link-admission", "on"),
+        Statement::new("handshake-regions", "off"),
+        Statement::new("ext-body-rules", "off"),
+        Statement::new("outbound-key-canon", "off"),
+        Statement::new("tls-material-at-link", "on"),
         Statement::new("tls-empty-roots-refused", "off"),
         Statement::new("declare-qos-ext", "stamped"),
         Statement::new("redeclared-key-announce", "once"),
         Statement::new("reply-err-key", "query-key"),
         Statement::new("liveliness-interest-keyexprs", "ask"),
-        Statement::new("declared-key-announce", "at-first-entity"),
-        Statement::new("declared-key-retire", "at-close"),
+        Statement::new("declared-key-announce", "at-declare"),
+        Statement::new("declared-key-retire", "at-undeclare"),
+        Statement::new("retraction-naming", "none"),
+        Statement::new("entity-key-declaration", "zenoh"),
+        Statement::new("close-tells-peers", "off"),
+        Statement::new("initial-final-every-peer-link", "off"),
         Statement::new("link-refusal", "close-with-reason"),
         Statement::new("establishment-failure", "close-with-reason"),
         Statement::new("link-activation", "at-open"),
     ]),
 };
 
-// The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 50 + count_set(&CARRIED));
+/// The value `zenoh`'s own build gives each policy, and the place of this build's default
+/// among the policy's values.
+const OWN_ZENOH: [OwnValue; 88] = [
+    OwnValue::new(
+        "multicast-loopback",
+        "os-default",
+        <MulticastLoopback as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tcp-keepalive",
+        "os-default",
+        <TcpKeepalive as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tx-no-progress-deadline",
+        "off",
+        <TxNoProgressDeadline as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tx-expiry-keeps-session",
+        "off",
+        <TxExpiryKeepsSession as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "declaration-sync-pacing",
+        "off",
+        <DeclarationSyncPacing as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "declaration-sync-final-in-burst",
+        "off",
+        <DeclarationSyncFinalInBurst as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "datagram-fragment-pacing",
+        "off",
+        <DatagramFragmentPacing as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "multicast-link-requires-iface",
+        "off",
+        <MulticastLinkRequiresIface as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "reliable-gap-reconnect",
+        "off",
+        <ReliableGapReconnect as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "entity-link-restriction",
+        "off",
+        <EntityLinkRestriction as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "targeted-query",
+        "off",
+        <TargetedQuery as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "targeted-publication",
+        "off",
+        <TargetedPublication as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "publisher-admission-retry",
+        "off",
+        <PublisherAdmissionRetry as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "multi-route-atomic-tx",
+        "off",
+        <MultiRouteAtomicTx as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "entity-timestamp-opt-in",
+        "off",
+        <EntityTimestampOptIn as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "reply-auto-timestamp",
+        "off",
+        <ReplyAutoTimestamp as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "subscriber-overload",
+        "block",
+        <SubscriberOverload as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new("key-set", "open", <KeySet as PolicyValue>::DEFAULT as usize),
+    OwnValue::new(
+        "sn-resolution",
+        "bits-32",
+        <SnResolution as PolicyValue>::DEFAULT.position(),
+    ),
+    OwnValue::new(
+        "supervision-after-expiry",
+        "latch",
+        <SupervisionAfterExpiry as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "e2e-supervision-notify",
+        "status-only",
+        <E2eSupervisionNotify as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "replay-reply-shape",
+        "frame-per-sample",
+        <ReplayReplyShape as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "replay-serve-holds-sends",
+        "off",
+        <ReplayServeHoldsSends as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "replay-live-before-answer",
+        "deliver",
+        <ReplayLiveBeforeAnswer as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "event-ring-full",
+        "overwrite-oldest",
+        <EventRingFull as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "clock-quality-stamping",
+        "always",
+        <ClockQualityStamping as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "routing-face-drive",
+        "task-per-face",
+        <RoutingFaceDrive as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "routing-table-sharing",
+        "rwlock",
+        <RoutingTableSharing as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "reassembly-pool-overflow",
+        "reject",
+        <ReassemblyPoolOverflow as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "link-tie-order",
+        "zid-number",
+        <LinkTieOrder as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "crossing-links",
+        "tie-by-zid",
+        <CrossingLinks as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "query-unanswerable-final",
+        "none",
+        <QueryUnanswerableFinal as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "zid-derivation",
+        "random",
+        <ZidDerivation as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "handshake-stray-message",
+        "fail",
+        <HandshakeStrayMessage as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "handshake-cookie",
+        "stateless",
+        <HandshakeCookie as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "key-wire-form",
+        "declared",
+        <KeyWireForm as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "held-publish-drop",
+        "held-faces",
+        <HeldPublishDrop as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "write-filter-scope",
+        "session",
+        <WriteFilterScope as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "querier-matching-includes",
+        "on",
+        <QuerierMatchingIncludes as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "aggregate-filter-match",
+        "intersects",
+        <AggregateFilterMatch as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "multicast-declarations",
+        "off",
+        <MulticastDeclarations as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "local-subscriber",
+        "on",
+        <LocalSubscriber as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "local-queryable",
+        "on",
+        <LocalQueryable as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "advanced-source-retention",
+        "off",
+        <AdvancedSourceRetention as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "advanced-node-clock",
+        "off",
+        <AdvancedNodeClock as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "advanced-time-grammar",
+        "off",
+        <AdvancedTimeGrammar as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "scout-group-socket",
+        "off",
+        <ScoutGroupSocket as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "scout-wildcard-ask",
+        "on",
+        <ScoutWildcardAsk as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "scout-rx-verdicts",
+        "off",
+        <ScoutRxVerdicts as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "scouting-ext-read-past",
+        "off",
+        <ScoutingExtReadPast as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tx-fragment-credit",
+        "off",
+        <TxFragmentCredit as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tx-held-wait",
+        "off",
+        <TxHeldWait as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "dial-in-flight",
+        "off",
+        <DialInFlight as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "dial-address-reader",
+        "off",
+        <DialAddressReader as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "handshake-sieve",
+        "on",
+        <HandshakeSieve as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "interest-future",
+        "on",
+        <InterestFuture as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "interest-answer",
+        "on",
+        <InterestAnswer as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "lookup-after-loss",
+        "off",
+        <LookupAfterLoss as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "no-redial",
+        "off",
+        <NoRedial as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "listen-in-background",
+        "on",
+        <ListenInBackground as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "accept-pending-close",
+        "on",
+        <AcceptPendingClose as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "concurrent-reads",
+        "on",
+        <ConcurrentReads as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "query-replies-with-final",
+        "off",
+        <QueryRepliesWithFinal as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "reassembly-router",
+        "off",
+        <ReassemblyRouter as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "multicast-send-hold",
+        "off",
+        <MulticastSendHold as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "group-tx-coalesce",
+        "on",
+        <GroupTxCoalesce as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "govern-multicast",
+        "off",
+        <GovernMulticast as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "link-admission",
+        "on",
+        <LinkAdmission as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "handshake-regions",
+        "off",
+        <HandshakeRegions as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "ext-body-rules",
+        "off",
+        <ExtBodyRules as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "outbound-key-canon",
+        "off",
+        <OutboundKeyCanon as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tls-material-at-link",
+        "on",
+        <TlsMaterialAtLink as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tls-empty-roots-refused",
+        "off",
+        <TlsEmptyRootsRefused as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "declare-qos-ext",
+        "stamped",
+        <DeclareQosExt as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "held-replies-at-deadline",
+        "deliver",
+        <HeldRepliesAtDeadline as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "redeclared-key-announce",
+        "once",
+        <RedeclaredKeyAnnounce as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "reply-err-key",
+        "query-key",
+        <ReplyErrKey as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "liveliness-interest-keyexprs",
+        "ask",
+        <LivelinessInterestKeyexprs as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "declared-key-announce",
+        "at-declare",
+        <DeclaredKeyAnnounce as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "declared-key-retire",
+        "at-undeclare",
+        <DeclaredKeyRetire as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "retraction-naming",
+        "none",
+        <RetractionNaming as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "entity-key-declaration",
+        "zenoh",
+        <EntityKeyDeclaration as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "close-tells-peers",
+        "off",
+        <CloseTellsPeers as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "initial-final-every-peer-link",
+        "off",
+        <InitialFinalEveryPeerLink as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "link-refusal",
+        "close-with-reason",
+        <LinkRefusal as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "establishment-failure",
+        "close-with-reason",
+        <EstablishmentFailure as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "link-activation",
+        "at-open",
+        <LinkActivation as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "lease-expiry",
+        "after-last-receipt",
+        <LeaseExpiry as PolicyValue>::DEFAULT as usize,
+    ),
+];
 
-/// Every profile the declaration states, which a document names by its id (`zext/profile`).
-pub static PROFILES: [Profile; 3] = [PROFILE_STANDARD, PROFILE_FIXED_KEYS, PROFILE_EXTENDED];
+/// The profile `zenoh`: every policy a document may state at `zenoh`'s own value, so a
+/// session opened under it behaves as `zenoh` whatever the build's defaults are.
+const PROFILE_OF_ZENOH: Profile = Profile {
+    id: "zenoh",
+    statements: PolicySet::declared(&[
+        Statement::new("multicast-loopback", "os-default"),
+        Statement::new("tcp-keepalive", "os-default"),
+        Statement::new("tx-no-progress-deadline", "off"),
+        Statement::new("tx-expiry-keeps-session", "off"),
+        Statement::new("declaration-sync-pacing", "off"),
+        Statement::new("declaration-sync-final-in-burst", "off"),
+        Statement::new("datagram-fragment-pacing", "off"),
+        Statement::new("multicast-link-requires-iface", "off"),
+        Statement::new("reliable-gap-reconnect", "off"),
+        Statement::new("entity-link-restriction", "off"),
+        Statement::new("targeted-query", "off"),
+        Statement::new("targeted-publication", "off"),
+        Statement::new("publisher-admission-retry", "off"),
+        Statement::new("multi-route-atomic-tx", "off"),
+        Statement::new("entity-timestamp-opt-in", "off"),
+        Statement::new("reply-auto-timestamp", "off"),
+        Statement::new("subscriber-overload", "block"),
+        Statement::new("key-set", "open"),
+        Statement::new("sn-resolution", "bits-32"),
+        Statement::new("supervision-after-expiry", "latch"),
+        Statement::new("e2e-supervision-notify", "status-only"),
+        Statement::new("replay-reply-shape", "frame-per-sample"),
+        Statement::new("replay-serve-holds-sends", "off"),
+        Statement::new("replay-live-before-answer", "deliver"),
+        Statement::new("event-ring-full", "overwrite-oldest"),
+        Statement::new("clock-quality-stamping", "always"),
+        Statement::new("routing-face-drive", "task-per-face"),
+        Statement::new("routing-table-sharing", "rwlock"),
+        Statement::new("reassembly-pool-overflow", "reject"),
+        Statement::new("link-tie-order", "zid-number"),
+        Statement::new("crossing-links", "tie-by-zid"),
+        Statement::new("query-unanswerable-final", "none"),
+        Statement::new("zid-derivation", "random"),
+        Statement::new("handshake-stray-message", "fail"),
+        Statement::new("handshake-cookie", "stateless"),
+        Statement::new("key-wire-form", "declared"),
+        Statement::new("held-publish-drop", "held-faces"),
+        Statement::new("write-filter-scope", "session"),
+        Statement::new("querier-matching-includes", "on"),
+        Statement::new("aggregate-filter-match", "intersects"),
+        Statement::new("multicast-declarations", "off"),
+        Statement::new("local-subscriber", "on"),
+        Statement::new("local-queryable", "on"),
+        Statement::new("advanced-source-retention", "off"),
+        Statement::new("advanced-node-clock", "off"),
+        Statement::new("advanced-time-grammar", "off"),
+        Statement::new("scout-group-socket", "off"),
+        Statement::new("scout-wildcard-ask", "on"),
+        Statement::new("scout-rx-verdicts", "off"),
+        Statement::new("scouting-ext-read-past", "off"),
+        Statement::new("tx-fragment-credit", "off"),
+        Statement::new("tx-held-wait", "off"),
+        Statement::new("dial-in-flight", "off"),
+        Statement::new("dial-address-reader", "off"),
+        Statement::new("handshake-sieve", "on"),
+        Statement::new("interest-future", "on"),
+        Statement::new("interest-answer", "on"),
+        Statement::new("lookup-after-loss", "off"),
+        Statement::new("no-redial", "off"),
+        Statement::new("listen-in-background", "on"),
+        Statement::new("accept-pending-close", "on"),
+        Statement::new("concurrent-reads", "on"),
+        Statement::new("query-replies-with-final", "off"),
+        Statement::new("reassembly-router", "off"),
+        Statement::new("multicast-send-hold", "off"),
+        Statement::new("group-tx-coalesce", "on"),
+        Statement::new("govern-multicast", "off"),
+        Statement::new("link-admission", "on"),
+        Statement::new("handshake-regions", "off"),
+        Statement::new("ext-body-rules", "off"),
+        Statement::new("outbound-key-canon", "off"),
+        Statement::new("tls-material-at-link", "on"),
+        Statement::new("tls-empty-roots-refused", "off"),
+        Statement::new("declare-qos-ext", "stamped"),
+        Statement::new("redeclared-key-announce", "once"),
+        Statement::new("reply-err-key", "query-key"),
+        Statement::new("liveliness-interest-keyexprs", "ask"),
+        Statement::new("declared-key-announce", "at-declare"),
+        Statement::new("declared-key-retire", "at-undeclare"),
+        Statement::new("retraction-naming", "none"),
+        Statement::new("entity-key-declaration", "zenoh"),
+        Statement::new("close-tells-peers", "off"),
+        Statement::new("initial-final-every-peer-link", "off"),
+        Statement::new("link-refusal", "close-with-reason"),
+        Statement::new("establishment-failure", "close-with-reason"),
+        Statement::new("link-activation", "at-open"),
+    ]),
+};
+
+/// The profile of each original, and why the build leaves it out where it does: the first
+/// policy whose value in that original's own build this build cannot give a session.
+pub const ORIGINAL_PROFILES: [OriginalProfile; 3] = [
+    OriginalProfile {
+        original: Original::ZenohPico,
+        profile: PROFILE_OF_ZENOH_PICO,
+        departure: departure(&OWN_ZENOH_PICO),
+    },
+    OriginalProfile {
+        original: Original::ZenohC,
+        profile: PROFILE_OF_ZENOH_C,
+        departure: departure(&OWN_ZENOH_C),
+    },
+    OriginalProfile {
+        original: Original::Zenoh,
+        profile: PROFILE_OF_ZENOH,
+        departure: departure(&OWN_ZENOH),
+    },
+];
+
+/// How many profiles the build holds: those the declaration states, the profile of each
+/// original the build holds, and those the build declares.
+pub const PROFILE_COUNT: usize =
+    DECLARED_PROFILES.len() + held_count(&ORIGINAL_PROFILES) + BUILD_PROFILES.len();
+
+/// Every profile the build holds, which a document names by its id (`zext/profile`):
+/// those the declaration states, the profile of each original the build holds
+/// ([`ORIGINAL_PROFILES`]), and those the build declares (`crate::profile_table`).
+pub static PROFILES: [Profile; PROFILE_COUNT] =
+    joined(&DECLARED_PROFILES, &ORIGINAL_PROFILES, &BUILD_PROFILES);

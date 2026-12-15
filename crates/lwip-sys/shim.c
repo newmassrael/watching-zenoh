@@ -99,6 +99,22 @@ unsigned int wz_lwip_tcp_remote_ip(const struct tcp_pcb *pcb) {
 unsigned short wz_lwip_tcp_remote_port(const struct tcp_pcb *pcb) {
     return (unsigned short)pcb->remote_port;
 }
+
+/* Whether lwIP probes `pcb`'s connection while it idles (SOF_KEEPALIVE), the socket option a
+ * BSD stack calls SO_KEEPALIVE, set and read. The option is a bit of the pcb's `so_options`, which
+ * `ip_set_option` and `ip_reset_option` are macros over; a listening pcb hands it to each
+ * connection it accepts (tcp_in.c: `npcb->so_options = pcb->so_options & SOF_INHERITED;`). */
+void wz_lwip_tcp_set_keepalive(struct tcp_pcb *pcb, int on) {
+    if (on) {
+        ip_set_option(pcb, SOF_KEEPALIVE);
+    } else {
+        ip_reset_option(pcb, SOF_KEEPALIVE);
+    }
+}
+
+int wz_lwip_tcp_keepalive(const struct tcp_pcb *pcb) {
+    return ip_get_option(pcb, SOF_KEEPALIVE) != 0;
+}
 #endif
 
 #include "lwip/sys.h"

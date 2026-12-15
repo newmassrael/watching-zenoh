@@ -211,6 +211,27 @@ fn a_record_at_the_level_reaches_the_sink_and_one_below_is_not_formatted() {
     assert_eq!(kept.of(TARGET).len(), 2, "nor handed to the sink let go of");
 }
 
+/// A record the state machines' runtime writes under its own name reaches the sink under
+/// "machine", the word of what it is about, and no record names the runtime. Turned red by a
+/// record handed on under the target it was written with.
+#[test]
+fn the_state_machines_records_reach_the_sink_under_machine() {
+    let _alone = alone();
+    let kept = Kept::leaked();
+    set(kept);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+    wz_session_core::diag_warn!(target: "sce", "a step refused {}", 4);
+    wz_session_core::diag::flush();
+    assert!(kept.of("sce").is_empty(), "no record names the runtime");
+    assert!(
+        kept.messages("machine")
+            .contains(&(ZEXT_LOG_LEVEL_WARN, "a step refused 4".to_owned())),
+        "{:?}",
+        kept.records.lock().unwrap_or_else(PoisonError::into_inner)
+    );
+    unset();
+}
+
 /// A sink replaced is dropped once and handed nothing after; the records go to the one that
 /// replaced it, and the doors called from inside its `write` are refused, the sink and the level
 /// left as they were. Turned red by a replaced sink still written to, a drop run on the wrong

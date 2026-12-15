@@ -356,6 +356,16 @@ pub mod process_limits;
 // the reader of a JSON5 tree needs `alloc`. Documented from inside.
 pub mod policy_document;
 
+// The profiles a build holds beside those the declaration states (an original's, and those the
+// build declares from a file outside the tree) and the checks the build makes of them when it is
+// compiled. Unconditional, no_std and no_alloc, like `policy`. Documented from inside.
+pub mod profile_table;
+
+// The reader of the file of profiles a build declares, which the build script runs; compiled into
+// the crate for its tests alone.
+#[cfg(test)]
+mod profile_rows;
+
 // The `zext/limits` members every door that reads a document is held to, and what each kind of
 // creator resolves each one to: support for the tests of the doors, which live in other crates.
 // Needs `alloc`. Documented from inside.

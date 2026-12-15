@@ -81,15 +81,45 @@ pub(crate) fn session_mode(handle: &PicoSessionHandle) -> WhatAmI {
 pub(crate) struct PicoSession<'a> {
     pub(crate) engine: &'a EngineHold,
     pub(crate) mode: WhatAmI,
+    /// The session's `entity-key-declaration`, which an entity declared through it declares its
+    /// key by: kept in the builds whose composites declare a token or a queryable through it.
+    #[cfg(any(
+        all(
+            feature = "liveliness",
+            any(
+                feature = "advanced",
+                all(test, feature = "peer", feature = "link-tcp")
+            )
+        ),
+        all(
+            feature = "queryable",
+            any(feature = "advanced", feature = "admin-space")
+        )
+    ))]
+    pub(crate) entity_keys: crate::session_ext::EntityKeys,
 }
 
 impl<'a> PicoSession<'a> {
-    /// The session behind a borrowed handle: its drive's engine and its role, where the handle
-    /// keeps them.
+    /// The session behind a borrowed handle: its drive's engine, its role and the rule its
+    /// entities declare their keys by, where the handle keeps them.
     pub(crate) fn of(handle: &'a PicoSessionHandle) -> Self {
         Self {
             engine: crate::session::engine_held(handle),
             mode: handle.ext.mode,
+            #[cfg(any(
+                all(
+                    feature = "liveliness",
+                    any(
+                        feature = "advanced",
+                        all(test, feature = "peer", feature = "link-tcp")
+                    )
+                ),
+                all(
+                    feature = "queryable",
+                    any(feature = "advanced", feature = "admin-space")
+                )
+            ))]
+            entity_keys: handle.ext.entity_keys(),
         }
     }
 }

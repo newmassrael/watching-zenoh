@@ -6,7 +6,7 @@ SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 # pico C ABI library for Windows
 
 This package holds `<!-- library: dll -->`, a library that exports zenoh-pico's C API (`z_*`, `zp_*`)
-with a session engine of its own behind it, and extension functions of its own (`zext_*`). A program
+with an implementation of its own behind it, and extension functions of its own (`zext_*`). A program
 written for zenoh-pico compiles against the headers of this package and links this library in
 place of zenoh-pico's.
 
@@ -32,7 +32,7 @@ This package is the single-threaded arm (`host-peer-ext-admin-st`): its `config.
 | `include/zext/` | the headers `zext.h` includes, one per domain of those functions |
 | `include/zext_spi.h` | the interface between the library and an extension library, which `zext.h` does not include |
 | `examples/` | C programs that use the library, each a complete exchange that checks itself: those whose capabilities this build has (`RELEASE-NOTES.md` names the others) |
-| `config/` | a message catalog sample and the schemas of the catalog and of the run-time configuration |
+| <!-- config: files --> |
 | `build-statement.json` | what this build is: every capability with whether it is in, every limit and policy value |
 | `RELEASE-NOTES.md` | what this release carries, and the facts of this build |
 | <!-- licence: files --> | the licence of the library |

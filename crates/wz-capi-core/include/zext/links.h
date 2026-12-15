@@ -71,7 +71,7 @@ typedef uint8_t zext_group_loopback_t;
 
 /* Which end opened a link (zext_link_facts_t). */
 typedef uint8_t zext_link_role_t;
-#define ZEXT_LINK_ROLE_UNSTATED ((zext_link_role_t)0) /* the engine cannot say */
+#define ZEXT_LINK_ROLE_UNSTATED ((zext_link_role_t)0) /* unknown here */
 #define ZEXT_LINK_ROLE_DIALLED ((zext_link_role_t)1)  /* this session dialled
                                                          it */
 #define ZEXT_LINK_ROLE_ACCEPTED ((zext_link_role_t)2) /* the peer dialled it, on
@@ -86,16 +86,16 @@ typedef uint8_t zext_link_role_t;
 #define ZEXT_LINK_LOST_FRAMES_UNREAD UINT64_MAX
 /* messages_lost_this_life of a link whose count the session could not read. */
 #define ZEXT_LINK_LOST_MESSAGES_UNREAD UINT64_MAX
-/* links_lost of a session whose count the engine does not keep. */
+/* links_lost of a session whose count the library does not keep. */
 #define ZEXT_LINKS_LOST_UNREAD UINT64_MAX
 /* Since revision @abi-revision(dispatch-capacity): dispatch_lost of a link
- * whose path runs no dispatch task, and of a session whose engine runs none. */
+ * whose path runs no dispatch task, and of a session that runs none. */
 #define ZEXT_DISPATCH_LOST_UNREAD UINT64_MAX
 
 /* ================================================ the links an entity may use
  *
  * A set of the session's links, one bit per slot: bit n names slot n. The
- * engine numbers the links: the link the session dialled is slot 0, the port
+ * library numbers the links: the link the session dialled is slot 0, the port
  * in row n of the list the session listens on is slot n + 1 (the links that
  * port takes share it), and the multicast group in row k of the list of
  * groups the session joins is slot 32 + k. A link no slot names (a port past
@@ -125,8 +125,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_link_set_from_slots(zext_link_set_t *out,
  * call is its upstream twin's. The session's entity-link-restriction policy,
  * as its open resolved it, decides whether a set is allowed: ZEXT_ERR_NULL
  * for a NULL session; ZEXT_ERR_POLICY_OFF while entity-link-restriction is
- * off; ZEXT_ERR_UNSUPPORTED when the session's engine cannot limit a call to
- * some of its links. What the call moves in is consumed on every path, as the
+ * off; ZEXT_ERR_UNSUPPORTED when the library cannot limit a call to some of
+ * the session's links. What the call moves in is consumed on every path, as the
  * upstream call consumes it, and a refused declaration leaves its owned
  * object NULL; each refusal declares and sends nothing. A publisher's set is
  * kept by the session with the publisher, and every put and delete of it
@@ -188,7 +188,7 @@ typedef struct zext_matching_links_t {
 /* z_publisher_get_matching_status and z_querier_get_matching_status link by
  * link. Z_OK; ZEXT_ERR_NULL for a NULL entity or out; Z_EINVAL for a
  * struct_size short of the struct; ZEXT_ERR_SESSION_CLOSED once the entity's
- * session is closed; ZEXT_ERR_UNSUPPORTED for an engine that answers no
+ * session is closed; ZEXT_ERR_UNSUPPORTED for a library that answers no
  * link apart. A refusal writes nothing.
  * Requires: matching-links, Z_FEATURE_QUERY. Stable. */
 #if defined(ZEXT_FEATURE_MATCHING_LINKS) && ZEXT_FEATURE_MATCHING_LINKS == 1 && \
@@ -221,7 +221,7 @@ typedef struct zext_entity_links_t {
 /* One function per kind; a liveliness subscriber is read by the subscriber's.
  * Z_OK; ZEXT_ERR_NULL for a NULL entity or out; Z_EINVAL for a struct_size short
  * of the struct; ZEXT_ERR_SESSION_CLOSED once the entity's session is closed;
- * ZEXT_ERR_UNSUPPORTED for an engine that keeps no set. A refusal writes
+ * ZEXT_ERR_UNSUPPORTED for a library that keeps no set. A refusal writes
  * nothing.
  * Requires: link-set-reads, Z_FEATURE_QUERY, Z_FEATURE_QUERYABLE,
  * Z_FEATURE_LIVELINESS. Stable. */
@@ -325,7 +325,7 @@ zext_config_set_entity_links(z_loaned_config_t *config,
  * for two rows naming one node. A refused call leaves the config as it was.
  * z_open refuses with ZEXT_ERR_CONFIG_INVALID_VALUE a config with rows whose
  * session resolves entity-link-restriction off, and rows that give a node a
- * slot the session numbers a link of its own by. The cooperative engine's.
+ * slot the session numbers a link of its own by.
  * Since revision @abi-revision(peer-slots).
  * Requires: peer-slots. Experimental. */
 typedef struct zext_peer_slot_row_t {
@@ -488,9 +488,8 @@ zext_link_settings_default(zext_link_settings_t *settings);
  * group_keep_alive for a link, and the program's transport stated for a link of
  * a config handed none; a link a statement moves to the system's sockets or to
  * the program's transport is judged as the same locator over that stack is.
- * ZEXT_ERR_UNSUPPORTED from z_open on the tokio engine for any statement. The
- * cooperative engine opens a session whose links ride both stacks over both,
- * each link on the stack it states.
+ * A session whose links ride both stacks is opened over both, each link on
+ * the stack it states.
  * Requires: link-settings. Experimental. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_config_set_link_settings(z_loaned_config_t *config, const char *locator,
@@ -692,8 +691,8 @@ zext_config_group(z_loaned_config_t *config, const char *id,
  * clone of the message keeps it. Z_OK; ZEXT_ERR_NOT_FOUND for a message of the
  * session's own, one the program made, one recovered from a cache, and one
  * whose link named no node (a multicast group's), out left as it was;
- * ZEXT_ERR_UNSUPPORTED where the engine names no link's peer (the tokio
- * engine); ZEXT_ERR_NULL for a NULL message or out.
+ * ZEXT_ERR_UNSUPPORTED from a library that names no link's peer;
+ * ZEXT_ERR_NULL for a NULL message or out.
  * Requires: link-peer (a query's: Z_FEATURE_QUERYABLE too, a reply's:
  * Z_FEATURE_QUERY too). Stable. */
 #if defined(ZEXT_FEATURE_LINK_PEER) && ZEXT_FEATURE_LINK_PEER == 1
@@ -734,7 +733,7 @@ zext_query_get_request_id(const z_loaned_query_t *query, uint32_t *out);
  * (zext_declare_link_events_listener) is handed a link event of its own,
  * zext_loaned_link_event_with_cause_t: pico's event, and why its link left
  * beside it, the cause the session was told (zext_link_cause_t), as the
- * program's transport stated it (zext_transport_failed) or as the engine read
+ * program's transport stated it (zext_transport_failed) or as the library read
  * it from its socket's failure. A PUT, and a link whose session was told no
  * cause, carry ZEXT_LINK_CAUSE_UNSTATED.
  *
@@ -898,7 +897,7 @@ typedef struct zext_session_links_t {
   uint64_t dispatch_lost; /* since revision @abi-revision(dispatch-capacity):
                              the samples the dispatch lanes of the session's
                              paths lost since the open, summed, saturating;
-                             ZEXT_DISPATCH_LOST_UNREAD where the engine runs
+                             ZEXT_DISPATCH_LOST_UNREAD where the session runs
                              no dispatch task */
 } zext_session_links_t;
 

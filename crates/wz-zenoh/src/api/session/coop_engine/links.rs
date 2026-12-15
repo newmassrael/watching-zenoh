@@ -250,7 +250,8 @@ fn host_made(plan: &OpenPlan, clock: &super::SessionClock) -> ZResult<HostLinks>
         let timeout_ms = plan.accept.timeout_ms;
         let made = if at_link {
             SecureChannel::from_config_at_link(
-                TcpDial::of_layer(plan.link_socket_buffers.tls()),
+                TcpDial::of_layer(plan.link_socket_buffers.tls())
+                    .keeping_alive(plan.session_policy.tcp_keepalive()),
                 &material.tls,
                 timeout_ms,
                 clock,
@@ -258,7 +259,8 @@ fn host_made(plan: &OpenPlan, clock: &super::SessionClock) -> ZResult<HostLinks>
             )
         } else {
             SecureChannel::from_config(
-                TcpDial::of_layer(plan.link_socket_buffers.tls()),
+                TcpDial::of_layer(plan.link_socket_buffers.tls())
+                    .keeping_alive(plan.session_policy.tcp_keepalive()),
                 &material.tls,
                 timeout_ms,
                 clock,
@@ -304,9 +306,13 @@ fn host_made(plan: &OpenPlan, clock: &super::SessionClock) -> ZResult<HostLinks>
     .counted_by::<wz_capi_coop::LinkCount, Unixsock>(links)
     .waited_by_owner();
     #[cfg(feature = "transport_ws")]
-    let links: Net = HostWs::<()>::new((), HostWsOpen, handshakes(plan)?)
-        .counted_by::<wz_capi_coop::LinkCount, Families>(links)
-        .waited_by_owner();
+    let links: Net = HostWs::<()>::new(
+        (),
+        HostWsOpen::DEFAULT.keeping_alive(plan.session_policy.tcp_keepalive()),
+        handshakes(plan)?,
+    )
+    .counted_by::<wz_capi_coop::LinkCount, Families>(links)
+    .waited_by_owner();
     #[cfg(feature = "transport_serial")]
     let links: Tty = wz_capi_coop::host_serial::with_serial(links).waited_by_owner();
     #[cfg(all(

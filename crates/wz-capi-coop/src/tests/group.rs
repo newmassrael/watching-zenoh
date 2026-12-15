@@ -7701,13 +7701,13 @@ mod link_slots {
     }
 }
 
-/// A member let go of for a jump of its reliable channel (`reliable-gap-reconnect`) took with it
-/// the declarations this session retracted at its departure, and zenoh-pico asks nothing of a
-/// member that arrives: on its return the session asks the group again what its write filters
-/// asked at their declaration, and nothing more often. The member is a peer of the test's hand,
-/// its beacon and its numbered frames handed to the session as the group's stack hands them in;
-/// what the session asks is read off what its stack wrote on the group.
-mod gap_return {
+/// A member of a group whose reliable channel jumps is kept under every mode of
+/// `reliable-gap-reconnect`, which reopens a unicast link and finds none on a group: its frames
+/// from the jump on reach the session, and nothing it declared is retracted or asked again. The
+/// member is a peer of the test's hand, its beacon and its numbered frames handed to the session
+/// as the group's stack hands them in; what the session asks is read off what its stack wrote on
+/// the group.
+mod member_gap {
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -7729,13 +7729,13 @@ mod gap_return {
     /// The member the test's hand plays.
     const MEMBER: u8 = 9;
 
-    /// The policies of the build's defaults with every jump of a reliable channel letting its
-    /// member go, and the write filters' asks at `scope`. The test build keeps every value of a
-    /// policy in its domain (`policy-selection` among the crate's dev-dependencies).
-    fn under(scope: WriteFilterScope) -> SessionPolicy {
+    /// The policies of the build's defaults with `reliable-gap-reconnect` at `gap` and the write
+    /// filters' asks at `scope`. The test build keeps every value of a policy in its domain
+    /// (`policy-selection` among the crate's dev-dependencies).
+    fn under(gap: ReliableGapReconnect, scope: WriteFilterScope) -> SessionPolicy {
         let mut policy = SessionPolicy::defaults();
         policy
-            .select_reliable_gap_reconnect(ReliableGapReconnect::Always)
+            .select_reliable_gap_reconnect(gap)
             .expect("the test build keeps every value of reliable-gap-reconnect in its domain");
         policy
             .select_write_filter_scope(scope)
@@ -7794,60 +7794,86 @@ mod gap_return {
         });
     }
 
-    /// The member's reliable channel jumps from 0 to 5, which lets it go.
-    fn jump(network: &Network, session: &Engine) {
-        hand_in(network, 1, MEMBER, &numbered(5));
-        eventually("the member to be let go for the gap", || {
-            session.group_member_zids().is_empty()
-        });
-    }
-
-    /// The member beacons again, which makes it a member again.
-    fn come_back(network: &Network, session: &Engine) {
-        hand_in(network, 1, MEMBER, &beacon(MEMBER));
-        eventually("the member to be known again", || {
-            session.group_member_zids().len() == 1
-        });
-    }
-
     /// Long enough for a read that owed an ask to have made it.
     fn settle() {
         std::thread::sleep(Duration::from_millis(300));
     }
 
-    /// The return of a member let go of for a gap asks the group again for its members'
-    /// subscribers on the filter's key, once; its first arrival asked nothing again. CONTROL: the
-    /// filter's Interest at its declaration. Turned red by a return that owes nothing
-    /// (`RowCells::note_members`), a renewed ask that leaves the filters out
-    /// (`Groups::ask_filters_of` not called where `GroupFace::renew_asks` answers `true`), or
-    /// a mark of the return left standing, which asks at every read.
+    /// A member whose reliable channel jumps, before anything ended its declarations, is kept
+    /// under every mode of `reliable-gap-reconnect`: the frame that jumped and the one after it
+    /// reach the session's subscriber with no JOIN awaited. The policy reopens a unicast link, and
+    /// a group has none to reopen. Turned red by a group walk that lets the member go for the jump.
     #[test]
-    fn a_member_let_go_for_a_gap_is_asked_again_on_its_return_what_the_filters_asked() {
+    fn a_member_whose_reliable_channel_jumps_is_kept_and_heard_on() {
+        for mode in [
+            ReliableGapReconnect::Off,
+            ReliableGapReconnect::UntilDeclarationsSynced,
+            ReliableGapReconnect::UntilDeclarationsSyncedWhenBegun,
+            ReliableGapReconnect::Always,
+        ] {
+            let mut policy = SessionPolicy::defaults();
+            policy
+                .select_reliable_gap_reconnect(mode)
+                .expect("the test build keeps every value of reliable-gap-reconnect in its domain");
+            let network = Arc::new(Network::default());
+            let session = open_member_under(&network, 1, member_config(1, GROUP), policy)
+                .expect("the member joins");
+            SessionDrive::start_read_task(&*session).expect("the read task starts");
+            let heard = subscribe(&session, "demo/gap/**");
+            arrive(&network, &session);
+            eventually(
+                &format!("{mode:?}: CONTROL: the put before the jump"),
+                || heard.lock().unwrap().len() == 1,
+            );
+            hand_in(&network, 1, MEMBER, &numbered(5));
+            hand_in(&network, 1, MEMBER, &numbered(6));
+            eventually(&format!("{mode:?}: the puts from the jump on"), || {
+                heard.lock().unwrap().len() >= 3
+            });
+            settle();
+            assert_eq!(heard.lock().unwrap().len(), 3, "{mode:?}");
+            assert_eq!(
+                session.group_member_zids().len(),
+                1,
+                "{mode:?}: the member is kept"
+            );
+            SessionDrive::close(&*session);
+        }
+    }
+
+    /// A member whose reliable channel jumps under `always`, and that beacons on, is asked nothing
+    /// again: it was kept, so nothing it declared was retracted. CONTROL: the filter's Interest at
+    /// its declaration. Turned red by a jump that lets the member go, whose next beacon asks the
+    /// group again.
+    #[test]
+    fn a_member_whose_reliable_channel_jumps_is_asked_nothing_again() {
         let network = Arc::new(Network::default());
-        let session = open_filtering(&network, under(WriteFilterScope::Session));
+        let session = open_filtering(
+            &network,
+            under(ReliableGapReconnect::Always, WriteFilterScope::Session),
+        );
         eventually("CONTROL: the filter's Interest at its declaration", || {
             asked(&network) == 1
         });
         arrive(&network, &session);
+        hand_in(&network, 1, MEMBER, &numbered(5));
+        hand_in(&network, 1, MEMBER, &beacon(MEMBER));
         settle();
-        assert_eq!(asked(&network), 1, "a first arrival asks nothing again");
-        jump(&network, &session);
-        come_back(&network, &session);
-        eventually("the filter's Interest again on the member's return", || {
-            asked(&network) == 2
-        });
-        settle();
-        assert_eq!(asked(&network), 2, "asked again once");
+        assert_eq!(session.group_member_zids().len(), 1, "the member is kept");
+        assert_eq!(asked(&network), 1, "nothing is asked again");
         SessionDrive::close(&*session);
     }
 
     /// A member that left by its close returns as any first member does, and declares what it
-    /// holds to the session as to every new peer: nothing is asked again. Turned red by a
-    /// departure of another reason than a gap kept as one (`RowCells::note_members`).
+    /// holds to the session as to every new peer: nothing is asked again. Turned red by an
+    /// arrival that asks the group again.
     #[test]
     fn a_member_that_closed_and_returns_is_asked_nothing_again() {
         let network = Arc::new(Network::default());
-        let session = open_filtering(&network, under(WriteFilterScope::Session));
+        let session = open_filtering(
+            &network,
+            under(ReliableGapReconnect::Off, WriteFilterScope::Session),
+        );
         eventually("CONTROL: the filter's Interest at its declaration", || {
             asked(&network) == 1
         });
@@ -7858,64 +7884,12 @@ mod gap_return {
         eventually("the member to leave", || {
             session.group_member_zids().is_empty()
         });
-        come_back(&network, &session);
+        hand_in(&network, 1, MEMBER, &beacon(MEMBER));
+        eventually("the member to be known again", || {
+            session.group_member_zids().len() == 1
+        });
         settle();
         assert_eq!(asked(&network), 1, "a member that closed is asked nothing");
-        SessionDrive::close(&*session);
-    }
-
-    /// Under `write-filter-scope = off` a filter asks no group at its declaration, and so none on
-    /// a gap-lost member's return either. Turned red by `Groups::ask_filters_of` asking under
-    /// `off`.
-    #[test]
-    fn under_filters_that_ask_nothing_a_return_asks_nothing() {
-        let network = Arc::new(Network::default());
-        let session = open_filtering(&network, under(WriteFilterScope::Off));
-        arrive(&network, &session);
-        jump(&network, &session);
-        come_back(&network, &session);
-        settle();
-        assert_eq!(asked(&network), 0, "nothing asked under off");
-        SessionDrive::close(&*session);
-    }
-
-    /// A member let go of for a gap is heard again from its return: its puts from the sequence
-    /// number its JOIN states reach the session's subscriber, as its put before the jump did, and
-    /// neither the frame that jumped nor what it sent before its JOIN does. This is what a group
-    /// under `always` delivers of a member whose frames jump, so a member silent for a while after
-    /// a jump is the policy's wait for that JOIN and not a member lost for good. Turned red by a
-    /// return whose row still refuses the member's frames, or by a walk that hands on a frame of a
-    /// member it let go (`let_go_of_member` in `wz_session_core::multicast_rx`).
-    #[test]
-    fn a_member_let_go_for_a_gap_is_heard_again_from_its_return() {
-        let network = Arc::new(Network::default());
-        let session = open_member_under(
-            &network,
-            1,
-            member_config(1, GROUP),
-            under(WriteFilterScope::Off),
-        )
-        .expect("the member joins");
-        SessionDrive::start_read_task(&*session).expect("the read task starts");
-        let heard = subscribe(&session, "demo/gap/**");
-        arrive(&network, &session);
-        eventually("CONTROL: the member's put before the jump", || {
-            heard.lock().unwrap().len() == 1
-        });
-        jump(&network, &session);
-        hand_in(&network, 1, MEMBER, &numbered(6));
-        come_back(&network, &session);
-        hand_in(&network, 1, MEMBER, &numbered(0));
-        hand_in(&network, 1, MEMBER, &numbered(1));
-        eventually("the member's puts from its return", || {
-            heard.lock().unwrap().len() >= 3
-        });
-        settle();
-        assert_eq!(
-            heard.lock().unwrap().len(),
-            3,
-            "nothing the member sent between the jump and its JOIN"
-        );
         SessionDrive::close(&*session);
     }
 }

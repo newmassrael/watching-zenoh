@@ -912,7 +912,7 @@ z_result_t wz_capi_c_session_max_message_bytes(const z_loaned_session_t *session
  *
  * THE NAMING RULE. Each name here is what zenoh-c's own convention
  * for its zenoh-ext surface (the ze_advanced_* family) produces for
- * the Rust item, with ze_ spelt wz_capi_c_ (and ZE_ as WZ_CAPI_C_):
+ * the zenoh API's item, with ze_ spelt wz_capi_c_ (and ZE_ as WZ_CAPI_C_):
  *
  *   type T         ze_{owned,loaned,moved}_<t>_t, ze_<t>_loan,
  *                  ze_<t>_drop, a clone as z_<t>_clone is named,
@@ -1681,8 +1681,8 @@ typedef struct wz_capi_c_advanced_publisher_ext_t {
  * whose struct_size is short of the struct, or a gate asked of options
  * whose cache is not enabled; WZ_CAPI_C_E_UNSUPPORTED for a longer `ext`
  * with a member this build lacks, a reserved byte set, a gate asked of a
- * build without `link-history-gate`, or a gate the session's engine does
- * not keep; Z_EUNAVAILABLE for a gate past the session's table of gated
+ * build without `link-history-gate`, or a gate the library does not
+ * keep; Z_EUNAVAILABLE for a gate past the session's table of gated
  * publishers. A refused declaration leaves
  * `publisher` in its gravestone state. */
 z_result_t wz_capi_c_declare_advanced_publisher_ext(

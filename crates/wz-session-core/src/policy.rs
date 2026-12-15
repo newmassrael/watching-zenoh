@@ -177,13 +177,14 @@ impl LivelinessInterestKeyexprs {
     }
 }
 
-/// The value of a bool policy: `on` or `off` as the build states it, or `off`, which is
-/// upstream's behaviour for every bool policy, when it states none. `None` is a word that is
-/// neither, which the generated module refuses to build with.
+/// The value of a bool policy: `on` or `off` as the build states it, or `unstated` when it
+/// states none: the policy's declared default, zenoh-pico's own, except where the build lacks the
+/// capability whose code the policy turns on and the policy folds to `off`. `None` is a word
+/// that is neither, which the generated module refuses to build with.
 #[doc(hidden)]
-pub const fn policy_bool(stated: Option<&str>) -> Option<bool> {
+pub const fn policy_bool(stated: Option<&str>, unstated: bool) -> Option<bool> {
     match stated {
-        None => Some(false),
+        None => Some(unstated),
         Some(text) => on_or_off(text),
     }
 }
@@ -306,16 +307,17 @@ mod tests {
     const VALUES: [u8; 3] = [10, 11, 12];
 
     #[test]
-    fn a_build_that_states_nothing_is_upstreams_behaviour() {
-        assert_eq!(policy_bool(None), Some(false));
+    fn a_build_that_states_nothing_is_the_declared_default() {
+        assert_eq!(policy_bool(None, false), Some(false));
+        assert_eq!(policy_bool(None, true), Some(true));
         assert_eq!(policy_choice(None, &CHOICES, &VALUES, 10), Some(10));
         assert_eq!(policy_choice(None, &CHOICES, &VALUES, 12), Some(12));
     }
 
     #[test]
     fn a_stated_value_is_read_as_the_value_it_names() {
-        assert_eq!(policy_bool(Some("on")), Some(true));
-        assert_eq!(policy_bool(Some("off")), Some(false));
+        assert_eq!(policy_bool(Some("on"), false), Some(true));
+        assert_eq!(policy_bool(Some("off"), true), Some(false));
         assert_eq!(
             policy_choice(Some("os-default"), &CHOICES, &VALUES, 11),
             Some(10)
@@ -331,15 +333,15 @@ mod tests {
         assert!(same("", ""));
         assert_eq!(policy_choice(Some("of"), &CHOICES, &VALUES, 10), None);
         assert_eq!(policy_choice(Some("offf"), &CHOICES, &VALUES, 10), None);
-        assert_eq!(policy_bool(Some("o")), None);
+        assert_eq!(policy_bool(Some("o"), false), None);
     }
 
     /// A word the policy does not take is no value at all, not upstream's: the generated module
     /// turns the `None` into a build that does not compile.
     #[test]
     fn a_bool_value_that_is_neither_is_no_value() {
-        assert_eq!(policy_bool(Some("yes")), None);
-        assert_eq!(policy_bool(Some("")), None);
+        assert_eq!(policy_bool(Some("yes"), false), None);
+        assert_eq!(policy_bool(Some(""), true), None);
     }
 
     #[test]
@@ -624,7 +626,7 @@ mod tests {
     /// A policy that turns on what a capability's code does admits `on` only in a build that
     /// carries that code (the session core's `carries-<capability>`), and there exactly where the
     /// domain the build states admits it (`STATED_DOMAIN`, generated beside the policy); `off`,
-    /// upstream's, is the whole domain of a build without it, which has no row of the policy in
+    /// which runs none of that code, is the whole domain of a build without it, which has no row of the policy in
     /// `POLICIES` either. A policy the tokio engine runs one way is that value alone in a build of
     /// that engine, whatever it carries. Turned red by a row kept where the build does not carry the
     /// policy (a `POLICIES` row without its `cfg`), by a domain that reads no carrier (the default
@@ -645,7 +647,7 @@ mod tests {
                 assert_eq!(
                     $policy::DOMAIN.contains($policy::Off),
                     !carried || $policy::STATED_DOMAIN.contains($policy::Off),
-                    "{}: off, upstream's, is the whole domain where the build does not carry it",
+                    "{}: off is the whole domain where the build does not carry it",
                     $feature
                 );
                 assert_eq!(
@@ -689,30 +691,42 @@ mod tests {
         carried!(OutboundKeyCanon, "carries-outbound-key-canon");
         carried!(TlsMaterialAtLink, "carries-tls-material-at-link");
         carried!(TlsEmptyRootsRefused, "carries-tls-empty-roots-refused");
+        carried!(CloseTellsPeers, "carries-close-tells-peers");
+        carried!(
+            InitialFinalEveryPeerLink,
+            "carries-initial-final-every-peer-link"
+        );
     }
 
     /// An ABI that stands in for an original opens its sessions at that original's own value of a
     /// policy (its `original_default` in deploy/wz-config.toml) where the build's environment states
     /// none and the build's domain holds it, and at the build default otherwise; every other policy
-    /// is the build's. zenoh-pico's acceptor keeps what it negotiated (`fixed`), zenoh's and
-    /// zenoh-c's seal it into the cookie (`stateless`). The leg with `policy-selection` holds both
-    /// values, so the pico value is read there; the default build keeps the default alone. Turned
+    /// is the build's. zenoh-pico's acceptor keeps what it negotiated (`fixed`, the default),
+    /// zenoh's and zenoh-c's seal it into the cookie (`stateless`). The leg with
+    /// `policy-selection` holds both values, so zenoh's value is read there; the default build
+    /// keeps the default alone. Turned
     /// red by an `of_original` that ignores its original, or opens at a value outside the domain.
     #[test]
     fn a_session_of_an_original_opens_at_that_originals_own_values() {
         assert_eq!(
             original_default("handshake-cookie", Original::ZenohPico),
-            Some("fixed")
+            None
         );
-        assert_eq!(original_default("handshake-cookie", Original::Zenoh), None);
-        assert_eq!(original_default("handshake-cookie", Original::ZenohC), None);
+        assert_eq!(
+            original_default("handshake-cookie", Original::Zenoh),
+            Some("stateless")
+        );
+        assert_eq!(
+            original_default("handshake-cookie", Original::ZenohC),
+            Some("stateless")
+        );
         assert_eq!(
             original_default("tx-expiry-keeps-session", Original::ZenohPico),
-            Some("on")
+            None
         );
         assert_eq!(
             original_default("tx-expiry-keeps-session", Original::Zenoh),
-            None
+            Some("off")
         );
         // zenoh reads each link of a transport on a task of its own, and zenoh-pico runs one read
         // task a session.
@@ -745,100 +759,109 @@ mod tests {
         // and zenoh-c's, which is zenoh's, verifies against the public authorities alone.
         assert_eq!(
             original_default("tls-empty-roots-refused", Original::ZenohPico),
-            Some("on")
+            None
         );
         assert_eq!(
             original_default("tls-empty-roots-refused", Original::Zenoh),
-            None
+            Some("off")
         );
         assert_eq!(
             original_default("tls-empty-roots-refused", Original::ZenohC),
-            None
+            Some("off")
         );
         // zenoh-pico's client opens again after a loss, scouting as its open did; zenoh's dials
         // only the endpoints its config connects to, and zenoh-c's open is zenoh's.
         assert_eq!(
             original_default("lookup-after-loss", Original::ZenohPico),
-            Some("on")
+            None
         );
-        assert_eq!(original_default("lookup-after-loss", Original::Zenoh), None);
+        assert_eq!(
+            original_default("lookup-after-loss", Original::Zenoh),
+            Some("off")
+        );
         assert_eq!(
             original_default("lookup-after-loss", Original::ZenohC),
-            None
+            Some("off")
         );
         // zenoh-pico lets a get's held replies go unread when its deadline passes; zenoh hands
         // them before the timeout, and zenoh-c's get is zenoh's.
         assert_eq!(
             original_default("held-replies-at-deadline", Original::ZenohPico),
-            Some("discard")
+            None
         );
         assert_eq!(
             original_default("held-replies-at-deadline", Original::Zenoh),
-            None
+            Some("deliver")
         );
         assert_eq!(
             original_default("held-replies-at-deadline", Original::ZenohC),
-            None
+            Some("deliver")
         );
         // zenoh-pico sends a key's declaration whenever its program declares the key; zenoh counts
         // one more holder and sends nothing, and zenoh-c's declaration is zenoh's.
         assert_eq!(
             original_default("redeclared-key-announce", Original::ZenohPico),
-            Some("again")
+            None
         );
         assert_eq!(
             original_default("redeclared-key-announce", Original::Zenoh),
-            None
+            Some("once")
         );
         assert_eq!(
             original_default("redeclared-key-announce", Original::ZenohC),
-            None
+            Some("once")
         );
         // zenoh-pico's Err names no key; zenoh's names the query's, and zenoh-c's is zenoh's.
+        assert_eq!(original_default("reply-err-key", Original::ZenohPico), None);
         assert_eq!(
-            original_default("reply-err-key", Original::ZenohPico),
-            Some("empty")
+            original_default("reply-err-key", Original::Zenoh),
+            Some("query-key")
         );
-        assert_eq!(original_default("reply-err-key", Original::Zenoh), None);
-        assert_eq!(original_default("reply-err-key", Original::ZenohC), None);
+        assert_eq!(
+            original_default("reply-err-key", Original::ZenohC),
+            Some("query-key")
+        );
         // zenoh-pico's accept task closes a connection it has no room for unread; zenoh writes a
         // Close that says why, and zenoh-c's listener is zenoh's.
+        assert_eq!(original_default("link-refusal", Original::ZenohPico), None);
         assert_eq!(
-            original_default("link-refusal", Original::ZenohPico),
-            Some("fin")
+            original_default("link-refusal", Original::Zenoh),
+            Some("close-with-reason")
         );
-        assert_eq!(original_default("link-refusal", Original::Zenoh), None);
         // zenoh-pico lets go of a link whose handshake failed with no Close; zenoh sends one.
         assert_eq!(
             original_default("establishment-failure", Original::ZenohPico),
-            Some("fin")
+            None
         );
         assert_eq!(
             original_default("establishment-failure", Original::Zenoh),
-            None
+            Some("close-with-reason")
         );
         assert_eq!(
             original_default("establishment-failure", Original::ZenohC),
-            None
+            Some("close-with-reason")
         );
         // zenoh-pico's listen has no link for a group that names no interface; zenoh's joins it.
         assert_eq!(
             original_default("multicast-link-requires-iface", Original::ZenohPico),
-            Some("on")
+            None
         );
         assert_eq!(
             original_default("multicast-link-requires-iface", Original::Zenoh),
-            None
+            Some("off")
         );
         assert_eq!(
             original_default("multicast-link-requires-iface", Original::ZenohC),
-            None
+            Some("off")
         );
         assert_eq!(
             original_default("crossing-links", Original::ZenohPico),
-            Some("keep-each")
+            None
         );
-        assert_eq!(original_default("crossing-links", Original::Zenoh), None);
+        assert_eq!(
+            original_default("crossing-links", Original::Zenoh),
+            Some("tie-by-zid")
+        );
         // zenoh's transmit task takes a group's batch once nothing more was written; zenoh-pico
         // writes it at each message outside a window, the default, and the zenoh-c ABI carries no
         // capability that coalesces.
@@ -858,15 +881,21 @@ mod tests {
         // dropped for every face; zenoh queues it on each transport's own queue.
         assert_eq!(
             original_default("held-publish-drop", Original::ZenohPico),
-            Some("every-face")
+            None
         );
-        assert_eq!(original_default("held-publish-drop", Original::Zenoh), None);
-        assert_eq!(original_default("link-refusal", Original::ZenohC), None);
+        assert_eq!(
+            original_default("held-publish-drop", Original::Zenoh),
+            Some("held-faces")
+        );
+        assert_eq!(
+            original_default("link-refusal", Original::ZenohC),
+            Some("close-with-reason")
+        );
         assert_eq!(
             original_default("no-such-policy", Original::ZenohPico),
             None
         );
-        let holds = HandshakeCookie::DOMAIN.contains(HandshakeCookie::Fixed);
+        let holds = HandshakeCookie::DOMAIN.contains(HandshakeCookie::Stateless);
         let unstated = !HandshakeCookie::STATED;
         if cfg!(feature = "policy-selection") {
             assert!(holds, "CONTROL: a build that selects holds both values");
@@ -883,11 +912,11 @@ mod tests {
                 HandshakeCookie::DEFAULT
             };
             assert_eq!(opened.handshake_cookie(), value, "{}", original.id());
-            let keeps = if original == Original::ZenohPico
+            let keeps = if original != Original::ZenohPico
                 && !TxExpiryKeepsSession::STATED
-                && TxExpiryKeepsSession::DOMAIN.contains(TxExpiryKeepsSession::On)
+                && TxExpiryKeepsSession::DOMAIN.contains(TxExpiryKeepsSession::Off)
             {
-                TxExpiryKeepsSession::On
+                TxExpiryKeepsSession::Off
             } else {
                 TxExpiryKeepsSession::DEFAULT
             };
@@ -1040,6 +1069,8 @@ mod tests {
                     "reply-err-key",
                     "retraction-naming",
                     "entity-key-declaration",
+                    "close-tells-peers",
+                    "initial-final-every-peer-link",
                     "link-refusal",
                     "establishment-failure",
                     "multicast-link-requires-iface",
@@ -1198,37 +1229,46 @@ mod tests {
         }
     }
 
-    /// A build that serves zenoh-pico's ABI alone, and states neither a policy only the build decides
-    /// that zenoh-pico gives a value of its own nor that value's allowance, is built at that value,
-    /// and a session the build opens at its defaults runs it, as one of the pico ABI does. A build
-    /// of no original, or of another beside zenoh-pico, opens at upstream's. Turned red by a
-    /// default that reads upstream's value in a build that serves zenoh-pico alone (`unstated`),
-    /// or zenoh-pico's in another.
+    /// A build that serves zenoh's ABI or zenoh-c's alone, and states neither a policy only the
+    /// build decides that the original gives a value of its own nor that value's allowance, is
+    /// built at that value, and a session the build opens at its defaults runs it, as one of that
+    /// ABI does. A build of no original, of zenoh-pico's, or of two, opens at the default,
+    /// zenoh-pico's own. Turned red by a default that reads zenoh-pico's value in a build that
+    /// serves zenoh or zenoh-c alone (`unstated`), or the original's in another.
     #[test]
-    fn a_build_that_serves_zenoh_pico_alone_opens_at_its_values_of_the_build_only_policies() {
-        let pico = Original::ZenohPico;
-        let alone = cfg!(feature = "original-zenoh-pico")
-            && !cfg!(feature = "original-zenoh-c")
-            && !cfg!(feature = "original-zenoh");
+    fn a_build_that_serves_zenoh_or_zenoh_c_alone_opens_at_its_values_of_the_build_only_policies() {
+        let zenoh = cfg!(feature = "original-zenoh");
+        let zenoh_c = cfg!(feature = "original-zenoh-c");
+        let served = match (cfg!(feature = "original-zenoh-pico"), zenoh_c, zenoh) {
+            (false, true, false) => Some(Original::ZenohC),
+            (false, false, true) => Some(Original::Zenoh),
+            _ => None,
+        };
         let defaults = SessionPolicy::defaults();
-        if !LeaseExpiry::STATED && !LeaseExpiry::own_allowance_stated(pico) {
-            let opens = if alone {
-                LeaseExpiry::OnceALease
-            } else {
+        let unstated = |stated: bool, allowance: fn(Original) -> bool| {
+            !stated && served.is_none_or(|original| !allowance(original))
+        };
+        if unstated(LeaseExpiry::STATED, LeaseExpiry::own_allowance_stated) {
+            let opens = if served.is_some() {
                 LeaseExpiry::AfterLastReceipt
+            } else {
+                LeaseExpiry::OnceALease
             };
             assert_eq!(
                 <LeaseExpiry as PolicyValue>::DEFAULT,
                 opens,
-                "the build default, zenoh-pico alone: {alone}"
+                "the build default, served alone: {served:?}"
             );
             assert_eq!(defaults.lease_expiry(), opens);
         }
-        if !HeldRepliesAtDeadline::STATED && !HeldRepliesAtDeadline::own_allowance_stated(pico) {
-            let opens = if alone {
-                HeldRepliesAtDeadline::Discard
-            } else {
+        if unstated(
+            HeldRepliesAtDeadline::STATED,
+            HeldRepliesAtDeadline::own_allowance_stated,
+        ) {
+            let opens = if served.is_some() {
                 HeldRepliesAtDeadline::Deliver
+            } else {
+                HeldRepliesAtDeadline::Discard
             };
             assert_eq!(defaults.held_replies_at_deadline(), opens);
         }
@@ -1323,5 +1363,53 @@ mod tests {
         }
         assert!(LivelinessInterestKeyexprs::Omit.admitted(true));
         assert!(!LivelinessInterestKeyexprs::Omit.admitted(false));
+    }
+
+    /// Every policy defaults to zenoh-pico's own value, the core's default; zenoh and zenoh-c
+    /// state theirs in `original_default` and their ABIs open at it. A build whose environment
+    /// states a policy holds that instead, and one built for zenoh's or zenoh-c's ABI alone builds
+    /// a policy only the build decides at that original's value. The TLS refusal is `on` only
+    /// where the build carries its code, and folds to `off` where it does not. Turned red by a
+    /// default left at zenoh's value in deploy/wz-config.toml.
+    #[test]
+    fn every_policy_defaults_to_zenoh_picos_own_value() {
+        macro_rules! pico {
+            ($policy:ident, $value:expr) => {
+                assert!(
+                    $policy::STATED || $policy::DEFAULT == $value,
+                    "{}: the build default is zenoh-pico's own value",
+                    <$policy as PolicyValue>::POLICY
+                );
+            };
+        }
+        pico!(TxExpiryKeepsSession, TxExpiryKeepsSession::On);
+        pico!(MulticastLinkRequiresIface, MulticastLinkRequiresIface::On);
+        pico!(CrossingLinks, CrossingLinks::KeepEach);
+        pico!(HandshakeCookie, HandshakeCookie::Fixed);
+        pico!(HeldPublishDrop, HeldPublishDrop::EveryFace);
+        pico!(AggregateFilterMatch, AggregateFilterMatch::Equals);
+        pico!(LookupAfterLoss, LookupAfterLoss::On);
+        pico!(DeclareQosExt, DeclareQosExt::Implied);
+        pico!(RedeclaredKeyAnnounce, RedeclaredKeyAnnounce::Again);
+        pico!(ReplyErrKey, ReplyErrKey::Empty);
+        pico!(LinkRefusal, LinkRefusal::Fin);
+        pico!(EstablishmentFailure, EstablishmentFailure::Fin);
+        let tls = if cfg!(feature = "carries-tls-empty-roots-refused") {
+            TlsEmptyRootsRefused::On
+        } else {
+            TlsEmptyRootsRefused::Off
+        };
+        pico!(TlsEmptyRootsRefused, tls);
+        assert!(
+            TxExpiryKeepsSession::STATED || SessionPolicy::defaults().tx_expiry_keeps_session(),
+            "a session the build opens keeps itself past a blocking message's deadline"
+        );
+        if cfg!(feature = "original-zenoh") || cfg!(feature = "original-zenoh-c") {
+            return;
+        }
+        pico!(HeldRepliesAtDeadline, HeldRepliesAtDeadline::Discard);
+        pico!(RetractionNaming, RetractionNaming::Declared);
+        pico!(EntityKeyDeclaration, EntityKeyDeclaration::ZenohPico);
+        pico!(LeaseExpiry, LeaseExpiry::OnceALease);
     }
 }

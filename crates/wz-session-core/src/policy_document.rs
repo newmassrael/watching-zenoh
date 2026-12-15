@@ -23,12 +23,14 @@
 //! The same resolution composes the limits a stage after the build may decide
 //! ([`crate::limits`]): the document's `zext/limits` states a limit by its id, as an integer or
 //! `unbounded`, and what the open's caller states beside the document ([`Overrides::limits`]) is
-//! the layer over it. No profile states a limit. A limit is selected into the snapshot that holds
-//! it, [`SessionLimits`] or [`RuntimeLimits`], through its field's `select_*`, which refuses a
-//! value the build's domain leaves out, and a bound stated as `0`, which would admit nothing, is
-//! refused too. A limit only the build decides (a capacity alone, or a constant of the build) is
-//! refused by name, as is a limit
-//! whose machines still read the build's value rather than the snapshot
+//! the layer over it. A profile the declaration states, or an original's, states no limit; a
+//! profile the build declares may (`crate::profile_table`), and its limits are then the layer
+//! under the document's, whose values take [`Origin::Profile`]. A limit is selected into the
+//! snapshot that holds it, [`SessionLimits`] or [`RuntimeLimits`], through its field's
+//! `select_*`, which refuses a value the build's domain leaves out, and a bound stated as `0`,
+//! which would admit nothing, is refused too. A limit only the build decides (a capacity alone, or
+//! a constant of the build) is refused by name, as is a limit whose machines still read the
+//! build's value rather than the snapshot
 //! ([`LimitEntry::read_from_snapshot`]): its value would be taken and never read. A limit of a
 //! runtime is refused to a creator that holds a session's limits alone ([`Base`]). The policies
 //! and the limits are one resolution: one refusal of either refuses both.
@@ -77,6 +79,8 @@ use crate::policy::{KeyWireForm, Original, SessionPolicy, POLICIES, POLICY_COUNT
 use crate::policy_binding::{
     Binding, LimitKind, PolicyEntry, PolicyValue, Scope, SelectError, ValueNames, ValueSet,
 };
+#[cfg(wz_profile_limits)]
+use crate::profile_table::BUILD_PROFILE_LIMITS;
 use crate::zid_derivation::OwnedAddressRefused;
 
 /// The name of the member of a document's top-level object that holds the extension statements
@@ -586,8 +590,9 @@ impl From<SessionPolicy> for Base {
     }
 }
 
-/// A named set of policy values the declaration states (`[[profile]]`), which a document starts
-/// from by naming its id.
+/// A named set of policy values the build holds, which a document starts from by naming its id:
+/// one the declaration states (`[[profile]]`), an original's, or one the build declares
+/// (`crate::profile_table`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Profile {
     /// The profile's id, as a document names it.
@@ -608,6 +613,41 @@ impl Profile {
             origin: Origin::Profile(self.id),
             statements: Stated::Set(&self.statements),
         }
+    }
+
+    /// The limits the profile states, as a layer of limits, whose values take
+    /// [`Origin::Profile`]: none but for a profile the build declares with limits.
+    #[cfg(wz_profile_limits)]
+    fn limit_layer(&self) -> (LimitOrigin, StatedLimits<'static, 'static>) {
+        let found = BUILD_PROFILE_LIMITS
+            .iter()
+            .enumerate()
+            .find(|(_, (id, _))| *id == self.id);
+        match found.and_then(|(at, (_, limits))| Some((u8::try_from(at).ok()?, *limits))) {
+            Some((at, limits)) => (LimitOrigin::Profile(at), StatedLimits::Read(limits)),
+            None => (LimitOrigin::BuildDefault, StatedLimits::Read(&[])),
+        }
+    }
+
+    /// The limits the profile states, by their ids; none but for a profile the build declares
+    /// with limits.
+    #[cfg(wz_profile_limits)]
+    pub fn limits(&self) -> &'static [LimitStatement<'static>] {
+        match self.limit_layer().1 {
+            StatedLimits::Read(limits) => limits,
+            StatedLimits::Set(_) => &[],
+        }
+    }
+}
+
+/// The layer of limits of the profile chosen, if one was: what [`Profile::limit_layer`] states.
+#[cfg(wz_profile_limits)]
+fn profile_limits(
+    profile: Option<&'static Profile>,
+) -> (LimitOrigin, StatedLimits<'static, 'static>) {
+    match profile {
+        Some(profile) => profile.limit_layer(),
+        None => (LimitOrigin::BuildDefault, StatedLimits::Read(&[])),
     }
 }
 
@@ -681,11 +721,15 @@ impl Resolved {
     }
 }
 
-/// The layer a limit's value came from. No profile states a limit, so one of these three stands
-/// for its [`Origin`] in a byte, where an `Origin` would take a word and a pointer per limit.
+/// The layer a limit's value came from, which stands for its [`Origin`] in at most two bytes,
+/// where an `Origin` would take a word and a pointer per limit: a profile is named by its place
+/// among those the build declares with limits, which only such a build has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LimitOrigin {
     BuildDefault,
+    /// A profile the build declares states it, by its place in `BUILD_PROFILE_LIMITS`.
+    #[cfg(wz_profile_limits)]
+    Profile(u8),
     /// A document states it: the tree reader with `alloc`, or the reader that walks a document
     /// with no tree, which a build without `alloc` has too.
     Document,
@@ -696,6 +740,11 @@ impl LimitOrigin {
     const fn origin(self) -> Origin {
         match self {
             Self::BuildDefault => Origin::BuildDefault,
+            #[cfg(wz_profile_limits)]
+            Self::Profile(at) => match BUILD_PROFILE_LIMITS.split_at_checked(at as usize) {
+                Some((_, [(id, _), ..])) => Origin::Profile(id),
+                _ => Origin::BuildDefault,
+            },
             Self::Document => Origin::Document,
             Self::Api => Origin::Api,
         }
@@ -1746,11 +1795,11 @@ pub fn resolve_under<'a>(
         ),
         None => compose(&POLICIES, base.policy, &[api], &mut refusals),
     };
-    resolved.limits = compose_limits(
-        &base,
-        &[(LimitOrigin::Api, overrides.limits)],
-        &mut refusals,
-    );
+    #[cfg(wz_profile_limits)]
+    let limit_layers = [profile_limits(stated), (LimitOrigin::Api, overrides.limits)];
+    #[cfg(not(wz_profile_limits))]
+    let limit_layers = [(LimitOrigin::Api, overrides.limits)];
+    resolved.limits = compose_limits(&base, &limit_layers, &mut refusals);
     if refusals.is_empty() {
         Ok(resolved)
     } else {
@@ -1814,7 +1863,8 @@ fn compose_document<'a>(
         origin: Origin::Api,
         statements: overrides.statements,
     };
-    let mut resolved = match stated.or(named) {
+    let chosen = stated.or(named);
+    let mut resolved = match chosen {
         Some(profile) => compose(
             table,
             base.policy,
@@ -1823,14 +1873,18 @@ fn compose_document<'a>(
         ),
         None => compose(table, base.policy, &[stated_in_document, api], refusals),
     };
-    resolved.limits = compose_limits(
-        &base,
-        &[
-            (LimitOrigin::Document, document.limits),
-            (LimitOrigin::Api, overrides.limits),
-        ],
-        refusals,
-    );
+    #[cfg(wz_profile_limits)]
+    let limit_layers = [
+        profile_limits(chosen),
+        (LimitOrigin::Document, document.limits),
+        (LimitOrigin::Api, overrides.limits),
+    ];
+    #[cfg(not(wz_profile_limits))]
+    let limit_layers = [
+        (LimitOrigin::Document, document.limits),
+        (LimitOrigin::Api, overrides.limits),
+    ];
+    resolved.limits = compose_limits(&base, &limit_layers, refusals);
     resolved
 }
 
@@ -1852,6 +1906,16 @@ pub fn resolve_under_into<'a>(
     limits: &mut SessionLimits,
 ) -> Result<(), Refusal<'a>> {
     resolve_policy_into(overrides.profile, overrides.statements, policy)?;
+    // An unknown profile was refused above.
+    #[cfg(wz_profile_limits)]
+    if let Some(profile) = overrides.profile.and_then(Profile::find) {
+        write_limits(
+            limits,
+            None,
+            Origin::Profile(profile.id),
+            profile.limit_layer().1,
+        )?;
+    }
     write_limits(limits, None, Origin::Api, overrides.limits)
 }
 
@@ -1876,7 +1940,8 @@ pub fn resolve_layers_into<'a>(
     // names that the build has not is refused, whichever is written.
     let named = profile_named(document.profile, Origin::Document)?;
     let stated = profile_named(overrides.profile, Origin::Api)?;
-    if let Some(profile) = stated.or(named) {
+    let chosen = stated.or(named);
+    if let Some(profile) = chosen {
         write_layer(&POLICIES, policy, &profile.layer())?;
     }
     for layer in [
@@ -1890,6 +1955,15 @@ pub fn resolve_layers_into<'a>(
         },
     ] {
         write_layer(&POLICIES, policy, &layer)?;
+    }
+    #[cfg(wz_profile_limits)]
+    if let Some(profile) = chosen {
+        write_limits(
+            session,
+            runtime.as_deref_mut(),
+            Origin::Profile(profile.id),
+            profile.limit_layer().1,
+        )?;
     }
     write_limits(
         session,
@@ -4185,10 +4259,20 @@ mod tests {
                     profile: "no-such-profile"
                 }
             );
+            // The declared profiles come first; an original's follows where the build holds it,
+            // zenoh-pico's wherever the build runs every default.
+            let held: Vec<String> = PROFILES.iter().map(|p| format!("`{}`", p.id)).collect();
+            assert_eq!(
+                held[..3],
+                ["`standard`", "`fixed-keys`", "`extended`"].map(String::from)
+            );
             assert_eq!(
                 format!("{refusal}"),
-                "the document names the profile `no-such-profile`, and the build has no such \
-                 profile (its profiles: `standard`, `fixed-keys`, `extended`)"
+                format!(
+                    "the document names the profile `no-such-profile`, and the build has no such \
+                     profile (its profiles: {})",
+                    held.join(", ")
+                )
             );
         }
 
@@ -5101,6 +5185,56 @@ mod tests {
                     value: "on"
                 }
             );
+        }
+    }
+
+    /// A caller that names an original's id opens a session that behaves as that original,
+    /// whatever snapshot it starts from: the original's profile states every policy a document may
+    /// state at that original's own value. A build is built at the default of each policy only the
+    /// build decides, zenoh-pico's own, so it holds the profile of `zenoh-pico`; one that serves
+    /// zenoh's or zenoh-c's ABI alone is built at that original's value and holds its profile.
+    #[test]
+    fn a_session_opened_under_an_originals_id_behaves_as_that_original() {
+        let held = match (
+            cfg!(feature = "original-zenoh-pico"),
+            cfg!(feature = "original-zenoh-c"),
+            cfg!(feature = "original-zenoh"),
+        ) {
+            (false, true, false) => Original::ZenohC,
+            (false, false, true) => Original::Zenoh,
+            _ => Original::ZenohPico,
+        };
+        let own = SessionPolicy::of_original(held);
+        for base in [
+            SessionPolicy::defaults(),
+            SessionPolicy::of_original(Original::Zenoh),
+            SessionPolicy::of_original(Original::ZenohC),
+            SessionPolicy::of_original(Original::ZenohPico),
+        ] {
+            let overrides = Overrides {
+                profile: Some(held.id()),
+                ..Overrides::default()
+            };
+            let resolved = match resolve_under(base, overrides) {
+                Ok(resolved) => resolved,
+                Err(refusals) => panic!("{refusals:?}"),
+            };
+            for entry in POLICIES.iter() {
+                if matches!(entry.binding(), Binding::Build) {
+                    continue;
+                }
+                let policy = entry.id();
+                assert_eq!(
+                    entry.value_in(&resolved.policy),
+                    entry.value_in(&own),
+                    "{policy}"
+                );
+                assert_eq!(
+                    resolved.provenance.origin(policy),
+                    Some(Origin::Profile(held.id())),
+                    "{policy}"
+                );
+            }
         }
     }
 }

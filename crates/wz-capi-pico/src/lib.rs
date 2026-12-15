@@ -124,7 +124,8 @@ mod prelude {
 pub use wz_cdylib_runtime as c_runtime;
 
 /// The items a program without `std` needs from its last Rust crate: the global allocator over the
-/// host's heap, a panic handler that writes the panic's report and aborts the process, and on a
+/// host's heap, a panic handler that aborts the process (a debug build writes the panic's report
+/// first), and on a
 /// POSIX host the personality routine the prebuilt `core` names: the runtime crate's macro of
 /// this name, under the path the library's last crate (`wz-capi-pico-lib`, a pinning repository's
 /// own) names it by, so that crate depends on this one alone. Expanded once, in a build that does
