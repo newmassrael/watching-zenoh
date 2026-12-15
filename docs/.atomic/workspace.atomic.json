@@ -12274,6 +12274,21 @@
       "carry_forward_bullets": [
         "Repayment after the first release, by policy area."
       ]
+    },
+    "Round 5944": {
+      "decision_summary": "A build can declare its own session profiles: WZ_SESSION_PROFILES_FILE names a file of [[profile]] tables (policies, limits) that build.rs checks statement by statement at compile time and lists after the built-in profiles. The preset profiles zenoh-pico, zenoh-c and zenoh are made from the original_default columns and kept only where the build can give them; a policy whose capability the build does not carry is not a departure. Residual stated, a feature the package asked for: ship +8 B (one preset row).",
+      "changes_bullets": [
+        "wz-session-core build.rs reads the profiles file into BUILD_PROFILES; PROFILES = declared, kept presets, build-declared; cfg wz_profile_limits adds a profile limit layer; ORIGINAL_PROFILES.departure names why a preset is not kept; schema enum carries the presets; bx.toml passes the env and the untracked input; tests in session-core and capi-pico."
+      ],
+      "verification_bullets": [
+        "Red first: opening profile \"zenoh\" failed UnknownProfile before the feature. session-core 13 passed, profiles-file form 11 passed, capi-pico 2 passed; nine refusals read as rustc messages; clippy three forms; wz_config selftest 968/968 and --check. Size against 932fc38f05: nostd +0, pdef +0, api +0, ship +8."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "B1 flips the policy defaults to the zenoh-pico values on top of this."
+      ]
     }
   },
   "inventory_entries": {
