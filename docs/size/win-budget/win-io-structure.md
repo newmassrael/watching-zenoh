@@ -271,8 +271,14 @@ poll before the read.
   a wait for room ends at it, with no `WSAPoll` and no look rounded to the host's tick. The record
   stays the ring's first, its bytes where they lie, until the write is taken
   (`TxRegion::write_first_posted`); a link that ends ends the write first, cancelled and waited
-  for as the socket's drop ends it, and the socket is dropped before the ring. A socket whose send
-  stands is not moved between ports. No second buffer, and no write that blocks. A wait for room on
+  for as the socket's drop ends it, and the socket is dropped before the ring. Only a link that
+  ended cancels its send: one standing outlives the thread that posted it (an operation on a
+  handle associated with a port is not ended with its thread), and a cancel ends the send alone,
+  not the connection (the far end reads what went and nothing more). A send that does not end
+  within `SETTLE_MS` of its cancel leaves the socket's sends refused and its receive standing: the
+  two operations are stuck apart. The drop takes the socket out of every wait and the index before
+  it closes the handle, whose value the system gives the next socket it opens. A socket whose send
+  stands is not moved between ports (4.5). No second buffer, and no write that blocks. A wait for room on
   a socket no send of which stands (the rest of a unit of the framing's own) still looks.
   Decision changed: the session's wait is that port, so the send completes to it, not to an event
   with its low bit set that the putting thread waits on.
@@ -387,6 +393,16 @@ tests read the call's behaviour on pc3-win before anything relies on it.
   own port: the pool takes a stuck owner's face by holding it in the taker's set before the stuck
   one's lets go of it, so a let-go that finds the socket on another owner's port leaves it there. A
   lock of the socket's cell keeps two moves of one socket apart.
+  The system refuses the replace while an operation of the socket stands (`STATUS_UNSUCCESSFUL`,
+  read on pc3-win) and moves it once the send completed, and a send of a live link is never
+  cancelled (4.2). So a let-go that finds a send standing starts a return (`begin_return`): the
+  socket stays on the owner's port, held by no set, its receive ended as a move ends it, and posts
+  nothing until the send ended, its reads and writes made in the call and its session's waits
+  looking at it as at a socket no port holds, so what the far end sends meanwhile is read. The
+  first look of its session after the send ended (its wait's, every look, or its read's) takes the
+  send's packet from the owner's port and moves the socket home (`finish_return`), whether the
+  link writes again or not; an owner's port that goes drains its packets with their landings, so
+  the look still finds the send ended.
   A replace the system refuses answers `false`, and the face stays with the seat, as a set that
   refused a link leaves it today.
 - **Room.** A held link that asks for room (`hold(.., room: true)`) is answered by the completion of
