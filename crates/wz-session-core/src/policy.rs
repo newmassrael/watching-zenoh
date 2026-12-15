@@ -1324,4 +1324,52 @@ mod tests {
         assert!(LivelinessInterestKeyexprs::Omit.admitted(true));
         assert!(!LivelinessInterestKeyexprs::Omit.admitted(false));
     }
+
+    /// Every policy defaults to zenoh-pico's own value, the core's default; zenoh and zenoh-c
+    /// state theirs in `original_default` and their ABIs open at it. A build whose environment
+    /// states a policy holds that instead, and one built for zenoh's or zenoh-c's ABI alone builds
+    /// a policy only the build decides at that original's value. The TLS refusal is `on` only
+    /// where the build carries its code, and folds to `off` where it does not. Turned red by a
+    /// default left at zenoh's value in deploy/wz-config.toml.
+    #[test]
+    fn every_policy_defaults_to_zenoh_picos_own_value() {
+        macro_rules! pico {
+            ($policy:ident, $value:expr) => {
+                assert!(
+                    $policy::STATED || $policy::DEFAULT == $value,
+                    "{}: the build default is zenoh-pico's own value",
+                    <$policy as PolicyValue>::POLICY
+                );
+            };
+        }
+        pico!(TxExpiryKeepsSession, TxExpiryKeepsSession::On);
+        pico!(MulticastLinkRequiresIface, MulticastLinkRequiresIface::On);
+        pico!(CrossingLinks, CrossingLinks::KeepEach);
+        pico!(HandshakeCookie, HandshakeCookie::Fixed);
+        pico!(HeldPublishDrop, HeldPublishDrop::EveryFace);
+        pico!(AggregateFilterMatch, AggregateFilterMatch::Equals);
+        pico!(LookupAfterLoss, LookupAfterLoss::On);
+        pico!(DeclareQosExt, DeclareQosExt::Implied);
+        pico!(RedeclaredKeyAnnounce, RedeclaredKeyAnnounce::Again);
+        pico!(ReplyErrKey, ReplyErrKey::Empty);
+        pico!(LinkRefusal, LinkRefusal::Fin);
+        pico!(EstablishmentFailure, EstablishmentFailure::Fin);
+        let tls = if cfg!(feature = "carries-tls-empty-roots-refused") {
+            TlsEmptyRootsRefused::On
+        } else {
+            TlsEmptyRootsRefused::Off
+        };
+        pico!(TlsEmptyRootsRefused, tls);
+        assert!(
+            TxExpiryKeepsSession::STATED || SessionPolicy::defaults().tx_expiry_keeps_session(),
+            "a session the build opens keeps itself past a blocking message's deadline"
+        );
+        if cfg!(feature = "original-zenoh") || cfg!(feature = "original-zenoh-c") {
+            return;
+        }
+        pico!(HeldRepliesAtDeadline, HeldRepliesAtDeadline::Discard);
+        pico!(RetractionNaming, RetractionNaming::Declared);
+        pico!(EntityKeyDeclaration, EntityKeyDeclaration::ZenohPico);
+        pico!(LeaseExpiry, LeaseExpiry::OnceALease);
+    }
 }
