@@ -85,19 +85,17 @@ pub use crate::interceptor::InterceptorFlow;
 pub use wz_session_core::link::{InterceptorLink, LinkSubject};
 
 /// The default gossip-AUTOCONNECT matcher for a node of role `whatami` — zenoh's
-/// `scouting.gossip.autoconnect` per-local default
-/// (`commons/zenoh-config/src/defaults.rs`), DELIBERATELY a different profile from
-/// the gossip target: a PEER autoconnects to discovered routers and peers
-/// (`router|peer`), but a ROUTER autoconnects to NOBODY (the empty set — routers
-/// are reached via configured links, not gossip-dialed), as does a CLIENT. The
-/// role-correct matcher a deploy passes to [`AutoConnect::new`] when it opts a
-/// node into autoconnect, so the `router|peer` literal is never re-hardcoded at
-/// the (role-blind) call site — a router that hardcoded `router|peer` would
-/// wrongly dial discovered peers.
+/// `scouting.gossip.autoconnect` per-role default
+/// (`commons/zenoh-config/src/defaults.rs` @ `pub mod gossip {`), a different profile from
+/// the gossip target: a PEER and a CLIENT autoconnect to every role gossip names
+/// (`router|peer|client`), and a ROUTER to NOBODY (routers are reached via configured links,
+/// not gossip-dialed). The role-correct matcher a deploy passes to [`AutoConnect::new`] when it
+/// opts a node into autoconnect, so the literal is never re-hardcoded at the (role-blind) call
+/// site.
 pub const fn default_autoconnect_matcher(whatami: WhatAmI) -> WhatAmIMatcher {
     match whatami {
-        WhatAmI::Peer => WhatAmIMatcher::empty().router().peer(),
-        WhatAmI::Router | WhatAmI::Client => WhatAmIMatcher::empty(),
+        WhatAmI::Peer | WhatAmI::Client => WhatAmIMatcher::empty().router().peer().client(),
+        WhatAmI::Router => WhatAmIMatcher::empty(),
     }
 }
 
