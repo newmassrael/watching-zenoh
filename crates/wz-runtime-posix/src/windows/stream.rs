@@ -1559,5 +1559,133 @@ mod tests {
             let (read, _far) = reader.join().expect("the reader");
             assert_eq!(read, total);
         }
+
+        /// Write `chunk` round to `near` until a send stands: the bytes taken before it, and where
+        /// in the chunk the bytes it stands for start.
+        fn stand_a_send(near: &WindowsTcpSocket, chunk: &[u8]) -> (usize, usize) {
+            let mut at = 0usize;
+            let mut sent = 0usize;
+            loop {
+                // SAFETY: the bytes a send stands for are handed again by the caller's next write,
+                // and `chunk` outlives the stream.
+                match unsafe { near.write_posted(&chunk[at..]) }.expect("a sound stream") {
+                    None => return (sent, at),
+                    Some(n) => {
+                        sent += n;
+                        at = (at + n) % chunk.len();
+                    }
+                }
+                assert!(sent < 256 << 20, "the stream took {sent} bytes and never filled");
+            }
+        }
+
+        /// Read `total` bytes off `far` on a thread of its own, which hands back what the read
+        /// ended with (the system's code of a failure) and the far end, not closed.
+        fn read_on_a_thread(
+            mut far: TcpStream,
+            total: usize,
+        ) -> std::thread::JoinHandle<(Result<(), Option<i32>>, TcpStream)> {
+            far.set_read_timeout(Some(std::time::Duration::from_secs(10)))
+                .expect("a read timeout");
+            std::thread::spawn(move || {
+                let mut got = std::vec![0u8; total];
+                let read = far.read_exact(&mut got).map_err(|error| error.raw_os_error());
+                (read, far)
+            })
+        }
+
+        /// A send left standing completes whole once the far end reads, whichever thread posted
+        /// it: one that lives on (CONTROL) or one that ended while it stood. The connection
+        /// stands after, with no abort here (`WSAECONNABORTED`) and none at the far end. Turned
+        /// red by a send that the end of the thread that posted it cancels, which completes as
+        /// aborted (`WSA_OPERATION_ABORTED`) and aborts the connection.
+        #[test]
+        fn a_standing_send_outlives_the_thread_that_posted_it() {
+            use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
+            for ended in [false, true] {
+                let chunk = std::vec![0x3cu8; 1 << 20];
+                let (near, far) = pair();
+                let waits = super::super::WindowsWaits::holding(8);
+                let on = WaitOn::Socket(near.socket);
+                waits.attach(on);
+                let (sent, at) = if ended {
+                    std::thread::scope(|scope| {
+                        scope
+                            .spawn(|| stand_a_send(&near, &chunk))
+                            .join()
+                            .expect("the writer")
+                    })
+                } else {
+                    stand_a_send(&near, &chunk)
+                };
+                // Time for whatever the end of the writer's thread does to the send.
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                let total = sent + (chunk.len() - at);
+                let reader = read_on_a_thread(far, total);
+                assert_eq!(
+                    waits.wait_ready(&mut [LinkWait::room(on)], 5_000_000),
+                    1,
+                    "ended {ended}: the send's completion is the room"
+                );
+                // SAFETY: the bytes the send stood for, handed again.
+                let taken = unsafe { near.write_posted(&chunk[at..]) };
+                assert_eq!(
+                    taken,
+                    Ok(Some(chunk.len() - at)),
+                    "ended {ended}: the send took what it stood for"
+                );
+                let (read, _far) = reader.join().expect("the reader");
+                assert_eq!(read, Ok(()), "ended {ended}: every byte arrived");
+                let mut buf = [0u8; 16];
+                assert_eq!(
+                    near.try_read(&mut buf),
+                    Ok(None),
+                    "ended {ended}: the connection stands"
+                );
+            }
+        }
+
+        /// A send left standing on a live connection and cancelled leaves the connection
+        /// standing: the far end reads what the stack took, the bytes before the send at least,
+        /// and then nothing, neither a reset nor the end of the stream, and nothing fails here.
+        /// Turned red by a system that aborts the connection when a send is cancelled.
+        #[test]
+        fn a_cancelled_standing_send_leaves_the_connection_standing() {
+            use wz_runtime_coop::session_drive::{LinkWaits, WaitOn};
+            let chunk = std::vec![0x3cu8; 1 << 20];
+            let (near, mut far) = pair();
+            let waits = super::super::WindowsWaits::holding(8);
+            waits.attach(WaitOn::Socket(near.socket));
+            let (sent, _) = stand_a_send(&near, &chunk);
+            assert!(near.end_posted_write(), "the cancelled send ended in time");
+            far.set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                .expect("a read timeout");
+            let mut buf = std::vec![0u8; 1 << 16];
+            let mut read = 0usize;
+            let far_saw = loop {
+                match far.read(&mut buf) {
+                    Ok(0) => break Ok(0),
+                    Ok(n) => read += n,
+                    Err(error) => break Err(error.raw_os_error()),
+                }
+            };
+            let near_saw = (0..50)
+                .find_map(|_| {
+                    near.wait_readable(10);
+                    near.try_read(&mut buf[..16]).err()
+                })
+                .map(|error| error.code());
+            std::println!(
+                "after the cancel: the far end read {read} of {sent} bytes, then {far_saw:?}; \
+                 here {near_saw:?}"
+            );
+            assert!(read >= sent, "the far end read what was taken before the send");
+            assert_eq!(
+                far_saw,
+                Err(Some(ws::WSAETIMEDOUT)),
+                "neither a reset nor the end of the stream at the far end"
+            );
+            assert_eq!(near_saw, None, "nothing failed here");
+        }
     }
 }
