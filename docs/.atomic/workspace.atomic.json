@@ -12439,6 +12439,36 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5955": {
+      "decision_summary": "A package carries a config document only when the build carries what reads it: the message catalog sample and schema only with message-catalog, the config schema only with config-document. One decision, fixed_files_of(statement), stages the files, writes the README's config rows and the notes' sentence, and the package check refuses a document shipped without its capability or missing with it. Owner decision: the release builds, which carry no message catalog, ship without its files.",
+      "changes_bullets": [
+        "scripts/lib/pico_windows_package.py FIXED_FILES as a file-to-capability table, fixed_file_findings, config_rows; package README and RELEASE-NOTES templates."
+      ],
+      "verification_bullets": [
+        "Red first: the selftest found all three files staged for a build without the capabilities; after, none, two with message-catalog, three with both. pico_windows_package --selftest OK and --check OK; 13 static gates rc 0. No image changes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The package's allow list follows the same condition on its side."
+      ]
+    },
+    "Round 5956": {
+      "decision_summary": "The catalog header's sentence that names the schema's place in a package says it is so only for a build with the message-catalog capability, as the packager now ships it.",
+      "changes_bullets": [
+        "crates/wz-capi-core/include/zext/catalog.h one comment sentence."
+      ],
+      "verification_bullets": [
+        "capi_manual --check holds (21 headers). Comment only, no image change."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
