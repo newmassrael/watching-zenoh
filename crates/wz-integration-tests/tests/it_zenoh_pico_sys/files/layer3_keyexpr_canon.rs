@@ -24,17 +24,15 @@
 //!
 //! ## Known wz/pico canon divergences (R299 findings)
 //!
-//! Both divergences live in pico's main-canonize rewrite loop, not in
+//! The divergences live in pico's main-canonize rewrite loop, not in
 //! the per-chunk validation pass (`__zp_canon_prefix`). The wz code is
 //! the spec-correct reference; pico's outputs are surfaced as the
 //! actual upstream behaviour for wire-interop honesty.
 //!
-//! 1. **`**` followed by `*`-shape chunk** — pico's `case 1: reader[0]
-//!    == '*'` branch writes `*` unconditionally without consulting
-//!    `in_big_wild`, then defers `in_big_wild` to the NEXT non-`*`
-//!    chunk (which gets `**` re-emitted before its body). Wz drops
-//!    the post-`**` `*` per the spec. Example: input `**/*` →
-//!    wz=`**`, pico=`*/**`.
+//! 1. **`**` followed by `*`-shape chunk** — no longer a divergence: wz reorders the `*` ahead
+//!    of the `**` as pico does (`**/*` is `*/**` on both), which
+//!    `canon_agrees_with_pico_on_a_star_after_a_double_star` holds by putting each input to
+//!    both.
 //!
 //! 2. **Initial `$*` rewrite + any later chunk containing `*`** —
 //!    pico's main-rewrite char-walk uses `c < end` instead of `c <
@@ -70,7 +68,7 @@
 //!    this case "cannot be cross-validated at runtime"; that is true
 //!    only IN-PROCESS, and the subprocess probe is the whole fix.
 //!
-//! Both bugs #1/#2 produce wrong outputs (wire-interop divergence);
+//! Bug #2 produces a wrong output (wire-interop divergence);
 //! bug #3 ABORTS the process (denial-of-service risk if a wz peer
 //! sends such a keyexpr to a pico client). All three are surfaced
 //! here for production wire-interop visibility; the fix decision
