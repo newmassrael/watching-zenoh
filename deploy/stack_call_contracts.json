@@ -327,12 +327,6 @@
       "why": "the draws of a handshake's secrets (each auth method's challenge, the multilink challenge and the cookie nonce) from the session's one source"
     },
     {
-      "id": "tx-layer",
-      "where": {"file": "tx_buf/encode.rs", "anchor": "self.lay(room, at)"},
-      "callees": "WireWrite>::lay$|tx_buf::encode::WireWrite::lay$",
-      "why": "a call of the layer the send's dispatch was handed (a `WireWrite` trait object), made by the send place where it opens a frame or appends to the open one (`lay_within`, send_place.rs): a put written from its publisher's head (`PushWire`, session_actions.rs) lays its bytes into the room it is handed, and every other writer answers that it lays nothing, so the place writes it as before. Every call is the one line of `lay_body` (`tx_buf/encode.rs`), inlined where it is called, so the rule is that line's place; its number of sites is pinned for each image"
-    },
-    {
       "id": "lent-write",
       "where": {"file": "transport_tx.rs", "anchor": "write.write_lent("},
       "callees": "LentWrite>::write_lent$",

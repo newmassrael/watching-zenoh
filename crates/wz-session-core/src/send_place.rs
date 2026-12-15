@@ -41,7 +41,7 @@ use sce_forge_runtime::codec::CodecError;
 
 use crate::byte_cells::CellFlag;
 #[cfg(wz_data_send)]
-use crate::frame_encode::{begin_frame, frame_flags, frame_head::lay_frame_head};
+use crate::frame_encode::{begin_frame, frame_flags};
 use crate::link::{LinkRoom, RoomAnswer, RoomWait};
 use crate::qos::Priority;
 use crate::runtime_cell::WordCell;
@@ -1867,13 +1867,14 @@ impl PlaceState {
             return answer;
         }
         let sn = sns.next(lane.priority, lane.reliable);
-        let head = (
-            crate::sn::to_wire(sn),
-            frame_flags(lane.reliable),
-            ext_qos(lane.priority),
-        );
-        match self.open_with(io, head, body) {
-            Ok(written) => {
+        let flags = frame_flags(lane.reliable);
+        let ext_qos = ext_qos(lane.priority);
+        let framed = self.write_at(io, 0, |mut buf| {
+            begin_frame(handle_of(&mut buf), crate::sn::to_wire(sn), flags, ext_qos)?;
+            body.write_body(&mut TxSink::new(buf))
+        });
+        match framed {
+            Ok(((), written)) => {
                 let _ = sns.mint(lane.priority, lane.reliable);
                 self.len = written;
                 self.head = Some(FrameHead { lane, sn });
@@ -1920,27 +1921,15 @@ impl PlaceState {
             return Continue(false);
         }
         let sn = sns.next(lane.priority, lane.reliable);
-        let head = (
-            crate::sn::to_wire(sn),
-            frame_flags(lane.reliable),
-            ext_qos(lane.priority),
-        );
+        let flags = frame_flags(lane.reliable);
+        let ext_qos = ext_qos(lane.priority);
         let want = self.batch(io);
         let mut frame = |room: &mut [u8]| -> Result<usize, CodecError> {
-            let at = match lay_frame(room, head, body) {
-                Some((_, Some(end))) => return Ok(end),
-                Some((at, None)) => at,
-                None => 0,
-            };
-            let mut storage =
-                crate::tx_buf::SliceTxBuf::new(room.get_mut(at..).unwrap_or_default());
+            let mut storage = crate::tx_buf::SliceTxBuf::new(room);
             let mut buf = EncodeBuf::from(&mut storage);
-            if at == 0 {
-                let (sn, flags, ext_qos) = head;
-                begin_frame(&mut buf, sn, flags, ext_qos)?;
-            }
+            begin_frame(&mut buf, crate::sn::to_wire(sn), flags, ext_qos)?;
             body.write_body(&mut TxSink::new(&mut buf))?;
-            Ok(at.saturating_add(crate::tx_buf::TxBuf::len(&buf)))
+            Ok(crate::tx_buf::TxBuf::len(&buf))
         };
         match io.send_whole(lane.priority, lane.reliable, want, deadline, &mut frame) {
             WholeFrame::Claim { room_asked } => Continue(room_asked),
@@ -2161,7 +2150,8 @@ impl PlaceState {
             return None;
         }
         let at = self.len;
-        Some(self.lay_or_write(io, at, body).map(|written| {
+        let joined = self.write_at(io, at, |buf| body.write_body(&mut TxSink::new(buf)));
+        Some(joined.map(|((), written)| {
             self.len = at.saturating_add(written);
             #[cfg(any(feature = "transport-batching", feature = "link-loss-count"))]
             {
@@ -2278,54 +2268,6 @@ impl PlaceState {
         // A lender may lend fewer bytes than its capacity for one batch: the batch ends there.
         let end = core::cmp::min(end, bytes.len());
         bytes.get_mut(at..end)
-    }
-
-    /// `body` into the batch from `at`: laid whole where it lays itself in the room the batch has
-    /// from there, the room proven once ([`WireWrite::lay`]), else written. How many bytes it
-    /// took, or the codec's refusal, [`CodecError::BufferOverflow`] where it did not fit.
-    fn lay_or_write<I: Io + ?Sized>(
-        &mut self,
-        io: &mut I,
-        at: usize,
-        body: &dyn WireWrite,
-    ) -> Result<usize, CodecError> {
-        if let Some(end) = self
-            .batch_from(io, at)
-            .and_then(|room| lay_within(room, 0, body))
-        {
-            return Ok(end);
-        }
-        self.write_at(io, at, |buf| body.write_body(&mut TxSink::new(buf)))
-            .map(|((), written)| written)
-    }
-
-    /// The frame `head` names opening the batch with `body` ([`lay_frame`]): its header laid
-    /// where it lies and `body` laid behind it under the same proof of the room, or written
-    /// behind it where it does not lay itself; a batch shorter than the widest header has the
-    /// header written where it fits. How many bytes the frame is, or the codec's refusal.
-    fn open_with<I: Io + ?Sized>(
-        &mut self,
-        io: &mut I,
-        head: FrameOf,
-        body: &dyn WireWrite,
-    ) -> Result<usize, CodecError> {
-        match self
-            .batch_from(io, 0)
-            .and_then(|room| lay_frame(room, head, body))
-        {
-            Some((_, Some(end))) => Ok(end),
-            Some((at, None)) => self
-                .write_at(io, at, |buf| body.write_body(&mut TxSink::new(buf)))
-                .map(|((), written)| at.saturating_add(written)),
-            None => {
-                let (sn, flags, ext_qos) = head;
-                self.write_at(io, 0, |mut buf| {
-                    begin_frame(handle_of(&mut buf), sn, flags, ext_qos)?;
-                    body.write_body(&mut TxSink::new(buf))
-                })
-                .map(|((), written)| written)
-            }
-        }
     }
 
     /// Run `write` on the batch from `at` to the batch's end: what it answered and how many
@@ -2753,34 +2695,6 @@ fn writer_gone() -> SendWireError {
 #[cfg(wz_data_send)]
 fn handle_of<'s, 'a>(buf: &'s mut SinkBuf<'a>) -> &'s mut EncodeBuf<'a> {
     buf
-}
-
-/// The header of a frame as its codec lays it: its number as the wire carries it, its flags and
-/// its QoS extension.
-#[cfg(wz_data_send)]
-type FrameOf = (u64, u8, Option<Priority>);
-
-/// The frame `head` names opening `room`: its header laid where it lies, then `body` laid behind
-/// it under the same proof of the room where it lays itself ([`WireWrite::lay`]). Where the header
-/// ends, and where the frame does where `body` was laid; `None` for a room shorter than the
-/// widest header, which lays nothing.
-#[cfg(wz_data_send)]
-#[inline(always)]
-fn lay_frame(
-    room: &mut [u8],
-    (sn, flags, ext_qos): FrameOf,
-    body: &dyn WireWrite,
-) -> Option<(usize, Option<usize>)> {
-    let at = lay_frame_head(room, sn, flags, ext_qos).ok()?;
-    Some((at, lay_within(room, at, body)))
-}
-
-/// `body` laid into `room` from `at` ([`WireWrite::lay`]): where it ends, never past the room.
-#[cfg(wz_data_send)]
-#[inline(always)]
-fn lay_within(room: &mut [u8], at: usize, body: &dyn WireWrite) -> Option<usize> {
-    let len = room.len();
-    body.lay_body(room, at).filter(|&end| end <= len)
 }
 
 /// The QoS extension a frame of `priority` carries: none at the default priority, as a unicast
@@ -5324,8 +5238,8 @@ mod tests {
         assert_eq!(socket.room_asks.get(), 2, "one ask for each frame opened");
     }
 
-    /// A body that writes `bytes` and lays them where the place hands it a room that holds them,
-    /// counting its lays.
+    /// A body that lays `bytes` into the room its sink's buffer has left where that room holds
+    /// them, counting its lays, and writes them where it does not.
     struct Laying {
         bytes: &'static [u8],
         laid: Cell<usize>,
@@ -5333,22 +5247,26 @@ mod tests {
 
     impl WireWrite for Laying {
         fn write_wire(&self, sink: &mut TxSink<'_>) -> Result<(), CodecError> {
+            let laid = sink.lay_rest(|room| {
+                room.get_mut(..self.bytes.len())?
+                    .copy_from_slice(self.bytes);
+                Some(self.bytes.len())
+            });
+            if laid {
+                self.laid.set(self.laid.get() + 1);
+                return Ok(());
+            }
             sink.write_bytes(self.bytes)
-        }
-
-        fn lay(&self, room: &mut [u8], at: usize) -> Option<usize> {
-            let end = at.checked_add(self.bytes.len())?;
-            room.get_mut(at..end)?.copy_from_slice(self.bytes);
-            self.laid.set(self.laid.get() + 1);
-            Some(end)
         }
     }
 
-    /// A body that lays itself makes the frames a body that writes the same bytes makes: laid
-    /// behind the header of the frame it opens, and behind the message before it in the frame a
-    /// window holds open, and written where what the frame has left does not hold it. Turned red by
-    /// a lay at another place than the end of the bytes before it, a frame that keeps more or
-    /// less than the body laid, or a body laid past the room the batch has.
+    /// A body that lays itself in its sink's rest makes the frames a body that writes the same
+    /// bytes makes: behind the header of the frame it opens, behind the message before it in the
+    /// frame a window holds open, and in a frame of its own where what the open one has left does
+    /// not hold it. A place that writes into the heap's vector hands no rest out, and the body is
+    /// written. Turned red by a rest that starts elsewhere than the end of the bytes before it, a
+    /// frame that keeps more or less than the body laid, or a body laid past the room the batch
+    /// has.
     #[cfg(feature = "transport-batching")]
     #[test]
     fn a_body_laid_makes_the_frames_its_write_makes() {
@@ -5399,11 +5317,12 @@ mod tests {
         );
         let (laid_frames, laid) = frames(true);
         assert_eq!(laid_frames, written);
-        assert_eq!(
-            laid,
-            rides.len(),
-            "each laid once, the long one in its own frame"
-        );
+        let lays = if cfg!(feature = "transport-tx-lend") {
+            rides.len()
+        } else {
+            0
+        };
+        assert_eq!(laid, lays, "each laid once, the long one in its own frame");
     }
 
     /// The place counts the messages of the frame open in it: none before one opens, one more
