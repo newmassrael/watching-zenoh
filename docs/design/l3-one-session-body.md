@@ -201,11 +201,17 @@ One look of a row, called by the read wherever the row's life moves (an input ot
 or its time came):
 
 1. the read holds the row's read slot (it does already);
-2. it takes the row's send place, then the session's lock: a look that moves the life always holds
-   both, so no placing is owed to a later look and `places_first`, `owe_placing` and the second
-   look go. A send waits on the send place for the length of a look; a look moves the life only on
-   a link's event or its time, never on a record;
-3. under both, the life's step and each effect it names are carried at once on the row: give up,
+2. it takes the session's lock. It takes the row's send place first, before that lock, only
+   where the row says a placing is owed (`places_first`): the one effect that puts parts in the
+   place (beginning a handshake) is made under a hold of it, never left as a change
+   (`FaceSite::hold_for_placing`). Every other change of the place (a close, a let go, a take
+   out) is left by the place's own word and waits for nothing (`FaceSite::close_or_next`,
+   `FaceSite::empty_or_next`): a holder of the place carries it as it lets go. Under the
+   session's lock the place is only tried, as the order of the locks asks: a sender of the
+   send-lock form decides under the session's lock while it holds the transmit lock. So a placing
+   the try finds held is owed to the row, one bit the same look body reads at the row's next
+   look, and no second body;
+3. under the lock, the life's step and each effect it names are carried at once on the row: give up,
    end a handshake, lose, let go, bring up, take out, begin a handshake, dial;
 4. what must run with nothing held, because it calls the program, is written into the pass's one
    outbox (`Outbox`: tokens to retract, gets ended, matching moved, faces to tell, replays owed,
@@ -215,20 +221,28 @@ or its time came):
    the outbox is carried by one body (`Outbox::carry`).
 
 `LinkTurn`, `SessionServed`, `Placed`, `carry_look`, `after_look`, `serve_session` and
-`session_turn` go; `SessionState::look` keeps the machine loop with its I/O as calls on the row
-under the locks the look holds.
+`session_turn` go, and the placing's owed bit stays; `SessionState::look` keeps the machine loop
+with its I/O as calls on the row under the locks the look holds.
 
 ### 7.3 What it keeps
 
-- A read takes nothing a send holds while it reads a link; only a look that moves a life takes
+- A read takes nothing a send holds while it reads a link; only a look that owes a placing takes
   the send place. The Windows posted-completion layer and the reader-never-waits tests hold that.
+- A look waits for no sender's room. A loss and a let go leave their change beside the place, and
+  the loss ends the link's stream through the read's own half, which the look holds: a sender that
+  waits in place for its room (`wz_in_place`, `StreamFlow::room_for`) wakes, finds the link
+  ended and answers the loss, not its deadline. A placing waits only for a holder of its own
+  place, whose link has gone, so whose hold is short, or, where one transmit lock serves every
+  face (`wz_send_lock`), for the read's own send behind that lock, which section 7 of
+  `reader-stops-for-room.md` makes the contract of that build.
 - No callback runs under the session's lock or a send place.
 - The order of what the program is told is the order the outbox names: tokens of a lost link
   before what a link brings after the loss, gets ended before a face is told gone.
 
 ### 7.4 Tests
 
-The tests that hold the behaviour stay as they are: the listen, kept, close, replay and
-connectivity tests and the reference's API tests. Added with the step: a look that begins a
-handshake while a send holds the place places the link in the same look (today the next one); a
-pass's callbacks are handed after its last row's look, in the outbox's order.
+The tests that hold the behaviour stay as they are: the listen, kept, close, replay and connectivity
+tests and the reference's API tests. Added with the step: a sender that waits in place for the room
+of a full socket while its link is lost by the read's look: the look ends without waiting for the
+sender's deadline, and the sender answers the loss; a pass's callbacks are handed after its last
+row's look, in the outbox's order.
