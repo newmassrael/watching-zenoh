@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A peer-visible limit has two layers: the build bound sizes the storage, and the session opens at a value under it. The unicast batch opens at pico's 2048 under any bound; a session may state up to the bound and the two ends take the smaller; the zenoh preset opens at its upstream 65535. Every limit is classified (memory, two, session, owed with a reason) and a gate refuses a peer-visible limit with neither an opening nor an owed reason.
+'''
+changes = '''
+deploy/wz-config.toml [limit.opening] for the unicast batch and [limit.layers_owed]; scripts/lib/wz_config.py opening_value generation and validate_limit_layers; generated limits; session/config_limits/limits tests; teardown_drain compares the opened batch; pico_windows_package selftest and the host-peer profile comment; docs/design/limit-layers.md.
+'''
+verification = '''
+Red before: limits.rs:2862 left 65535 right 2048 at bound 65535; capi-pico it failed to compile at bound 65535 (teardown_drain E0080); wz_config selftest KeyError. Green at e406e64fed: session-core ran=1 at default, 65535 and the zenoh preset; capi-pico lib ran=4 at default and 65535; capi-pico it ran=5 at default and ran=6 at 65535; wz_config selftest 989/989; clippy -D warnings in three forms.
+'''
+carry = '''
+A named comparison session row at 65535 and same-bound memory comparison follow as their own item.
+'''
