@@ -447,7 +447,19 @@ build() {
     if [[ -n "${KIT_EXTRA_CONF:-}" ]]; then
         confs="${confs:+$confs;}$KIT_EXTRA_CONF"
     fi
-    local dir="$LANE_HOME/build/$name" out="$LANE_HOME/out/$CLOCK_TAG-$name"
+    # The build directory is keyed by the Zephyr tree it is configured against (its physical path, a
+    # bx tool entry): CMake keeps the ZEPHYR_BASE of its first configure in CMakeCache.txt, and the
+    # linker snippets it generated name that tree's files by paths relative to it, so a directory
+    # configured against a tree the tool store has since replaced resolves them into the new tree,
+    # where they are not. A tree of its own starts from nothing. The host holds one Zephyr tree at a
+    # time, so a directory of the same image under another tree is never built into again; it goes.
+    local tree_key
+    tree_key="$(printf '%s' "$ZEPHYR_HOME" | sha256sum | cut -c1-12)"
+    local dir="$LANE_HOME/build/$tree_key/$name" out="$LANE_HOME/out/$CLOCK_TAG-$name"
+    local stale
+    for stale in "$LANE_HOME/build/$name" "$LANE_HOME"/build/*/"$name"; do
+        [[ -d "$stale" && "$stale" != "$dir" ]] && rm -rf -- "$stale"
+    done
     mkdir -p "$out"
     if [[ "$KIND" == admin ]]; then
         # The commanders are compiled in, so the router's key exists before the image: the run reads the
