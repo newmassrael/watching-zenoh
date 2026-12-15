@@ -27,7 +27,7 @@ use wz_session_core::multicast_reply_sink::{Enqueued, MulticastReplyEnqueue};
 use wz_session_core::owned_send::{with_send, OwnedSend};
 use wz_session_core::send_place::{conduit_of, PlaceMessage, PlaceRide, PlaceWire};
 use wz_session_core::transport_tx::OutboundMessage;
-use wz_session_core::tx_deadline::{PushDeadline, PushOutcome};
+use wz_session_core::tx_deadline::{DeadlineAsk, PushOutcome};
 
 use super::driver::{try_batch, GroupBatch};
 use super::tx_state::open_outside_window;
@@ -62,8 +62,8 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
             self.count_drop(conduit);
             return (PushOutcome::Congested, false);
         }
-        // Another sender inside the place is the dropping send's held lock; a refusal past the
-        // codec, which a group with no reassembly bound does not meet, is lost with the message.
+        // Another sender inside the place is the dropping send's held lock; an error of the place
+        // is lost with the message.
         let (outcome, open) = self
             .with_place(|place, wire| {
                 let placed = PlaceMessage::of(&message.outbound);
@@ -72,7 +72,7 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
                         || (coalesce && cfg!(feature = "group-tx-coalesce")),
                     reserved: false,
                 };
-                let deadline = PushDeadline::new(placed.droppable, &self.params.tx_queue);
+                let deadline = DeadlineAsk::new(placed.droppable, &self.params.tx_queue);
                 let pushed = place.push_riding(wire, placed, message.body, ride, deadline);
                 (pushed, open_outside_window(place))
             })

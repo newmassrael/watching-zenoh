@@ -164,8 +164,9 @@ pub struct PushDeadline {
 }
 
 /// How a message's deadline is made ([`PushDeadline`]): what its sender states of it, carried
-/// through the dispatch in these few words and not the deadline's, and made into the deadline
-/// ([`Self::made`]) once, where the push to its conduit begins.
+/// through the dispatch and into its conduit's place in these few words and not the deadline's,
+/// and made into the deadline ([`Self::made`]) where a frame opens: a message that joins the frame
+/// its window holds open waits for no room, and makes none.
 #[derive(Debug, Clone, Copy)]
 pub struct DeadlineAsk<'c> {
     droppable: bool,
@@ -173,6 +174,10 @@ pub struct DeadlineAsk<'c> {
     /// The sender that comes back for the message ([`PushDeadline::of_sender`]).
     #[cfg(feature = "tx-kept-chain")]
     sender: u64,
+    /// What a wait for the conduit behind another sender spent of the message's wait
+    /// ([`Self::spend`]).
+    #[cfg(all(feature = "alloc", feature = "tx-held-wait"))]
+    spent_us: u64,
     conf: &'c TxQueueConf,
 }
 
@@ -198,6 +203,8 @@ impl<'c> DeadlineAsk<'c> {
             way,
             #[cfg(feature = "tx-kept-chain")]
             sender: 0,
+            #[cfg(all(feature = "alloc", feature = "tx-held-wait"))]
+            spent_us: 0,
             conf,
         }
     }
@@ -241,16 +248,27 @@ impl<'c> DeadlineAsk<'c> {
         self.droppable
     }
 
-    /// The deadline asked for.
+    /// Spend `waited_us` of the message's wait before its deadline is made: what its sender waited
+    /// for its conduit's lock behind another sender, which the deadline made after it starts
+    /// without, as a deadline that waited it would ([`PushDeadline::spend`]).
+    #[cfg(all(feature = "alloc", feature = "tx-held-wait"))]
+    pub fn spend(&mut self, waited_us: u64) {
+        self.spent_us = self.spent_us.saturating_add(waited_us);
+    }
+
+    /// The deadline asked for, less what was spent of it before it was made.
     pub fn made(&self) -> PushDeadline {
         #[cfg(feature = "tx-kept-chain")]
-        {
-            self.of_way().of_sender(self.sender)
-        }
+        let deadline = self.of_way().of_sender(self.sender);
         #[cfg(not(feature = "tx-kept-chain"))]
-        {
-            self.of_way()
-        }
+        let deadline = self.of_way();
+        #[cfg(all(feature = "alloc", feature = "tx-held-wait"))]
+        let deadline = {
+            let mut deadline = deadline;
+            deadline.spend(self.spent_us);
+            deadline
+        };
+        deadline
     }
 
     /// The deadline the ask's way makes, of no sender.
@@ -861,8 +879,9 @@ mod tests {
     }
 
     /// Each way of asking for a deadline makes the deadline of the constructor it names, with its
-    /// sender where one is named, and keeps whether the message may be dropped. Turned red by an
-    /// ask that makes another way's deadline, or forgets its sender.
+    /// sender where one is named, and keeps whether the message may be dropped; what is spent of
+    /// the ask before the deadline is made is spent of the deadline made. Turned red by an ask
+    /// that makes another way's deadline, forgets its sender, or loses or adds to what was spent.
     #[test]
     fn an_asked_deadline_is_the_one_its_way_makes() {
         let conf = blocking_conf(Some(400));
@@ -876,6 +895,18 @@ mod tests {
                     made.of_sender(7),
                     "{way} of a sender (droppable {droppable})"
                 );
+                // What a wait for the conduit spent, in two waits, is the made deadline's spent.
+                #[cfg(all(feature = "alloc", feature = "tx-held-wait"))]
+                for waits in [[0, 0], [150, 100], [600, 500], [u64::MAX, 1]] {
+                    let mut spent = ask;
+                    let mut waited = made;
+                    for waited_us in waits {
+                        spent.spend(waited_us);
+                        waited.spend(waited_us);
+                    }
+                    assert_eq!(spent.made(), waited, "{way} after {waits:?}");
+                    assert_eq!(ask.made(), made, "the ask spent is a copy");
+                }
             };
             check(
                 "waits",

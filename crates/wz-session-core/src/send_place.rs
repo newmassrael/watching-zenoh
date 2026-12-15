@@ -54,7 +54,7 @@ use crate::transport_tx::Outbound;
 #[cfg(wz_data_send)]
 use crate::tx_buf::{EncodeBuf, SinkBuf, TxSink, WireWrite};
 #[cfg(wz_data_send)]
-use crate::tx_deadline::{PushDeadline, PushOutcome};
+use crate::tx_deadline::{DeadlineAsk, PushDeadline, PushOutcome};
 use crate::tx_ring::{Reservation, TxRing};
 
 /// How many batches a send place holds at once, the one open or the one kept: one, as
@@ -1675,13 +1675,14 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
     where
         L: BatchLend<W>,
     {
-        let deadline = PushDeadline::new(message.droppable, tx_queue);
+        let deadline = DeadlineAsk::new(message.droppable, tx_queue);
         let ride = self.state.own_ride();
         self.push_riding(wire, message, body, ride, deadline)
     }
 
-    /// [`Self::push`] riding as its sender decides (`ride`), within the sender's `deadline`: a
-    /// transport whose batch windows are its sessions' and whose senders may hold the link's room.
+    /// [`Self::push`] riding as its sender decides (`ride`), within the deadline its sender asks
+    /// for (`deadline`), made only where a frame opens: a transport whose batch windows are its
+    /// sessions' and whose senders may hold the link's room.
     ///
     /// # Errors
     ///
@@ -1693,7 +1694,7 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
         message: PlaceMessage,
         body: &dyn WireWrite,
         ride: PlaceRide,
-        deadline: PushDeadline,
+        deadline: DeadlineAsk<'_>,
     ) -> Result<PushOutcome, SendWireError>
     where
         L: BatchLend<W>,
@@ -1767,7 +1768,7 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
             message,
             body,
             ride,
-            PushDeadline::new(message.droppable, &at_once),
+            DeadlineAsk::new(message.droppable, &at_once),
         )
     }
 }
@@ -1803,8 +1804,10 @@ impl PlaceState {
         self.settle(io, offered);
     }
 
-    /// The one body of the pushes: `message` written as `ride` says, within `deadline`, its
-    /// frames numbered from `sns`.
+    /// The one body of the pushes: `message` written as `ride` says, its frames numbered from
+    /// `sns`. A message that joins the frame open for its lane waits for no room and makes no
+    /// deadline: the place holds nothing behind an open frame, which a kept datagram closes. One
+    /// that opens a frame makes the deadline its sender asked for (`ask`), here, once.
     #[cfg_attr(wz_place_one_body, inline(never))]
     fn push_within<I: Io + ?Sized, S: TxNumbers + ?Sized>(
         &mut self,
@@ -1813,7 +1816,7 @@ impl PlaceState {
         message: PlaceMessage,
         body: &dyn WireWrite,
         ride: PlaceRide,
-        mut deadline: PushDeadline,
+        ask: DeadlineAsk<'_>,
     ) -> Result<PushOutcome, SendWireError> {
         let lane = Lane {
             priority: self.limits.conduit_of(message.priority),
@@ -1824,13 +1827,9 @@ impl PlaceState {
             self.loss.writes(&message);
         }
         #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
-        if let Some(answer) = self.resume_chain(io, sns, lane, (deadline, ride.reserved), body) {
+        if let Some(answer) = self.resume_chain(io, sns, lane, (ask, ride.reserved), body) {
             return answer;
         }
-        if !self.room(io, &mut deadline) {
-            return Ok(PushOutcome::Congested);
-        }
-        let may_wait = deadline.ask().wait_us() > 0;
         if self.joins(lane, ride.in_window) && self.claim_holds(io) {
             let at = self.len;
             match self.write_at(io, at, |buf| body.write_body(&mut TxSink::new(buf))) {
@@ -1842,7 +1841,12 @@ impl PlaceState {
                     }
                     #[cfg(feature = "link-loss-detail")]
                     self.loss.joined();
-                    return Ok(self.written(io, message.express, ride.in_window, may_wait));
+                    // In its window the joined frame stays open but for an express message, whose
+                    // batch leaves within the wait its sender asked for.
+                    if self.leaves(io, message.express, ride.in_window) {
+                        self.send_batch(io, ask.made().left_us() > 0);
+                    }
+                    return Ok(PushOutcome::Pushed);
                 }
                 // The open frame has no room for it: the frame leaves, and the message opens one
                 // of its own.
@@ -1850,6 +1854,11 @@ impl PlaceState {
                 Err(error) => return Ok(PushOutcome::Refused(error)),
             }
         }
+        let mut deadline = ask.made();
+        if !self.room(io, &mut deadline) {
+            return Ok(PushOutcome::Congested);
+        }
+        let may_wait = deadline.ask().wait_us() > 0;
         // Nothing is open in front of most messages, so the batch is asked for before the call. A
         // batch the window filled may wait in its link's ring for the batches behind it.
         if self.len != 0 {
@@ -1909,7 +1918,10 @@ impl PlaceState {
                 self.open = true;
                 self.opened();
                 io.began();
-                Ok(self.written(io, message.express, ride.in_window, may_wait))
+                if self.leaves(io, message.express, ride.in_window) {
+                    self.send_batch(io, may_wait);
+                }
+                Ok(PushOutcome::Pushed)
             }
             // The chain's first fragment is written in the bytes the frame was claimed, where they
             // hold a whole batch, so it asks its link for none of its own. Bytes that end before
@@ -2184,19 +2196,10 @@ impl PlaceState {
         self.open && !self.held() && in_window && self.head.is_some_and(|head| head.lane == lane)
     }
 
-    /// A message was written into the batch: the batch leaves now unless the window it rides
+    /// Whether the batch a message was written into leaves now: unless the window it rides
     /// (`in_window`) holds it and the message is not express (@ `// Flush buffer or increase batch`).
-    fn written<I: Io + ?Sized>(
-        &mut self,
-        io: &mut I,
-        express: bool,
-        in_window: bool,
-        may_wait: bool,
-    ) -> PushOutcome {
-        if express || !in_window || !io.keeps_open() {
-            self.send_batch(io, may_wait);
-        }
-        PushOutcome::Pushed
+    fn leaves<I: Io + ?Sized>(&self, io: &I, express: bool, in_window: bool) -> bool {
+        express || !in_window || !io.keeps_open()
     }
 
     /// Whether the batch has room for a message: nothing is kept, or the kept datagram left when
@@ -2338,10 +2341,12 @@ impl PlaceState {
         io: &mut I,
         sns: &mut S,
         lane: Lane,
-        (deadline, reserved): (PushDeadline, bool),
+        (ask, reserved): (DeadlineAsk<'_>, bool),
         body: &dyn WireWrite,
     ) -> Option<Result<PushOutcome, SendWireError>> {
         let kept = self.kept?;
+        // A kept chain is a frame its sender opens again, or one in front of another's.
+        let deadline = ask.made();
         let its_sender = kept.sender == deadline.sender() && kept.lane == lane;
         if its_sender && kept.digest == message_digest(body) {
             self.kept = None;
@@ -2780,7 +2785,7 @@ mod tests {
     use crate::sn::{mask_from_res, MulticastTxConduits, TxNumbers, TxSn};
     use crate::transport_tx::GroupTxLimits;
     use crate::tx_buf::{TxSink, WireWrite};
-    use crate::tx_deadline::PushDeadline;
+    use crate::tx_deadline::DeadlineAsk;
     use crate::tx_deadline::PushOutcome;
     use crate::tx_ring::TxRing;
     #[cfg(feature = "transport-fragmentation")]
@@ -2975,7 +2980,7 @@ mod tests {
         tx_queue: &TxQueueConf,
     ) -> Result<PushOutcome, SendWireError> {
         let body = body(bytes);
-        let deadline = PushDeadline::new(message.droppable, tx_queue);
+        let deadline = DeadlineAsk::new(message.droppable, tx_queue);
         place.push_riding(socket, message, &body as &dyn WireWrite, ride, deadline)
     }
 
@@ -3583,19 +3588,19 @@ mod tests {
     fn a_chain_a_probe_begins_asks_every_fragments_room_with_no_wait() {
         const LONG: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJ";
         let conf = waits(0);
-        let own_wait = PushDeadline::new(false, &conf).ask();
+        let own_wait = crate::tx_deadline::PushDeadline::new(false, &conf).ask();
         assert!(
             own_wait != RoomWait::Block { wait_us: 0 },
             "CONTROL: a blocking message's own wait is not none"
         );
         for (deadline, next) in [
-            (PushDeadline::new(false, &conf), own_wait),
+            (DeadlineAsk::new(false, &conf), own_wait),
             (
-                PushDeadline::probe(false, &conf),
+                DeadlineAsk::probe(false, &conf),
                 RoomWait::Block { wait_us: 0 },
             ),
             (
-                PushDeadline::probe(true, &conf),
+                DeadlineAsk::probe(true, &conf),
                 RoomWait::Drop { wait_us: 0 },
             ),
         ] {
@@ -3626,12 +3631,12 @@ mod tests {
     /// with a 24-byte batch: kept, the first fragment alone left. What `LONG` is pushed by.
     #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
     fn keep_a_chain(place: &mut Place, socket: &Socket, conf: &TxQueueConf) {
-        keep_a_chain_within(place, socket, PushDeadline::probe(false, conf).of_sender(7));
+        keep_a_chain_within(place, socket, DeadlineAsk::probe(false, conf).of_sender(7));
     }
 
     /// [`keep_a_chain`] of the sender `deadline` names.
     #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
-    fn keep_a_chain_within(place: &mut Place, socket: &Socket, deadline: PushDeadline) {
+    fn keep_a_chain_within(place: &mut Place, socket: &Socket, deadline: DeadlineAsk<'_>) {
         socket
             .rooms
             .borrow_mut()
@@ -3667,7 +3672,7 @@ mod tests {
         socket: &Socket,
         message: PlaceMessage,
         bytes: &'static [u8],
-        deadline: PushDeadline,
+        deadline: DeadlineAsk<'_>,
     ) -> Result<PushOutcome, SendWireError> {
         let body = body(bytes);
         place.push_riding(socket, message, &body as &dyn WireWrite, ALONE, deadline)
@@ -3692,7 +3697,7 @@ mod tests {
                 &unbroken,
                 message(true, false),
                 LONG,
-                PushDeadline::new(false, &conf)
+                DeadlineAsk::new(false, &conf)
             ),
             Ok(PushOutcome::Pushed),
             "CONTROL: the unbroken chain"
@@ -3711,7 +3716,7 @@ mod tests {
                 &control,
                 message(true, false),
                 LONG,
-                PushDeadline::probe(false, &conf)
+                DeadlineAsk::probe(false, &conf)
             ),
             Ok(PushOutcome::Congested),
             "CONTROL: a sender that names none has its chain cut"
@@ -3721,11 +3726,11 @@ mod tests {
         let mut place = place(24, false);
         keep_a_chain(&mut place, &socket, &conf);
         for deadline in [
-            PushDeadline::probe(false, &conf).of_sender(8),
-            PushDeadline::probe(false, &conf),
-            PushDeadline::probe(true, &conf).of_sender(8),
-            PushDeadline::new(false, &conf),
-            PushDeadline::spent(true, &conf).of_sender(8),
+            DeadlineAsk::probe(false, &conf).of_sender(8),
+            DeadlineAsk::probe(false, &conf),
+            DeadlineAsk::probe(true, &conf).of_sender(8),
+            DeadlineAsk::new(false, &conf),
+            DeadlineAsk::spent(true, &conf).of_sender(8),
         ] {
             assert_eq!(
                 push_by(
@@ -3750,7 +3755,7 @@ mod tests {
                 &socket,
                 message(true, false),
                 LONG,
-                PushDeadline::probe(false, &conf).of_sender(7)
+                DeadlineAsk::probe(false, &conf).of_sender(7)
             ),
             Ok(PushOutcome::Pushed),
             "its sender goes on with it"
@@ -3766,7 +3771,7 @@ mod tests {
                 &socket,
                 message(true, false),
                 b"next",
-                PushDeadline::probe(false, &conf).of_sender(8)
+                DeadlineAsk::probe(false, &conf).of_sender(8)
             ),
             Ok(PushOutcome::Pushed),
             "the place is free once the chain is done"
@@ -3797,7 +3802,7 @@ mod tests {
                 &socket,
                 message(true, false),
                 LONG,
-                PushDeadline::spent(false, &conf).of_sender(7)
+                DeadlineAsk::spent(false, &conf).of_sender(7)
             ),
             Ok(PushOutcome::ChainExpired)
         );
@@ -3821,7 +3826,7 @@ mod tests {
                 &socket,
                 message(true, false),
                 b"next",
-                PushDeadline::probe(false, &conf).of_sender(8)
+                DeadlineAsk::probe(false, &conf).of_sender(8)
             ),
             Ok(PushOutcome::Pushed),
             "nothing kept behind the cut"
@@ -3848,7 +3853,7 @@ mod tests {
                 &socket,
                 message(true, false),
                 b"other",
-                PushDeadline::spent(false, &conf).of_sender(8)
+                DeadlineAsk::spent(false, &conf).of_sender(8)
             ),
             Ok(PushOutcome::Pushed)
         );
@@ -3871,7 +3876,7 @@ mod tests {
                 &socket,
                 message(true, false),
                 LONG,
-                PushDeadline::probe(false, &conf).of_sender(7)
+                DeadlineAsk::probe(false, &conf).of_sender(7)
             ),
             Ok(PushOutcome::Pushed),
             "its sender sends the message again whole"
@@ -3883,7 +3888,7 @@ mod tests {
             &unbroken,
             message(true, false),
             LONG,
-            PushDeadline::new(false, &conf),
+            DeadlineAsk::new(false, &conf),
         )
         .expect("CONTROL: the unbroken chain");
         assert_eq!(
@@ -3913,7 +3918,7 @@ mod tests {
                 message(true, false),
                 &other as &dyn WireWrite,
                 ALONE,
-                PushDeadline::new(false, &conf)
+                DeadlineAsk::new(false, &conf)
             ),
             Ok(PushOutcome::Congested),
             "CONTROL: a sender that holds no room"
@@ -3928,7 +3933,7 @@ mod tests {
                 message(true, false),
                 &other as &dyn WireWrite,
                 reserved,
-                PushDeadline::new(false, &conf)
+                DeadlineAsk::new(false, &conf)
             ),
             Ok(PushOutcome::Pushed),
             "the promised room is not refused"
@@ -3952,7 +3957,7 @@ mod tests {
                 &socket,
                 message(true, false),
                 LONG,
-                PushDeadline::probe(false, &conf).of_sender(7)
+                DeadlineAsk::probe(false, &conf).of_sender(7)
             ),
             Ok(PushOutcome::Pushed),
             "the chain's sender sends its message whole again"
@@ -3982,7 +3987,7 @@ mod tests {
                 &unbroken,
                 message(true, false),
                 LONG,
-                PushDeadline::new(false, &conf)
+                DeadlineAsk::new(false, &conf)
             ),
             Ok(PushOutcome::Pushed),
             "CONTROL: the unbroken chain"
@@ -3994,7 +3999,7 @@ mod tests {
         let socket = Socket::with_room(64);
         let mut place = place(24, false);
         assert!(!place.room_is_owed(), "nothing kept");
-        let to_the_end = PushDeadline::to_the_end(false, &conf, false).of_sender(7);
+        let to_the_end = DeadlineAsk::to_the_end(false, &conf, false).of_sender(7);
         keep_a_chain_within(&mut place, &socket, to_the_end);
         assert!(place.room_is_owed());
         let other = body(b"other");
@@ -4003,8 +4008,8 @@ mod tests {
             reserved: true,
         };
         for (ride, deadline) in [
-            (ALONE, PushDeadline::spent(false, &conf).of_sender(8)),
-            (reserved, PushDeadline::new(false, &conf)),
+            (ALONE, DeadlineAsk::spent(false, &conf).of_sender(8)),
+            (reserved, DeadlineAsk::new(false, &conf)),
         ] {
             assert_eq!(
                 place.push_riding(
@@ -4025,7 +4030,7 @@ mod tests {
                 &socket,
                 message(true, false),
                 LONG,
-                PushDeadline::to_the_end(false, &conf, false).of_sender(7)
+                DeadlineAsk::to_the_end(false, &conf, false).of_sender(7)
             ),
             Ok(PushOutcome::Pushed),
             "the sender back with room"
@@ -4059,7 +4064,7 @@ mod tests {
                 &control,
                 message(true, true),
                 LONG,
-                PushDeadline::probe(true, &conf)
+                DeadlineAsk::probe(true, &conf)
             ),
             Ok(PushOutcome::Congested),
             "CONTROL: a droppable sender that names none has its chain cut"
@@ -4073,7 +4078,7 @@ mod tests {
             &unbroken,
             message(true, true),
             LONG,
-            PushDeadline::new(true, &conf),
+            DeadlineAsk::new(true, &conf),
         )
         .expect("CONTROL: the unbroken chain");
 
@@ -4089,7 +4094,7 @@ mod tests {
                 &socket,
                 message(true, true),
                 LONG,
-                PushDeadline::probe(true, &conf).of_sender(7)
+                DeadlineAsk::probe(true, &conf).of_sender(7)
             ),
             Ok(PushOutcome::Congested),
             "kept, the sender's to send again"
@@ -4102,7 +4107,7 @@ mod tests {
                 &socket,
                 message(true, true),
                 LONG,
-                PushDeadline::probe(true, &conf).of_sender(7)
+                DeadlineAsk::probe(true, &conf).of_sender(7)
             ),
             Ok(PushOutcome::Pushed),
             "its sender goes on with it once there is room"
@@ -4125,7 +4130,7 @@ mod tests {
                 &spent,
                 message(true, true),
                 LONG,
-                PushDeadline::probe(true, &conf).of_sender(7)
+                DeadlineAsk::probe(true, &conf).of_sender(7)
             ),
             Ok(PushOutcome::Congested)
         );
@@ -4135,7 +4140,7 @@ mod tests {
                 &spent,
                 message(true, true),
                 LONG,
-                PushDeadline::spent(true, &conf).of_sender(7)
+                DeadlineAsk::spent(true, &conf).of_sender(7)
             ),
             Ok(PushOutcome::Congested),
             "a drop at the spent wait, not an expiry"
@@ -4157,7 +4162,7 @@ mod tests {
                 &spent,
                 message(true, false),
                 b"next",
-                PushDeadline::probe(false, &conf).of_sender(8)
+                DeadlineAsk::probe(false, &conf).of_sender(8)
             ),
             Ok(PushOutcome::Pushed),
             "the place is free behind the cut"
@@ -4180,7 +4185,7 @@ mod tests {
                 &socket,
                 message(true, false),
                 b"next",
-                PushDeadline::probe(false, &conf).of_sender(8)
+                DeadlineAsk::probe(false, &conf).of_sender(8)
             ),
             Ok(PushOutcome::Pushed)
         );
@@ -4236,7 +4241,7 @@ mod tests {
                 &socket,
                 message(true, false),
                 OTHER,
-                PushDeadline::probe(false, &conf).of_sender(7)
+                DeadlineAsk::probe(false, &conf).of_sender(7)
             ),
             Ok(PushOutcome::Pushed)
         );
@@ -4248,7 +4253,7 @@ mod tests {
             &unbroken,
             message(true, false),
             OTHER,
-            PushDeadline::new(false, &conf),
+            DeadlineAsk::new(false, &conf),
         )
         .expect("CONTROL: the message's own chain");
         let seen = socket.seen();
@@ -4303,6 +4308,75 @@ mod tests {
             "the best-effort frames are cut by their own budget: {:?}",
             socket.seen()
         );
+    }
+
+    /// A message that joins the frame open in its window makes no deadline of its own, and an
+    /// express one sends the batch at once within the wait its sender asked for: the full socket
+    /// waited for where the ask leaves a wait, the batch given up where it leaves none, as where a
+    /// wait for the conduit spent it. Turned red by a joined batch sent with a wait its ask does
+    /// not give, or with none where it gives one.
+    #[test]
+    fn a_joined_express_batch_leaves_within_the_wait_its_ask_gives() {
+        let windowed = PlaceRide {
+            in_window: true,
+            ..ALONE
+        };
+        let none = waits(0);
+        let some = waits(5);
+        let joined = |ask: DeadlineAsk<'_>| {
+            let socket = Socket::with_room(0);
+            socket.frees.set(1);
+            let mut place = place(64, false);
+            let first = body(b"a");
+            assert_eq!(
+                place.push_riding(
+                    &socket,
+                    message(true, true),
+                    &first as &dyn WireWrite,
+                    windowed,
+                    DeadlineAsk::new(true, &none),
+                ),
+                Ok(PushOutcome::Pushed)
+            );
+            assert!(
+                socket.seen().is_empty() && socket.waits.get() == 0,
+                "CONTROL: the frame is open in its window"
+            );
+            let express = PlaceMessage {
+                express: true,
+                ..message(true, true)
+            };
+            let second = body(b"b");
+            assert_eq!(
+                place.push_riding(&socket, express, &second as &dyn WireWrite, windowed, ask),
+                Ok(PushOutcome::Pushed)
+            );
+            (
+                socket.waits.get(),
+                socket.seen().len(),
+                socket.given_up.get(),
+            )
+        };
+        assert_eq!(
+            joined(DeadlineAsk::new(true, &none)),
+            (0, 0, 1),
+            "no wait: given up"
+        );
+        assert_eq!(
+            joined(DeadlineAsk::new(true, &some)),
+            (1, 1, 0),
+            "a wait: the socket waited for"
+        );
+        #[cfg(all(feature = "alloc", feature = "tx-held-wait"))]
+        {
+            let mut spent = DeadlineAsk::new(true, &some);
+            spent.spend(5);
+            assert_eq!(
+                joined(spent),
+                (0, 0, 1),
+                "its wait spent behind another sender"
+            );
+        }
     }
 
     /// Without fragmentation a message past the whole batch is refused, nothing of it leaves and
@@ -4386,7 +4460,8 @@ mod tests {
         };
         for (reliable, bytes) in [(false, &b"a"[..]), (false, &b"b"[..]), (true, &b"c"[..])] {
             let body = body(bytes);
-            let deadline = PushDeadline::new(!reliable, &waits(0));
+            let conf = waits(0);
+            let deadline = DeadlineAsk::new(!reliable, &conf);
             assert_eq!(
                 place.push_riding(
                     &socket,
@@ -4577,7 +4652,7 @@ mod tests {
                 _priority: Priority,
                 _reliable: bool,
                 want: usize,
-                _deadline: &mut PushDeadline,
+                _deadline: &mut crate::tx_deadline::PushDeadline,
                 frame: &mut dyn FnMut(&mut [u8]) -> Result<usize, CodecError>,
             ) -> WholeFrame {
                 self.asks += 1;
@@ -4625,7 +4700,8 @@ mod tests {
             ride: PlaceRide,
         ) -> Result<PushOutcome, SendWireError> {
             let body = body(bytes);
-            let deadline = PushDeadline::new(message.droppable, &waits(0));
+            let conf = waits(0);
+            let deadline = DeadlineAsk::new(message.droppable, &conf);
             place.push_riding(socket, message, &body as &dyn WireWrite, ride, deadline)
         }
 
@@ -4852,7 +4928,8 @@ mod tests {
             ..ALONE
         };
         let body = body(b"a");
-        let deadline = PushDeadline::new(true, &waits(0));
+        let conf = waits(0);
+        let deadline = DeadlineAsk::new(true, &conf);
         assert_eq!(
             place.push_riding(
                 &socket,
@@ -4931,7 +5008,7 @@ mod tests {
                 message(true, false),
                 &body as &dyn WireWrite,
                 reserved,
-                PushDeadline::covered(false, &waits(0))
+                DeadlineAsk::covered(false, &waits(0))
             ),
             Ok(PushOutcome::Pushed)
         );
@@ -5275,7 +5352,7 @@ mod tests {
 
         let asks = socket.room_asks.get();
         let body = body(LONG);
-        let covered = PushDeadline::covered(false, &uncredited);
+        let covered = DeadlineAsk::covered(false, &uncredited);
         let reserved = PlaceRide {
             reserved: true,
             ..ALONE
@@ -5458,7 +5535,7 @@ mod tests {
     #[test]
     fn framed_data_lost_of_a_chain_cut_is_its_one_message() {
         const LONG: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJ";
-        let cut = |message: PlaceMessage, deadline: PushDeadline, rooms: &[LinkRoom]| {
+        let cut = |message: PlaceMessage, deadline: DeadlineAsk<'_>, rooms: &[LinkRoom]| {
             let socket = Socket::with_room(16);
             socket.rooms.borrow_mut().extend(rooms.iter().copied());
             let mut place = place(24, false);
@@ -5478,26 +5555,22 @@ mod tests {
             ..message(true, false)
         };
         assert_eq!(
-            cut(message(true, false), PushDeadline::new(false, &waits), &[]),
+            cut(message(true, false), DeadlineAsk::new(false, &waits), &[]),
             (Ok(PushOutcome::Pushed), 0, 0),
             "CONTROL: a chain that left whole"
         );
         assert_eq!(
-            cut(message(true, true), PushDeadline::new(true, &waits), &full),
+            cut(message(true, true), DeadlineAsk::new(true, &waits), &full),
             (Ok(PushOutcome::Congested), 0, 1),
             "a droppable chain cut"
         );
         assert_eq!(
-            cut(
-                message(true, false),
-                PushDeadline::new(false, &waits),
-                &full
-            ),
+            cut(message(true, false), DeadlineAsk::new(false, &waits), &full),
             (Ok(PushOutcome::ChainExpired), 0, 1),
             "a blocking chain cut"
         );
         assert_eq!(
-            cut(control, PushDeadline::new(false, &waits), &full),
+            cut(control, DeadlineAsk::new(false, &waits), &full),
             (Ok(PushOutcome::ChainExpired), 0, 0),
             "a control message's"
         );
@@ -5505,7 +5578,7 @@ mod tests {
         assert_eq!(
             cut(
                 message(true, false),
-                PushDeadline::probe(false, &waits),
+                DeadlineAsk::probe(false, &waits),
                 &full
             ),
             (Ok(PushOutcome::Congested), 0, 0),

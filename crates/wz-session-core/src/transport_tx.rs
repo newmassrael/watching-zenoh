@@ -1989,23 +1989,26 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     }
 
     /// The room the link a frame of `reliability` and `priority` leaves by has within what is
-    /// left of `deadline`, which the ask spends: free, full for the whole of it, or gone, the link
-    /// retired under the half. A sender that holds the room (`reserved`, see
-    /// `DispatchStage::Reserved`) asks nothing and is answered free: asking would count its own
-    /// promise against the lane and find it full when it is exactly full enough. Asked only where
-    /// no frame follows the answer, by a held send waiting for the conduit's lock; a frame's own
-    /// ask is its link's, made by its send place ([`LinkWire`]).
+    /// left of the deadline `deadline` asks for, which keeps what the wait spent: free, full for
+    /// the whole of it, or gone, the link retired under the half. A sender that holds the room
+    /// (`reserved`, see `DispatchStage::Reserved`) asks nothing and is answered free: asking would
+    /// count its own promise against the lane and find it full when it is exactly full enough.
+    /// Asked only where no frame follows the answer, by a held send waiting for the conduit's
+    /// lock; a frame's own ask is its link's, made by its send place ([`LinkWire`]).
     #[cfg(all(feature = "alloc", feature = "tx-held-wait", wz_data_send))]
     pub(crate) fn room_within(
         &self,
         reliability: crate::reliability::Reliability,
         priority: crate::qos::Priority,
         reserved: bool,
-        deadline: &mut crate::tx_deadline::PushDeadline,
+        deadline: &mut crate::tx_deadline::DeadlineAsk<'_>,
     ) -> crate::link::LinkRoom {
         if reserved {
             return crate::link::LinkRoom::Free;
         }
+        // The wait for the lock asks no frame's room: what it may wait is read off the deadline
+        // the ask makes, and only what it waited is kept, for the deadline the frame makes.
+        let wait = deadline.made().ask();
         // The room of the queue this message's class leaves by: a best-effort message on a link
         // that carries it apart never waits for its streams' room.
         let answer = self.with_conduit_link(reliability, priority, |link| {
@@ -2014,7 +2017,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                     &*driver,
                     reliability,
                     priority,
-                    deadline.ask().for_links(R::LINKS_WAIT_FOR_ROOM),
+                    wait.for_links(R::LINKS_WAIT_FOR_ROOM),
                 ),
                 // A retired link has no room to wait for: the send answers that its writer went.
                 None => crate::link::RoomAnswer::at_once(crate::link::LinkRoom::Gone),
@@ -2102,15 +2105,17 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         emit: FrameEmit<'_>,
         body: &dyn crate::tx_buf::WireWrite,
     ) -> Pushed {
-        // The deadline is made here once, the one place every push passes: a wait for the lock
-        // spends it, and the write takes what is left.
-        let deadline = emit.deadline.made();
+        // The deadline is made where a frame opens, by the place: a wait for the lock spends what
+        // its sender asked for, and the write takes what is left.
         #[cfg(all(feature = "alloc", feature = "tx-held-wait"))]
-        let left = core::cell::Cell::new(deadline);
+        let left = core::cell::Cell::new(emit.deadline);
         let write = |batch: &mut BatchTx| {
             #[cfg(all(feature = "alloc", feature = "tx-held-wait"))]
-            let deadline = left.get();
-            self.write(batch, on, emit, body, deadline)
+            let emit = FrameEmit {
+                deadline: left.get(),
+                ..emit
+            };
+            self.write(batch, on, emit, body)
         };
         let conduits = &self.tx.conduits;
         // A probe's one try is the first try of a take that tries until the lock is free, through
@@ -2191,7 +2196,6 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         on: PushOn,
         emit: FrameEmit<'_>,
         encode_body: &dyn crate::tx_buf::WireWrite,
-        deadline: crate::tx_deadline::PushDeadline,
     ) -> Pushed {
         use crate::send_place::{PlaceMessage, PlaceRide};
         let PushOn {
@@ -2230,7 +2234,8 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         // A lean message is a batch of its own, which leaves no frame open behind it.
         #[cfg(feature = "transport-lowlatency")]
         if on.lean {
-            let pushed = place.push_lean(&wire, message, encode_body, reserved, deadline);
+            let pushed =
+                place.push_lean(&wire, message, encode_body, reserved, emit.deadline.made());
             return Pushed::Written(pushed);
         }
         let pushed = place.push_riding(
@@ -2241,7 +2246,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 in_window,
                 reserved,
             },
-            deadline,
+            emit.deadline,
         );
         match pushed {
             #[cfg(all(feature = "transport-fragmentation", feature = "alloc"))]
@@ -4554,8 +4559,8 @@ pub(crate) struct FrameEmit<'c> {
     pub(crate) reliable: bool,
     /// R2926 — how the message's congestion deadline is made: what is left of it after the ask
     /// for the first frame's room, which a fragment chain asks again against before each further
-    /// fragment. Made where a frame opens or a wait for the conduit begins, not for a message that
-    /// joins the frame its window holds open.
+    /// fragment. Made by the conduit's place where a frame opens, less what a wait for the conduit
+    /// spent of it; a message that joins the frame its window holds open makes none.
     pub(crate) deadline: crate::tx_deadline::DeadlineAsk<'c>,
     /// The bound the message's codec gives its bytes: a frame sent whole asks a slot of it. A
     /// lend-only build measures nothing.
