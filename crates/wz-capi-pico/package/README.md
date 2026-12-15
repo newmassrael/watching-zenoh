@@ -6,7 +6,7 @@ SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 # pico C ABI library for Windows
 
 This package holds `<!-- library: dll -->`, a library that exports zenoh-pico's C API (`z_*`, `zp_*`)
-with a session engine of its own behind it, and extension functions of its own (`zext_*`). A program
+with an implementation of its own behind it, and extension functions of its own (`zext_*`). A program
 written for zenoh-pico compiles against the headers of this package and links this library in
 place of zenoh-pico's.
 

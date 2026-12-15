@@ -20,8 +20,7 @@
  *
  * In the single-threaded arm (a library built without multi-thread) there is no read task
  * and the program's cycle also steps the session: zp_spin_once on each session, which reads,
- * keeps the lease and serves what is due on the cooperative engine, and answers for a live
- * session on the tokio engine, which reads on a thread of its own. That arm is the
+ * keeps the lease and serves what is due. That arm is the
  * `#if Z_FEATURE_MULTI_THREAD == 0` branch below; the hosted runs build the default library,
  * which is the multi-threaded arm.
  */

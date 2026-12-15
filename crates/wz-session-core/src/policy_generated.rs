@@ -1081,7 +1081,7 @@ impl Default for KeyWireForm {
 }
 
 /// `held-publish-drop`: What a droppable publish is dropped on when it finds the session
-/// held by a send that waits on one of its faces, in an engine that holds every face under
+/// held by a send that waits on one of its faces, in a session that holds every face under
 /// one lock. `held-faces` drops it on the faces the send waits on and keeps it, in
 /// HANDED_LEG_BYTES of room the session reserves when it opens, until whoever holds the
 /// session next sends it to the other faces, as each of zenoh's transports drops only on

@@ -1014,7 +1014,7 @@ EXAMPLE_WARNINGS = "/W4 /WX"
 # sessions in one process: a session of that arm that dials waits in `z_open` for an answer the other
 # session of the same thread could never give, so it is one program run as two processes, in the
 # roles `PAIRED_EXAMPLES` names.
-SINGLE_THREAD_EXAMPLE = CRATES / CRATE / "tests" / "c" / "pico_coop_single_thread.c"
+SINGLE_THREAD_EXAMPLE = CRATES / CRATE / "tests" / "c" / "pico_single_thread.c"
 PAIRED_EXAMPLES = {SINGLE_THREAD_EXAMPLE.name: ("listen", "dial")}
 # The static assertions that hold the Rust layer's word counts to the program's header.
 LAYOUT_PINS = CRATES / CRATE / "csrc" / "pico_layout_pins.c"
@@ -2617,10 +2617,10 @@ LIMITS_DOOR = "config-limits"
 LIMITS_KEY = "ZEXT_CONFIG_LIMITS_KEY"
 # How the sessions of each threading arm are stepped, the first limit the notes of a build state.
 THREAD_LIMITS = {
-    True: ("- Sessions run on the cooperative engine and are stepped by their read task, as in zenoh-pico's "
+    True: ("- Sessions are stepped by their read task, as in zenoh-pico's "
            "multi-threaded arm. zenoh-pico's single-threaded arm, where the program steps each session with "
            "`zp_read` and `zp_spin_once` and every callback runs inside those calls, is a build of its own."),
-    False: ("- Sessions run on the cooperative engine and are stepped by the program, as in zenoh-pico's "
+    False: ("- Sessions are stepped by the program, as in zenoh-pico's "
             "single-threaded arm: `zp_read`, `zp_send_keep_alive` and `zp_spin_once` on the program's own "
             "thread, every callback inside those calls, and no thread the library starts. zenoh-pico's "
             "multi-threaded arm, stepped by its read task, is a build of its own."),
@@ -3067,9 +3067,8 @@ def release_notes(template: str, facts: dict) -> str:
         built,
         f"- Conformance digest: `{statement['digest']}`" + (" (what `zext_conformance_digest()` answers)" if answers
                                                         else " (the build has no `zext_conformance_digest()`)"),
-        f"- Engine: {statement['engine']}",
-        f"- Rust standard library: `{files[0]}` links none: `core` and `alloc` over the system's own "
-        f"calls (`{ENGINE_FEATURE}`), the process heap as its allocator, a panic ends the process",
+        f"- Standard library: `{files[0]}` links no language's: it runs over the system's own calls, the "
+        "process heap is its allocator, and a fault it cannot recover from ends the process",
         f"- Capabilities ({len(on)}): " + ", ".join(f"`{c}`" for c in on),
         "- Limits off their default: " + ("; ".join(limits) if limits else "none"),
         "- Policies off upstream's: " + ("; ".join(policies) if policies else "none"),
@@ -4790,12 +4789,14 @@ def source_text_findings(stage: pathlib.Path, naming: Naming, licensing: Licensi
     read alike), and, in the headers and the configuration documents, a directory of the source
     tree and a default name the package does not ship under (`renamed_away`); and in every text the
     core writes for a package, zenoh-pico's headers apart (`UPSTREAM_TEXTS`), a word of the core's
-    design (`shipped_names.design_word_path_findings`); and, in the usage and the release notes, a
+    design (`shipped_names.design_word_path_findings`) and a word of its implementation
+    (`shipped_names.implementation_word_path_findings`); and, in the usage and the release notes, a
     pointer at a section of another document (`foreign_section_findings`); and a header cl would
     read in its host's code page (`header_encoding_findings`)."""
     own = package_own_words((naming.library, naming.ext_library), naming.ext_header, naming.crate, licensing.own)
     out = shipped_names.core_name_path_findings(stage, own, stage)
     out += shipped_names.design_word_path_findings(stage, stage, UPSTREAM_TEXTS)
+    out += shipped_names.implementation_word_path_findings(stage, stage, UPSTREAM_TEXTS)
     for directory in SHIPPED_TEXT_DIRS:
         if (stage / directory).is_dir():
             out += shipped_names.text_path_findings(stage / directory, stage, renamed_away(naming))
@@ -8972,9 +8973,9 @@ def selftest() -> int:
            and "judging" not in notes)
     expect("a build that states no form is the one library, its DLL named with the ABI major",
            "- Form: one library, `wz_capi_pico-1.dll`" in notes)
-    expect("the notes say the library links no standard library and name its engine",
-           "- Rust standard library: `wz_capi_pico-1.dll` links none: `core` and `alloc` over the system's "
-           "own calls (`os-host`)" in notes)
+    expect("the notes say the library links no standard library, and name no engine",
+           "- Standard library: `wz_capi_pico-1.dll` links no language's: it runs over the system's own "
+           "calls" in notes and "Engine" not in notes)
     split_notes = release_notes("# Notes\n", {
         "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True, "toolchain": {"rustc": "rustc 1.0.0"},
         "target": "x86_64-pc-windows-msvc", "profile": "host-peer-ext-admin", "features": ["std"],
@@ -8993,7 +8994,7 @@ def selftest() -> int:
         "statement": statement, "form": "single", "libraries": ("pinned_pico",), "abi_major": 2})
     expect("a package of another name's notes name its library and not wz's",
            "- Form: one library, `pinned_pico-2.dll`" in named_notes
-           and "`pinned_pico-2.dll` links none" in named_notes and "wz_capi_pico" not in named_notes)
+           and "`pinned_pico-2.dll` links no language's" in named_notes and "wz_capi_pico" not in named_notes)
     expect("a package named by its ABI major says so, and states the major it is of",
            "- File name: `pinned_pico-2.dll`, of the ABI major 2" in named_notes
            and "- ABI: major 2\n" in named_notes)
@@ -9127,6 +9128,10 @@ def selftest() -> int:
             expect(f"a word of the core's design in a text the core writes is a finding in {label}, and in "
                    f"zenoh-pico's headers none ({found})",
                    [f.split(": ")[:2] for f in found] == [["README.md:1", shipped_names.DESIGN_WORD_KIND]])
+            (stage / "README.md").write_text("Each session runs on the coop engine.\n", encoding="utf-8")
+            found = [f.split(": ")[:2] for f in source_text_findings(stage, naming, CHECK_LICENSING)]
+            expect(f"a word of the core's implementation in a text the core writes is a finding in {label} ({found})",
+                   found == [["README.md:1", shipped_names.IMPLEMENTATION_WORD_KIND]] * 2)
             (stage / "README.md").unlink()
             node.write_text(node_red, encoding="utf-8")
             example.write_text(example_red, encoding="utf-8")

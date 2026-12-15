@@ -460,7 +460,7 @@
               "x-zext-wire": "visible"
             },
             "held-publish-drop": {
-              "description": "What a droppable publish is dropped on when it finds the session held by a send that waits on one of its faces, in an engine that holds every face under one lock.",
+              "description": "What a droppable publish is dropped on when it finds the session held by a send that waits on one of its faces, in a session that holds every face under one lock.",
               "enum": [
                 "held-faces",
                 "every-face"
@@ -1405,7 +1405,7 @@
               "x-zext-wire": "none"
             },
             "PLAN_SLOTS": {
-              "description": "The operations of a session of the C ABI's cooperative engine that write to its faces at once: each decides what it sends under the session's lock into one of these slots, reserved when the session opens, and writes it to each face after the lock.",
+              "description": "The operations of a session of the C ABI that write to its faces at once: each decides what it sends under the session's lock into one of these slots, reserved when the session opens, and writes it to each face after the lock.",
               "oneOf": [
                 {
                   "type": "integer",
@@ -1652,7 +1652,7 @@
               "x-zext-wire": "none"
             },
             "GROUP_READS_PER_MOVE": {
-              "description": "How many datagrams of a multicast group in a row a read of the C ABI's cooperative engine takes, a step each, before it moves the session's links, timers and sweeps again.",
+              "description": "How many datagrams of a multicast group in a row a read of a session of the C ABI takes, a step each, before it moves the session's links, timers and sweeps again.",
               "type": "integer",
               "minimum": 1,
               "maximum": 255,
@@ -1915,7 +1915,7 @@
               "x-zext-wire": "none"
             },
             "RX_POOL_BUFFERS": {
-              "description": "How many receive buffers, each of the batch a session advertises, the links of a session share when its engine lends their buffers from the session's memory at open.",
+              "description": "How many receive buffers, each of the batch a session advertises, the links of a session share when the library lends their buffers from the session's memory at open.",
               "type": "integer",
               "minimum": 1,
               "maximum": 4294967295,
@@ -1928,7 +1928,7 @@
               "x-zext-wire": "none"
             },
             "REASSEMBLY_CHAINS": {
-              "description": "How many buffers, each as long as PICO_FRAG_MAX_BYTES, the links of a session share to rejoin fragmented messages in when its engine lends them from the session's memory at open: one pool for the session, whatever its faces.",
+              "description": "How many buffers, each as long as PICO_FRAG_MAX_BYTES, the links of a session share to rejoin fragmented messages in when the library lends them from the session's memory at open: one pool for the session, whatever its faces.",
               "oneOf": [
                 {
                   "type": "integer",
@@ -2528,7 +2528,7 @@
               "x-zext-wire": "negotiated"
             },
             "PICO_SOCKET_TIMEOUT_MS": {
-              "description": "How long, in milliseconds, one read step of the cooperative zenoh-pico session waits on its link before it returns with nothing, as zenoh-pico's Z_CONFIG_SOCKET_TIMEOUT.",
+              "description": "How long, in milliseconds, one read step of a zenoh-pico session waits on its link before it returns with nothing, as zenoh-pico's Z_CONFIG_SOCKET_TIMEOUT.",
               "type": "integer",
               "minimum": 0,
               "maximum": 4294967295,
@@ -2541,7 +2541,7 @@
               "x-zext-wire": "timing"
             },
             "PICO_CONNECT_TIMEOUT_MS": {
-              "description": "How long, in milliseconds, each open of an endpoint by a zenoh-pico session waits for the dial and the handshake before it fails, on either engine, as zenoh-pico's Z_TRANSPORT_CONNECT_TIMEOUT.",
+              "description": "How long, in milliseconds, each open of an endpoint by a zenoh-pico session waits for the dial and the handshake before it fails, as zenoh-pico's Z_TRANSPORT_CONNECT_TIMEOUT.",
               "type": "integer",
               "minimum": 1,
               "maximum": 4294967295,

@@ -152,7 +152,7 @@ typedef struct zext_declaration_event_t {
 
 /* A declaration listener, in a handle's owned, loaned and moved forms. An
  * owned listener holds none when _handle is NULL. Its three words hold an
- * entity's handle, as a matching listener's do: the session's engine, which
+ * entity's handle, as a matching listener's do: the session's place, which
  * _handle is, and the listener's row there; _pad is the library's. */
 typedef struct zext_owned_declaration_listener_t {
   void *_handle;
@@ -199,7 +199,7 @@ ZEXT_API void ZEXT_CALL zext_declaration_listener_options_default(
  * callback with no call; Z_EINVAL for another entity kind, a key that is not
  * UTF-8, or options whose struct_size is under the struct's first version;
  * ZEXT_ERR_SESSION_CLOSED for a closed session; ZEXT_ERR_UNSUPPORTED when
- * the session's engine does not listen, the build hears no declaration of
+ * the library hears no declaration, the build hears no declaration of
  * that kind, options longer than this build's carry a byte set past it, or a
  * listener of tokens is narrowed to a key (their retractions name no key the
  * library could judge them by); ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when the
@@ -252,7 +252,7 @@ ZEXT_API bool ZEXT_CALL zext_internal_declaration_listener_check(
  * no slot states none. The session's entity-link-restriction policy, as its
  * open resolved it, decides whether a set is allowed: ZEXT_ERR_NULL for a
  * NULL session; ZEXT_ERR_POLICY_OFF while it is off; ZEXT_ERR_UNSUPPORTED
- * when the session's engine cannot limit a call to some of its links.
+ * when the library cannot limit a call to some of the session's links.
  * reserved_size is zero; another value is ZEXT_ERR_UNSUPPORTED. */
 
 /* ended is told the end (a ZEXT_GET_* value) with the reply closure's
@@ -270,8 +270,8 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  * some peers answered and whose deadline passed first is _TIMED_OUT. A get
  * that reached nobody is _ANSWERED; one the call answers an error for is
  * _REFUSED, or _CANCELLED for a token cancelled before the call. A NULL
- * callback is told nothing. An engine that keeps no end of a get (the tokio
- * engine) answers ZEXT_ERR_UNSUPPORTED, nothing asked.
+ * callback is told nothing. A library that keeps no end of a get answers
+ * ZEXT_ERR_UNSUPPORTED, nothing asked.
  *
  * destination (get-to-peer): the one node the get is asked of, by its zenoh
  * id: it is asked on the link that reaches that node and on no other, not of
@@ -279,8 +279,8 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  * session has no link to is not asked, and the get completes with no reply;
  * it is never widened to the others. The session's targeted-query policy
  * decides whether it is allowed: ZEXT_ERR_POLICY_OFF while it is off;
- * Z_EINVAL for an all-zero id; ZEXT_ERR_UNSUPPORTED when the session's
- * engine cannot address a get to one node.
+ * Z_EINVAL for an all-zero id; ZEXT_ERR_UNSUPPORTED when the library
+ * cannot address a get to one node.
  *
  * fallback (get-to-peer, with a destination): ZEXT_GET_FALLBACK_GROUP asks a
  * destination no link reaches of each joined multicast group whose members
@@ -297,9 +297,8 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  * report (link-report): where what became of each send of the get is
  * written, link by link (zext_link_report_t, zext/publication.h); NULL for
  * none. A report the call cannot fill refuses the get with the code its
- * reading answers, nothing asked; an engine that cannot say what became of
- * each send apart (the tokio engine) answers ZEXT_ERR_UNSUPPORTED, nothing
- * asked. Since revision
+ * reading answers, nothing asked; a library that cannot say what became of
+ * each send apart answers ZEXT_ERR_UNSUPPORTED, nothing asked. Since revision
  * @abi-revision(get-link-report): the base of the struct ends where
  * report begins, so a program built before it states none.
  *
@@ -542,7 +541,8 @@ typedef struct zext_key_set_t {
  * for a row whose reserved byte is set. A refused call leaves the
  * config as it was. z_open refuses with ZEXT_ERR_CONFIG_INVALID_VALUE a config
  * with a set whose session resolves key-set open, and with
- * ZEXT_ERR_UNSUPPORTED a session the tokio engine opens with a set. */
+ * ZEXT_ERR_UNSUPPORTED a config with a set in a library that holds no session
+ * to a key set. */
 ZEXT_API z_result_t ZEXT_CALL zext_config_set_key_set(
     z_loaned_config_t *config, const zext_key_set_t *set);
 #endif /* ZEXT_FEATURE_KEY_SET_CLOSED */
@@ -577,8 +577,8 @@ typedef struct zext_liveliness_token_state_t {
 
 #if defined(ZEXT_FEATURE_TOKEN_STATE) && ZEXT_FEATURE_TOKEN_STATE == 1
 /* Z_OK and the state (CLOSED included); ZEXT_ERR_NULL for a NULL token or out;
- * Z_EINVAL for a struct_size short of the struct; ZEXT_ERR_UNSUPPORTED for an
- * engine that keeps no such record. A refusal writes nothing. */
+ * Z_EINVAL for a struct_size short of the struct; ZEXT_ERR_UNSUPPORTED for a
+ * library that keeps no such record. A refusal writes nothing. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_liveliness_token_get_state(const z_loaned_liveliness_token_t *token,
                                 zext_liveliness_token_state_t *out);
@@ -594,8 +594,8 @@ zext_liveliness_token_get_state(const z_loaned_liveliness_token_t *token,
  * Part of the unstable surface.
  *
  * The number of links told (0 when none is up), ZEXT_ERR_SESSION_CLOSED for a
- * closed session, ZEXT_ERR_UNSUPPORTED when the session's engine keeps no
- * record of what it declared, ZEXT_ERR_NULL for a null session. */
+ * closed session, ZEXT_ERR_UNSUPPORTED when the library keeps no record of
+ * what the session declared, ZEXT_ERR_NULL for a null session. */
 #if defined(ZEXT_FEATURE_REDECLARE) && ZEXT_FEATURE_REDECLARE == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_session_redeclare(const z_loaned_session_t *session);
@@ -609,8 +609,8 @@ zext_session_redeclare(const z_loaned_session_t *session);
  *
  * The number of links told (0 when none is up), ZEXT_ERR_ENTITY_UNKNOWN for
  * an entity whose declaration no longer stands, ZEXT_ERR_SESSION_CLOSED for an
- * entity of a closed session, ZEXT_ERR_UNSUPPORTED when the session's engine
- * keeps no record of what it declared, ZEXT_ERR_NULL for a NULL entity. */
+ * entity of a closed session, ZEXT_ERR_UNSUPPORTED when the library keeps
+ * no record of what the session declared, ZEXT_ERR_NULL for a NULL entity. */
 #if defined(ZEXT_FEATURE_REDECLARE) && ZEXT_FEATURE_REDECLARE == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_subscriber_redeclare(const z_loaned_subscriber_t *subscriber);
@@ -655,7 +655,7 @@ typedef struct zext_entity_settings_t {
  * and for a liveliness subscriber, which has no such settings;
  * ZEXT_ERR_ENTITY_UNKNOWN for a subscriber whose declaration no longer
  * stands; ZEXT_ERR_SESSION_CLOSED for one of a closed session;
- * ZEXT_ERR_UNSUPPORTED from an engine that reads no standing entity's
+ * ZEXT_ERR_UNSUPPORTED from a library that reads no standing entity's
  * settings. Nothing is written when refused. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_subscriber_get_settings(const z_loaned_subscriber_t *subscriber,
@@ -670,7 +670,7 @@ zext_subscriber_get_settings(const z_loaned_subscriber_t *subscriber,
  * reserved byte or a byte past the struct this library does not have, for an
  * origin of Z_LOCALITY_SESSION_LOCAL in a build that delivers none of the
  * session's own samples (Z_LOCALITY_ANY is taken there and hears the peers
- * alone, read back as Z_LOCALITY_REMOTE), and from an engine that changes no
+ * alone, read back as Z_LOCALITY_REMOTE), and from a library that changes no
  * standing entity; ZEXT_ERR_ENTITY_UNKNOWN
  * and ZEXT_ERR_SESSION_CLOSED as above; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY where
  * the session has no room for what the change declares on its behalf. */

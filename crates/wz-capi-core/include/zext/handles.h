@@ -23,7 +23,7 @@ extern "C" {
 
 /* ================================================ callbacks
  *
- * This section states how the cooperative engine calls a program's
+ * This section states how the library calls a program's
  * subscriber and queryable callbacks. A callback is called as zenoh-pico calls it: with no lock of
  * the library held, on the thread that delivers (the read task, or the thread
  * whose zp_read or put reached it), so it may run on two threads at once and

@@ -1,0 +1,16 @@
+summary = '''
+zext_version_info_t names no engine: its last member, which held a value of zext_engine_t, is
+reserved, a uint32_t the library writes 0, and zext_engine_t and its two values are no longer
+defined. The struct keeps its size and its members' offsets, so a program built against an earlier
+revision that reads only the major, the revision and the layout keeps working; one that names the
+type, a value of it or the member is rebuilt and reads what a library does from
+zext_capability_present and the codes its functions answer.
+'''
+change = "break"
+reason = '''
+A header describes what a program can rely on, not how a library is built: another library may
+implement the same header, and a program that branched on which engine ran its sessions held to a
+fact no function of the contract stated. Every library of this family ran one value of it, so the
+member told a program nothing it could act on.
+'''
+approved_by = "the owner, 2026-12-15"
