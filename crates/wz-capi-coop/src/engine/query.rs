@@ -475,9 +475,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Write one reply to the query `row` names, whose key is `key`, by `write` into a responder
     /// built from what the query's row keeps ([`FinalHolds::answer_of`]), from whichever thread
-    /// makes it. A reply made while a call or the query's dispatch holds it joins that call's
-    /// turn: a hold it raises on the link's replies is marked in the row and let go of as the call
-    /// ends, so the call's replies and its Final leave in one send. One made under a keep alone is
+    /// makes it. A reply made while a call or the query's dispatch holds it joins the turn of the
+    /// call that runs: a hold it raises on the link's replies is marked in the row and let go of
+    /// as that call ends, so the call's replies and its Final leave in one send; with no call
+    /// running ([`FinalHolds::raise`]), the reply lets go of the hold itself. One made under a keep alone is
     /// a turn of its own, under the keep its caller holds for the call, as a kept query's owned
     /// copy holds it until the last of its clones is let go of, so it takes no keep and the Final
     /// cannot leave before it. `Err(None)` for a closed session, which answers nothing;
@@ -513,11 +514,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let written = self.write_answer(&answer, key, write);
         let raised = answer.raised.get();
-        if !found.in_call {
+        // A hold the reply raised while no call of the query runs, past the end of the call whose
+        // row it was made by, has no call's end to let it go: the reply's own turn does.
+        let joined = found.in_call
+            && (!raised
+                || found.raised
+                || self
+                    .plane
+                    .with_holds(|holds| holds.raise(row.generation, row.rid)));
+        if !joined {
             self.answer(row.generation, row.rid, Release::Turn, raised);
-        } else if raised && !found.raised {
-            self.plane
-                .with_holds(|holds| holds.raise(row.generation, row.rid));
         }
         Ok(written)
     }

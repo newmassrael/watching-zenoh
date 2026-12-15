@@ -215,7 +215,8 @@ fn a_rows_answer_is_read_by_any_reply_and_its_raised_hold_once() {
         None,
         "another link's"
     );
-    holds.raise(1, 7);
+    holds.calling(1, 7);
+    assert!(holds.raise(1, 7), "a call of the query runs");
     let answer = holds.answer_of(1, 7).expect("the row");
     assert_eq!(
         (answer.accept, answer.qos, answer.in_call, answer.raised),
@@ -244,13 +245,14 @@ fn a_rows_answer_is_read_by_any_reply_and_its_raised_hold_once() {
 /// A hold a reply raised on its link's replies is marked in its query's row only while a call of
 /// the query runs, so the end of that call lets it go; one raised while none runs (after the
 /// call whose row the reply came by returned, between the calls of the query, or after the last)
-/// marks nothing and is let go of by its own reply. Turned red by a raise that marks the row while
-/// no call runs, which no call's end lets go of, or which the next call's end lets go of instead.
+/// marks nothing and is let go of by its own reply. The CONTROL is a raise while a call runs,
+/// marked for that call's end. Turned red by a raise that marks the row while no call runs, which
+/// no call's end lets go of, or which the next call's end lets go of instead.
 #[test]
 fn a_raised_hold_is_marked_only_while_a_call_of_its_query_runs() {
     let mut holds = keeping(2, 2);
     assert!(holds.arrive(1, 7, 3));
-    let _ = holds.raise(1, 7);
+    assert!(!holds.raise(1, 7), "no call of the query runs yet");
     assert!(
         !holds.answer_of(1, 7).expect("the row").raised,
         "no call of the query runs: the raise marks nothing"
@@ -258,6 +260,24 @@ fn a_raised_hold_is_marked_only_while_a_call_of_its_query_runs() {
     assert!(
         !holds.take_raised(1, 7),
         "and leaves nothing for the end of a later call"
+    );
+    holds.calling(1, 7);
+    assert!(holds.raise(1, 7), "CONTROL: a call runs, whose end lets go");
+    assert!(holds.answer_of(1, 7).expect("the row").raised);
+    assert!(holds.take_raised(1, 7), "the call's end takes its mark");
+    assert!(
+        !holds.raise(1, 7),
+        "the call returned: a reply by its row lets go of its own hold"
+    );
+    holds.calling(1, 7);
+    assert!(
+        !holds.take_raised(1, 7),
+        "the next call's end finds no hold of the earlier reply"
+    );
+    holds.calling(2, 7);
+    assert!(
+        !holds.raise(2, 7),
+        "a row of another generation names nothing"
     );
 }
 

@@ -66,9 +66,13 @@ impl Marks {
     const OWES: u8 = 1;
     /// The query's parameters accept a reply on any key ([`ReplyKeyExpr::Any`]).
     const ANY_KEY: u8 = 1 << 1;
-    /// A reply made while a call held the query raised the hold on its link's replies, which the
-    /// end of the call lets go of ([`FinalHolds::take_raised`]).
+    /// A reply made while a call of the query ran raised the hold on its link's replies, which the
+    /// end of that call lets go of ([`FinalHolds::take_raised`]). Set only with [`Self::CALLING`].
     const RAISED: u8 = 1 << 2;
+    /// A call of a queryable runs on the query now ([`FinalHolds::calling`]), up to its end
+    /// ([`FinalHolds::take_raised`]): the end that lets go of a hold a reply marks
+    /// ([`FinalHolds::raise`]).
+    const CALLING: u8 = 1 << 3;
 
     const fn has(self, bit: u8) -> bool {
         self.0 & bit != 0
@@ -94,10 +98,11 @@ pub struct RowAnswer {
     /// ([`FinalHolds::place_of`]).
     pub at: usize,
     /// Whether a call of a queryable or the dispatch the query arrived by holds it: a reply then
-    /// joins the turn of that call, whose end lets go of a hold the reply raised on its link's
-    /// replies ([`FinalHolds::raise`]). A reply made under a keep alone is a turn of its own.
+    /// joins the turn of the call that runs, whose end lets go of a hold the reply raised on its
+    /// link's replies ([`FinalHolds::raise`]), or, with none running, lets go of it itself. A
+    /// reply made under a keep alone is a turn of its own.
     pub in_call: bool,
-    /// Whether a reply of that turn raised the hold on the link's replies already.
+    /// Whether a reply of the call that runs raised the hold on the link's replies already.
     pub raised: bool,
 }
 
@@ -605,22 +610,38 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
             .is_some_and(|row| row.stage == Stage::Arriving || row.holds > self.kept.keeps(at))
     }
 
-    /// A reply made while a call holds the query of `rid` on link `generation`
-    /// ([`RowAnswer::in_call`]) raised the hold on its link's replies: the end of the call lets it
-    /// go ([`Self::take_raised`]), so the call's replies and its Final leave in one send.
-    pub fn raise(&mut self, generation: u64, rid: RequestId) {
+    /// A call of a queryable begins on the query of `rid` on link `generation`, which its
+    /// dispatch holds: a reply made until the call ends joins it ([`Self::raise`]).
+    pub fn calling(&mut self, generation: u64, rid: RequestId) {
         if let Some(row) = self.row(generation, rid) {
-            row.marks.set(Marks::RAISED, true);
+            row.marks.set(Marks::CALLING, true);
         }
     }
 
-    /// Whether a reply of the call that ends now raised the hold on the replies of the link of the
-    /// query of `rid` on link `generation` ([`Self::raise`]), which its caller lets go of: read and
-    /// cleared, so the hold is let go of once.
+    /// A reply to the query of `rid` on link `generation` raised the hold on its link's replies:
+    /// `true` when a call of the query runs ([`Self::calling`]), whose end lets the hold go
+    /// ([`Self::take_raised`]), so the call's replies and its Final leave in one send. `false`,
+    /// marking nothing, when none runs, as after the call whose row the reply was made by returned
+    /// or past the last call: no end is left to let the hold go, so its reply lets go of it. Read
+    /// and marked under one lock, so a call that ends between the reply's read of its row and its
+    /// raise leaves no mark behind it.
+    pub fn raise(&mut self, generation: u64, rid: RequestId) -> bool {
+        self.row(generation, rid).is_some_and(|row| {
+            let calling = row.marks.has(Marks::CALLING);
+            row.marks.set(Marks::RAISED, calling);
+            calling
+        })
+    }
+
+    /// The call of a queryable on the query of `rid` on link `generation` ends
+    /// ([`Self::calling`]): whether a reply made while it ran raised the hold on the replies of
+    /// the query's link ([`Self::raise`]), which its caller lets go of. Read and cleared with the
+    /// call's mark, so the hold is let go of once and a reply made after the end marks nothing.
     pub fn take_raised(&mut self, generation: u64, rid: RequestId) -> bool {
         self.row(generation, rid).is_some_and(|row| {
             let raised = row.marks.has(Marks::RAISED);
             row.marks.set(Marks::RAISED, false);
+            row.marks.set(Marks::CALLING, false);
             raised
         })
     }

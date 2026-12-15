@@ -235,8 +235,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// query's Final until every call of it returned (`QueryFace::owe_query_final`), so a call's end
     /// sends none. What a reply of the call may leave, from this thread or another, is the hold on
     /// the link's replies, which another thread's turn kept the walk from raising
-    /// ([`Self::hand_query`]), marked in the query's row (`FinalHolds::raise`): it is let go of
-    /// here, so no later call nor another query's reply waits behind it. The caller ends the call.
+    /// ([`Self::hand_query`]), marked in the query's row while the call runs
+    /// (`FinalHolds::calling`, `FinalHolds::raise`): it is let go of here, so no later call nor
+    /// another query's reply waits behind it, and a reply made after this end lets go of its own.
+    /// The caller ends the call.
     // Out of line: what the callback's replies are built from lies in this frame through the call,
     // and the hand-out every sample, token and query shares (`Self::call_pinned`) keeps no room
     // for it under a subscriber's callback.
@@ -253,8 +255,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             link_peer: from.link_peer,
             ..record
         };
-        self.ask_queryable(call, &record, from.generation);
         let rid = query.rid();
+        self.plane
+            .with_holds(|holds| holds.calling(from.generation, rid));
+        self.ask_queryable(call, &record, from.generation);
         if self
             .plane
             .with_holds(|holds| holds.take_raised(from.generation, rid))
