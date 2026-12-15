@@ -795,8 +795,7 @@ impl Unheld {
         true
     }
 
-    /// Nothing stands to end: the handle is the caller's to close.
-    #[must_use]
+    /// Nothing stands to end: the caller closes the handle.
     pub(crate) fn end(&self) -> bool {
         true
     }

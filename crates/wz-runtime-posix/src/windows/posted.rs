@@ -1297,12 +1297,12 @@ impl Posted {
         self.slot().is_none_or(|slot| slot.end_standing(Op::Write))
     }
 
-    /// End what stands and take the socket out of every wait: the drop of its value. `true` when
-    /// the handle is still the caller's to close; `false` when an operation that did not complete
-    /// within [`SETTLE_MS`] of its cancel made this close it, which ends every operation on it, so
-    /// no receive writes its buffer after and no send reads its bytes; the slot then owes that
+    /// End what stands and take the socket out of every wait and out of the index: the drop of its
+    /// value, which closes the handle once this returns, so no wait finds the slot by a value the
+    /// system may give the next socket made. Whether what stood ended within [`SETTLE_MS`] of its
+    /// cancel: one that did not is ended by that close, which ends every operation on the handle,
+    /// so no receive writes its buffer after and no send reads its bytes; the slot then owes that
     /// operation's packet, and is not given to another socket until a dequeue takes it.
-    #[must_use]
     pub(crate) fn end(&self) -> bool {
         let Some(slot) = self.slot() else {
             return true;
@@ -1320,9 +1320,6 @@ impl Posted {
         let taken = slot.taken.swap(ws::INVALID_SOCKET, Ordering::Relaxed);
         if taken != ws::INVALID_SOCKET {
             close(taken);
-        }
-        if !ended {
-            close(self.socket);
         }
         let home = slot.run().port.load(Ordering::Acquire);
         release(slot);
@@ -2286,6 +2283,43 @@ mod tests {
         slot.stuck.store(false, Ordering::Relaxed);
         assert!(posted.end(), "a receive cancelled in time is ended");
         close(socket);
+    }
+
+    /// A socket whose end did not settle what stood is out of the index and of its port when the
+    /// end returns, its handle still open for the drop to close: the close that ends the receive
+    /// comes once no wait finds the slot by the handle's value, which the system may give the
+    /// next socket made. CONTROL: the receive stands and the end did not settle it. Turned red by
+    /// an end that closes the handle itself before it takes the slot out of the index
+    /// (`Posted::end`).
+    #[test]
+    fn an_end_that_did_not_settle_leaves_the_close_to_the_drop_after_the_index() {
+        let (port, posted, socket) = held_datagram_socket();
+        let slot = posted.slot().expect("held");
+        let mut buf = [0u8; 16];
+        // SAFETY: `buf` outlives the receive, which the close below ends and a dequeue takes.
+        assert_eq!(
+            unsafe { posted.read(&mut buf) },
+            Some(Ok(None)),
+            "CONTROL: it stands"
+        );
+        // As if another thread dequeued the port and had not put what it took: nothing settles.
+        slot.skips.store(false, Ordering::Relaxed);
+        port.with_state(|state| state.dequeuing = true);
+        assert!(!posted.end(), "CONTROL: the end did not settle the receive");
+        assert!(find(socket).is_none(), "out of the index");
+        assert!(!port.holds(socket), "out of the port");
+        assert!(
+            protocol_of(socket).is_some(),
+            "the handle is still open, the drop's to close"
+        );
+        port.with_state(|state| state.dequeuing = false);
+        close(socket);
+        port.wait_for(5_000_000, |_| slot.life.load(Ordering::SeqCst) == FREE);
+        assert_eq!(
+            slot.life.load(Ordering::SeqCst),
+            FREE,
+            "free once the close's packet was taken"
+        );
     }
 
     /// A slot whose socket went with its receive still standing, as a socket whose cancel did not

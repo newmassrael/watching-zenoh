@@ -578,9 +578,9 @@ wz_runtime_coop::with_heap_link_seams! {
 
 impl Drop for WindowsUdpSocket {
     fn drop(&mut self) {
-        if self.posted.end() {
-            close(self.socket);
-        }
+        // Out of every wait and the index first: the close may give its value to the next socket.
+        self.posted.end();
+        close(self.socket);
     }
 }
 

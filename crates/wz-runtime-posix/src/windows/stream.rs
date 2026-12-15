@@ -530,9 +530,9 @@ fn accept_refused(code: i32) -> Result<Option<WindowsTcpSocket>, LinkOpenError> 
 
 impl Drop for WindowsTcpListener {
     fn drop(&mut self) {
-        if self.posted.end() {
-            close(self.socket);
-        }
+        // Out of every wait and the index first: the close may give its value to the next socket.
+        self.posted.end();
+        close(self.socket);
     }
 }
 
@@ -749,9 +749,9 @@ impl WindowsTcpSocket {
 
 impl Drop for WindowsTcpSocket {
     fn drop(&mut self) {
-        if self.posted.end() {
-            close(self.socket);
-        }
+        // Out of every wait and the index first: the close may give its value to the next socket.
+        self.posted.end();
+        close(self.socket);
     }
 }
 
