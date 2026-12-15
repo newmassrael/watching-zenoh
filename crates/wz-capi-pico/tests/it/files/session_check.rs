@@ -53,8 +53,11 @@ use wz_host_test_support::free_port;
 /// pico `_Z_ERR_SESSION_CLOSED` (`utils/result.h`).
 const SESSION_CLOSED: i8 = -73;
 /// pico `_Z_ERR_TRANSPORT_NOT_AVAILABLE` (`utils/result.h`).
-#[cfg(feature = "link-tcp")]
+#[cfg(all(feature = "link-tcp", not(feature = "multi-thread")))]
 const TRANSPORT_NOT_AVAILABLE: i8 = -103;
+/// pico `_Z_ERR_TRANSPORT_TX_FAILED` (`utils/result.h`).
+#[cfg(feature = "link-tcp")]
+const TRANSPORT_TX_FAILED: i8 = -100;
 
 #[cfg(feature = "link-tcp")]
 unsafe fn open_role(port: u16, key: u8) -> z_owned_session_t {
@@ -250,12 +253,15 @@ fn a_closed_session_refuses_its_publisher_and_querier() {
     }
 }
 
-/// A put and a delete on a session that was closed answer that it has no transport, as
-/// zenoh-pico's `_z_write` answers on the transport its close cleared, rather than success into a
-/// session that sends nothing. CONTROL: the same put before the close answers `Z_OK`.
+/// A put and a delete on a session that was closed, whose close let its links go, answer a failed
+/// send, as zenoh-pico's `_z_write` answers a send that found no transport
+/// (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `if (_z_send_n_msg(zn, &msg, reliability, cong_ctrl, NULL) != _Z_RES_OK) {`), rather than
+/// success into a session that sends nothing. CONTROL: the same put before the close answers
+/// `Z_OK`.
 #[test]
 #[cfg(feature = "link-tcp")]
-fn a_closed_sessions_put_and_delete_answer_that_it_has_no_transport() {
+fn a_closed_sessions_put_and_delete_answer_a_failed_send() {
     let _program = crate::programs::admit();
     unsafe {
         let port = free_port();
@@ -292,7 +298,7 @@ fn a_closed_sessions_put_and_delete_answer_that_it_has_no_transport() {
                 z_bytes_move(&mut bytes),
                 std::ptr::null()
             ),
-            TRANSPORT_NOT_AVAILABLE,
+            TRANSPORT_TX_FAILED,
             "a put on a closed session"
         );
         assert_eq!(
@@ -301,7 +307,7 @@ fn a_closed_sessions_put_and_delete_answer_that_it_has_no_transport() {
                 z_view_keyexpr_loan(&ke),
                 std::ptr::null()
             ),
-            TRANSPORT_NOT_AVAILABLE,
+            TRANSPORT_TX_FAILED,
             "a delete on a closed session"
         );
 
@@ -573,7 +579,7 @@ mod closing {
     };
     use wz_host_test_support::free_port;
 
-    use super::{SESSION_CLOSED, TRANSPORT_NOT_AVAILABLE};
+    use super::{SESSION_CLOSED, TRANSPORT_TX_FAILED};
 
     /// How long the callback waits for the close to begin, and for a write to be refused.
     const WITHIN: Duration = Duration::from_secs(10);
@@ -741,7 +747,7 @@ mod closing {
             assert_eq!(closer.join().expect("the close returned"), Z_OK);
             assert_eq!(
                 *shared.codes.lock().unwrap(),
-                Some((TRANSPORT_NOT_AVAILABLE, SESSION_CLOSED)),
+                Some((TRANSPORT_TX_FAILED, SESSION_CLOSED)),
                 "the session's put and the publisher's put once the close began"
             );
 

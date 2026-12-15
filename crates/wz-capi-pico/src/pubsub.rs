@@ -63,8 +63,7 @@ use crate::option_fields::{field, field_at, unstable_option_fields};
 use crate::publication::WriteStatements;
 use crate::result::{
     ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
-    Z_ERR_TIMESTAMP_GENERATION_FAILED, Z_ERR_TRANSPORT_NOT_AVAILABLE, Z_ERR_TRANSPORT_TX_FAILED,
-    Z_OK,
+    Z_ERR_TIMESTAMP_GENERATION_FAILED, Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
 };
 use crate::session::{engine_ref, session_handle, z_loaned_session_t};
 use crate::write_filter::{FilterOn, PicoSession, WriteFilter};
@@ -2342,7 +2341,7 @@ impl PlainPublisher {
         }
         // As a session's put ([`z_put`]) while no link of a session the application drives is up.
         if engine.write_unlinked() {
-            return Z_ERR_TRANSPORT_NOT_AVAILABLE;
+            return Z_ERR_TRANSPORT_TX_FAILED;
         }
         // Held until the write is sent.
         let _lending = match opts.as_deref_mut() {
@@ -5049,17 +5048,18 @@ unsafe fn send_on_session<'a>(
     #[cfg(not(feature = "publication-targets"))]
     let remote = opts.allowed_destination.allows_remote();
     // A session closed by `z_close`, or a client's by the loss of its link, sends nothing and
-    // hands its own subscribers nothing: zenoh-pico's `_z_write` finds the transport cleared and
-    // answers `_Z_ERR_TRANSPORT_NOT_AVAILABLE` (`vendor/zenoh-pico/src/transport/common/tx.c`
-    // @ `ret = _Z_ERR_TRANSPORT_NOT_AVAILABLE;`), and delivers locally only after a send that
-    // succeeded. A peer's session outlives the peers it loses, and a put with none is sent. A
+    // hands its own subscribers nothing: its links are gone, and zenoh-pico's `_z_write` answers
+    // every send that found no transport, as any send that failed, with
+    // `_Z_ERR_TRANSPORT_TX_FAILED` (`vendor/zenoh-pico/src/net/primitives.c` @
+    // `if (_z_send_n_msg(zn, &msg, reliability, cong_ctrl, NULL) != _Z_RES_OK) {`), and delivers
+    // locally only after a send that succeeded. A peer's session outlives the peers it loses, and a put with none is sent. A
     // write meant for this session's subscribers alone sends nothing there either. A session
     // whose close has begun is read as closed. A prepared session takes no write before its start
     // (`zext_session_start`): its links are not opened, and the write is refused rather than
     // taken as one sent to no link; the prepared state is the extension's own, so no write of
     // zenoh-pico's meets it.
     let closed = if remote {
-        Z_ERR_TRANSPORT_NOT_AVAILABLE
+        Z_ERR_TRANSPORT_TX_FAILED
     } else {
         Z_OK
     };
@@ -5070,7 +5070,7 @@ unsafe fn send_on_session<'a>(
     // A session the application drives refuses, and counts, a write made while no link of it is
     // up, as zenoh-pico answers a write with no transport: nothing is held to send later.
     if remote && engine.write_unlinked() {
-        return Z_ERR_TRANSPORT_NOT_AVAILABLE;
+        return Z_ERR_TRANSPORT_TX_FAILED;
     }
     // A write addressed to a node no established link reaches is sent nothing, and is not widened
     // to the others; one that falls back to its groups is the engine's to send where a group the

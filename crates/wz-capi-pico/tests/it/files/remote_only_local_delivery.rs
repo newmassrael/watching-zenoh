@@ -150,7 +150,7 @@ fn a_pico_sessions_own_put_does_not_reach_its_own_subscriber() {
         );
 
         // A peer dials first, so the session's own put below is a put a session the program
-        // drives sends: with no link up it would be refused (`Z_ERR_TRANSPORT_NOT_AVAILABLE`)
+        // drives sends: with no link up it would be refused (`Z_ERR_TRANSPORT_TX_FAILED`)
         // before any delivery, and the zero below would measure the refusal.
         let dialer = streams.open_dialling(&world, &mut config());
         world.until("the listener's link to the peer to come up", || {
