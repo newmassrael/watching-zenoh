@@ -36,7 +36,7 @@ scale and not a cut of the same bodies.
 | fact | owner | held now | client L3 / engine | api L3 / engine | zenoh-pico family | folded by |
 |---|---|---|---:|---:|---|---|
 | F1 the session's own declarations: the row, the key step, the admission, the refusal taken back, the undeclaration and the holds it gives back | L3 | L3: `SessionTables::declare` 3,116, `undeclare_row` 1,272, `declare_keyexpr_on` 701, `admit_listener` 654, `admit_key` 604, `declare_own` 462, `write_listener` 325, `number_and_hold` 306; engine: `Session::declare_row` 2,075 (1,460 its own lines), `declare_filtered` 468, `declare_entity` + `declare_on` 378, `remove_row` 466, `declare_filter_matching_listener` 714, `unwatch_filter` 322, `acquire_keyexpr_on_links` 302, `undeclare_row_as` 276, `key` 237, `unwatch` 177, `release_keyexpr` 136, `give_back_refused` 98, `let_go_of_keyexpr` 87, `retract_keyexpr` 86, `take_entity` 73 | 11,368 / 5,983 | 16,723 / 12,749 | declare 4,763 / 5,544 | L3-1 |
-| F2 what each face's peer holds of them, and the writer that tells it the difference (the replay, the transfer, the groups' tell) | L3 | L3: the told sets (`session_tables::told`); engine: `replay::at_once::tell_rows` 1,209, `send_change` 323, `transfer` 316, `at_once::send` 269, `tell_keys` 262, `declared` 239, `retracted` 195; api adds `tell_faces` 3,650, `settle_groups` 2,233, `answer_owed` 1,357, `group::tell_group` 889 | 1,222 / 1,751 | 3,602 / 8,802 | interest-replay 5,824 / 8,092 | L3-2 |
+| F2 what each face's peer holds of them, and the writer that tells it the difference (the replay, the transfer, the groups' tell) | L3 | L3: the told sets (`session_tables::told`); engine: `replay::at_once::tell_rows` 1,209, `send_change` 323, `transfer` 316, `at_once::send` 269, `tell_keys` 262, `declared` 239, `retracted` 195; api adds `answer_owed` 1,357, `declared_value` 611, `OwedSend::send_to` 327, `group::tell_group` 889 (section 4: `tell_faces` and `settle_groups`, first read here, are not F2) | 1,222 / 1,751 | 3,602 / 8,802 | interest-replay 5,824 / 8,092 | L3-2 |
 | F3 which faces a put goes to: the write filters' verdicts and the plan of a put | L3 (the verdicts and the plan), L2 (each face's send) | L3: `planned_put`, `keep_plan`, `judge_filter`, `filter_verdicts` (in the bodies below); engine: `put_on_dial` 1,423, `decide_put` 1,403, `let_go_moved` 994 (`publish_verdicts_at`), `put_on_links` 644, `next_peer` 388, `pin_walk` 325, `keep_write_filter_plain` 295, `read_matching` 264, `write_filter_active` 213; api `put_on_faces` 2,961 | 2,147 / 4,509 | 3,987 / 8,644 | publish-tx 518 / 534, matching 2,848 / 3,227 | L3-3 |
 | F4 what a peer declared, and the delivery of what it sends to the session's rows | L3 | L3: `dispatch_declare_record` 1,083, `RemoteDeclTable::apply_declared` 357 and `apply_undeclared` 281, `PinReach::reaches` 393; engine: `hand_lent_push_held` 1,287, `deliveries::hand` 571, `take_record_apart` 343, `call_pinned` 154 | 3,043 / 1,643 | 5,213 / 3,329 | inbound 2,903 / 3,143 | L3-4 |
 | F5 a get, its legs, its replies; a query and its answers | L3 | api only: L3 9,749, engine `get_on` 6,379, `retire_gets_by` 2,838, `hand_reply` 1,698, `pin_request` 1,691, `run_peer_queryable` 1,226 | - | 9,749 / 10,933 | query 1,174 / 15,871 | L3-5 |
@@ -121,6 +121,15 @@ image: nostd +640, pdef +100, api +216, ship +1,924) is not the step.
 | L3-5 | F5 (api): the get one row with its legs in L3 | the engine's holders of a get | set after L3-4 |
 
 The figures of L3-2 onward are fixed again on the tip that L3-1 leaves, before their code.
+
+L3-2 is held as a debt (coordinator, 2026-12-15). Read by its bodies, F2 is below zenoh-pico's
+family in both images: about 2,700 B on the client against 5,824 and about 5,500 on the api against
+8,092. The api's `tell_faces` (3,529, the connectivity watchers' hand-out of the faces' changes)
+and `settle_groups` (1,208, the groups' open) were first read into its row and are not F2. Both
+images are built `wz_told_at_once`, so the kept form's `write_owed` is in neither. The one
+writer of both forms (`write_declared` beside `write_owed` in `wz-session-control`, the
+at-once walk deleted from the engine) is kept on the branch `l3-2a-writer` at `2b3ed2100e`.
+It deletes a second path at about neutral bytes, so it waits until F1 is done.
 
 The lanes (coordinator, 2026-12-15): this lane carries L3-1 and L3-2; L3-3 goes with the put's
 structure (perf-tx-struct-1215), L3-4 with the receive's (perf-rx-struct-1215), and L3-5 with the
