@@ -1337,6 +1337,27 @@ impl RequestWire {
 }
 
 
+/// The admission set `pico` of the document (docs/adr/0199, D1): an
+/// unknown mandatory entry refused, the reserved value read, the
+/// bytes a known body leaves unread read past.
+pub static ADMISSION_PICO: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
+    refuse_unknown_mandatory: true,
+    refuse_reserved: false,
+    refuse_unread_body: false,
+    bodies: &[],
+};
+
+/// The admission set `strict` of the document (docs/adr/0199, D1): an
+/// unknown mandatory entry refused, the reserved value refused, the
+/// bytes a known body leaves unread refused.
+pub static ADMISSION_STRICT: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
+    refuse_unknown_mandatory: true,
+    refuse_reserved: true,
+    refuse_unread_body: true,
+    bodies: &[],
+};
+
+
 // ── View (ADR 0049) ──────────────────────────────────────────────────
 #[cfg(feature = "request-put-del")]
 #[allow(dead_code)]
@@ -1782,15 +1803,36 @@ impl<'a> Default for RequestViewVariant<'a> {
 /// than spells (docs/adr/0199, D6).
 pub const REQUEST_EXTENSIONS_SITE: ::sce_forge_runtime::codec::ChainSite = ::sce_forge_runtime::codec::ChainSite { codec: "request", field: "extensions" };
 
+/// The read of the body of an entry of the identity 0x42 the chain `extensions`
+/// knows, by `codec_zenoh_timestamp_ext` (docs/adr/0199, D4).
+fn read_request_extensions_body_0x42(reader: &mut ::sce_forge_runtime::codec::SceReader<'_>) {
+    let _ = super::timestamp_ext::TimestampExtView::read(reader);
+}
+
 /// How `extensions` reads its entries: the walk of every list of `ExtEntryView` that
 /// carries nothing from one entry to the next.
 #[allow(dead_code)]
 pub type RequestExtensionsWalk = super::ext_entry::ExtEntryWalk;
 
+/// What the chain `extensions` adds to the identities it knows (docs/adr/0199):
+/// the value of its entries' carrier it reserves and the read of each body a
+/// codec of its own reads, which its admission is ruled by.
+const REQUEST_EXTENSIONS_RULES: &::sce_forge_runtime::codec::ChainRules = &::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3)    .reading(1, &[::sce_forge_runtime::codec::KnownBody { id: 0x42, read: read_request_extensions_body_0x42 }]);
+
 /// How a view scans the chain `extensions` (docs/adr/0173): where it ends,
 /// its depth, the bits of its entry's carrier that end it and the site its
 /// entries are shown to a hook at, as data the runtime's one scan reads.
-static REQUEST_EXTENSIONS_SCAN: ::sce_forge_runtime::codec::ChainScanTable = ::sce_forge_runtime::codec::ChainScanTable::new(
+/// What the chain `extensions` admits of the entries it reads (docs/adr/0173):
+/// the identities it knows, ascending, each with what a second entry of it does;
+/// the bits of the entry's carrier an identity is; and the flag that marks an
+/// entry mandatory. A participant's read judges each entry by it before its
+/// hook is shown the entry.
+static REQUEST_EXTENSIONS_ADMIT: ::sce_forge_runtime::codec::ChainAdmit = ::sce_forge_runtime::codec::ChainAdmit::new(
+    &[(0x21, ::sce_forge_runtime::codec::Repeat::Last), (0x25, ::sce_forge_runtime::codec::Repeat::Last), (0x26, ::sce_forge_runtime::codec::Repeat::Last), (0x33, ::sce_forge_runtime::codec::Repeat::Last), (0x34, ::sce_forge_runtime::codec::Repeat::Last), (0x42, ::sce_forge_runtime::codec::Repeat::Last), (0x47, ::sce_forge_runtime::codec::Repeat::Last)],
+    ::sce_forge_runtime::codec::Span { shift: 0, mask: 0x7f },
+    ::sce_forge_runtime::codec::Span::range(4, 1),
+).ruled(REQUEST_EXTENSIONS_RULES);
+static REQUEST_EXTENSIONS_SCAN: ::sce_forge_runtime::codec::ChainScanTable<&'static ::sce_forge_runtime::codec::ChainAdmit> = ::sce_forge_runtime::codec::ChainScanTable::new(
     REQUEST_EXTENSIONS_SITE,
     ::sce_forge_runtime::codec::ChainTable::new(
         ::sce_forge_runtime::codec::ChainEnd::Flag,
@@ -1800,7 +1842,7 @@ static REQUEST_EXTENSIONS_SCAN: ::sce_forge_runtime::codec::ChainScanTable = ::s
         0,
     ),
     0,
-);
+).admitting(&REQUEST_EXTENSIONS_ADMIT);
 #[allow(dead_code)]
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
@@ -1809,6 +1851,9 @@ pub struct RequestView<'a> {
     pub rid: u32,
     pub keyexpr: WireexprView<'a>,
     pub extensions: ::sce_forge_runtime::codec::Maybe<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>,
+    pub qos: ::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>,
+    pub target: ::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>,
+    pub ts_stack: ::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>,
     pub body: RequestViewVariant<'a>,
 }
 
@@ -1819,6 +1864,9 @@ impl<'a> Default for RequestView<'a> {
             rid: Default::default(),
             keyexpr: Default::default(),
             extensions: Default::default(),
+            qos: Default::default(),
+            target: Default::default(),
+            ts_stack: Default::default(),
             body: RequestViewVariant::default(),
         }
     }
@@ -1882,13 +1930,15 @@ impl<'a> RequestView<'a> {
         keyexpr = WireexprView::read_with(cursor, (header >> 5) & 0x1, (header >> 6) & 0x1, _hook);
         #[allow(clippy::needless_late_init)]
         let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
+        let mut _slots_extensions: [::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>; 3] = [::sce_forge_runtime::codec::Maybe::none(), ::sce_forge_runtime::codec::Maybe::none(), ::sce_forge_runtime::codec::Maybe::none()];
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &REQUEST_EXTENSIONS_SCAN, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, None);
+            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &REQUEST_EXTENSIONS_SCAN, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, Some(&mut ::sce_forge_runtime::codec::KeepByIdentity::new(&REQUEST_EXTENSIONS_ADMIT, 0, &[(0x21, 0), (0x34, 1), (0x47, 2)], &mut _slots_extensions)));
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;
         }
+        let [_kept_qos, _kept_target, _kept_ts_stack] = _slots_extensions;
         let _peek = cursor.peek_u8();
         // Dispatch on the tag field; each arm reads its body's view as a value
         // from the reader and is made of it once, so no arm is installed
@@ -1921,6 +1971,9 @@ impl<'a> RequestView<'a> {
             rid,
             keyexpr,
             extensions: extensions.into(),
+            qos: _kept_qos,
+            target: _kept_target,
+            ts_stack: _kept_ts_stack,
             body,
         }
 

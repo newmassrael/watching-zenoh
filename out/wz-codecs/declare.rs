@@ -1412,6 +1412,27 @@ impl DeclareWire {
 }
 
 
+/// The admission set `pico` of the document (docs/adr/0199, D1): an
+/// unknown mandatory entry refused, the reserved value read, the
+/// bytes a known body leaves unread read past.
+pub static ADMISSION_PICO: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
+    refuse_unknown_mandatory: true,
+    refuse_reserved: false,
+    refuse_unread_body: false,
+    bodies: &[],
+};
+
+/// The admission set `strict` of the document (docs/adr/0199, D1): an
+/// unknown mandatory entry refused, the reserved value refused, the
+/// bytes a known body leaves unread refused.
+pub static ADMISSION_STRICT: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
+    refuse_unknown_mandatory: true,
+    refuse_reserved: true,
+    refuse_unread_body: true,
+    bodies: &[],
+};
+
+
 // ── View (ADR 0049) ──────────────────────────────────────────────────
 /// What a read of `DeclareView` asks of the hook it shows each chain entry to
 /// (docs/adr/0171): a `ChainHook` of the entry of every chain the read reaches, this
@@ -1681,15 +1702,36 @@ impl<'a> Default for DeclareViewVariant<'a> {
 /// than spells (docs/adr/0199, D6).
 pub const DECLARE_EXTENSIONS_SITE: ::sce_forge_runtime::codec::ChainSite = ::sce_forge_runtime::codec::ChainSite { codec: "declare", field: "extensions" };
 
+/// The read of the body of an entry of the identity 0x42 the chain `extensions`
+/// knows, by `codec_zenoh_timestamp_ext` (docs/adr/0199, D4).
+fn read_declare_extensions_body_0x42(reader: &mut ::sce_forge_runtime::codec::SceReader<'_>) {
+    let _ = super::timestamp_ext::TimestampExtView::read(reader);
+}
+
 /// How `extensions` reads its entries: the walk of every list of `ExtEntryView` that
 /// carries nothing from one entry to the next.
 #[allow(dead_code)]
 pub type DeclareExtensionsWalk = super::ext_entry::ExtEntryWalk;
 
+/// What the chain `extensions` adds to the identities it knows (docs/adr/0199):
+/// the value of its entries' carrier it reserves and the read of each body a
+/// codec of its own reads, which its admission is ruled by.
+const DECLARE_EXTENSIONS_RULES: &::sce_forge_runtime::codec::ChainRules = &::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3)    .reading(1, &[::sce_forge_runtime::codec::KnownBody { id: 0x42, read: read_declare_extensions_body_0x42 }]);
+
 /// How a view scans the chain `extensions` (docs/adr/0173): where it ends,
 /// its depth, the bits of its entry's carrier that end it and the site its
 /// entries are shown to a hook at, as data the runtime's one scan reads.
-static DECLARE_EXTENSIONS_SCAN: ::sce_forge_runtime::codec::ChainScanTable = ::sce_forge_runtime::codec::ChainScanTable::new(
+/// What the chain `extensions` admits of the entries it reads (docs/adr/0173):
+/// the identities it knows, ascending, each with what a second entry of it does;
+/// the bits of the entry's carrier an identity is; and the flag that marks an
+/// entry mandatory. A participant's read judges each entry by it before its
+/// hook is shown the entry.
+static DECLARE_EXTENSIONS_ADMIT: ::sce_forge_runtime::codec::ChainAdmit = ::sce_forge_runtime::codec::ChainAdmit::new(
+    &[(0x21, ::sce_forge_runtime::codec::Repeat::Last), (0x33, ::sce_forge_runtime::codec::Repeat::Last), (0x42, ::sce_forge_runtime::codec::Repeat::Last)],
+    ::sce_forge_runtime::codec::Span { shift: 0, mask: 0x7f },
+    ::sce_forge_runtime::codec::Span::range(4, 1),
+).ruled(DECLARE_EXTENSIONS_RULES);
+static DECLARE_EXTENSIONS_SCAN: ::sce_forge_runtime::codec::ChainScanTable<&'static ::sce_forge_runtime::codec::ChainAdmit> = ::sce_forge_runtime::codec::ChainScanTable::new(
     DECLARE_EXTENSIONS_SITE,
     ::sce_forge_runtime::codec::ChainTable::new(
         ::sce_forge_runtime::codec::ChainEnd::Flag,
@@ -1699,7 +1741,7 @@ static DECLARE_EXTENSIONS_SCAN: ::sce_forge_runtime::codec::ChainScanTable = ::s
         0,
     ),
     0,
-);
+).admitting(&DECLARE_EXTENSIONS_ADMIT);
 #[allow(dead_code)]
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]

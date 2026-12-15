@@ -237,6 +237,7 @@ impl<S: TimestampStorage> TimestampIn<S> {
     /// so that no site holds a copy (docs/adr/0136, docs/adr/0137).
     /// A body on the build's hot path reads the same body by
     /// [`Self::read_into_inline`], held in place (docs/adr/0140).
+    #[inline(never)]
     pub fn read_into<'f>(cursor: &mut SceReader<'f>, _out: &mut Self) where S: TimestampFrom<'f> {
         // Streaming decode (SSOT selection: `needs_streaming`).
         // The positional `raw[byte_off]` path is valid only when every
