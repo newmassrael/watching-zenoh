@@ -50,8 +50,11 @@ fn fresh_setup() -> (
 
 /// What an expired lease leaves an established session in: Closing where the session core tells the
 /// peer of the expiry (`lease-expiry-close`), and ended, as a lost link ends it, elsewhere.
-fn assert_ended_by_the_lease(engine: &SessionFsmUnicastMachine<SessionActionsBinding>) {
-    if LEASE_EXPIRY_CLOSES {
+fn assert_ended_by_the_lease(
+    actions: &SessionLinkActions,
+    engine: &SessionFsmUnicastMachine<SessionActionsBinding>,
+) {
+    if LEASE_EXPIRY_CLOSES && actions.params.loss_tells_peer() {
         assert_eq!(engine.get_current_state(), S::Closing);
     } else {
         assert!(engine.is_in_final_state());
@@ -191,7 +194,7 @@ fn r84_expired_via_established_baseline_alone() {
     // The expiry is told to the peer only where the session core does so (`lease-expiry-close`,
     // zenoh-pico's lease task); elsewhere it ends the session as a lost link does, as zenoh's
     // receive task ends the link.
-    if LEASE_EXPIRY_CLOSES {
+    if LEASE_EXPIRY_CLOSES && actions.params.loss_tells_peer() {
         assert_eq!(
             engine.get_current_state(),
             S::Closing,
@@ -302,7 +305,7 @@ fn r77_expired_drives_established_to_closing() {
         "20s >= 10s lease must surface Expired; got {outcome:?}"
     );
     let trace = actions.trace_snapshot();
-    if LEASE_EXPIRY_CLOSES {
+    if LEASE_EXPIRY_CLOSES && actions.params.loss_tells_peer() {
         assert_eq!(
             engine.get_current_state(),
             S::Closing,
@@ -365,7 +368,7 @@ fn r77_expired_at_exact_lease_boundary() {
         LeaseCheckOutcome::Expired,
         "exact lease boundary must surface Expired (>= comparator)"
     );
-    assert_ended_by_the_lease(&engine);
+    assert_ended_by_the_lease(&actions, &engine);
 }
 
 // ── R311kv: the governing window is min(local, peer-advertised) —
@@ -391,7 +394,7 @@ fn r311kv_shorter_peer_lease_governs_deadline() {
         LeaseCheckOutcome::Expired,
         "the peer's 2s advertisement governs, not the local 10s"
     );
-    assert_ended_by_the_lease(&engine);
+    assert_ended_by_the_lease(&actions, &engine);
 }
 
 // ── R311kv: a peer advertising LONGER than the local window cannot
@@ -414,7 +417,7 @@ fn r311kv_local_cap_bounds_longer_peer_lease() {
         LeaseCheckOutcome::Expired,
         "local 10s cap bounds the peer's 60s advertisement"
     );
-    assert_ended_by_the_lease(&engine);
+    assert_ended_by_the_lease(&actions, &engine);
 }
 
 // ── R311la: any-RX lease baseline (zenoh-pico `_received` parity,
@@ -563,5 +566,62 @@ async fn r311la_data_only_peer_survives_past_lease_window() {
         engine.get_current_state(),
         S::Established,
         "session alive at iteration cap, outcome {outcome:?}"
+    );
+}
+
+/// A client's session whose own lease ran out tells its peer with a Close carrying EXPIRED where
+/// the build writes that Close and its `loss-close` policy is `client-sessions`, as zenoh-pico's
+/// client does; a peer's session, and a client's under `never`, end with nothing written, as
+/// zenoh's. Turned red by the mode or the policy left unread where the lease is judged.
+#[test]
+fn a_clients_expired_lease_closes_where_its_policy_owes_the_close() {
+    use wz_session_core::session_init_params::SessionInitParams;
+    let expired = |params: SessionInitParams| {
+        let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> =
+            Arc::new(NoopOutboundDriver::default());
+        let actions =
+            new_session_actions(outbound, params, TokioTime::new()).expect("the heap has room");
+        let mut engine = new_session_engine(&actions);
+        engine.initialize().unwrap_or_else(|never| match never {});
+        drive_to_established(&mut engine);
+        let stamp = actions.clock.now_monotonic_ms();
+        actions
+            .link
+            .fact_last_inbound_at(|slot| *slot = Some(stamp));
+        let outcome = check_lease_deadline(&actions, &mut engine, stamp + 20 * 1000);
+        assert_eq!(outcome, LeaseCheckOutcome::Expired);
+        (
+            engine.get_current_state() == S::Closing,
+            actions.close_reason(),
+        )
+    };
+    let client = SessionInitParams {
+        whatami: wz_session_core::WhatAmI::Client,
+        ..fixture_session_init_params()
+    };
+    assert!(
+        client.loss_tells_peer(),
+        "CONTROL: a client's session owes the Close by default"
+    );
+    let told = if LEASE_EXPIRY_CLOSES {
+        (true, Some(CloseReason::Expired))
+    } else {
+        (false, None)
+    };
+    assert_eq!(expired(client.clone()), told, "a client's session");
+    assert_eq!(
+        expired(fixture_session_init_params()),
+        (false, None),
+        "a peer's session writes nothing"
+    );
+    let mut never = client;
+    never
+        .policy
+        .select_loss_close(wz_session_core::policy::LossClose::Never)
+        .expect("a test build's domain holds never");
+    assert_eq!(
+        expired(never),
+        (false, None),
+        "a client's under never writes nothing"
     );
 }

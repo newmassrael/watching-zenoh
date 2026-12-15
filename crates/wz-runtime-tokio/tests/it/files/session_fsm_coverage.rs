@@ -180,9 +180,11 @@ fn r61_opening_open_ack_timeout_to_closing() {
     assert_eq!(actions.close_reason(), Some(CloseReason::Generic));
 }
 
-// ── 7. Established -> lease.expired -> Closing (Expired) where the session
-// core tells the peer of the expiry (`lease-expiry-close`, zenoh-pico's lease
-// task), and -> Closed with no Close elsewhere (zenoh's receive task).
+// ── 7. Established -> lease.expired -> Closed with no Close, as zenoh's
+// receive task ends the link; Established -> link.failing, the loss the
+// host tells where the session's loss-close policy owes the peer a Close,
+// -> Closing (Expired) where the session core writes that Close
+// (`lease-expiry-close`, zenoh-pico's lease task), -> Closed elsewhere.
 // R311fr — asserts stop_keepalive_worker == 1 at Established.onexit;
 // that action only exists when transport-keepalive is on.
 #[cfg(feature = "transport-keepalive")]
@@ -192,6 +194,15 @@ fn r61_established_lease_expired_to_closing_expired() {
     let (actions, mut engine) = fresh_engine();
     drive_to_established(&mut engine);
     engine.process_event(E::LeaseExpired);
+    assert!(
+        engine.is_in_final_state(),
+        "an expiry owed no Close ends at once"
+    );
+    assert_eq!(actions.close_reason(), None);
+    assert_eq!(actions.trace_snapshot().send_close_frame_with_reason, 0);
+    let (actions, mut engine) = fresh_engine();
+    drive_to_established(&mut engine);
+    engine.process_event(E::LinkFailing);
     let t = actions.trace_snapshot();
     if LEASE_EXPIRY_CLOSES {
         assert_eq!(engine.get_current_state(), S::Closing);

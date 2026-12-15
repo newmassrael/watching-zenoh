@@ -305,9 +305,9 @@ async fn a_phase_budget_on_the_programs_time_ends_only_when_that_time_passes() {
 
 /// A silent peer and a lease of 20 ms: over a second of the runtime's clock with the program's time
 /// standing still the drive loop checks no lease; once the program's time passes the lease the
-/// lease is found expired. A build that tells the peer of the expiry (`lease-expiry-close`) then
-/// ends the session once the program's time passes the close's bound too; any other ends it at the
-/// expiry, as a lost link ends it.
+/// lease is found expired. A session that tells the peer of the expiry (`lease-expiry-close`, a
+/// client under `loss-close` `client-sessions`) then ends once the program's time passes the
+/// close's bound too; any other ends at the expiry, as a lost link ends it.
 #[tokio::test(start_paused = true)]
 async fn a_lease_on_a_program_time_base_expires_only_when_that_time_passes_it() {
     let (now, hold) = program_time();
@@ -317,6 +317,8 @@ async fn a_lease_on_a_program_time_base_expires_only_when_that_time_passes_it() 
     actions
         .link
         .fact_last_inbound_at(|slot| *slot = Some(actions.clock.now_monotonic_ms()));
+    // Whether the expiry is told to the peer, which holds the session's end to the close's bound.
+    let closes = LEASE_EXPIRY_CLOSES && actions.params.loss_tells_peer();
 
     let outcomes: Arc<Mutex<Vec<LeaseCheckOutcome>>> = Arc::new(Mutex::new(Vec::new()));
     let seen = outcomes.clone();
@@ -375,12 +377,12 @@ async fn a_lease_on_a_program_time_base_expires_only_when_that_time_passes_it() 
     );
 
     let outcome = match ended {
-        Some(outcome) if !LEASE_EXPIRY_CLOSES => outcome,
+        Some(outcome) if !closes => outcome,
         Some(_) => {
             panic!("a session that tells the peer of the expiry ended before the close's bound")
         }
         None => {
-            if LEASE_EXPIRY_CLOSES {
+            if closes {
                 now.fetch_add(1_000 * MS, Ordering::SeqCst);
                 hold.advanced();
             }
