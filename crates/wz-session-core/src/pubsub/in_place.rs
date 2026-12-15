@@ -942,18 +942,26 @@ mod tests {
     }
 
     /// `wire` read as the in-place receive path's reader reads it: the view, which keeps the
-    /// extensions its delivery reads as the read decoded them. The verdict on the chains is not
-    /// asked: a test hands the delivery a Push the walk refuses as well (a sliced Put without shared
-    /// memory).
+    /// extensions its delivery reads as the read decoded them. A Push whose chain the reader
+    /// refuses is read as an observer reads it, so the verdict is not asked: a test hands the
+    /// delivery a Push the walk refuses as well (a sliced Put without shared memory).
     fn view_of(wire: &[u8]) -> PushRead<'_> {
         let mut read = PushRead::default();
         let PushRead { view, .. } = &mut read;
-        let _verdict = crate::network_message::push_read::read_push(
+        if crate::network_message::push_read::read_push(
             crate::ext_admit::ChainRules::BUILD,
             &mut SceCursor::new(wire),
             view,
         )
-        .expect("the reader reads it");
+        .is_err()
+        {
+            wz_codecs::push::PushView::decode_with(
+                &mut SceCursor::new(wire),
+                view,
+                &mut wz_codecs::Observer,
+            )
+            .expect("an observer reads it");
+        }
         read
     }
 
