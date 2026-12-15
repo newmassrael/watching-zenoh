@@ -405,6 +405,7 @@ mod tests {
             declarations_synced,
             lost_frames: Some(0),
             messages_lost_this_life: Some(0),
+            messages_lost_every_life: Some(0),
             dispatch_lost: None,
             #[cfg(feature = "link-loss-detail")]
             framed_data_lost_this_life: Some(0),

@@ -356,6 +356,16 @@ pub trait FaceRecord<N: CountKind = OneTask>: 'static {
     /// `named` names apart, or to the session's own its life dials where it names none.
     fn hold_made(&mut self, opened: OpenedLink<Self::Pump, N>, named: DialNamed);
 
+    /// `link-loss-count` — what the face's link lost in its life ([`LinkLoss`]), handed as the
+    /// face lets the link go ([`LinkSupervisor::put_link`], [`LinkSupervisor::put_dial`]): a
+    /// face that dials again holds the link of each life in turn, each counting from zero, so what
+    /// the face lost over them is what it was handed and what its link holds now. Provided as
+    /// keeping nothing, for a record that keeps no such count.
+    #[cfg(feature = "link-loss-count")]
+    fn life_lost(&mut self, loss: LinkLoss) {
+        let _ = loss;
+    }
+
     /// Whether the face holds the departure of its lost link untold to the session's watchers of
     /// its faces, as its place's told mark `told` says: the dial role's face dials again only once
     /// it does not, so its one place never holds the next arrival beside that departure. A record
@@ -4228,6 +4238,10 @@ impl<
         if let Some(gone) = totaled(place.face.link()) {
             self.retired_totals.absorb(&gone);
         }
+        #[cfg(feature = "link-loss-count")]
+        if let Some(loss) = place.face.link().placed().and_then(LinkCounts::link_loss) {
+            place.face.life_lost(loss);
+        }
         *place.face.link_mut() = link;
     }
 
@@ -5055,6 +5069,19 @@ mod tests {
                 messages: self.messages.get(),
                 ..BuildMessageReading::empty()
             }
+        }
+
+        /// What the test's session says its link lost: as many frames as its count, twice as many
+        /// messages (`counted_totals`).
+        #[cfg(feature = "lifetime-counts")]
+        fn link_loss(&self) -> Option<LinkLoss> {
+            let counted = self.counted.get();
+            Some(LinkLoss {
+                frames: counted,
+                messages_this_life: counted * 2,
+                #[cfg(feature = "link-loss-detail")]
+                framed_data_this_life: counted,
+            })
         }
     }
 
@@ -9840,6 +9867,109 @@ mod tests {
             counted_totals(10),
             "the links ended stay counted"
         );
+    }
+
+    /// A [`TestFace`] that keeps what its links lost over their lives, as a session's record does.
+    #[cfg(feature = "lifetime-counts")]
+    struct LossFace {
+        face: TestFace,
+        /// What the face was handed of the links it let go of (`FaceRecord::life_lost`).
+        lost: u64,
+    }
+
+    #[cfg(feature = "lifetime-counts")]
+    impl TestLife for LossFace {
+        fn test_life(&mut self) -> &mut UnicastLink {
+            &mut self.face.life
+        }
+    }
+
+    #[cfg(feature = "lifetime-counts")]
+    impl FaceRecord for LossFace {
+        type Placed = TestWire;
+        type Pump = OwnedHeapLink;
+        type Dial = Answer;
+        type Row = ();
+        type Told = ();
+
+        fn id(&self, row: &()) -> Option<FaceId> {
+            self.face.id(row)
+        }
+
+        fn link(&self) -> &TestLink {
+            &self.face.link
+        }
+
+        fn link_mut(&mut self) -> &mut TestLink {
+            &mut self.face.link
+        }
+
+        fn life<'a>(&'a self, row: &'a ()) -> Option<&'a UnicastLink> {
+            self.face.life(row)
+        }
+
+        fn end_retry(&mut self, row: &mut ()) {
+            self.face.end_retry(row);
+        }
+
+        fn hold_made(&mut self, _: OpenedLink<Self::Pump>, _: DialNamed) {}
+
+        fn life_lost(&mut self, loss: LinkLoss) {
+            self.lost += loss.messages_this_life;
+        }
+    }
+
+    /// `lifetime-counts` — a face is handed what each link it lets go of lost in its life, as the
+    /// link is put over by the next one or by none, so it counts over the lives of its links
+    /// while each link counts its own from zero; a face whose place holds no link is handed
+    /// nothing, and a link is handed once. The CONTROL is the first link put in over no link.
+    /// Turned red by a `put_link` that lets a link go without handing its loss to the face
+    /// (`LinkSupervisor::link_in`), or by a link handed again once let go of.
+    #[cfg(feature = "lifetime-counts")]
+    #[test]
+    fn a_face_is_handed_what_each_link_it_lets_go_of_lost() {
+        let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
+        let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
+        let counting = |counted: u64| {
+            let session = session(true, None);
+            session.counted.set(counted);
+            let counter = Rc::clone(&session.counted);
+            (Link::Placed(wire(&local, session, false, false)), counter)
+        };
+        let dial = LossFace {
+            face: TestFace {
+                id: 100,
+                link: Link::Idle,
+                life: idle_life(),
+            },
+            lost: 0,
+        };
+        let mut faces: Supervised<Net, LossFace> =
+            Supervised::new(Net, dial, 1, 2).expect("the heap holds two waits");
+        let lost =
+            |faces: &Supervised<Net, LossFace>| faces.face(0).expect("the dial role's face").lost;
+
+        let (first, first_count) = counting(3);
+        faces.put_link(0, first);
+        assert_eq!(lost(&faces), 0, "CONTROL: a link put over no link");
+        first_count.set(5);
+        let (again, again_count) = counting(0);
+        faces.put_link(0, again);
+        assert_eq!(
+            lost(&faces),
+            10,
+            "the first link's life, as it was let go of"
+        );
+        first_count.set(9);
+        again_count.set(1);
+        faces.put_link(0, Link::Idle);
+        assert_eq!(
+            lost(&faces),
+            12,
+            "the next link's life, and the first's no more"
+        );
+        faces.put_link(0, Link::Idle);
+        assert_eq!(lost(&faces), 12, "no link let go of, nothing handed");
     }
 
     /// The links' generation moves at each change of a face's link and of the faces held, and at

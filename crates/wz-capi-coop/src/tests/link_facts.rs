@@ -96,6 +96,11 @@ fn each_end_of_a_link_says_which_side_opened_it() {
             [Some(0), Some(0)],
             "seed {seed:#x}: each link's messages lost counted, none lost"
         );
+        assert_eq!(
+            [&listener, &client].map(|side| facts(side).and_then(|f| f.messages_lost_every_life)),
+            [Some(0), Some(0)],
+            "seed {seed:#x}: and over each face's lives, none lost"
+        );
         assert!(
             listener.face_link_facts_at(1).is_none(),
             "seed {seed:#x}: one link"
