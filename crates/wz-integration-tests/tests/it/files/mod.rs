@@ -19,6 +19,7 @@ mod coop_group_to_pico;
 mod coop_peer_to_pico;
 mod coop_sample_reliability;
 mod coop_storage_pico_put_then_get;
+mod group_leave_twice_and_diff;
 mod hal_timer_routing;
 mod ip_protocol_opinion_split;
 mod join_sn_resolution_zenohd_differential;

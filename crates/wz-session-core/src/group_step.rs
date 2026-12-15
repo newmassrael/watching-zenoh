@@ -695,8 +695,9 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
     }
 
     /// Stop the session over `parts`' table and link: what its holder holds back leaves, then the
-    /// Close, and its link goes, under the table's lock, `held` since. Nothing is read. What the
-    /// session ended as, which a session that ended before is asked its stop answers as it ended.
+    /// Close where the session `tells_peers` (its queue's `TxQueueConf::tells_its_end`), and its
+    /// link goes, under the table's lock, `held` since. Nothing is read. What the session ended as, which a session
+    /// that ended before is asked its stop answers as it ended.
     // Out of line, apart from the step: a holder that leaves its group makes this one call, and no
     // step of a session that runs on carries it.
     #[inline(never)]
@@ -705,6 +706,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         parts: &mut StepParts<'_, '_, L, H, Q, MAX_PEERS, G, W2>,
         stats: &R,
         held: Hold<'_>,
+        tells_peers: bool,
     ) -> MulticastOutcome
     where
         L: GroupLink + ?Sized,
@@ -722,10 +724,14 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         // What the holder holds back leaves ahead of the Close, as zenoh-pico sends its batch
         // before a transport message, then the Close, before the machine lets the link go.
         host.flush_before_close(link, stats);
+        // zenoh tells the group it leaves (`io/zenoh-transport/src/multicast/transport.rs` @
+        // `pipeline.push_transport_message(msg, Priority::Background);`); zenoh-pico's close of a
+        // group writes nothing, as nothing calls its `_z_multicast_send_close`.
         let mut dgram = [0u8; 2];
         if let Some(close) = encode_multicast_close_into_slice(&mut dgram)
             .ok()
             .and_then(|len| dgram.get(..len))
+            .filter(|_| tells_peers)
         {
             host.write_close(link, close, stats);
         }
@@ -941,7 +947,8 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
     {
         let held = Held::of(&mut *events);
         if input.stop {
-            return Some(self.stop(&mut parts, stats, held.hold()));
+            let tells_peers = input.params.tx_queue.tells_its_end;
+            return Some(self.stop(&mut parts, stats, held.hold(), tells_peers));
         }
         let (params, now) = (input.params, input.now_ms);
         let begun = match self.begin(params, now, &mut parts, stats, held.hold()) {
@@ -1939,41 +1946,55 @@ mod tests {
         assert_eq!(wire.inbound.len(), 1, "CONTROL: room for one, one read");
     }
 
-    /// A session that is stopped sends its Close and no beacon and reads nothing, and one stopped
-    /// again, or begun again, answers that it ended and sends nothing more. Turned red by a stop that
-    /// beacons or reads, or by one that sends a second Close (`GroupStep::over` unread).
+    /// A session that is stopped sends its Close where it tells its peers and nothing where it does
+    /// not, no beacon either way, and reads nothing; one stopped again, or begun again, answers
+    /// that it ended and sends nothing more. Turned red by a stop that beacons or reads, by one that
+    /// sends a second Close (`GroupStep::over` unread), or by one that sends a Close it was told
+    /// not to.
     #[test]
-    fn a_stop_sends_its_close_alone_once_and_reads_nothing() {
+    fn a_stop_sends_its_close_alone_once_where_it_tells_peers_and_reads_nothing() {
         let mine = params([0xAA, 0xBB, 0xCC, 0xDD]);
-        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-        let mut wire = Wire::default();
-        let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
-            GroupStep::opened(&mut dispatcher, &mut wire, None);
-        wire.inbound
-            .push_back((join_of([0x11, 0x22, 0x33, 0x44]), at(7447)));
-        let mut table = TableRef::of(&mut dispatcher);
-        let mut parts = StepParts {
-            table: &mut table,
-            link: &mut wire,
-            host: &mut Beacon,
-            chains: &mut NoChains,
-        };
-        let mut unread = crate::driver_loop::Unread;
-        for ask in ["the stop", "a stop of a session that ended"] {
-            assert_eq!(
-                step.stop(&mut parts, &(), Held::of(&mut unread).hold()),
-                MulticastOutcome::Stopped,
-                "{ask}"
+        for tells_peers in [false, true] {
+            let closes = usize::from(tells_peers);
+            let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+            let mut wire = Wire::default();
+            let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
+                GroupStep::opened(&mut dispatcher, &mut wire, None);
+            wire.inbound
+                .push_back((join_of([0x11, 0x22, 0x33, 0x44]), at(7447)));
+            let mut table = TableRef::of(&mut dispatcher);
+            let mut parts = StepParts {
+                table: &mut table,
+                link: &mut wire,
+                host: &mut Beacon,
+                chains: &mut NoChains,
+            };
+            let mut unread = crate::driver_loop::Unread;
+            for ask in ["the stop", "a stop of a session that ended"] {
+                assert_eq!(
+                    step.stop(&mut parts, &(), Held::of(&mut unread).hold(), tells_peers),
+                    MulticastOutcome::Stopped,
+                    "{ask}"
+                );
+                assert_eq!(
+                    parts.link.sent.len(),
+                    closes,
+                    "the Close where it tells peers, and no beacon: {ask}"
+                );
+            }
+            let begun = step.begin(&mine, 0, &mut parts, &(), Held::of(&mut unread).hold());
+            assert!(
+                matches!(begun, Err(MulticastOutcome::Stopped)),
+                "a step of a session that ended"
             );
-            assert_eq!(parts.link.sent.len(), 1, "the Close, and no beacon: {ask}");
+            assert_eq!(wire.inbound.len(), 1, "nothing read");
+            assert_eq!(wire.sent.len(), closes, "and nothing more sent");
+            if let Some(close) = wire.sent.first() {
+                assert!(close
+                    .first()
+                    .is_some_and(|header| header & 0x1f == crate::wire_const::T_MID_CLOSE));
+            }
         }
-        let begun = step.begin(&mine, 0, &mut parts, &(), Held::of(&mut unread).hold());
-        assert!(
-            matches!(begun, Err(MulticastOutcome::Stopped)),
-            "a step of a session that ended"
-        );
-        assert_eq!(wire.inbound.len(), 1, "nothing read");
-        assert_eq!(wire.sent.len(), 1, "and nothing more sent");
     }
 
     /// A step owes a JOIN of its own at the first step, a beacon's interval after the last, and at
@@ -2169,16 +2190,25 @@ mod tests {
         );
 
         log.borrow_mut().clear();
+        let before = wire.sent.len();
         assert_eq!(
             run(&mut dispatcher, &mut wire, true),
             Some(MulticastOutcome::Stopped)
         );
         assert_eq!(*log.borrow(), ["flush", "sent"]);
+        let tells_peers = mine.tx_queue.tells_its_end;
+        assert_eq!(
+            wire.sent.len() - before,
+            usize::from(tells_peers),
+            "the Close where the session tells its peers"
+        );
         assert!(
-            wire.sent
-                .last()
-                .and_then(|close| close.first())
-                .is_some_and(|header| header & 0x1f == crate::wire_const::T_MID_CLOSE),
+            !tells_peers
+                || wire
+                    .sent
+                    .last()
+                    .and_then(|close| close.first())
+                    .is_some_and(|header| header & 0x1f == crate::wire_const::T_MID_CLOSE),
             "the Close left before the holder was told"
         );
     }
@@ -2259,18 +2289,24 @@ mod tests {
             (outcome, wire)
         }
 
+        let tells_peers = params([0xAA, 0xBB, 0xCC, 0xDD]).tx_queue.tells_its_end;
         let log = RefCell::new(Vec::new());
         let (outcome, wire) = stopped(&mut Keeps(&log));
         assert_eq!(outcome, Some(MulticastOutcome::Stopped));
-        assert_eq!(*log.borrow(), ["flush", "close", "sent"]);
+        let told: &[&str] = if tells_peers {
+            &["flush", "close", "sent"]
+        } else {
+            &["flush", "sent"]
+        };
+        assert_eq!(*log.borrow(), told);
         assert!(wire.sent.is_empty(), "nothing written onto the link");
 
         let (outcome, wire) = stopped(&mut Beacon);
         assert_eq!(outcome, Some(MulticastOutcome::Stopped));
         assert_eq!(
             wire.sent.len(),
-            1,
-            "CONTROL: the provided form writes the Close"
+            usize::from(tells_peers),
+            "CONTROL: the provided form writes the Close where the session tells its peers"
         );
     }
 

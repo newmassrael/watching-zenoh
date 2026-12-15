@@ -3545,9 +3545,9 @@ impl<T: GroupTransport> GroupPlace<T> {
     }
 
     /// Stop the session the place holds (`wz_session_core::group_step::GroupStep::stop`): what
-    /// the stage holds back and the Close leave through `host`, the members' chains in `chains`
-    /// end, and the end is left in the join's cells for the face to read. A place that holds no
-    /// session stops nothing.
+    /// the stage holds back and, where the session tells its peers, the Close leave through
+    /// `host`, the members' chains in `chains` end, and the end is left in the join's cells for
+    /// the face to read. A place that holds no session stops nothing.
     // Out of line: the leave of the group and a step that finds the stop asked are this one body.
     #[inline(never)]
     fn stop<X, H>(&mut self, host: &mut H, chains: &mut X)
@@ -3562,6 +3562,7 @@ impl<T: GroupTransport> GroupPlace<T> {
         let Some(step) = run.step.as_mut() else {
             return;
         };
+        let tells_peers = run.params.tx_queue.tells_its_end;
         // SAFETY: as [`Self::step`]'s; a stop reads nothing, so nothing is handed out under it.
         let dispatcher = (*table).and_then(|table| unsafe { table.as_ref().handle() });
         let outcome = dispatcher.map_or(MulticastOutcome::Stopped, |mut dispatcher| {
@@ -3579,7 +3580,7 @@ impl<T: GroupTransport> GroupPlace<T> {
             };
             // SAFETY: the stop is made with the session's lock held (`Session::step_group`,
             // `Session::leave_group_row`), and it hands nothing out.
-            step.stop(&mut parts, stats, unsafe { Hold::assume() })
+            step.stop(&mut parts, stats, unsafe { Hold::assume() }, tells_peers)
         });
         chains.let_go_every();
         run.shared.write_end(outcome);

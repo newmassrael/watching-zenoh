@@ -1612,6 +1612,40 @@ fn a_close_leaves_the_group_through_its_rows_send_place() {
     assert_eq!(closes(), 1, "the Close left once the place was let go of");
 }
 
+/// A member whose session tells its peers nothing of a close leaves its group with no Close on
+/// it, as zenoh-pico's close of a group writes nothing, and one whose session tells them leaves it
+/// with one Close (CONTROL). Turned red by a group's stop that writes its Close whatever the
+/// session's queue says (`GroupStep::stop`).
+#[cfg(not(feature = "tx-lend-only"))]
+#[test]
+fn a_member_that_tells_its_peers_nothing_leaves_its_group_with_no_close() {
+    use wz_session_core::wire_const::T_MID_CLOSE;
+    for tells in [true, false] {
+        let network = Arc::new(Network::default());
+        let mut config = member_config(1, GROUP);
+        config.tx_queue.tells_its_end = tells;
+        let member = open_member(&network, 1, config).expect("the member joins");
+        SessionDrive::close(&*member);
+        let closes = network
+            .datagrams
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(from, datagram)| {
+                *from == 1
+                    && datagram
+                        .first()
+                        .is_some_and(|head| head & 0x1f == T_MID_CLOSE)
+            })
+            .count();
+        assert_eq!(
+            closes,
+            usize::from(tells),
+            "a session that tells its peers: {tells}"
+        );
+    }
+}
+
 /// A JOIN asked while another thread holds the group's row's send place waits for that place and
 /// leaves once the holder lets go of it, once, and the call takes nothing of the session: no JOIN is
 /// on the wire while the place is held, exactly one after it, and none owed behind it. CONTROL: the
