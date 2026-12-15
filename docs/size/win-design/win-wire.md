@@ -254,9 +254,44 @@ flow whose framing is data: a datagram is one unit whole, a stream's unit is beh
 WebSocket's frame); the receive reads into its buffer and finds the unit's bounds by the framing, the
 send writes a whole batch or owes the rest. Deletes `DatagramFlow`, the tag's datagram arm and the
 two makers of `LinkPlace`. Smaller by construction: the reference has one link record and one receive
-that asks whether its link is streamed. Per message: no match on the tag at each call. Estimate -1,500
-to -2,500 B api, **R**: the bound is `DatagramFlow`'s bodies and the tag's arms, less the framing's
-branch.
+that asks whether its link is streamed. Per message: no match on the tag at each call. Estimate -800
+to -2,000 B api, **R**: the bound is `DatagramFlow`'s bodies and the tag's arms, less what only a
+datagram does (its peer's binding, its send to the peer), which stays, and the framing's branch.
+
+### 5.2 WW-ROW: the transport is the row
+
+**What a link's row is today.** Placing one link (`Session::place_link_session`, 2,785 B api) writes
+the link four times, once for each layer that keeps its own view of it: its pump (the link's session
+`LinkSession`, with its own handles on the runtime, the actions and the clock, and the transport
+`UnicastTransport`: the receive and the timers) into the row's read column (`LinkRx`, a union of
+a link's pump and a group's handles, `ReadColumn`); the session's actions into the row's room
+(`RowRoom<RowSession>`); the link's send parts into the face's send place (`FaceSite`, with its next
+change and its facts beside it); and a handle on the row into the transport's record of the link
+(`DirectPlaced`), through which every read of the link goes again. The link itself lies in a cell of
+its own (`link_cells`), reached from the pump and from the send parts through a handle
+(`HandleOn`). Each layer reaches the next through a trait whose one implementor is the next layer
+(`FaceRx`, `SessionDatagramLink`, `BoxedLinkDriver`, `LinkWaits`): no byte of their own, but every
+call between them passes the layer's own state again (a handle read, a cell borrowed, a place held).
+
+**The record.** One row record a link: the link's flow by value (WW-L), its receive state (the
+reader and the stage its fragments rejoin in), its timers, its life (the chart's instance, WW-E), and
+the send half as a field under the row's send lock, not parts lent through a place. The session's
+shared state (runtime, actions' kernel, clock) is the context a step is handed, not a handle a link
+keeps. Placing a link writes the record once; a read steps the row it holds; a send holds the row's
+send half. Deletes `LinkSession` and `SessionPump`, `LinkRx` and `ReadColumn` (the group's handles
+become a row of the group kind, l3-group's G4), the link's cell and its handles, `DirectPlaced`'s
+second way into the row, and `FaceSite`'s lend of the parts (its next change is WW-R2's). The traits
+named above lose their layer and stay only where a second implementor is real (a host's runtime).
+
+**Why smaller.** The reference's transport is its row: `_z_transport_unicast_t` holds its link, its
+buffers, its sequence numbers and its lease, and its read task and its send take it with no other
+view. A record written once and read where it lies costs no copy of the placing per layer and no
+hand-over per call. Per message: no handle read and no cell borrowed between the read and the link.
+
+**Order and estimate.** After WW-L (the flow by value) and WW-U (the pulled receive), beside WW-E (the
+life in the record) and WW-R2 (the reader the row's only writer). Estimate -2,500 to -4,500 B api over
+peers and the read, **R**: half of the placing and the bodies of the layers it removes; the look itself
+is WW-R1's and is not counted here.
 
 ## 6. The codec
 

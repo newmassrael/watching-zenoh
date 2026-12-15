@@ -2725,7 +2725,7 @@ status = "not-started"
 families = ["links", "read-turn", "publish-tx"]
 cases = ["pico-api-coop-nostd"]
 owner = "ww-unit-link-1216"
-estimate = [1500, 2500]
+estimate = [800, 2000]
 deletes = ["DatagramFlow", "LinkBody::Datagram", "LinkPlace::stream", "LinkPlace::datagram"]
 
 [[step]]
@@ -2741,6 +2741,19 @@ owner = "ww-unit-link-1216"
 estimate = [1000, 2000]
 deletes = ["FaceRx", "EventSink", "SessionDatagramLink", "LinkWaits"]
 after = ["WW-U", "WW-L"]
+
+[[step]]
+id = "WW-ROW"
+title = "the transport is the row: one record a link, written once, its layers' views gone"
+design = "docs/size/win-design/win-wire.md"
+section = "5.2"
+status = "not-started"
+families = ["peers", "read-turn", "links"]
+cases = ["pico-api-coop-nostd"]
+owner = "ww-unit-link-1216"
+estimate = [2500, 4500]
+deletes = ["LinkSession", "SessionPump", "LinkRx", "ReadColumn", "DirectPlaced"]
+after = ["WW-L", "WW-U"]
 
 [[step]]
 id = "WW-S"
