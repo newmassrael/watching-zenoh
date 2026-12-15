@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A job ceiling is lowered only from a reading with no job over its own ceiling; the ceilings stay where they are (a ceiling only moves down), and every job key over its ceiling is recorded as a red row with the structural lane that takes the bytes back.
+'''
+changes = '''
+size_ledger_gate lowered() lowers nothing from a reading with a job over its ceiling (over_ceilings); deploy/red-lanes.json gains rows C1cs:case-pico-client-coop-nostd, C1cs:case-pico-api-coop-nostd, C1tw at 24e121a474, each naming every job over its ceiling.
+'''
+verification = '''
+size_ledger_gate --selftest 252/252, postsubmit --selftest OK, red_lanes --check rc 0; the first submission (item 2421) carried a revert of the lowered ceilings that gate 0s refused as a raise; the revert is dropped.
+'''
+carry = '''
+A green reading taken at another tip can still lower a ceiling: the ceiling row records no reading tip. The red rows are repaid by the structural lanes (L3/F5/F8 sessions, F7/F8 one table, codec).
+'''
