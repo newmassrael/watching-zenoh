@@ -15490,11 +15490,12 @@ layer_c1m_session_lwip() {
     # slot table's own four tests run beside it (a full table refuses and counts,
     # the last handle frees a slot, what it held is dropped once, a slot is at least
     # what it holds). Beside it, the same file on the selectors the slot is built
-    # from but without it, which is the instrument's control: there the creation and
-    # handshake windows must cost the heap something, and a Put, idle turns, a
-    # KeepAlive and a Close nothing on either profile (the matcher reads the key as
-    # text since 2026-11-19, and the lend-only send and in-place receive carry a
-    # KeepAlive and a Close with no copy since 2026-11-22).
+    # from but without it, which is the instrument's control: there the creation
+    # window, and the handshake of an acceptor that mints a stateless cookie
+    # (`handshake-cookie = stateless`), must cost the heap something, and a Put,
+    # idle turns, a KeepAlive and a Close nothing on either profile (the matcher
+    # reads the key as text since 2026-11-19, and the lend-only send and in-place
+    # receive carry a KeepAlive and a Close with no copy since 2026-11-22).
     wz_test_args wz-session-lwip session_slot_allocations
     _runci_leg session-slot-alloc -- _runci_guarded_test "C1m session slot alloc" \
         cargo test -p wz-session-lwip \
