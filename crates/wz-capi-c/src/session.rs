@@ -829,10 +829,13 @@ mod tests {
         let opened = wz_open_plan::open_plan::resolve_policy(None, STANDS_IN_FOR);
         for (id, own) in MOVED {
             assert_eq!(original_default(id, STANDS_IN_FOR), Some(own), "{id}");
-            let entry = POLICIES
-                .iter()
-                .find(|entry| entry.is_named(id))
-                .expect("a declared policy");
+            let Some(entry) = POLICIES.iter().find(|entry| entry.is_named(id)) else {
+                // The one of them a capability carries has no row in a build without it, which
+                // runs its first value alone, `off`, zenoh-c's own.
+                assert_eq!(id, "tls-empty-roots-refused");
+                assert!(!opened.tls_empty_roots_refused());
+                continue;
+            };
             if entry.domain().contains(own) {
                 assert_eq!(entry.value_in(&opened), own, "{id}");
             }
