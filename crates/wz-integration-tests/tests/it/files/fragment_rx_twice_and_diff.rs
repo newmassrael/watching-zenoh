@@ -1,24 +1,25 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
-//! `fragment-first-after-gap` -- what a listener makes of a fragment that carries the First
-//! marker after a gap in the fragments of an open message, read off what its subscriber is handed
-//! on each original and on wz in that original's place. A peer listens with a subscriber, and a
-//! bare initiator written here opens a session that negotiates the fragment markers and sends
-//! three fragmented messages on the reliable channel: the first loses its last fragment, the
-//! second's First follows that gap, and the third follows the second. Which of the second and
-//! third the subscriber prints is the outcome. The listener is a pico program compiled once
-//! against the real zenoh-pico and once against `wz-capi-pico`, and a zenoh-c program compiled
-//! once against the real zenoh-c and once against `wz-capi-c`; each wz arm is held to what its
-//! original did.
+//! What a listener rejoins from fragments, read off what its subscriber is handed on each original
+//! and on wz in that original's place. A peer listens with a subscriber, and a bare initiator
+//! written here opens a session that negotiates the fragment markers and sends fragmented messages
+//! on the reliable channel; which of them the subscriber prints is the outcome. The listener is a
+//! pico program compiled once against the real zenoh-pico and once against `wz-capi-pico`, and a
+//! zenoh-c program compiled once against the real zenoh-c and once against `wz-capi-c`; each wz
+//! arm is held to what its original did. A run where the two originals print alike grades
+//! nothing. No outcome is written here; each original's is the expected value.
 //!
-//! zenoh-pico judges a fragment's sequence number before its markers and drops the open message
-//! with the fragment (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
-//! `_Z_INFO("Defragmentation buffer dropped because non-consecutive fragments received");`), so
-//! the second message is lost; zenoh reads the markers first and restarts on the First
-//! (`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if ext_first.is_some() {`), so it is
-//! not. A run where the two originals print alike grades nothing. No outcome is written here;
-//! each original's is the expected value.
+//! - `fragment-first-after-gap`: zenoh-pico judges a fragment's sequence number before its
+//!   markers and drops the open message with a First that follows a gap
+//!   (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+//!   `_Z_INFO("Defragmentation buffer dropped because non-consecutive fragments received");`);
+//!   zenoh reads the markers first and restarts on the First
+//!   (`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if ext_first.is_some() {`).
+//! - `PICO_FRAG_MAX_BYTES`: zenoh-pico drops a message its fragments take past FRAG_MAX_SIZE
+//!   (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+//!   `if ((_z_wbuf_len(dbuf) + msg->_payload.len) > Z_FRAG_MAX_SIZE) {`), where zenoh's bound
+//!   is `transport/link/rx/max_message_size`.
 //!
 //! ## The oracles are build products
 //!
@@ -49,10 +50,19 @@ use wz_session_core::inbound::{parse_inbound, InboundFrame};
 use wz_session_core::push_build::build_push_literal;
 use wz_session_wire_fixtures::EXT_HDR_INIT_PATCH_ZINT;
 
-/// The lengths of the three messages' payloads, by which the subscriber's prints name them.
+/// The lengths of the gap test's three messages' payloads, by which the subscriber's prints name
+/// them.
 const FIRST_LEN: usize = 11;
 const SECOND_LEN: usize = 22;
 const THIRD_LEN: usize = 33;
+
+/// The longest message the bound test sends: past zenoh-pico's default FRAG_MAX_SIZE, which the
+/// test brackets, and far below zenoh's default bound.
+const BOUND_PROBE: usize = 4096;
+
+/// The most bytes of a message one fragment carries, so a Fragment fits a batch of zenoh-pico's
+/// default 2048 bytes.
+const PART: usize = 1500;
 
 /// The pico listener: a peer listening at `argv[1]` with a subscriber that prints the length of
 /// each payload it is handed.
@@ -267,10 +277,22 @@ fn fragment(sn: u64, part: &[u8], more: bool, first: bool) -> Vec<u8> {
     wire
 }
 
-/// One arm: `listener` dialled once by the bare initiator, which sends the three messages; the
-/// lengths of the payloads its subscriber printed, and what its program printed, which only a
-/// failure shows.
-fn run_arm(listener: &Path, arm: &str) -> (BTreeSet<usize>, String) {
+/// `message` cut into Fragments of at most [`PART`] bytes, numbered from `sn`, the first carrying
+/// the First marker.
+fn fragments_of(message: &[u8], sn: u64) -> Vec<Vec<u8>> {
+    let parts: Vec<&[u8]> = message.chunks(PART).collect();
+    assert!(parts.len() >= 2, "a message of one part is not fragmented");
+    parts
+        .iter()
+        .enumerate()
+        .map(|(i, part)| fragment(sn + i as u64, part, i + 1 < parts.len(), i == 0))
+        .collect()
+}
+
+/// One arm: `listener` dialled once by the bare initiator, which sends `fragments` once the
+/// session is open; the lengths of the payloads its subscriber printed, and what its program
+/// printed, which only a failure shows.
+fn run_arm(listener: &Path, arm: &str, fragments: &[Vec<u8>]) -> (BTreeSet<usize>, String) {
     let port = wz_host_test_support::free_port();
     let mut listener_out = tempfile::tempfile().expect("the listener's capture");
     let listener_child = ChildGuard::wrap(
@@ -341,17 +363,9 @@ fn run_arm(listener: &Path, arm: &str) -> (BTreeSet<usize>, String) {
     // The listener's subscriber is declared before it printed that it is open; the declarations
     // it then sends the initiator are not read.
     std::thread::sleep(Duration::from_millis(300));
-    let (first, second, third) = (push_of(FIRST_LEN), push_of(SECOND_LEN), push_of(THIRD_LEN));
-    let (first_head, _) = first.split_at(first.len() / 2);
-    let (second_head, second_tail) = second.split_at(second.len() / 2);
-    let (third_head, third_tail) = third.split_at(third.len() / 2);
-    // The first message's fragments 0 and 1, the second saying more follow; 2 is never sent.
-    send(&mut stream, &fragment(0, first_head, true, true));
-    send(&mut stream, &fragment(1, &[], true, false));
-    send(&mut stream, &fragment(3, second_head, true, true));
-    send(&mut stream, &fragment(4, second_tail, false, false));
-    send(&mut stream, &fragment(5, third_head, true, true));
-    send(&mut stream, &fragment(6, third_tail, false, false));
+    for fragment in fragments {
+        send(&mut stream, fragment);
+    }
     std::thread::sleep(Duration::from_millis(800));
     drop(stream);
     std::thread::sleep(Duration::from_millis(200));
@@ -365,16 +379,16 @@ fn run_arm(listener: &Path, arm: &str) -> (BTreeSet<usize>, String) {
     (got, printed)
 }
 
-/// Each wz arm hands its subscriber the messages after a gap its original hands: the pico
-/// interface loses the message whose First follows the gap, as zenoh-pico does, and zenoh-c's
-/// keeps it. Turned red by a pico session whose reassembly reads the marker first
-/// (`fragment-first-after-gap` = `restart`), or a zenoh-c one that reads the gap first.
-// wz-proves: none -- grades a First after a gap on both wz interfaces against both originals
-#[test]
-#[ignore = "cc-compiles a listener against both pico and both zenoh-c libraries and sends each \
-            fragments from a bare initiator; run by run-ci Layer C1cc"]
-fn a_first_after_a_gap_is_kept_or_lost_as_its_original_does_on_wz_and_on_the_original() {
-    let dir = tempfile::tempdir().expect("tempdir");
+/// The four listeners: zenoh-pico's, the pico interface on wz, zenoh-c's, and the zenoh-c
+/// interface on wz.
+struct Listeners {
+    pico_reference: PathBuf,
+    pico_wz: PathBuf,
+    zc_reference: PathBuf,
+    zc_wz: PathBuf,
+}
+
+fn build_listeners(dir: &Path) -> Listeners {
     let (zc_include, _libdir, _examples) = zenoh_c_oracle();
     let zc_libdir = zenoh_c_shared_library()
         .parent()
@@ -384,35 +398,41 @@ fn a_first_after_a_gap_is_kept_or_lost_as_its_original_does_on_wz_and_on_the_ori
     let pico_wz_libdir = pico_lib.parent().expect("cdylib has a parent");
     let capi_c_lib = wz_capi_c_cdylib();
     let capi_c_libdir = capi_c_lib.parent().expect("cdylib has a parent");
-    let pico_reference = compile_pico_listener(
-        dir.path(),
-        &zenoh_pico_library_dir(),
-        "zenohpico",
-        "reference",
-    );
-    let pico_wz = compile_pico_listener(dir.path(), pico_wz_libdir, "wz_capi_pico", "wz");
-    let zc_reference = compile_zenoh_c(
-        "frag_listener_reference",
-        ZENOH_C_LISTENER_SRC,
-        dir.path(),
-        &zc_include,
-        &zc_libdir,
-        "zenohc",
-    );
-    let zc_wz = compile_zenoh_c(
-        "frag_listener_wz",
-        ZENOH_C_LISTENER_SRC,
-        dir.path(),
-        &zc_include,
-        capi_c_libdir,
-        "wz_capi_c",
-    );
+    Listeners {
+        pico_reference: compile_pico_listener(
+            dir,
+            &zenoh_pico_library_dir(),
+            "zenohpico",
+            "reference",
+        ),
+        pico_wz: compile_pico_listener(dir, pico_wz_libdir, "wz_capi_pico", "wz"),
+        zc_reference: compile_zenoh_c(
+            "frag_listener_reference",
+            ZENOH_C_LISTENER_SRC,
+            dir,
+            &zc_include,
+            &zc_libdir,
+            "zenohc",
+        ),
+        zc_wz: compile_zenoh_c(
+            "frag_listener_wz",
+            ZENOH_C_LISTENER_SRC,
+            dir,
+            &zc_include,
+            capi_c_libdir,
+            "wz_capi_c",
+        ),
+    }
+}
 
-    let (pico, pico_evidence) = run_arm(&pico_reference, "zenoh-pico");
-    let (zenoh_c, zenoh_c_evidence) = run_arm(&zc_reference, "zenoh-c");
+/// Sends `fragments` to each listener; asserts that the originals' subscribers were handed
+/// `control` and differ, and that each wz arm's was handed what its original's was.
+fn grade(listeners: &Listeners, fragments: &[Vec<u8>], control: usize) {
+    let (pico, pico_evidence) = run_arm(&listeners.pico_reference, "zenoh-pico", fragments);
+    let (zenoh_c, zenoh_c_evidence) = run_arm(&listeners.zc_reference, "zenoh-c", fragments);
     assert!(
-        pico.contains(&THIRD_LEN) && zenoh_c.contains(&THIRD_LEN),
-        "CONTROL: each original hands its subscriber the message that follows the second:\n\
+        pico.contains(&control) && zenoh_c.contains(&control),
+        "CONTROL: each original hands its subscriber the message of {control} bytes:\n\
          --- zenoh-pico ---\n{pico_evidence}\n--- zenoh-c ---\n{zenoh_c_evidence}"
     );
     assert_ne!(
@@ -420,16 +440,76 @@ fn a_first_after_a_gap_is_kept_or_lost_as_its_original_does_on_wz_and_on_the_ori
         "the two originals handed their subscribers alike, so this row tells nothing apart:\n\
          --- zenoh-pico ---\n{pico_evidence}\n--- zenoh-c ---\n{zenoh_c_evidence}"
     );
-    let (wz_pico, wz_pico_evidence) = run_arm(&pico_wz, "wz pico");
+    let (wz_pico, wz_pico_evidence) = run_arm(&listeners.pico_wz, "wz pico", fragments);
     assert_eq!(
         wz_pico, pico,
         "wz under the pico interface handed {wz_pico:?} where zenoh-pico handed {pico:?}:\n\
          --- wz ---\n{wz_pico_evidence}"
     );
-    let (wz_zenoh_c, wz_zenoh_c_evidence) = run_arm(&zc_wz, "wz zenoh-c");
+    let (wz_zenoh_c, wz_zenoh_c_evidence) = run_arm(&listeners.zc_wz, "wz zenoh-c", fragments);
     assert_eq!(
         wz_zenoh_c, zenoh_c,
         "wz under the zenoh-c interface handed {wz_zenoh_c:?} where zenoh-c handed \
          {zenoh_c:?}:\n--- wz ---\n{wz_zenoh_c_evidence}"
     );
+}
+
+/// Each wz arm hands its subscriber the messages after a gap its original hands: three messages,
+/// the first losing its last fragment, the second's First following that gap, the third following
+/// the second. Turned red by a pico session whose reassembly reads the marker first
+/// (`fragment-first-after-gap` = `restart`), or a zenoh-c one that reads the gap first.
+// wz-proves: none -- grades a First after a gap on both wz interfaces against both originals
+#[test]
+#[ignore = "cc-compiles a listener against both pico and both zenoh-c libraries and sends each \
+            fragments from a bare initiator; run by run-ci Layer C1cc"]
+fn a_first_after_a_gap_is_kept_or_lost_as_its_original_does_on_wz_and_on_the_original() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let listeners = build_listeners(dir.path());
+    let (first, second, third) = (push_of(FIRST_LEN), push_of(SECOND_LEN), push_of(THIRD_LEN));
+    let (first_head, _) = first.split_at(first.len() / 2);
+    let (second_head, second_tail) = second.split_at(second.len() / 2);
+    let (third_head, third_tail) = third.split_at(third.len() / 2);
+    // The first message's fragments 0 and 1, the second saying more follow; 2 is never sent.
+    let fragments = [
+        fragment(0, first_head, true, true),
+        fragment(1, &[], true, false),
+        fragment(3, second_head, true, true),
+        fragment(4, second_tail, false, false),
+        fragment(5, third_head, true, true),
+        fragment(6, third_tail, false, false),
+    ];
+    grade(&listeners, &fragments, THIRD_LEN);
+}
+
+/// Each wz arm rejoins the messages around its original's bound that its original rejoins: one
+/// message of exactly [`BOUND_PROBE`] bytes and one a byte longer, each in fragments, then a
+/// short one. zenoh-pico's default rejoins the first and drops the second; zenoh's rejoins both.
+/// Turned red by a pico session whose `PICO_FRAG_MAX_BYTES` is not FRAG_MAX_SIZE or that measures
+/// a message otherwise, or a zenoh-c one bounded by it.
+// wz-proves: none -- grades the rejoin bound of both wz interfaces against both originals
+#[test]
+#[ignore = "cc-compiles a listener against both pico and both zenoh-c libraries and sends each \
+            fragments from a bare initiator; run by run-ci Layer C1cc"]
+fn a_message_at_and_past_the_rejoin_bound_is_kept_as_its_original_does_on_wz_and_on_the_original() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let listeners = build_listeners(dir.path());
+    // The bytes a Push adds to its payload, constant for payloads of 128 bytes up to 16 KiB.
+    let head = push_of(2_000).len() - 2_000;
+    let at = BOUND_PROBE - head;
+    let past = at + 1;
+    let (at_message, past_message) = (push_of(at), push_of(past));
+    assert_eq!(
+        (at_message.len(), past_message.len()),
+        (BOUND_PROBE, BOUND_PROBE + 1),
+        "the messages bracket the bound"
+    );
+    let mut fragments = fragments_of(&past_message, 0);
+    let next = fragments.len() as u64;
+    fragments.extend(fragments_of(&at_message, next));
+    let next = fragments.len() as u64;
+    let control = push_of(THIRD_LEN);
+    let (head_part, tail_part) = control.split_at(control.len() / 2);
+    fragments.push(fragment(next, head_part, true, true));
+    fragments.push(fragment(next + 1, tail_part, false, false));
+    grade(&listeners, &fragments, THIRD_LEN);
 }
