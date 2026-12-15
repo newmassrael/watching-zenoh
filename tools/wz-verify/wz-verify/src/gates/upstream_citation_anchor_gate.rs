@@ -5385,7 +5385,7 @@ mod tests {
         assert_eq!(report.code, 0, "{}", report.stderr);
         assert!(report.stdout.ends_with(&format!("{PASSED}\n")));
         assert!(!report.stderr.contains("SELFTEST FAIL"));
-        assert_eq!(CASES.len(), 18);
+        assert_eq!(CASES.len(), 20);
     }
 
     /// The forms a token search is used for find what the whole-text search finds.
