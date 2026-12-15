@@ -621,6 +621,95 @@ mod tests {
             }
         }
 
+        /// Two publishers whose keys overlap are two entities: the table states slot 1 for the one
+        /// on the pattern, a slot that names no link of the dialler, and nothing for the one on a
+        /// concrete key the pattern includes, so that one's puts go on every link and reach the
+        /// listener. The CONTROL is the set the pattern's publisher reads back. Turned red by a
+        /// table that gives a set by the first row whose key includes the entity's key, which hands
+        /// the concrete key's publisher the pattern's set and sends its puts on no link.
+        #[test]
+        fn a_publisher_on_a_key_a_patterns_row_includes_keeps_every_link() {
+            use core::sync::atomic::{AtomicUsize, Ordering};
+
+            use crate::link_sets::tests::sessions::{count_sample, open};
+            use crate::{
+                z_bytes_copy_from_str, z_bytes_move, z_owned_bytes_t, z_publisher_put,
+                Z_CONFIG_LISTEN_KEY,
+            };
+
+            let rows = [row(c"demo/split/*", 1 << 1)];
+            let world = World::new();
+            // SAFETY: every pointer is to a live value of this frame, the rows outliving the
+            // sessions; each owned block starts null and is dropped once below.
+            unsafe {
+                let listener = open(&world, Z_CONFIG_LISTEN_KEY, c"off");
+                configure_with(&world, c"on", &rows, |_| ());
+                let dialler = world.dialling();
+                let heard = AtomicUsize::new(0);
+                let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
+                assert_eq!(
+                    z_closure_sample(
+                        &mut closure,
+                        Some(count_sample),
+                        None,
+                        core::ptr::from_ref(&heard).cast_mut().cast(),
+                    ),
+                    Z_OK
+                );
+                let concrete = key("demo/split/x");
+                let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
+                assert_eq!(
+                    z_declare_subscriber(
+                        z_session_loan(&*listener),
+                        &mut subscriber,
+                        &concrete,
+                        z_closure_sample_move(&mut closure),
+                        core::ptr::null(),
+                    ),
+                    Z_OK
+                );
+                let zs = z_session_loan(&*dialler);
+                let mut on_pattern: z_owned_publisher_t = core::mem::zeroed();
+                assert_eq!(
+                    z_declare_publisher(
+                        zs,
+                        &mut on_pattern,
+                        &key("demo/split/*"),
+                        core::ptr::null()
+                    ),
+                    Z_OK
+                );
+                let mut on_key: z_owned_publisher_t = core::mem::zeroed();
+                assert_eq!(
+                    z_declare_publisher(zs, &mut on_key, &concrete, core::ptr::null()),
+                    Z_OK
+                );
+                world.turns_until("the concrete key's publisher to reach the listener", || {
+                    let mut payload: z_owned_bytes_t = core::mem::zeroed();
+                    assert_eq!(z_bytes_copy_from_str(&mut payload, c"x".as_ptr()), Z_OK);
+                    let _ = z_publisher_put(
+                        z_publisher_loan(&on_key),
+                        z_bytes_move(&mut payload),
+                        core::ptr::null(),
+                    );
+                    heard.load(Ordering::SeqCst) > 0
+                });
+                let read = |publisher: &z_owned_publisher_t| {
+                    read_set(|at| zext_publisher_get_link_set(z_publisher_loan(publisher), at))
+                };
+                assert_eq!(
+                    read(&on_pattern),
+                    (true, 1 << 1),
+                    "CONTROL: the pattern's set"
+                );
+                assert_eq!(read(&on_key), (false, 0), "the concrete key's: every link");
+                z_publisher_drop(z_publisher_move(&mut on_key));
+                z_publisher_drop(z_publisher_move(&mut on_pattern));
+                z_subscriber_drop(z_subscriber_move(&mut subscriber));
+                world.end([dialler, listener]);
+            }
+        }
+
         /// The rows of a config's document give an entity its set as rows the program lends do,
         /// rows the program lends replace them, and with the policy off the document's rows are
         /// refused by the open as lent ones are. Turned red by an open that keeps only the lent
