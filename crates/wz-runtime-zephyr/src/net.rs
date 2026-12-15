@@ -257,6 +257,9 @@ pub enum ZephyrNetError {
     /// A listener's `setsockopt(SO_REUSEADDR)` returned this: the image has no
     /// `CONFIG_NET_CONTEXT_REUSEADDR`.
     ReuseAddr(c_int),
+    /// A stream's or a listener's `setsockopt(SO_KEEPALIVE)` returned this, on an image built
+    /// with `CONFIG_NET_TCP_KEEPALIVE`.
+    KeepAlive(c_int),
     /// `listen` returned this: the image has no TCP (`CONFIG_NET_TCP`), or the socket was not
     /// bound.
     Listen(c_int),

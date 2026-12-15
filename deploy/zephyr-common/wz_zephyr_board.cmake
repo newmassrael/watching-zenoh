@@ -171,6 +171,12 @@ function(wz_zephyr_rust_app)
   else()
     set(wz_node_ipv6 0)
   endif()
+  # Whether the stack takes SO_KEEPALIVE, which a stream is asked for only then.
+  if(CONFIG_NET_TCP_KEEPALIVE)
+    set(wz_net_tcp_keepalive 1)
+  else()
+    set(wz_net_tcp_keepalive 0)
+  endif()
 
   # Always-run (ALL + no OUTPUT) so Rust source edits are picked up; cargo's own
   # incremental check keeps the no-change case cheap. BYPRODUCTS registers the
@@ -185,6 +191,7 @@ function(wz_zephyr_rust_app)
             WZ_NET_IPV4=${wz_net_ipv4}
             WZ_NET_IPV6=${wz_net_ipv6}
             WZ_NODE_IPV6=${wz_node_ipv6}
+            WZ_NET_TCP_KEEPALIVE=${wz_net_tcp_keepalive}
             ${wz_limit_env}
             ${WZ_CARGO_ENV}
             cargo build --release --target ${rust_target}
