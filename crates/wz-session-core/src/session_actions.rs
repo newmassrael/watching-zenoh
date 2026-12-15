@@ -11281,14 +11281,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let covered = stage == DispatchStage::ReservedChain;
         #[cfg(not(all(feature = "alloc", feature = "codec-push")))]
         let covered = false;
-        // R2923 — zenoh's `is_droppable`, read as a group's send reads it, where the session drops
-        // for room (`Self::set_drops_for_room`).
+        // Read by the session's `droppable` policy as a group's send reads it, where the session
+        // drops for room (`Self::set_drops_for_room`).
         let droppable = crate::transport_tx::Outbound {
             conduit,
             qos,
             size: worst_case_payload,
         }
-        .droppable();
+        .droppable(&self.params.tx_queue);
         #[cfg(feature = "alloc")]
         let droppable = droppable
             && crate::runtime_cell::FlagCell::load(&self.drops_for_room, Ordering::Relaxed);
@@ -14628,7 +14628,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             qos,
             crate::transport_tx::size_hint(|| 0),
         )
-        .droppable()
+        .droppable(&self.params.tx_queue)
             && crate::runtime_cell::FlagCell::load(&self.drops_for_room, Ordering::Relaxed);
         Some((
             limits,

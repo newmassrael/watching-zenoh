@@ -924,6 +924,44 @@ config WZ_POLICY_LINK_LEASE_ALLOWS_PEERS
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+choice WZ_POLICY_DROPPABLE
+	prompt "droppable"
+	default WZ_POLICY_DROPPABLE_CONGESTION_CONTROL
+	help
+	  Which messages a session may drop when the link they would be sent on has no
+	  room within their wait. `best-effort-or-drop`, as zenoh does, drops a
+	  best-effort message and one whose congestion control is drop. `congestion-control`,
+	  as zenoh-pico does, drops only a message whose congestion control is drop, so a
+	  best-effort message whose congestion control blocks waits for room as a reliable
+	  one does. A session that drops nothing for room drops nothing under either.
+	  Upstream: Drops a message for want of room where it is best-effort or its
+	  congestion control is drop (`commons/zenoh-protocol/src/network/mod.rs` @
+	  `!self.is_reliable() || self.congestion_control() == CongestionControl::Drop`).
+
+config WZ_POLICY_DROPPABLE_CONGESTION_CONTROL
+	bool "congestion-control"
+
+config WZ_POLICY_DROPPABLE_BEST_EFFORT_OR_DROP
+	bool "best-effort-or-drop"
+
+endchoice
+
+config WZ_POLICY_DROPPABLE_ALLOWS_CONGESTION_CONTROL
+	bool "droppable allows congestion-control" if !WZ_POLICY_DROPPABLE_CONGESTION_CONTROL
+	default y
+	help
+	  Whether `congestion-control` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_DROPPABLE_ALLOWS_BEST_EFFORT_OR_DROP
+	bool "droppable allows best-effort-or-drop" if !WZ_POLICY_DROPPABLE_BEST_EFFORT_OR_DROP
+	default y
+	help
+	  Whether `best-effort-or-drop` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 choice WZ_POLICY_SUPERVISION_AFTER_EXPIRY
 	prompt "supervision-after-expiry"
 	default WZ_POLICY_SUPERVISION_AFTER_EXPIRY_LATCH

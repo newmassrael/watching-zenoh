@@ -548,7 +548,7 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
         let sent = self.with_place(|place, wire| {
             place.push_at_once(
                 wire,
-                PlaceMessage::of(&message),
+                PlaceMessage::of(&message, &self.params.tx_queue),
                 body,
                 &self.params.tx_queue,
             )

@@ -298,6 +298,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
+            "droppable": {
+              "description": "Which messages a session may drop when the link they would be sent on has no room within their wait.",
+              "enum": [
+                "congestion-control",
+                "best-effort-or-drop"
+              ],
+              "default": "congestion-control",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
             "supervision-after-expiry": {
               "description": "What a checkpoint does when it is fed after its deadline was missed.",
               "enum": [

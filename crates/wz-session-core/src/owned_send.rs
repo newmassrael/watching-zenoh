@@ -432,12 +432,13 @@ mod tests {
         };
         let stamped = framed(DeclareQosExt::Stamped);
         assert_eq!(stamped.qos, QOS_DECLARE);
-        assert!(!stamped.droppable(), "a declaration blocks");
+        let queue = crate::session_init_params::TxQueueConf::upstream();
+        assert!(!stamped.droppable(&queue), "a declaration blocks");
         if <DeclareQosExt as PolicyValue>::DOMAIN.contains(DeclareQosExt::Implied) {
             let implied = framed(DeclareQosExt::Implied);
             assert_eq!(implied.qos, QOS_DECLARE);
             assert_eq!(implied.conduit, stamped.conduit);
-            assert!(!implied.droppable(), "a declaration blocks");
+            assert!(!implied.droppable(&queue), "a declaration blocks");
         }
     }
 }

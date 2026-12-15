@@ -3239,6 +3239,15 @@ pub struct Session<
     /// either is among them or is brought up after the write and reads it.
     batching: AtomicBool,
     held_drop: HeldDrop,
+    /// The queue's `droppable` policy (`TxQueueConf::droppable`), read with no take of the
+    /// session's lock by a send that judges whether it may be dropped ([`Self::drops`]).
+    #[cfg(feature = "push")]
+    droppable: wz_session_core::policy_binding::Bound<
+        wz_session_core::policy::Droppable,
+        {
+            <wz_session_core::policy::Droppable as wz_session_core::policy_binding::PolicyValue>::HELD
+        },
+    >,
     /// Whether a droppable put that one of its faces drops behind another sender is dropped on
     /// every face and sent to none, as the `held-publish-drop` policy the session opened under
     /// says (`every-face`), each face judged before any is sent: zenoh-pico's peers share one
@@ -15881,6 +15890,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             core.engine.config.lease_ms,
         );
         let held_drop = core.engine.config.tx_queue.held_drop;
+        #[cfg(feature = "push")]
+        let droppable = core.engine.config.tx_queue.droppable;
         #[cfg(wz_drops_whole)]
         let drops_whole = [core.engine.policy.held_publish_drop()
             == wz_session_core::policy::HeldPublishDrop::EveryFace;
@@ -15985,6 +15996,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).rooms).write(rooms);
             addr_of_mut!((*at).wait_before_drop_us).write(wait_before_drop_us);
             addr_of_mut!((*at).held_drop).write(held_drop);
+            #[cfg(feature = "push")]
+            addr_of_mut!((*at).droppable).write(droppable);
             #[cfg(wz_drops_whole)]
             addr_of_mut!((*at).drops_whole).write(drops_whole);
             #[cfg(not(wz_links_wait))]
@@ -16160,6 +16173,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 rooms: _,
                 wait_before_drop_us: _,
                 held_drop: _,
+                #[cfg(feature = "push")]
+                    droppable: _,
                 #[cfg(wz_drops_whole)]
                     drops_whole: _,
                 #[cfg(not(wz_links_wait))]

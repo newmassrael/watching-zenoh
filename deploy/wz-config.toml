@@ -9786,6 +9786,37 @@ zenoh-c = "peers"
 zenoh = "peers"
 
 [[policy]]
+id = "droppable"
+kind = "choice"
+kconfig = "WZ_POLICY_DROPPABLE"
+choices = ["congestion-control", "best-effort-or-drop"]
+default = "congestion-control"
+upstream = "Drops a message for want of room where it is best-effort or its congestion control is drop (`commons/zenoh-protocol/src/network/mod.rs` @ `!self.is_reliable() || self.congestion_control() == CongestionControl::Drop`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: a message dropped is one its peer never reads.
+wire = "visible"
+since = 2
+help = '''
+Which messages a session may drop when the link they would be sent on has no
+room within their wait. `best-effort-or-drop`, as zenoh does, drops a
+best-effort message and one whose congestion control is drop. `congestion-control`,
+as zenoh-pico does, drops only a message whose congestion control is drop, so a
+best-effort message whose congestion control blocks waits for room as a reliable
+one does. A session that drops nothing for room drops nothing under either.
+'''
+
+[policy.original_default]
+# zenoh-pico decides by the congestion control alone: a blocking message waits for the transmit
+# lock and a dropping one gives up when it is held
+# (`vendor/zenoh-pico/src/transport/common/tx.c` @
+# `_Z_INFO("Dropping zenoh message because of congestion control");`).
+zenoh-pico = "congestion-control"
+zenoh-c = "best-effort-or-drop"
+zenoh = "best-effort-or-drop"
+
+[[policy]]
 id = "supervision-after-expiry"
 kind = "choice"
 kconfig = "WZ_POLICY_SUPERVISION_AFTER_EXPIRY"
@@ -12128,6 +12159,7 @@ sn-resolution = "bits-32"
 join-sn-resolution = "own"
 open-initial-sn = "zero"
 link-lease = "dialler-adopts"
+droppable = "congestion-control"
 supervision-after-expiry = "latch"
 e2e-supervision-notify = "status-only"
 replay-reply-shape = "frame-per-sample"
@@ -12238,6 +12270,7 @@ sn-resolution = "bits-32"
 join-sn-resolution = "own"
 open-initial-sn = "zero"
 link-lease = "dialler-adopts"
+droppable = "congestion-control"
 supervision-after-expiry = "latch"
 e2e-supervision-notify = "status-only"
 replay-reply-shape = "frame-per-sample"
@@ -12344,6 +12377,7 @@ sn-resolution = "bits-32"
 join-sn-resolution = "own"
 open-initial-sn = "zero"
 link-lease = "dialler-adopts"
+droppable = "congestion-control"
 supervision-after-expiry = "latch"
 e2e-supervision-notify = "status-only"
 replay-reply-shape = "frame-per-sample"

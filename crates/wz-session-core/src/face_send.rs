@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The sending side of a session's faces as a value: whether a publish may be dropped, what one
-//! that finds the session held does, and how each face of a fan-out is sent, with no I/O in any of
-//! it.
+//! The sending side of a session's faces as a value: what a publish that may be dropped and finds
+//! the session held does, and how each face of a fan-out is sent, with no I/O in any of it. Whether
+//! it may be dropped is the queue's `droppable` policy
+//! (`crate::session_init_params::TxQueueConf::drops`).
 //!
 //! The transport's half of a face's sending (layer L2 of `docs/c-abi-architecture.md`): the
 //! driver holds the session's lock, the rooms of its faces and the mark of who holds the session,
@@ -25,16 +26,7 @@
 //! offered the publish again, by a send that has spent its wait once the wait is over
 //! ([`FaceSend::Spent`]).
 
-use crate::qos::CongestionControl;
 use crate::session_tables::FaceId;
-
-/// Whether a publish may be dropped: a best-effort one, or one whose congestion control is
-/// `Drop`, as zenoh's `is_droppable` reads a message
-/// (`commons/zenoh-protocol/src/network/mod.rs` @
-/// `!self.is_reliable() || self.congestion_control() == CongestionControl::Drop`).
-pub const fn droppable(reliable: bool, congestion: CongestionControl) -> bool {
-    !reliable || matches!(congestion, CongestionControl::Drop)
-}
 
 /// What a droppable publish that found the session held is told of the faces it would be sent
 /// to, `S` naming a set of them. Each face is a transport of its own, as each of zenoh's is: the
@@ -231,17 +223,6 @@ pub enum FaceSend {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A best-effort publish and one whose congestion control is `Drop` may be dropped; a reliable
-    /// one that blocks, or blocks for its first, may not.
-    #[test]
-    fn a_publish_is_droppable_when_best_effort_or_drop() {
-        assert!(droppable(false, CongestionControl::Block));
-        assert!(droppable(false, CongestionControl::Drop));
-        assert!(droppable(true, CongestionControl::Drop));
-        assert!(!droppable(true, CongestionControl::Block));
-        assert!(!droppable(true, CongestionControl::BlockFirst));
-    }
 
     /// Each answer of the rooms comes to its own step: tried again, waited for, or dropped on the
     /// faces named, the caller told only of a drop behind another publish's send.

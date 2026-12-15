@@ -509,6 +509,48 @@ impl Default for LinkLease {
     }
 }
 
+/// `droppable`: Which messages a session may drop when the link they would be sent on has
+/// no room within their wait. `best-effort-or-drop`, as zenoh does, drops a best-effort
+/// message and one whose congestion control is drop. `congestion-control`, as zenoh-pico
+/// does, drops only a message whose congestion control is drop, so a best-effort message
+/// whose congestion control blocks waits for room as a reliable one does. A session that
+/// drops nothing for room drops nothing under either.
+/// Upstream: Drops a message for want of room where it is best-effort or its congestion
+/// control is drop (`commons/zenoh-protocol/src/network/mod.rs` @
+/// `!self.is_reliable() || self.congestion_control() == CongestionControl::Drop`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Droppable {
+    /// `congestion-control`.
+    CongestionControl,
+    /// `best-effort-or-drop`.
+    BestEffortOrDrop,
+}
+
+impl Droppable {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::CongestionControl => "congestion-control",
+            Self::BestEffortOrDrop => "best-effort-or-drop",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["congestion-control", "best-effort-or-drop"];
+    const ALL: [Self; 2] = [Self::CongestionControl, Self::BestEffortOrDrop];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_DROPPABLE");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::CongestionControl)
+    }
+}
+
+impl Default for Droppable {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// `supervision-after-expiry`: What a checkpoint does when it is fed after its deadline was
 /// missed. `latch` leaves it expired: the missed deadline stays visible, the node stays
 /// unhealthy, and the checkpoint is supervised again only when it is stopped and started,
@@ -2336,6 +2378,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("open-initial-sn", Original::Zenoh, "zid-hash"),
     ("link-lease", Original::ZenohC, "peers"),
     ("link-lease", Original::Zenoh, "peers"),
+    ("droppable", Original::ZenohC, "best-effort-or-drop"),
+    ("droppable", Original::Zenoh, "best-effort-or-drop"),
     ("crossing-links", Original::ZenohC, "tie-by-zid"),
     ("crossing-links", Original::Zenoh, "tie-by-zid"),
     ("handshake-cookie", Original::ZenohC, "stateless"),
@@ -2521,6 +2565,10 @@ pub struct SessionPolicy {
     /// lease its Join advertised (`io/zenoh-transport/src/multicast/transport.rs` @
     /// `tokio::time::interval_at(tokio::time::Instant::now() + join.lease, join.lease);`).
     link_lease: LinkLeaseBound,
+    /// `droppable`. Upstream: Drops a message for want of room where it is best-effort or
+    /// its congestion control is drop (`commons/zenoh-protocol/src/network/mod.rs` @
+    /// `!self.is_reliable() || self.congestion_control() == CongestionControl::Drop`).
+    droppable: DroppableBound,
     /// `supervision-after-expiry`. Upstream: Supervises nothing: an application that stops
     /// making progress is not noticed by the library, so there is no expiry and nothing for
     /// a later feed to do.
@@ -2922,6 +2970,7 @@ impl SessionPolicy {
             join_sn_resolution: Bound::build_default(),
             open_initial_sn: Bound::build_default(),
             link_lease: Bound::build_default(),
+            droppable: Bound::build_default(),
             supervision_after_expiry: Bound::build_default(),
             e2e_supervision_notify: Bound::build_default(),
             replay_reply_shape: Bound::build_default(),
@@ -3018,6 +3067,7 @@ impl SessionPolicy {
             join_sn_resolution: Bound::inside(JoinSnResolution::of_original(original)),
             open_initial_sn: Bound::inside(OpenInitialSn::of_original(original)),
             link_lease: Bound::inside(LinkLease::of_original(original)),
+            droppable: Bound::inside(Droppable::of_original(original)),
             crossing_links: Bound::inside(CrossingLinks::of_original(original)),
             handshake_cookie: Bound::inside(HandshakeCookie::of_original(original)),
             held_publish_drop: Bound::inside(HeldPublishDrop::of_original(original)),
@@ -3355,6 +3405,17 @@ impl SessionPolicy {
     /// Selects `link-lease`, when the build's domain holds `value`.
     pub fn select_link_lease(&mut self, value: LinkLease) -> Result<(), OutsideDomain<LinkLease>> {
         self.link_lease = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `droppable` as this snapshot holds it.
+    pub const fn droppable(&self) -> Droppable {
+        self.droppable.get()
+    }
+
+    /// Selects `droppable`, when the build's domain holds `value`.
+    pub fn select_droppable(&mut self, value: Droppable) -> Result<(), OutsideDomain<Droppable>> {
+        self.droppable = Bound::select(value)?;
         Ok(())
     }
 
@@ -6568,6 +6629,102 @@ impl PolicyField for LinkLease {
 
     fn held_in(policy: &SessionPolicy) -> Self {
         policy.link_lease.get()
+    }
+}
+
+/// How `droppable` is held: in no byte when its domain is one value.
+type DroppableBound = Bound<Droppable, { Droppable::HELD }>;
+
+impl PolicyValue for Droppable {
+    const POLICY: &'static str = "droppable";
+    const ALL: &'static [Self] = &[Self::CongestionControl, Self::BestEffortOrDrop];
+    const IDS: &'static [&'static str] = &["congestion-control", "best-effort-or-drop"];
+    const NAMES: &'static str = "droppable\0congestion-control\0best-effort-or-drop";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_DROPPABLE_ALLOWS_CONGESTION_CONTROL"),
+            option_env!("WZ_POLICY_DROPPABLE_ALLOWS_BEST_EFFORT_OR_DROP"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_DROPPABLE_ALLOWS_BEST_EFFORT_OR_DROP"),
+        Self::BestEffortOrDrop as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_DROPPABLE_ALLOWS_BEST_EFFORT_OR_DROP"),
+        Self::BestEffortOrDrop as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::CongestionControl,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl Droppable {
+    /// Whether the build's environment states `droppable` (`WZ_POLICY_DROPPABLE`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_DROPPABLE").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::BestEffortOrDrop,
+            Original::Zenoh => Self::BestEffortOrDrop,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_DROPPABLE_ALLOWS_BEST_EFFORT_OR_DROP"),
+            Original::Zenoh => option_env!("WZ_POLICY_DROPPABLE_ALLOWS_BEST_EFFORT_OR_DROP"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+}
+
+const _: () = assert!(
+    Droppable::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<Droppable>(Droppable::DEFAULT as usize),
+    "the default of droppable is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for Droppable {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::Droppable);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_droppable(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.droppable.get()
     }
 }
 
@@ -14724,6 +14881,7 @@ pub enum SnapshotField {
     JoinSnResolution,
     OpenInitialSn,
     LinkLease,
+    Droppable,
     SupervisionAfterExpiry,
     E2eSupervisionNotify,
     ReplayReplyShape,
@@ -14862,6 +15020,7 @@ impl SnapshotField {
             Self::JoinSnResolution => JoinSnResolution::NAMES,
             Self::OpenInitialSn => OpenInitialSn::NAMES,
             Self::LinkLease => LinkLease::NAMES,
+            Self::Droppable => Droppable::NAMES,
             Self::SupervisionAfterExpiry => SupervisionAfterExpiry::NAMES,
             Self::E2eSupervisionNotify => E2eSupervisionNotify::NAMES,
             Self::ReplayReplyShape => ReplayReplyShape::NAMES,
@@ -15005,6 +15164,7 @@ impl SnapshotField {
             Self::JoinSnResolution => select_at::<JoinSnResolution>(policy, index),
             Self::OpenInitialSn => select_at::<OpenInitialSn>(policy, index),
             Self::LinkLease => select_at::<LinkLease>(policy, index),
+            Self::Droppable => select_at::<Droppable>(policy, index),
             Self::SupervisionAfterExpiry => select_at::<SupervisionAfterExpiry>(policy, index),
             Self::E2eSupervisionNotify => select_at::<E2eSupervisionNotify>(policy, index),
             Self::ReplayReplyShape => select_at::<ReplayReplyShape>(policy, index),
@@ -15147,6 +15307,7 @@ impl SnapshotField {
             Self::JoinSnResolution => held_at::<JoinSnResolution>(policy),
             Self::OpenInitialSn => held_at::<OpenInitialSn>(policy),
             Self::LinkLease => held_at::<LinkLease>(policy),
+            Self::Droppable => held_at::<Droppable>(policy),
             Self::SupervisionAfterExpiry => held_at::<SupervisionAfterExpiry>(policy),
             Self::E2eSupervisionNotify => held_at::<E2eSupervisionNotify>(policy),
             Self::ReplayReplyShape => held_at::<ReplayReplyShape>(policy),
@@ -15263,7 +15424,7 @@ impl SnapshotField {
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 60 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 61 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -15290,6 +15451,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<JoinSnResolution>(),
     PolicyEntry::of::<OpenInitialSn>(),
     PolicyEntry::of::<LinkLease>(),
+    PolicyEntry::of::<Droppable>(),
     PolicyEntry::of::<SupervisionAfterExpiry>(),
     PolicyEntry::of::<E2eSupervisionNotify>(),
     PolicyEntry::of::<ReplayReplyShape>(),
@@ -15406,7 +15568,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
 /// carries its capability: its id, then each of its values after a NUL, as its value type
 /// keeps them (`NAMES`). What a profile the build declares may state for a build that has the
 /// policy (`crate::profile_table::check_when_built`); read as the build compiles.
-pub const STATABLE_POLICY_NAMES: [&str; 94] = [
+pub const STATABLE_POLICY_NAMES: [&str; 95] = [
     MulticastLoopback::NAMES,
     TcpKeepalive::NAMES,
     TxNoProgressDeadline::NAMES,
@@ -15429,6 +15591,7 @@ pub const STATABLE_POLICY_NAMES: [&str; 94] = [
     JoinSnResolution::NAMES,
     OpenInitialSn::NAMES,
     LinkLease::NAMES,
+    Droppable::NAMES,
     SupervisionAfterExpiry::NAMES,
     E2eSupervisionNotify::NAMES,
     ReplayReplyShape::NAMES,
@@ -15532,6 +15695,7 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("join-sn-resolution", "own"),
         Statement::new("open-initial-sn", "zero"),
         Statement::new("link-lease", "dialler-adopts"),
+        Statement::new("droppable", "congestion-control"),
         Statement::new("supervision-after-expiry", "latch"),
         Statement::new("e2e-supervision-notify", "status-only"),
         Statement::new("replay-reply-shape", "frame-per-sample"),
@@ -15644,7 +15808,7 @@ const PROFILE_STANDARD: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 58 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 59 + count_set(&CARRIED));
 
 /// The profile `fixed-keys`: For a deployment whose nodes share one dictionary of key ids
 /// and send no declarations: keys go on the wire by their id, a peer that echoes no
@@ -15678,6 +15842,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("join-sn-resolution", "own"),
         Statement::new("open-initial-sn", "zero"),
         Statement::new("link-lease", "dialler-adopts"),
+        Statement::new("droppable", "congestion-control"),
         Statement::new("supervision-after-expiry", "latch"),
         Statement::new("e2e-supervision-notify", "status-only"),
         Statement::new("replay-reply-shape", "frame-per-sample"),
@@ -15790,7 +15955,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 58 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 59 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at its default, as in standard. A
@@ -15820,6 +15985,7 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("join-sn-resolution", "own"),
         Statement::new("open-initial-sn", "zero"),
         Statement::new("link-lease", "dialler-adopts"),
+        Statement::new("droppable", "congestion-control"),
         Statement::new("supervision-after-expiry", "latch"),
         Statement::new("e2e-supervision-notify", "status-only"),
         Statement::new("replay-reply-shape", "frame-per-sample"),
@@ -15932,7 +16098,7 @@ const PROFILE_EXTENDED: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 58 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 59 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub const DECLARED_PROFILES: [Profile; 3] =
@@ -15940,7 +16106,7 @@ pub const DECLARED_PROFILES: [Profile; 3] =
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 96] = [
+const OWN_ZENOH_PICO: [OwnValue; 97] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -16046,6 +16212,11 @@ const OWN_ZENOH_PICO: [OwnValue; 96] = [
         "link-lease",
         "dialler-adopts",
         <LinkLease as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "droppable",
+        "congestion-control",
+        <Droppable as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "supervision-after-expiry",
@@ -16446,6 +16617,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
         Statement::new("join-sn-resolution", "own"),
         Statement::new("open-initial-sn", "zero"),
         Statement::new("link-lease", "dialler-adopts"),
+        Statement::new("droppable", "congestion-control"),
         Statement::new("supervision-after-expiry", "latch"),
         Statement::new("e2e-supervision-notify", "status-only"),
         Statement::new("replay-reply-shape", "frame-per-sample"),
@@ -16523,7 +16695,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 96] = [
+const OWN_ZENOH_C: [OwnValue; 97] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -16629,6 +16801,11 @@ const OWN_ZENOH_C: [OwnValue; 96] = [
         "link-lease",
         "peers",
         <LinkLease as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "droppable",
+        "best-effort-or-drop",
+        <Droppable as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "supervision-after-expiry",
@@ -17029,6 +17206,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
         Statement::new("join-sn-resolution", "default"),
         Statement::new("open-initial-sn", "zid-hash"),
         Statement::new("link-lease", "peers"),
+        Statement::new("droppable", "best-effort-or-drop"),
         Statement::new("supervision-after-expiry", "latch"),
         Statement::new("e2e-supervision-notify", "status-only"),
         Statement::new("replay-reply-shape", "frame-per-sample"),
@@ -17106,7 +17284,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 96] = [
+const OWN_ZENOH: [OwnValue; 97] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -17212,6 +17390,11 @@ const OWN_ZENOH: [OwnValue; 96] = [
         "link-lease",
         "peers",
         <LinkLease as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "droppable",
+        "best-effort-or-drop",
+        <Droppable as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "supervision-after-expiry",
@@ -17612,6 +17795,7 @@ const PROFILE_OF_ZENOH: Profile = Profile {
         Statement::new("join-sn-resolution", "default"),
         Statement::new("open-initial-sn", "zid-hash"),
         Statement::new("link-lease", "peers"),
+        Statement::new("droppable", "best-effort-or-drop"),
         Statement::new("supervision-after-expiry", "latch"),
         Statement::new("e2e-supervision-notify", "status-only"),
         Statement::new("replay-reply-shape", "frame-per-sample"),

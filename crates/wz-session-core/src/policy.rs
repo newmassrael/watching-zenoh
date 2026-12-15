@@ -183,6 +183,23 @@ impl LeaseExpiry {
     }
 }
 
+impl Droppable {
+    /// Whether a message sent `reliable` under `congestion` may be dropped for want of room.
+    /// zenoh reads its reliability too, so a best-effort message is dropped whatever its
+    /// congestion control (`commons/zenoh-protocol/src/network/mod.rs` @
+    /// `!self.is_reliable() || self.congestion_control() == CongestionControl::Drop`); zenoh-pico
+    /// reads the congestion control alone, a blocking message waiting for the transmit lock
+    /// whatever its reliability (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`).
+    pub const fn drops(self, reliable: bool, congestion: crate::qos::CongestionControl) -> bool {
+        let by_congestion = matches!(congestion, crate::qos::CongestionControl::Drop);
+        match self {
+            Self::CongestionControl => by_congestion,
+            Self::BestEffortOrDrop => !reliable || by_congestion,
+        }
+    }
+}
+
 impl LivelinessInterestKeyexprs {
     /// Whether the engine of the zenoh-c ABI opens a session under this value, `every_link_shared`
     /// saying whether its `key-wire-form` and the value stated for each of its endpoints are all
@@ -739,6 +756,34 @@ mod tests {
         );
     }
 
+    /// Under `congestion-control` only a message whose congestion control is `Drop` may be
+    /// dropped, whatever its reliability; under `best-effort-or-drop` a best-effort one may be too.
+    /// A reliable message that blocks is dropped under neither. Turned red by a `Droppable::drops`
+    /// that reads the reliability under `congestion-control`, or ignores it under the other.
+    #[test]
+    fn a_message_may_be_dropped_as_the_droppable_policy_reads_it() {
+        use crate::qos::CongestionControl::{Block, BlockFirst, Drop};
+        for (reliable, congestion, by_congestion, by_either) in [
+            (false, Block, false, true),
+            (false, BlockFirst, false, true),
+            (false, Drop, true, true),
+            (true, Block, false, false),
+            (true, BlockFirst, false, false),
+            (true, Drop, true, true),
+        ] {
+            assert_eq!(
+                Droppable::CongestionControl.drops(reliable, congestion),
+                by_congestion,
+                "congestion-control, reliable {reliable}, {congestion:?}"
+            );
+            assert_eq!(
+                Droppable::BestEffortOrDrop.drops(reliable, congestion),
+                by_either,
+                "best-effort-or-drop, reliable {reliable}, {congestion:?}"
+            );
+        }
+    }
+
     /// An ABI that stands in for an original opens its sessions at that original's own value of a
     /// policy (its `original_default` in deploy/wz-config.toml) where the build's environment states
     /// none and the build's domain holds it, and at the build default otherwise; every other policy
@@ -900,6 +945,17 @@ mod tests {
         assert_eq!(
             original_default("link-lease", Original::ZenohC),
             Some("peers")
+        );
+        // zenoh-pico drops by the congestion control alone; zenoh a best-effort message too, and
+        // zenoh-c sends through zenoh's queue.
+        assert_eq!(original_default("droppable", Original::ZenohPico), None);
+        assert_eq!(
+            original_default("droppable", Original::Zenoh),
+            Some("best-effort-or-drop")
+        );
+        assert_eq!(
+            original_default("droppable", Original::ZenohC),
+            Some("best-effort-or-drop")
         );
         // zenoh-pico's Open announces 0; zenoh's a hash of the two zids, and zenoh-c opens zenoh's.
         assert_eq!(
@@ -1157,6 +1213,9 @@ mod tests {
             build
                 .select_link_lease(own_or_build(original, LinkLease::STATED))
                 .expect("inside the domain");
+            build
+                .select_droppable(own_or_build(original, Droppable::STATED))
+                .expect("inside the domain");
             assert_eq!(
                 opened,
                 build,
@@ -1206,6 +1265,7 @@ mod tests {
                     "join-sn-resolution",
                     "open-initial-sn",
                     "link-lease",
+                    "droppable",
                 ]
                 .contains(policy),
                 "{policy} of {}: an original's value this test does not expect",
@@ -1299,6 +1359,13 @@ mod tests {
                 assert_eq!(
                     SessionPolicy::of_original(pico).link_refusal(),
                     LinkRefusal::Fin
+                );
+            }
+            if !Droppable::STATED && !Droppable::own_allowance_stated(pico) {
+                assert!(Droppable::DOMAIN.contains(Droppable::CongestionControl));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).droppable(),
+                    Droppable::CongestionControl
                 );
             }
             if !LinkLease::STATED && !LinkLease::own_allowance_stated(pico) {
@@ -1552,6 +1619,7 @@ mod tests {
         pico!(JoinSnResolution, JoinSnResolution::Own);
         pico!(OpenInitialSn, OpenInitialSn::Zero);
         pico!(LinkLease, LinkLease::DiallerAdopts);
+        pico!(Droppable, Droppable::CongestionControl);
         pico!(LinkRefusal, LinkRefusal::Fin);
         pico!(EstablishmentFailure, EstablishmentFailure::Fin);
         let tls = if cfg!(feature = "carries-tls-empty-roots-refused") {

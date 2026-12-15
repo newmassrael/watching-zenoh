@@ -70,17 +70,17 @@ pub(in crate::engine) enum PutBy<'a> {
 }
 
 impl PutBy<'_> {
-    /// Whether the put may be dropped on a link with no room: zenoh's `is_droppable`
-    /// (`face_send::droppable`), judged before anything is taken, by its options or by how its
-    /// caller says a plain one rides. A message with no QoS of its own is sent with the default's,
-    /// as the send reads it.
-    pub(in crate::engine) fn droppable(&self) -> bool {
+    /// How the put rides, which decides whether it may be dropped on a link with no room
+    /// (`Session::drops`): its reliability and its congestion control, judged before anything is
+    /// taken, by its options or by how its caller says a plain one rides. A message with no QoS of
+    /// its own is sent with the default's, as the send reads it.
+    pub(in crate::engine) fn rides(&self) -> (bool, wz_session_core::qos::CongestionControl) {
         match *self {
-            Self::Options(opts) => face_send::droppable(
+            Self::Options(opts) => (
                 opts.reliable_bool(),
                 opts.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
             ),
-            Self::Plain { rides, .. } => face_send::droppable(rides.reliable, rides.congestion),
+            Self::Plain { rides, .. } => (rides.reliable, rides.congestion),
         }
     }
 
@@ -1220,6 +1220,12 @@ pub(in crate::engine) fn publish_on<C: ClockSource + 'static, D: ?Sized + DynSin
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
+    /// Whether a put sent `by` is dropped on a link with no room for it ([`Self::drops`]).
+    fn drops_put(&self, by: &PutBy<'_>) -> bool {
+        let (reliable, congestion) = by.rides();
+        self.drops(reliable, congestion)
+    }
+
     /// Count `put`, which its write filter held back, and answer it so. Nothing else says that a
     /// put was sent nowhere, as its caller is answered `Z_OK` as zenoh-pico's put is
     /// (`vendor/zenoh-pico/src/api/api.c` @ `!_z_write_filter_active(&pub->_filter)`), so a line is
@@ -1373,7 +1379,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some(PutWay::NotPlain) => return FilteredPut::NotPlain,
             Some(PutWay::Goes) | None => {}
         }
-        let droppable = put.by.droppable() && self.drops_for_room();
+        let droppable = self.drops_put(&put.by);
         let remote = match put.by {
             PutBy::Options(opts) => {
                 opts.allowed_destination.allows_remote()
@@ -1976,7 +1982,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(wz_dial_alone))]
         let first_pass = true;
-        let droppable = put.by.droppable() && self.drops_for_room();
+        let droppable = self.drops_put(&put.by);
         let leg = tx.leg_place();
         // Dropped behind a holder of the session on its first pass alone: a pass after it is of a
         // put that waits for its room, which takes the session as a blocking put does.
@@ -2252,7 +2258,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if !self.puts_to_groups_alone() {
                 return None;
             }
-            let droppable = put.by.droppable() && self.drops_for_room();
+            let droppable = self.drops_put(&put.by);
             return self
                 .put_prepared_group(put, droppable)
                 .map(|(_, sent)| sent);
@@ -2309,11 +2315,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return Ok(0);
             }
         }
-        let drops = self.drops_for_room()
-            && face_send::droppable(
-                leg.put.send.reliable,
-                leg.put.meta.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
-            );
+        let drops = self.drops(
+            leg.put.send.reliable,
+            leg.put.meta.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
+        );
         let wait = SendWait::of(drops);
         // A put is prepared only where every face it reached held the declaration it names.
         wait.answer(self.legs_unheld(
@@ -2686,16 +2691,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // Whether the put is dropped once its wait for room is spent: a session that drops none for
         // room sends every put as one that may not be dropped.
-        let drops = self.drops_for_room()
-            && face_send::droppable(
-                publication.body.send.reliable,
-                publication
-                    .body
-                    .meta
-                    .qos
-                    .unwrap_or(QosLevel::DEFAULT)
-                    .congestion(),
-            );
+        let drops = self.drops(
+            publication.body.send.reliable,
+            publication
+                .body
+                .meta
+                .qos
+                .unwrap_or(QosLevel::DEFAULT)
+                .congestion(),
+        );
         drop(core);
         // A put addressed to a list of nodes goes on as any put does, to the faces of those
         // reached; one addressed to a set goes to the face of every node of the set under its
