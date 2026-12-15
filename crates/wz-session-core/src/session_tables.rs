@@ -3883,6 +3883,12 @@ pub enum LegSettle<'m> {
     },
     /// The leg of the face at `at` went out to nobody and is taken back whole; ends nothing.
     Unsent { at: usize },
+    /// A leg asked of each face whose bit `links` sets, one Final each; ends nothing.
+    OweLinks { links: &'m [u64] },
+    /// The legs of the faces whose bits `links` sets went out to nobody and are taken back, a
+    /// group's whole count among them, and the get's end is read: the hold that asked or took back
+    /// the get's legs is done with them.
+    TakeBack { links: &'m [u64] },
     /// A Final came from the face at `at`, from `member` of a group where the engine names one.
     Final { at: usize, member: Option<&'m [u8]> },
     /// The face at `at` lost its link: what it owed is taken, standing or ended.
@@ -7719,6 +7725,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             LegSettle::Unsent { at } => {
                 return (row.owed.take(at) > 0).then_some(LegEnded::Owed);
             }
+            LegSettle::OweLinks { links } => {
+                row.owed.owe_links(links);
+                return Some(LegEnded::Owed);
+            }
+            LegSettle::TakeBack { links } => {
+                row.owed.take_links(links);
+                true
+            }
             LegSettle::Final { at, member } => row.answered_by(member) && row.owed.answer(at),
             LegSettle::Whole => true,
         };
@@ -7753,6 +7767,27 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     ) -> bool {
         self.settle_leg(handle, LegSettle::Owe { at, leg })
             .is_some()
+    }
+
+    /// The legs of the standing get `handle` names asked of every face whose bit `links` sets,
+    /// one Final each, in one write: what its issue owes once the hold that begins it knows the
+    /// faces it asks, before anything the hold sends can be answered. Whether the get stood.
+    /// [`Self::settle_leg`]'s [`LegSettle::OweLinks`].
+    pub fn owe_legs(&mut self, handle: PendingGetHandle, links: &[u64]) -> bool {
+        self.settle_leg(handle, LegSettle::OweLinks { links })
+            .is_some()
+    }
+
+    /// A hold of the issue of the get `handle` names is done with its legs: what the faces whose
+    /// bit `links` sets owe is taken back, their legs having gone out to nobody, and the get's end
+    /// is read once. What is left of the get, `None` for one that no longer stands.
+    /// [`Self::settle_leg`]'s [`LegSettle::TakeBack`].
+    pub fn settle_get_issue(
+        &mut self,
+        handle: PendingGetHandle,
+        links: &[u64],
+    ) -> Option<LegEnded> {
+        self.settle_leg(handle, LegSettle::TakeBack { links })
     }
 
     /// The leg [`Self::owe_leg`] held on the face at place `at` for the get `handle` names

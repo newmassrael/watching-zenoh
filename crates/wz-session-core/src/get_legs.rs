@@ -153,6 +153,18 @@ pub trait LegColumn: Copy + Default + core::fmt::Debug {
     /// group past the column's count of groups. Nothing is changed on `None`.
     fn owe(&mut self, at: usize, leg: LegOwes) -> Option<u16>;
 
+    /// The words of the column's places, a bit for each place owing.
+    fn words(&self) -> &[u64];
+
+    /// A Final owed by each place whose bit `links` sets, as [`Self::owe`] owes a link's: what a
+    /// get's issue owes in one write once it knows the faces it asks. A bit past the column owes
+    /// nothing.
+    fn owe_links(&mut self, links: &[u64]);
+
+    /// What each place whose bit `links` sets still owes taken back, as [`Self::take`] takes it,
+    /// a group's whole count among it: the legs a get's issue sent to nobody, in one write.
+    fn take_links(&mut self, links: &[u64]);
+
     /// A Final came from the face at place `at`: whether it ends one of the get's legs. A link's
     /// clears its bit; a group member's takes one from its group's count, the bit clearing at the
     /// last. A face that owes nothing ends none.
@@ -227,6 +239,24 @@ impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROU
                 };
                 Some(members)
             }
+        }
+    }
+
+    fn words(&self) -> &[u64] {
+        rows_of(&self.owed)
+    }
+
+    fn owe_links(&mut self, links: &[u64]) {
+        for (word, owed) in rows_of_mut(&mut self.owed).iter_mut().zip(links) {
+            *word |= owed;
+        }
+    }
+
+    fn take_links(&mut self, links: &[u64]) {
+        let mut from = 0;
+        while let Some(at) = first_bit_from(links, from) {
+            from = at.saturating_add(1);
+            let _ = self.take(at);
         }
     }
 

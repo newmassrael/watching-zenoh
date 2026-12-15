@@ -12956,6 +12956,54 @@ fn a_groups_leg_owes_a_final_of_each_member_and_an_unsent_leg_is_taken_back() {
     assert_eq!(tables.settle_get(get.handle), None, "read once");
 }
 
+/// An issue owes its links' legs in one write and, done with a hold, takes back in one write those
+/// that went to nobody, a group's whole count among them, reading the get's end with it: a hold
+/// that leaves a leg owed ends nothing, the one that leaves none ends the get answered, once, and
+/// a get no longer standing takes neither. A bit past the column owes nothing. Turned red by an
+/// `owe_links` that owes a place its bits do not set, a `take_links` that leaves a group's count,
+/// or a `LegSettle::TakeBack` that reads no end.
+#[test]
+fn an_issue_owes_its_legs_in_one_write_and_takes_back_what_went_to_nobody() {
+    use crate::get_legs::LegOwes;
+    let mut tables = of_build::<Calls>();
+    let get = begun_get(&mut tables, GetKind::Query, 1);
+    let legs = |tables: &Tables| {
+        tables
+            .pending_get(get.request)
+            .map(|(_, row)| owed_finals(row.owed()))
+    };
+    // Faces 1, 3 and 5, and a bit past the one word of the column.
+    assert!(tables.owe_legs(get.handle, &[0b10_1010, 1]));
+    assert_eq!(legs(&tables), Some(3), "a Final of each face its bits set");
+    assert!(tables.owe_leg(get.handle, 9, LegOwes::Members(2)));
+    assert_eq!(
+        tables.settle_get_issue(get.handle, &[(1 << 3) | (1 << 9)]),
+        Some(LegEnded::Owed),
+        "a face and a group taken back, two faces still owed"
+    );
+    assert_eq!(legs(&tables), Some(2), "the group's whole count went");
+    assert_eq!(
+        tables.answer_leg(get.handle, 9),
+        None,
+        "the group owes nothing"
+    );
+    assert_eq!(tables.answer_leg(get.handle, 1), Some(LegEnded::Owed));
+    assert_eq!(
+        tables.settle_get_issue(get.handle, &[1 << 5]),
+        Some(LegEnded::Over),
+        "the last leg taken back, the end read in the same write"
+    );
+    assert_eq!(
+        tables.pending_get(get.request).map(|(_, row)| row.end()),
+        Some(GetEnd::Answered)
+    );
+    assert_eq!(tables.settle_get_issue(get.handle, &[]), None, "read once");
+    assert!(
+        !tables.owe_legs(get.handle, &[1 << 2]),
+        "an ended get takes none"
+    );
+}
+
 /// A face's loss ends its leg of every standing get, the last ending a get answered, and a
 /// group's loss ends exactly its own count, another group's left standing; a face that left
 /// keeps no bit, so the next face at its place is owed nothing. Turned red by `lose_face_legs`
