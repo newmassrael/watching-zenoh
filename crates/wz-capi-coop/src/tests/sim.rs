@@ -458,6 +458,9 @@ struct NetState {
     /// The stream ends whose input the network holds in flight (`Sim::hold_input_at`): their
     /// reader finds neither bytes nor the end of the stream.
     in_flight: BTreeSet<usize>,
+    /// The listeners whose descriptor broke for good (`Sim::break_port_at`): each wait finds one
+    /// ready, as a host's poll finds a bad descriptor, and each accept fails.
+    broken_ports: BTreeSet<usize>,
     next_id: usize,
     next_port: u16,
     /// The draws of a network that disorders ([`Sim::disorder`]); `None`: every datagram arrives,
@@ -553,6 +556,7 @@ impl NetState {
                         .listeners
                         .get(&id)
                         .is_some_and(|listening| !listening.backlog.is_empty())
+                    || self.broken_ports.contains(&id)
             }
             WaitOn::Wake(id) => self.wakes.get(&id).is_some_and(|&woken| woken),
             _ => false,
@@ -649,10 +653,10 @@ impl NetState {
                 .streams
                 .iter()
                 .any(|(id, end)| end.local == at && end.unread() && !self.in_flight.contains(id))
-            || self
-                .listeners
-                .values()
-                .any(|listening| listening.at == at && !listening.backlog.is_empty())
+            || self.listeners.iter().any(|(id, listening)| {
+                listening.at == at
+                    && (!listening.backlog.is_empty() || self.broken_ports.contains(id))
+            })
     }
 
     /// Where the newest stream `host` dialled to `to` is bound on `host`: the address the
@@ -918,6 +922,7 @@ impl NetState {
     /// taken are ended, as a host's stack resets them when their listener closes.
     fn release_listener(&mut self, listener: usize) {
         self.stream_claims.remove(&listener);
+        self.broken_ports.remove(&listener);
         if let Some(listening) = self.listeners.remove(&listener) {
             for waiting in listening.backlog {
                 self.release_stream(waiting);
@@ -2240,16 +2245,17 @@ impl StreamListen for SimTcpListener {
     }
 
     fn accept(&self) -> Result<Option<SimStream>, LinkOpenError> {
-        Ok(self
-            .net
-            .state()
-            .accept(self.id)
-            .map(|(id, local, peer)| SimStream {
-                net: self.net.clone(),
-                id,
-                local,
-                peer,
-            }))
+        let mut net = self.net.state();
+        // A host's stack answers a bad descriptor so, which no later call mends.
+        if net.broken_ports.contains(&self.id) {
+            return Err(LinkOpenError::Unsupported);
+        }
+        Ok(net.accept(self.id).map(|(id, local, peer)| SimStream {
+            net: self.net.clone(),
+            id,
+            local,
+            peer,
+        }))
     }
 
     wz_runtime_coop::with_heap_link_seams! {
@@ -3588,15 +3594,7 @@ impl Sim {
 
     /// Where the newest stream `host` dialled to `to` is bound on `host`: the peer the streams
     /// of the session it dialled to are read at, which [`Self::withhold_room`] names.
-    #[cfg(all(
-        feature = "push",
-        feature = "listen",
-        any(
-            wz_face_joins,
-            not(wz_in_place),
-            all(feature = "query", feature = "queryable", feature = "threads")
-        )
-    ))]
+    #[cfg(all(feature = "push", feature = "listen"))]
     pub(super) fn dialled_from(&self, host: IpAddr, to: SocketAddr) -> Option<SocketAddr> {
         self.net.state().dialled_from(host, to)
     }
@@ -3620,6 +3618,23 @@ impl Sim {
             .map(|(&id, _)| id);
         if let Some(id) = dialling {
             net.end_stream(id);
+        }
+    }
+
+    /// Break the descriptor of the listener bound at `at` for good, as a host's stack does when
+    /// the descriptor is closed under it: a wait finds the port ready and its accept fails with
+    /// [`LinkOpenError::Unsupported`], which no later call mends. A port listened on again there
+    /// later is a listener of its own, whole.
+    #[cfg(all(feature = "listen", feature = "push"))]
+    pub(super) fn break_port_at(&self, at: SocketAddr) {
+        let mut net = self.net.state();
+        let listener = net
+            .listeners
+            .iter()
+            .find_map(|(&id, listening)| (listening.at == at).then_some(id));
+        if let Some(id) = listener {
+            net.broken_ports.insert(id);
+            net.moves += 1;
         }
     }
 
@@ -4047,9 +4062,10 @@ impl Sim {
     /// The stream dials `host` made to `to` since the simulation began.
     #[cfg(all(
         feature = "listen",
-        feature = "query",
-        feature = "queryable",
-        feature = "threads"
+        any(
+            feature = "push",
+            all(feature = "query", feature = "queryable", feature = "threads")
+        )
     ))]
     pub(super) fn dialled(&self, host: IpAddr, to: SocketAddr) -> DialCount {
         self.net
