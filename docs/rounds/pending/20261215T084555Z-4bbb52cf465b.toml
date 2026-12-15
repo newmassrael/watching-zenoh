@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A Windows stream let go of while its overlapped send stands is no longer left on the owner's completion port: the system refuses to move a socket with I/O standing (held by a test), so the slot is marked returning and the session's next look moves it home the moment the send completes. A socket's handle is closed only after it leaves the index, and a stuck receive and a stuck send are kept apart. Every close and every send or receive failure of a Windows socket is told on the link target with its handle and thread.
+'''
+changes = '''
+crates/wz-runtime-posix/src/windows/{posted,stream,mod,completion}.rs (return of a let-go stream, unindex before close, stuck split, close_as instrumentation) and their tests; docs/size/win-budget/win-io-structure.md sections 4.2 and 4.5.
+'''
+verification = '''
+pc3-win at b7d8a2fe78 (the fix commit's tree): owner-ports 12/12 and default 8/8 passed, among them T3 red at fb3b6f2cc6 and green after; the move refusal held by a fact test. Windows clippy -D warnings exit 0 in the default and owner-ports forms, with and without wz-session-core/log.
+'''
+carry = '''
+The package's multi-threaded stability run judges the fix and reads the close instrumentation if a link still drops.
+'''

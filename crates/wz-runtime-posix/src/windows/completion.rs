@@ -497,7 +497,7 @@ fn a_socket_moves() -> bool {
         .associate(socket, socket, ws::IPPROTO_UDP, false)
         .is_ok()
         && second.take_over(socket, socket, InPlace::Queued).is_ok();
-    super::close(socket);
+    super::close_as(socket, "the probe of a move between ports");
     moves
 }
 
