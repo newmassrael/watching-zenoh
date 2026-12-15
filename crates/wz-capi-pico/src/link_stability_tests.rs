@@ -7,11 +7,12 @@
 //! listener (and the listener the dialling peer) a get every few milliseconds.
 //!
 //! The library's diagnostics are taken by a logger of the test's own, installed in place of the
-//! library's sink: every record of the link target, at debug level, with the time and the thread it
-//! was written on, and every warning of any target. A link that ends while the load runs is a
-//! record of the link target at warning level (the engine tells each link's end with its cause), and
-//! a node whose receptions stop is a link lost without one: either fails the test at once, with
-//! every link record, what each node sent and received and how many gets went unanswered.
+//! library's sink: every record of the link and the session targets, at debug level, with the time
+//! and the thread it was written on, and every warning of any target. A link that ends while the
+//! load runs is a record of the link target at warning level (the engine tells each link's end with
+//! its cause), and a node whose receptions stop is a link lost without one: either fails the test
+//! once the load ran on past a lease, with every record, what each node sent and received, when
+//! each node's puts and receptions last grew and how many gets went unanswered.
 //!
 //! Run on Windows by default, where a stream's posted sends and receives meet the system's
 //! completion ports; elsewhere it is ignored and runs with `--ignored`.
@@ -57,6 +58,10 @@ const WARM_UP: Duration = Duration::from_secs(10);
 /// How long a node may go without a payload from another before it is read as cut off.
 const STALL: Duration = Duration::from_secs(5);
 
+/// How long the load runs on once a link ended or a node was cut off, before the test fails: past
+/// a lease, so the records of what the sessions did about the loss are read too.
+const WATCH_AFTER_LOSS: Duration = Duration::from_secs(15);
+
 /// How often the test reads the records and the counts.
 const LOOK: Duration = Duration::from_millis(250);
 
@@ -96,8 +101,8 @@ fn sizes() -> [usize; 5] {
     ]
 }
 
-/// The test's own logger: every record of the link target and every warning, each with the time
-/// since the test began and the thread that wrote it.
+/// The test's own logger: every record of the link and the session targets and every warning,
+/// each with the time since the test began and the thread that wrote it.
 struct Kept {
     records: Mutex<Vec<String>>,
     /// A record of the link target at warning level or more serious was written: a link ended, or
@@ -114,7 +119,7 @@ fn since_start() -> Duration {
 impl Sink for Kept {
     fn write(&self, level: Level, target: &str, args: fmt::Arguments<'_>) {
         let link = target == diag::LINK_TARGET;
-        if !link && level > Level::Warn {
+        if !link && target != diag::SESSION_TARGET && level > Level::Warn {
             return;
         }
         let thread = std::thread::current();
@@ -429,6 +434,16 @@ fn ask(
     move |stop| {
         let key = CString::new(format!("wz/stab/ask/{of}")).expect("no NUL");
         while !stop.load(Ordering::Relaxed) {
+            // The build's table of pending gets (`MAX_PENDING_QUERIES`) is not what the run
+            // measures, so the asker waits for a place in it rather than be refused for one.
+            let ended =
+                asked.answered.load(Ordering::Relaxed) + asked.unanswered.load(Ordering::Relaxed);
+            if asked.asked.load(Ordering::Relaxed).saturating_sub(ended)
+                >= wz_session_core::caps::MAX_PENDING_QUERIES as u64
+            {
+                std::thread::sleep(Duration::from_millis(1));
+                continue;
+            }
             let context = Box::into_raw(Box::new(OneGet {
                 replies: AtomicUsize::new(0),
                 asked: asked.clone(),
@@ -463,88 +478,133 @@ fn ask(
     }
 }
 
-/// What the run read: each node's puts and what it heard of each other node, the gets, and every
-/// record the test's logger kept, in the order they were written.
-fn report(
-    why: &str,
-    heard: &[&'static Heard; NODES],
-    wrote: &[&'static Wrote; NODES],
-    asked: &[(usize, &'static str, Arc<Asked>)],
-) -> String {
-    let mut out = format!("{why} at {:.3}s\n", since_start().as_secs_f64());
-    for (node, name) in NAMES.iter().enumerate() {
-        let _ = writeln!(
-            out,
-            "{name}: put drop {} (refused {}, last {}), put block {} (refused {}, last {})",
-            wrote[node].put[DROP_FLOW].load(Ordering::Relaxed),
-            wrote[node].refused[DROP_FLOW].load(Ordering::Relaxed),
-            wrote[node].refused_with[DROP_FLOW].load(Ordering::Relaxed),
-            wrote[node].put[BLOCK_FLOW].load(Ordering::Relaxed),
-            wrote[node].refused[BLOCK_FLOW].load(Ordering::Relaxed),
-            wrote[node].refused_with[BLOCK_FLOW].load(Ordering::Relaxed),
-        );
-        for (from, source) in NAMES.iter().enumerate() {
-            if from != node {
-                let _ = writeln!(
-                    out,
-                    "  heard from {source}: drop {}, block {}",
-                    heard[node].payloads[from][DROP_FLOW].load(Ordering::Relaxed),
-                    heard[node].payloads[from][BLOCK_FLOW].load(Ordering::Relaxed),
-                );
-            }
-        }
-        let _ = writeln!(
-            out,
-            "  numbered gaps {}, out of order {}, unreadable {}",
-            heard[node].gaps.load(Ordering::Relaxed),
-            heard[node].out_of_order.load(Ordering::Relaxed),
-            heard[node].unreadable.load(Ordering::Relaxed),
-        );
-    }
-    for (node, of, asked) in asked {
-        let _ = writeln!(
-            out,
-            "{} asked {of}: {} gets, refused {} (last {}), answered {}, unanswered {}, \
-             error replies {}",
-            NAMES[*node],
-            asked.asked.load(Ordering::Relaxed),
-            asked.refused.load(Ordering::Relaxed),
-            asked.refused_with.load(Ordering::Relaxed),
-            asked.answered.load(Ordering::Relaxed),
-            asked.unanswered.load(Ordering::Relaxed),
-            asked.error_replies.load(Ordering::Relaxed),
-        );
-    }
-    out.push_str("records of the link target and warnings, in order:\n");
-    if let Ok(records) = LOGGER.sink().records.lock() {
-        for line in records.iter() {
-            out.push_str(line);
-            out.push('\n');
-        }
-    }
-    out
+/// What the run counts, and when each node's puts and what it heard last moved.
+struct Counts {
+    heard: [&'static Heard; NODES],
+    wrote: [&'static Wrote; NODES],
+    asked: Vec<(usize, &'static str, Arc<Asked>)>,
+    /// Per node: its puts taken, and the payloads it heard from the others, at the last look.
+    seen: Mutex<[[u64; 2]; NODES]>,
+    /// Per node: when its puts taken last grew, and when what it heard last grew, since the start.
+    moved: Mutex<[[Duration; 2]; NODES]>,
 }
 
-/// Stop the load and fail with what the run read. The load's threads and the sessions are left as
-/// they are: a thread may be held in a put on the lost link, and the records already say what a
-/// close would.
-fn fail(
-    why: &str,
-    load: &Load,
-    heard: &[&'static Heard; NODES],
-    wrote: &[&'static Wrote; NODES],
-    asked: &[(usize, &'static str, Arc<Asked>)],
-) -> ! {
-    load.stop.store(true, Ordering::SeqCst);
-    panic!("{}", report(why, heard, wrote, asked));
+impl Counts {
+    /// The puts `node`'s flows had taken, and the payloads it had heard from the others.
+    fn now(&self, node: usize) -> [u64; 2] {
+        let put = self.wrote[node]
+            .put
+            .iter()
+            .map(|count| count.load(Ordering::Relaxed))
+            .sum();
+        [put, self.heard[node].others_count(node)]
+    }
+
+    /// Look at every node's counts: the time each that grew is stamped with. The longest any node
+    /// has heard nothing, and that node.
+    fn look(&self) -> (Duration, usize) {
+        let at = since_start();
+        let (Ok(mut seen), Ok(mut moved)) = (self.seen.lock(), self.moved.lock()) else {
+            return (Duration::ZERO, 0);
+        };
+        let mut quiet = (Duration::ZERO, 0);
+        for node in 0..NODES {
+            let now = self.now(node);
+            for (which, count) in now.iter().enumerate() {
+                if *count > seen[node][which] {
+                    seen[node][which] = *count;
+                    moved[node][which] = at;
+                }
+            }
+            let heard_nothing = at.saturating_sub(moved[node][1]);
+            if heard_nothing > quiet.0 {
+                quiet = (heard_nothing, node);
+            }
+        }
+        quiet
+    }
+
+    /// What the run read: each node's puts and what it heard of each other node, when each last
+    /// grew, the gets, and every record the test's logger kept, in the order they were written.
+    fn report(&self, why: &str) -> String {
+        let mut out = format!("{why} at {:.3}s\n", since_start().as_secs_f64());
+        let moved = self.moved.lock().map(|moved| *moved).unwrap_or_default();
+        for (node, name) in NAMES.iter().enumerate() {
+            let wrote = self.wrote[node];
+            let _ = writeln!(
+                out,
+                "{name}: put drop {} (refused {}, last {}), put block {} (refused {}, last {}); \
+                 puts last grew at {:.3}s, what it heard at {:.3}s",
+                wrote.put[DROP_FLOW].load(Ordering::Relaxed),
+                wrote.refused[DROP_FLOW].load(Ordering::Relaxed),
+                wrote.refused_with[DROP_FLOW].load(Ordering::Relaxed),
+                wrote.put[BLOCK_FLOW].load(Ordering::Relaxed),
+                wrote.refused[BLOCK_FLOW].load(Ordering::Relaxed),
+                wrote.refused_with[BLOCK_FLOW].load(Ordering::Relaxed),
+                moved[node][0].as_secs_f64(),
+                moved[node][1].as_secs_f64(),
+            );
+            let heard = self.heard[node];
+            for (from, source) in NAMES.iter().enumerate() {
+                if from != node {
+                    let _ = writeln!(
+                        out,
+                        "  heard from {source}: drop {}, block {}",
+                        heard.payloads[from][DROP_FLOW].load(Ordering::Relaxed),
+                        heard.payloads[from][BLOCK_FLOW].load(Ordering::Relaxed),
+                    );
+                }
+            }
+            let _ = writeln!(
+                out,
+                "  numbered gaps {}, out of order {}, unreadable {}",
+                heard.gaps.load(Ordering::Relaxed),
+                heard.out_of_order.load(Ordering::Relaxed),
+                heard.unreadable.load(Ordering::Relaxed),
+            );
+        }
+        for (node, of, asked) in &self.asked {
+            let _ = writeln!(
+                out,
+                "{} asked {of}: {} gets, refused {} (last {}), answered {}, unanswered {}, \
+                 error replies {}",
+                NAMES[*node],
+                asked.asked.load(Ordering::Relaxed),
+                asked.refused.load(Ordering::Relaxed),
+                asked.refused_with.load(Ordering::Relaxed),
+                asked.answered.load(Ordering::Relaxed),
+                asked.unanswered.load(Ordering::Relaxed),
+                asked.error_replies.load(Ordering::Relaxed),
+            );
+        }
+        out.push_str("records of the link and session targets and warnings, in order:\n");
+        if let Ok(records) = LOGGER.sink().records.lock() {
+            for line in records.iter() {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        out
+    }
+
+    /// Stop the load and fail with what the run read. The load's threads and the sessions are left
+    /// as they are: a thread may be held in a put on the lost link, and the records already say
+    /// what a close would.
+    fn fail(&self, why: &str, load: &Load) -> ! {
+        load.stop.store(true, Ordering::SeqCst);
+        panic!("{}", self.report(why));
+    }
 }
 
 /// The listener holds its two clients and the peer that dials it for the whole run while every
 /// node writes large payloads under both congestion controls and gets are asked both ways: no
 /// record of the link target at warning level is written and no node stops hearing the others.
-/// Turned red by a link of the listener's that ends under the load (a socket closed or failed
-/// while its session still holds it, a lease that expires behind a full send), which the records
-/// of the stream's closes and failures name by handle and thread.
+/// A node that stopped hearing is watched past a lease with the load still running, so the
+/// records of what the sessions did about it are read before the test fails. Turned red by a link
+/// of the listener's that ends under the load, or a session that stops moving (a socket closed or
+/// failed while its session still holds it, a send that never completes, a lease that expires
+/// behind a full send), which the records of the stream's closes and failures name by handle and
+/// thread.
 #[test]
 #[cfg_attr(
     not(windows),
@@ -573,10 +633,21 @@ fn a_listener_holds_its_clients_and_its_dialling_peer_under_load() {
     };
     // SAFETY: the sessions are never let go of while the load's threads read them.
     let sessions: [&'static Shared; NODES] = owned.map(|session| unsafe { &*session });
-    let heard: [&'static Heard; NODES] =
-        core::array::from_fn(|_| &*Box::leak(Box::<Heard>::default()));
-    let wrote: [&'static Wrote; NODES] =
-        core::array::from_fn(|_| &*Box::leak(Box::<Wrote>::default()));
+    let counts = Counts {
+        heard: core::array::from_fn(|_| &*Box::leak(Box::<Heard>::default())),
+        wrote: core::array::from_fn(|_| &*Box::leak(Box::<Wrote>::default())),
+        asked: [
+            (1, NAMES[LISTENER]),
+            (2, NAMES[LISTENER]),
+            (DIALLING_PEER, NAMES[LISTENER]),
+            (LISTENER, NAMES[DIALLING_PEER]),
+        ]
+        .into_iter()
+        .map(|(node, of)| (node, of, Arc::new(Asked::default())))
+        .collect(),
+        seen: Mutex::new([[0; 2]; NODES]),
+        moved: Mutex::new([[Duration::ZERO; 2]; NODES]),
+    };
 
     let everything = c"wz/stab/data/**".to_owned();
     let mut subscribers: Vec<z_owned_subscriber_t> = Vec::new();
@@ -587,7 +658,12 @@ fn a_listener_holds_its_clients_and_its_dialling_peer_under_load() {
         for (node, session) in sessions.iter().enumerate() {
             let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
             assert_eq!(
-                z_closure_sample(&mut closure, Some(hear), None, context_of(heard[node])),
+                z_closure_sample(
+                    &mut closure,
+                    Some(hear),
+                    None,
+                    context_of(counts.heard[node])
+                ),
                 Z_OK
             );
             let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
@@ -635,33 +711,22 @@ fn a_listener_holds_its_clients_and_its_dialling_peer_under_load() {
         for (flow, name) in FLOWS.iter().enumerate() {
             load.spawn(
                 format!("{}-{name}", NAMES[node]),
-                write_flow(session, node, flow, wrote[node]),
+                write_flow(session, node, flow, counts.wrote[node]),
             );
         }
     }
-    let asked: Vec<(usize, &'static str, Arc<Asked>)> = [
-        (1, NAMES[LISTENER]),
-        (2, NAMES[LISTENER]),
-        (DIALLING_PEER, NAMES[LISTENER]),
-        (LISTENER, NAMES[DIALLING_PEER]),
-    ]
-    .into_iter()
-    .map(|(node, of)| (node, of, Arc::new(Asked::default())))
-    .collect();
-    for (node, of, counts) in &asked {
+    for (node, of, asked) in &counts.asked {
         load.spawn(
             format!("{}-asks", NAMES[*node]),
-            ask(sessions[*node], of, counts.clone()),
+            ask(sessions[*node], of, asked.clone()),
         );
     }
-
-    let failed = |why: &str, load: &Load| fail(why, load, &heard, &wrote, &asked);
 
     let began = Instant::now();
     // Each node hears the listener and the listener hears each node before the run is timed.
     let connected = |node: usize| -> bool {
         let any = |from: usize| {
-            heard[node].payloads[from]
+            counts.heard[node].payloads[from]
                 .iter()
                 .any(|count| count.load(Ordering::Relaxed) > 0)
         };
@@ -672,31 +737,41 @@ fn a_listener_holds_its_clients_and_its_dialling_peer_under_load() {
         }
     };
     while !(0..NODES).all(connected) {
+        counts.look();
         if LOGGER.sink().link_lost.load(Ordering::SeqCst) {
-            failed("a link ended before every node was heard", &load);
+            counts.fail(
+                "a warning of the link target was written before every node was heard",
+                &load,
+            );
         }
         if began.elapsed() > WARM_UP {
-            failed("the nodes were not all heard within the warm-up", &load);
+            counts.fail("the nodes were not all heard within the warm-up", &load);
         }
         std::thread::sleep(LOOK);
     }
 
-    let mut last: [(u64, Instant); NODES] =
-        core::array::from_fn(|node| (heard[node].others_count(node), Instant::now()));
+    counts.look();
     let run_began = Instant::now();
-    while run_began.elapsed() < RUN {
+    let mut lost: Option<(String, Instant)> = None;
+    while run_began.elapsed() < RUN || lost.is_some() {
         std::thread::sleep(LOOK);
-        if LOGGER.sink().link_lost.load(Ordering::SeqCst) {
-            failed("a link ended while the load ran", &load);
+        let (quiet, node) = counts.look();
+        if lost.is_none() && LOGGER.sink().link_lost.load(Ordering::SeqCst) {
+            lost = Some((
+                "a warning of the link target was written while the load ran".into(),
+                Instant::now(),
+            ));
         }
-        for (node, (count, at)) in last.iter_mut().enumerate() {
-            let now = heard[node].others_count(node);
-            if now > *count {
-                *count = now;
-                *at = Instant::now();
-            } else if at.elapsed() > STALL {
-                failed(
-                    &format!("{} heard nothing for {STALL:?}", NAMES[node]),
+        if lost.is_none() && quiet > STALL {
+            lost = Some((
+                format!("{} heard nothing for {STALL:?}", NAMES[node]),
+                Instant::now(),
+            ));
+        }
+        if let Some((why, since)) = &lost {
+            if since.elapsed() > WATCH_AFTER_LOSS {
+                counts.fail(
+                    &format!("{why}, then watched for {WATCH_AFTER_LOSS:?} more"),
                     &load,
                 );
             }
@@ -707,7 +782,7 @@ fn a_listener_holds_its_clients_and_its_dialling_peer_under_load() {
     let until = Instant::now() + Duration::from_secs(20);
     while load.ended.load(Ordering::SeqCst) < load.threads.len() {
         if Instant::now() > until {
-            failed("a load thread did not end once told to", &load);
+            counts.fail("a load thread did not end once told to", &load);
         }
         std::thread::sleep(LOOK);
     }
@@ -715,10 +790,7 @@ fn a_listener_holds_its_clients_and_its_dialling_peer_under_load() {
         thread.join().expect("a load thread");
     }
     // What a run that held its links carried, shown with the run's output.
-    std::println!(
-        "{}",
-        report("the run held every link", &heard, &wrote, &asked)
-    );
+    std::println!("{}", counts.report("the run held every link"));
     // SAFETY: every load thread ended, so nothing reads a session any more; each entity and
     // session is let go of once, and a session's block with it.
     unsafe {
