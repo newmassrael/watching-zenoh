@@ -938,6 +938,7 @@
 "wz-capi-coop:*:b95a81a2 query" = ""
 "wz-capi-coop:*:b95a81a2 queryable" = ""
 "wz-capi-coop:*:b95a81a2 remote-declaration-watch" = ""
+"wz-capi-coop:*:b95a81a2 request-put-del" = ""
 "wz-capi-coop:*:b95a81a2 std" = ""
 
 # The crate's whole suite in the build form the C library ships: a domain of
@@ -970,6 +971,7 @@
 # Finals are counted none; once with the planes of a query and of the liveliness, whose counted
 # tables the registry and the session's own gets make. Not measured on a build host yet.
 "wz-capi-coop:*:e2cf5b5a" = "wz-capi-coop|hook||"
+"wz-capi-coop:*:e2cf5b5a request-put-del" = ""
 "wz-capi-coop:*:e2cf5b5a tables-on-use" = ""
 "wz-capi-coop:*:e6c8b0f6" = "wz-capi-coop|hook||"
 "wz-capi-coop:*:e6c8b0f6 liveliness" = ""
