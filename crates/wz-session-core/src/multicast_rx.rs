@@ -3211,10 +3211,10 @@ mod batch_walk_tests {
 
     /// A member's message in two fragments rejoins in the member's own buffers on the walk of a
     /// datagram the transport keeps, and is handed once, whole, at its last fragment; the buffer
-    /// goes back then. A jump of the member's reliable channel lets the member go and gives back
-    /// the buffer of its partial message. Turned red by a kept walk that stages a member's
-    /// fragment anywhere but its own row (`MemberChains::stage`), or that lets a member go and
-    /// keeps its buffers (`MemberChains::let_go`).
+    /// goes back then. A jump of the member's reliable channel keeps the member, even under
+    /// `reliable-gap-reconnect = always`. Turned red by a kept walk that stages a member's
+    /// fragment anywhere but its own row (`MemberChains::stage`), or that lets a member go for a
+    /// jump.
     #[test]
     #[cfg(all(feature = "reassembly", feature = "codec-push"))]
     fn a_members_fragments_rejoin_in_its_own_buffers_on_the_kept_walk() {
@@ -3311,11 +3311,10 @@ mod batch_walk_tests {
             );
             assert_eq!(
                 feed(&mut d, &mut rows, &local, &frame_at(9, true), 4).lost,
-                1,
-                "the jump lets the member go"
+                0,
+                "a jump under always keeps the member"
             );
-            assert!(!holds_reliable(&mut d, row), "and its buffer with it");
-            assert_eq!(claims_left(&rows), 4, "which the next member may claim");
+            assert!(d.peer_index_by_src(PEER).is_some(), "the member stands");
         }
     }
 
