@@ -29,7 +29,7 @@ use wz_session_core::WhatAmI;
 use super::get::remote_get;
 use super::listen::host;
 use super::sim::{each_seed, HandedSession, IpEngine, Sim, SESSION_HOST, STAND_IN_AT};
-use super::{client_config, config_zid, fixed_keys_policy, CatchAll, Command, ROUTER_ZID};
+use super::{client_config, config_zid, shared_dictionary_policy, CatchAll, Command, ROUTER_ZID};
 use crate::EngineHold;
 use crate::{CoopConfig, KeyWireFormRefused, OpenError, OpenKeyIds};
 
@@ -1320,7 +1320,7 @@ fn a_publishers_bare_put_is_planned_where_its_link_names_its_key_by_the_declarat
     });
 }
 
-/// The node the dialling session of the `fixed-keys` tests runs on, as its config states it.
+/// The node the dialling session of the shared-dictionary tests runs on, as its config states it.
 const DIALLER_ADDRESS: [u8; 4] = [10, 0, 0, 3];
 
 /// A peer under `policy` listening on [`listen_at`] with no zid of its own, holding `ids`,
@@ -1372,14 +1372,14 @@ fn fixed_dialler(
     client
 }
 
-/// Two nodes under the `fixed-keys` profile, each holding the dictionary and neither stating a
-/// zid: the one that only dials opens on the zid its own address heads, its session replays its
+/// Two nodes under [`shared_dictionary_policy`], each holding the dictionary and neither stating
+/// a zid: the one that only dials opens on the zid its own address heads, its session replays its
 /// declarations paced, and a put it names by the dictionary's id reaches the listener with no
-/// declaration first. Turned red by a profile whose zid, key wire or pace is not its class's.
+/// declaration first. Turned red by a session whose zid, key wire or pace is not the one selected.
 #[test]
 #[cfg(feature = "push")]
-fn two_nodes_under_fixed_keys_exchange_a_put_by_id_from_an_address_zid() {
-    let policy = fixed_keys_policy();
+fn two_nodes_of_one_dictionary_exchange_a_put_by_id_from_an_address_zid() {
+    let policy = shared_dictionary_policy();
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (listener, endpoint) = fixed_listener(&sim, policy, dictionary());
@@ -1414,7 +1414,7 @@ fn two_nodes_under_fixed_keys_exchange_a_put_by_id_from_an_address_zid() {
 /// after the get on the same reliable link; the listener answers it with a mark of its own, which
 /// the client hears after any final the listener sent first.
 fn unanswerable_get_ends_at_once(sim: &Sim, listener_policy: SessionPolicy) -> bool {
-    let client_policy = fixed_keys_policy();
+    let client_policy = shared_dictionary_policy();
     let (listener, endpoint) = fixed_listener(sim, listener_policy, dictionary());
     let marks = hear(&listener, "lab/mark", WireKey::literal());
     let wider = Arc::new(
@@ -1464,15 +1464,15 @@ fn unanswerable_get_ends_at_once(sim: &Sim, listener_policy: SessionPolicy) -> b
     legs_ended == 1
 }
 
-/// Under the `fixed-keys` profile a query on an id outside the listener's dictionary, which no
-/// declaration will ever resolve, is answered at once with a final and no reply. The CONTROL is
-/// the same listener under `query-unanswerable-final = none`, upstream's, whose asker is told
-/// nothing. Turned red by a profile that leaves the asker to its timeout.
+/// Under `query-unanswerable-final = empty-final` a query on an id outside the listener's
+/// dictionary, which no declaration will ever resolve, is answered at once with a final and no
+/// reply. The CONTROL is the same listener under `query-unanswerable-final = none`, upstream's,
+/// whose asker is told nothing. Turned red by a listener that leaves the asker to its timeout.
 #[test]
 #[cfg(feature = "push")]
-fn under_fixed_keys_a_query_on_an_id_outside_the_dictionary_ends_at_once() {
+fn a_query_on_an_id_outside_the_dictionary_ends_at_once() {
     use wz_session_core::policy::QueryUnanswerableFinal;
-    let policy = fixed_keys_policy();
+    let policy = shared_dictionary_policy();
     let mut upstream = policy;
     upstream
         .select_query_unanswerable_final(QueryUnanswerableFinal::None)

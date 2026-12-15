@@ -1752,9 +1752,8 @@ mod tests {
 
     /// A config whose zid is derived from the node's address and that gives the open no address
     /// (no `zext/owned-address`, no listener, no stated zid) is refused by the open's reading,
-    /// before any engine is asked, with the code and the words that name the missing address; the
-    /// `fixed-keys` profile asks for such a zid. A listener, a document's own address and a random
-    /// zid each pass that step. Turned red by a reading that leaves the case to the engine.
+    /// before any engine is asked, with the code and the words that name the missing address. A
+    /// listener, a document's own address and a random zid each pass that step. Turned red by a reading that leaves the case to the engine.
     #[test]
     fn a_derived_zid_with_no_own_address_is_refused_by_name() {
         use crate::config::{Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY};
@@ -1777,12 +1776,6 @@ mod tests {
             ZEXT_ERR_NO_OWNED_ADDRESS
         );
         assert!(NO_OWNED_ADDRESS.contains("zext/owned-address"));
-
-        let mut profiled = Config::new();
-        if profiled.profile("fixed-keys") == Z_OK {
-            assert_eq!(dial(&mut profiled), Z_OK);
-            assert_eq!(read_open_of(&profiled), Err(OpenRefused::NoOwnedAddress));
-        }
 
         let mut random = Config::new();
         assert_eq!(dial(&mut random), Z_OK);
@@ -1812,34 +1805,18 @@ mod tests {
         }
     }
 
-    /// `zext_config_set_profile` names `fixed-keys` and the open resolves every value of it from the
-    /// profile. The open's reading then asks for what the profile cannot state: given a listener
-    /// and no key ids it refuses the `shared` key wire, with no dictionary to name keys by in a
-    /// build with `key-wire-forms` and as a form the build lacks in one without. Turned red by a
-    /// profile value the door does not reach, or by an open that takes the profile with no
-    /// dictionary.
+    /// A config whose door selects the `shared` key wire and that is given no key ids is refused by
+    /// the open's reading, given a listener: with no dictionary to name keys by in a build with
+    /// `key-wire-forms`, and as a form the build lacks in one without. Turned red by an open that
+    /// takes the `shared` key wire with no dictionary.
     #[test]
-    fn the_fixed_keys_profile_door_resolves_it_and_asks_for_the_key_ids() {
+    fn the_shared_key_wire_with_no_key_ids_is_refused_at_the_open() {
         use crate::config::Z_CONFIG_LISTEN_KEY;
         use crate::session::OpenRefused;
         let mut config = Config::new();
-        let Some(fixed) = fixed_keys_allowed() else {
-            // The build leaves a value the profile states out of a domain: the door refuses it.
-            assert_eq!(config.profile("fixed-keys"), Z_ERR_CONFIG_INVALID_VALUE);
+        if config.policy("key-wire-form", "shared") != Z_OK {
+            // A build whose domain keeps the shared key wire out has nothing to refuse.
             return;
-        };
-        assert_eq!(config.profile("fixed-keys"), Z_OK);
-        let resolved = config.resolved();
-        for statement in fixed.statements {
-            let entry = POLICIES
-                .iter()
-                .find(|entry| entry.id() == statement.policy)
-                .expect("declared");
-            assert_eq!(entry.value_in(&resolved.policy), statement.value);
-            assert_eq!(
-                resolved.provenance.origin(statement.policy),
-                Some(Origin::Profile("fixed-keys"))
-            );
         }
         assert_eq!(
             config
@@ -1854,29 +1831,43 @@ mod tests {
         assert_eq!(read_open_of(&config), Err(OpenRefused::KeyIds(no_key_ids)));
     }
 
-    /// A document that names `fixed-keys` with the inputs the profile cannot state, the key ids
-    /// and the node's own address, configures a session that only dials: the open's reading admits
-    /// it and the values come from the profile. Every sample of the profile states both. Turned
-    /// red by a document door that does not reach the profile, or by an open that asks for more.
+    /// A document that selects the `shared` key wire and a zid derived from the node's address,
+    /// with the inputs those two need, the key ids and the node's own address, configures a session
+    /// that only dials: the open's reading admits it and both values come from the document.
+    /// Turned red by a document door that does not reach the two inputs, or by an open that asks
+    /// for more.
     #[cfg(all(feature = "config-document", feature = "shared-key-ids"))]
     #[test]
-    fn a_document_naming_fixed_keys_with_its_inputs_opens_a_dialling_session() {
+    fn a_document_with_the_inputs_of_its_key_wire_and_zid_opens_a_dialling_session() {
         use crate::config::Z_CONFIG_CONNECT_KEY;
-        const DOCUMENT: &str = r#"{ zext: { profile: "fixed-keys", "owned-address": "192.0.2.7",
+        const SELECTED: [(&str, &str); 2] = [
+            ("key-wire-form", "shared"),
+            ("zid-derivation", "address-ports"),
+        ];
+        const DOCUMENT: &str = r#"{ zext: { policies: { "key-wire-form": "shared",
+                     "zid-derivation": "address-ports" }, "owned-address": "192.0.2.7",
                      "key-ids": { dictionary: [ { id: 7, key: "lab/fixed" } ] } } }"#;
+        let allowed = SELECTED.iter().all(|(policy, value)| {
+            POLICIES
+                .iter()
+                .find(|entry| entry.id() == *policy)
+                .is_some_and(|entry| entry.domain().contains(value))
+        });
         let mut config = Config::new();
-        let Some(fixed) = fixed_keys_allowed() else {
-            // The build leaves a value the profile states out of a domain: the document is refused.
+        if !allowed {
+            // The build leaves a value the document states out of a domain: the document is refused.
             assert_eq!(config.document(DOCUMENT), Z_ERR_CONFIG_INVALID_VALUE);
             return;
-        };
+        }
         assert_eq!(config.document(DOCUMENT), Z_OK);
         let resolved = config.resolved();
-        for statement in fixed.statements {
-            assert_eq!(
-                resolved.provenance.origin(statement.policy),
-                Some(Origin::Profile("fixed-keys"))
-            );
+        for (policy, value) in SELECTED {
+            let entry = POLICIES
+                .iter()
+                .find(|entry| entry.id() == policy)
+                .expect("declared");
+            assert_eq!(entry.value_in(&resolved.policy), value);
+            assert_eq!(resolved.provenance.origin(policy), Some(Origin::Document));
         }
         assert_eq!(
             config
@@ -2014,21 +2005,6 @@ mod tests {
             .then_some(standard)
     }
 
-    /// The `fixed-keys` profile, when the build allows every value it states.
-    fn fixed_keys_allowed() -> Option<&'static Profile> {
-        let fixed = Profile::find("fixed-keys").expect("declared");
-        fixed
-            .statements
-            .iter()
-            .all(|statement| {
-                POLICIES
-                    .iter()
-                    .find(|entry| entry.id() == statement.policy)
-                    .is_some_and(|entry| entry.domain().contains(statement.value))
-            })
-            .then_some(fixed)
-    }
-
     /// What a config that states nothing resolves: the policies a session of this ABI opens under
     /// (`crate::session::opening_policy`, zenoh-pico's own where the build states none), no layer
     /// over them, over the limits every session of this ABI opens under
@@ -2134,7 +2110,7 @@ mod tests {
             "{ zext: { transport: \"application\" } }",
             "{ zext: { transport: \"carrier-pigeon\" } }",
             "{ zext: { profile: \"standard\" } }",
-            "{ zext: { profile: \"fixed-keys\", \"owned-address\": \"192.0.2.7\" } }",
+            "{ zext: { profile: \"standard\", \"owned-address\": \"192.0.2.7\" } }",
             "{ zext: { profile: \"no-such-profile\" } }",
             "{ zext: { profile: 1 } }",
             "{ zext: { policies: { \"zid-derivation\": \"address-ports\" } } }",
