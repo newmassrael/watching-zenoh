@@ -4362,8 +4362,9 @@ mod rejoined_frame_tests {
         );
         let message = two_requests();
         let mut sink = Lets(true, 0);
+        let chain: ChainBytes<'_> = ChainBytes::Borrowed(&message);
         let failed = walk_rejoined(
-            ChainBytes::Borrowed(&message),
+            chain,
             (true, 0, crate::qos::Priority::DEFAULT),
             face,
             &mut sink,
