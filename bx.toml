@@ -473,15 +473,15 @@ needed_by       = ["tlaps_proofs.py", "bin/tlaps"]
 # key). Its defaults are upstream's, not a distribution's: hardening a build needs is stated by the
 # build's own flags, not inherited from whichever compiler a machine has.
 #
-# `needed_by` is each run that builds with the C compiler and reads what it built against a
-# reference or a receipt, where another compiler would move the reading: the size verdict's images
-# (its program imports the cost gate, which links each library through `cc` and builds zenoh-pico
-# with cmake; scripts/size-verdict.sh keys a receipt by `cc --version`), the cost gate and its lane
-# C1cs, the size ledger and its explanation, the comparison of zenoh-pico and the measurements
-# (scripts/pico-compare.sh, which compiles both arms' programs with `cc`) and the AP matrix (its
-# heap and RSS probes). Any other run needs no compiler built from source and goes to a machine
-# without it. Kit builds use the Zephyr SDK's compiler and Windows builds their own, so neither
-# is named.
+# A run is given this compiler by scripts/lib/pinned_cc.py, which reads its place from the pin
+# and puts it first on PATH with CC and CXX naming it, and refuses the run by name on a machine
+# without it: bx lays the entry at `prefix_link` and tells a run nothing of where it is. `needed_by`
+# is each run that asks for it there, so bx places it where the compiler is: the size verdict's
+# images (scripts/size-verdict.sh hands its program pinned_cc.py's text, then the program imports
+# the cost gate), the size ledger's explanation (scripts/size-explain.sh), the comparison of
+# zenoh-pico and the measurements (scripts/pico-compare.sh) and the AP matrix (its build and run).
+# Any other run needs no compiler built from source and goes to a machine without it. The cost
+# gate's lane is not among them: a hosted job runs it too, and holds no pinned compiler yet.
 [platform.linux.tools.cc]
 version_file    = "scripts/toolchain/cc/pin.json"
 version_pattern = '^ "version": "([0-9.]+)"'
@@ -491,7 +491,7 @@ prefix_link     = "~/.local/gcc/{version}"
 install         = "bash scripts/toolchain/cc/install.sh {prefix} {scratch}"
 install_inputs  = ["scripts/toolchain/cc/install.sh", "scripts/toolchain/cc/pin.json"]
 packages        = ["g++", "make", "bzip2", "xz-utils", "curl"]
-needed_by       = ["import capability_cost_gate", "capability_cost_gate.py", "--layer C1cs", "size_ledger_gate.py", "size-explain.sh", "pico-compare.sh", "ap_matrix.py"]
+needed_by       = ["import capability_cost_gate", "size-explain.sh", "pico-compare.sh", "ap_matrix.py"]
 
 # THE PYTHON INTERPRETER a check unit of a Python selftest runs (`python_selftest_determinism
 # --member`, which names it by `--python`), so the unit's pass is kept under the tool's version and
@@ -860,6 +860,7 @@ inputs = [
     "scripts/lib/**",
     "scripts/provision-kconfiglib.sh",
     "scripts/requirements-kconfig.txt",
+    "scripts/toolchain/cc/pin.json",
     "configs/**",
     "deploy/wz-config.toml",
 ]
@@ -867,7 +868,7 @@ products = ["products/perf-head"]
 cache = true
 reproducible = false
 network = "pinned"
-tools = ["kconfiglib"]
+tools = ["kconfiglib", "cc"]
 
 [actions.perf-base-arms]
 run = "bash scripts/pico-compare.sh perf-base-arms products/base-src products/perf-base"
@@ -879,6 +880,7 @@ inputs = [
     "scripts/lib/**",
     "scripts/provision-kconfiglib.sh",
     "scripts/requirements-kconfig.txt",
+    "scripts/toolchain/cc/pin.json",
     "configs/**",
     "deploy/wz-config.toml",
 ]
@@ -886,7 +888,7 @@ products = ["products/perf-base"]
 cache = true
 reproducible = false
 network = "pinned"
-tools = ["kconfiglib"]
+tools = ["kconfiglib", "cc"]
 
 [checks.perf-pair]
 plan = ["python3", "scripts/lib/perf_landings.py", "--pair-units", "perf-pair"]
