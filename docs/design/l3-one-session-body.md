@@ -309,17 +309,63 @@ callbacks are made in is the step's, and no outbox outlives a look.
 Each step is judged by the four images not growing and the five families' sum, and keeps the tests
 of section 7.4.
 
-## 9. The standing wait set (to design)
+## 9. The standing wait set
 
-What the gathering reads today (`LinkSupervisor::idle_wait`), and who would write it:
+The read waits on one set that stands for the life of the session, as zenoh-pico's read task waits
+on its peers' sockets (`_z_unicast_wait_peer_event`): an entry a row, written by the row's own step
+at the moment what the row waits for changes, and read by the wait with nothing held. Nothing is
+gathered under the session's lock before a wait, and nothing found is told to every face after it:
+the wait hands back the rows it found ready, and the read turns those rows and the rows whose due
+came, and no other.
 
-- A face's input or room, by what its link's facts say (`WireLook`): the face's row, at its step,
-  for input; a sender, for room it waits on and a write it owes, which is why the set needs a
-  contract with the send path (its locks and its wake) before it is made.
-- A dial's answer: the face's row, as the dial starts and ends.
-- The ports, held while a handshake is under way: the listener's row (8.4 A).
-- The groups' inputs and the scouting answer: the group's row.
-- The session's wake: the session's row.
+### 9.1 What stands in the set
 
-The read waits on the set with nothing held, and the kept set is that set's last reading. The
-contract with the send path is settled with the lane that owns the send path before any code.
+- A face's row: its link's input, and its room while the link owes a write or a sender waits for
+  room on it (`WireLook::OwesWrite`, `WaitsForRoom`, `StoppedForRoom`); nothing while its link
+  holds input already (the row is then ready without a wait) or waits for a buffer. Written by the
+  face's row step at its end, by the open as the link comes up, and by the loss as it goes.
+- A dial's answer, where the stack names one (`PendingDial::answer_wait`): the face's row, as the
+  dial starts and ends.
+- A port, while the session takes connections off it: the listener's row, at its step.
+- A group's input: the group's row (`group_turn`), at its step.
+- The session's wake: a fixed entry, the session's row.
+
+The set is a table indexed by row, the length of the face table plus the ports and the wake,
+reserved at the open as the wait room is today; the wait hands the stack the entries that name a
+wait, in row order, and the stack marks those it found ready.
+
+### 9.2 The contract with the send path
+
+A sender never writes the set and takes no lock for it. Where a send that may wait waits inside
+the stack's own send, as zenoh-pico's does, the one send that leaves its link owing a write is one
+that may not wait: its write taken in part or refused for room. That send sets the link's
+`room wanted` word, which lies beside the face's send place (`TxRegion`) and lives as long as it,
+with a release swap, and rings the session's wake only where the word was clear and a read waits
+now (`readers_waiting`). Only the read clears the word: woken, or at its next pass, it swaps it
+to clear with an acquire, and writes the row's entry from what it read. A send that leaves a debt
+again sets it again. The send path keeps `TxRegion` whole, `try_hold` non-waiting and its two
+lock layers; what it adds is one swap and, rarely, one ring.
+
+### 9.3 The pass
+
+1. Wait on the set's entries for at most the earliest due of the rows and the session.
+2. For each entry found ready, in row order, turn its row by its kind's own step (`row_turn`,
+   `group_turn`, the listener's, the session's), then each row whose due came.
+3. Each step writes its row's entry back before it returns.
+
+### 9.4 What goes
+
+- The gathering: `Session::link_wait`, `LinkSupervisor::idle_wait`, `LinkSupervisor::seen`,
+  `Session::tell_found`, `WaitRoom::put_back` and the buffer's round trip.
+- The kept set whole: `KeptWaits`, `Session::pass_on_kept`, `kept_face`, `kept_turn`, the two
+  ways of `Session::turn_rows`, `QuietPass`, `ReadyRun`.
+- The walk of every row: `Session::walk_rows` turns the ready and the due rows only; the
+  `told`, `back` and `kept_found` of `Session::end_pass` and `session_turn` go with it.
+- `Session::pump_wait`'s two ways become one.
+
+### 9.5 Steps, each one that deletes
+
+1. The set and its writers beside today's gathering, the wait reading the set; the gathering and
+   `seen` deleted in the same step.
+2. The kept set deleted: the standing set is what it kept.
+3. The walk of every row replaced by the ready and due rows.
