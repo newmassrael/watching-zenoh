@@ -84,8 +84,14 @@ fn a_dictionary_that_cannot_be_read_fails_the_open() {
         unsafe { open_with(&listener_entries(port, "/nonexistent/wz-usrpwd-dictionary")) };
     // SAFETY: a gravestone drops as a no-op, a live session closes.
     unsafe { close_session(session) };
+    // A build without the method refuses the setting before it reads anything.
+    let expected = if cfg!(feature = "auth_usrpwd") {
+        Z_ENETWORK
+    } else {
+        Z_EINVAL
+    };
     assert_eq!(
-        rc, Z_ENETWORK,
+        rc, expected,
         "a node told to demand credentials from a dictionary it cannot read opened anyway"
     );
 }
@@ -111,8 +117,13 @@ fn a_config_whose_pubkey_identity_cannot_be_held_fails_the_open() {
     let (rc, session) = unsafe { open_with(&entries) };
     // SAFETY: a gravestone drops as a no-op, a live session closes.
     unsafe { close_session(session) };
+    let expected = if cfg!(feature = "auth_pubkey") {
+        Z_ENETWORK
+    } else {
+        Z_EINVAL
+    };
     assert_eq!(
-        rc, Z_ENETWORK,
+        rc, expected,
         "a config stating a pubkey identity that cannot be loaded opened a node without it"
     );
 }

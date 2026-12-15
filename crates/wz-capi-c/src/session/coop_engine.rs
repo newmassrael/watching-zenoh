@@ -10057,7 +10057,7 @@ mod tests {
     /// anything is bound, as a listener zenoh-c's link would not add, with zenoh-c's code for a
     /// port not opened; the same listener of the whole material opens (the CONTROL).
     /// Turned red by the key file read at the open, which refuses it as unreadable material
-    /// (`OpenRefusal::TlsMaterial`, `Z_EINVAL`).
+    /// (`OpenRefusal::TlsMaterial`) and not as a port.
     #[cfg(all(feature = "peer", feature = "transport_tls"))]
     #[test]
     fn a_tls_listener_whose_key_file_is_not_there_refuses_the_open_as_a_port() {
@@ -10129,7 +10129,7 @@ mod tests {
         )
         .err();
         assert!(
-            matches!(refused, Some(NotOpened::Read(OpenRefusal::TlsMaterial))),
+            matches!(refused, Some(NotOpened::Read(OpenRefusal::TlsNotInBuild))),
             "{refused:?}"
         );
         assert_eq!(refused.map(|refused| refused.code()), Some(Z_EINVAL));

@@ -624,7 +624,7 @@ fn usrpwd_of(statement: &AuthStatement) -> Option<crate::SessionUsrPwd> {
 /// names, presented on the links the session dials and asked of the peers of those it takes, and
 /// no peer key admitted, as upstream reads no set of known keys from its document and so refuses
 /// every initiator and admits every responder; `None` for a statement of no identity. An identity
-/// rsa does not decode is refused as security rather than opened unauthenticated: the reader
+/// rsa does not decode is refused as material rather than opened unauthenticated: the reader
 /// checks it by rsa's own rules, so this is never met while the two agree.
 #[cfg(feature = "auth-pubkey")]
 fn pubkey_of(statement: &AuthStatement) -> Result<Option<crate::SessionPubKey>, OpenRefusal> {
@@ -638,7 +638,7 @@ fn pubkey_of(statement: &AuthStatement) -> Result<Option<crate::SessionPubKey>, 
     // The reader checked the key by rsa's own rules (`wz_open_plan::pubkey_identity`, whose tests
     // pin the two verdicts equal).
     let key = RsaPrivateKey::from_pkcs1_der(identity.private_key_pkcs1_der())
-        .map_err(|_| OpenRefusal::Security)?;
+        .map_err(|_| OpenRefusal::SecurityMaterial)?;
     Ok(Some(crate::SessionPubKey::new(
         key,
         PubKeyLookup::gated(Vec::new()),

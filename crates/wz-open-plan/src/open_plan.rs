@@ -824,15 +824,24 @@ pub enum OpenRefusal {
     /// does not have, two keys that cannot both be nested, a value out of range). Reported after
     /// every refusal that needs no document, which is where the C ABI has always reported it.
     DocumentUnreadable,
-    /// An authentication or traffic-policy mechanism the document names cannot be held: a
-    /// credential file that cannot be read or holds no user, a user without a password, an
-    /// identity that cannot be loaded, a policy the compiler refuses, or a build without the
-    /// mechanism. A node told to demand credentials that starts and admits everyone is worse than
-    /// one that does not start.
+    /// An authentication or traffic-policy mechanism the document names is one this build cannot
+    /// hold, or one it states in a way only wz refuses: a build without the mechanism, a user
+    /// without a password, a dictionary that holds no user. A node told to demand credentials that
+    /// starts and admits everyone is worse than one that does not start. Upstream, which carries
+    /// every mechanism and opens the last two without authentication, refuses none of them.
     Security,
-    /// A certificate or key file `transport/link/tls` names cannot be read, or the document
-    /// states `transport/link/tls` in a build with neither a `tls/` nor a `quic/` link.
+    /// The material of an authentication or traffic-policy mechanism the document names cannot be
+    /// made: a credential file that cannot be read or parsed, an identity that cannot be loaded, a
+    /// policy the compiler refuses. Upstream's open fails on each as it makes the mechanism
+    /// (`io/zenoh-transport/src/unicast/manager.rs` @
+    /// `self = self.authenticator(Auth::from_config(config).await?);`).
+    SecurityMaterial,
+    /// A certificate or key file `transport/link/tls` names cannot be read, or what it holds
+    /// makes no channel. Upstream's open fails on it as its link reads the material.
     TlsMaterial,
+    /// The document states `transport/link/tls` in a build with neither a `tls/` nor a `quic/`
+    /// link.
+    TlsNotInBuild,
     /// `id` is not text zenoh accepts as an identity. A config that named an identity and got
     /// another would be a silent fallback.
     ZenohId,
@@ -962,10 +971,10 @@ impl OpenRefusal {
     pub const fn key(self) -> &'static str {
         match self {
             Self::DocumentUnreadable => "(the configuration document)",
-            Self::Security => {
+            Self::Security | Self::SecurityMaterial => {
                 "transport/auth, access_control, low_pass_filter, downsampling, qos/network"
             }
-            Self::TlsMaterial => "transport/link/tls",
+            Self::TlsMaterial | Self::TlsNotInBuild => "transport/link/tls",
             Self::ZenohId => "id",
             Self::QosWithLowlatency => "transport/unicast/qos, transport/unicast/lowlatency",
             Self::Scouting => "scouting/multicast",
@@ -1204,7 +1213,8 @@ fn zenoh_group_profile(
 
 /// The authentication and the traffic policy a config asks the node to hold, or an
 /// [`OpenRefusal::Security`] for a config that names a security mechanism (authentication or
-/// access control) the engine `E` cannot hold.
+/// access control) the engine `E` cannot hold, and an [`OpenRefusal::SecurityMaterial`] for one
+/// whose material cannot be made.
 ///
 /// A config that names a security mechanism is never opened as if it did not.
 ///
@@ -1256,19 +1266,24 @@ fn node_security_of<E: EngineBuild>(
             node.usrpwd_user.as_deref(),
             node.usrpwd_password.as_ref(),
         )
-        .map_err(|_| OpenRefusal::Security)?
+        .map_err(|error| match error {
+            crate::auth_statement::AuthStatementError::Dictionary(_) => {
+                OpenRefusal::SecurityMaterial
+            }
+            _ => OpenRefusal::Security,
+        })?
     } else {
         auth
     };
     #[cfg(feature = "access-extauth-pubkey")]
     let auth = if pubkey {
         AuthStatement::with_pubkey_config(auth, node.pubkey_pem_config())
-            .map_err(|_| OpenRefusal::Security)?
+            .map_err(|_| OpenRefusal::SecurityMaterial)?
     } else {
         auth
     };
     let policy = if E::CARRIES.interceptors {
-        PolicyStatement::from_node_config(node).map_err(|_| OpenRefusal::Security)?
+        PolicyStatement::from_node_config(node).map_err(|_| OpenRefusal::SecurityMaterial)?
     } else if !node.low_pass_filter.is_empty()
         || !node.downsampling.is_empty()
         || !node.qos_network.is_empty()
@@ -1288,7 +1303,7 @@ fn node_security_of<E: EngineBuild>(
 /// could not hold its mechanism gives, so the open answers the same code whichever half is missing.
 /// The traffic policy's keys are [`OpenRefusal::Security`], as [`node_security_of`] refuses them;
 /// the certificate material of a build with no `tls/` or `quic/` link is
-/// [`OpenRefusal::TlsMaterial`]; a south kept apart in a build with no region hat is
+/// [`OpenRefusal::TlsNotInBuild`]; a south kept apart in a build with no region hat is
 /// [`OpenRefusal::GatewayNotCarried`], as [`OpenPlan::refuse_uncarried_south`] refuses it; the
 /// configuration of a part of the links the build does not have is
 /// [`OpenRefusal::LinkNotInBuild`]; an aggregate in a build with no inclusion test is
@@ -1298,7 +1313,7 @@ fn refusal_of_unbuilt_key(path: &str) -> OpenRefusal {
     match path {
         "low_pass_filter" | "downsampling" | "qos/network" => OpenRefusal::Security,
         _ if path.starts_with("access_control/") => OpenRefusal::Security,
-        _ if path.starts_with("transport/link/tls/") => OpenRefusal::TlsMaterial,
+        _ if path.starts_with("transport/link/tls/") => OpenRefusal::TlsNotInBuild,
         _ if path.starts_with("transport/link/unixpipe/") => OpenRefusal::LinkNotInBuild,
         "transport/link/rx/buffer_size" => OpenRefusal::LinkNotInBuild,
         "plugins_loading/enabled" => OpenRefusal::PluginHostNotInBuild,
@@ -3261,9 +3276,9 @@ mod tests {
             ("access_control/rules", OpenRefusal::Security),
             (
                 "transport/link/tls/root_ca_certificate",
-                OpenRefusal::TlsMaterial,
+                OpenRefusal::TlsNotInBuild,
             ),
-            ("transport/link/tls/so_rcvbuf", OpenRefusal::TlsMaterial),
+            ("transport/link/tls/so_rcvbuf", OpenRefusal::TlsNotInBuild),
             (
                 "transport/link/unixpipe/file_access_mask",
                 OpenRefusal::LinkNotInBuild,
@@ -4310,6 +4325,40 @@ mod tests {
         );
         assert_eq!(
             node_security_of::<Everything>(&node).err(),
+            Some(if cfg!(feature = "access-extauth-pubkey") {
+                OpenRefusal::SecurityMaterial
+            } else {
+                OpenRefusal::Security
+            })
+        );
+    }
+
+    /// A credential only wz refuses, a user without a password or a dictionary that holds no
+    /// user, which upstream opens without authentication, is refused as a setting; a dictionary
+    /// the open cannot read is refused as material, as upstream's open fails on it
+    /// (`io/zenoh-transport/src/unicast/establishment/ext/auth/usrpwd.rs` @
+    /// `.map_err(|e| zerror!("{S} Invalid user-password dictionary file: {}.", e))?;`). Turned red
+    /// by a refusal that answers the two alike (`node_security_of`).
+    #[cfg(feature = "access-extauth-usrpwd")]
+    #[test]
+    fn a_credential_only_wz_refuses_is_a_setting_and_an_unreadable_dictionary_material() {
+        let refusal = |document: &str| node_security_of::<Everything>(&node_of(document)).err();
+        assert_eq!(
+            refusal(
+                r#"{ transport: { auth: { usrpwd: { dictionary_file: "/nonexistent/wz-usrpwd" } } } }"#
+            ),
+            Some(OpenRefusal::SecurityMaterial)
+        );
+        assert_eq!(
+            refusal(r#"{ transport: { auth: { usrpwd: { user: "someone" } } } }"#),
+            Some(OpenRefusal::Security)
+        );
+        let empty = tempfile::NamedTempFile::new().expect("a temp file");
+        let path = empty.path().to_str().expect("a UTF-8 path");
+        assert_eq!(
+            refusal(&format!(
+                "{{ transport: {{ auth: {{ usrpwd: {{ dictionary_file: {path:?} }} }} }} }}"
+            )),
             Some(OpenRefusal::Security)
         );
     }
