@@ -40,9 +40,12 @@ const fn push_header(header: u8) -> u8 {
 
 /// The Push record of the publication `request` carries, read as the reader of a Push keeps it: the
 /// Request's key and chain, its Put or Del, and the entries a delivery reads, the QoS and the
-/// timestamp stack of the Request's own chain and the attachment and the source info of its body's.
-/// `None` for a Request whose body is no publication.
+/// timestamp stack of the Request's own chain and the attachment and the source info its reader
+/// kept of its body's (`RequestExts::publication`). `None` for a Request whose body is no
+/// publication.
+// Out of line: every lend of a publication (the subscribers' side, an engine's own) builds it here.
 #[cfg(all(feature = "rx-push", feature = "storage-profile"))]
+#[inline(never)]
 pub(crate) fn publication_read<'f>(request: &RequestRead<'f>) -> Option<PushRead<'f>> {
     use wz_codecs::push::{PushView, PushViewVariant};
     use wz_codecs::request::RequestViewVariant;
@@ -52,7 +55,6 @@ pub(crate) fn publication_read<'f>(request: &RequestRead<'f>) -> Option<PushRead
         RequestViewVariant::CodecZenohMsgDel(del) => PushViewVariant::CodecZenohMsgDel(del.clone()),
         _ => return None,
     };
-    let exts = publication_exts(request, &body);
     Some(PushRead {
         view: PushView {
             header: push_header(view.header),
@@ -60,84 +62,57 @@ pub(crate) fn publication_read<'f>(request: &RequestRead<'f>) -> Option<PushRead
             extensions: view.extensions.clone(),
             body,
         },
-        exts,
+        exts: PushExts {
+            #[cfg(feature = "pubsub-qos")]
+            qos: request.exts.qos.clone(),
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack: request.exts.ts_stack.is_some(),
+            ..request.exts.publication.clone()
+        },
         // A publication is handed to this node's subscribers alone, and no router relays it.
         #[cfg(wz_relay_wire)]
         tail: &[],
     })
 }
 
-/// The entries a Push's delivery reads of the publication `request` carries as `body`: what the
-/// Request's reader kept of its own chain, and the last entry of each identity of the body's,
-/// walked once here as the Push's reader keeps them (`PushExts::keep_body_entry`).
-#[cfg(all(feature = "rx-push", feature = "storage-profile"))]
-#[cfg_attr(
-    not(any(feature = "pubsub-qos", feature = "pubsub-ts-stack")),
-    allow(unused_variables)
-)]
-#[cfg_attr(
-    not(any(feature = "pubsub-attachment", feature = "pubsub-source-info")),
-    allow(unused_variables)
-)]
-fn publication_exts<'f>(
-    request: &RequestRead<'f>,
-    body: &wz_codecs::push::PushViewVariant<'f>,
-) -> PushExts<'f> {
-    #[cfg(any(feature = "pubsub-attachment", feature = "pubsub-source-info"))]
-    let [attachment, source_info] = body_entries(body);
-    // The chain is walked once for both; a build that delivers one of them reads the other
-    // nowhere.
-    #[cfg(all(feature = "pubsub-attachment", not(feature = "pubsub-source-info")))]
-    let _ = source_info;
-    #[cfg(all(feature = "pubsub-source-info", not(feature = "pubsub-attachment")))]
-    let _ = attachment;
-    PushExts {
-        #[cfg(feature = "pubsub-qos")]
-        qos: request.exts.qos.clone(),
-        #[cfg(feature = "pubsub-ts-stack")]
-        ts_stack: request.exts.ts_stack.is_some(),
-        #[cfg(feature = "pubsub-attachment")]
-        attachment,
-        #[cfg(feature = "pubsub-source-info")]
-        source_info,
-        _frame: core::marker::PhantomData,
-    }
-}
-
-/// The last attachment entry, of the identity of the body that carries it, and the last
-/// source-info entry of `body`'s chain, the shared-memory marker of a Put not among them.
-#[cfg(all(
-    feature = "rx-push",
-    feature = "storage-profile",
-    any(feature = "pubsub-attachment", feature = "pubsub-source-info")
-))]
-fn body_entries<'f>(
-    body: &wz_codecs::push::PushViewVariant<'f>,
-) -> [Option<wz_codecs::ext_entry::ExtEntryView<'f>>; 2] {
+/// The entries of the chain of the Put or the Del `view` carries that a Push's delivery reads,
+/// found by walks of the chain, the shared-memory marker of a Put not among them: what the
+/// Request's reader keeps (`RequestExts::walked`), for a test that holds the reader to it.
+#[cfg(all(test, feature = "rx-push", feature = "storage-profile"))]
+pub(crate) fn walked_publication<'f>(view: &wz_codecs::request::RequestView<'f>) -> PushExts<'f> {
     use crate::ext_header::body_eid;
     use crate::ext_view::{last_of_each_in, walked, walked_from};
-    use wz_codecs::push::PushViewVariant;
-    match body {
-        PushViewVariant::CodecZenohMsgPut(put) | PushViewVariant::Default { body: put, .. } => {
-            last_of_each_in(
-                walked_from(crate::put_payload::view_chain(put).map(|(rest, _)| entries_of(rest))),
-                [body_eid::PUT_ATTACHMENT, body_eid::SOURCE_INFO],
-            )
-        }
-        PushViewVariant::CodecZenohMsgDel(del) => last_of_each_in(
+    use wz_codecs::request::RequestViewVariant;
+    let [attachment, source_info] = match &view.body {
+        RequestViewVariant::CodecZenohMsgPut(put) => last_of_each_in(
+            walked_from(crate::put_payload::view_chain(put).map(|(rest, _)| entries_of(rest))),
+            [body_eid::PUT_ATTACHMENT, body_eid::SOURCE_INFO],
+        ),
+        RequestViewVariant::CodecZenohMsgDel(del) => last_of_each_in(
             walked(del.extensions.as_option()),
             [body_eid::DEL_ATTACHMENT, body_eid::SOURCE_INFO],
         ),
+        _ => [None, None],
+    };
+    let mut kept = PushExts::default();
+    #[cfg(feature = "pubsub-attachment")]
+    {
+        kept.attachment = attachment;
     }
+    #[cfg(feature = "pubsub-source-info")]
+    {
+        kept.source_info = source_info;
+    }
+    #[cfg(not(feature = "pubsub-attachment"))]
+    let _ = attachment;
+    #[cfg(not(feature = "pubsub-source-info"))]
+    let _ = source_info;
+    kept
 }
 
 /// The entries of a Put's chain other than the shared-memory marker, walked from the frame they lie
 /// in, for as long as the frame.
-#[cfg(all(
-    feature = "rx-push",
-    feature = "storage-profile",
-    any(feature = "pubsub-attachment", feature = "pubsub-source-info")
-))]
+#[cfg(all(test, feature = "rx-push", feature = "storage-profile"))]
 fn entries_of<'f>(
     rest: &sce_forge_runtime::codec::Without<
         sce_forge_runtime::codec::ListView<'f, wz_codecs::ext_entry::ExtEntryWalk, 0>,

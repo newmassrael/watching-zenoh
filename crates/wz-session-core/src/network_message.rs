@@ -1637,7 +1637,8 @@ pub(crate) struct PushRead<'f> {
     )),
     allow(dead_code)
 )]
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
+#[cfg_attr(test, derive(PartialEq))]
 pub(crate) struct PushExts<'f> {
     /// The QoS entry of the Push's own chain.
     #[cfg(feature = "pubsub-qos")]
@@ -1813,6 +1814,15 @@ pub(crate) struct RequestExts<'f> {
     /// The value's entry of the Query's chain, read for its shape (a value of slices takes the
     /// owned path) whatever the build delivers of it.
     pub(crate) value: Option<wz_codecs::query_ext_entry::QueryExtEntryView<'f>>,
+    /// The entries of the chain of the Put or the Del the Request carries, kept by the Push's own
+    /// keeper as a Push's body's are (`PushExts::keep_body_entry`): what the Push of that body,
+    /// handed to the subscribers, reads (`request_publication`).
+    #[cfg(all(
+        feature = "request-put-del",
+        feature = "codec-push",
+        feature = "rx-push"
+    ))]
+    pub(crate) publication: PushExts<'f>,
 }
 
 // Built for the reader's tests (`request_read`, which a build without `alloc` compiles where its
@@ -1859,6 +1869,12 @@ impl<'f> RequestExts<'f> {
             #[cfg(feature = "query-source-info")]
             source_info: last_by_eid_in(body(), body_eid::SOURCE_INFO),
             value: last_by_eid_in(body(), body_eid::QUERY_VALUE),
+            #[cfg(all(
+                feature = "request-put-del",
+                feature = "codec-push",
+                feature = "rx-push"
+            ))]
+            publication: request_publication::walked_publication(view),
         }
     }
 }

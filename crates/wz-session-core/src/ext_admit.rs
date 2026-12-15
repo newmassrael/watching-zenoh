@@ -1885,8 +1885,26 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
             )
         ))]
         if let Some(kept) = self.request.as_mut() {
-            if self.current == Some(ExtCarrier::Network(NetworkEnvelope::Request)) {
-                kept.keep_own_entry(entry);
+            match self.current {
+                Some(ExtCarrier::Network(NetworkEnvelope::Request)) => kept.keep_own_entry(entry),
+                // A publication's body chain, kept as a Push's body's is, by the Push's keeper.
+                #[cfg(all(
+                    feature = "request-put-del",
+                    feature = "codec-push",
+                    feature = "rx-push"
+                ))]
+                Some(ExtCarrier::Zenoh(ZenohBody::Put)) if marker.is_none() => kept
+                    .publication
+                    .keep_body_entry(entry, crate::ext_header::body_eid::PUT_ATTACHMENT),
+                #[cfg(all(
+                    feature = "request-put-del",
+                    feature = "codec-push",
+                    feature = "rx-push"
+                ))]
+                Some(ExtCarrier::Zenoh(ZenohBody::Del)) => kept
+                    .publication
+                    .keep_body_entry(entry, crate::ext_header::body_eid::DEL_ATTACHMENT),
+                _ => {}
             }
         }
         // A build that keeps no Push's and no Response's entries has no use for the marker.

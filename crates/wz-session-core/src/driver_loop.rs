@@ -1371,6 +1371,39 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         }
     }
 
+    /// Whether this record is a Request whose body is a Put or a Del that this build hands to its
+    /// subscribers (`Self::lend_publication`): asked by the body's tag alone, before anything of
+    /// the publication is built. False in every build that lends none.
+    pub fn carries_publication(&self) -> bool {
+        #[cfg(all(
+            feature = "codec-request",
+            feature = "request-put-del",
+            feature = "codec-push",
+            feature = "rx-push",
+            feature = "storage-profile"
+        ))]
+        {
+            use wz_codecs::request::RequestViewVariant;
+            self.request_read().is_some_and(|request| {
+                matches!(
+                    request.view.body,
+                    RequestViewVariant::CodecZenohMsgPut(_)
+                        | RequestViewVariant::CodecZenohMsgDel(_)
+                )
+            })
+        }
+        #[cfg(not(all(
+            feature = "codec-request",
+            feature = "request-put-del",
+            feature = "codec-push",
+            feature = "rx-push",
+            feature = "storage-profile"
+        )))]
+        {
+            false
+        }
+    }
+
     /// This record as the Push of the publication its Request carries, lent to `lend`: a Request
     /// whose body is a Put or a Del is handed to the subscribers as the Push of that body would
     /// be, on the same key, channel, band and sender, with the same chain

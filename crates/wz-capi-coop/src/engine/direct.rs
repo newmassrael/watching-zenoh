@@ -1469,7 +1469,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             // stages a reply or a Final for it. A publication's Request is no query: its body is
             // the subscribers' (`Self::publish_request`) and the session is taken for them.
             #[cfg(all(not(feature = "queryable"), feature = "push"))]
-            RecordKind::Request if record.lend_publication(|_| ()).is_none() => {
+            RecordKind::Request if !record.carries_publication() => {
                 return AfterRecord::NOTHING;
             }
             #[cfg(not(any(feature = "queryable", feature = "push")))]
