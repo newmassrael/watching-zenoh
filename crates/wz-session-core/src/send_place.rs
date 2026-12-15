@@ -4475,7 +4475,7 @@ mod tests {
     /// before claiming its own, so the reader takes the batches in the order their frames opened.
     /// Turned red by a claim of the second lane's batch while the first is held, which lets the
     /// first go, or by the first batch committed after the second.
-    #[cfg(not(wz_one_record))]
+    #[cfg(not(wz_ring_of_batches))]
     #[test]
     fn a_frame_of_another_lane_commits_the_open_batch_first() {
         let socket = Socket::with_room(8);

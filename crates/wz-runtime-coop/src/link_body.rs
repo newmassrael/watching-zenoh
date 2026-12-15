@@ -18,7 +18,7 @@ use wz_session_core::byte_cells::CellFlag;
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
 #[cfg(not(feature = "session-unicast-accept"))]
 use wz_session_core::link::LinkRoom;
-#[cfg(wz_many_records)]
+#[cfg(wz_link_parks)]
 use wz_session_core::link::RingRecord;
 #[cfg(wz_room_promises)]
 use wz_session_core::link::RoomPermit;
@@ -466,9 +466,8 @@ impl<
 
     // A stream leaves a batch a window filled in its ring while the ring has room for another, to
     // write the batches of the window in one write; a datagram socket takes each datagram whole at
-    // its send, and an added link is asked as it is made. A ring of one record has no room behind
-    // its batch, and commits it as any frame.
-    #[cfg(wz_many_records)]
+    // its send, and an added link is asked as it is made.
+    #[cfg(wz_link_parks)]
     fn ring_park(
         &self,
         record: RingRecord,

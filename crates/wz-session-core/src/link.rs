@@ -1815,6 +1815,7 @@ pub trait BoxedLinkDriver {
     /// frame that may not wait is committed behind it. The outcome is [`Self::tx_slot_send`]'s.
     ///
     /// The default commits the record as any other, written as the link writes every frame.
+    #[cfg(wz_link_parks)]
     fn ring_park(
         &self,
         record: RingRecord,

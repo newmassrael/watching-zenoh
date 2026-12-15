@@ -35,29 +35,25 @@ use crate::byte_cells::CellFlag;
 use crate::caps::LINK_TX_BATCHES;
 use crate::link::SESSION_TX_SLOTS;
 
-#[cfg(not(wz_one_record))]
-mod many;
-#[cfg(any(test, wz_one_record))]
-mod one;
+mod book;
 
-#[cfg(not(wz_one_record))]
-use many::Book;
-#[cfg(wz_one_record)]
-use one::Book;
+/// The book of a ring's records, one place for each record it may hold.
+type Book = book::Book<RING_RECORDS>;
 
-/// The most records a ring holds at once: the reservations a session holds on its link at once
-/// ([`SESSION_TX_SLOTS`]), and the record a stream link owes the rest of. One where the link is
-/// lent one batch and the session sends on one conduit (`wz_one_record`): the batch the session
-/// writes is the one the link writes out, as zenoh-pico's transport keeps one write buffer. Where a
-/// link's ring holds several of the session's batches ([`LINK_TX_BATCHES`]), the batches a window
-/// filled and left there besides.
-pub const RING_RECORDS: usize = if cfg!(wz_one_record) {
-    1
-} else if LINK_TX_BATCHES > 1 {
-    SESSION_TX_SLOTS + LINK_TX_BATCHES
+/// The most records a ring holds at once. Where the ring holds the session's batches alone, the
+/// link lent every frame and one conduit writing at a time (`wz_ring_of_batches`), as many as it
+/// holds batches ([`LINK_TX_BATCHES`]): at one the batch the session writes is the one the link
+/// writes out, as zenoh-pico's transport keeps one write buffer, and past one the batches a window
+/// filled wait there to leave together. Otherwise the reservations a session holds on its link at
+/// once ([`SESSION_TX_SLOTS`]), and the record a stream link owes the rest of.
+pub const RING_RECORDS: usize = if cfg!(wz_ring_of_batches) {
+    LINK_TX_BATCHES
 } else {
     SESSION_TX_SLOTS + 1
 };
+
+// A ring holds at least the record it writes.
+const _: () = assert!(RING_RECORDS >= 1);
 
 /// What became of a record. `Gone` first, so a book of no record is all zero bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,19 +185,19 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
     }
 
     /// Nothing published is left to take.
-    #[cfg_attr(not(wz_one_record), inline(never))]
+    #[cfg_attr(not(wz_ring_of_batches), inline(never))]
     pub fn is_empty(&self) -> bool {
         self.with_book(|book| book.none_published())
     }
 
     /// Whether the writer holds a reservation.
-    #[cfg_attr(not(wz_one_record), inline(never))]
+    #[cfg_attr(not(wz_ring_of_batches), inline(never))]
     pub fn holds_reservation(&self) -> bool {
         self.with_book(|book| book.any_reserved())
     }
 
     /// Whether a reservation of `want` bytes would be granted now. Changes nothing.
-    #[cfg_attr(not(wz_one_record), inline(never))]
+    #[cfg_attr(not(wz_ring_of_batches), inline(never))]
     pub fn has_room(&self, want: usize) -> bool {
         let len = self.len;
         want != 0 && self.with_book(|book| book.place(len, want).is_some())
@@ -212,18 +208,12 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
     /// them would start, so each lies behind the one before it. Changes nothing. What a link asks
     /// before it promises room for frames it has not reserved yet, and every other reservation
     /// asks past them, so the room promised stays theirs.
-    #[cfg_attr(not(wz_one_record), inline(never))]
+    #[cfg_attr(not(wz_ring_of_batches), inline(never))]
     pub fn has_room_for_records(&self, records: usize, each: usize) -> bool {
         let len = self.len;
         let need = records.saturating_mul(each);
         need != 0
-            && self.with_book(|book| {
-                #[cfg(not(wz_one_record))]
-                let places = book.has_places(records);
-                #[cfg(wz_one_record)]
-                let places = records == 1;
-                places && book.place(len, need).is_some()
-            })
+            && self.with_book(|book| book.has_places(records) && book.place(len, need).is_some())
     }
 
     fn address(&self) -> usize {
@@ -231,7 +221,7 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
     }
 
     /// Whether `reservation` is one the writer of this ring holds.
-    #[cfg_attr(not(wz_one_record), inline(never))]
+    #[cfg_attr(not(wz_ring_of_batches), inline(never))]
     fn holds(&self, reservation: &Reservation) -> bool {
         reservation.ring == self.address() && self.with_book(|book| book.holds(reservation))
     }
@@ -250,7 +240,7 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
 
     /// Take the hold, waiting out the other side's few loads and stores. One body for every
     /// operation, each of which inlined the flag's exchange and its wait.
-    #[cfg_attr(not(wz_one_record), inline(never))]
+    #[cfg_attr(not(wz_ring_of_batches), inline(never))]
     fn take_hold(&self) {
         while !self.held.take() {
             core::hint::spin_loop();
@@ -279,7 +269,7 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
     /// there hold it, at the front where they do not and the front holds it before the oldest
     /// record, and refused otherwise, as it is where the ring holds [`RING_RECORDS`] records
     /// already and for a `want` of nothing. A refusal changes nothing.
-    #[cfg_attr(not(wz_one_record), inline(never))]
+    #[cfg_attr(not(wz_ring_of_batches), inline(never))]
     pub fn reserve(&self, want: usize) -> Option<Reservation> {
         if want == 0 {
             return None;
@@ -302,7 +292,7 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
     ///
     /// No other [`Reservation`] of that record lives: the one the writer was given was handed
     /// back by the name it was lent under, and is not used again.
-    #[cfg_attr(not(wz_one_record), inline(never))]
+    #[cfg_attr(not(wz_ring_of_batches), inline(never))]
     pub unsafe fn resume(&self, index: usize) -> Option<Reservation> {
         let (at, room) = self.with_book(|book| book.reserved(index))?;
         Some(Reservation {
@@ -358,14 +348,14 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
 
     /// Whether `reservation` is the oldest record, which nothing reserved before it holds back: a
     /// record published now leaves first.
-    #[cfg_attr(not(wz_one_record), inline(never))]
+    #[cfg_attr(not(wz_ring_of_batches), inline(never))]
     pub fn leads(&self, reservation: &Reservation) -> bool {
         reservation.ring == self.address() && self.with_book(|book| book.leads(reservation))
     }
 
     /// The mark of the first record, where it is published: what its writer marked it with
     /// ([`Self::publish_marked`]), read before it is taken.
-    #[cfg_attr(not(wz_one_record), inline(never))]
+    #[cfg_attr(not(wz_ring_of_batches), inline(never))]
     pub fn first_mark(&self) -> Option<u8> {
         self.with_book(|book| book.first().map(|first| first.3))
     }
@@ -387,7 +377,7 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
     /// [`Self::publish`], the record marked with `mark` for its reader ([`Self::first_mark`]): a
     /// link that writes each record to a wire of its own picking (a QUIC stream per priority)
     /// marks which.
-    #[cfg_attr(not(wz_one_record), inline(never))]
+    #[cfg_attr(not(wz_ring_of_batches), inline(never))]
     pub fn publish_marked(
         &self,
         reservation: Reservation,
@@ -422,8 +412,7 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
     ///
     /// No other [`Reservation`] of that record lives: the one the writer was given was handed
     /// back by the name it was lent under, and is not used again.
-    #[cfg(not(wz_one_record))]
-    #[inline(never)]
+    #[cfg_attr(not(wz_ring_of_batches), inline(never))]
     pub unsafe fn hand_through(
         &self,
         index: usize,
@@ -480,44 +469,7 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
         })
     }
 
-    /// See the form whose ring holds several records: its one record leads, and no reader takes a
-    /// record that is reserved, so the frame is written from where it lies in every case.
-    ///
-    /// # Safety
-    ///
-    /// As that form's.
-    #[cfg(wz_one_record)]
-    pub unsafe fn hand_through(
-        &self,
-        _index: usize,
-        mark: u8,
-        seal: impl FnOnce(&mut [u8]) -> Option<(usize, usize)>,
-        write: impl FnOnce(&[u8]) -> usize,
-    ) -> Option<Through> {
-        let room = self.with_book(|book| book.reserved(0))?.1;
-        // SAFETY: the record is reserved, and by the caller's word no other reservation of it
-        // lives: its bytes are the writer's alone until it is handed over or let go below.
-        let sealed = seal(unsafe { self.part(0, room) })
-            .map(|(from, end)| (from, min(end, room)))
-            .filter(|(from, end)| from < end);
-        let Some((from, end)) = sealed else {
-            self.with_book(Book::let_go);
-            return None;
-        };
-        // SAFETY: as above; the writer reads its own record.
-        let rest: &[u8] = unsafe { self.part(from, end) };
-        let published = rest.len();
-        let taken = min(write(rest), published);
-        self.with_book(|book| book.hand_over(from.saturating_add(taken), end, mark));
-        Some(Through {
-            published,
-            taken: Some(taken),
-            owes: taken < published,
-        })
-    }
-
     /// Let the reader's hold go where this call took it.
-    #[cfg(not(wz_one_record))]
     fn let_reading_go(&self, reading: bool) {
         if reading {
             self.reading.store(false, Ordering::Release);
@@ -527,7 +479,7 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
     /// [`Self::reserve`] where no published record waits for the reader, both asked under one take
     /// of the hold: [`Clear::Owed`], nothing reserved, where one waits. A link that writes what it
     /// owes before it lends asks it this way, and walks what it owes only where it owes.
-    #[cfg_attr(not(wz_one_record), inline(never))]
+    #[cfg_attr(not(wz_ring_of_batches), inline(never))]
     pub fn reserve_clear(&self, want: usize) -> Clear<Reservation> {
         let len = self.len;
         let booked = self.with_book(|book| {
@@ -581,7 +533,7 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
     }
 
     /// The record of `reservation` is gone, its bytes back once the records before it are.
-    #[cfg_attr(not(wz_one_record), inline(never))]
+    #[cfg_attr(not(wz_ring_of_batches), inline(never))]
     fn forget(&self, reservation: &Reservation) {
         if reservation.ring != self.address() {
             return;
@@ -617,8 +569,7 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
     /// [`Self::take_record_part`] leaves it. What a stream link writes by where its stack takes
     /// several records in one call, so the records a window published leave in one write. The
     /// bytes taken; zero where the first record is not published or another reader is taking.
-    #[cfg(not(wz_one_record))]
-    #[inline(never)]
+    #[cfg_attr(not(wz_ring_of_batches), inline(never))]
     pub fn take_records_part(&self, write: impl FnOnce(&[&[u8]]) -> usize) -> usize {
         if !self.reading.take() {
             return 0;
@@ -647,12 +598,6 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
         taken
     }
 
-    /// See the form whose ring holds several records: its one record is the run.
-    #[cfg(wz_one_record)]
-    pub fn take_records_part(&self, write: impl FnOnce(&[&[u8]]) -> usize) -> usize {
-        self.take_first(|rest, _| write(&[rest]))
-    }
-
     /// Hand `f` what is left of the first record's wire bytes and the reader's progress in them,
     /// and count as many as it answers, no more than it was handed.
     fn take_first(&self, f: impl FnOnce(&[u8], usize) -> usize) -> usize {
@@ -670,7 +615,7 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
     /// Where what is left of the first record's wire bytes lies and how many of them the reader
     /// has taken, the reader becoming the one reader until [`Self::end_take`]: none, and no reader
     /// held, where the first record is not published or another reader is taking.
-    #[cfg_attr(not(wz_one_record), inline(never))]
+    #[cfg_attr(not(wz_ring_of_batches), inline(never))]
     fn begin_take(&self) -> Option<(usize, usize, usize)> {
         if !self.reading.take() {
             return None;
@@ -686,14 +631,15 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
 
     /// The reader took `taken` more bytes of the first record, `whole` where that is the rest,
     /// and is no longer the one reader.
-    #[cfg_attr(not(wz_one_record), inline(never))]
+    #[cfg_attr(not(wz_ring_of_batches), inline(never))]
     fn end_take(&self, taken: usize, whole: bool) {
         self.with_book(|book| book.took(taken, whole));
         self.reading.store(false, Ordering::Release);
     }
 }
 
-#[cfg(all(test, not(wz_one_record)))]
+// The tests lay several records in a ring; a ring of batches holds as many as the build names.
+#[cfg(all(test, not(wz_ring_of_batches)))]
 mod tests {
     extern crate std;
 

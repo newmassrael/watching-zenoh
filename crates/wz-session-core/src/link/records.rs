@@ -30,7 +30,7 @@ use super::{TxLent, TxSlot, TxSlotGrant};
 use crate::bounded::Placer;
 use crate::byte_cells::{ByteBuf, CellFlag, CountedBuf, CountedByteCells, LentByteCells};
 use crate::qos::Priority;
-use crate::tx_ring::{Clear, Reservation, Through, TxRing};
+use crate::tx_ring::{Clear, Reservation, Through, TxRing, RING_RECORDS};
 
 #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
 use super::lanes::TxLanes;
@@ -101,7 +101,7 @@ pub struct TxRegion<F: CellFlag = Cell<bool>> {
     /// Whether what the ring has published was left there for a later write ([`Self::park`]),
     /// which the link owes no write of until a frame that may not wait is handed over behind it,
     /// the ring is full, or the link writes what it holds for another reason.
-    #[cfg(not(wz_one_record))]
+    #[cfg(any(test, feature = "test-doors", wz_link_parks))]
     parked: F,
 }
 
@@ -163,7 +163,7 @@ impl<F: CellFlag> TxRegion<F> {
             ring: TxRing::over(&mut []),
             record_len,
             bytes: RegionBytes::Lanes(Box::new(TxLanes::new(record_len)?)),
-            #[cfg(not(wz_one_record))]
+            #[cfg(any(test, feature = "test-doors", wz_link_parks))]
             parked: F::new(false),
         })
     }
@@ -209,7 +209,7 @@ impl<F: CellFlag> TxRegion<F> {
             record_len: if ring.capacity() == 0 { 0 } else { record_len },
             ring,
             bytes,
-            #[cfg(not(wz_one_record))]
+            #[cfg(any(test, feature = "test-doors", wz_link_parks))]
             parked: F::new(false),
         }
     }
@@ -354,7 +354,7 @@ impl<F: CellFlag> TxRegion<F> {
             return lanes.leads(slot);
         }
         // A ring of one record holds nothing before it.
-        if cfg!(wz_one_record) {
+        if RING_RECORDS == 1 {
             return true;
         }
         self.lent(slot).is_some_and(|lent| self.ring.leads(&lent))
@@ -418,6 +418,7 @@ impl<F: CellFlag> TxRegion<F> {
     /// published and the ring has no such room, for the link to write what it holds now; `None`,
     /// the reservation let go, where the frame is not inside it or `seal` refuses it. A ring of
     /// one record has no room behind its one frame.
+    #[cfg(any(test, feature = "test-doors", wz_link_parks))]
     pub fn park(
         &self,
         slot: TxSlot,
@@ -428,7 +429,6 @@ impl<F: CellFlag> TxRegion<F> {
     ) -> Option<bool> {
         self.publish(slot, start, len, mark, seal, |_| 0)?;
         let room = self.has_room();
-        #[cfg(not(wz_one_record))]
         if room {
             self.parked
                 .store(true, core::sync::atomic::Ordering::Relaxed);
@@ -437,13 +437,14 @@ impl<F: CellFlag> TxRegion<F> {
     }
 
     /// Whether what the ring has published was left for a later write ([`Self::park`]) and no
-    /// write of it has begun since ([`Self::unpark`]).
+    /// write of it has begun since ([`Self::unpark`]). Never in a build whose rings leave nothing
+    /// for later (`wz_link_parks`).
     pub fn parked(&self) -> bool {
-        #[cfg(not(wz_one_record))]
+        #[cfg(any(test, feature = "test-doors", wz_link_parks))]
         {
             self.parked.load(core::sync::atomic::Ordering::Relaxed)
         }
-        #[cfg(wz_one_record)]
+        #[cfg(not(any(test, feature = "test-doors", wz_link_parks)))]
         {
             false
         }
@@ -451,7 +452,7 @@ impl<F: CellFlag> TxRegion<F> {
 
     /// The link writes what the ring holds: nothing published is left for later any more.
     pub fn unpark(&self) {
-        #[cfg(not(wz_one_record))]
+        #[cfg(any(test, feature = "test-doors", wz_link_parks))]
         self.parked
             .store(false, core::sync::atomic::Ordering::Relaxed);
     }
@@ -1111,7 +1112,7 @@ mod tests {
     }
 
     /// The bytes of a published record, written whole.
-    #[cfg(not(wz_one_record))]
+    #[cfg(not(wz_ring_of_batches))]
     fn written(region: &TxRegion) -> Option<std::vec::Vec<u8>> {
         let mut seen = None;
         region.write_first(|rest| {
@@ -1158,7 +1159,7 @@ mod tests {
     /// the frames were lent; one published behind the open batch is not owed until the batch is.
     /// Turned red by a lend that answers another frame's memory, frames written in the order they
     /// were published, or a region that owes a frame it cannot write yet (`TxRegion::owes`).
-    #[cfg(not(wz_one_record))]
+    #[cfg(not(wz_ring_of_batches))]
     #[test]
     fn frames_are_lent_their_own_memory_and_written_in_the_order_lent() {
         let buffers = table(32, 1);
@@ -1208,7 +1209,7 @@ mod tests {
     /// of it is taken while the write stands, the next call is handed the same rest though a frame
     /// was published behind it, and that frame is written once the record is taken whole. Turned
     /// red by a posted write counted as bytes taken (`TxRegion::write_first_posted`).
-    #[cfg(not(wz_one_record))]
+    #[cfg(not(wz_ring_of_batches))]
     #[test]
     fn a_record_whose_write_stands_stays_first_where_it_lies() {
         let buffers = table(32, 1);
@@ -1278,7 +1279,7 @@ mod tests {
 
     /// A frame sent at once leaves as it is handed back, ahead of a batch lent before it, and its
     /// bytes come back once that batch is written. Turned red by a datagram held behind the batch.
-    #[cfg(not(wz_one_record))]
+    #[cfg(not(wz_ring_of_batches))]
     #[test]
     fn a_frame_sent_at_once_leaves_ahead_of_the_open_batch() {
         let buffers = table(16, 1);
@@ -1302,7 +1303,7 @@ mod tests {
 
     /// Publish the first `len` bytes of the frame lent as `slot` and write none of them, as a
     /// stream that takes nothing leaves a frame: whether it was published.
-    #[cfg(not(wz_one_record))]
+    #[cfg(not(wz_ring_of_batches))]
     fn left(region: &TxRegion, slot: TxSlot, len: usize) -> bool {
         region
             .publish(slot, 0, len, 0, |_, from, end| Some((from, end)), |_| 0)
@@ -1313,7 +1314,7 @@ mod tests {
     /// a frame of the longest, and the frame that fills the ring is answered with no such room;
     /// one write of what is published then takes them all, in order. Turned red by a park that
     /// writes, or by one that answers room where the ring has none.
-    #[cfg(not(wz_one_record))]
+    #[cfg(not(wz_ring_of_batches))]
     #[test]
     fn frames_left_for_later_wait_until_the_ring_is_full() {
         let buffers = table(48, 1);
@@ -1345,7 +1346,7 @@ mod tests {
     /// lent, and a write that took part of them leaves the rest of the frame it ended inside
     /// first. Turned red by a write handed the first frame alone, or by bytes taken counted
     /// against the first frame only.
-    #[cfg(not(wz_one_record))]
+    #[cfg(not(wz_ring_of_batches))]
     #[test]
     fn frames_published_together_leave_in_one_write() {
         let buffers = table(32, 1);

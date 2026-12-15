@@ -3358,7 +3358,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             #[cfg(all(
                 not(feature = "posted-writes"),
                 not(feature = "quic"),
-                not(wz_many_records)
+                not(any(test, wz_link_parks))
             ))]
             tx.region()
                 .write_first(|rest| match self.socket.write(rest) {
@@ -3373,7 +3373,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     }
                 });
             // Every record published one after another goes to the stream in one write.
-            #[cfg(all(not(feature = "posted-writes"), not(feature = "quic"), wz_many_records))]
+            #[cfg(all(
+                not(feature = "posted-writes"),
+                not(feature = "quic"),
+                any(test, wz_link_parks)
+            ))]
             tx.region().write_published(|parts| {
                 let handed = parts
                     .iter()
@@ -3735,7 +3739,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // A frame the link could not write in that one write is handed over as any frame is: one of a
     // stream whose writes stand or that carries lanes, one before the link's opening is answered,
     // and one behind a unit of the framing's own.
-    #[cfg(wz_many_records)]
+    #[cfg(any(test, wz_link_parks))]
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     pub(crate) fn tx_slot_park(
         &self,

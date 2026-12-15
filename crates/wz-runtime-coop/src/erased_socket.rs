@@ -269,8 +269,8 @@ pub struct SocketOps {
     holds_unread: unsafe fn(&SocketPlace) -> bool,
     // A stream's.
     write: unsafe fn(&SocketPlace, &[u8]) -> Result<usize, SocketFault>,
-    // A stream's write of several buffers in one call, where a link's ring keeps several records.
-    #[cfg(wz_many_records)]
+    // A stream's write of several buffers in one call, where a link's ring leaves batches for later.
+    #[cfg(any(test, wz_link_parks))]
     write_gather: unsafe fn(&SocketPlace, &[&[u8]]) -> Result<usize, SocketFault>,
     // A write left standing on the stack from the link's ring, which it takes from there later, and
     // its end: a stream's whose writes may stand (`StreamSocket::COMPLETES_FROM_BUFFER`), none
@@ -437,7 +437,7 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             ))]
             holds_unread: stream_holds_unread::<S>,
             write: stream_write::<S>,
-            #[cfg(wz_many_records)]
+            #[cfg(any(test, wz_link_parks))]
             write_gather: stream_write_gather::<S>,
             #[cfg(feature = "posted-writes")]
             write_posted: if S::COMPLETES_FROM_BUFFER {
@@ -543,7 +543,7 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             ))]
             holds_unread: no_holds_unread,
             write: no_write,
-            #[cfg(wz_many_records)]
+            #[cfg(any(test, wz_link_parks))]
             write_gather: no_write_gather,
             #[cfg(feature = "posted-writes")]
             write_posted: None,
@@ -640,7 +640,7 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         ))]
         holds_unread: no_holds_unread,
         write: line_write::<S>,
-        #[cfg(wz_many_records)]
+        #[cfg(any(test, wz_link_parks))]
         write_gather: line_write_gather::<S>,
         // A line takes what it has room for in the call (`SerialDevice::write`).
         #[cfg(feature = "posted-writes")]
@@ -952,7 +952,7 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
 
     /// Write as much of `parts`, one after another, as the stream takes, in one call where its
     /// stack takes several buffers at once (`StreamSocket::write_gather`).
-    #[cfg(wz_many_records)]
+    #[cfg(any(test, wz_link_parks))]
     pub fn write_gather(&self, parts: &[&[u8]]) -> Result<usize, SocketFault> {
         // SAFETY: as in `Self::wait_readable`.
         unsafe { (self.table().write_gather)(self.place(), parts) }
@@ -1360,7 +1360,7 @@ unsafe fn stream_write<S: StreamSocket>(
         .map_err(stream_fault::<S>)
 }
 
-#[cfg(wz_many_records)]
+#[cfg(any(test, wz_link_parks))]
 unsafe fn stream_write_gather<S: StreamSocket>(
     place: &SocketPlace,
     parts: &[&[u8]],
@@ -1574,7 +1574,7 @@ unsafe fn line_write<S: SerialDevice>(
 
 // A line takes several buffers as it takes one, a write each, up to the first it did not take
 // whole.
-#[cfg(all(feature = "serial", wz_many_records))]
+#[cfg(all(feature = "serial", any(test, wz_link_parks)))]
 unsafe fn line_write_gather<S: SerialDevice>(
     place: &SocketPlace,
     parts: &[&[u8]],
@@ -1721,7 +1721,7 @@ unsafe fn no_write(_: &SocketPlace, _: &[u8]) -> Result<usize, SocketFault> {
     Err(SocketFault::WRONG_FLOW)
 }
 
-#[cfg(wz_many_records)]
+#[cfg(any(test, wz_link_parks))]
 unsafe fn no_write_gather(_: &SocketPlace, _: &[&[u8]]) -> Result<usize, SocketFault> {
     Err(SocketFault::WRONG_FLOW)
 }
