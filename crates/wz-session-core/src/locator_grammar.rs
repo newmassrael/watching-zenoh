@@ -603,7 +603,7 @@ impl StreamBuffers {
 /// A value of an endpoint's config its reader refuses: its key and its text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BadStreamBuffer<'a> {
-    /// [`SO_SNDBUF_KEY`], [`SO_RCVBUF_KEY`] or [`BATCH_SIZE_KEY`].
+    /// The key of the [`NumberKey`] whose reader refused the value.
     pub key: &'static str,
     /// The value as written.
     pub value: &'a str,
@@ -616,19 +616,64 @@ pub struct BadStreamBuffer<'a> {
 /// receive buffer's first, in upstream's order. The one reader of the two keys, for an endpoint's
 /// config span and for the span a link kind's configuration is rendered into, on every engine.
 pub fn stream_buffers(config: &str) -> Result<StreamBuffers, BadStreamBuffer<'_>> {
-    fn read<'a>(config: &'a str, key: &'static str) -> Result<Option<u32>, BadStreamBuffer<'a>> {
-        match config_value(config, key) {
-            None => Ok(None),
-            Some(value) => value
-                .parse::<u32>()
-                .map(Some)
-                .map_err(|_| BadStreamBuffer { key, value }),
-        }
-    }
-    let receive = read(config, SO_RCVBUF_KEY)?;
-    let send = read(config, SO_SNDBUF_KEY)?;
+    let receive = SO_RCVBUF.read(config)?;
+    let send = SO_SNDBUF.read(config)?;
     Ok(StreamBuffers { send, receive })
 }
+
+/// A numeric key of an endpoint's config: a row of the one table of them, read by the one reader
+/// of them ([`NumberKey::read`]), so a new key is a row here and not a reader of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NumberKey {
+    /// The key as written in the span.
+    pub key: &'static str,
+    /// The least value taken.
+    pub least: u32,
+    /// The most value taken.
+    pub most: u32,
+}
+
+impl NumberKey {
+    /// This key taking values up to `most` alone: a bound only the session knows, as the batch
+    /// a link may offer is (`crate::link_settings::LinkSettings::endpoint_batch_admitted`).
+    pub const fn up_to(self, most: u32) -> Self {
+        NumberKey {
+            key: self.key,
+            least: self.least,
+            most,
+        }
+    }
+
+    /// The first value `config` gives this key ([`config_value`]), `None` where it gives none:
+    /// a value that is no `u32` decimal, or one outside `least..=most`, is refused with the key
+    /// and the value. Out of line: one body for every row.
+    #[inline(never)]
+    pub fn read(self, config: &str) -> Result<Option<u32>, BadStreamBuffer<'_>> {
+        match config_value(config, self.key) {
+            None => Ok(None),
+            Some(value) => match value.parse::<u32>() {
+                Ok(number) if self.least <= number && number <= self.most => Ok(Some(number)),
+                _ => Err(BadStreamBuffer {
+                    key: self.key,
+                    value,
+                }),
+            },
+        }
+    }
+}
+
+/// [`SO_SNDBUF_KEY`]: any `u32`, as upstream's links parse it
+/// (`io/zenoh-links/zenoh-link-tcp/src/utils.rs` @ `if let Some(size) = config.get(TCP_SO_RCV_BUF) {`).
+pub const SO_SNDBUF: NumberKey = NumberKey {
+    key: SO_SNDBUF_KEY,
+    least: 0,
+    most: u32::MAX,
+};
+/// [`SO_RCVBUF_KEY`], as [`SO_SNDBUF`].
+pub const SO_RCVBUF: NumberKey = NumberKey {
+    key: SO_RCVBUF_KEY,
+    ..SO_SNDBUF
+};
 
 /// Whether every pair of a `key=value;...` span names one of `keys` with its `=`: what a reader of
 /// those keys alone leaves of the span, an empty pair being none. A pair with no `=`, which names
@@ -642,21 +687,12 @@ pub fn names_only(config: &str, keys: &[&str]) -> bool {
 /// use stays the smaller of the two offers.
 pub const BATCH_SIZE_KEY: &str = "batch_size";
 
-/// The batch `config`, an endpoint's config span ([`endpoint_config`]), states for its links
-/// ([`BATCH_SIZE_KEY`]): its first value, read as a stream's buffers are; `None` where it states
-/// none. A value that is no `u16`, and 0, which names no batch, are refused with the key.
-pub fn endpoint_batch(config: &str) -> Result<Option<u16>, BadStreamBuffer<'_>> {
-    match config_value(config, BATCH_SIZE_KEY) {
-        None => Ok(None),
-        Some(value) => match value.parse::<u16>() {
-            Ok(batch) if batch != 0 => Ok(Some(batch)),
-            _ => Err(BadStreamBuffer {
-                key: BATCH_SIZE_KEY,
-                value,
-            }),
-        },
-    }
-}
+/// [`BATCH_SIZE_KEY`]: a batch a link's InitSyn or InitAck can carry, 0 naming none.
+pub const BATCH_SIZE: NumberKey = NumberKey {
+    key: BATCH_SIZE_KEY,
+    least: 1,
+    most: u16::MAX as u32,
+};
 
 /// The first value a `key=value;...` span gives `key`, as upstream's `Parameters::get` reads it;
 /// `None` when no pair names it. The one reader of a key of a span, for this grammar's leaves and
@@ -744,12 +780,14 @@ mod tests {
     }
 
     /// An endpoint's batch is the first value its config states for the key; no key, another key
-    /// that holds its name, and a pair with no `=` state none; 0 and a value that is no `u16` are
-    /// refused with the key and the value. Turned red by a 0 let through (`batch != 0`), a value
-    /// read off another key, or a refusal that names another key.
+    /// that holds its name, and a pair with no `=` state none; 0, a value that is no `u16` and one
+    /// past the bound a row is lowered to are refused with the key and the value. Turned red by a
+    /// 0 let through (`self.least <= number`), a value past the row's most let through
+    /// (`number <= self.most`), a value read off another key, or a refusal that names another key.
     #[test]
     fn an_endpoints_batch_is_its_configs_first_value_of_the_key() {
-        use super::{endpoint_batch, BadStreamBuffer, BATCH_SIZE_KEY};
+        use super::{BadStreamBuffer, BATCH_SIZE, BATCH_SIZE_KEY};
+        let endpoint_batch = |config| BATCH_SIZE.read(config);
         for (config, read) in [
             ("", None),
             ("tout=5", None),
@@ -775,6 +813,13 @@ mod tests {
             };
             assert_eq!(endpoint_batch(config), Err(refused), "{config}");
         }
+        let lowered = BATCH_SIZE.up_to(2048);
+        assert_eq!(lowered.read("batch_size=2048"), Ok(Some(2048)));
+        let past = BadStreamBuffer {
+            key: BATCH_SIZE_KEY,
+            value: "2049",
+        };
+        assert_eq!(lowered.read("batch_size=2049"), Err(past));
     }
 
     /// A byte split gives the pieces `str::split` gives at the same ASCII byte, an empty piece for

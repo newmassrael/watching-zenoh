@@ -491,21 +491,37 @@ fn parts_view(view: EndpointView<'_>, link: NamedLink) -> Result<EndpointView<'_
 /// Whether this build reads a `#config` span of these keys on `link`: zenoh-pico's link timeout
 /// on a `tcp/` or a `udp/` link, which both presets open with whatever its value
 /// (`wz_session_core::locator_grammar::TOUT_KEY`), and with `stream-socket-buffers` a stream's
-/// two buffers on a `tcp/` or a `tls/` link, as upstream's links of those schemes alone read them.
+/// two buffers on a `tcp/` or a `tls/` link, as upstream's links of those schemes alone read them,
+/// and with `link-settings` the batch of the endpoint's links on a `tcp/` or a `udp/` link.
 fn reads_config(config: &str, link: NamedLink) -> bool {
-    #[cfg(not(feature = "link-settings"))]
-    use wz_session_core::locator_grammar::names_only;
-    use wz_session_core::locator_grammar::TOUT_KEY;
+    use wz_session_core::locator_grammar::{names_only, TOUT_KEY};
+    // Judged by the open before a link reads its text, and read by the link's statement
+    // (`LinkSettings::with_endpoint_batch`).
+    #[cfg(feature = "link-settings")]
+    use wz_session_core::locator_grammar::BATCH_SIZE_KEY;
     #[cfg(feature = "stream-socket-buffers")]
     use wz_session_core::locator_grammar::{SO_RCVBUF_KEY, SO_SNDBUF_KEY};
     match link {
-        #[cfg(feature = "stream-socket-buffers")]
-        NamedLink::Ip(LinkProto::Tcp) => {
-            names_only(config, &[TOUT_KEY, SO_SNDBUF_KEY, SO_RCVBUF_KEY])
-        }
-        #[cfg(not(feature = "stream-socket-buffers"))]
-        NamedLink::Ip(LinkProto::Tcp) => names_only(config, &[TOUT_KEY]),
-        NamedLink::Ip(LinkProto::Udp) => names_only(config, &[TOUT_KEY]),
+        NamedLink::Ip(LinkProto::Tcp) => names_only(
+            config,
+            &[
+                TOUT_KEY,
+                #[cfg(feature = "stream-socket-buffers")]
+                SO_SNDBUF_KEY,
+                #[cfg(feature = "stream-socket-buffers")]
+                SO_RCVBUF_KEY,
+                #[cfg(feature = "link-settings")]
+                BATCH_SIZE_KEY,
+            ],
+        ),
+        NamedLink::Ip(LinkProto::Udp) => names_only(
+            config,
+            &[
+                TOUT_KEY,
+                #[cfg(feature = "link-settings")]
+                BATCH_SIZE_KEY,
+            ],
+        ),
         #[cfg(feature = "stream-socket-buffers")]
         NamedLink::Ip(LinkProto::Tls) => names_only(config, &[SO_SNDBUF_KEY, SO_RCVBUF_KEY]),
         #[cfg(not(feature = "stream-socket-buffers"))]
@@ -517,17 +533,6 @@ fn reads_config(config: &str, link: NamedLink) -> bool {
         #[cfg(feature = "dtls")]
         NamedLink::Dtls => false,
     }
-}
-
-/// Whether every pair of a `key=value;...` span names one of `keys`, the keys the link reads,
-/// or the batch of the endpoint's links (`wz_session_core::locator_grammar::BATCH_SIZE_KEY`),
-/// which the open judged for the endpoint before any link reads its text and the link's
-/// statement reads (`LinkSettings::with_endpoint_batch`).
-#[cfg(feature = "link-settings")]
-fn names_only(config: &str, keys: &[&str]) -> bool {
-    use wz_session_core::locator_grammar::{pairs, BATCH_SIZE_KEY};
-    pairs(config)
-        .all(|pair| pair.is_ok_and(|(key, _)| key == BATCH_SIZE_KEY || keys.contains(&key)))
 }
 
 /// How the link an endpoint names reads its `?metadata` span beside the keys every link here reads.

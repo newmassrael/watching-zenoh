@@ -621,12 +621,15 @@ impl LinkSettings {
     }
 
     /// This statement with the batch the config of `endpoint`, the text a link is made by,
-    /// states (`crate::locator_grammar::endpoint_batch`) where the statement states none: the
+    /// states (`crate::locator_grammar::BATCH_SIZE`) where the statement states none: the
     /// endpoint's own batch is read here, with the rest of what the link reads of its endpoint,
     /// and a statement made for the endpoint through the door keeps its own.
     pub fn with_endpoint_batch(self, endpoint: &str) -> Self {
-        use crate::locator_grammar::{endpoint_batch, endpoint_config};
-        let written = || endpoint_batch(endpoint_config(endpoint)).ok().flatten();
+        use crate::locator_grammar::{endpoint_config, BATCH_SIZE};
+        let written = || {
+            let batch = BATCH_SIZE.read(endpoint_config(endpoint)).ok().flatten();
+            batch.and_then(|batch| u16::try_from(batch).ok())
+        };
         self.with_batch_size(self.batch_size().or_else(written))
     }
 
@@ -635,12 +638,9 @@ impl LinkSettings {
     /// The open judges each endpoint by it before anything is bound or dialled, so a link never
     /// offers a batch past the buffers it was lent and a value is never cut to fit.
     pub fn endpoint_batch_admitted(endpoint: &str, session: u16) -> bool {
-        use crate::locator_grammar::{endpoint_batch, endpoint_config};
-        match endpoint_batch(endpoint_config(endpoint)) {
-            Ok(Some(batch)) => batch <= session,
-            Ok(None) => true,
-            Err(_) => false,
-        }
+        use crate::locator_grammar::{endpoint_config, BATCH_SIZE};
+        let row = BATCH_SIZE.up_to(u32::from(session));
+        row.read(endpoint_config(endpoint)).is_ok()
     }
 
     /// The lease the link or the group advertises under an outer layer that advertises `outer`.
