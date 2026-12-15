@@ -343,7 +343,7 @@ pub struct DialConfig {
     /// ([`Self::with_runtime_limits`]).
     pub runtime_limits: RuntimeLimits,
     /// `tcp-keepalive` of the session that dials with this config: whether each stream socket a
-    /// dial opens is kept alive. The build's ([`TcpKeepalive::DEFAULT`]) unless the session states
+    /// dial opens is kept alive. The build's (`TcpKeepalive::default`) unless the session states
     /// its own ([`Self::with_tcp_keepalive`]).
     pub tcp_keepalive: TcpKeepalive,
 }
@@ -360,7 +360,7 @@ impl Default for DialConfig {
             #[cfg(feature = "transport-link-app")]
             app: None,
             runtime_limits: RuntimeLimits::BUILD,
-            tcp_keepalive: TcpKeepalive::DEFAULT,
+            tcp_keepalive: TcpKeepalive::default(),
         }
     }
 }

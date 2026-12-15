@@ -5862,7 +5862,7 @@ mod tests {
                 clock: TokioTime::new(),
                 tls: CapiTlsConfig::default(),
                 layer: LinkDefaults::default(),
-                keepalive: TcpKeepalive::DEFAULT,
+                keepalive: TcpKeepalive::default(),
                 app: NO_APP,
                 auth: None,
                 #[cfg(feature = "routing-namespace")]
@@ -6018,7 +6018,7 @@ mod tests {
                 #[cfg(feature = "node-scouting")]
                 layer: LinkDefaults::default(),
                 #[cfg(feature = "node-scouting")]
-                keepalive: TcpKeepalive::DEFAULT,
+                keepalive: TcpKeepalive::default(),
                 #[cfg(feature = "node-scouting")]
                 app: NO_APP,
                 auth: None,
@@ -6207,7 +6207,7 @@ mod tests {
                 #[cfg(feature = "node-scouting")]
                 layer: LinkDefaults::default(),
                 #[cfg(feature = "node-scouting")]
-                keepalive: TcpKeepalive::DEFAULT,
+                keepalive: TcpKeepalive::default(),
                 #[cfg(feature = "node-scouting")]
                 app: NO_APP,
                 auth: None,
@@ -6314,7 +6314,7 @@ mod tests {
                 #[cfg(feature = "node-scouting")]
                 layer: LinkDefaults::default(),
                 #[cfg(feature = "node-scouting")]
-                keepalive: TcpKeepalive::DEFAULT,
+                keepalive: TcpKeepalive::default(),
                 #[cfg(feature = "node-scouting")]
                 app: NO_APP,
                 auth: None,
@@ -6399,7 +6399,7 @@ mod tests {
         let links = SessionLinks {
             tls: SessionTls::default(),
             layer: layer.clone(),
-            keepalive: TcpKeepalive::DEFAULT,
+            keepalive: TcpKeepalive::default(),
         };
         assert_eq!(
             links.dial_config(TCP).expect("a dial config").link_defaults,
