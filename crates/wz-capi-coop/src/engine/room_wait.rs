@@ -1035,7 +1035,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(any(wz_held_waits, wz_behind_waiters)))]
         let _ = waited;
-        sleep_us(wz_runtime_coop::session_drive::LOOK_US);
+        // The tick is the session's clock, which a link that paces its fragments comes due on.
+        sleep_idle(wz_runtime_coop::session_drive::LOOK_US);
     }
 }
 

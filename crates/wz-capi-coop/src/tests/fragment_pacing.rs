@@ -106,6 +106,8 @@ mod on_the_wire {
         sim.steps_until(&engine, 10, "the link to come up", || {
             engine.faces_up() == 1
         });
+        // A send that finds the paced ring full waits for its due on the world's clock.
+        sim.spend_idle_waits();
         sim.time_datagrams();
         engine
             .publish_on_wire_all(

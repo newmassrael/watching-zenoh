@@ -8967,9 +8967,10 @@ fn sleep_us(us: u64) {
     os::sleep_ms(us.div_ceil(1_000));
 }
 
-/// [`sleep_us`] for a read's wait made with nothing of its session held (`direct`): in a simulated
-/// world whose idle waits spend its clock, a wait of that world, which the system's sleep moves
-/// not at all, so a read that sleeps between two looks would look again for good.
+/// [`sleep_us`] for a wait made with nothing of its session held, a read's (`direct`) or a send's
+/// look for room (`room_wait`): in a simulated world whose idle waits spend its clock, a wait of
+/// that world, which the system's sleep moves not at all, so a waiter that sleeps between two
+/// looks would look again for good.
 fn sleep_idle(us: u64) {
     #[cfg(all(test, feature = "std"))]
     if crate::tests::sleeps_in_the_world(us) {
