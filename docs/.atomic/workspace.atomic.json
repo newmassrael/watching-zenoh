@@ -12709,6 +12709,21 @@
       "carry_forward_bullets": [
         "L3-1 (one declare/undeclare body in the session tables) follows on this ruler; job ceilings over on main (api codec +1,539 and four doors jobs) are main's, not this move's."
       ]
+    },
+    "Round 5973": {
+      "decision_summary": "A profile file says which build it was written for in a table of its own, so a build refuses a profile written for another build by name instead of reading lines it was not meant for.",
+      "changes_bullets": [
+        "The session profiles file reader takes a [profile.when-built] table and refuses a mismatch by name; docs name the table and its keys."
+      ],
+      "verification_bullets": [
+        "Ten tests red before and green after; size verdict at 6c13dcd107: nostd, pdef, api and ship flash +0, RAM +0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The package's profile writes the table; the per-link batch lane (link-batch-1215) follows."
+      ]
     }
   },
   "inventory_entries": {
