@@ -44,7 +44,6 @@ use alloc::vec::Vec;
 use core::num::NonZeroUsize;
 
 use crate::credential_identity::{zid_from_wire, CREDENTIAL_ZID_BYTES};
-use crate::locator_grammar::EndpointBatchRefused;
 use crate::policy::{CrossingLinks, SnResolution, SubscriberOverload};
 use crate::policy_binding::PolicyValue;
 
@@ -621,6 +620,29 @@ impl LinkSettings {
         self.batch_size().unwrap_or(outer)
     }
 
+    /// This statement with the batch the config of `endpoint`, the text a link is made by,
+    /// states (`crate::locator_grammar::endpoint_batch`) where the statement states none: the
+    /// endpoint's own batch is read here, with the rest of what the link reads of its endpoint,
+    /// and a statement made for the endpoint through the door keeps its own.
+    pub fn with_endpoint_batch(self, endpoint: &str) -> Self {
+        use crate::locator_grammar::{endpoint_batch, endpoint_config};
+        let written = || endpoint_batch(endpoint_config(endpoint)).ok().flatten();
+        self.with_batch_size(self.batch_size().or_else(written))
+    }
+
+    /// Whether the batch the config of `endpoint` states, where it states one, is one a link of
+    /// a session whose links are lent `session` bytes may offer: a number from 1 to `session`.
+    /// The open judges each endpoint by it before anything is bound or dialled, so a link never
+    /// offers a batch past the buffers it was lent and a value is never cut to fit.
+    pub fn endpoint_batch_admitted(endpoint: &str, session: u16) -> bool {
+        use crate::locator_grammar::{endpoint_batch, endpoint_config};
+        match endpoint_batch(endpoint_config(endpoint)) {
+            Ok(Some(batch)) => batch <= session,
+            Ok(None) => true,
+            Err(_) => false,
+        }
+    }
+
     /// The lease the link or the group advertises under an outer layer that advertises `outer`.
     pub fn lease(&self, outer: u64) -> u64 {
         self.lease_ms().unwrap_or(outer)
@@ -926,34 +948,6 @@ impl LinkStatements {
             .map_err(|_| LinkSettingsRefused::NoRoom)?;
         self.links.push((named, settings));
         Ok(())
-    }
-
-    /// State `batch`, the batch the config of the endpoint `locator` states
-    /// (`crate::locator_grammar::endpoint_batch`), as that endpoint's own, beside every other
-    /// member the statement made for the endpoint states: an endpoint has one batch, so a statement
-    /// made for it that states another is refused, and one that states the same is kept. A refusal
-    /// leaves the statements as they were.
-    pub fn state_endpoint_batch(
-        &mut self,
-        locator: &str,
-        batch: u16,
-    ) -> Result<(), EndpointBatchRefused> {
-        let held = self
-            .links
-            .iter()
-            .find(|(stated, _)| stated == locator)
-            .map(|(_, settings)| *settings)
-            .unwrap_or_default();
-        if let Some(statement) = held.batch_size().filter(|statement| *statement != batch) {
-            return Err(EndpointBatchRefused::Disagrees {
-                stated: batch,
-                statement,
-            });
-        }
-        // The statement held was judged when it was made and a batch read off a config is at least
-        // 1, so the heap is the one refusal left.
-        self.state(locator, held.with_batch_size(Some(batch)))
-            .map_err(|_| EndpointBatchRefused::NoRoom)
     }
 
     /// State `settings` for every link to the node whose zid is `zid` (its bytes on the wire), in
@@ -1308,40 +1302,51 @@ mod tests {
         }
     }
 
-    /// The batch an endpoint's config states joins the members the statement made for the
-    /// endpoint states, or makes one where none is made; a statement that states another batch
-    /// refuses it and is left as it was, and one that states the same keeps it. Turned red by a
-    /// batch that replaces the statement whole, or one stated over another batch.
+    /// A link reads the batch its endpoint's config states where the statement made for the
+    /// endpoint states none, and the statement's own where it does; an endpoint that states none,
+    /// or one the open refused, leaves the statement as it is. Turned red by an endpoint's batch
+    /// read over the statement's, or one not read at all.
     #[test]
-    fn an_endpoints_batch_joins_its_statement_and_never_overrides_another() {
-        let mut statements = LinkStatements::new();
-        assert_eq!(statements.state_endpoint_batch(LISTEN, 1024), Ok(()));
+    fn a_link_reads_its_endpoints_batch_where_its_statement_states_none() {
+        let none = LinkSettings::default();
         assert_eq!(
-            statements.of(Some(LISTEN)),
-            LinkSettings::default().with_batch_size(Some(1024))
+            none.with_endpoint_batch("tcp/192.0.2.7:7447#batch_size=1024"),
+            none.with_batch_size(Some(1024))
         );
-        let lease = LinkSettings::default().with_lease_ms(Some(4_500));
-        assert_eq!(statements.state(DIAL, lease), Ok(()));
-        assert_eq!(statements.state_endpoint_batch(DIAL, 512), Ok(()));
+        let stated = none.with_batch_size(Some(512));
         assert_eq!(
-            statements.of(Some(DIAL)),
-            lease.with_batch_size(Some(512)),
-            "the lease stated before stays"
+            stated.with_endpoint_batch("tcp/192.0.2.7:7447#batch_size=1024"),
+            stated
         );
-        assert_eq!(
-            statements.state_endpoint_batch(DIAL, 512),
-            Ok(()),
-            "the same"
-        );
-        assert_eq!(
-            statements.state_endpoint_batch(DIAL, 1024),
-            Err(EndpointBatchRefused::Disagrees {
-                stated: 1024,
-                statement: 512,
-            })
-        );
-        assert_eq!(statements.of(Some(DIAL)), lease.with_batch_size(Some(512)));
-        assert_eq!(statements.iter().count(), 2);
+        for endpoint in [
+            DIAL,
+            "tcp/192.0.2.7:7447#tout=5",
+            "tcp/192.0.2.7:7447#batch_size=0",
+        ] {
+            assert_eq!(none.with_endpoint_batch(endpoint), none, "{endpoint}");
+        }
+    }
+
+    /// The open admits an endpoint whose config states a batch from 1 to the session's, or none,
+    /// and refuses one past the session's, 0, and one that is no number. Turned red by a bound that
+    /// lets the session's batch plus one through, or a value that is no number read as none.
+    #[test]
+    fn the_open_admits_an_endpoints_batch_up_to_the_sessions() {
+        for (endpoint, admitted) in [
+            (DIAL, true),
+            ("tcp/192.0.2.7:7447#tout=5", true),
+            ("tcp/192.0.2.7:7447#batch_size=1", true),
+            ("tcp/192.0.2.7:7447#batch_size=2048", true),
+            ("tcp/192.0.2.7:7447#batch_size=2049", false),
+            ("tcp/192.0.2.7:7447#batch_size=0", false),
+            ("tcp/192.0.2.7:7447#batch_size=2k", false),
+        ] {
+            assert_eq!(
+                LinkSettings::endpoint_batch_admitted(endpoint, BATCH),
+                admitted,
+                "{endpoint}"
+            );
+        }
     }
 
     /// A statement replaces the one for its endpoint whole, and a refused one leaves the earlier

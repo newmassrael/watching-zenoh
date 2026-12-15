@@ -493,14 +493,9 @@ fn parts_view(view: EndpointView<'_>, link: NamedLink) -> Result<EndpointView<'_
 /// (`wz_session_core::locator_grammar::TOUT_KEY`), and with `stream-socket-buffers` a stream's
 /// two buffers on a `tcp/` or a `tls/` link, as upstream's links of those schemes alone read them.
 fn reads_config(config: &str, link: NamedLink) -> bool {
-    use wz_session_core::locator_grammar::TOUT_KEY;
+    use wz_session_core::locator_grammar::{names_only, TOUT_KEY};
     #[cfg(feature = "stream-socket-buffers")]
     use wz_session_core::locator_grammar::{SO_RCVBUF_KEY, SO_SNDBUF_KEY};
-    // A config of the session's keys alone is taken on every link, whose own reading is left none.
-    #[cfg(feature = "link-settings")]
-    if !config.is_empty() && names_only(config, &[]) {
-        return true;
-    }
     match link {
         #[cfg(feature = "stream-socket-buffers")]
         NamedLink::Ip(LinkProto::Tcp) => {
@@ -520,21 +515,6 @@ fn reads_config(config: &str, link: NamedLink) -> bool {
         #[cfg(feature = "dtls")]
         NamedLink::Dtls => false,
     }
-}
-
-/// Whether every pair of a `key=value;...` span names one of `keys`, the keys the link reads, or a
-/// key the session reads of every endpoint whatever its link: with `link-settings` the batch of
-/// the endpoint's links (`wz_session_core::locator_grammar::BATCH_SIZE_KEY`), which the open
-/// judged and stated for the endpoint before any link reads its text. A pair with no `=` names
-/// none.
-fn names_only(config: &str, keys: &[&str]) -> bool {
-    wz_session_core::locator_grammar::pairs(config)
-        .all(|pair| pair.is_ok_and(|(key, _)| keys.contains(&key) || session_reads(key)))
-}
-
-/// Whether `key` is one the session reads of an endpoint's config itself, on every link.
-fn session_reads(key: &str) -> bool {
-    cfg!(feature = "link-settings") && key == wz_session_core::locator_grammar::BATCH_SIZE_KEY
 }
 
 /// How the link an endpoint names reads its `?metadata` span beside the keys every link here reads.
@@ -1582,11 +1562,10 @@ mod tests {
         }
     }
 
-    /// The batch of an endpoint's links (`BATCH_SIZE_KEY`), which the open states for the endpoint
-    /// before a link reads its text, is taken beside the keys of the link and alone on a link
-    /// that reads none; a pair the link does not read beside it, the key with no `=`, and an
-    /// empty config on a link that reads none are refused as before. Turned red by a reader that
-    /// refuses the key, or takes any other key because the batch is there.
+    /// The batch of an endpoint's links (`BATCH_SIZE_KEY`), which the open judged before a link
+    /// reads its text, is taken beside the keys of a `tcp/` or a `udp/` link and alone; a pair the
+    /// link does not read beside it, and the key with no `=`, are refused as before. Turned red by
+    /// a reader that refuses the key, or takes another key because the batch is there.
     #[cfg(feature = "link-settings")]
     #[test]
     fn an_ip_text_takes_the_batch_of_its_endpoints_links() {
@@ -1612,8 +1591,6 @@ mod tests {
         ] {
             std::assert_eq!(parse_locator(text), Err(DialRefused::Unsupported), "{text}");
         }
-        #[cfg(feature = "ws")]
-        std::assert!(parse_locator("ws/127.0.0.1:7447#batch_size=2048").is_ok());
     }
 
     /// zenoh-pico's link timeout on a `tcp/` or a `udp/` endpoint is taken whatever its value,

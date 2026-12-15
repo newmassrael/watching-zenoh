@@ -757,10 +757,9 @@ mod cooperative {
     }
 
     /// `z_open` refuses a batch an endpoint's config part states that it cannot honour, before
-    /// anything is dialled: one past the session's batch, 0, a value that is no number, the key
-    /// twice, and one other than the batch the door's statement for the same endpoint states. The
-    /// endpoint the config dials sees no connection. Turned red by a value cut to the bound, a
-    /// refusal that lets the open dial, or a statement the key overrides.
+    /// anything is dialled, as it refuses any value of an endpoint its reader refuses: one past the
+    /// session's batch, 0, and a value that is no `u16`. The endpoint the config dials sees no
+    /// connection. Turned red by a value cut to the bound, or a refusal that lets the open dial.
     #[test]
     #[cfg(feature = "link-tcp")]
     fn an_endpoint_batch_the_open_cannot_honour_dials_nothing() {
@@ -769,41 +768,50 @@ mod cooperative {
         let peer = TcpListener::bind("127.0.0.1:0").expect("a listener");
         peer.set_nonblocking(true).unwrap();
         let port = peer.local_addr().unwrap().port();
-        let written = |tail: &str| CString::new(format!("tcp/127.0.0.1:{port}{tail}")).unwrap();
         for tail in [
             format!("#batch_size={past}"),
             "#batch_size=70000".to_owned(),
             "#batch_size=0".to_owned(),
             "#batch_size=2k".to_owned(),
-            "#batch_size=512;batch_size=512".to_owned(),
         ] {
-            let dial = written(&tail);
+            let dial = CString::new(format!("tcp/127.0.0.1:{port}{tail}")).unwrap();
             // SAFETY: a config of one NUL-terminated endpoint.
             let answer = unsafe { open_answer(config_of(&[(Z_CONFIG_CONNECT_KEY, &dial)])) };
             assert_eq!(
                 answer,
-                wz_capi_pico::result::Z_ERR_CONFIG_INVALID_VALUE,
+                wz_capi_pico::result::Z_ERR_TRANSPORT_OPEN_FAILED,
                 "{tail}"
             );
+            assert!(
+                matches!(peer.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+                "a refused open dials nothing: {tail}"
+            );
         }
-        let dial = written("#batch_size=1024");
+    }
+
+    /// A statement made through the door for an endpoint whose config part states a batch is the
+    /// one its link offers: the door's 512 over the config's 1024. Turned red by the config's
+    /// batch read over the statement's.
+    #[test]
+    #[cfg(feature = "link-tcp")]
+    fn a_door_statement_keeps_its_batch_over_the_endpoints_config_part() {
+        let _program = crate::programs::admit();
         let stated = zext_link_settings_t {
             batch_size: 512,
             ..session_statement()
         };
-        unsafe {
-            let mut cfg = config_of(&[(Z_CONFIG_CONNECT_KEY, &dial)]);
-            assert_eq!(state_whole(&mut cfg, &dial, &stated), Z_OK);
-            assert_eq!(
-                open_answer(cfg),
-                wz_capi_pico::result::Z_ERR_CONFIG_INVALID_VALUE,
-                "the statement's batch disagrees"
-            );
-        }
-        assert!(
-            matches!(peer.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
-            "a refused open dials nothing"
+        let (up, _, _) = exchange_tailed(
+            (
+                "#batch_size=1024",
+                |cfg: &mut z_owned_config_t, endpoint: &CStr| {
+                    // SAFETY: a live config, its endpoint and a whole statement.
+                    assert_eq!(unsafe { state_whole(cfg, endpoint, &stated) }, Z_OK);
+                },
+            ),
+            ("", |_: &mut z_owned_config_t, _: &CStr| {}),
+            Duration::ZERO,
         );
+        assert_eq!(batch_size(&up.init), 512);
     }
 
     /// A link whose endpoint states more keep-alives in a lease sends them more often on an idle

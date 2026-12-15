@@ -72,9 +72,9 @@ const STREAM: &[&str] = &["tcp", "tls"];
 const BOUND: &[&str] = &["udp", "tcp", "tls", "quic", "quic-datagram"];
 /// The schemes of a link sealed by TLS.
 const SECURE: &[&str] = &["tls", "quic", "quic-datagram"];
-/// The schemes whose links the engine opens with the batch their endpoint states: those its locator
-/// reader takes the key on beside the keys of the link.
-const BATCHED: &[&str] = &["udp", "tcp", "tls", "ws"];
+/// The schemes whose links the engine opens with the batch their endpoint states, as the pico ABI
+/// reads the key on them.
+const BATCHED: &[&str] = &["udp", "tcp"];
 
 /// The keys of an IP endpoint's `#` config upstream acts on, what each asks for and the schemes
 /// whose links read it. The TLS keys are those of `io/zenoh-link-commons/src/tls.rs` @
@@ -281,28 +281,31 @@ mod tests {
     }
 
     /// An endpoint's batch is handed to the engine beside the stream's buffers, in the order
-    /// written, on every scheme the engine opens with it; it refuses the open by its name in a
-    /// build that states no link apart from the session, and is no key of a `quic/` link. Turned
-    /// red by a batch cut from the text the engine reads, or one let through a build that drops it.
+    /// written, on a `tcp/` and a `udp/` endpoint; it refuses the open by its name in a build that
+    /// states no link apart from the session, and is no key of a `tls/`, `ws/` or `quic/` link.
+    /// Turned red by a batch cut from the text the engine reads, or one let through a build that
+    /// drops it.
     #[test]
     fn an_endpoints_batch_is_handed_where_the_engine_states_it_and_named_where_not() {
         assert_eq!(
             engine_text("tcp/127.0.0.1:7447#so_rcvbuf=1;retry_period_init_ms=250;batch_size=1024"),
             "tcp/127.0.0.1:7447#so_rcvbuf=1;batch_size=1024"
         );
+        let named = (!cfg!(feature = "link-settings")).then_some("batch_size");
         for endpoint in [
+            "tcp/127.0.0.1:7447#batch_size=1024",
             "udp/127.0.0.1:7447#batch_size=1024",
-            "tls/127.0.0.1:7447#batch_size=1024",
-            "ws/127.0.0.1:7447#batch_size=1024",
         ] {
             assert_eq!(engine_text(endpoint), endpoint);
-            let named = (!cfg!(feature = "link-settings")).then_some("batch_size");
             assert_eq!(uncarried_key(endpoint), named, "{endpoint}");
         }
-        assert_eq!(
-            engine_text("quic/127.0.0.1:7447#batch_size=1024"),
-            "quic/127.0.0.1:7447",
-            "no key of a quic link"
-        );
+        for (endpoint, locator) in [
+            ("tls/127.0.0.1:7447#batch_size=1024", "tls/127.0.0.1:7447"),
+            ("ws/127.0.0.1:7447#batch_size=1024", "ws/127.0.0.1:7447"),
+            ("quic/127.0.0.1:7447#batch_size=1024", "quic/127.0.0.1:7447"),
+        ] {
+            assert_eq!(engine_text(endpoint), locator, "no key of its link");
+            assert_eq!(uncarried_key(endpoint), None, "{endpoint}");
+        }
     }
 }

@@ -6123,13 +6123,6 @@ pub(crate) fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
         }
         #[cfg(feature = "link-settings")]
         OpenError::PathTasks(_) => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
-        // An endpoint's batch past the session's, or no number: a value of the config, named with
-        // its endpoint, its key and its bound where the build can say it.
-        #[cfg(feature = "link-settings")]
-        OpenError::EndpointBatch(refused) => {
-            wz_session_core::diag_warn!("z_open: {refused}");
-            crate::result::Z_ERR_CONFIG_INVALID_VALUE
-        }
         // A table of peers that gives a node a slot of the session's own links, which the door
         // could not judge before the open knew its ports and groups.
         #[cfg(feature = "peer-slots")]
@@ -6394,27 +6387,6 @@ mod coop_open_refusal_tests {
         };
         assert_eq!(
             coop_open_refusal(&OpenError::ClockRefused(refused)),
-            Z_ERR_CONFIG_INVALID_VALUE
-        );
-    }
-
-    /// An open that refused the batch an endpoint's config states answers pico's code for a
-    /// setting it cannot honour. Turned red by the refusal answered as a failed transport.
-    #[cfg(feature = "link-settings")]
-    #[test]
-    fn an_open_that_refused_an_endpoints_batch_answers_an_invalid_setting() {
-        use wz_capi_coop::open_source::EndpointBatchRefusal;
-        use wz_capi_coop::EndpointAt;
-        use wz_session_core::locator_grammar::EndpointBatchRefused;
-        let refused = EndpointBatchRefusal {
-            at: EndpointAt::Dial(0),
-            why: EndpointBatchRefused::PastSession {
-                stated: 4096,
-                session: 2048,
-            },
-        };
-        assert_eq!(
-            coop_open_refusal(&OpenError::EndpointBatch(refused)),
             Z_ERR_CONFIG_INVALID_VALUE
         );
     }

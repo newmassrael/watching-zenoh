@@ -1586,9 +1586,6 @@ fn open_error(error: OpenError, scope: OpenScope) -> zenoh_result::Error {
         // The clock's own reason names the variable and the value it was told, as the tokio
         // engine's open says it.
         (OpenError::ClockRefused(refused), _, _) => zerror!("{refused}").into(),
-        // The refusal names the endpoint, the key, the value and the bound, which a dump of the
-        // enum would leave to be decoded.
-        (OpenError::EndpointBatch(refused), _, _) => zerror!("{refused}").into(),
         (error, _, _) => zerror!("the session could not be opened: {:?}", error).into(),
     }
 }
@@ -3122,33 +3119,6 @@ mod tests {
         );
         let found_none = open_error(unreachable(Refusal::NoNodeFound), scope(None)).to_string();
         assert!(found_none.starts_with("timeout"), "{found_none}");
-    }
-
-    /// An endpoint's batch the open refused is told in the sentence of its refusal, which names
-    /// the endpoint, the key, the value and the bound. Turned red by the refusal left to the arm
-    /// of every other refusal, which dumps the enum without the key.
-    #[test]
-    fn a_refused_endpoint_batch_is_told_with_its_key_value_and_bound() {
-        use super::{open_error, OpenScope};
-        use wz_capi_coop::open_source::EndpointBatchRefusal;
-        use wz_session_core::locator_grammar::EndpointBatchRefused;
-        use wz_session_core::transport_refusal::EndpointAt;
-        let refused = super::OpenError::EndpointBatch(EndpointBatchRefusal {
-            at: EndpointAt::Dial(0),
-            why: EndpointBatchRefused::PastSession {
-                stated: 70_000,
-                session: 2048,
-            },
-        });
-        let scope = OpenScope {
-            dialled: None,
-            listen: Vec::new(),
-            listen_deadline: false,
-        };
-        let told = open_error(refused, scope).to_string();
-        for word in ["endpoint 0 to dial", "`batch_size`", "70000", "2048"] {
-            assert!(told.contains(word), "{word} in {told}");
-        }
     }
 
     /// A port named 0 is reported by the port the stack chose, where a peer then dials the
