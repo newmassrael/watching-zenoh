@@ -3307,6 +3307,188 @@ mod batch_walk_tests {
         assert!(ran > 0, "no mode of the policy is in this build's domain");
     }
 
+    /// Every mode of `reliable-gap-reconnect`. The policy reopens a unicast link; a group has no
+    /// link to reopen, so a member's walk reads none of them.
+    const EVERY_GAP_MODE: [crate::policy::ReliableGapReconnect; 4] = [
+        crate::policy::ReliableGapReconnect::Off,
+        crate::policy::ReliableGapReconnect::UntilDeclarationsSynced,
+        crate::policy::ReliableGapReconnect::UntilDeclarationsSyncedWhenBegun,
+        crate::policy::ReliableGapReconnect::Always,
+    ];
+
+    /// A frame whose reliable channel jumped forward, before anything ended the member's
+    /// declarations, is handed on and its member kept under every mode of
+    /// `reliable-gap-reconnect`: the gate skips to the frame's number and the member's later
+    /// frames are handed on as they come. Turned red by a walk that lets the member go for the
+    /// jump, or that refuses the frames after it until a JOIN.
+    #[test]
+    fn a_reliable_jump_keeps_the_member_and_hands_on_its_later_frames() {
+        fn feed(
+            d: &mut MulticastDispatcher<4>,
+            local: &MulticastParams,
+            unit: &[u8],
+            now_ms: u64,
+        ) -> Heard {
+            let mut heard = Heard::default();
+            let next = dispatch_multicast_inbound(
+                d,
+                local,
+                unit,
+                PEER,
+                now_ms,
+                &mut |event| heard.of(event),
+                &(),
+            );
+            assert_eq!(next, MulticastRxNext::Done);
+            heard
+        }
+        let one_poll = Heard {
+            polls: 1,
+            ..Heard::default()
+        };
+        let mut ran = 0usize;
+        for mode in EVERY_GAP_MODE {
+            let mut local = params(&[0x11; 4]);
+            // A build that holds the policy at one value tests that value alone.
+            if local.policy.select_reliable_gap_reconnect(mode).is_err() {
+                continue;
+            }
+            ran += 1;
+            let mut d = running::<4>();
+            let mut unit = peer_join(&[0x22; 4]);
+            unit.extend_from_slice(&frame_at(0, true));
+            assert_eq!(
+                feed(&mut d, &local, &unit, 1),
+                Heard {
+                    polls: 1,
+                    arrived: 1,
+                    ..Heard::default()
+                },
+                "{mode:?}: CONTROL"
+            );
+            for (sn, now_ms) in [(5u8, 2u64), (6, 3), (7, 4)] {
+                assert_eq!(
+                    feed(&mut d, &local, &frame_at(sn, true), now_ms),
+                    one_poll,
+                    "{mode:?}: the reliable frame at {sn}"
+                );
+            }
+            assert!(d.peer_index_by_src(PEER).is_some(), "{mode:?}: kept");
+            assert_eq!(d.active_peers(), 1, "{mode:?}");
+        }
+        assert!(ran > 0, "no mode of the policy is in this build's domain");
+    }
+
+    /// The walks that reassemble keep a member whose reliable channel jumped, whether the jump is
+    /// a `Frame` or a `Fragment`, under every mode of `reliable-gap-reconnect`, and hand on the
+    /// member's next frame: the walk of a whole datagram and the walk of one its transport keeps
+    /// (the one a cooperative engine's group reads). Turned red by a walk of either form that lets
+    /// the member go for the jump.
+    #[test]
+    #[cfg(all(feature = "reassembly", feature = "transport-fragmentation"))]
+    fn a_reliable_jump_keeps_the_member_on_the_walks_that_reassemble() {
+        use crate::reassembly_dispatch::{ReassemblyConfig, ReassemblyDispatcher};
+
+        /// A chain start or continuation with no markers: `R` and `M` set, two bytes.
+        fn fragment_at(sn: u8) -> Vec<u8> {
+            alloc::vec![
+                wire_const::T_MID_FRAGMENT
+                    | wz_codecs::wire_const::FLAG_T_FRAGMENT_R
+                    | wz_codecs::wire_const::FLAG_T_FRAGMENT_M,
+                sn,
+                0xAB,
+                0xCD,
+            ]
+        }
+
+        /// The member's beacon announcing no patch level, so a fragment without markers starts
+        /// its chain.
+        fn silent_join() -> Vec<u8> {
+            let p = params(&[0x22; 4]);
+            let beacon = encode_join(
+                &p,
+                &MulticastTxConduits::new(sn::mask_from_res(p.seq_num_res)),
+            );
+            crate::multicast_join::join_without_chain(&beacon)
+        }
+
+        fn feed(
+            kept: bool,
+            d: &mut MulticastDispatcher<4>,
+            r: &mut ReassemblyDispatcher<4, 4096>,
+            local: &MulticastParams,
+            unit: &[u8],
+            now_ms: u64,
+        ) -> Heard {
+            let mut heard = Heard::default();
+            let datagram = GroupDatagram {
+                bytes: unit,
+                src: PEER,
+                now_ms,
+            };
+            if kept {
+                let mut sink = |event: IterationEvent<'_, '_>| heard.of(event);
+                let stopped = dispatch_multicast_inbound_kept(
+                    &mut TableRef::of(d),
+                    r,
+                    local,
+                    datagram,
+                    GroupWalk {
+                        resume: None,
+                        may_stop: false,
+                    },
+                    &mut sink,
+                    &(),
+                );
+                assert_eq!(stopped, None);
+            } else {
+                dispatch_multicast_inbound_reassembling(
+                    d,
+                    r,
+                    local,
+                    datagram,
+                    &mut |event| heard.of(event),
+                    &(),
+                );
+            }
+            heard
+        }
+
+        let mut ran = 0usize;
+        for kept in [false, true] {
+            for mode in EVERY_GAP_MODE {
+                let mut local = params(&[0x11; 4]);
+                if local.policy.select_reliable_gap_reconnect(mode).is_err() {
+                    continue;
+                }
+                ran += 1;
+                for jump in [frame_at(5, true), fragment_at(5)] {
+                    let mut d = running::<4>();
+                    let mut r: ReassemblyDispatcher<4, 4096> =
+                        ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000));
+                    let joined = feed(kept, &mut d, &mut r, &local, &silent_join(), 0);
+                    assert_eq!(joined.arrived, 1, "{kept} {mode:?}");
+                    feed(kept, &mut d, &mut r, &local, &fragment_at(0), 1);
+                    assert_eq!(r.active_chains(), 1, "{kept} {mode:?}: CONTROL: open");
+                    let heard = feed(kept, &mut d, &mut r, &local, &jump, 2);
+                    assert!(heard.lost.is_empty(), "{kept} {mode:?} {jump:02x?}");
+                    assert!(
+                        d.peer_index_by_src(PEER).is_some(),
+                        "{kept} {mode:?} {jump:02x?}: kept"
+                    );
+                    let next = feed(kept, &mut d, &mut r, &local, &frame_at(6, true), 3);
+                    assert!(next.lost.is_empty(), "{kept} {mode:?} {jump:02x?}");
+                    assert_eq!(
+                        next.polls, 1,
+                        "{kept} {mode:?} {jump:02x?}: the next frame is handed on"
+                    );
+                    assert!(d.peer_index_by_src(PEER).is_some(), "{kept} {mode:?}");
+                }
+            }
+        }
+        assert!(ran > 0, "no mode of the policy is in this build's domain");
+    }
+
     /// One fragment of the member's reliable channel at `sn`, with no markers.
     #[cfg(all(feature = "reassembly", feature = "codec-push"))]
     fn fragment(sn: u8, more: bool, payload: &[u8]) -> Vec<u8> {
