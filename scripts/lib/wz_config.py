@@ -11591,13 +11591,19 @@ def cmd_selftest() -> int:
            bool(refused) and all("digest" not in v for v in refused))
     carried_pols = [pol for pol in decl["policies"] if "capability" in pol]
     vector_cases = {v["case"]: v for v in vectors}
-    expect("a carried policy's other value is a build with its capability, and the same value "
-           "without it a refused vector",
+    # The first value of a carried policy runs none of its capability's code, so a build without
+    # the capability takes it, whatever the default: only a value that runs the code is refused
+    # without the capability, and a default that runs it is read with it all the same.
+    expect("a carried policy's value other than its default, and one that runs its capability's "
+           "code, is a build with its capability, and a value that runs the code a refused vector "
+           "without it",
            all("digest" in vector_cases[f"{pol['id']} {value} with {pol['capability']}"]
                and vector_cases[f"{pol['id']} {value} with {pol['capability']}"]["features"]
                == [pol["capability"]]
-               and vector_cases[f"{pol['id']} {value} without {pol['capability']}"].get("refused")
-               for pol in carried_pols for value in policy_values(pol) if value != pol["default"]))
+               and (value == policy_values(pol)[0]
+                    or vector_cases[f"{pol['id']} {value} without {pol['capability']}"].get("refused"))
+               for pol in carried_pols for value in policy_values(pol)
+               if value != pol["default"] or value != policy_values(pol)[0]))
     expect("no stated vector turns a carried policy on without its capability",
            not any(v["env"].get(pol["kconfig"], built_default(pol, False)) != policy_values(pol)[0]
                    and pol["capability"] not in v["features"]
