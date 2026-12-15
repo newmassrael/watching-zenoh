@@ -1064,6 +1064,10 @@ pub(crate) enum RecordView<'a, 'f> {
     /// A Request: its view, its extension chains as the bytes they occupy, and the extensions its
     /// dispatch reads, picked out as they were decoded.
     Request(&'a crate::network_message::RequestRead<'f>),
+    /// A Request whose body is a Put or a Del, lent to the subscribers as the Push of that body
+    /// (`InPlaceRecord::lend_publication`): no walk lends one.
+    #[cfg(wz_request_publication)]
+    Publication(&'a crate::network_message::RequestRead<'f>),
     #[cfg(all(feature = "codec-response", feature = "rx-response"))]
     /// A Response: its view, and the extensions its delivery reads, picked out as they were
     /// decoded.
@@ -1327,17 +1331,23 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     }
 
     /// The Push as the reader read it: its view, and the extensions its delivery reads, picked out
-    /// of its chains as the reader decoded them, so the delivery walks no chain again. `None`
-    /// when the record is of another kind, and always in a build that reads no Push off the wire.
+    /// of its chains as the reader decoded them, so the delivery walks no chain again; or the
+    /// publication of the Request this record lends as the Push of its body
+    /// (`Self::lend_publication`), borrowed as its reader read it. `None` when the record is of
+    /// another kind, and always in a build that reads no Push off the wire.
     // Read by the delivery of a lent Push (`pubsub`'s `in_place`).
     #[cfg(all(
         feature = "storage-profile",
         any(feature = "pubsub-put", feature = "pubsub-delete")
     ))]
-    pub(crate) fn push_read(&self) -> Option<&'a crate::network_message::PushRead<'f>> {
+    pub(crate) fn push_read(&self) -> Option<crate::network_message::Publication<'a, 'f>> {
         match self.record {
             #[cfg(feature = "rx-push")]
-            RecordView::Push(push) => Some(push),
+            RecordView::Push(push) => Some(crate::network_message::Publication::Push(push)),
+            #[cfg(wz_request_publication)]
+            RecordView::Publication(request) => {
+                Some(crate::network_message::Publication::Request(request))
+            }
             #[allow(unreachable_patterns)]
             _ => None,
         }
@@ -1372,34 +1382,27 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         }
     }
 
+    /// The Request this record lends whose body is a Put or a Del: the one this build hands to
+    /// its subscribers (`Self::lend_publication`), asked by the body's tag alone.
+    #[cfg(wz_request_publication)]
+    fn publication(&self) -> Option<&'a crate::network_message::RequestRead<'f>> {
+        use wz_codecs::request::RequestViewVariant;
+        self.request_read().filter(|request| {
+            matches!(
+                request.view.body,
+                RequestViewVariant::CodecZenohMsgPut(_) | RequestViewVariant::CodecZenohMsgDel(_)
+            )
+        })
+    }
+
     /// Whether this record is a Request whose body is a Put or a Del that this build hands to its
-    /// subscribers (`Self::lend_publication`): asked by the body's tag alone, before anything of
-    /// the publication is built. False in every build that lends none.
+    /// subscribers (`Self::lend_publication`). False in every build that lends none.
     pub fn carries_publication(&self) -> bool {
-        #[cfg(all(
-            feature = "codec-request",
-            feature = "request-put-del",
-            feature = "codec-push",
-            feature = "rx-push",
-            feature = "storage-profile"
-        ))]
+        #[cfg(wz_request_publication)]
         {
-            use wz_codecs::request::RequestViewVariant;
-            self.request_read().is_some_and(|request| {
-                matches!(
-                    request.view.body,
-                    RequestViewVariant::CodecZenohMsgPut(_)
-                        | RequestViewVariant::CodecZenohMsgDel(_)
-                )
-            })
+            self.publication().is_some()
         }
-        #[cfg(not(all(
-            feature = "codec-request",
-            feature = "request-put-del",
-            feature = "codec-push",
-            feature = "rx-push",
-            feature = "storage-profile"
-        )))]
+        #[cfg(not(wz_request_publication))]
         {
             false
         }
@@ -1407,38 +1410,23 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
 
     /// This record as the Push of the publication its Request carries, lent to `lend`: a Request
     /// whose body is a Put or a Del is handed to the subscribers as the Push of that body would
-    /// be, on the same key, channel, band and sender, with the same chain
-    /// (`crate::network_message::request_publication`). Its Final is the queryables' side's to
-    /// owe. `None` for a record that is no such Request, in a build whose decoder reads no
-    /// publication in a Request (`request-put-del`, which refuses such a body as it reads it), and
-    /// in a build that reads no Push off the wire, whose subscribers are handed none. Built in
-    /// every form, so that an engine hands what the decoder read whichever crate of the build
-    /// turned the reading on.
+    /// be, on the same key, channel, band and sender, its Put or Del and its chains read where the
+    /// Request's reader left them (`crate::network_message::Publication`). Its Final is the
+    /// queryables' side's to owe. `None` for a record that is no such Request, in a build whose
+    /// decoder reads no publication in a Request (`request-put-del`, which refuses such a body as
+    /// it reads it), and in a build that reads no Push off the wire, whose subscribers are handed
+    /// none. Built in every form, so that an engine hands what the decoder read whichever crate of
+    /// the build turned the reading on.
     pub fn lend_publication<R>(&self, lend: impl FnOnce(&InPlaceRecord<'_, 'f>) -> R) -> Option<R> {
-        #[cfg(all(
-            feature = "codec-request",
-            feature = "request-put-del",
-            feature = "codec-push",
-            feature = "rx-push",
-            feature = "storage-profile"
-        ))]
+        #[cfg(wz_request_publication)]
         {
-            let push = crate::network_message::request_publication::publication_read(
-                self.request_read()?,
-            )?;
-            let base: InPlaceRecord<'_, 'f> = *self;
+            let request = self.publication()?;
             Some(lend(&InPlaceRecord {
-                record: RecordView::Push(&push),
-                ..base
+                record: RecordView::Publication(request),
+                ..*self
             }))
         }
-        #[cfg(not(all(
-            feature = "codec-request",
-            feature = "request-put-del",
-            feature = "codec-push",
-            feature = "rx-push",
-            feature = "storage-profile"
-        )))]
+        #[cfg(not(wz_request_publication))]
         {
             let _ = lend;
             None
@@ -1567,6 +1555,9 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
             RecordView::Never(never, _) => match never {},
             #[cfg(all(feature = "codec-push", feature = "rx-push"))]
             RecordView::Push(_) => RecordKind::Push,
+            // Lent as the Push of its body.
+            #[cfg(wz_request_publication)]
+            RecordView::Publication(_) => RecordKind::Push,
             #[cfg(all(feature = "codec-request", feature = "rx-request"))]
             RecordView::Request(_) => RecordKind::Request,
             #[cfg(all(feature = "codec-response", feature = "rx-response"))]

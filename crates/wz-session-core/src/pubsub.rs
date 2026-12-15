@@ -7339,6 +7339,44 @@ mod tests {
         );
     }
 
+    /// A publication's Request the lent form does not represent is handed as the owned Push of
+    /// its body: its key, its chain and its Put or Del under the Push's kind, read where the
+    /// Request's reader left them. Turned red by a projection of the Request that hands none, or
+    /// one of another body or key.
+    #[cfg(all(
+        wz_request_publication,
+        feature = "alloc",
+        not(feature = "rx-lent-only")
+    ))]
+    #[test]
+    fn a_publications_request_projects_to_the_push_of_its_body() {
+        use crate::network_message::request_publication::request_of;
+        use crate::network_message::{Publication, RequestExts, RequestRead};
+        use sce_forge_runtime::codec::SceCursor;
+        for push in [push_with_keyexpr("topic/a"), push_with_del_body("topic/b")] {
+            let expected = push.try_as_borrowed().expect("a view").encode_to_vec();
+            let wire = request_of(7, push)
+                .try_as_borrowed()
+                .expect("a view")
+                .encode_to_vec();
+            let view = wz_codecs::request::RequestView::decode(&mut SceCursor::new(&wire))
+                .expect("the record decodes");
+            let exts = RequestExts::walked(&view);
+            let read = RequestRead {
+                view,
+                wire: &wire,
+                exts,
+            };
+            let owned = Publication::Request(&read)
+                .owned()
+                .expect("a publication's Request projects to its Push");
+            assert_eq!(
+                owned.try_as_borrowed().expect("a view").encode_to_vec(),
+                expected
+            );
+        }
+    }
+
     #[test]
     fn reliability_from_reliable_bool_matches_canonical_pairing() {
         assert_eq!(Reliability::from_reliable_bool(true), Reliability::Reliable);

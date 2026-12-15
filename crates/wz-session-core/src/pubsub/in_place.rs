@@ -41,13 +41,12 @@
 // The view's own timestamp and encoding: they hold their lists inline, where the lent record's
 // (`wz_codecs::lent`) are sized for the deployment's node.
 use wz_codecs::encoding::Encoding;
-use wz_codecs::push::PushViewVariant;
 use wz_codecs::timestamp::Timestamp;
 
 use super::{InPlaceFallbacks, LocalSubscribers, PeerDelivery, PeerNaming, SubscriberPeer};
 use crate::bounded::Storage;
 use crate::driver_loop::{InPlaceRecord, OwedToProjection};
-use crate::network_message::PushRead;
+use crate::network_message::{Publication, PublicationBody};
 use crate::reliability::Reliability;
 use crate::sample::{QosLevel, SourceInfo};
 use crate::sample_kind::SampleKind;
@@ -195,7 +194,7 @@ impl KeptNaming {
         let Some(body) = lent_body_of(push).map_err(|_| NotKept)? else {
             return Ok(None);
         };
-        let parts = ViewedParts::of(&push.view.keyexpr.body);
+        let parts = ViewedParts::of(&push.keyexpr().body);
         let keyexpr: &'r str = if parts.id == 0 {
             match parts.suffix {
                 Some(text) => text,
@@ -237,7 +236,7 @@ impl KeptNaming {
         }
         self.own_zid = own_zid;
         self.kept = true;
-        let parts = ViewedParts::of(&push.view.keyexpr.body);
+        let parts = ViewedParts::of(&push.keyexpr().body);
         if parts.senders && parts.id != 0 && parts.suffix.is_none() {
             self.key.clear();
             self.id = if self.key.push_str(sample.keyexpr).is_ok() {
@@ -256,10 +255,10 @@ impl KeptNaming {
 /// The body's chain is not walked: its attachment and source info are the entries the reader
 /// kept as it decoded the chain, which lie in the frame, so the bytes those fields hand out stay
 /// there.
-fn lent_body<'s, 'f>(push: &'s PushRead<'f>) -> Result<Option<LentBody<'s, 'f>>, Fallback> {
-    match &push.view.body {
+fn lent_body<'s, 'f>(push: Publication<'s, 'f>) -> Result<Option<LentBody<'s, 'f>>, Fallback> {
+    match push.body() {
         #[cfg(feature = "pubsub-put")]
-        PushViewVariant::CodecZenohMsgPut(put) => {
+        PublicationBody::Put(put) => {
             let wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 { payload, .. } =
                 &put.extensions_has_0x12
             else {
@@ -278,19 +277,21 @@ fn lent_body<'s, 'f>(push: &'s PushRead<'f>) -> Result<Option<LentBody<'s, 'f>>,
                 encoding: None,
                 #[cfg(feature = "pubsub-attachment")]
                 attachment: crate::attachment::decode_attachment_ext_in(
-                    push.exts.attachment.as_ref(),
+                    push.exts().attachment.as_ref(),
                     crate::attachment::ATTACHMENT_EXT_ID_PUSH,
                 ),
                 #[cfg(not(feature = "pubsub-attachment"))]
                 attachment: None,
                 #[cfg(feature = "pubsub-source-info")]
-                source_info: crate::sample::extract_source_info_in(push.exts.source_info.as_ref()),
+                source_info: crate::sample::extract_source_info_in(
+                    push.exts().source_info.as_ref(),
+                ),
                 #[cfg(not(feature = "pubsub-source-info"))]
                 source_info: None,
             }))
         }
         #[cfg(feature = "pubsub-delete")]
-        PushViewVariant::CodecZenohMsgDel(del) => {
+        PublicationBody::Del(del) => {
             // A build that reads none of the Del's own fields reads only its kind.
             #[cfg(not(feature = "pubsub-timestamp"))]
             let _ = del;
@@ -305,13 +306,15 @@ fn lent_body<'s, 'f>(push: &'s PushRead<'f>) -> Result<Option<LentBody<'s, 'f>>,
                 encoding: None,
                 #[cfg(feature = "pubsub-attachment")]
                 attachment: crate::attachment::decode_attachment_ext_in(
-                    push.exts.attachment.as_ref(),
+                    push.exts().attachment.as_ref(),
                     crate::attachment::ATTACHMENT_EXT_ID_DEL,
                 ),
                 #[cfg(not(feature = "pubsub-attachment"))]
                 attachment: None,
                 #[cfg(feature = "pubsub-source-info")]
-                source_info: crate::sample::extract_source_info_in(push.exts.source_info.as_ref()),
+                source_info: crate::sample::extract_source_info_in(
+                    push.exts().source_info.as_ref(),
+                ),
                 #[cfg(not(feature = "pubsub-source-info"))]
                 source_info: None,
             }))
@@ -326,10 +329,10 @@ fn lent_body<'s, 'f>(push: &'s PushRead<'f>) -> Result<Option<LentBody<'s, 'f>>,
 /// [`lent_body`], and the fallback for a Push that carries a timestamp stack, which the
 /// delivering node adds to: what every lend of a Push reads before its key. The Push's own chain
 /// is not walked: what is read of it the reader kept as it decoded it.
-fn lent_body_of<'s, 'f>(push: &'s PushRead<'f>) -> Result<Option<LentBody<'s, 'f>>, Fallback> {
+fn lent_body_of<'s, 'f>(push: Publication<'s, 'f>) -> Result<Option<LentBody<'s, 'f>>, Fallback> {
     let body = lent_body(push)?;
     #[cfg(feature = "pubsub-ts-stack")]
-    if body.is_some() && push.exts.ts_stack {
+    if body.is_some() && push.ts_stack() {
         return Err(Fallback::Instrumented);
     }
     Ok(body)
@@ -343,7 +346,7 @@ fn sample_of<'s>(
     keyexpr: &'s str,
     held: Option<&'s crate::key_arena::KeyRef>,
     origin: PushOrigin,
-    push: &'s PushRead<'_>,
+    push: Publication<'s, '_>,
     source_info: &'s mut Option<SourceInfo>,
     own: Option<&[u8]>,
 ) -> Option<SampleRef<'s>> {
@@ -355,10 +358,9 @@ fn sample_of<'s>(
     } = origin;
     // The QoS the host's ingress gave the record, else the one its chain carries.
     #[cfg(all(feature = "alloc", feature = "pubsub-qos"))]
-    let qos: Option<QosLevel> =
-        effective_qos.or_else(|| crate::sample::extract_qos_in(push.exts.qos.as_ref()));
+    let qos: Option<QosLevel> = effective_qos.or_else(|| crate::sample::extract_qos_in(push.qos()));
     #[cfg(all(not(feature = "alloc"), feature = "pubsub-qos"))]
-    let qos: Option<QosLevel> = crate::sample::extract_qos_in(push.exts.qos.as_ref());
+    let qos: Option<QosLevel> = crate::sample::extract_qos_in(push.qos());
     #[cfg(not(feature = "pubsub-qos"))]
     let qos: Option<QosLevel> = {
         let _ = push;
@@ -583,7 +585,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
             compose,
             subs,
             push,
-            &ViewedParts::of(&push.view.keyexpr.body),
+            &ViewedParts::of(&push.keyexpr().body),
             PushOrigin {
                 reliability,
                 sender: record.sender(),
@@ -653,11 +655,10 @@ impl<Q: Storage> SubscriberPeer<Q> {
     ) -> Option<crate::sample::Sample> {
         #[cfg(not(feature = "rx-lent-only"))]
         {
-            let push = record.push()?;
             let reliability = Reliability::from_reliable_bool(record.reliable());
             // The wire profile is unbounded (`Heap`, or the AP's shared frame ranges), so this
             // projection cannot refuse a Push its view read.
-            let mut owned = crate::wire::push_of_view(push).ok()?;
+            let mut owned = record.push_read()?.owned()?;
             if let Some(qos) = record.effective_qos() {
                 crate::declare_ext_qos::set_push_qos(&mut owned, qos).ok()?;
             }
@@ -678,7 +679,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         keys: &Q::Keys,
         subs: &mut L,
         cx: &mut X,
-        push: &PushRead<'_>,
+        push: Publication<'_, '_>,
         origin: PushOrigin,
     ) -> Result<bool, Fallback> {
         let SubscriberPeer {
@@ -689,7 +690,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
             ..
         } = self;
         let mut room = LentRoom::default();
-        let parts = ViewedParts::of(&push.view.keyexpr.body);
+        let parts = ViewedParts::of(&push.keyexpr().body);
         // The key and, for a key the peer declared and names by its id alone, its delivery plan,
         // found by the one lookup of the peer's table.
         let Some((sample, plan)) = Self::lend_sample(
@@ -743,7 +744,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         naming: crate::table_view::TableView<'s, PeerNaming<Q>>,
         compose: &'s mut Q::Compose,
         subs: &L,
-        push: &'s PushRead<'_>,
+        push: Publication<'s, '_>,
         parts: &ViewedParts<'s>,
         origin: PushOrigin,
         room: &'s mut LentRoom<Q>,
@@ -795,7 +796,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         naming: &PeerNaming<Q>,
         keys: &Q::Keys,
         subs: &L,
-        push: &'r PushRead<'_>,
+        push: Publication<'r, '_>,
         origin: PushOrigin,
         room: &'r mut LentRoom<Q>,
         key: &'r mut KeyexprRow,
@@ -803,7 +804,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         let Some(body) = lent_body_of(push)? else {
             return Ok(None);
         };
-        let parts = ViewedParts::of(&push.view.keyexpr.body);
+        let parts = ViewedParts::of(&push.keyexpr().body);
         let (keyexpr, plan): (&'r str, _) = match resolve_viewed_parts_planned(
             &parts,
             naming.spaces(keys).from_sender(origin.sender),
@@ -842,12 +843,12 @@ impl<Q: Storage> SubscriberPeer<Q> {
         keys: &Q::Keys,
         subs: &mut L,
         cx: &mut X,
-        push: &PushRead<'_>,
+        push: Publication<'_, '_>,
         record: &InPlaceRecord<'_, '_>,
     ) -> usize {
         // The wire profile is unbounded (`Heap`, or the AP's shared frame
         // ranges), so this projection cannot refuse a Push its view read.
-        let Ok(mut owned) = crate::wire::push_of_view(&push.view) else {
+        let Some(mut owned) = push.owned() else {
             return 1;
         };
         // The projection is delivered with the QoS the host's ingress gave the record.
@@ -872,6 +873,7 @@ mod tests {
     use super::*;
     use crate::locality::Locality;
     use crate::network_message::NetworkMessage;
+    use crate::network_message::PushRead;
     use crate::pubsub::InPlaceFallbacks;
     use crate::sample::{EncodingHint, TimestampHint};
     use crate::sink::BoxedSink;

@@ -78,7 +78,7 @@ impl RepeatedPush {
         let Some(push) = record.push_read() else {
             return false;
         };
-        let key = ViewedParts::of(&push.view.keyexpr.body);
+        let key = ViewedParts::of(&push.keyexpr().body);
         let peers = record.sender() == 0 && (key.senders || key.id == 0);
         if !peers || sample.payload.is_empty() || sample.keyexpr.len() > KEPT_BYTES {
             return false;

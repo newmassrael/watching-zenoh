@@ -8,71 +8,29 @@
 //! @ `_z_n_msg_make_response_final(&final, req->_rid);`). zenoh's decoder reads no such body
 //! (`commons/zenoh-codec/src/zenoh/mod.rs` @ `id::QUERY => RequestBody::Query(codec.read(&mut *reader)?),`),
 //! which a build without `request-put-del` holds to by refusing it as it reads it, so a build that
-//! reads one answers it as zenoh-pico does. The subscribers are handed the publication here, as the
-//! Push record or the owned Push of its body; the queryables' side owes its Final
+//! reads one answers it as zenoh-pico does. The subscribers are handed the publication as a Push's
+//! is, read where the Request's reader left it (`super::Publication`), or as the owned Push of its
+//! body built here; the queryables' side owes its Final
 //! (`QueryPeer::dispatch_request`, `QueryPeer::pin_request_in_place`).
 
-#[cfg(all(feature = "rx-push", feature = "storage-profile"))]
-use super::{PushExts, PushRead, RequestRead};
+#[cfg(all(test, feature = "rx-push", feature = "storage-profile"))]
+use super::PushExts;
 
 /// The bits of a network message's header that name its kind; the three above them are its flags.
-#[cfg(any(
-    all(feature = "rx-push", feature = "storage-profile"),
-    all(
-        feature = "alloc",
-        any(feature = "pubsub-put", feature = "pubsub-delete")
-    )
+#[cfg(all(
+    feature = "alloc",
+    any(feature = "pubsub-put", feature = "pubsub-delete")
 ))]
 const MID: u8 = 0x1f;
 
 /// The header of the Push that carries what a Request whose header is `header` carries: the
 /// Request's flags, which say the same of the key and the chain in either, under the Push's kind.
-#[cfg(any(
-    all(feature = "rx-push", feature = "storage-profile"),
-    all(
-        feature = "alloc",
-        any(feature = "pubsub-put", feature = "pubsub-delete")
-    )
+#[cfg(all(
+    feature = "alloc",
+    any(feature = "pubsub-put", feature = "pubsub-delete")
 ))]
 const fn push_header(header: u8) -> u8 {
     (header & !MID) | wz_codecs::wire_const::N_MID_PUSH
-}
-
-/// The Push record of the publication `request` carries, read as the reader of a Push keeps it: the
-/// Request's key and chain, its Put or Del, and the entries a delivery reads, the QoS and the
-/// timestamp stack of the Request's own chain and the attachment and the source info its reader
-/// kept of its body's (`RequestExts::publication`). `None` for a Request whose body is no
-/// publication.
-// Out of line: every lend of a publication (the subscribers' side, an engine's own) builds it here.
-#[cfg(all(feature = "rx-push", feature = "storage-profile"))]
-#[inline(never)]
-pub(crate) fn publication_read<'f>(request: &RequestRead<'f>) -> Option<PushRead<'f>> {
-    use wz_codecs::push::{PushView, PushViewVariant};
-    use wz_codecs::request::RequestViewVariant;
-    let view = &request.view;
-    let body = match &view.body {
-        RequestViewVariant::CodecZenohMsgPut(put) => PushViewVariant::CodecZenohMsgPut(put.clone()),
-        RequestViewVariant::CodecZenohMsgDel(del) => PushViewVariant::CodecZenohMsgDel(del.clone()),
-        _ => return None,
-    };
-    Some(PushRead {
-        view: PushView {
-            header: push_header(view.header),
-            keyexpr: view.keyexpr.clone(),
-            extensions: view.extensions.clone(),
-            body,
-        },
-        exts: PushExts {
-            #[cfg(feature = "pubsub-qos")]
-            qos: request.exts.qos.clone(),
-            #[cfg(feature = "pubsub-ts-stack")]
-            ts_stack: request.exts.ts_stack.is_some(),
-            ..request.exts.publication.clone()
-        },
-        // A publication is handed to this node's subscribers alone, and no router relays it.
-        #[cfg(wz_relay_wire)]
-        tail: &[],
-    })
 }
 
 /// The entries of the chain of the Put or the Del `view` carries that a Push's delivery reads,

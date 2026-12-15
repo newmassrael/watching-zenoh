@@ -163,6 +163,20 @@ fn main() {
         println!("cargo:rustc-cfg=wz_relay_wire");
     }
 
+    // Whether a Request whose body is a Put or a Del is handed to the subscribers
+    // (`network_message::Publication::Request`): a build that reads such a body and reads a Push
+    // off the wire, whose delivery the publication goes through.
+    println!("cargo:rustc-check-cfg=cfg(wz_request_publication)");
+    let request_publication = on("CARGO_FEATURE_CODEC_REQUEST")
+        && on("CARGO_FEATURE_RX_REQUEST")
+        && on("CARGO_FEATURE_REQUEST_PUT_DEL")
+        && on("CARGO_FEATURE_CODEC_PUSH")
+        && on("CARGO_FEATURE_RX_PUSH")
+        && on("CARGO_FEATURE_STORAGE_PROFILE");
+    if request_publication {
+        println!("cargo:rustc-cfg=wz_request_publication");
+    }
+
     // Whether this build reads a group's Frame (`multicast_rx`, `group_step`): the condition of
     // that arm, which the crate-private record walk it lends a group's records through reads as
     // this cfg, so that a group build missing one of these codecs compiles neither instead of a
