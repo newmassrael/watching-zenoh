@@ -7795,12 +7795,10 @@ def original_profiles_rust(pols: list[dict]) -> list[str]:
     stated = [pol for pol in pols if pol["binding"] != BUILD_BINDING]
     for original in BASE_ABI:
         own = [(pol, original_policy_default(pol, original)) for pol in pols]
-        out += ["", *rust_doc(f"The value `{original}`'s own build gives each policy, whether it is "
-                              f"other than the policy's declared default, and the place of this "
-                              f"build's default among the policy's values.", "")]
+        out += ["", *rust_doc(f"The value `{original}`'s own build gives each policy, and the place "
+                              f"of this build's default among the policy's values.", "")]
         head = f"const {own_values_const(original)}: [OwnValue; {len(own)}] ="
         items = [rust_call_items("OwnValue::new", [rust_word(pol["id"]), rust_word(value),
-                                                  "true" if value != pol["default"] else "false",
                                                   build_place_rust(pol)])
                  for pol, value in own]
         if all(len(item) == 1 for item in items):
@@ -12950,13 +12948,12 @@ Close early.
            '        Statement::new("carried", "off"),\n    ]),\n};\n' in orust
            and 'Statement::new("built"' not in orust
            and "const OWN_ZENOH_PICO: [OwnValue; 3] = [\n"
-               '    OwnValue::new("lean", "on", true, <Lean as PolicyValue>::DEFAULT as usize),\n'
-               '    OwnValue::new("built", "b", true, <Built as PolicyValue>::DEFAULT as usize),\n'
-               "    OwnValue::new(\n"
-               '        "carried",\n        "off",\n        false,\n'
-               "        <Carried as PolicyValue>::DEFAULT as usize,\n    ),\n];\n" in orust
-           and "const OWN_ZENOH_C: [OwnValue; 3] = [\n    OwnValue::new(\n        \"lean\",\n        \"off\",\n"
-               in orust
+               '    OwnValue::new("lean", "on", <Lean as PolicyValue>::DEFAULT as usize),\n'
+               '    OwnValue::new("built", "b", <Built as PolicyValue>::DEFAULT as usize),\n'
+               '    OwnValue::new("carried", "off", <Carried as PolicyValue>::DEFAULT as usize),\n'
+               "];\n" in orust
+           and "const OWN_ZENOH_C: [OwnValue; 3] = [\n"
+               '    OwnValue::new("lean", "off", <Lean as PolicyValue>::DEFAULT as usize),\n' in orust
            and "#[cfg" not in orust
            and build_place_rust({"id": "coded", "wire_codes": {}}) == "<Coded as PolicyValue>::DEFAULT.position()"
            and "        original: Original::ZenohPico,\n        profile: PROFILE_OF_ZENOH_PICO,\n"

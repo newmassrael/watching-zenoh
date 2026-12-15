@@ -491,7 +491,8 @@ reply-err-key = \"empty\"
         let rows = read(TWO).expect("the rows");
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].id, "quiet-lantern");
-        assert_eq!(rows[0].help, "Two lines\nof help.");
+        // As TOML reads it: the line break after the opening quotes is none of the text.
+        assert_eq!(rows[0].help, "Two lines\nof help.\n");
         assert_eq!(rows[0].line, 2);
         assert_eq!(
             rows[0].policies,

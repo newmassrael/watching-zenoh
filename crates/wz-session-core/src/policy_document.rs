@@ -741,9 +741,9 @@ impl LimitOrigin {
         match self {
             Self::BuildDefault => Origin::BuildDefault,
             #[cfg(wz_profile_limits)]
-            Self::Profile(at) => match BUILD_PROFILE_LIMITS.get(at as usize) {
-                Some((id, _)) => Origin::Profile(id),
-                None => Origin::BuildDefault,
+            Self::Profile(at) => match BUILD_PROFILE_LIMITS.split_at_checked(at as usize) {
+                Some((_, [(id, _), ..])) => Origin::Profile(id),
+                _ => Origin::BuildDefault,
             },
             Self::Document => Origin::Document,
             Self::Api => Origin::Api,

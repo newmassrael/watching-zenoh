@@ -10,11 +10,14 @@
 //! 2. one profile of each original (`zenoh-pico`, `zenoh-c`, `zenoh`), named by the original's
 //!    id, which states every policy a document may state at that original's own value
 //!    (`[policy.original_default]`, else the policy's `default`). A session opened under it
-//!    behaves as that original whatever the build's defaults are, so this build holds it only
-//!    where it can: where the build carries every policy whose own value is not its default,
-//!    its domain holds every value the profile states, and every policy only the build decides
-//!    is built at the original's value. Where it cannot, the profile is left out and
-//!    [`OriginalProfile::departure`] says which policy it departs on and why;
+//!    behaves as that original's own build of the same capabilities whatever the build's defaults
+//!    are, so this build holds it only where it can: where its domain holds every value the
+//!    profile states of a policy it carries, and every policy only the build decides is built at
+//!    the original's value. A policy whose capability the build does not carry is no departure:
+//!    that original's own build without the capability runs it at its default as this build does
+//!    (`own_build_policy_value` of `scripts/lib/wz_config.py`). Where the build cannot hold the
+//!    profile, it is left out and [`OriginalProfile::departure`] says which policy it departs on
+//!    and why;
 //! 3. the profiles the build itself declares: `[[profile]]` rows of a file kept outside this
 //!    tree, which a package that ships a library hands its build by naming the file in
 //!    [`PROFILES_FILE_VARIABLE`]. The build script reads the rows (`src/profile_rows.rs`) and
@@ -43,35 +46,24 @@ pub const PROFILES_FILE_VARIABLE: &str = "WZ_SESSION_PROFILES_FILE";
 /// The originals, each of which names a profile of its own.
 const ORIGINALS: [Original; 3] = [Original::ZenohPico, Original::ZenohC, Original::Zenoh];
 
-/// The value one original's own build gives one policy, whether that value is other than the
-/// policy's declared default, which a build that does not carry the policy runs at, and the place
-/// among the policy's values of this build's default, which a policy only the build decides runs
-/// at.
+/// The value one original's own build gives one policy, and the place among the policy's values
+/// of this build's default, which a policy only the build decides runs at.
 #[derive(Clone, Copy, Debug)]
 pub struct OwnValue {
     /// The policy's id.
     pub policy: &'static str,
     /// The id of the value the original's own build gives it.
     pub value: &'static str,
-    /// Whether the value is other than the policy's declared default.
-    pub departs_from_default: bool,
     /// The place of this build's default among the policy's values.
     pub built: usize,
 }
 
 impl OwnValue {
-    /// `policy` at `value`, which is the policy's declared default unless `departs_from_default`,
-    /// in a build whose default of it is its value at `built`.
-    pub const fn new(
-        policy: &'static str,
-        value: &'static str,
-        departs_from_default: bool,
-        built: usize,
-    ) -> Self {
+    /// `policy` at `value`, in a build whose default of it is its value at `built`.
+    pub const fn new(policy: &'static str, value: &'static str, built: usize) -> Self {
         Self {
             policy,
             value,
-            departs_from_default,
             built,
         }
     }
@@ -92,8 +84,6 @@ pub struct Departure {
 /// Why a build cannot give a session an original's own value of a policy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DepartureWhy {
-    /// The build does not carry the policy, and so runs at its default, which the value is not.
-    NotCarried,
     /// The build's domain of the policy leaves the value out.
     OutsideDomain,
     /// Only the build decides the policy, and it was built at another value.
@@ -123,7 +113,7 @@ const fn departure_in(table: &[PolicyEntry], own: &[OwnValue]) -> Option<Departu
     let mut rest = own;
     while let [one, tail @ ..] = rest {
         let why = match row_of(table, one.policy) {
-            None if one.departs_from_default => Some(DepartureWhy::NotCarried),
+            // The build does not carry the policy, nor does the original's build of its capabilities.
             None => None,
             Some(entry) => match entry.values().place_of(one.value) {
                 None => Some(DepartureWhy::OutsideDomain),
@@ -503,7 +493,8 @@ mod tests {
                 }
             }
         }
-        // The build of these tests is built at upstream's values of what only the build decides.
+        // The build of these tests is built at upstream's value of each policy only the build
+        // decides, and its domains hold every value.
         assert!(held >= 1, "no original's profile is held");
     }
 
@@ -518,7 +509,6 @@ mod tests {
                 .find(|entry| entry.is_named(departure.policy));
             let held = column(departure.policy, one.original);
             match departure.why {
-                DepartureWhy::NotCarried => assert!(entry.is_none()),
                 DepartureWhy::OutsideDomain => {
                     let entry = entry.expect("a policy the build has");
                     let place = entry.values().place_of(departure.value);
@@ -530,7 +520,7 @@ mod tests {
                     assert_ne!(entry.value_in(&SessionPolicy::defaults()), departure.value);
                 }
             }
-            if departure.why != DepartureWhy::BuiltOtherwise {
+            if departure.why == DepartureWhy::OutsideDomain {
                 assert_eq!(held, Some(departure.value), "{departure:?}");
             }
         }
@@ -538,16 +528,14 @@ mod tests {
 
     #[test]
     fn a_departure_names_the_first_value_the_build_cannot_give_and_why() {
-        let not_carried = OwnValue::new("test-not-in-build", "on", true, 0);
-        let at_default = OwnValue::new("test-not-in-build", "off", false, 0);
-        let outside = OwnValue::new("test-pinned", "off", true, PINNED_BUILT);
-        let held = OwnValue::new("test-pinned", "on", false, PINNED_BUILT);
-        let no_value = OwnValue::new("test-pinned", "sometimes", true, PINNED_BUILT);
-        let built_otherwise = OwnValue::new("test-build-only", "on", true, BUILD_ONLY_BUILT);
-        let built_so = OwnValue::new("test-build-only", "off", false, BUILD_ONLY_BUILT);
+        let not_carried = OwnValue::new("test-not-in-build", "on", 0);
+        let outside = OwnValue::new("test-pinned", "off", PINNED_BUILT);
+        let held = OwnValue::new("test-pinned", "on", PINNED_BUILT);
+        let no_value = OwnValue::new("test-pinned", "sometimes", PINNED_BUILT);
+        let built_otherwise = OwnValue::new("test-build-only", "on", BUILD_ONLY_BUILT);
+        let built_so = OwnValue::new("test-build-only", "off", BUILD_ONLY_BUILT);
         let why = |own: &[OwnValue]| departure_in(&FIXTURES, own).map(|d| d.why);
-        assert_eq!(why(&[not_carried]), Some(DepartureWhy::NotCarried));
-        assert_eq!(why(&[at_default, held, built_so]), None);
+        assert_eq!(why(&[not_carried, held, built_so]), None);
         assert_eq!(why(&[outside]), Some(DepartureWhy::OutsideDomain));
         assert_eq!(why(&[no_value]), Some(DepartureWhy::OutsideDomain));
         assert_eq!(why(&[built_otherwise]), Some(DepartureWhy::BuiltOtherwise));
@@ -561,7 +549,7 @@ mod tests {
         );
         assert_eq!(departure(&[]), None);
         // The same value where the build is built at the other one.
-        let built_on = OwnValue::new("test-build-only", "off", false, BuildOnly::On as usize);
+        let built_on = OwnValue::new("test-build-only", "off", BuildOnly::On as usize);
         assert_eq!(why(&[built_on]), Some(DepartureWhy::BuiltOtherwise));
     }
 
@@ -591,7 +579,7 @@ mod tests {
         let away = Some(Departure {
             policy: "p",
             value: "v",
-            why: DepartureWhy::NotCarried,
+            why: DepartureWhy::OutsideDomain,
         });
         let fixtures = [
             OriginalProfile {
