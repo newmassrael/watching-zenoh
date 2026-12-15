@@ -27,7 +27,9 @@ use wz_codecs::ext_entry::ExtEntryView;
 /// the first is the message's refusal, kept here and answered by [`Self::named`]. The hook also
 /// answers what the session takes of a handshake chain (`inbound::ChainAnswers`), holds the first
 /// refusal of keeping an entry until the read is done ([`Self::finish`]), and keeps the entries a
-/// Push's delivery reads ([`Self::push`]).
+/// Request's dispatch reads of its Query's chain ([`Self::request`]), the one chain whose view
+/// keeps none, its document stating no admission. Every other entry a reader reads is one its
+/// message's view keeps.
 pub(crate) struct ChainAdmission<'k, 'a> {
     /// The rules the chains are judged by.
     rules: ChainRules,
@@ -91,37 +93,8 @@ pub(crate) struct ChainAdmission<'k, 'a> {
         )
     ))]
     refused: Option<InboundParseError>,
-    /// The entries a Push's delivery reads, kept as the read decodes them; `None` for a read
-    /// that keeps none.
-    #[cfg(all(
-        feature = "codec-frame",
-        feature = "codec-push",
-        feature = "storage-profile",
-        any(
-            feature = "alloc",
-            all(
-                feature = "rx-push",
-                any(test, feature = "session-unicast", feature = "session-multicast")
-            )
-        ),
-        any(
-            test,
-            all(feature = "rx-push", any(feature = "session-unicast", wz_group_frames))
-        )
-    ))]
-    push: Option<&'k mut crate::network_message::PushExts<'a>>,
-    /// The entries a Response's delivery reads, kept as the read decodes them; `None` for a read
-    /// that keeps none.
-    #[cfg(all(
-        feature = "codec-frame",
-        feature = "codec-response",
-        feature = "rx-response",
-        feature = "storage-profile",
-        any(test, feature = "session-unicast", wz_group_frames)
-    ))]
-    response: Option<&'k mut crate::network_message::ResponseExts<'a>>,
-    /// The entries a Request's dispatch reads, kept as the read decodes them; `None` for a read
-    /// that keeps none.
+    /// The entries a Request's dispatch reads of its Query's chain, kept as the read decodes them;
+    /// `None` for a read that keeps none.
     #[cfg(all(
         feature = "codec-frame",
         feature = "codec-request",
@@ -202,31 +175,6 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
             refused: None,
             #[cfg(all(
                 feature = "codec-frame",
-                feature = "codec-push",
-                feature = "storage-profile",
-                any(
-                    feature = "alloc",
-                    all(
-                        feature = "rx-push",
-                        any(test, feature = "session-unicast", feature = "session-multicast")
-                    )
-                ),
-                any(
-                    test,
-                    all(feature = "rx-push", any(feature = "session-unicast", wz_group_frames))
-                )
-            ))]
-            push: None,
-            #[cfg(all(
-                feature = "codec-frame",
-                feature = "codec-response",
-                feature = "rx-response",
-                feature = "storage-profile",
-                any(test, feature = "session-unicast", wz_group_frames)
-            ))]
-            response: None,
-            #[cfg(all(
-                feature = "codec-frame",
                 feature = "codec-request",
                 feature = "rx-request",
                 feature = "storage-profile",
@@ -257,57 +205,9 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
         }
     }
 
-    /// The chains of a Push, its own and its body's, keeping the entries its delivery reads in
-    /// `exts`, where the record holds them: emptied first, and filled as the read shows each.
-    #[cfg(all(
-        feature = "codec-frame",
-        feature = "codec-push",
-        feature = "storage-profile",
-        any(
-            feature = "alloc",
-            all(
-                feature = "rx-push",
-                any(test, feature = "session-unicast", feature = "session-multicast")
-            )
-        ),
-        any(
-            test,
-            all(feature = "rx-push", any(feature = "session-unicast", wz_group_frames))
-        )
-    ))]
-    pub(crate) fn push(
-        rules: ChainRules,
-        exts: &'k mut crate::network_message::PushExts<'a>,
-    ) -> Self {
-        *exts = crate::network_message::PushExts::default();
-        Self {
-            push: Some(exts),
-            ..Self::new(rules, ExtCarrier::Network(super::NetworkEnvelope::Push))
-        }
-    }
-
-    /// The chains of a Response, its own and its Reply's body's, keeping the entries its delivery
-    /// reads in `exts`, as [`Self::push`] keeps a Push's.
-    #[cfg(all(
-        feature = "codec-frame",
-        feature = "codec-response",
-        feature = "rx-response",
-        feature = "storage-profile",
-        any(test, feature = "session-unicast", wz_group_frames)
-    ))]
-    pub(crate) fn response(
-        rules: ChainRules,
-        exts: &'k mut crate::network_message::ResponseExts<'a>,
-    ) -> Self {
-        *exts = crate::network_message::ResponseExts::default();
-        Self {
-            response: Some(exts),
-            ..Self::new(rules, ExtCarrier::Network(super::NetworkEnvelope::Response))
-        }
-    }
-
-    /// The chains of a Request, its own and its Query's, keeping the entries its dispatch reads in
-    /// `exts`, as [`Self::push`] keeps a Push's.
+    /// The chains of a Request, its own and its Query's, keeping in `exts` the entries its dispatch
+    /// reads of the Query's chain, which the view keeps none of (its document states no admission):
+    /// emptied first, and filled as the read shows each. The Request's own entries its view keeps.
     #[cfg(all(
         feature = "codec-frame",
         feature = "codec-request",
@@ -471,87 +371,6 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
             == crate::ext_header::ext_eid(crate::extregion::REGION_NAME_EXT_HEADER)
         {
             self.region = true;
-        }
-        #[cfg(all(
-            feature = "codec-frame",
-            feature = "codec-push",
-            feature = "storage-profile",
-            any(
-                feature = "alloc",
-                all(
-                    feature = "rx-push",
-                    any(test, feature = "session-unicast", feature = "session-multicast")
-                )
-            ),
-            any(
-                test,
-                all(feature = "rx-push", any(feature = "session-unicast", wz_group_frames))
-            )
-        ))]
-        if let Some(kept) = self.push.as_mut() {
-            match site.codec {
-                "push" => kept.keep_push_entry(entry),
-                "msg_put" => {
-                    kept.keep_body_entry(entry, crate::ext_header::body_eid::PUT_ATTACHMENT)
-                }
-                "msg_del" => {
-                    kept.keep_body_entry(entry, crate::ext_header::body_eid::DEL_ATTACHMENT)
-                }
-                _ => {}
-            }
-        }
-        #[cfg(all(
-            feature = "codec-frame",
-            feature = "codec-response",
-            feature = "rx-response",
-            feature = "storage-profile",
-            any(test, feature = "session-unicast", wz_group_frames)
-        ))]
-        if let Some(kept) = self.response.as_mut() {
-            match site.codec {
-                "response" => kept.keep_own_entry(entry),
-                "msg_put" => {
-                    kept.keep_body_entry(entry, crate::ext_header::body_eid::PUT_ATTACHMENT)
-                }
-                "msg_del" => {
-                    kept.keep_body_entry(entry, crate::ext_header::body_eid::DEL_ATTACHMENT)
-                }
-                _ => {}
-            }
-        }
-        #[cfg(all(
-            feature = "codec-frame",
-            feature = "codec-request",
-            feature = "rx-request",
-            feature = "storage-profile",
-            any(
-                all(test, feature = "alloc"),
-                feature = "session-unicast",
-                wz_group_frames
-            )
-        ))]
-        if let Some(kept) = self.request.as_mut() {
-            match site.codec {
-                "request" => kept.keep_own_entry(entry),
-                // A publication's body chain, kept as a Push's body's is, by the Push's keeper.
-                #[cfg(all(
-                    feature = "request-put-del",
-                    feature = "codec-push",
-                    feature = "rx-push"
-                ))]
-                "msg_put" => kept
-                    .publication
-                    .keep_body_entry(entry, crate::ext_header::body_eid::PUT_ATTACHMENT),
-                #[cfg(all(
-                    feature = "request-put-del",
-                    feature = "codec-push",
-                    feature = "rx-push"
-                ))]
-                "msg_del" => kept
-                    .publication
-                    .keep_body_entry(entry, crate::ext_header::body_eid::DEL_ATTACHMENT),
-                _ => {}
-            }
         }
         let _ = (site, entry);
     }

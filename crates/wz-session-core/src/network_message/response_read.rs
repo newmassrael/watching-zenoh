@@ -17,93 +17,21 @@ use wz_codecs::response::ResponseView;
 use crate::ext_admit::ChainAdmission;
 use crate::parse_error::InboundParseError;
 
-use super::ResponseExts;
 use super::ResponseRead;
 
-/// What the chain hook keeps of a Response's chains for its delivery: of the entries it is shown,
-/// each the last of its identity, as a later entry of an identity replaces an earlier one
-/// ([`crate::ext_view::last_by_eid`]). Kept by the read of a lent Response ([`read_response_view`])
-/// where the session tier, the one reader of them, is compiled.
-#[cfg(feature = "storage-profile")]
-impl<'f> ResponseExts<'f> {
-    /// The next entry of the Response's own chain.
-    #[inline(always)]
-    pub(crate) fn keep_own_entry(&mut self, entry: &wz_codecs::ext_entry::ExtEntryView<'f>) {
-        let eid = crate::ext_header::ext_eid(entry.header);
-        if eid == crate::ext_header::network_eid::RESPONDER {
-            crate::ext_view::ExtEntryView::keep_in(entry, &mut self.responder);
-        }
-        if eid == crate::ext_header::network_eid::QOS {
-            crate::ext_view::ExtEntryView::keep_in(entry, &mut self.qos);
-        }
-        #[cfg(feature = "pubsub-ts-stack")]
-        if eid == crate::ext_header::ext_eid(crate::ts_stack::TS_STACK_EXT_HEADER) {
-            self.ts_stack = true;
-        }
-    }
-
-    /// The next entry of a Reply's body's chain, whose attachment is of the identity `attachment`.
-    #[inline(always)]
-    pub(crate) fn keep_body_entry(
-        &mut self,
-        entry: &wz_codecs::ext_entry::ExtEntryView<'f>,
-        attachment: u8,
-    ) {
-        let eid = crate::ext_header::ext_eid(entry.header);
-        #[cfg(all(
-            feature = "pubsub-attachment",
-            any(
-                feature = "pubsub-put",
-                feature = "pubsub-delete",
-                feature = "query-reply"
-            )
-        ))]
-        if eid == attachment {
-            crate::ext_view::ExtEntryView::keep_in(entry, &mut self.attachment);
-        }
-        #[cfg(all(
-            feature = "reply-source-info",
-            any(
-                feature = "pubsub-put",
-                feature = "pubsub-delete",
-                feature = "query-reply"
-            )
-        ))]
-        if eid == crate::ext_header::body_eid::SOURCE_INFO {
-            crate::ext_view::ExtEntryView::keep_in(entry, &mut self.source_info);
-        }
-        // Read only where the delivery reads a body's attachment, or either of its entries.
-        #[cfg(not(all(
-            feature = "pubsub-attachment",
-            any(
-                feature = "pubsub-put",
-                feature = "pubsub-delete",
-                feature = "query-reply"
-            )
-        )))]
-        let _ = attachment;
-        #[cfg(not(all(
-            any(feature = "pubsub-attachment", feature = "reply-source-info"),
-            any(
-                feature = "pubsub-put",
-                feature = "pubsub-delete",
-                feature = "query-reply"
-            )
-        )))]
-        let _ = eid;
-    }
-}
-
 /// The Response at the cursor, read into `out`, or its refusal: the codec's, or an entry a
-/// chain of it refuses, its own or its body's. The entries its delivery reads are kept in `out`
-/// from the read's one decode of each. The cursor is past the record on success; on an error
+/// chain of it refuses, its own or its body's. The entries its delivery reads are the ones the
+/// view in `out` keeps from the read's one decode of each. The cursor is past the record on success; on an error
 /// `out` is not to be read.
 pub(super) fn read_response_view<'f>(
     rules: crate::ext_admit::ChainRules,
     cursor: &mut SceCursor<'f>,
     out: &mut ResponseRead<'f>,
 ) -> Result<(), InboundParseError> {
-    let mut hook = ChainAdmission::response(rules, &mut out.exts);
+    let mut hook = ChainAdmission::new(
+        rules,
+        crate::ext_admit::ExtCarrier::Network(crate::ext_admit::NetworkEnvelope::Response),
+    );
     let read = ResponseView::decode_with(cursor, &mut out.view, &mut hook);
     hook.admitted(read)
 }
@@ -308,12 +236,12 @@ mod tests {
         }
     }
 
-    /// Over every shape, the entries the reader keeps for the delivery are those walks of the
-    /// view's chains find after the reading, each the last of its identity, whichever order the
-    /// chain holds them in; a binding that held another
-    /// Response's entries keeps this one's alone. Turned red by an entry kept from another chain
-    /// (the Reply's own, an Err's), kept first rather than last (`ResponseExts::keep_own_entry`),
-    /// or kept into a record not emptied first (`ChainAdmission::response`).
+    /// Over every shape, the entries the view keeps for the delivery are those walks of the view's
+    /// chains find after the reading, each the last of its identity, whichever order the chain
+    /// holds them in; a binding that held another Response's entries keeps this one's alone.
+    /// Turned red by a document that keeps an entry of another chain (the Reply's own, an Err's),
+    /// or the first of an identity rather than the last, or a read that leaves an entry the
+    /// binding kept before.
     #[cfg(feature = "storage-profile")]
     #[test]
     fn the_entries_kept_for_the_delivery_are_those_walks_of_the_chains_find() {
@@ -330,8 +258,13 @@ mod tests {
             {
                 continue;
             }
-            assert_eq!(read.exts, ResponseExts::walked(&read.view), "{shape:02x?}");
-            if read.exts != ResponseExts::default() {
+            let kept = super::super::ResponseExts::kept(&read.view);
+            assert_eq!(
+                kept,
+                super::super::ResponseExts::walked(&read.view),
+                "{shape:02x?}"
+            );
+            if kept != super::super::ResponseExts::default() {
                 kept_any += 1;
             }
             for first in &all {
@@ -347,7 +280,11 @@ mod tests {
                     &mut held,
                 );
                 assert!(again.is_ok(), "{first:02x?} then {shape:02x?}");
-                assert_eq!(held.exts, read.exts, "{first:02x?} then {shape:02x?}");
+                assert_eq!(
+                    super::super::ResponseExts::kept(&held.view),
+                    kept,
+                    "{first:02x?} then {shape:02x?}"
+                );
             }
         }
         assert!(
@@ -405,7 +342,6 @@ mod tests {
                 crate::ext_admit::ChainRules::BUILD,
                 &mut SceCursor::new(&push),
                 &mut view,
-                &mut super::super::PushExts::default(),
             )
             .expect("the Push reads");
             let (pushed, replied) = match (&view.body, replied) {

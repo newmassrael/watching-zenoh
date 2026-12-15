@@ -133,8 +133,8 @@ fn encoding_parts<'r>(encoding: &wz_codecs::encoding::Encoding<'r>) -> (u32, Opt
 /// deliver), and the fallback for a Put whose payload is sliced.
 ///
 /// The Response is read as its view, and the attachment and the source info of its body's chain
-/// are the entries its reader kept as it decoded the chain (`ResponseExts`): no chain is walked
-/// again, and the bytes they hand out stay in the frame.
+/// are the entries the body's view kept as its read decoded the chain: no chain is walked again,
+/// and the bytes they hand out stay in the frame.
 fn lent_body<'r, 'f>(response: &'r ResponseRead<'f>) -> Result<Option<LentBody<'r, 'f>>, Fallback> {
     match &response.view.body {
         #[cfg(any(
@@ -142,7 +142,7 @@ fn lent_body<'r, 'f>(response: &'r ResponseRead<'f>) -> Result<Option<LentBody<'
             feature = "pubsub-delete",
             feature = "query-reply"
         ))]
-        ResponseViewVariant::CodecZenohReply(reply) => lent_reply_body(response, &reply.body),
+        ResponseViewVariant::CodecZenohReply(reply) => lent_reply_body(&reply.body),
         // A build that delivers no kind of reply drops each, as the owned path drops it.
         #[cfg(not(any(
             feature = "pubsub-put",
@@ -173,10 +173,9 @@ fn lent_body<'r, 'f>(response: &'r ResponseRead<'f>) -> Result<Option<LentBody<'
     feature = "query-reply"
 ))]
 fn lent_reply_body<'r, 'f>(
-    response: &'r ResponseRead<'f>,
     body: &'r ReplyViewVariant<'f>,
 ) -> Result<Option<LentBody<'r, 'f>>, Fallback> {
-    let (kind, payload, encoding, timestamp) = match body {
+    let (kind, payload, encoding, timestamp, attachment, source_info) = match body {
         #[cfg(any(feature = "pubsub-put", feature = "query-reply"))]
         ReplyViewVariant::CodecZenohMsgPut(put) => {
             let wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 { payload, .. } =
@@ -193,12 +192,19 @@ fn lent_reply_body<'r, 'f>(
                 payload.into_inner().as_slice(),
                 encoding,
                 put.timestamp.as_option(),
+                put.attachment.as_option(),
+                put.source_info.as_option(),
             )
         }
         #[cfg(any(feature = "pubsub-delete", feature = "query-reply"))]
-        ReplyViewVariant::CodecZenohMsgDel(del) => {
-            (ReplyKind::Del, &[][..], None, del.timestamp.as_option())
-        }
+        ReplyViewVariant::CodecZenohMsgDel(del) => (
+            ReplyKind::Del,
+            &[][..],
+            None,
+            del.timestamp.as_option(),
+            del.attachment.as_option(),
+            del.source_info.as_option(),
+        ),
         // An unknown inner body tag, or a kind this build does not deliver: dropped, as the owned
         // path drops it.
         _ => return Ok(None),
@@ -207,21 +213,24 @@ fn lent_reply_body<'r, 'f>(
         kind,
         payload,
         encoding,
-        attachment: kept_attachment(response, kind == ReplyKind::Del),
-        source_info: kept_source_info(response),
+        attachment: kept_attachment(attachment, kind == ReplyKind::Del),
+        source_info: kept_source_info(source_info),
         timestamp: lent_timestamp(timestamp),
     }))
 }
 
 /// The attachment of a reply body's chain, under the gate the owned path reads it under
-/// (`pubsub-attachment`), off the entry its reader kept: of a Del's identity where `del`, else
-/// of a Put's.
+/// (`pubsub-attachment`), off the entry the body's view kept (`entry`): of a Del's identity
+/// where `del`, else of a Put's.
 #[cfg(any(
     feature = "pubsub-put",
     feature = "pubsub-delete",
     feature = "query-reply"
 ))]
-fn kept_attachment<'r>(response: &'r ResponseRead<'_>, del: bool) -> Option<&'r [u8]> {
+fn kept_attachment<'r>(
+    entry: Option<&'r wz_codecs::ext_entry::ExtEntryView<'_>>,
+    del: bool,
+) -> Option<&'r [u8]> {
     #[cfg(feature = "pubsub-attachment")]
     {
         let ext_id = if del {
@@ -229,30 +238,30 @@ fn kept_attachment<'r>(response: &'r ResponseRead<'_>, del: bool) -> Option<&'r 
         } else {
             crate::attachment::ATTACHMENT_EXT_ID_PUSH
         };
-        crate::attachment::decode_attachment_ext_in(response.exts.attachment.as_ref(), ext_id)
+        crate::attachment::decode_attachment_ext_in(entry, ext_id)
     }
     #[cfg(not(feature = "pubsub-attachment"))]
     {
-        let _ = (response, del);
+        let _ = (entry, del);
         None
     }
 }
 
 /// The source info of a reply body's chain, under the gate the owned path reads it under
-/// (`reply-source-info`), off the entry its reader kept.
+/// (`reply-source-info`), off the entry the body's view kept (`entry`).
 #[cfg(any(
     feature = "pubsub-put",
     feature = "pubsub-delete",
     feature = "query-reply"
 ))]
-fn kept_source_info(response: &ResponseRead<'_>) -> Option<SourceInfo> {
+fn kept_source_info(entry: Option<&wz_codecs::ext_entry::ExtEntryView<'_>>) -> Option<SourceInfo> {
     #[cfg(feature = "reply-source-info")]
     {
-        crate::sample::extract_source_info_in(response.exts.source_info.as_ref())
+        crate::sample::extract_source_info_in(entry)
     }
     #[cfg(not(feature = "reply-source-info"))]
     {
-        let _ = response;
+        let _ = entry;
         None
     }
 }
@@ -414,14 +423,13 @@ fn lent_reply<'r, 'f, PS: Storage, OS: Storage>(
     let Some(body) = lent_body(response)? else {
         return Ok(None);
     };
-    // The Response's own chain is read off the entries its reader kept as it decoded it.
-    let exts = &response.exts;
+    // The Response's own chain is read off the entries its view kept as its read decoded it.
+    let view = &response.view;
     // A Response the nodes record on is delivered with a stack of its own to add to.
     #[cfg(feature = "pubsub-ts-stack")]
-    if exts.ts_stack {
+    if view.ts_stack.is_some() {
         return Err(Fallback::Instrumented);
     }
-    let view = &response.view;
     let ReplyRoom {
         composed,
         source_info,
@@ -455,8 +463,8 @@ fn lent_reply<'r, 'f, PS: Storage, OS: Storage>(
             time: ts.time,
             zid: ts.zid.into_inner().as_slice(),
         }),
-        responder: super::response_responder(exts.responder.as_ref()),
-        qos: crate::sample::extract_qos_in(exts.qos.as_ref()),
+        responder: super::response_responder(view.responder.as_option()),
+        qos: crate::sample::extract_qos_in(view.qos.as_option()),
         #[cfg(feature = "pubsub-ts-stack")]
         routed: true,
         ..ReplyRef::new(view.request_id, keyexpr, body.kind, body.payload)
@@ -485,13 +493,11 @@ mod tests {
 
     const RID: crate::wire_id::RequestId = 9;
 
-    /// The Response `wire` holds, decoded by the codec with the entries its delivery reads found
-    /// by walks of its chains, as the reader keeps them (`ResponseExts::walked`, held to the
-    /// reader by its own tests).
+    /// The Response `wire` holds, decoded by the codec, whose view keeps the entries its delivery
+    /// reads as the reader's does (held to walks of the chains by the reader's own tests).
     fn read_of(wire: &[u8]) -> ResponseRead<'_> {
         let view = ResponseView::decode(&mut SceCursor::new(wire)).expect("the record decodes");
-        let exts = crate::network_message::ResponseExts::walked(&view);
-        ResponseRead { view, exts }
+        ResponseRead { view }
     }
 
     /// Everything a sink can read off the record, as owned values.

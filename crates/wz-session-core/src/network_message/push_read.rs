@@ -3,8 +3,9 @@
 
 //! The one reader of a Push: the record as the codec's view (`wz_codecs::push::PushView`), read
 //! by the generated read with the crate's one chain hook (`ChainAdmission`), which judges each of
-//! its chains as it reads it, the Push's own and then its body's, and keeps the entries the
-//! delivery reads from the one decode of each. Every walk that reads a Push
+//! its chains as it reads it, the Push's own and then its body's. The view keeps the entries the
+//! delivery reads from the one decode of each (its `qos` and `ts_stack`, its Put's or Del's
+//! `attachment` and `source_info`). Every walk that reads a Push
 //! reads it here: the walks that lend a record where its frame lies (the parent's `read_push`),
 //! and the owned parse (`decode_one_record`), which a build with an allocator has and which
 //! projects the view into its owned message.
@@ -12,22 +13,14 @@
 #[cfg(any(test, feature = "alloc"))]
 use sce_forge_runtime::codec::CodecError;
 use sce_forge_runtime::codec::SceCursor;
-// The entries a lent Push's read keeps, as `read_push`'s readers are.
-#[cfg(any(
-    test,
-    all(feature = "rx-push", any(feature = "session-unicast", wz_group_frames))
-))]
+#[cfg(test)]
 use wz_codecs::ext_entry::ExtEntryView;
 use wz_codecs::push::PushView;
 
-#[cfg(any(
-    test,
-    all(feature = "rx-push", any(feature = "session-unicast", wz_group_frames))
-))]
-use super::PushExts;
 use crate::ext_admit::ChainAdmission;
 #[cfg(feature = "alloc")]
-use crate::ext_admit::{ExtAdmission, ExtCarrier, NetworkEnvelope};
+use crate::ext_admit::ExtAdmission;
+use crate::ext_admit::{ExtCarrier, NetworkEnvelope};
 #[cfg(any(
     test,
     all(feature = "rx-push", any(feature = "session-unicast", wz_group_frames))
@@ -36,52 +29,10 @@ use crate::parse_error::InboundParseError;
 #[cfg(feature = "alloc")]
 use wz_codecs::push::PushIn;
 
-/// What the chain hook keeps of a Push's chains for its delivery: of the entries it is shown,
-/// each the last of its identity, as a later entry of an identity replaces an earlier one
-/// ([`crate::ext_view::last_by_eid`]). Kept by the read of a lent Push alone ([`read_push`]).
-#[cfg(any(
-    test,
-    all(feature = "rx-push", any(feature = "session-unicast", wz_group_frames))
-))]
-impl<'f> PushExts<'f> {
-    /// The next entry of the Push's own chain.
-    #[inline(always)]
-    pub(crate) fn keep_push_entry(&mut self, entry: &ExtEntryView<'f>) {
-        let eid = crate::ext_header::ext_eid(entry.header);
-        #[cfg(feature = "pubsub-qos")]
-        if eid == crate::ext_header::network_eid::QOS {
-            crate::ext_view::ExtEntryView::keep_in(entry, &mut self.qos);
-        }
-        #[cfg(feature = "pubsub-ts-stack")]
-        if eid == crate::ext_header::ext_eid(crate::ts_stack::TS_STACK_EXT_HEADER) {
-            self.ts_stack = true;
-        }
-        #[cfg(not(any(feature = "pubsub-qos", feature = "pubsub-ts-stack")))]
-        let _ = eid;
-    }
-
-    /// The next entry of the body's chain, whose attachment is of the identity `attachment`.
-    #[inline(always)]
-    pub(crate) fn keep_body_entry(&mut self, entry: &ExtEntryView<'f>, attachment: u8) {
-        let eid = crate::ext_header::ext_eid(entry.header);
-        #[cfg(feature = "pubsub-attachment")]
-        if eid == attachment {
-            crate::ext_view::ExtEntryView::keep_in(entry, &mut self.attachment);
-        }
-        #[cfg(feature = "pubsub-source-info")]
-        if eid == crate::ext_header::body_eid::SOURCE_INFO {
-            crate::ext_view::ExtEntryView::keep_in(entry, &mut self.source_info);
-        }
-        #[cfg(not(feature = "pubsub-attachment"))]
-        let _ = attachment;
-        #[cfg(not(any(feature = "pubsub-attachment", feature = "pubsub-source-info")))]
-        let _ = eid;
-    }
-}
-
 /// The Push at the cursor, read into `out`, or its refusal: the codec's, or an entry a chain of
-/// it refuses, its own or its body's. The entries the delivery reads are kept in `exts` from the read's one decode of each.
-/// The cursor is past the record on success; on an error neither `out` nor `exts` is to be read.
+/// it refuses, its own or its body's. The entries the delivery reads are the ones `out` keeps
+/// from the read's one decode of each. The cursor is past the record on success; on an error
+/// `out` is not to be read.
 // Read by the record walk's Push (`super::read_push`, a receive that reads Pushes) and by the
 // tests of every reader of a lent Push.
 #[cfg(any(
@@ -92,9 +43,8 @@ pub(crate) fn read_push<'f>(
     rules: crate::ext_admit::ChainRules,
     cursor: &mut SceCursor<'f>,
     out: &mut PushView<'f>,
-    exts: &mut PushExts<'f>,
 ) -> Result<(), InboundParseError> {
-    let mut hook = ChainAdmission::push(rules, exts);
+    let mut hook = ChainAdmission::new(rules, ExtCarrier::Network(NetworkEnvelope::Push));
     let read = PushView::decode_with(cursor, out, &mut hook);
     hook.admitted(read)
 }
@@ -149,12 +99,7 @@ mod tests {
     fn reading(bytes: &[u8]) -> Result<(PushView<'_>, usize), InboundParseError> {
         let mut cursor = SceCursor::new(bytes);
         let mut view = PushView::default();
-        read_push(
-            crate::ext_admit::ChainRules::BUILD,
-            &mut cursor,
-            &mut view,
-            &mut PushExts::default(),
-        )?;
+        read_push(crate::ext_admit::ChainRules::BUILD, &mut cursor, &mut view)?;
         Ok((view, bytes.len() - cursor.remaining()))
     }
 
@@ -285,7 +230,7 @@ mod tests {
 
     /// What a test compares of the extensions a delivery reads: the QoS entry and whether a
     /// timestamp stack is carried, of the Push's own chain; the attachment and the source-info
-    /// entries of its body's. `None` and `false` where the build keeps none.
+    /// entries of its body's. The view keeps each whatever the build delivers of it.
     #[derive(Debug, PartialEq)]
     struct DeliveryExts<'f> {
         qos: Option<ExtEntryView<'f>>,
@@ -305,32 +250,18 @@ mod tests {
     }
 
     impl<'f> DeliveryExts<'f> {
-        /// What the reader kept in `exts` as it decoded each entry.
-        fn kept(exts: &PushExts<'f>) -> Self {
-            #[cfg(not(any(
-                feature = "pubsub-qos",
-                feature = "pubsub-ts-stack",
-                feature = "pubsub-attachment",
-                feature = "pubsub-source-info"
-            )))]
-            let _ = exts;
+        /// What the view kept of its chains as its read decoded each entry.
+        fn kept(view: &PushView<'f>) -> Self {
+            let (attachment, source_info) = match &view.body {
+                PushViewVariant::CodecZenohMsgPut(put)
+                | PushViewVariant::Default { body: put, .. } => (&put.attachment, &put.source_info),
+                PushViewVariant::CodecZenohMsgDel(del) => (&del.attachment, &del.source_info),
+            };
             Self {
-                #[cfg(feature = "pubsub-qos")]
-                qos: exts.qos.clone(),
-                #[cfg(not(feature = "pubsub-qos"))]
-                qos: None,
-                #[cfg(feature = "pubsub-ts-stack")]
-                ts_stack: exts.ts_stack,
-                #[cfg(not(feature = "pubsub-ts-stack"))]
-                ts_stack: false,
-                #[cfg(feature = "pubsub-attachment")]
-                attachment: exts.attachment.clone(),
-                #[cfg(not(feature = "pubsub-attachment"))]
-                attachment: None,
-                #[cfg(feature = "pubsub-source-info")]
-                source_info: exts.source_info.clone(),
-                #[cfg(not(feature = "pubsub-source-info"))]
-                source_info: None,
+                qos: view.qos.as_option().cloned(),
+                ts_stack: view.ts_stack.is_some(),
+                attachment: attachment.as_option().cloned(),
+                source_info: source_info.as_option().cloned(),
             }
         }
 
@@ -339,14 +270,7 @@ mod tests {
             use crate::ext_header::{body_eid, network_eid};
             use crate::ext_view::{last_by_eid_in, walked};
             let own = || walked(view.extensions.as_option());
-            #[cfg(feature = "pubsub-ts-stack")]
-            let ts_stack = last_by_eid_in(
-                own(),
-                crate::ext_header::ext_eid(crate::ts_stack::TS_STACK_EXT_HEADER),
-            )
-            .is_some();
-            #[cfg(not(feature = "pubsub-ts-stack"))]
-            let ts_stack = false;
+            let ts_stack = last_by_eid_in(own(), network_eid::TS_STACK).is_some();
             let (attachment, source_info) = match &view.body {
                 PushViewVariant::CodecZenohMsgPut(put)
                 | PushViewVariant::Default { body: put, .. } => {
@@ -375,28 +299,19 @@ mod tests {
                 }
             };
             Self {
-                qos: last_by_eid_in(own(), network_eid::QOS)
-                    .filter(|_| cfg!(feature = "pubsub-qos")),
+                qos: last_by_eid_in(own(), network_eid::QOS),
                 ts_stack,
-                attachment: attachment.filter(|_| cfg!(feature = "pubsub-attachment")),
-                source_info: source_info.filter(|_| cfg!(feature = "pubsub-source-info")),
+                attachment,
+                source_info,
             }
         }
     }
 
-    /// The extensions a delivery reads of the Push `bytes` begin with, as the hook kept them and as
-    /// walks of its view's chains find them; `None` for bytes the reader refuses.
+    /// The extensions a delivery reads of the Push `bytes` begin with, as the reader's view kept
+    /// them and as walks of its chains find them; `None` for bytes the reader refuses.
     fn delivery_exts(bytes: &[u8]) -> Option<(DeliveryExts<'_>, DeliveryExts<'_>)> {
-        let mut view = PushView::default();
-        let mut exts = PushExts::default();
-        read_push(
-            crate::ext_admit::ChainRules::BUILD,
-            &mut SceCursor::new(bytes),
-            &mut view,
-            &mut exts,
-        )
-        .ok()?;
-        Some((DeliveryExts::kept(&exts), DeliveryExts::walked(&view)))
+        let (view, _) = reading(bytes).ok()?;
+        Some((DeliveryExts::kept(&view), DeliveryExts::walked(&view)))
     }
 
     /// The reader with each sink against the codec over `bytes`: the lending reading against the
@@ -492,11 +407,11 @@ mod tests {
         ]
     }
 
-    /// The extensions a delivery reads are kept as the reader decodes each entry, each the last of
-    /// its identity: of two QoS entries the second, of a Put's repeated attachment and source info
-    /// the last, and of a Del's attachments its own last one and not a Put's. Turned red by a sink
-    /// that keeps the first entry of an identity, or reads a Del's attachment by the Put's
-    /// identity.
+    /// The extensions a delivery reads are kept by the view as the reader decodes each entry, each
+    /// the last of its identity: of two QoS entries the second, of a Put's repeated attachment and
+    /// source info the last, and of a Del's attachments its own last one and not a Put's. Turned
+    /// red by a document that keeps the first entry of an identity, or keeps a Del's attachment by
+    /// the Put's identity.
     #[test]
     fn the_extensions_a_delivery_reads_are_the_last_of_their_identity() {
         use crate::ext_view::ExtEntryView as _;
@@ -510,31 +425,31 @@ mod tests {
         let kept = read(&qos);
         assert_eq!(
             kept.qos.as_ref().and_then(|e| e.zint()),
-            cfg!(feature = "pubsub-qos").then_some(0x1a),
+            Some(0x1a),
             "the second QoS entry"
         );
         let put = repeated_put_exts();
         let kept = read(&put);
         assert_eq!(
             kept.attachment.as_ref().and_then(|e| e.plain_zbuf()),
-            cfg!(feature = "pubsub-attachment").then_some(&b"l"[..]),
+            Some(&b"l"[..]),
             "the Put's last attachment"
         );
         assert_eq!(
             kept.source_info.as_ref().and_then(|e| e.plain_zbuf()),
-            cfg!(feature = "pubsub-source-info").then_some(&[0x10u8, 0xa0, 2, 2, 2][..]),
+            Some(&[0x10u8, 0xa0, 2, 2, 2][..]),
             "the Put's last source info"
         );
         let del = repeated_del_exts();
         let kept = read(&del);
         assert_eq!(
             kept.attachment.as_ref().and_then(|e| e.plain_zbuf()),
-            cfg!(feature = "pubsub-attachment").then_some(&b"b"[..]),
+            Some(&b"b"[..]),
             "the Del's own last attachment, not the Put's"
         );
         assert_eq!(
             kept.source_info.as_ref().and_then(|e| e.plain_zbuf()),
-            cfg!(feature = "pubsub-source-info").then_some(&[0x10u8, 0xa0, 1, 1, 1][..]),
+            Some(&[0x10u8, 0xa0, 1, 1, 1][..]),
             "the Del's source info"
         );
         assert!(!kept.ts_stack, "no record here carries a timestamp stack");
@@ -573,8 +488,9 @@ mod tests {
 
     /// A binding that held a Push read before is read into as it is, and reads each Push as a
     /// fresh binding does: every field of a Put's body is written, so the arm it holds already is
-    /// not filled from a default first. Turned red by a Put reader that leaves a field of the body
-    /// read before.
+    /// not filled from a default first, and the entries the view keeps for the delivery are this
+    /// Push's alone. Turned red by a Put reader that leaves a field of the body read before, or an
+    /// entry kept of the Push read before.
     #[test]
     fn a_push_read_into_a_binding_that_held_one_reads_as_into_a_fresh_one() {
         let all = shapes();
@@ -585,13 +501,11 @@ mod tests {
                     crate::ext_admit::ChainRules::BUILD,
                     &mut SceCursor::new(first),
                     &mut view,
-                    &mut PushExts::default(),
                 );
                 let again = read_push(
                     crate::ext_admit::ChainRules::BUILD,
                     &mut SceCursor::new(second),
                     &mut view,
-                    &mut PushExts::default(),
                 )
                 .map(|()| view.clone());
                 let fresh = reading(second).map(|(view, _)| view);
@@ -600,36 +514,32 @@ mod tests {
         }
     }
 
-    /// The entries a delivery reads, kept into a record that held another Push's, are this Push's
-    /// alone, as a fresh record keeps them. Turned red by a hook that keeps into the record without
-    /// emptying it first (`ChainAdmission::push`).
+    /// An observer's read of a Push keeps the entries a delivery reads as a participant's does:
+    /// the last of each identity the walks of its chains find, its refusals left to the
+    /// participant. Turned red by a document whose read keeps an entry under the participant's
+    /// hook alone, or by a reader that keeps them into a record of its own.
     #[test]
-    fn the_entries_kept_into_a_record_that_held_another_pushs_are_this_ones_alone() {
-        let all = shapes();
-        let mut compared = 0usize;
-        for first in &all {
-            for second in &all {
-                let mut view = PushView::default();
-                let mut exts = PushExts::default();
-                let _ = read_push(
-                    crate::ext_admit::ChainRules::BUILD,
-                    &mut SceCursor::new(first),
-                    &mut view,
-                    &mut exts,
-                );
-                let read = read_push(
-                    crate::ext_admit::ChainRules::BUILD,
-                    &mut SceCursor::new(second),
-                    &mut view,
-                    &mut exts,
-                );
-                let kept = read.ok().map(|()| DeliveryExts::kept(&exts));
-                let fresh = delivery_exts(second).map(|(kept, _)| kept);
-                assert_eq!(kept, fresh, "{first:02x?} then {second:02x?}");
-                compared += 1;
+    fn an_observers_read_keeps_what_a_delivery_reads() {
+        let mut kept_any = 0usize;
+        for shape in shapes() {
+            let mut cursor = SceCursor::new(&shape);
+            let view = cursor
+                .read_frame(|reader| PushView::read_with(reader, &mut wz_codecs::Observer))
+                .expect("an observer reads every shape");
+            let kept = DeliveryExts::kept(&view);
+            assert_eq!(kept, DeliveryExts::walked(&view), "{shape:02x?}");
+            if let Ok((participant, _)) = reading(&shape) {
+                assert_eq!(kept, DeliveryExts::kept(&participant), "{shape:02x?}");
             }
+            let none = DeliveryExts {
+                qos: None,
+                ts_stack: false,
+                attachment: None,
+                source_info: None,
+            };
+            kept_any += usize::from(kept != none);
         }
-        assert_eq!(compared, all.len() * all.len());
+        assert!(kept_any >= 4, "the corpus keeps entries: {kept_any}");
     }
 
     /// Cut anywhere, a record is refused with the codec's error, and with any one byte changed to

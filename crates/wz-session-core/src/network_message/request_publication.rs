@@ -13,9 +13,6 @@
 //! body built here; the queryables' side owes its Final
 //! (`QueryPeer::dispatch_request`, `QueryPeer::pin_request_in_place`).
 
-#[cfg(all(test, feature = "rx-push", feature = "storage-profile"))]
-use super::PushExts;
-
 /// The bits of a network message's header that name its kind; the three above them are its flags.
 #[cfg(all(
     feature = "alloc",
@@ -31,52 +28,6 @@ const MID: u8 = 0x1f;
 ))]
 const fn push_header(header: u8) -> u8 {
     (header & !MID) | wz_codecs::wire_const::N_MID_PUSH
-}
-
-/// The entries of the chain of the Put or the Del `view` carries that a Push's delivery reads,
-/// found by walks of the chain, the shared-memory marker of a Put not among them: what the
-/// Request's reader keeps (`RequestExts::walked`), for a test that holds the reader to it.
-#[cfg(all(test, feature = "rx-push", feature = "storage-profile"))]
-pub(crate) fn walked_publication<'f>(view: &wz_codecs::request::RequestView<'f>) -> PushExts<'f> {
-    use crate::ext_header::body_eid;
-    use crate::ext_view::{last_of_each_in, walked, walked_from};
-    use wz_codecs::request::RequestViewVariant;
-    let [attachment, source_info] = match &view.body {
-        RequestViewVariant::CodecZenohMsgPut(put) => last_of_each_in(
-            walked_from(crate::put_payload::view_chain(put).map(|(rest, _)| entries_of(rest))),
-            [body_eid::PUT_ATTACHMENT, body_eid::SOURCE_INFO],
-        ),
-        RequestViewVariant::CodecZenohMsgDel(del) => last_of_each_in(
-            walked(del.extensions.as_option()),
-            [body_eid::DEL_ATTACHMENT, body_eid::SOURCE_INFO],
-        ),
-        _ => [None, None],
-    };
-    let mut kept = PushExts::default();
-    #[cfg(feature = "pubsub-attachment")]
-    {
-        kept.attachment = attachment;
-    }
-    #[cfg(feature = "pubsub-source-info")]
-    {
-        kept.source_info = source_info;
-    }
-    #[cfg(not(feature = "pubsub-attachment"))]
-    let _ = attachment;
-    #[cfg(not(feature = "pubsub-source-info"))]
-    let _ = source_info;
-    kept
-}
-
-/// The entries of a Put's chain other than the shared-memory marker, walked from the frame they lie
-/// in, for as long as the frame.
-#[cfg(all(test, feature = "rx-push", feature = "storage-profile"))]
-fn entries_of<'f>(
-    rest: &sce_forge_runtime::codec::Without<
-        sce_forge_runtime::codec::ListView<'f, wz_codecs::ext_entry::ExtEntryWalk, 0>,
-    >,
-) -> impl Iterator<Item = wz_codecs::ext_entry::ExtEntryView<'f>> {
-    sce_forge_runtime::codec::Entries::entries(rest)
 }
 
 /// The owned Push of the publication `request` carries: its key, its chain and its Put or Del, as

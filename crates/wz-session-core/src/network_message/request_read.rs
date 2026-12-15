@@ -19,29 +19,14 @@ use crate::parse_error::InboundParseError;
 use super::RequestExts;
 use super::RequestRead;
 
-/// What the chain hook keeps of a Request's chains for its dispatch: of the entries it is shown,
-/// each the last of its identity, as a later entry of an identity replaces an earlier one
+/// What the chain hook keeps of a Request's Query's chain for its dispatch, which the Query's view
+/// does not keep, its document stating no admission: of the entries it is shown, each the last of
+/// its identity, as a later entry of an identity replaces an earlier one
 /// ([`crate::ext_view::last_by_eid`]). Kept by the read of a lent Request ([`read_request_view`])
-/// where the session tier, the one reader of them, is compiled.
+/// where the session tier, the one reader of them, is compiled. The Request's own entries its
+/// view keeps.
 #[cfg(feature = "storage-profile")]
 impl<'f> RequestExts<'f> {
-    /// The next entry of the Request's own chain.
-    #[inline(always)]
-    pub(crate) fn keep_own_entry(&mut self, entry: &wz_codecs::ext_entry::ExtEntryView<'f>) {
-        use crate::ext_header::ext_eid;
-        let eid = ext_eid(entry.header);
-        if eid == ext_eid(crate::query_mode::TARGET_EXT_HEADER) {
-            crate::ext_view::ExtEntryView::keep_in(entry, &mut self.target);
-        }
-        if eid == ext_eid(crate::declare_ext_qos::QOS_EXT_HEADER) {
-            crate::ext_view::ExtEntryView::keep_in(entry, &mut self.qos);
-        }
-        #[cfg(feature = "pubsub-ts-stack")]
-        if eid == ext_eid(crate::ts_stack::TS_STACK_EXT_HEADER) {
-            crate::ext_view::ExtEntryView::keep_in(entry, &mut self.ts_stack);
-        }
-    }
-
     /// The next entry of the Query's chain.
     #[inline(always)]
     pub(crate) fn keep_query_entry(
@@ -65,8 +50,9 @@ impl<'f> RequestExts<'f> {
 }
 
 /// The Request at the cursor, read into `out`, or its refusal: the codec's, or an entry a
-/// chain of it refuses, its own or its body's. The entries its dispatch reads are kept in `out`
-/// from the read's one decode of each. The cursor is past the record on success; on an error
+/// chain of it refuses, its own or its body's. The entries its dispatch reads are kept from the
+/// read's one decode of each: the Request's own by the view in `out`, the Query's in `out`'s
+/// record. The cursor is past the record on success; on an error
 /// `out` is not to be read.
 pub(super) fn read_request_view<'f>(
     rules: crate::ext_admit::ChainRules,
@@ -245,12 +231,12 @@ mod tests {
         }
     }
 
-    /// Over every shape, the entries the reader keeps for the dispatch are those walks of the
-    /// view's chains find after the reading, each the last of its identity, whichever order the
-    /// chain holds them in; a binding that held another
-    /// Request's entries keeps this one's alone. Turned red by an entry kept from another chain (a
-    /// Put's or a Del's), kept first rather than last (`RequestExts::keep_query_entry`), or kept
-    /// into a record not emptied first (`ChainAdmission::request`).
+    /// Over every shape, the entries kept for the dispatch are those walks of the view's chains find
+    /// after the reading, each the last of its identity, whichever order the chain holds them in:
+    /// the Request's own by its view, the Query's by the reader's record; a binding that held
+    /// another Request's entries keeps this one's alone. Turned red by an entry kept from another
+    /// chain (a Put's or a Del's), kept first rather than last (`RequestExts::keep_query_entry`,
+    /// or a document's keep), or kept into a record not emptied first (`ChainAdmission::request`).
     #[cfg(feature = "storage-profile")]
     #[test]
     fn the_entries_kept_for_the_dispatch_are_those_walks_of_the_chains_find() {
@@ -267,6 +253,7 @@ mod tests {
                 continue;
             }
             assert_eq!(read.exts, RequestExts::walked(&read.view), "{shape:02x?}");
+            assert_eq!(own_kept(&read.view), own_walked(&read.view), "{shape:02x?}");
             for first in &all {
                 let mut held = RequestRead::default();
                 let _ = read_request_view(
@@ -281,8 +268,40 @@ mod tests {
                 );
                 assert!(again.is_ok(), "{first:02x?} then {shape:02x?}");
                 assert_eq!(held.exts, read.exts, "{first:02x?} then {shape:02x?}");
+                assert_eq!(
+                    own_kept(&held.view),
+                    own_kept(&read.view),
+                    "{first:02x?} then {shape:02x?}"
+                );
             }
         }
+    }
+
+    /// The target, the QoS and the timestamp stack's entries of the Request's own chain, as its
+    /// view kept them.
+    #[cfg(feature = "storage-profile")]
+    fn own_kept<'f>(view: &RequestView<'f>) -> [Option<wz_codecs::ext_entry::ExtEntryView<'f>>; 3] {
+        [
+            view.target.as_option().cloned(),
+            view.qos.as_option().cloned(),
+            view.ts_stack.as_option().cloned(),
+        ]
+    }
+
+    /// The same entries as walks of the Request's own chain find them, each the last of its
+    /// identity.
+    #[cfg(feature = "storage-profile")]
+    fn own_walked<'f>(
+        view: &RequestView<'f>,
+    ) -> [Option<wz_codecs::ext_entry::ExtEntryView<'f>>; 3] {
+        use crate::ext_header::ext_eid;
+        use crate::ext_view::{last_by_eid_in, walked};
+        let own = || walked(view.extensions.as_option());
+        [
+            last_by_eid_in(own(), ext_eid(crate::query_mode::TARGET_EXT_HEADER)),
+            last_by_eid_in(own(), ext_eid(crate::declare_ext_qos::QOS_EXT_HEADER)),
+            last_by_eid_in(own(), crate::ext_header::network_eid::TS_STACK),
+        ]
     }
 
     /// Cut anywhere, a Request is refused with the codec's error, and with any one byte changed to
