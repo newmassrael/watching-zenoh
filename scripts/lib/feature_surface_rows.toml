@@ -964,6 +964,8 @@
 # `test-groups` gates `pub mod test_groups`, the in-memory groups the cooperative engine's
 # tests of a session in several groups run over; only that crate's dev-dependency turns it on.
 "off_axis wz-capi-port test-groups" = ""
+"off_axis wz-cdylib-runtime" = "the C library runtime a `cdylib` links through `c_library_runtime!` (its heap, its abort and its panic handler), so no Rust consumer names a path of it; `panic-report-formatted` chooses whether a panic's message is formatted into the report the handler writes, and the items it gates are the handler's own"
+"off_axis wz-cdylib-runtime panic-report-formatted" = ""
 "off_axis wz-codecs-test-support" = "a test-support crate: `publish = false`, and NO workspace library consumes it -- every edge into it is a `dev-dependency`, so the only Rust sites that can name its gated paths are this workspace's own test targets. Held to `TEST_ONLY_REACH` below rather than to this sentence"
 "off_axis wz-codecs-test-support codec-declare" = ""
 "off_axis wz-codecs-test-support codec-push" = ""

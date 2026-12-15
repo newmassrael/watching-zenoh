@@ -884,6 +884,7 @@ PROSE_ONLY: frozenset[str] = frozenset(
         "wz-capi-coop",
         "wz-capi-pico-ext",
         "wz-capi-port",
+        "wz-cdylib-runtime",
         "wz-host-net",
         "wz-ext-pubsub",
         "wz-node-time",
