@@ -61,8 +61,10 @@ use windows_sys::Win32::Networking::WinSock as ws;
 use windows_sys::Win32::System::IO::{CancelIoEx, OVERLAPPED, OVERLAPPED_ENTRY};
 use wz_runtime_coop::session_drive::LinksRefused;
 
+#[cfg(test)]
+use super::close;
 use super::completion::{CompletionPort, InPlace, WAKE_KEY};
-use super::{close, last_error, open_socket, RawAddr};
+use super::{close_as, last_error, open_socket, thread_id, RawAddr};
 
 /// Nothing standing.
 const IDLE: u8 = 0;
@@ -876,7 +878,7 @@ impl Slot {
         if let Posting::Failed(code) = self.posted(if ok == 0 { ws::SOCKET_ERROR } else { 0 }, got)
         {
             self.taken.store(ws::INVALID_SOCKET, Ordering::Relaxed);
-            close(taken);
+            close_as(taken, "an accept that failed in the call");
             return Err(code);
         }
         self.standing.store(ACCEPT, Ordering::Relaxed);
@@ -1273,7 +1275,7 @@ impl Posted {
         Some(match result {
             Ok(_) => Ok(Some(taken)),
             Err(code) => {
-                close(taken);
+                close_as(taken, "an accept that completed with a failure");
                 Err(code)
             }
         })
@@ -1365,8 +1367,14 @@ impl Posted {
         }
         let taken = slot.taken.swap(ws::INVALID_SOCKET, Ordering::Relaxed);
         if taken != ws::INVALID_SOCKET {
-            close(taken);
+            close_as(taken, "an accept its listener's end took");
         }
+        wz_session_core::diag_debug!(
+            target: wz_session_core::diag::LINK_TARGET,
+            "socket {:#x} out of the index on thread {}, what stood ended: {ended}",
+            slot.socket.load(Ordering::Relaxed),
+            thread_id()
+        );
         let home = slot.run().port.load(Ordering::Acquire);
         release(slot);
         // SAFETY: the count the association took of the session's port ([`Port::hold`]), given
@@ -1972,6 +1980,12 @@ fn begin_return(slot: &'static Slot) {
         }
         slot.returning.store(true, Ordering::Release);
     }
+    wz_session_core::diag_debug!(
+        target: wz_session_core::diag::LINK_TARGET,
+        "socket {:#x} let go of with its send standing on thread {}: it returns once the send ended",
+        slot.socket.load(Ordering::Relaxed),
+        thread_id()
+    );
     finish_return(slot);
 }
 

@@ -322,10 +322,30 @@ pub(crate) fn open_socket(
     Ok(socket)
 }
 
-/// Close `socket`. A failure leaves nothing for the caller to do: the socket is gone either way.
-pub(crate) fn close(socket: winsock::SOCKET) {
+/// Close `socket`, told on the link diagnostics at debug level with `why`, its handle and the
+/// thread: the system gives a closed handle's value to the next socket it opens, so a close that
+/// ends a socket another holds is read from these records. A failure leaves nothing for the caller
+/// to do: the socket is gone either way.
+pub(crate) fn close_as(socket: winsock::SOCKET, why: &'static str) {
+    wz_session_core::diag_debug!(
+        target: wz_session_core::diag::LINK_TARGET,
+        "{why}: socket {socket:#x} closed on thread {}",
+        thread_id()
+    );
     // SAFETY: the caller's own socket, closed exactly once.
     unsafe { winsock::closesocket(socket) };
+}
+
+/// [`close_as`] of a test's own socket.
+#[cfg(test)]
+pub(crate) fn close(socket: winsock::SOCKET) {
+    close_as(socket, "a test's socket");
+}
+
+/// The calling thread's id, as the system's own records name it.
+pub(crate) fn thread_id() -> u32 {
+    // SAFETY: a plain system call with no argument.
+    unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }
 }
 
 /// Set the socket option `name` of `level` on `socket` to `value`: the code when the system

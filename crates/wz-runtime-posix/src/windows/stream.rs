@@ -40,9 +40,11 @@ use wz_session_core::policy::TcpKeepalive;
 use wz_session_core::policy_binding::PolicyValue;
 use wz_session_core::transport_refusal::LinkOpenError;
 
+#[cfg(test)]
+use super::close;
 use super::{
-    close, keep_from_children, last_error, name_of, open_socket, poll_readable, set_flag,
-    set_nonblocking, set_option, RawAddr, WindowsNetError,
+    close_as, keep_from_children, last_error, name_of, open_socket, poll_readable, set_flag,
+    set_nonblocking, set_option, thread_id, RawAddr, WindowsNetError,
 };
 
 /// Size `socket`'s two buffers as `buffers` states, the send buffer first, before it binds or
@@ -451,7 +453,7 @@ impl StreamListen for WindowsTcpListener {
                     )
                 };
                 if rc != 0 {
-                    close(socket);
+                    close_as(socket, "an accepted socket its listener's context refused");
                     return Ok(None);
                 }
                 return Ok(self.taken(socket));
@@ -532,7 +534,7 @@ impl Drop for WindowsTcpListener {
     fn drop(&mut self) {
         // Out of every wait and the index first: the close may give its value to the next socket.
         self.posted.end();
-        close(self.socket);
+        close_as(self.socket, "a listener's drop");
     }
 }
 
@@ -607,7 +609,9 @@ impl StreamSocket for WindowsTcpSocket {
             match last_error() {
                 ws::WSAEINTR => {}
                 ws::WSAEWOULDBLOCK => break,
-                other if taken == 0 => return Err(WindowsNetError::Write(other)),
+                other if taken == 0 => {
+                    return Err(WindowsNetError::Write(self.failed("send", other)))
+                }
                 _ => break,
             }
         }
@@ -664,7 +668,7 @@ impl StreamSocket for WindowsTcpSocket {
         // posted into it needs.
         match unsafe { self.posted.read(buf) } {
             Some(Ok(got)) => Ok(got),
-            Some(Err(code)) => Err(WindowsNetError::Recv(code)),
+            Some(Err(code)) => Err(WindowsNetError::Recv(self.failed("posted receive", code))),
             None => self.try_read(buf),
         }
     }
@@ -682,7 +686,7 @@ impl StreamSocket for WindowsTcpSocket {
     // standing send (`WSAEWOULDBLOCK`) leaves the rest to the waits' look.
     unsafe fn write_posted(&self, bytes: &[u8]) -> Result<Option<usize>, WindowsNetError> {
         if let Some(stood) = self.posted.take_write() {
-            return stood.map_err(WindowsNetError::Write);
+            return stood.map_err(|code| WindowsNetError::Write(self.failed("posted send", code)));
         }
         let taken = self.write(bytes)?;
         let Some(rest) = bytes.get(taken..).filter(|rest| !rest.is_empty()) else {
@@ -694,7 +698,7 @@ impl StreamSocket for WindowsTcpSocket {
             Some(Ok(None)) if taken == 0 => Ok(None),
             Some(Ok(sent)) => Ok(Some(taken.saturating_add(sent.unwrap_or(0)))),
             Some(Err(code)) if taken == 0 && code != ws::WSAEWOULDBLOCK => {
-                Err(WindowsNetError::Write(code))
+                Err(WindowsNetError::Write(self.failed("posted send", code)))
             }
             // A failure after a part was taken answers the part, as a write does, and the next
             // write meets it.
@@ -740,10 +744,23 @@ impl WindowsTcpSocket {
         if got == ws::SOCKET_ERROR {
             return match last_error() {
                 ws::WSAEWOULDBLOCK | ws::WSAEINTR => Ok(None),
-                other => Err(WindowsNetError::Recv(other)),
+                other => Err(WindowsNetError::Recv(self.failed("receive", other))),
             };
         }
         Ok(Some(got as usize))
+    }
+
+    /// `code`, a failure of the stream's `what`, told on the link diagnostics at debug level
+    /// with its handle and the thread, as its close is ([`close_as`]): the failure a link records
+    /// as the cause it was lost for.
+    fn failed(&self, what: &'static str, code: i32) -> i32 {
+        wz_session_core::diag_debug!(
+            target: wz_session_core::diag::LINK_TARGET,
+            "{what} failed with {code}: socket {:#x} on thread {}",
+            self.socket,
+            thread_id()
+        );
+        code
     }
 }
 
@@ -751,7 +768,7 @@ impl Drop for WindowsTcpSocket {
     fn drop(&mut self) {
         // Out of every wait and the index first: the close may give its value to the next socket.
         self.posted.end();
-        close(self.socket);
+        close_as(self.socket, "a stream's drop");
     }
 }
 
