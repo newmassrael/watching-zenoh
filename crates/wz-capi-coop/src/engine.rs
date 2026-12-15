@@ -18915,15 +18915,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Write each face what it is owed of the declarations, under the session's lock `core` is
     /// held by and through `tx`, each change asked for room once (`Self::tell_faces_owed`),
-    /// where any face is owed something: what a put sent under that lock writes first.
+    /// where any face is owed something: what a put sent under that lock writes first. A face
+    /// whose replay's turn is due is written that turn here, so a put that names what the turn
+    /// declares does not wait on the session's reader for it (`Replays::names_on`).
     #[cfg(all(
         wz_send_legs,
         all(not(wz_plans), not(any(wz_face_places, wz_send_lock, wz_told_at_once)))
     ))]
     fn write_told_under(&self, core: &mut EngineState<L, C, Abi>, tx: LinkTxOf<'_, C, L>) {
-        if !(0..core.faces.places()).any(|at| self.told_owes(at)) {
-            return;
-        }
         let _ = self.tell_faces_owed(core, &mut Legs::now(tx, None));
     }
 

@@ -96,7 +96,11 @@ use wz_session_core::session_actions::DeclaredKind;
 use wz_session_core::session_tables::told::Owed;
 use wz_session_core::session_tables::{DeclaredRow, DeclaredTable};
 use wz_session_core::wire_id::EntityId;
-#[cfg(any(feature = "interest-answer", feature = "group"))]
+#[cfg(any(
+    feature = "interest-answer",
+    feature = "group",
+    all(not(wz_told_at_once), not(wz_send_lock))
+))]
 use wz_session_core::wire_id::ExprId;
 use wz_session_core::WhatAmI;
 
@@ -782,6 +786,19 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     #[cfg(not(wz_told_at_once))]
     fn owes_changes(&self, at: usize) -> bool;
 
+    /// Whether a message to the face at `at` may name the key expression declaration `id`: the
+    /// face's link was told that declaration, or tells none of it. `0` names the key whole, and a
+    /// face owed nothing (`Self::owes_changes`) was told every declaration its link takes. A face
+    /// whose replay has not reached the declaration yet, or whose link had no room for it, is
+    /// not, so its peer, which resolves the id against what that one link told it, cannot read
+    /// the message: zenoh-pico pushes a new peer every declaration before anything names one
+    /// (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
+    /// `(void)_z_interest_push_declarations_to_peer(_z_transport_common_get_session(&ztu->_common), (void *)new_peer);`).
+    /// The one rule every form's put reads before it names a declaration on a link but the send
+    /// lock's, which holds back a leg to a face owed any change (`Session::legs_after_take`).
+    #[cfg(all(not(wz_told_at_once), not(wz_send_lock)))]
+    fn names_on(&self, at: usize, id: ExprId) -> bool;
+
     /// The faces [`Self::owes_changes`] holds for, found among the faces the tables mark as owed
     /// (`SessionTables::next_owing_face`) alone: a face is marked as the declarations change, as
     /// its link comes up, and while its replay owes a turn or its end, so no other face can owe.
@@ -1329,6 +1346,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             && place.face.link.wire().is_some()
             && replay.admits_changes()
             && (!replay.finished() || super::tables(&self.app).owes_face(at) || replay.owes_end())
+    }
+
+    #[cfg(all(not(wz_told_at_once), not(wz_send_lock)))]
+    fn names_on(&self, at: usize, id: ExprId) -> bool {
+        if id == 0 || !self.owes_changes(at) {
+            return true;
+        }
+        let Some(place) = self.faces.place(at) else {
+            return true;
+        };
+        let tables = super::tables(&self.app);
+        // An id no declaration of the session holds is no declaration a link is owed.
+        let Some(handle) = tables.keyexpr_by_id(id) else {
+            return true;
+        };
+        let row = DeclaredRow::of(handle);
+        !tables.tells(row, link_sets::face_link(&*place.row)) || tables.told_to(row).has(at)
     }
 
     #[cfg(not(wz_told_at_once))]

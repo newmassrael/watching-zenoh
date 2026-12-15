@@ -12840,7 +12840,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(
         not(wz_told_at_once),
         any(
-            all(wz_send_waits, not(any(wz_face_places, wz_send_lock))),
+            all(wz_one_lock, feature = "query"),
             wz_plans,
             all(test, feature = "std")
         )
@@ -12885,6 +12885,48 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         owing
+    }
+
+    /// Whether the face at `at`, whose send place `tx` holds, may be sent a message that names the
+    /// key expression declaration `id` (`Replays::names_on`), under the session's lock `core` is
+    /// held by: a face whose link was not told it yet is written what it is owed first, as a
+    /// replay's turn writes it (`Replays::tell_owed`), each change asked for room once, and holds
+    /// it once that write reached it. One that does not hold it still, its link with no room for
+    /// the declaration or its replay waiting for the time of its next turn, is sent nothing that
+    /// names it: the message waits for it as for room.
+    #[cfg(all(not(wz_told_at_once), not(wz_send_lock), not(wz_one_link)))]
+    pub(super) fn declare_first(
+        &self,
+        core: &mut EngineState<L, C, Abi>,
+        at: usize,
+        id: wz_session_core::wire_id::ExprId,
+        tx: LinkTxOf<'_, C, L>,
+    ) -> bool {
+        if core.names_on(at, id) {
+            return true;
+        }
+        let reach = super::replay::Reach::Held {
+            tx,
+            #[cfg(not(wz_plans))]
+            waits: false,
+        };
+        let _ = core.tell_owed(at, None, &reach, None);
+        let _ = self.note_owing(core);
+        core.names_on(at, id)
+    }
+
+    /// [`Self::declare_first`] under a take of the session's lock of its own, for a leg sent with
+    /// nothing of the session held (`Self::legs_unheld`). A closed session holds nothing back: the
+    /// send finds it closed.
+    #[cfg(all(wz_face_places, not(wz_told_at_once)))]
+    pub(super) fn declared_first(
+        &self,
+        at: usize,
+        id: wz_session_core::wire_id::ExprId,
+        tx: LinkTxOf<'_, C, L>,
+    ) -> bool {
+        self.live()
+            .is_none_or(|mut live| self.declare_first(&mut live.0, at, id, tx))
     }
 
     /// Write the face at place `at` what it is owed of the declarations, under its own send place

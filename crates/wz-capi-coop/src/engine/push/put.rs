@@ -1788,7 +1788,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // only the faces that are. One that still owes its peer a declaration is sent nothing,
             // the refusal of that declaration being the put's want of room.
             #[cfg(not(wz_told_at_once))]
-            let up = Self::up_alone(&core.0, leg.put.reach) && !self.told_owes(0);
+            let names = core.0.names_on(0, leg.named.wire().id());
+            #[cfg(not(wz_told_at_once))]
+            if !names {
+                if let Some(alone) = tx.alone_wire() {
+                    alone.actions.note_room_refused();
+                }
+            }
+            #[cfg(not(wz_told_at_once))]
+            let up = Self::up_alone(&core.0, leg.put.reach) && names;
             #[cfg(wz_told_at_once)]
             let up = Self::up_alone(&core.0, leg.put.reach);
             #[cfg(feature = "transport-shm")]
@@ -2120,7 +2128,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // which names how the link is asked for room.
         #[cfg(wz_dial_alone)]
         {
-            #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
+            #[cfg(not(wz_told_at_once))]
             let mut core = core;
             // Marked as the holder for as long as it holds the session: a droppable publish
             // that finds it held between this one's sends tries the session again, where one
@@ -2132,7 +2140,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     // that tells each change as it is made owes it nothing.
                     #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
                     self.write_told_under(&mut core.0, tx);
-                    self.send_on_dial(&core.0, leg, tx)
+                    // A link that does not hold the declaration the put names yet has no room for
+                    // it (`Self::alone_names`).
+                    #[cfg(not(wz_told_at_once))]
+                    let names = self.alone_names(&mut core.0, leg, tx);
+                    #[cfg(wz_told_at_once)]
+                    let names = true;
+                    if names {
+                        self.send_on_dial(&core.0, leg, tx)
+                    } else {
+                        Ok(0)
+                    }
                 }
                 None => Err(FanoutError::ExceedsCapacity),
             };
@@ -2291,7 +2309,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 leg.put.meta.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
             );
         let wait = SendWait::of(drops);
-        wait.answer(self.legs_unheld(leg, reached, &wait))
+        // A put is prepared only where every face it reached held the declaration it names.
+        wait.answer(self.legs_unheld(
+            leg,
+            reached,
+            #[cfg(not(wz_told_at_once))]
+            &DroppedOn::none(reached.as_of()),
+            &wait,
+        ))
     }
 
     /// `put` sent to the session's groups as the take that last sent its filter's bare put to
@@ -2598,6 +2623,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         };
         let reached = self.faces_reached(&core.0, reach);
+        // The faces whose link was not told the declaration the leg names yet, read under this
+        // take: each is written what it is owed before its leg (`Self::legs_unheld`).
+        #[cfg(not(wz_told_at_once))]
+        let unnamed = Self::unnamed_on(&core.0, &leg, &reached);
         #[cfg(wz_write_reports)]
         if let Some(report) = &reported {
             core.0.note_reached(report, &reached);
@@ -2634,8 +2663,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             group_legs,
         );
         // A put its plan wrote is prepared for the puts after it, which read it with nothing taken
-        // and go to the faces this take reached (`Self::prepared_of`).
-        if let (Some(planned), Some(filter)) = (planned, put.filter().and_then(row_of)) {
+        // and go to the faces this take reached (`Self::prepared_of`): only where each of those
+        // faces holds the declaration the plan names, as no later put asks a face what it was told.
+        #[cfg(not(wz_told_at_once))]
+        let prepares = unnamed.is_empty();
+        #[cfg(wz_told_at_once)]
+        let prepares = true;
+        if let (true, Some(planned), Some(filter)) =
+            (prepares, planned, put.filter().and_then(row_of))
+        {
             self.prepared
                 .keep(filter, keyexpr, planned.head(), planned.params(), &reached);
         }
@@ -2721,7 +2757,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Every put waits for a face's room with none of the face's send place held, within its
         // own wait (`Self::legs_unheld`). A group that failed answers the put, as the faces'
         // failure would, a drop told answered as sent where a face or a group took the put.
-        let sent = wait.answer(groups.and(self.legs_unheld(&leg, &reached, &wait)));
+        let sent = wait.answer(groups.and(self.legs_unheld(
+            &leg,
+            &reached,
+            #[cfg(not(wz_told_at_once))]
+            &unnamed,
+            &wait,
+        )));
         (Some(Answer::Through(keyexpr)), sent)
     }
 
@@ -3077,6 +3119,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .map(|(at, _)| at)
     }
 
+    /// The faces of `reached` whose link was not told the declaration `leg` names yet
+    /// (`Replays::names_on`), read under the take that decided the put: none for a leg that
+    /// names its key whole.
+    #[cfg(all(wz_face_places, not(wz_told_at_once)))]
+    fn unnamed_on(
+        core: &EngineState<L, C, Abi>,
+        leg: &LinkLeg<'_>,
+        reached: &DroppedOn,
+    ) -> DroppedOn {
+        let id = leg.named.wire().id();
+        let mut unnamed = DroppedOn::none(reached.as_of());
+        if id == 0 {
+            return unnamed;
+        }
+        let mut from = 0;
+        while let Some(at) = reached.next_from(from) {
+            from = at.saturating_add(1);
+            if !core.names_on(at, id) {
+                unnamed.insert(at);
+            }
+        }
+        unnamed
+    }
+
     /// The faces' legs of a put whose take read `reached` (`Self::put_on_faces`), dropped
     /// once its wait is spent when `droppable`, sent as every send that waits for room with
     /// nothing held is (`Self::until_room`), within the put's own wait (`SendWait`): each face the
@@ -3090,12 +3156,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// that failed came to, else `Ok(0)`, which the caller answers by `wait` once whatever else
     /// the put reaches was sent (`SendWait::answer`). A sender that waits for no room
     /// (`Self::waits_for_no_room`), a callback's put on the session's reader among them, is
-    /// refused the put by a face that had no room (`FanoutError::NoRoom`).
+    /// refused the put by a face that had no room (`FanoutError::NoRoom`). A face of `unnamed`,
+    /// whose link the take found not told the declaration `leg` names, is sent the leg only once
+    /// its link holds that declaration (`Self::declared_first`), and has no room for it until
+    /// then.
     #[cfg(wz_face_places)]
     pub(in crate::engine) fn legs_unheld(
         &self,
         leg: &LinkLeg<'_>,
         reached: &DroppedOn,
+        #[cfg(not(wz_told_at_once))] unnamed: &DroppedOn,
         wait: &SendWait,
     ) -> Result<usize, FanoutError> {
         let mut outcome = Ok(0);
@@ -3119,6 +3189,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         leg.settle_fate(tx.leg_place().unwrap_or(0), LegFate::TookNothing, &Ok(0));
                         return Ok(0);
                     };
+                    let at = tx.leg_place().unwrap_or(0);
+                    // A face whose link was not told the declaration the leg names when the take
+                    // read it is written what it is owed first, and has no room for the leg, a
+                    // window's frame among it, while its link does not hold that declaration.
+                    #[cfg(not(wz_told_at_once))]
+                    if unnamed.contains(at) && !self.declared_first(at, leg.named.wire().id(), tx) {
+                        no_room.insert(at);
+                        return Ok(0);
+                    }
                     // A frame the face's link holds open in the program's batch window takes the
                     // leg with nothing asked of the link, so with none of what a pass asks it.
                     #[cfg(wz_window_joins)]
@@ -3131,7 +3210,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         leg.settle_fate(tx.leg_place().unwrap_or(0), LegFate::Took, &Ok(0));
                         return Ok(0);
                     }
-                    let at = tx.leg_place().unwrap_or(0);
                     if self.passes_over(at, again, || alone.actions.keeps_chain_for(sender)) {
                         no_room.insert(at);
                         return Ok(0);
@@ -4668,6 +4746,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Self::keep_plan(&core.0, filtered, leg.named, tx);
         }
         let up = Self::up_alone(&core.0, leg.put.reach);
+        // A link that does not hold the declaration the put names yet is sent nothing of it, the
+        // groups beside it neither, until a later pass finds it holds it (`Self::alone_names`).
+        #[cfg(not(wz_told_at_once))]
+        let mut core = core;
+        #[cfg(not(wz_told_at_once))]
+        if up && !self.alone_names(&mut core.0, &leg, tx) {
+            return Ok(0);
+        }
         // Each group is sent the put where the put's reach takes it (`Reach::groups`), where groups
         // lie beside the links: a session whose transport is its links holds no group.
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
@@ -4702,6 +4788,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(not(any(wz_face_places, wz_send_lock)))]
     pub(in crate::engine) fn up_alone(core: &EngineState<L, C, Abi>, reach: Reach<'_>) -> bool {
         core.up_wires_on(reach).next().is_some()
+    }
+
+    /// Whether the one link a leg holds, the face's whose place `tx` holds, may be sent `leg`,
+    /// under the session's lock `core` is held by (`Self::declare_first`): one that does not
+    /// hold the declaration the leg names yet is told the leg found no room
+    /// (`SessionLinkActions::note_room_refused`), which the caller's pass waits for and comes back
+    /// from with the leg (`Self::on_dial_unheld`).
+    #[cfg(all(
+        not(any(wz_face_places, wz_send_lock, wz_one_link)),
+        not(wz_told_at_once)
+    ))]
+    fn alone_names(
+        &self,
+        core: &mut EngineState<L, C, Abi>,
+        leg: &LinkLeg<'_>,
+        tx: LinkTxOf<'_, C, L>,
+    ) -> bool {
+        let Some(at) = core.up_wires_on(leg.put.reach).next().map(|(at, _)| at) else {
+            return true;
+        };
+        if self.declare_first(core, at, leg.named.wire().id(), tx) {
+            return true;
+        }
+        if let Some(alone) = tx.alone_wire() {
+            alone.actions.note_room_refused();
+        }
+        false
     }
 
     /// Send `leg` over `alone`, the one link a leg holds, with nothing of the session held, as
@@ -4750,8 +4863,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Send `leg` to the dial role's face, the one face of the session, by the caller's own send:
     /// its caller's pass, which holds the face's place, named how the link is asked for room and
     /// waits for it (`Self::on_dial_unheld`). The face is marked as the session's holder's send on
-    /// it while it is sent (`SendingOn`). A face whose link still owes its peer a declaration is
-    /// sent nothing, the refusal of that declaration being the pass's want of room.
+    /// it while it is sent (`SendingOn`). The caller asked first whether the link holds the
+    /// declaration the leg names (`Self::alone_names`).
     #[cfg(all(wz_dial_alone, not(wz_one_link)))]
     pub(in crate::engine) fn send_on_dial(
         &self,
@@ -4762,10 +4875,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some((at, wire)) = core.up_wires_on(leg.put.reach).next() else {
             return Ok(0);
         };
-        #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
-        if self.told_owes(at) {
-            return Ok(0);
-        }
         let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
         #[cfg(all(test, feature = "std"))]
         self.takes.face_marks.fetch_add(1, Ordering::Relaxed);
@@ -4823,9 +4932,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if fan.again.is_some_and(|again| !again.contains(at)) {
                 continue;
             }
-            // A face still owed changes of the declarations has no room for the put before them.
-            #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
-            if self.told_owes(at) {
+            // A face whose link does not hold the declaration the put names yet has no room for
+            // the put before it (`Replays::names_on`), written first (`Self::write_told_under`).
+            #[cfg(not(wz_told_at_once))]
+            if !core.names_on(at, leg.named.wire().id()) {
                 #[cfg(wz_send_waits)]
                 if let Some(no_room) = fan.no_room.as_deref_mut() {
                     no_room.insert(at);
