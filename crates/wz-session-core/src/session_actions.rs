@@ -10353,6 +10353,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 }
             }
         }
+        // A message the sender asked not to drop is lost here with no failure of the stream: told
+        // on the link target, as the link's end is, so a reader of the link's records sees it. After
+        // the settling, since the expiry that completes a run closes a session kept until then.
+        crate::diag_warn!(
+            target: crate::diag::LINK_TARGET,
+            "a message that may not be dropped found no room on its link within its wait: \
+             dropped, {}",
+            if self.congestion_close_ordered() {
+                "the session closes"
+            } else {
+                "the session is kept"
+            }
+        );
         outcome
     }
 
