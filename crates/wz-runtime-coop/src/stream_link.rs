@@ -2930,8 +2930,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// Read the answer to the opening request the framing awaits into `bytes`, the receive buffer,
     /// behind the `held` bytes read before, without waiting: `true` once it upgraded the
     /// connection, what followed its head moved to the front and counted in `held`, and what the
-    /// link owes written behind it. An answer that refuses the upgrade or does not fit the buffer,
-    /// and a stream that ended or failed, end the link. Nothing was spent before the answer, so it
+    /// link owes written behind it. An answer that refuses the upgrade, and a stream that ended or
+    /// failed, end the link as the peer's end; one that does not fit the buffer, as this end's
+    /// refusal (`LostCause::Unreadable`). Nothing was spent before the answer, so it
     /// lies at the front, and a read posted into the room behind it is handed the same room again;
     /// a buffer of a pool (`pooled`) is read in the call, as the rest of a batch is
     /// (`Self::read_room`).
@@ -2958,9 +2959,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 }
                 None => {}
             }
+            // An answer longer than the buffer is one this end cannot read, not the peer's end.
             let room = bytes.get_mut(*held..).unwrap_or_default();
             if room.is_empty() {
-                self.end(LostCause::PeerClosed);
+                self.end(LostCause::Unreadable);
                 return false;
             }
             match self.read_room(room, pooled) {
