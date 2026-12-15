@@ -2763,6 +2763,19 @@ estimate = [300, 700]
 after = ["WP-1"]
 deletes = ["lookup_place", "cell_holding", "PlaceHolder::over", "LookPlace::placed", "ArenaPlan::lay_lookup"]
 
+[[step]]
+id = "WP-9"
+title = "a Hello decoded once into its row, the door and the look handed the row"
+design = "docs/size/win-design/win-peer.md"
+section = "5.9"
+status = "not-started"
+families = ["scouting"]
+cases = ["pico-peer-coop", "pico-api-coop-nostd"]
+owner = "win-peer"
+estimate = [500, 1000]
+after = ["WP-8"]
+deletes = ["TableHello::read_each", "TableHello::read", "Marks::stage_at", "lend_hello", "locator_bytes"]
+
 [[document]]
 path = "docs/size/readings/api-twin-over-peer.md"
 about = "The API twin over the peer: what its planes add, and the excess each adds"

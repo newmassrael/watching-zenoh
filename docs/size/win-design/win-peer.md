@@ -73,17 +73,17 @@ that takes the job to its bound; section 5 says what that structure deletes in t
 | job | wz | zenoh-pico | over | step wz | step zenoh-pico | owner |
 |---|---:|---:|---:|---:|---:|---|
 | session | 66,115 | 25,936 | +40,179 | +13,056 | +216 | l3-sessions-1215, l3-readturn-1215, perf-tx-struct-1215, session-open-1215, pp-wait (by family, 3.2) |
-| unicast | 24,843 | 13,697 | +11,146 | +9,527 | +1,615 | perf-rx-struct-1215, l3-readturn-1215; the handshake's binding none (5.9) |
+| unicast | 24,843 | 13,697 | +11,146 | +9,527 | +1,615 | perf-rx-struct-1215, l3-readturn-1215; the handshake's binding none (5.10) |
 | links | 16,598 | 6,559 | +10,039 | +3,388 | 0 | link-widths-1215, perf-rx-struct-1215; the listeners' ports session-open-1215 (WP-2) |
 | doors | 28,136 | 20,510 | +7,626 | +1,219 | +381 | edge-doors |
-| scouting | 7,264 | 3,197 | +4,067 | +7,259 | +2,869 | win-peer (WP-8), ws-text-scout-1216 (WS-2, WS-3); a remainder (5.8) |
+| scouting | 7,264 | 3,197 | +4,067 | +7,259 | +2,869 | win-peer (WP-8, WP-9), ws-text-scout-1216 (WS-2, WS-3); a remainder (5.9) |
 | tasks | 7,808 | 5,926 | +1,882 | +1,454 | +1,822 | l3-readturn-1215, drv-wait-1216 |
 | multicast | 1,313 | 85 | +1,228 | +765 | 0 | l3-group-1215 |
 | heap | 2,745 | 1,521 | +1,224 | +217 | 0 | ww-heap (`left-heap`) |
 | codec | 36,843 | 35,703 | +1,140 | +3,572 | +134 | sz-codec-1215 |
-| machines | 1,007 | 0 | +1,007 | +401 | 0 | none (5.9) |
+| machines | 1,007 | 0 | +1,007 | +401 | 0 | the handshake lane (5.10) |
 | text | 10,224 | 9,384 | +840 | +2,708 | +4 | link-words (WP-6), ws-text-scout (`left-text`) |
-| system | 3,696 | 3,070 | +626 | +658 | +121 | none |
+| system | 3,696 | 3,070 | +626 | +658 | +121 | none: the peer case's form (5.10) |
 | other | 8 | 0 | +8 | +8 | 0 | none |
 | advanced | 63 | 2,369 | -2,306 | 0 | 0 | (under) |
 | connectivity | 0 | 205 | -205 | 0 | 0 | (under) |
@@ -390,11 +390,49 @@ its own, its sockets behind a table of calls because the engine does not name th
 What is left of the job after WS-2 (the locator's parse, 677), WS-3 (150 to 300) and WP-8 (300 to
 700) is about 2,400 to 2,900 B, in bodies, not in a path doubled: the open of the members and the
 group's asker, the interface walk against zenoh-pico's 388, the Hello table and read against
-`_z_scout_process_hello`'s 255, and the door's keep of a Hello. The larger structure for it is the
-Hello decoded where it lies into the table that dedups it (the staging of `HelloRecord` gone) and
-the door handed that row, read by body on WP-8's tip; it has no step yet.
+`_z_scout_process_hello`'s 255, and the door's keep of a Hello. Section 5.9 takes the Hello's part.
 
-### 5.9 What has no structure yet
+### 5.9 A Hello decoded once into its row, the door handed the row (scouting)
+
+Owner: win-peer (2026-12-16). Step **WP-9**, after WP-8; its bodies are read again on WP-8's tip.
+
+A Hello today is read three times and built twice. The window's take decodes it whole to stage it
+(`Marks::stage_at` through `advertised_locators` and `read_hello`: the role, the zid, the count
+of locators), keeps its bytes where they were read, and writes its marks again when the machine
+takes it (`commit`); each reader then decodes the bytes again (`TableHello::read_each`, out of
+line, for a delivery and for the look's rows); a delivery builds a lent hello on its frame, a table
+of views and a `HelloState` per Hello (`lend_hello`); and a hello the program keeps walks those
+views twice more (`keep`, `locator_bytes`).
+
+- **Goes**: the second decode (`TableHello::read_each`, `TableHello::read`), the staged length
+  and its second write of the marks (`Marks::stage_at`'s stage, `HelloTable`'s copying `stage`,
+  `commit`'s rewrite), the delivery's lent hello built on the frame (`lend_hello`), and the kept
+  copy's walks of views (`locator_bytes`, `keep`'s count pass).
+- **Replaces them**: one decode a datagram, at the window's take, which writes the Hello's row in
+  the table beside its bytes: its version, role, zid and each locator's span (its offset and
+  length in the bytes it arrived in), as many as `SCOUT_HELLO_LOCATORS`. A delivery, the look's
+  rows (WP-8) and the door read the row; the door's loaned hello is the row, its locators the row's
+  spans lent as views; a kept hello copies the row and its spans' bytes in one pass.
+- **Why smaller**: it is zenoh-pico's form. zenoh-pico decodes a Hello once and builds its row once
+  (`vendor/zenoh-pico/src/session/scout.c` @
+  `z_result_t _z_scout_process_hello(const _z_s_msg_hello_t *message, _z_hello_slist_t **hellos, bool exit_on_first) {`,
+  255 B), the version, role, zid and locators of `_z_hello_t`, and hands that row to the
+  callback; it copies each locator into a string of its heap, where wz's row holds spans of the
+  bytes already kept, so by construction the row costs no copy and no allocation. Neither form
+  drops a second Hello of one zid, and this step does not add that rule.
+- **Estimate**: 500 to 1,000 B (`TableHello::read_each` 184 in this reading, the staging and
+  `commit`'s rewrite about 250, `lend_hello`'s share of `z_scout` about 200, the kept copy's
+  second walk about 200, less the row's writer).
+- **Message cost** (a scout's, open-time): one decode a Hello where there are two and one more a
+  delivery; no table of views on a delivery's frame (`SCOUT_HELLO_LOCATORS` views of 16 B each).
+
+What is left of the job after WS-2, WS-3, WP-8 and WP-9 is about 1,400 to 2,400 B: the open of a
+socket a member and the group's asker (`scout_port::open` about 1,830, `open_asker` about 880)
+and the interface walk (1,201 against 388), which WS-3's reading of the api image found stay under
+any shape. It is read against `_z_scout_inner`'s open of its links on WP-9's tip; no structure
+is registered for it.
+
+### 5.10 What has no structure yet
 
 - **transport** (+3,423, step +1,019): the handshake's actions binding (`SessionActionsBinding`, the
   machine's effects, `begin_handshake`, `send_open_lent`) against zenoh-pico's straight-line
@@ -407,9 +445,23 @@ the door handed that row, read by body on WP-8's tip; it has no step yet.
 - **machines** (+1,007, step +401): the SCE runtime and the generated link machine, the responder
   arm with it. The ledger bounds it at 0, since zenoh-pico's handshake is straight-line code in its
   unicast job; the machine's bytes are judged with the handshake's, under the binding's structure
-  above.
-- **system** (+626, step +537): `wz_host_sync`'s lock and its unix half, which the peer build
-  reaches (`RawLock::lock_contended`, the fifo's close); zenoh-pico's system job is 3,070.
+  above. Owner: the handshake lane (the coordinator, 2026-12-16), the same seam as the host context
+  lent to a turn.
+- **system** (+626, step +537), judged against zenoh-pico's system job. zenoh-pico's is the same in
+  both builds (`src/system/unix/system.c` 1,876 and `network.c` 444 in each; step +121). wz's
+  step is the lock: the client reads `wz_host_sync::raw` 672 B, the peer `wz_host_sync` 762
+  (with `RawLock::lock_contended`, 194), `raw` 472 and a larger unix half (418 against 284), the
+  futex wait of a lock another thread can hold. That is the case's form, not the peer's work: the
+  client's case builds `os-host,link-udp,link-tcp,single-thread`, the peer's
+  `os-host,link-udp,link-tcp,peer,scout` (`scripts/lib/capability_cost_gate.py`), so without
+  `single-thread` its host lock is the host's lock and not the flag (`wz-host-sync`'s
+  `one-thread`), while the case requires a single-threaded image as the client's does. The
+  verdict: no structure; the peer case states `single-thread` as the client's does, a change of
+  the gate's case that moves its readings and is the coordinator's. With it the job is expected at
+  about 3,000 against 3,070 (estimate: the lock's 762 + 472 - 672 and the unix half's 134 go), at
+  its bound; by the work it is still over, since zenoh-pico's job counts its socket calls
+  (`network.c` 444), which wz counts in `links`, and `runtime_cell` grows with the faces
+  (1,157 against 929).
 - **heap** (+1,596): ww-heap (`left-heap`). **text** beyond WP-6: ws-text-scout (`left-text`).
 - **residue** (+690), **interfaces** (+559): the `left-*` readings; the interface walk is the
   listener's expansion of an unspecified address, zenoh-pico's 388 B.
@@ -449,7 +501,7 @@ By the ledger's jobs (3.1), the bound being zenoh-pico's same job:
 | job | over | owner | the owner's target | covered |
 |---|---:|---|---|---|
 | session | 40,179 | l3-sessions-1215, l3-readturn-1215, perf-tx-struct-1215, session-open-1215, pp-wait | by family (3.2): declare, read-turn, peers, lease, publish-tx, matching, open-close, each at zenoh-pico's | by bound, but for its share of `rest` (3.4) |
-| unicast | 11,146 | perf-rx-struct-1215, l3-readturn-1215 | L3-4 (inbound), the one read | in part: the handshake's binding (family `transport`, +3,423) has none (5.9) |
+| unicast | 11,146 | perf-rx-struct-1215, l3-readturn-1215 | L3-4 (inbound), the one read | in part: the handshake's binding (family `transport`, +3,423) has none (5.10) |
 | links | 10,039 | link-widths-1215, perf-rx-struct-1215, session-open-1215 | the link's buffers; L3-4; WP-2's ports | by bound |
 | doors | 7,626 | edge-doors | the doors families (5.6) | by bound |
 | tasks | 1,882 | l3-readturn-1215, drv-wait-1216 | the one read's task | by bound |
@@ -457,25 +509,26 @@ By the ledger's jobs (3.1), the bound being zenoh-pico's same job:
 | heap | 1,224 | ww-heap | `left-heap` | by bound |
 | codec | 1,140 | sz-codec-1215 | `codec-parity.md` | by bound |
 | text | 840 | link-words, ws-text-scout | WP-6, `left-text` | by bound |
-| scouting | 4,067 | win-peer, ws-text-scout-1216 | WP-8, WS-2, WS-3 | in part: 1,100 to 1,700; the bodies left (2,400 to 2,900) have no step (5.8) |
-| **owned** | **79,371** | | | |
-| machines | 1,007 | none | | no (5.9) |
-| system | 626 | none | | no (5.9) |
+| scouting | 4,067 | win-peer, ws-text-scout-1216 | WP-8, WP-9, WS-2, WS-3 | in part: 1,600 to 2,700; the members' open and the interface walk (1,400 to 2,400) have no step (5.9) |
+| machines | 1,007 | the handshake lane | the host context lent to a turn | by bound, with the binding (5.10) |
+| **owned** | **80,378** | | | |
+| system | 626 | none | the peer case stating `single-thread` (the coordinator's) | at its bound once stated (5.10) |
 | other | 8 | none | | no |
-| **left with no owner** | **1,641** | | | |
+| **left with no owner** | **634** | | | |
 
 By the families (3.2) the same split reads 72,712 owned and 17,198 with no owner, of which `rest`
 is 12,501; 3.4 gives most of rest's step to the families its bodies do the work of (scouting, WP-1,
 WP-4). What is left with no owner, the largest first, and the structure that would cover it:
 
-1. **The scouting job's bodies** (2,400 to 2,900 after WS-2, WS-3 and WP-8, 5.8): the Hello
-   decoded where it lies into the table that dedups it, and the door handed that row; read by body
-   on WP-8's tip.
-2. **The handshake's binding as the row's** (5.9; the family `transport` 3,423 inside unicast and
-   the job `machines` 1,007): an SCE request (host context lent to a turn) and a pin move.
+1. **The scouting job's members and interfaces** (1,400 to 2,400 after WS-2, WS-3, WP-8 and WP-9,
+   5.9): read against `_z_scout_inner`'s open of its links on WP-9's tip.
+2. **The handshake's binding as the row's** (5.10; the family `transport` 3,423 inside unicast,
+   with the job `machines` 1,007 that the handshake lane holds): an SCE request (host context lent
+   to a turn) and a pin move.
 3. **The rest read by body** (3.4): the step's 1,500 to 2,500 B of engine methods no family names,
    and the client's share (`S4-rest`).
-4. **system** (626): the lock the peer build reaches, read against zenoh-pico's system job.
+4. **system** (626): no structure; the peer case states `single-thread` as the client's does
+   (5.10), a change of the gate's case and so the coordinator's.
 
 ## 8. Steps registered, and steps with no owner
 
@@ -489,13 +542,15 @@ WP-4). What is left with no owner, the largest first, and the structure that wou
 | WP-6 | 5.7 | link-words | text | 400 to 900 | `address_text::read_socket_addr`, `Session::dialled_text` |
 | WP-7 | 6 | pp-wait | read-turn | 0 to 500 | `net::poll_on`, after WP-1 |
 | WP-8 | 5.8 | win-peer | scouting, rest | 300 to 700 | `lookup_place`, `cell_holding`, `PlaceHolder::over`, `LookPlace::placed`, `ArenaPlan::lay_lookup`, after WP-1 |
+| WP-9 | 5.9 | win-peer | scouting | 500 to 1,000 | `TableHello::read_each`, `TableHello::read`, `Marks::stage_at`, `lend_hello`, `locator_bytes`, after WP-8 |
 
 Owners given by the coordinator on 2026-12-16: WP-3 and WP-7 to pp-wait, WP-6 to link-words,
-`left-doors-small` to edge-doors, `left-heap` to ww-heap, `left-text` to ws-text-scout. WP-8 to
-win-peer, the scouting job being this lane's (the coordinator, 2026-12-16); WS-3 follows it (agreed
-with ws-text-scout-1216). What has no owner is the scouting job's remaining bodies (5.8) and
-section 5.9's: the handshake's binding (transport, with the machines job), the lock of the system
-job, and the client's share of `rest`.
+`left-doors-small` to edge-doors, `left-heap` to ww-heap, `left-text` to ws-text-scout. WP-8 and
+WP-9 to win-peer, the scouting job being this lane's, and the machines job to the handshake lane
+(the coordinator, 2026-12-16); WS-3 follows WP-8 (agreed with ws-text-scout-1216). What has no
+owner is the scouting job's members and interfaces (5.9) and section 5.10's: the handshake's
+binding (transport), the system job's case form (the coordinator's), and the client's share of
+`rest`.
 
 Each step is accepted as `docs/design/l3-sessions-1215.md` section 4 accepts its: on its tip
 against its merge base, the four images (nostd, pdef, api, ship) each at or below the base, and the
