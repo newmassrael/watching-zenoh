@@ -12844,6 +12844,21 @@
       "carry_forward_bullets": [
         "A green reading taken at another tip can still lower a ceiling: the ceiling row records no reading tip. The red rows are repaid by the structural lanes (L3/F5/F8 sessions, F7/F8 one table, codec)."
       ]
+    },
+    "Round 5982": {
+      "decision_summary": "Four tests that were red on main are made to read the behaviour they guard: the tokio lease deadline test, the lwIP tx allocation test on Close, and the pump and slot handshake allocation tests; run-ci.sh runs the slot test in its forms.",
+      "changes_bullets": [
+        "Tests only: session_fsm_lease_deadline.rs, session_pump_allocations.rs, session_slot_allocations.rs, wz-session-lwip tx_allocations.rs; scripts/run-ci.sh comment and forms. No library source changes."
+      ],
+      "verification_bullets": [
+        "bx at 6a512a4047: tokio session_fsm_lease_deadline 15 passed; lwip tx_allocations heap 4, tx-lend-only 6 passed; pump/slot allocations heap-control 1+1, stateless cookie 1+1, session-slot 2+6 passed; clippy clean on the same content."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
