@@ -105,7 +105,10 @@
 "capability multicast-locator-keys" = "upstream"
 "capability multicast-send-hold" = "use"
 "capability object-pool" = "use"
-"capability object-pool-region" = "use"
+
+# Held while it is decided: its door's head, ZEXT_SESSION_REGION_HEAD_BYTES (64), is owed a
+# size derived from what the head holds, as the build's own expression, or a move to a package.
+"capability object-pool-region" = "target-candidate"
 "capability open-declared" = "use"
 "capability outbound-key-canon" = "use"
 "capability panic-report-formatted" = "use"
