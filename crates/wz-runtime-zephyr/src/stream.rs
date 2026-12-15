@@ -764,7 +764,9 @@ mod tests {
             let made = connect_ended(socket.fd, 5_000);
             let at_once = started.elapsed();
             let chunk = [0x5a_u8; 64 * 1024];
-            while poll_out(socket.fd, 0).expect("a poll") {
+            // Until no room comes for 100 ms: the bytes sent have filled the peer's queue as well
+            // as this end's, and with the peer reading nothing no room comes later either.
+            while poll_out(socket.fd, 100).expect("a poll") {
                 // SAFETY: `chunk` is live and readable for its length; the send does not wait.
                 unsafe {
                     send(
