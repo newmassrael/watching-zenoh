@@ -199,6 +199,8 @@ pub enum WindowsNetError {
     /// `setsockopt(SO_SNDBUF)` or `setsockopt(SO_RCVBUF)` of a buffer an endpoint states failed
     /// with this code.
     Buffer(i32),
+    /// `setsockopt(SO_KEEPALIVE)` failed with this code.
+    KeepAlive(i32),
 }
 
 impl WindowsNetError {
@@ -221,7 +223,8 @@ impl WindowsNetError {
             | Self::NoDelay(code)
             | Self::PeerName(code)
             | Self::Write(code)
-            | Self::Buffer(code) => Some(code),
+            | Self::Buffer(code)
+            | Self::KeepAlive(code) => Some(code),
             Self::InterfaceFamily | Self::NoPortChosen => None,
         }
     }
@@ -249,6 +252,7 @@ impl crate::group::CallFailure for WindowsNetError {
             Self::PeerName(_) => "PeerName",
             Self::Write(_) => "Write",
             Self::Buffer(_) => "Buffer",
+            Self::KeepAlive(_) => "KeepAlive",
         }
     }
 
@@ -1117,6 +1121,7 @@ mod tests {
             WindowsNetError::PeerName(1),
             WindowsNetError::Write(1),
             WindowsNetError::Buffer(1),
+            WindowsNetError::KeepAlive(1),
         ];
         for failure in every {
             let debug = std::format!("{failure:?}");

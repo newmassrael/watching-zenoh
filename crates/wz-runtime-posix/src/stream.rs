@@ -39,6 +39,8 @@ use wz_runtime_coop::stream_link::{endpoint_buffers, DialPeer};
 use wz_runtime_coop::stream_link::{StreamDial, StreamEnds, StreamListen, StreamSocket};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locator_grammar::StreamBuffers;
+use wz_session_core::policy::TcpKeepalive;
+use wz_session_core::policy_binding::PolicyValue;
 
 #[cfg(target_os = "macos")]
 use crate::net::set_no_sigpipe;
@@ -76,6 +78,21 @@ fn size_buffers(fd: c_int, buffers: StreamBuffers) -> Result<(), PosixNetError> 
     Ok(())
 }
 
+/// Ask the kernel to probe `fd`'s connection while it idles (`SO_KEEPALIVE`) where `keepalive` is
+/// `on`, as zenoh-pico sets it on the socket it dials, the one it listens on and each it accepts
+/// (`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @
+/// `if (setsockopt(con_socket, SOL_SOCKET, SO_KEEPALIVE, (void *)&flags, sizeof(flags)) < 0) {`), so
+/// a peer that vanished without closing is found below the lease too; `os-default` leaves the
+/// kernel's setting, as zenoh's TCP link does. Every TCP socket of this host takes it here.
+fn keep_alive(fd: c_int, keepalive: TcpKeepalive) -> Result<(), PosixNetError> {
+    match keepalive {
+        TcpKeepalive::On => {
+            set_flag(fd, libc::SOL_SOCKET, libc::SO_KEEPALIVE).map_err(PosixNetError::KeepAlive)
+        }
+        TcpKeepalive::OsDefault => Ok(()),
+    }
+}
+
 /// The flags of a stream's send: a peer that closed the stream is the send's `EPIPE` and not a
 /// SIGPIPE (`MSG_NOSIGNAL`; on macOS the socket's `SO_NOSIGPIPE`, set when it is made or
 /// accepted, says it instead). That the send does not wait is the descriptor's `O_NONBLOCK`.
@@ -96,6 +113,8 @@ fn open_refused(error: PosixNetError) -> LinkOpenError {
         PosixNetError::Bind(libc::EADDRINUSE) => LinkOpenError::AddressInUse,
         // A size the kernel refuses is refused for every try of the endpoint.
         PosixNetError::Buffer(_) => LinkOpenError::Unsupported,
+        // As is an option the kernel does not have.
+        PosixNetError::KeepAlive(_) => LinkOpenError::Unsupported,
         _ => LinkOpenError::Refused,
     }
 }
@@ -110,6 +129,16 @@ impl PosixTcpSocket {
     /// [`Self::connect`] over a socket whose two buffers are sized as `buffers` states before it
     /// connects.
     pub fn connect_sized(to: SocketAddr, buffers: StreamBuffers) -> Result<Self, PosixNetError> {
+        Self::connect_with(to, buffers, TcpKeepalive::DEFAULT)
+    }
+
+    /// [`Self::connect_sized`] over a socket kept alive as `keepalive` says (`keep_alive`); the
+    /// other forms keep the build's `tcp-keepalive`.
+    pub fn connect_with(
+        to: SocketAddr,
+        buffers: StreamBuffers,
+        keepalive: TcpKeepalive,
+    ) -> Result<Self, PosixNetError> {
         let fd = stream_socket(&to)?;
         // Owned from here, so an early return closes it.
         let mut this = Self {
@@ -119,6 +148,7 @@ impl PosixTcpSocket {
         };
         size_buffers(fd, buffers)?;
         set_flag(fd, libc::IPPROTO_TCP, libc::TCP_NODELAY).map_err(PosixNetError::NoDelay)?;
+        keep_alive(fd, keepalive)?;
         call_at(fd, to, libc::connect).map_err(PosixNetError::Connect)?;
         set_nonblocking(fd, true).map_err(PosixNetError::NonBlocking)?;
         this.learn_ends()?;
@@ -156,6 +186,15 @@ impl PosixTcpSocket {
         to: SocketAddr,
         buffers: StreamBuffers,
     ) -> Result<Self, PosixNetError> {
+        Self::connect_started_with(to, buffers, TcpKeepalive::DEFAULT)
+    }
+
+    /// [`Self::connect_started_sized`] over a socket kept alive as `keepalive` says.
+    pub fn connect_started_with(
+        to: SocketAddr,
+        buffers: StreamBuffers,
+        keepalive: TcpKeepalive,
+    ) -> Result<Self, PosixNetError> {
         let fd = stream_socket(&to)?;
         // Owned from here, so an early return closes it.
         let this = Self {
@@ -165,6 +204,7 @@ impl PosixTcpSocket {
         };
         size_buffers(fd, buffers)?;
         set_flag(fd, libc::IPPROTO_TCP, libc::TCP_NODELAY).map_err(PosixNetError::NoDelay)?;
+        keep_alive(fd, keepalive)?;
         set_nonblocking(fd, true).map_err(PosixNetError::NonBlocking)?;
         match call_at(fd, to, libc::connect) {
             // Under way, which `connected` reads; a signal does not stop it either.
@@ -203,13 +243,17 @@ impl PosixTcpSocket {
 pub struct PosixTcpDial {
     #[cfg(feature = "stream-socket-buffers")]
     layer: StreamBuffers,
+    /// Whether each socket it opens, and each port it listens on, is kept alive (`keep_alive`).
+    keepalive: TcpKeepalive,
 }
 
 impl PosixTcpDial {
-    /// A dial whose sockets keep the kernel's own buffers where their endpoint states none.
+    /// A dial whose sockets keep the kernel's own buffers where their endpoint states none, and
+    /// the build's `tcp-keepalive`.
     pub const DEFAULT: Self = Self {
         #[cfg(feature = "stream-socket-buffers")]
         layer: StreamBuffers::NONE,
+        keepalive: TcpKeepalive::DEFAULT,
     };
 
     /// A dial whose sockets are given `layer`, the buffers of its link kind
@@ -217,7 +261,16 @@ impl PosixTcpDial {
     /// where their endpoint states none.
     #[cfg(feature = "stream-socket-buffers")]
     pub const fn of_layer(layer: StreamBuffers) -> Self {
-        Self { layer }
+        Self {
+            layer,
+            keepalive: TcpKeepalive::DEFAULT,
+        }
+    }
+
+    /// This dial with its sockets and its ports kept alive as `keepalive` says: the value of
+    /// `tcp-keepalive` in the snapshot of the session that opens them.
+    pub const fn keeping_alive(self, keepalive: TcpKeepalive) -> Self {
+        Self { keepalive, ..self }
     }
 
     /// The buffers a socket of this dial is given where its endpoint states none.
@@ -237,11 +290,11 @@ impl StreamDial for PosixTcpDial {
     type Stream = PosixTcpSocket;
 
     fn dial(&self, to: SocketAddr) -> Result<PosixTcpSocket, LinkOpenError> {
-        PosixTcpSocket::connect_sized(to, self.layer()).map_err(open_refused)
+        PosixTcpSocket::connect_with(to, self.layer(), self.keepalive).map_err(open_refused)
     }
 
     fn dial_started(&self, to: SocketAddr) -> Result<PosixTcpSocket, LinkOpenError> {
-        PosixTcpSocket::connect_started_sized(to, self.layer()).map_err(open_refused)
+        PosixTcpSocket::connect_started_with(to, self.layer(), self.keepalive).map_err(open_refused)
     }
 
     // The socket is sized as the endpoint states, over the kind's layer.
@@ -252,7 +305,7 @@ impl StreamDial for PosixTcpDial {
         peer: DialPeer<'_>,
     ) -> Result<PosixTcpSocket, LinkOpenError> {
         let buffers = endpoint_buffers(peer.endpoint())?.over(self.layer);
-        PosixTcpSocket::connect_sized(to, buffers).map_err(open_refused)
+        PosixTcpSocket::connect_with(to, buffers, self.keepalive).map_err(open_refused)
     }
 
     #[cfg(feature = "stream-socket-buffers")]
@@ -262,22 +315,22 @@ impl StreamDial for PosixTcpDial {
         peer: DialPeer<'_>,
     ) -> Result<PosixTcpSocket, LinkOpenError> {
         let buffers = endpoint_buffers(peer.endpoint())?.over(self.layer);
-        PosixTcpSocket::connect_started_sized(to, buffers).map_err(open_refused)
+        PosixTcpSocket::connect_started_with(to, buffers, self.keepalive).map_err(open_refused)
     }
 
     wz_runtime_coop::with_heap_link_seams! {
         type Listener = PosixTcpListener;
 
         fn listen(&self, at: SocketAddr) -> Result<PosixTcpListener, LinkOpenError> {
-            PosixTcpListener::bind_sized(at, self.layer()).map_err(open_refused)
+            PosixTcpListener::bind_with(at, self.layer(), self.keepalive).map_err(open_refused)
         }
 
         // The port's socket is sized as the endpoint states, and the kernel gives each connection
         // it accepts the listening socket's buffers.
         #[cfg(feature = "stream-socket-buffers")]
         fn listen_for(&self, at: SocketAddr, endpoint: &str) -> Result<PosixTcpListener, LinkOpenError> {
-            PosixTcpListener::bind_sized(at, endpoint_buffers(endpoint)?.over(self.layer))
-                .map_err(open_refused)
+            let buffers = endpoint_buffers(endpoint)?.over(self.layer);
+            PosixTcpListener::bind_with(at, buffers, self.keepalive).map_err(open_refused)
         }
     }
 }
@@ -291,6 +344,8 @@ impl StreamDial for PosixTcpDial {
 pub struct PosixTcpListener {
     fd: c_int,
     local: SocketAddr,
+    /// Whether the port's socket and each connection it accepts are kept alive (`keep_alive`).
+    keepalive: TcpKeepalive,
 }
 
 impl PosixTcpListener {
@@ -307,10 +362,25 @@ impl PosixTcpListener {
     /// [`Self::bind`] over a socket whose two buffers are sized as `buffers` states before it
     /// binds, which each connection it accepts takes from it.
     pub fn bind_sized(at: SocketAddr, buffers: StreamBuffers) -> Result<Self, PosixNetError> {
+        Self::bind_with(at, buffers, TcpKeepalive::DEFAULT)
+    }
+
+    /// [`Self::bind_sized`] over a socket kept alive as `keepalive` says, which each connection
+    /// it accepts is kept alive as too; the other forms keep the build's `tcp-keepalive`.
+    pub fn bind_with(
+        at: SocketAddr,
+        buffers: StreamBuffers,
+        keepalive: TcpKeepalive,
+    ) -> Result<Self, PosixNetError> {
         let fd = stream_socket(&at)?;
         // Owned from here, so an early return closes it.
-        let mut this = Self { fd, local: at };
+        let mut this = Self {
+            fd,
+            local: at,
+            keepalive,
+        };
         size_buffers(fd, buffers)?;
+        keep_alive(fd, keepalive)?;
         // The listener never waits: a pass of the node's loop asks, and nothing queued is an answer.
         set_nonblocking(fd, true).map_err(PosixNetError::NonBlocking)?;
         set_flag(fd, libc::SOL_SOCKET, libc::SO_REUSEADDR).map_err(PosixNetError::ReuseAddr)?;
@@ -460,6 +530,7 @@ impl StreamListen for PosixTcpListener {
         if set_close_on_exec(fd).is_err()
             || set_nonblocking(fd, true).is_err()
             || set_flag(fd, libc::IPPROTO_TCP, libc::TCP_NODELAY).is_err()
+            || keep_alive(fd, self.keepalive).is_err()
         {
             return Ok(None);
         }
@@ -1614,8 +1685,6 @@ mod tests {
     /// it.
     #[test]
     fn a_dialled_and_an_accepted_stream_keep_alive_as_the_build_states() {
-        use wz_session_core::policy::TcpKeepalive;
-        use wz_session_core::policy_binding::PolicyValue;
         let on = TcpKeepalive::DEFAULT == TcpKeepalive::On;
         let listener = PosixTcpListener::bind(at(0)).expect("a listener");
         let near = PosixTcpDial::DEFAULT
@@ -1625,6 +1694,29 @@ mod tests {
         assert_eq!(keepalive_of(listener.fd), on, "the listening socket");
         assert_eq!(keepalive_of(near.fd), on, "a dialled stream");
         assert_eq!(keepalive_of(far.fd), on, "an accepted stream");
+    }
+
+    /// `tcp-keepalive` at each of its values, as the session that opens the sockets selects it:
+    /// `on` keeps a dialled stream, one dialled without waiting, the port and the connection it
+    /// accepts alive, and `os-default` leaves the four as the kernel opens a socket, which on
+    /// Linux, Darwin and the BSDs keeps no connection alive. Turned red by a dial or a listener
+    /// that applies the build's value in place of the one it was given, or by an accept that does
+    /// not apply its listener's.
+    #[test]
+    fn a_dial_and_a_listener_keep_alive_as_the_value_they_were_given() {
+        for (keepalive, on) in [(TcpKeepalive::On, true), (TcpKeepalive::OsDefault, false)] {
+            let dial = PosixTcpDial::DEFAULT.keeping_alive(keepalive);
+            let listener = PosixTcpListener::bind_with(at(0), StreamBuffers::NONE, keepalive)
+                .expect("a listener");
+            let port = listener.local().port();
+            let near = dial.dial(at(port)).expect("a connection");
+            let started = dial.dial_started(at(port)).expect("a connection begun");
+            let far = accepted(&listener);
+            assert_eq!(keepalive_of(listener.fd), on, "{keepalive:?}: the port");
+            assert_eq!(keepalive_of(near.fd), on, "{keepalive:?}: a dialled stream");
+            assert_eq!(keepalive_of(started.fd), on, "{keepalive:?}: one begun");
+            assert_eq!(keepalive_of(far.fd), on, "{keepalive:?}: an accepted one");
+        }
     }
 
     #[test]

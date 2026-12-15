@@ -36,6 +36,8 @@ use wz_runtime_coop::stream_link::{endpoint_buffers, DialPeer};
 use wz_runtime_coop::stream_link::{StreamDial, StreamEnds, StreamListen, StreamSocket};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locator_grammar::StreamBuffers;
+use wz_session_core::policy::TcpKeepalive;
+use wz_session_core::policy_binding::PolicyValue;
 use wz_session_core::transport_refusal::LinkOpenError;
 
 use super::{
@@ -60,6 +62,21 @@ fn size_buffers(socket: ws::SOCKET, buffers: StreamBuffers) -> Result<(), Window
     Ok(())
 }
 
+/// Ask the system to probe `socket`'s connection while it idles (`SO_KEEPALIVE`) where
+/// `keepalive` is `on`, as zenoh-pico's Windows port sets it on the socket it dials, the one it
+/// listens on and each it accepts (`vendor/zenoh-pico/src/link/transport/tcp/tcp_windows.c` @
+/// `if (setsockopt(con_socket, SOL_SOCKET, SO_KEEPALIVE, (void *)&flags, sizeof(flags)) < 0) {`);
+/// `os-default` leaves the system's setting, as zenoh's TCP link does. Every TCP socket of this
+/// host takes it here, as the POSIX half's take theirs.
+fn keep_alive(socket: ws::SOCKET, keepalive: TcpKeepalive) -> Result<(), WindowsNetError> {
+    match keepalive {
+        TcpKeepalive::On => {
+            set_flag(socket, ws::SOL_SOCKET, ws::SO_KEEPALIVE).map_err(WindowsNetError::KeepAlive)
+        }
+        TcpKeepalive::OsDefault => Ok(()),
+    }
+}
+
 /// One connected TCP socket on the host, of the family of the address it connected to.
 pub struct WindowsTcpSocket {
     socket: ws::SOCKET,
@@ -80,6 +97,8 @@ fn open_refused(error: WindowsNetError) -> LinkOpenError {
         WindowsNetError::Bind(ws::WSAEADDRINUSE) => LinkOpenError::AddressInUse,
         // A size the system refuses is refused for every try of the endpoint.
         WindowsNetError::Buffer(_) => LinkOpenError::Unsupported,
+        // As is an option the system does not have.
+        WindowsNetError::KeepAlive(_) => LinkOpenError::Unsupported,
         _ => LinkOpenError::Refused,
     }
 }
@@ -93,6 +112,16 @@ impl WindowsTcpSocket {
     /// [`Self::connect`] over a socket whose two buffers are sized as `buffers` states before it
     /// connects.
     pub fn connect_sized(to: SocketAddr, buffers: StreamBuffers) -> Result<Self, WindowsNetError> {
+        Self::connect_with(to, buffers, TcpKeepalive::DEFAULT)
+    }
+
+    /// [`Self::connect_sized`] over a socket kept alive as `keepalive` says (`keep_alive`); the
+    /// other forms keep the build's `tcp-keepalive`.
+    pub fn connect_with(
+        to: SocketAddr,
+        buffers: StreamBuffers,
+        keepalive: TcpKeepalive,
+    ) -> Result<Self, WindowsNetError> {
         let socket = open_socket(&to, ws::SOCK_STREAM, ws::IPPROTO_TCP)?;
         // Owned from here, so an early return closes it.
         let mut this = Self {
@@ -103,6 +132,7 @@ impl WindowsTcpSocket {
         };
         size_buffers(socket, buffers)?;
         set_flag(socket, ws::IPPROTO_TCP, ws::TCP_NODELAY).map_err(WindowsNetError::NoDelay)?;
+        keep_alive(socket, keepalive)?;
         let peer = RawAddr::of(to);
         // SAFETY: `peer` is a live socket address of the length passed.
         if unsafe { ws::connect(socket, peer.as_ptr(), peer.size()) } != 0 {
@@ -138,6 +168,15 @@ impl WindowsTcpSocket {
         to: SocketAddr,
         buffers: StreamBuffers,
     ) -> Result<Self, WindowsNetError> {
+        Self::connect_started_with(to, buffers, TcpKeepalive::DEFAULT)
+    }
+
+    /// [`Self::connect_started_sized`] over a socket kept alive as `keepalive` says.
+    pub fn connect_started_with(
+        to: SocketAddr,
+        buffers: StreamBuffers,
+        keepalive: TcpKeepalive,
+    ) -> Result<Self, WindowsNetError> {
         let socket = open_socket(&to, ws::SOCK_STREAM, ws::IPPROTO_TCP)?;
         // Owned from here, so an early return closes it.
         let this = Self {
@@ -148,6 +187,7 @@ impl WindowsTcpSocket {
         };
         size_buffers(socket, buffers)?;
         set_flag(socket, ws::IPPROTO_TCP, ws::TCP_NODELAY).map_err(WindowsNetError::NoDelay)?;
+        keep_alive(socket, keepalive)?;
         set_nonblocking(socket, true).map_err(WindowsNetError::NonBlocking)?;
         let peer = RawAddr::of(to);
         // SAFETY: `peer` is a live socket address of the length passed.
@@ -217,13 +257,17 @@ impl WindowsTcpSocket {
 pub struct WindowsTcpDial {
     #[cfg(feature = "stream-socket-buffers")]
     layer: StreamBuffers,
+    /// Whether each socket it opens, and each port it listens on, is kept alive (`keep_alive`).
+    keepalive: TcpKeepalive,
 }
 
 impl WindowsTcpDial {
-    /// A dial whose sockets keep the kernel's own buffers where their endpoint states none.
+    /// A dial whose sockets keep the kernel's own buffers where their endpoint states none, and
+    /// the build's `tcp-keepalive`.
     pub const DEFAULT: Self = Self {
         #[cfg(feature = "stream-socket-buffers")]
         layer: StreamBuffers::NONE,
+        keepalive: TcpKeepalive::DEFAULT,
     };
 
     /// A dial whose sockets are given `layer`, the buffers of its link kind
@@ -231,7 +275,16 @@ impl WindowsTcpDial {
     /// where their endpoint states none.
     #[cfg(feature = "stream-socket-buffers")]
     pub const fn of_layer(layer: StreamBuffers) -> Self {
-        Self { layer }
+        Self {
+            layer,
+            keepalive: TcpKeepalive::DEFAULT,
+        }
+    }
+
+    /// This dial with its sockets and its ports kept alive as `keepalive` says: the value of
+    /// `tcp-keepalive` in the snapshot of the session that opens them.
+    pub const fn keeping_alive(self, keepalive: TcpKeepalive) -> Self {
+        Self { keepalive, ..self }
     }
 
     /// The buffers a socket of this dial is given where its endpoint states none.
@@ -251,11 +304,12 @@ impl StreamDial for WindowsTcpDial {
     type Stream = WindowsTcpSocket;
 
     fn dial(&self, to: SocketAddr) -> Result<WindowsTcpSocket, LinkOpenError> {
-        WindowsTcpSocket::connect_sized(to, self.layer()).map_err(open_refused)
+        WindowsTcpSocket::connect_with(to, self.layer(), self.keepalive).map_err(open_refused)
     }
 
     fn dial_started(&self, to: SocketAddr) -> Result<WindowsTcpSocket, LinkOpenError> {
-        WindowsTcpSocket::connect_started_sized(to, self.layer()).map_err(open_refused)
+        WindowsTcpSocket::connect_started_with(to, self.layer(), self.keepalive)
+            .map_err(open_refused)
     }
 
     // The socket is sized as the endpoint states, over the kind's layer.
@@ -266,7 +320,7 @@ impl StreamDial for WindowsTcpDial {
         peer: DialPeer<'_>,
     ) -> Result<WindowsTcpSocket, LinkOpenError> {
         let buffers = endpoint_buffers(peer.endpoint())?.over(self.layer);
-        WindowsTcpSocket::connect_sized(to, buffers).map_err(open_refused)
+        WindowsTcpSocket::connect_with(to, buffers, self.keepalive).map_err(open_refused)
     }
 
     #[cfg(feature = "stream-socket-buffers")]
@@ -276,22 +330,22 @@ impl StreamDial for WindowsTcpDial {
         peer: DialPeer<'_>,
     ) -> Result<WindowsTcpSocket, LinkOpenError> {
         let buffers = endpoint_buffers(peer.endpoint())?.over(self.layer);
-        WindowsTcpSocket::connect_started_sized(to, buffers).map_err(open_refused)
+        WindowsTcpSocket::connect_started_with(to, buffers, self.keepalive).map_err(open_refused)
     }
 
     wz_runtime_coop::with_heap_link_seams! {
         type Listener = WindowsTcpListener;
 
         fn listen(&self, at: SocketAddr) -> Result<WindowsTcpListener, LinkOpenError> {
-            WindowsTcpListener::bind_sized(at, self.layer()).map_err(open_refused)
+            WindowsTcpListener::bind_with(at, self.layer(), self.keepalive).map_err(open_refused)
         }
 
         // The port's socket is sized as the endpoint states, and a connection it accepts takes the
         // listening socket's context.
         #[cfg(feature = "stream-socket-buffers")]
         fn listen_for(&self, at: SocketAddr, endpoint: &str) -> Result<WindowsTcpListener, LinkOpenError> {
-            WindowsTcpListener::bind_sized(at, endpoint_buffers(endpoint)?.over(self.layer))
-                .map_err(open_refused)
+            let buffers = endpoint_buffers(endpoint)?.over(self.layer);
+            WindowsTcpListener::bind_with(at, buffers, self.keepalive).map_err(open_refused)
         }
     }
 }
@@ -308,6 +362,8 @@ pub struct WindowsTcpListener {
     local: SocketAddr,
     /// The `AcceptEx` the port keeps standing while a session's waits hold it.
     posted: super::Standing,
+    /// Whether the port's socket and each connection it accepts are kept alive (`keep_alive`).
+    keepalive: TcpKeepalive,
 }
 
 impl WindowsTcpListener {
@@ -324,14 +380,26 @@ impl WindowsTcpListener {
     /// [`Self::bind`] over a socket whose two buffers are sized as `buffers` states before it
     /// binds.
     pub fn bind_sized(at: SocketAddr, buffers: StreamBuffers) -> Result<Self, WindowsNetError> {
+        Self::bind_with(at, buffers, TcpKeepalive::DEFAULT)
+    }
+
+    /// [`Self::bind_sized`] over a socket kept alive as `keepalive` says, which each connection
+    /// it accepts is kept alive as too; the other forms keep the build's `tcp-keepalive`.
+    pub fn bind_with(
+        at: SocketAddr,
+        buffers: StreamBuffers,
+        keepalive: TcpKeepalive,
+    ) -> Result<Self, WindowsNetError> {
         let socket = open_socket(&at, ws::SOCK_STREAM, ws::IPPROTO_TCP)?;
         // Owned from here, so an early return closes it.
         let mut this = Self {
             socket,
             local: at,
             posted: super::Standing::listener(socket, at),
+            keepalive,
         };
         size_buffers(socket, buffers)?;
+        keep_alive(socket, keepalive)?;
         // The listener never waits: a pass of the node's loop asks, and nothing queued is an
         // answer.
         set_nonblocking(socket, true).map_err(WindowsNetError::NonBlocking)?;
@@ -421,6 +489,7 @@ impl WindowsTcpListener {
         if !keep_from_children(socket)
             || set_nonblocking(socket, true).is_err()
             || set_flag(socket, ws::IPPROTO_TCP, ws::TCP_NODELAY).is_err()
+            || keep_alive(socket, self.keepalive).is_err()
         {
             return None;
         }
@@ -744,6 +813,52 @@ mod tests {
             }
         }
         out
+    }
+
+    /// Whether `SO_KEEPALIVE` is on for `socket`.
+    fn keepalive_of(socket: ws::SOCKET) -> bool {
+        let mut on: i32 = 0;
+        let mut len = core::mem::size_of::<i32>() as i32;
+        // SAFETY: `on` and `len` are live and writable, and `len` is `on`'s size.
+        let rc = unsafe {
+            ws::getsockopt(
+                socket,
+                ws::SOL_SOCKET,
+                ws::SO_KEEPALIVE,
+                (&mut on as *mut i32).cast(),
+                &mut len,
+            )
+        };
+        assert_eq!(rc, 0);
+        on != 0
+    }
+
+    /// `tcp-keepalive` at each of its values, as the POSIX half's test reads it: `on` keeps a
+    /// dialled stream, the port and the connection it accepts alive, and `os-default` leaves the
+    /// three as Winsock opens a socket, with no keep-alive. Turned red by a dial or a listener
+    /// that applies the build's value in place of the one it was given, or by an accept that does
+    /// not apply its listener's (an `AcceptEx` socket takes nothing of the listener's options).
+    #[test]
+    fn a_dial_and_a_listener_keep_alive_as_the_value_they_were_given() {
+        for (keepalive, on) in [(TcpKeepalive::On, true), (TcpKeepalive::OsDefault, false)] {
+            let dial = WindowsTcpDial::DEFAULT.keeping_alive(keepalive);
+            let listener = WindowsTcpListener::bind_with(at(0), StreamBuffers::NONE, keepalive)
+                .expect("a listener");
+            let port = listener.local().port();
+            let near = dial.dial(at(port)).expect("a connection");
+            let far = accepted(&listener);
+            assert_eq!(keepalive_of(listener.socket), on, "{keepalive:?}: the port");
+            assert_eq!(
+                keepalive_of(near.socket),
+                on,
+                "{keepalive:?}: a dialled stream"
+            );
+            assert_eq!(
+                keepalive_of(far.socket),
+                on,
+                "{keepalive:?}: an accepted one"
+            );
+        }
     }
 
     /// Whether `TCP_NODELAY` is on for `socket`.
