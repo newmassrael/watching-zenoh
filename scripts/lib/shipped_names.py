@@ -70,6 +70,10 @@ checked file by file.
 * In a text the core writes for a package (`design_word_path_findings`): a word of the core's own
   design (`DESIGN_WORDS`): a rule's id, 'door' for a function, a path of its design documents.
   Another project's text the package carries (zenoh-pico's headers) is not read.
+* In a text of a library's contract, which capi_manual.py reads (its headers and the examples a
+  package ships; `implementation_words`): a word of the core's own implementation
+  (`IMPLEMENTATION_WORDS`): the name of an engine, the core's word for what runs a session, the
+  language the library is written in and a component of the library.
 * The compiler's message for a value of a type that has none (`attempted to instantiate uninhabited
   type`): an unoptimised build keeps it wherever its code declares such a value made, naming the
   type by its crate's path, and no type that has no value may reach such code in any image (owner,
@@ -240,6 +244,23 @@ DESIGN_WORDS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b[Oo]pen[- ]debt\b|\bdebt item\b"), "an item of the core's debt register"),
 )
 DESIGN_WORD_KIND = "a word of the core's design"
+#: The words of the core's own implementation, which no text of a library's contract says: its
+#: headers and the examples its package ships are what another implementation of the same contract
+#: is held to and what a program's author reads, so they state a behaviour by the capability, the
+#: policy or the value that states it, and never by the engine that runs a session, the language
+#: the library is written in or a component of it. A name that spells a word inside it (the cargo
+#: feature engine-tokio, a capability) is a name and not the word.
+IMPLEMENTATION_WORDS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(?<![\w-])(?:tokio|cooperative|coop)(?![\w-])", re.I),
+     "the name of an engine of the core's; state the behaviour by a capability or a policy"),
+    (re.compile(r"(?<![\w-])engines?(?![\w-])", re.I),
+     "the core's word for what runs a session; say the library or the session"),
+    (re.compile(r"(?<![\w-])(?:rust|rustc|cargo|crates?)(?![\w-])", re.I),
+     "the language the library is written in; say what a program sees"),
+    (re.compile(r"(?<![\w-])(?:sce|statecharts?|scxml)(?![\w-])", re.I),
+     "a component of the library; say what it does"),
+)
+IMPLEMENTATION_WORD_KIND = "a word of the core's implementation"
 BARE_RULE = "the id of a rule of the core's design, named bare; say what the rule asks"
 
 
@@ -696,6 +717,13 @@ def design_words(text: str, ids: Iterable[str] = ()) -> list[tuple[int, str, str
     return sorted((text.count("\n", 0, start) + 1, word, why) for start, _, word, why in found)
 
 
+def implementation_words(text: str) -> list[tuple[int, str, str]]:
+    """(line, word, why) of each word of `IMPLEMENTATION_WORDS` in `text`, its lines counted from 1."""
+    found = [(match.start(), match.group(0), why)
+             for pattern, why in IMPLEMENTATION_WORDS for match in pattern.finditer(text)]
+    return sorted((text.count("\n", 0, start) + 1, word, why) for start, word, why in found)
+
+
 def design_word_path_findings(path: pathlib.Path, root: pathlib.Path | None = None,
                               upstream: Iterable[str] = ()) -> list[str]:
     """`design_words` of a text file, or of every text file under a directory (`is_text`), each
@@ -936,6 +964,13 @@ def selftest() -> int:
                                                ("L2", "V3a"))]
            == [(1, "L2"), (2, "V3a"), (2, "rule V3a")]
            and design_words("the L2 forms") == [])
+    expect("an engine's name, the core's word for it, the language and a component of the library are "
+           "implementation words in any case; a name that spells one inside it, and a longer word, are not",
+           [(n, w) for n, w, _ in implementation_words("the tokio engine\nRust's extern, a Cooperative build\n"
+                                                       "the SCE runtime, its statecharts; a crate")]
+           == [(1, "engine"), (1, "tokio"), (2, "Cooperative"), (2, "Rust"), (3, "SCE"), (3, "crate"),
+               (3, "statecharts")]
+           and implementation_words("engine-tokio, switch-engines, trust, crusty, scene, coopt, a sceptic") == [])
     with tempfile.TemporaryDirectory() as tmp:
         tree = pathlib.Path(tmp)
         (tree / "include" / "upstream").mkdir(parents=True)

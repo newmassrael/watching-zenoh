@@ -191,9 +191,10 @@ spelling, lets the gate (G2) and every reader treat it alike.
 
 **Rule.** `z_result_t zext_version_info(zext_version_info_t *out)` is
 exported by every build, whatever its features. Its sized struct carries
-`abi_major`, `revision`, the layout bits (pointer width and the
-`Z_FEATURE_*` / `ZEXT_FEATURE_*` arms that change a struct's layout) and the
-engine. The header defines `ZEXT_ABI_REVISION`. The documented start-up
+`abi_major`, `revision` and the layout bits (pointer width and the
+`Z_FEATURE_*` / `ZEXT_FEATURE_*` arms that change a struct's layout); it names
+no engine (H8), and its last word is reserved, zero. The header defines
+`ZEXT_ABI_REVISION`. The documented start-up
 check is: runtime `revision >= ZEXT_ABI_REVISION`, the majors equal, and the
 layout bits equal. The DLL carries a PE `VERSIONINFO` resource with the same
 numbers.
@@ -793,6 +794,30 @@ zlib's `ZEXPORT`. zenoh-pico marks none of its functions: its Windows DLL
 exports every symbol of its build
 (`vendor/zenoh-pico/CMakeLists.txt` @ `set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)`),
 and a program reaches them through the linker's stubs.
+
+### H8. A header states the contract, not the implementation
+
+**Rule.** A shipped header, an example a package ships and a header of the
+zenoh-c ABI's library say what a program sees, and state a behaviour by the
+capability, the policy, the value or the code that states it. No comment,
+string or identifier of them names the engine that runs a session, the
+core's word "engine" for it, the language the library is written in, or a
+component of the library. A behaviour two libraries may differ in is stated
+by what tells them apart (a capability, a policy, a code a library may
+answer, as in "ZEXT_ERR_UNSUPPORTED from a library that steps every session
+on a thread of its own"), never by which engine one runs. No value a
+program reads names a component either: a log record's module is a word of
+what the record is about.
+
+**Rationale.** Another implementation implements the same headers and
+replaces the library, and a program's author reads them without the core's
+design. A sentence that names an engine binds the contract to one
+implementation, and a constant that names one makes every other
+implementation answer a value that is not its own.
+
+**As built.** `capi_manual.py --check` refuses each word of
+`shipped_names.IMPLEMENTATION_WORDS` in the comments, the string and
+character literals and the words of the identifiers of those texts.
 
 ### G1. Every function is in the gate's population
 

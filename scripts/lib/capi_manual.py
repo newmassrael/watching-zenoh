@@ -26,6 +26,12 @@ keyed by, so a manual kept elsewhere reads them at the commit it pins.
   function, a path of its design documents; and no comment of a header another library of a
   release ships, every header under the 'include/' of the crate of each bundle of
   'deploy/offline-build.json' (BUNDLES), says one either, its rule ids read after 'rule' alone;
+- no comment, string or character literal, or word of an identifier of a text of a library's
+  contract says a word of the core's own implementation (shipped_names.IMPLEMENTATION_WORDS): an
+  engine's name, the core's word for what runs a session, the language the library is written in,
+  a component of the library. Those texts are the shipped headers, the examples a package ships
+  (EXAMPLES) and the headers of the zenoh-c ABI's library: another implementation implements the
+  same headers, so a behaviour is stated by the capability, the policy or the value that states it;
 - the register reads;
 - the export holds to its committed schema, and the schema to its version: its digest is the one
   'deploy/capi-reference-versions.json' recorded for that version, and every version recorded at
@@ -634,6 +640,40 @@ def comment_findings(text: str, shown: str, ids: tuple[str, ...] = ()) -> list[s
         first = text.count("\n", 0, comment.start())
         for line, word, why in shipped_names.design_words(comment.group(0), ids):
             out.append(f"{shown}:{first + line}: says {word!r}, {why}")
+    return out
+
+
+# What a program's author reads of a C text, in one scan: its comments, its string and character
+# literals, and the identifiers of its code.
+C_TOKEN = re.compile(r"""(?P<comment>/\*.*?\*/|//[^\n]*)|(?P<literal>"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')"""
+                     r"|(?P<name>[A-Za-z_]\w*)", re.S)
+
+
+def implementation_findings(text: str, shown: str) -> list[str]:
+    """Each word of the core's implementation (`shipped_names.implementation_words`) the C text
+    `text` says to a program's author, by the line of the file `shown` names: in a comment, in a
+    string or character literal, or as a word of an identifier of its code or named in its prose,
+    whose words its underscores part (zext_engine_t says 'engine')."""
+    out = []
+    for token in C_TOKEN.finditer(text):
+        said = token.group(0).replace("_", " ")
+        first = text.count("\n", 0, token.start())
+        for line, word, why in shipped_names.implementation_words(said):
+            out.append(f"{shown}:{first + line}: says {word!r}, {shipped_names.IMPLEMENTATION_WORD_KIND}: {why}")
+    return out
+
+
+def implementation_vocabulary_findings(root: Path, headers: list[Header], rel: str) -> list[str]:
+    """`implementation_findings` of every text of a library's contract: the shipped headers
+    (`headers`, under `rel`), the examples a package ships (`EXAMPLES`) and the headers of the
+    zenoh-c ABI's library (`abi_register.CAPI_C.headers`)."""
+    out = []
+    for header in headers:
+        out += implementation_findings(header.text, f"{rel}/{header.shown}")
+    for directory in (EXAMPLES, abi_register.CAPI_C.headers):
+        top = root / directory
+        for path in sorted(top.glob("*.[ch]")) if top.is_dir() else []:
+            out += implementation_findings(path.read_text(encoding="utf-8"), path.relative_to(root).as_posix())
     return out
 
 
@@ -1892,6 +1932,7 @@ def export_document(root: Path) -> tuple[dict, list[str]]:
     findings += documentation_findings(headers, INCLUDE.as_posix())
     config = config_facts(root)
     findings += vocabulary_findings(headers, config, INCLUDE.as_posix(), rule_ids(root))
+    findings += implementation_vocabulary_findings(root, headers, INCLUDE.as_posix())
     findings += guard_rule_findings(headers)
     revisions = [] if register is None else [
         dict(row, summary=abi_register.shown_summary(register, row["revision"])) for row in register["revisions"]]
@@ -2295,6 +2336,8 @@ FIXTURE_DECL = ("[[limit]]\nid = \"MAX_A\"\nkconfig = \"WZ_LIMIT_MAX_A\"\nkind =
 FIXTURE_BUNDLE_CRATE = CRATES / "wz-x"
 FIXTURE_BUNDLE_HEADER = ("/* x.h -- the functions of library x. */\n"
                          "int x_door_count(void); /* How many, on a link of the L2 kind. */\n")
+# A header of the zenoh-c ABI's library.
+FIXTURE_C_HEADER = "/* c.h -- the functions of the zenoh-c ABI's library. */\nint zc_count(void);\n"
 FIXTURE_KO_USE = "# 사용하기\n\n시험용 라이브러리를 사용할 때 읽습니다.\n\n## 단계\n\n- 하나\n- 둘\n"
 
 
@@ -2316,6 +2359,7 @@ def lay_fixture(root: Path) -> None:
     put(root / BUNDLES, json.dumps({"bundles": [{"id": "x", "package": "wz-x"}]}))
     put(root / FIXTURE_BUNDLE_CRATE / "Cargo.toml", '[package]\nversion = "1.0.0"\nname = "wz-x"\n\n[lib]\nname = "x"\n')
     put(root / FIXTURE_BUNDLE_CRATE / "include" / "x.h", FIXTURE_BUNDLE_HEADER)
+    put(root / abi_register.CAPI_C.headers / "c.h", FIXTURE_C_HEADER)
     put(root / WORKSPACE_MANIFEST, '[workspace.package]\nversion = "9.8.7"\n')
     schema_text = (ROOT / REFERENCE_SCHEMA).read_text(encoding="utf-8")
     put(root / REFERENCE_SCHEMA, schema_text)
@@ -2698,6 +2742,37 @@ def selftest() -> int:
                    [f for f in found if "says" in f] == [f"crates/wz-x/include/x.h:2: says 'rule L2', "
                                                          f"{shipped_names.DESIGN_WORDS[0][1]}"], found)
             (root / CONVENTIONS).unlink()
+            driven = FIXTURE_A.split("\n").index("/* How a thing is driven. */") + 1
+            found = reference_with(a_path, FIXTURE_A.replace("/* How a thing is driven. */",
+                                                             "/* How the tokio engine drives a thing. */"))
+            expect("an engine's name and the core's word for it in a shipped comment are findings at their line",
+                   has(found, f"zext/a.h:{driven}: says 'tokio'") and has(found, f"zext/a.h:{driven}: says 'engine'")
+                   and len(found) == 2, found)
+            put(a_path, FIXTURE_A.replace("/* How a thing is driven. */", "/* How a Rust thing is driven. */"))
+            expect("--check exits 1 on such a comment", run(["--check"], root, sink, sink, base_versions=no_base) == 1)
+            put(a_path, FIXTURE_A)
+            found = reference_with(a_path, FIXTURE_A.replace(
+                "#define ZEXT_DRIVE_TWO ((zext_drive_t)1)",
+                '#define ZEXT_DRIVE_TWO ((zext_drive_t)1)\n#define ZEXT_ENGINE_TWO ((zext_drive_t)2) /* two */\n'
+                '#define ZEXT_DRIVE_MODULE "sce" /* a module */'))
+            expect("a word of an identifier and a string literal of a shipped header are findings",
+                   has(found, "zext/a.h:", "says 'ENGINE'") and has(found, "zext/a.h:", "says 'sce'")
+                   and len(found) == 2, found)
+            found = reference_with(a_path, FIXTURE_A.replace(
+                "/* How a thing is driven. */", "/* How a thing is driven, with switch-engines, trusted. */"))
+            expect("a capability whose name spells an implementation word, and a longer word, are no finding",
+                   found == [], found)
+            demo = root / EXAMPLES / "demo.c"
+            demo_text = demo.read_text(encoding="utf-8")
+            found = reference_with(demo, demo_text + "/* Written in Rust. */\n")
+            expect("a comment of an example a package ships is a finding at its line",
+                   has(found, f"{EXAMPLES.as_posix()}/{demo.name}:{demo_text.count(chr(10)) + 1}: says 'Rust'")
+                   and len(found) == 1, found)
+            c_path = root / abi_register.CAPI_C.headers / "c.h"
+            found = reference_with(c_path, FIXTURE_C_HEADER.replace("library. */", "library, on the coop engine. */"))
+            expect("a comment of a header of the zenoh-c ABI's library is a finding",
+                   has(found, f"{c_path.name}:", "says 'coop'") and has(found, f"{c_path.name}:", "says 'engine'")
+                   and len(found) == 2, found)
             found = reference_with(root / BUNDLES, json.dumps({"bundles": [{"id": "x", "package": "wz-x"},
                                                                           {"id": "z", "package": "wz-z"}]}))
             expect("a bundle whose package no crate is is a finding, not a header left unread",
