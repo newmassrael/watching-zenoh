@@ -340,3 +340,34 @@ fn a_put_a_window_holds_when_its_link_drops_is_lost_with_the_link() {
         );
     });
 }
+
+/// A put too long for a batch, made while the program's batch window holds a put before it, is
+/// heard after that put and before the put made after it: the receiver hands them in the order
+/// they were sent. The CONTROL is the window holding the first put unwritten.
+#[test]
+fn a_chain_of_fragments_behind_a_held_batch_is_heard_in_the_order_it_was_sent() {
+    use wz_capi_port::BatchStep;
+    each_seed(|seed| {
+        let (sim, (listener, heard), (client, _), _) = linked(seed);
+        let long = vec![0x5a; 2 * usize::from(client_config().batch_size) + 100];
+        assert_eq!(client.batch_all(BatchStep::Start), 1, "the link's window");
+        assert_eq!(put(&client, b"first"), Ok(()));
+        sim.turns_to_rest();
+        assert!(
+            heard_of(&heard).is_empty(),
+            "CONTROL: seed {seed:#x}: the window holds the first put unwritten"
+        );
+        assert_eq!(put(&client, &long), Ok(()));
+        assert_eq!(put(&client, b"third"), Ok(()));
+        assert_eq!(client.batch_all(BatchStep::Stop), 1);
+        sim.turns_until("the listener to hear the three puts", || {
+            heard_of(&heard).len() == 3
+        });
+        assert!(both_up(&listener, &client), "seed {seed:#x}");
+        assert_eq!(
+            heard_of(&heard),
+            vec![b"first".to_vec(), long.clone(), b"third".to_vec()],
+            "seed {seed:#x}"
+        );
+    });
+}
