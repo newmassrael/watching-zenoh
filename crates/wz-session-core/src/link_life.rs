@@ -226,8 +226,8 @@ impl Reconnect {
 
     /// The wait between the rounds and the pace of the dials of a session under `policy` and
     /// `limits` that dials a lost endpoint again, a client's where `client`; `None` for one
-    /// that dials none again. `lease_ms` is the lease the session states in its handshake, which
-    /// `after-peer-lease` waits out: its peer ends the old link once it has heard nothing for
+    /// that dials none again. `lease_ms` reads the lease the session states in its handshake,
+    /// which `after-peer-lease` waits out, and is read only where the build carries that pace: its peer ends the old link once it has heard nothing for
     /// that lease (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
     /// `osyn_out.other_lease,`), or for its own where that is shorter
     /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
@@ -238,7 +238,7 @@ impl Reconnect {
         policy: &crate::policy::SessionPolicy,
         limits: &crate::limits::SessionLimits,
         client: bool,
-        lease_ms: u64,
+        lease_ms: impl FnOnce() -> u64,
         schedule_ms: Option<NonZeroU64>,
     ) -> Option<(NonZeroU64, Self)> {
         use crate::policy::Reconnect as Policy;
@@ -269,7 +269,7 @@ impl Reconnect {
             Policy::AfterPeerLease => Some((
                 interval,
                 Self {
-                    first_ms: lease_ms,
+                    first_ms: lease_ms(),
                     ..at_once
                 },
             )),
@@ -4106,7 +4106,7 @@ mod tests {
             policy
                 .select_reconnect(value)
                 .expect("a test build's domain holds every value");
-            Reconnect::of(&policy, &limits, client, 4000, schedule)
+            Reconnect::of(&policy, &limits, client, || 4000, schedule)
         };
         let at_once = Reconnect::AT_ONCE;
         assert_eq!(of(Value::AsMode, true, schedule), Some((interval, at_once)));
@@ -4162,7 +4162,7 @@ mod tests {
             .select_reconnect_interval_ms(1500)
             .expect("inside the domain");
         assert_eq!(
-            Reconnect::of(&policy, &stated, true, 4000, None),
+            Reconnect::of(&policy, &stated, true, || 4000, None),
             Some((
                 NonZeroU64::new(1500).expect("not zero"),
                 Reconnect {
@@ -4177,8 +4177,9 @@ mod tests {
 
     /// A build that carries no pace past a mode's holds as-mode alone and none of the other
     /// values' numbers: a client dials again at once and every interval, a peer not at all, and
-    /// no other value is selected. Turned red by a value other than as-mode let into the domain
-    /// (`Domain::from_stated_carried`), or by a field of another value laid out in `Reconnect`.
+    /// no other value is selected, and the session's lease is never read. Turned red by a value
+    /// other than as-mode let into the domain (`Domain::from_stated_carried`), a field of another
+    /// value laid out in `Reconnect`, or the lease read where no value waits it out.
     #[cfg(not(feature = "carries-reconnect-pace"))]
     #[test]
     fn a_build_without_the_pace_holds_as_mode_alone() {
@@ -4198,7 +4199,9 @@ mod tests {
             );
         }
         let interval = NonZeroU64::new(limits.reconnect_interval_ms() as u64).expect("not zero");
-        let of = |client| Reconnect::of(&policy, &limits, client, 4000, NonZeroU64::new(250));
+        let lease_unread = || -> u64 { panic!("the lease is read where no value waits it out") };
+        let of =
+            |client| Reconnect::of(&policy, &limits, client, lease_unread, NonZeroU64::new(250));
         assert_eq!(of(true), Some((interval, Reconnect::AT_ONCE)));
         assert_eq!(of(false), None);
         #[cfg(not(feature = "carries-peer-close-final"))]

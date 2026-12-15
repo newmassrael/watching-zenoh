@@ -394,7 +394,7 @@ impl PlannedOpen {
             &plan.session_policy,
             &plan.session_limits,
             plan.role == WhatAmI::Client,
-            plan.lease_ms,
+            || plan.lease_ms,
             connect
                 .redial
                 .map(|schedule| redial_wait(schedule.period_init_ms)),

@@ -297,7 +297,7 @@ fn pico_reconnect(
         policy,
         limits,
         whatami == WhatAmI::Client,
-        pico_lease_ms(limits),
+        || pico_lease_ms(limits),
         None,
     )
 }
