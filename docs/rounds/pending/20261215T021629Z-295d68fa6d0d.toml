@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Four wire behaviours are chosen per session at its open instead of per build: retraction-naming and entity-key-declaration become open policies, and close-tells-peers and initial-final-every-peer-link split into a capability (the code) and a policy of the same name (per session, default off, zenoh-pico's value). A build without the capability holds only off and refuses on. In a build without policy selection every domain folds to one value, so the choice costs nothing there. Residual stated, a feature the package asked for: api +16 B, ship +816 B.
+'''
+changes = '''
+deploy/wz-config.toml four policies with generated files; session-core and capi-pico read entity-key and retraction-naming from the session's value, carried as a Bound that folds to zero bytes for one value; carries-close-tells-peers and carries-initial-final-every-peer-link capabilities; profiles standard, fixed-keys, extended; nondefault test legs; tests that each session of one build opens its own values.
+'''
+verification = '''
+Red first: 6 tests FAILED before (four refused with -89, two following the build capability), 7 passed after in both capability forms; pico --lib 2 passed; clippy per crate. Size against 76aa1442fd: nostd +0, pdef +0, api +16, ship +816.
+'''
+carry = '''
+The package merges its default switch on top of this and re-judges with its named comparison profile chosen at session open.
+'''

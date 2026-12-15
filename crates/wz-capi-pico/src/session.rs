@@ -592,17 +592,17 @@ const PICO_WIRE_DIALECT: wz_session_core::wire_dialect::WireDialect =
 /// pico's transmit model and the width of the sequence numbers its handshake advertises, under
 /// `policy` and `limits`, the two snapshots of the open: what both engines' opens are given.
 /// The queue is built in this ABI's dialect, so a link's end says nothing to its peer, as
-/// zenoh-pico's close writes nothing on its transport. A build with `close-tells-peers` tells the
-/// peer of each link with a Close as the link ends, as zenoh's close tells every link
+/// zenoh-pico's close writes nothing on its transport. A session whose `close-tells-peers` is on,
+/// which only a build with the capability admits, tells the peer of each link with a Close as the
+/// link ends, as zenoh's close tells every link
 /// (`io/zenoh-transport/src/unicast/universal/transport.rs` @
 /// `let msg: TransportMessage = Close {`); the rest of its wire stays zenoh-pico's.
 fn pico_link_policy(policy: &SessionPolicy, limits: &SessionLimits) -> (TxQueueConf, SnResolution) {
-    let queue = TxQueueConf::pico_of_snapshot_in(policy, limits, PICO_WIRE_DIALECT);
-    #[cfg(feature = "close-tells-peers")]
-    let queue = TxQueueConf {
-        tells_its_end: true,
-        ..queue
-    };
+    let mut queue = TxQueueConf::pico_of_snapshot_in(policy, limits, PICO_WIRE_DIALECT);
+    // A build whose domain of the policy is off alone reads a constant here and writes nothing.
+    if policy.close_tells_peers() {
+        queue.tells_its_end = true;
+    }
     (queue, policy.sn_resolution())
 }
 
@@ -3173,21 +3173,22 @@ pub(crate) struct OpenRequest {
     gossip: Option<wz_router_core::gossip::GossipPolicy>,
 }
 
-/// Which new face of a session of this ABI the declarations it tells are ended for with the
-/// `DeclareFinal` of the initial interest, when the two meet as the peer hat's two north-bound
-/// peers: zenoh-pico ends its push to every peer link it adds as a peer, accepted or opened, with
-/// that Final (`vendor/zenoh-pico/src/session/interest.c` @
-/// `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`), pushes nothing to its
-/// first transport, and sends none in client mode, which the rule does not either.
-#[cfg(not(feature = "initial-final-every-peer-link"))]
-const INITIAL_FINAL: wz_capi_coop::InitialFinal =
-    wz_capi_coop::InitialFinal::BESIDE_THE_FIRST_TRANSPORT;
-
-/// With `initial-final-every-peer-link`, every peer link is told the Final, the first transport
-/// too, as zenoh's peer tells every new face it meets as a peer
-/// (`zenoh/src/net/routing/hat/peer/mod.rs` @ `let do_initial_interest =`).
-#[cfg(feature = "initial-final-every-peer-link")]
-const INITIAL_FINAL: wz_capi_coop::InitialFinal = wz_capi_coop::InitialFinal::EVERY_PEER_LINK;
+/// Which new face of a session of this ABI under `policy` the declarations it tells are ended for
+/// with the `DeclareFinal` of the initial interest, when the two meet as the peer hat's two
+/// north-bound peers. Off, zenoh-pico's rule: it ends its push to every peer link it adds as a
+/// peer, accepted or opened, with that Final (`vendor/zenoh-pico/src/session/interest.c` @
+/// `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`), pushes nothing to its first
+/// transport, and sends none in client mode, which the rule does not either. A session whose
+/// `initial-final-every-peer-link` is on, which only a build with the capability admits, tells
+/// every peer link the Final, the first transport too, as zenoh's peer tells every new face it
+/// meets as a peer (`zenoh/src/net/routing/hat/peer/mod.rs` @ `let do_initial_interest =`).
+const fn initial_final(policy: &SessionPolicy) -> wz_capi_coop::InitialFinal {
+    if policy.initial_final_every_peer_link() {
+        wz_capi_coop::InitialFinal::EVERY_PEER_LINK
+    } else {
+        wz_capi_coop::InitialFinal::BESIDE_THE_FIRST_TRANSPORT
+    }
+}
 
 /// The clock every wait of a session's links over the program's transport counts on: its time
 /// base, for a session on one (`time_base`), so an open the program has not reported up is given
@@ -5425,8 +5426,8 @@ unsafe fn place_session(
                 // the first machine and this open takes.
                 process_rows: purpose.process_rows(),
                 // A peer this session meets as a peer is told the Final of the initial interest
-                // after its replay, but over its first transport (see the rule).
-                initial_final: INITIAL_FINAL,
+                // after its replay, over its first transport only where its policy says so.
+                initial_final: initial_final(&policy),
                 // The pico ABI reads which reply keys a query accepts as zenoh-pico does: only a
                 // bare `_anyke`, and each token of a liveliness get judged against its key.
                 reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect::Pico,
@@ -8089,17 +8090,33 @@ mod build_numbers {
     /// What an open is given of its links follows the snapshot it is handed and not the build:
     /// the width its handshake advertises and the two policies its transmit queue carries. The
     /// queue is built in this ABI's dialect whatever the snapshot, so a link's end says nothing to
-    /// its peer, unless the build tells it (`close-tells-peers`). Turned red by a queue built in
-    /// no dialect, or one that tells the peer whatever the build (`pico_link_policy`).
+    /// its peer, unless the snapshot's `close-tells-peers` is on, which only a build with the
+    /// capability admits. Turned red by a queue built in no dialect, or one that tells the peer
+    /// whatever the snapshot (`pico_link_policy`).
     #[test]
     fn the_links_of_an_open_follow_the_snapshot_it_is_handed() {
-        let tells = cfg!(feature = "close-tells-peers");
+        let tells = SessionPolicy::defaults().close_tells_peers();
         assert_eq!(
             pico_link_policy(&SessionPolicy::defaults(), &SessionLimits::defaults())
                 .0
                 .tells_its_end,
             tells,
-            "a link's end tells its peer only where the build says so, zenoh-pico's close nothing"
+            "a link's end tells its peer only where the snapshot says so, zenoh-pico's close nothing"
+        );
+        let mut telling = SessionPolicy::defaults();
+        let admitted = telling
+            .select_close_tells_peers(wz_session_core::policy::CloseTellsPeers::On)
+            .is_ok();
+        assert!(
+            !admitted || cfg!(feature = "close-tells-peers"),
+            "a build without the capability admits off alone"
+        );
+        assert_eq!(
+            pico_link_policy(&telling, &SessionLimits::defaults())
+                .0
+                .tells_its_end,
+            admitted,
+            "a snapshot that turns the policy on tells the peer of each link its end"
         );
         let build = SessionPolicy::defaults();
         let other = if build.sn_resolution() == SnResolution::Bits16 {

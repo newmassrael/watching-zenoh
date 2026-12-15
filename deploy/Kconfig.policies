@@ -3124,8 +3124,9 @@ choice WZ_POLICY_RETRACTION_NAMING
 	  peer reads it without the declaration. Every peer finds the entity by its id
 	  under each value, and a key that cannot be composed within the bound of a key
 	  goes by the id alone. The retraction of a key expression and the end of an
-	  Interest carry no key under any value. The library is built with one value,
-	  which no session or document chooses.
+	  Interest carry no key under any value. A session opens at the value its
+	  document or profile states, else at the build's; a build that keeps one value
+	  has no other.
 	  Upstream: Retracts a liveliness token by its id alone
 	  (`zenoh/src/api/session.rs` @ `ext_wire_expr: WireExprType::null(),`), and a
 	  subscriber and a queryable by the id beside an empty key, which every peer
@@ -3145,24 +3146,27 @@ endchoice
 
 config WZ_POLICY_RETRACTION_NAMING_ALLOWS_NONE
 	bool "retraction-naming allows none" if !WZ_POLICY_RETRACTION_NAMING_NONE
-	default y if WZ_POLICY_RETRACTION_NAMING_NONE
+	default y
 	help
-	  Whether `none` is allowed beside the chosen value. Nothing after the build
-	  selects this policy, so only the chosen value is allowed unless this is set here.
+	  Whether `none` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
 
 config WZ_POLICY_RETRACTION_NAMING_ALLOWS_DECLARED
 	bool "retraction-naming allows declared" if !WZ_POLICY_RETRACTION_NAMING_DECLARED
-	default y if WZ_POLICY_RETRACTION_NAMING_DECLARED
+	default y
 	help
-	  Whether `declared` is allowed beside the chosen value. Nothing after the build
-	  selects this policy, so only the chosen value is allowed unless this is set here.
+	  Whether `declared` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
 
 config WZ_POLICY_RETRACTION_NAMING_ALLOWS_WHOLE
 	bool "retraction-naming allows whole" if !WZ_POLICY_RETRACTION_NAMING_WHOLE
-	default y if WZ_POLICY_RETRACTION_NAMING_WHOLE
+	default y
 	help
-	  Whether `whole` is allowed beside the chosen value. Nothing after the build
-	  selects this policy, so only the chosen value is allowed unless this is set here.
+	  Whether `whole` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
 
 choice WZ_POLICY_ENTITY_KEY_DECLARATION
 	prompt "entity-key-declaration"
@@ -3178,8 +3182,9 @@ choice WZ_POLICY_ENTITY_KEY_DECLARATION
 	  declares the same prefix for a subscriber but announces it on the key the
 	  program handed, and declares the whole key for a token and for a liveliness
 	  subscriber, announced on that declaration. A publisher, a querier, a get and a
-	  queryable go as both libraries send them under either value. The library is
-	  built with one value, which no session or document chooses.
+	  queryable go as both libraries send them under either value. A session opens
+	  at the value its document or profile states, else at the build's; a build that
+	  keeps one value has no other.
 	  Upstream: Declares a subscriber's and a queryable's key up to its first wild
 	  chunk and announces the entity on that declaration
 	  (`zenoh/src/api/builders/subscriber.rs` @
@@ -3198,17 +3203,83 @@ endchoice
 
 config WZ_POLICY_ENTITY_KEY_DECLARATION_ALLOWS_ZENOH
 	bool "entity-key-declaration allows zenoh" if !WZ_POLICY_ENTITY_KEY_DECLARATION_ZENOH
-	default y if WZ_POLICY_ENTITY_KEY_DECLARATION_ZENOH
+	default y
 	help
-	  Whether `zenoh` is allowed beside the chosen value. Nothing after the build
-	  selects this policy, so only the chosen value is allowed unless this is set here.
+	  Whether `zenoh` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
 
 config WZ_POLICY_ENTITY_KEY_DECLARATION_ALLOWS_ZENOH_PICO
 	bool "entity-key-declaration allows zenoh-pico" if !WZ_POLICY_ENTITY_KEY_DECLARATION_ZENOH_PICO
-	default y if WZ_POLICY_ENTITY_KEY_DECLARATION_ZENOH_PICO
+	default y
 	help
-	  Whether `zenoh-pico` is allowed beside the chosen value. Nothing after the build
-	  selects this policy, so only the chosen value is allowed unless this is set here.
+	  Whether `zenoh-pico` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_CLOSE_TELLS_PEERS
+	bool "close-tells-peers"
+	default y if !WZ_POLICY_RUN_TIME_SELECTION
+	depends on WZ_CAP_CLOSE_TELLS_PEERS
+	help
+	  Whether a session's close tells the peer of each of its links with a Close
+	  before it lets the link go. Off, as zenoh-pico's close, the close writes nothing
+	  on its links and each peer reads the link's end alone. On, each link is told
+	  the close first, as zenoh's close tells every link. A build without the
+	  close-tells-peers capability has only off.
+	  Upstream: zenoh-pico's close writes nothing on its transport and its peer
+	  reads the end of the link alone (`vendor/zenoh-pico/src/session/utils.c` @
+	  `z_result_t _z_session_close(_z_session_t *zn) {`).
+
+config WZ_POLICY_CLOSE_TELLS_PEERS_ALLOWS_OFF
+	bool "close-tells-peers allows off" if WZ_POLICY_CLOSE_TELLS_PEERS
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_CLOSE_TELLS_PEERS_ALLOWS_ON
+	bool "close-tells-peers allows on" if !WZ_POLICY_CLOSE_TELLS_PEERS
+	default y
+	depends on WZ_CAP_CLOSE_TELLS_PEERS
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_INITIAL_FINAL_EVERY_PEER_LINK
+	bool "initial-final-every-peer-link"
+	default y if !WZ_POLICY_RUN_TIME_SELECTION
+	depends on WZ_CAP_INITIAL_FINAL_EVERY_PEER_LINK
+	help
+	  Which links a peer session tells the end of its initial declarations, the
+	  DeclareFinal of the initial interest. Off, as zenoh-pico, the first transport
+	  is told none and every other peer link is told it. On, every link the session
+	  meets a peer on is told it, its first transport too, as zenoh's peer tells
+	  every new face. A build without the initial-final-every-peer-link capability
+	  has only off.
+	  Upstream: zenoh-pico pushes nothing to its first transport and ends its push
+	  to every other peer link with the DeclareFinal of the initial interest
+	  (`vendor/zenoh-pico/src/session/interest.c` @
+	  `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`).
+
+config WZ_POLICY_INITIAL_FINAL_EVERY_PEER_LINK_ALLOWS_OFF
+	bool "initial-final-every-peer-link allows off" if WZ_POLICY_INITIAL_FINAL_EVERY_PEER_LINK
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_INITIAL_FINAL_EVERY_PEER_LINK_ALLOWS_ON
+	bool "initial-final-every-peer-link allows on" if !WZ_POLICY_INITIAL_FINAL_EVERY_PEER_LINK
+	default y
+	depends on WZ_CAP_INITIAL_FINAL_EVERY_PEER_LINK
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
 
 choice WZ_POLICY_LINK_REFUSAL
 	prompt "link-refusal"

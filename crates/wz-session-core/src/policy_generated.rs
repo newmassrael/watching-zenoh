@@ -1541,8 +1541,9 @@ impl Default for DeclaredKeyRetire {
 /// text wherever `declared` names a key, so a peer reads it without the declaration. Every
 /// peer finds the entity by its id under each value, and a key that cannot be composed
 /// within the bound of a key goes by the id alone. The retraction of a key expression and
-/// the end of an Interest carry no key under any value. The library is built with one
-/// value, which no session or document chooses.
+/// the end of an Interest carry no key under any value. A session opens at the value its
+/// document or profile states, else at the build's; a build that keeps one value has no
+/// other.
 /// Upstream: Retracts a liveliness token by its id alone (`zenoh/src/api/session.rs` @
 /// `ext_wire_expr: WireExprType::null(),`), and a subscriber and a queryable by the id
 /// beside an empty key, which every peer reads as no key (`zenoh/src/api/session.rs` @
@@ -1592,8 +1593,9 @@ impl Default for RetractionNaming {
 /// program declared it. `zenoh-pico` declares the same prefix for a subscriber but
 /// announces it on the key the program handed, and declares the whole key for a token and
 /// for a liveliness subscriber, announced on that declaration. A publisher, a querier, a
-/// get and a queryable go as both libraries send them under either value. The library is
-/// built with one value, which no session or document chooses.
+/// get and a queryable go as both libraries send them under either value. A session opens
+/// at the value its document or profile states, else at the build's; a build that keeps one
+/// value has no other.
 /// Upstream: Declares a subscriber's and a queryable's key up to its first wild chunk and
 /// announces the entity on that declaration (`zenoh/src/api/builders/subscriber.rs` @
 /// `key_expr = self.session.declare_nonwild_prefix(key_expr)?;`), and announces a
@@ -2313,6 +2315,16 @@ pub struct SessionPolicy {
     /// handed, declaring none (`zenoh/src/api/session.rs` @
     /// `wire_expr: key_expr.to_wire(self).to_owned(),`).
     entity_key_declaration: EntityKeyDeclarationBound,
+    /// `close-tells-peers`. Upstream: zenoh-pico's close writes nothing on its transport
+    /// and its peer reads the end of the link alone
+    /// (`vendor/zenoh-pico/src/session/utils.c` @
+    /// `z_result_t _z_session_close(_z_session_t *zn) {`).
+    close_tells_peers: CloseTellsPeersBound,
+    /// `initial-final-every-peer-link`. Upstream: zenoh-pico pushes nothing to its first
+    /// transport and ends its push to every other peer link with the DeclareFinal of the
+    /// initial interest (`vendor/zenoh-pico/src/session/interest.c` @
+    /// `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`).
+    initial_final_every_peer_link: InitialFinalEveryPeerLinkBound,
     /// `link-refusal`. Upstream: Closes a link past the count it holds with a Close that
     /// says why (`io/zenoh-transport/src/unicast/universal/transport.rs` @
     /// `return Err((e.into(), l, asl, close::reason::MAX_LINKS));`).
@@ -2420,6 +2432,8 @@ impl SessionPolicy {
             declared_key_retire: Bound::build_default(),
             retraction_naming: Bound::build_default(),
             entity_key_declaration: Bound::build_default(),
+            close_tells_peers: Bound::build_default(),
+            initial_final_every_peer_link: Bound::build_default(),
             link_refusal: Bound::build_default(),
             establishment_failure: Bound::build_default(),
             link_activation: Bound::build_default(),
@@ -3601,6 +3615,34 @@ impl SessionPolicy {
         value: EntityKeyDeclaration,
     ) -> Result<(), OutsideDomain<EntityKeyDeclaration>> {
         self.entity_key_declaration = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `close-tells-peers` as this snapshot holds it: `true` for `on`.
+    pub const fn close_tells_peers(&self) -> bool {
+        self.close_tells_peers.get().is_on()
+    }
+
+    /// Selects `close-tells-peers`, when the build's domain holds `value`.
+    pub fn select_close_tells_peers(
+        &mut self,
+        value: CloseTellsPeers,
+    ) -> Result<(), OutsideDomain<CloseTellsPeers>> {
+        self.close_tells_peers = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `initial-final-every-peer-link` as this snapshot holds it: `true` for `on`.
+    pub const fn initial_final_every_peer_link(&self) -> bool {
+        self.initial_final_every_peer_link.get().is_on()
+    }
+
+    /// Selects `initial-final-every-peer-link`, when the build's domain holds `value`.
+    pub fn select_initial_final_every_peer_link(
+        &mut self,
+        value: InitialFinalEveryPeerLink,
+    ) -> Result<(), OutsideDomain<InitialFinalEveryPeerLink>> {
+        self.initial_final_every_peer_link = Bound::select(value)?;
         Ok(())
     }
 
@@ -12224,7 +12266,7 @@ impl PolicyValue for RetractionNaming {
             option_env!("WZ_POLICY_RETRACTION_NAMING_ALLOWS_WHOLE"),
         ],
         Self::DEFAULT as usize,
-        BUILD_DEFAULTS_ONLY,
+        DEFAULTS_ONLY,
     )
     .keeping(
         option_env!("WZ_POLICY_RETRACTION_NAMING_ALLOWS_NONE"),
@@ -12237,12 +12279,11 @@ impl PolicyValue for RetractionNaming {
         !Self::STATED && cfg!(feature = "original-zenoh"),
     );
     const DEFAULT: Self = match Self::stated() {
-        Some(_) if !Self::STATED => Self::unstated(),
         Some(value) => value,
         None => Self::Declared,
     };
     const SCOPE: Scope = Scope::Session;
-    const BINDING: Binding = Binding::Build;
+    const BINDING: Binding = Binding::Open;
     const MUTABILITY: Mutability = Mutability::Fixed;
     const WIRE: Wire = Wire::Visible;
     const BOUNDARY: Option<&'static str> = None;
@@ -12283,26 +12324,6 @@ impl RetractionNaming {
         };
         stated.is_some()
     }
-
-    /// The value the build runs where its environment states no value of the policy: the own
-    /// value of the original whose ABI it serves alone (`SERVED_ALONE`), where it states
-    /// nothing of that value's allowance, as a policy only the build decides is built at one
-    /// value; else the declared default.
-    const fn unstated() -> Self {
-        let Some(original) = SERVED_ALONE else {
-            return Self::Declared;
-        };
-        let own = match original {
-            Original::ZenohC => Self::None,
-            Original::Zenoh => Self::None,
-            _ => Self::Declared,
-        };
-        if Self::own_allowance_stated(original) {
-            Self::Declared
-        } else {
-            own
-        }
-    }
 }
 
 const _: () = assert!(
@@ -12341,7 +12362,7 @@ impl PolicyValue for EntityKeyDeclaration {
             option_env!("WZ_POLICY_ENTITY_KEY_DECLARATION_ALLOWS_ZENOH_PICO"),
         ],
         Self::DEFAULT as usize,
-        BUILD_DEFAULTS_ONLY,
+        DEFAULTS_ONLY,
     )
     .keeping(
         option_env!("WZ_POLICY_ENTITY_KEY_DECLARATION_ALLOWS_ZENOH"),
@@ -12354,12 +12375,11 @@ impl PolicyValue for EntityKeyDeclaration {
         !Self::STATED && cfg!(feature = "original-zenoh"),
     );
     const DEFAULT: Self = match Self::stated() {
-        Some(_) if !Self::STATED => Self::unstated(),
         Some(value) => value,
         None => Self::ZenohPico,
     };
     const SCOPE: Scope = Scope::Session;
-    const BINDING: Binding = Binding::Build;
+    const BINDING: Binding = Binding::Open;
     const MUTABILITY: Mutability = Mutability::Fixed;
     const WIRE: Wire = Wire::Visible;
     const BOUNDARY: Option<&'static str> = None;
@@ -12400,26 +12420,6 @@ impl EntityKeyDeclaration {
         };
         stated.is_some()
     }
-
-    /// The value the build runs where its environment states no value of the policy: the own
-    /// value of the original whose ABI it serves alone (`SERVED_ALONE`), where it states
-    /// nothing of that value's allowance, as a policy only the build decides is built at one
-    /// value; else the declared default.
-    const fn unstated() -> Self {
-        let Some(original) = SERVED_ALONE else {
-            return Self::ZenohPico;
-        };
-        let own = match original {
-            Original::ZenohC => Self::Zenoh,
-            Original::Zenoh => Self::Zenoh,
-            _ => Self::ZenohPico,
-        };
-        if Self::own_allowance_stated(original) {
-            Self::ZenohPico
-        } else {
-            own
-        }
-    }
 }
 
 const _: () = assert!(
@@ -12441,6 +12441,257 @@ impl PolicyField for EntityKeyDeclaration {
 
     fn held_in(policy: &SessionPolicy) -> Self {
         policy.entity_key_declaration.get()
+    }
+}
+
+/// `close-tells-peers` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseTellsPeers {
+    /// `off`.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl CloseTellsPeers {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_CLOSE_TELLS_PEERS");
+        policy_bool(stated, false)
+    }
+}
+
+impl From<bool> for CloseTellsPeers {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<CloseTellsPeers> for bool {
+    fn from(value: CloseTellsPeers) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for CloseTellsPeers {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `close-tells-peers` is held: in no byte when its domain is one value.
+type CloseTellsPeersBound = Bound<CloseTellsPeers, { CloseTellsPeers::HELD }>;
+
+impl PolicyValue for CloseTellsPeers {
+    const POLICY: &'static str = "close-tells-peers";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "close-tells-peers\0off\0on";
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_CLOSE_TELLS_PEERS_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_CLOSE_TELLS_PEERS_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-close-tells-peers"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl CloseTellsPeers {
+    /// The domain the build states of `close-tells-peers`, read as though it carried
+    /// `carries-close-tells-peers`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, which runs none of that code, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_CLOSE_TELLS_PEERS_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_CLOSE_TELLS_PEERS_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    CloseTellsPeers::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<CloseTellsPeers>(CloseTellsPeers::DEFAULT as usize),
+    "the default of close-tells-peers is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+#[cfg(feature = "carries-close-tells-peers")]
+impl PolicyField for CloseTellsPeers {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::CloseTellsPeers);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_close_tells_peers(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.close_tells_peers.get()
+    }
+}
+
+/// `initial-final-every-peer-link` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InitialFinalEveryPeerLink {
+    /// `off`.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl InitialFinalEveryPeerLink {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_INITIAL_FINAL_EVERY_PEER_LINK");
+        policy_bool(stated, false)
+    }
+}
+
+impl From<bool> for InitialFinalEveryPeerLink {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<InitialFinalEveryPeerLink> for bool {
+    fn from(value: InitialFinalEveryPeerLink) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for InitialFinalEveryPeerLink {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `initial-final-every-peer-link` is held: in no byte when its domain is one value.
+type InitialFinalEveryPeerLinkBound =
+    Bound<InitialFinalEveryPeerLink, { InitialFinalEveryPeerLink::HELD }>;
+
+impl PolicyValue for InitialFinalEveryPeerLink {
+    const POLICY: &'static str = "initial-final-every-peer-link";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "initial-final-every-peer-link\0off\0on";
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_INITIAL_FINAL_EVERY_PEER_LINK_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_INITIAL_FINAL_EVERY_PEER_LINK_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-initial-final-every-peer-link"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl InitialFinalEveryPeerLink {
+    /// The domain the build states of `initial-final-every-peer-link`, read as though it carried
+    /// `carries-initial-final-every-peer-link`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, which runs none of that code, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_INITIAL_FINAL_EVERY_PEER_LINK_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_INITIAL_FINAL_EVERY_PEER_LINK_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    InitialFinalEveryPeerLink::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<InitialFinalEveryPeerLink>(InitialFinalEveryPeerLink::DEFAULT as usize),
+    "the default of initial-final-every-peer-link is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+#[cfg(feature = "carries-initial-final-every-peer-link")]
+impl PolicyField for InitialFinalEveryPeerLink {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::InitialFinalEveryPeerLink);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_initial_final_every_peer_link(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.initial_final_every_peer_link.get()
     }
 }
 
@@ -12812,7 +13063,7 @@ impl PolicyField for LeaseExpiry {
 
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
-const CARRIED: [bool; 31] = [
+const CARRIED: [bool; 33] = [
     cfg!(feature = "carries-multicast-declarations"),
     cfg!(feature = "carries-local-subscriber"),
     cfg!(feature = "carries-local-queryable"),
@@ -12844,6 +13095,8 @@ const CARRIED: [bool; 31] = [
     cfg!(feature = "carries-outbound-key-canon"),
     cfg!(feature = "carries-tls-material-at-link"),
     cfg!(feature = "carries-tls-empty-roots-refused"),
+    cfg!(feature = "carries-close-tells-peers"),
+    cfg!(feature = "carries-initial-final-every-peer-link"),
 ];
 
 /// How many of `flags` are set.
@@ -12976,6 +13229,10 @@ pub enum SnapshotField {
     DeclaredKeyRetire,
     RetractionNaming,
     EntityKeyDeclaration,
+    #[cfg(feature = "carries-close-tells-peers")]
+    CloseTellsPeers,
+    #[cfg(feature = "carries-initial-final-every-peer-link")]
+    InitialFinalEveryPeerLink,
     LinkRefusal,
     EstablishmentFailure,
     LinkActivation,
@@ -13098,6 +13355,10 @@ impl SnapshotField {
             Self::DeclaredKeyRetire => DeclaredKeyRetire::NAMES,
             Self::RetractionNaming => RetractionNaming::NAMES,
             Self::EntityKeyDeclaration => EntityKeyDeclaration::NAMES,
+            #[cfg(feature = "carries-close-tells-peers")]
+            Self::CloseTellsPeers => CloseTellsPeers::NAMES,
+            #[cfg(feature = "carries-initial-final-every-peer-link")]
+            Self::InitialFinalEveryPeerLink => InitialFinalEveryPeerLink::NAMES,
             Self::LinkRefusal => LinkRefusal::NAMES,
             Self::EstablishmentFailure => EstablishmentFailure::NAMES,
             Self::LinkActivation => LinkActivation::NAMES,
@@ -13227,6 +13488,12 @@ impl SnapshotField {
             Self::DeclaredKeyRetire => select_at::<DeclaredKeyRetire>(policy, index),
             Self::RetractionNaming => select_at::<RetractionNaming>(policy, index),
             Self::EntityKeyDeclaration => select_at::<EntityKeyDeclaration>(policy, index),
+            #[cfg(feature = "carries-close-tells-peers")]
+            Self::CloseTellsPeers => select_at::<CloseTellsPeers>(policy, index),
+            #[cfg(feature = "carries-initial-final-every-peer-link")]
+            Self::InitialFinalEveryPeerLink => {
+                select_at::<InitialFinalEveryPeerLink>(policy, index)
+            }
             Self::LinkRefusal => select_at::<LinkRefusal>(policy, index),
             Self::EstablishmentFailure => select_at::<EstablishmentFailure>(policy, index),
             Self::LinkActivation => select_at::<LinkActivation>(policy, index),
@@ -13349,6 +13616,10 @@ impl SnapshotField {
             Self::DeclaredKeyRetire => held_at::<DeclaredKeyRetire>(policy),
             Self::RetractionNaming => held_at::<RetractionNaming>(policy),
             Self::EntityKeyDeclaration => held_at::<EntityKeyDeclaration>(policy),
+            #[cfg(feature = "carries-close-tells-peers")]
+            Self::CloseTellsPeers => held_at::<CloseTellsPeers>(policy),
+            #[cfg(feature = "carries-initial-final-every-peer-link")]
+            Self::InitialFinalEveryPeerLink => held_at::<InitialFinalEveryPeerLink>(policy),
             Self::LinkRefusal => held_at::<LinkRefusal>(policy),
             Self::EstablishmentFailure => held_at::<EstablishmentFailure>(policy),
             Self::LinkActivation => held_at::<LinkActivation>(policy),
@@ -13476,6 +13747,10 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<DeclaredKeyRetire>(),
     PolicyEntry::of::<RetractionNaming>(),
     PolicyEntry::of::<EntityKeyDeclaration>(),
+    #[cfg(feature = "carries-close-tells-peers")]
+    PolicyEntry::of::<CloseTellsPeers>(),
+    #[cfg(feature = "carries-initial-final-every-peer-link")]
+    PolicyEntry::of::<InitialFinalEveryPeerLink>(),
     PolicyEntry::of::<LinkRefusal>(),
     PolicyEntry::of::<EstablishmentFailure>(),
     PolicyEntry::of::<LinkActivation>(),
@@ -13598,6 +13873,12 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("liveliness-interest-keyexprs", "ask"),
         Statement::new("declared-key-announce", "at-declare"),
         Statement::new("declared-key-retire", "at-undeclare"),
+        Statement::new("retraction-naming", "declared"),
+        Statement::new("entity-key-declaration", "zenoh-pico"),
+        #[cfg(feature = "carries-close-tells-peers")]
+        Statement::new("close-tells-peers", "off"),
+        #[cfg(feature = "carries-initial-final-every-peer-link")]
+        Statement::new("initial-final-every-peer-link", "off"),
         Statement::new("link-refusal", "fin"),
         Statement::new("establishment-failure", "fin"),
         Statement::new("link-activation", "at-open"),
@@ -13605,7 +13886,7 @@ const PROFILE_STANDARD: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 50 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 52 + count_set(&CARRIED));
 
 /// The profile `fixed-keys`: For a deployment whose nodes share one dictionary of key ids
 /// and send no declarations: keys go on the wire by their id, a peer that echoes no
@@ -13726,6 +14007,12 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("liveliness-interest-keyexprs", "ask"),
         Statement::new("declared-key-announce", "at-declare"),
         Statement::new("declared-key-retire", "at-undeclare"),
+        Statement::new("retraction-naming", "declared"),
+        Statement::new("entity-key-declaration", "zenoh-pico"),
+        #[cfg(feature = "carries-close-tells-peers")]
+        Statement::new("close-tells-peers", "off"),
+        #[cfg(feature = "carries-initial-final-every-peer-link")]
+        Statement::new("initial-final-every-peer-link", "off"),
         Statement::new("link-refusal", "fin"),
         Statement::new("establishment-failure", "fin"),
         Statement::new("link-activation", "at-open"),
@@ -13733,7 +14020,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 50 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 52 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at its default, as in standard. A
@@ -13850,6 +14137,12 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("liveliness-interest-keyexprs", "ask"),
         Statement::new("declared-key-announce", "at-first-entity"),
         Statement::new("declared-key-retire", "at-close"),
+        Statement::new("retraction-naming", "declared"),
+        Statement::new("entity-key-declaration", "zenoh-pico"),
+        #[cfg(feature = "carries-close-tells-peers")]
+        Statement::new("close-tells-peers", "on"),
+        #[cfg(feature = "carries-initial-final-every-peer-link")]
+        Statement::new("initial-final-every-peer-link", "on"),
         Statement::new("link-refusal", "fin"),
         Statement::new("establishment-failure", "fin"),
         Statement::new("link-activation", "at-open"),
@@ -13857,7 +14150,7 @@ const PROFILE_EXTENDED: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 50 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 52 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub const DECLARED_PROFILES: [Profile; 3] =
@@ -13865,7 +14158,7 @@ pub const DECLARED_PROFILES: [Profile; 3] =
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 85] = [
+const OWN_ZENOH_PICO: [OwnValue; 87] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -14268,6 +14561,16 @@ const OWN_ZENOH_PICO: [OwnValue; 85] = [
         <EntityKeyDeclaration as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "close-tells-peers",
+        "off",
+        <CloseTellsPeers as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "initial-final-every-peer-link",
+        "off",
+        <InitialFinalEveryPeerLink as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "link-refusal",
         "fin",
         <LinkRefusal as PolicyValue>::DEFAULT as usize,
@@ -14372,6 +14675,10 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
         Statement::new("liveliness-interest-keyexprs", "ask"),
         Statement::new("declared-key-announce", "at-declare"),
         Statement::new("declared-key-retire", "at-undeclare"),
+        Statement::new("retraction-naming", "declared"),
+        Statement::new("entity-key-declaration", "zenoh-pico"),
+        Statement::new("close-tells-peers", "off"),
+        Statement::new("initial-final-every-peer-link", "off"),
         Statement::new("link-refusal", "fin"),
         Statement::new("establishment-failure", "fin"),
         Statement::new("link-activation", "at-open"),
@@ -14380,7 +14687,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 85] = [
+const OWN_ZENOH_C: [OwnValue; 87] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -14781,6 +15088,16 @@ const OWN_ZENOH_C: [OwnValue; 85] = [
         "entity-key-declaration",
         "zenoh",
         <EntityKeyDeclaration as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "close-tells-peers",
+        "off",
+        <CloseTellsPeers as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "initial-final-every-peer-link",
+        "off",
+        <InitialFinalEveryPeerLink as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "link-refusal",
@@ -14887,6 +15204,10 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
         Statement::new("liveliness-interest-keyexprs", "ask"),
         Statement::new("declared-key-announce", "at-declare"),
         Statement::new("declared-key-retire", "at-undeclare"),
+        Statement::new("retraction-naming", "none"),
+        Statement::new("entity-key-declaration", "zenoh"),
+        Statement::new("close-tells-peers", "off"),
+        Statement::new("initial-final-every-peer-link", "off"),
         Statement::new("link-refusal", "close-with-reason"),
         Statement::new("establishment-failure", "close-with-reason"),
         Statement::new("link-activation", "at-open"),
@@ -14895,7 +15216,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 85] = [
+const OWN_ZENOH: [OwnValue; 87] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -15298,6 +15619,16 @@ const OWN_ZENOH: [OwnValue; 85] = [
         <EntityKeyDeclaration as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "close-tells-peers",
+        "off",
+        <CloseTellsPeers as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "initial-final-every-peer-link",
+        "off",
+        <InitialFinalEveryPeerLink as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "link-refusal",
         "close-with-reason",
         <LinkRefusal as PolicyValue>::DEFAULT as usize,
@@ -15402,6 +15733,10 @@ const PROFILE_OF_ZENOH: Profile = Profile {
         Statement::new("liveliness-interest-keyexprs", "ask"),
         Statement::new("declared-key-announce", "at-declare"),
         Statement::new("declared-key-retire", "at-undeclare"),
+        Statement::new("retraction-naming", "none"),
+        Statement::new("entity-key-declaration", "zenoh"),
+        Statement::new("close-tells-peers", "off"),
+        Statement::new("initial-final-every-peer-link", "off"),
         Statement::new("link-refusal", "close-with-reason"),
         Statement::new("establishment-failure", "close-with-reason"),
         Statement::new("link-activation", "at-open"),

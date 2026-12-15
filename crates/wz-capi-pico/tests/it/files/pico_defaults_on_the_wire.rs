@@ -295,10 +295,85 @@ unsafe extern "C" fn no_sample(
 /// opens wild has no prefix to declare and goes whole under both. A build whose
 /// `liveliness-interest-keyexprs` is `omit` leaves K out of the Interest and nothing else, the
 /// key named as the build's `entity-key-declaration` names it. Turned red by
-/// a door that reads its kind's rule from anything but the build's value (`door::own_key`).
+/// a door that reads its kind's rule from anything but its session's value
+/// (`EntityFacts::key_rule` in `src/door.rs`).
 #[cfg(feature = "liveliness")]
 #[test]
 fn each_entity_names_its_key_as_the_builds_entity_key_declaration_says() {
+    use wz_session_core::policy::{EntityKeyDeclaration, Original};
+
+    let told = entities_told(peer());
+    assert_eq!(
+        told,
+        entities_want(EntityKeyDeclaration::of_original(Original::ZenohPico)),
+        "what the dialler told of its entities' keys"
+    );
+}
+
+/// Two dialling peers of one build, each stating its own `entity-key-declaration`, tell the
+/// listener their entities' keys each as its own value says: the value is the session's, chosen as
+/// it opens, and not the build's. Turned red by a policy the API layer refuses as one only the build
+/// decides, or a door that reads its kind's rule from the build and not from its session
+/// (`EntityFacts::key_rule` in `src/door.rs`).
+#[cfg(all(feature = "liveliness", feature = "config-policy"))]
+#[test]
+fn each_session_of_one_build_names_its_entities_keys_as_its_own_value_says() {
+    use wz_session_core::policy::EntityKeyDeclaration;
+
+    for (value, keys) in [
+        (c"zenoh", EntityKeyDeclaration::Zenoh),
+        (c"zenoh-pico", EntityKeyDeclaration::ZenohPico),
+    ] {
+        let told = entities_told(stating(peer(), c"entity-key-declaration", value));
+        assert_eq!(
+            told,
+            entities_want(keys),
+            "what a dialler at {value:?} told of its entities' keys"
+        );
+    }
+}
+
+/// Two dialling peers of one build, each stating its own `retraction-naming`, retract a liveliness
+/// token each as its own value says: by its id alone under upstream's `none`, naming its key beside
+/// the id (the retraction's extension) under zenoh-pico's `declared`. Turned red by a policy the
+/// API layer refuses as one only the build decides, or a retraction that reads the build's value.
+#[cfg(all(feature = "liveliness", feature = "config-policy"))]
+#[test]
+fn each_session_of_one_build_retracts_a_token_as_its_own_retraction_naming_says() {
+    for (value, names_key) in [(c"none", false), (c"declared", true)] {
+        let named = token_retractions(stating(peer(), c"retraction-naming", value));
+        assert_eq!(
+            named,
+            vec![names_key],
+            "whether a dialler at {value:?} named the token's key in its retraction"
+        );
+    }
+}
+
+/// `cfg` with `policy` stated at `value` through the API layer, which admits it.
+#[cfg(all(feature = "liveliness", feature = "config-policy"))]
+fn stating(
+    mut cfg: z_owned_config_t,
+    policy: &std::ffi::CStr,
+    value: &std::ffi::CStr,
+) -> z_owned_config_t {
+    // SAFETY: the config is live and owned here; the two strings are C strings.
+    let rc = unsafe {
+        wz_capi_pico::config_policy::zext_config_set_policy(
+            z_config_loan_mut(&mut cfg),
+            policy.as_ptr(),
+            value.as_ptr(),
+        )
+    };
+    assert_eq!(rc, Z_OK, "{policy:?} = {value:?}");
+    cfg
+}
+
+/// What a peer of `dialler`'s config tells a listener of its entities' keys: it declares a
+/// subscriber on a key with no wild chunk, one on a key with one, one on a key that opens wild, a
+/// liveliness token and a liveliness subscriber, each on a key the program handed undeclared.
+#[cfg(feature = "liveliness")]
+fn entities_told(mut dialler: z_owned_config_t) -> Vec<String> {
     use wz_capi_pico::liveliness::{
         z_liveliness_declare_subscriber, z_liveliness_declare_token, z_liveliness_token_move,
         z_liveliness_undeclare_token, z_owned_liveliness_token_t,
@@ -308,9 +383,6 @@ fn each_entity_names_its_key_as_the_builds_entity_key_declaration_says() {
         z_owned_subscriber_t, z_session_loan, z_view_keyexpr_from_str, z_view_keyexpr_loan,
         z_view_keyexpr_t,
     };
-    use wz_session_core::policy::{
-        EntityKeyDeclaration, LivelinessInterestKeyexprs, Original, SessionPolicy,
-    };
 
     let _program = crate::programs::admit();
     let world = World::new();
@@ -319,7 +391,7 @@ fn each_entity_names_its_key_as_the_builds_entity_key_declaration_says() {
     let listener = unsafe { streams.open_listening(&world, &mut peer()) };
     streams.record_next();
     // SAFETY: as above.
-    let dialler = unsafe { streams.open_dialling(&world, &mut peer()) };
+    let dialler = unsafe { streams.open_dialling(&world, &mut dialler) };
     world.until("the dialler to hold its face", || {
         world.faces_up(&dialler) > 0
     });
@@ -379,15 +451,39 @@ fn each_entity_names_its_key_as_the_builds_entity_key_declaration_says() {
             .iter()
             .any(|told| told.starts_with("interest"))
     });
-
     let told = keys_told(&streams);
+
+    // SAFETY: each handle was declared above and is let go of once, here.
+    unsafe {
+        for subscriber in &mut subscribers {
+            wz_capi_pico::z_subscriber_drop(wz_capi_pico::z_subscriber_move(subscriber));
+        }
+        for token in &mut tokens {
+            assert_eq!(
+                z_liveliness_undeclare_token(z_liveliness_token_move(token)),
+                Z_OK
+            );
+        }
+    }
+    world.close(dialler);
+    world.close(listener);
+    told
+}
+
+/// What [`entities_told`] reads from a dialler whose `entity-key-declaration` is `keys`.
+#[cfg(feature = "liveliness")]
+fn entities_want(keys: wz_session_core::policy::EntityKeyDeclaration) -> Vec<String> {
+    use wz_session_core::policy::{
+        EntityKeyDeclaration, LivelinessInterestKeyexprs, Original, SessionPolicy,
+    };
+
     let asked = match SessionPolicy::of_original(Original::ZenohPico).liveliness_interest_keyexprs()
     {
         LivelinessInterestKeyexprs::Ask => 0x01,
         LivelinessInterestKeyexprs::Omit => 0x00,
     };
     let interest = |options: u8, key: &str| format!("interest 0xd9 {:#04x} {key}", options | asked);
-    let want: Vec<String> = match EntityKeyDeclaration::of_original(Original::ZenohPico) {
+    match keys {
         EntityKeyDeclaration::ZenohPico => [
             "keyexpr demo/ek/sub",
             "subscriber demo/ek/sub",
@@ -412,21 +508,136 @@ fn each_entity_names_its_key_as_the_builds_entity_key_declaration_says() {
         ]
         .map(str::to_owned)
         .to_vec(),
-    };
-    assert_eq!(told, want, "what the dialler told of its entities' keys");
-
-    // SAFETY: each handle was declared above and is let go of once, here.
-    unsafe {
-        for subscriber in &mut subscribers {
-            wz_capi_pico::z_subscriber_drop(wz_capi_pico::z_subscriber_move(subscriber));
-        }
-        for token in &mut tokens {
-            assert_eq!(
-                z_liveliness_undeclare_token(z_liveliness_token_move(token)),
-                Z_OK
-            );
-        }
     }
+}
+
+/// Whether each liveliness token a peer of `dialler`'s config retracts names its key beside its id:
+/// it declares one token on a key the program handed undeclared and retracts it, and what the
+/// listener is handed of the retraction is read, the key of the `UndeclareToken`'s wire
+/// expression extension, which names none where it is absent or empty
+/// (`commons/zenoh-codec/src/network/declare.rs` @ `let token::UndeclareToken { id, ext_wire_expr } = x;`).
+#[cfg(all(feature = "liveliness", feature = "config-policy"))]
+fn token_retractions(mut dialler: z_owned_config_t) -> Vec<bool> {
+    use wz_capi_pico::liveliness::{
+        z_liveliness_declare_token, z_liveliness_token_move, z_liveliness_undeclare_token,
+        z_owned_liveliness_token_t,
+    };
+    use wz_capi_pico::{
+        z_session_loan, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
+    };
+
+    let _program = crate::programs::admit();
+    let world = World::new();
+    let streams = Streams::new();
+    // SAFETY: fresh configs, which the opens consume.
+    let listener = unsafe { streams.open_listening(&world, &mut peer()) };
+    streams.record_next();
+    // SAFETY: as above.
+    let dialler = unsafe { streams.open_dialling(&world, &mut dialler) };
+    world.until("the dialler to hold its face", || {
+        world.faces_up(&dialler) > 0
+    });
+    // SAFETY: the view and the token are live values of this frame, the token let go of once.
+    unsafe {
+        let mut view: z_view_keyexpr_t = std::mem::zeroed();
+        assert_eq!(
+            z_view_keyexpr_from_str(&mut view, c"demo/rn/token".as_ptr()),
+            Z_OK
+        );
+        let mut token: z_owned_liveliness_token_t = std::mem::zeroed();
+        assert_eq!(
+            z_liveliness_declare_token(
+                z_session_loan(&*dialler),
+                &mut token,
+                z_view_keyexpr_loan(&view),
+                std::ptr::null(),
+            ),
+            Z_OK
+        );
+        assert_eq!(
+            z_liveliness_undeclare_token(z_liveliness_token_move(&mut token)),
+            Z_OK
+        );
+    }
+    world.until("the listener to be handed the token's retraction", || {
+        !retractions_told(&streams).is_empty()
+    });
+    let told = retractions_told(&streams);
     world.close(dialler);
     world.close(listener);
+    told
+}
+
+/// Whether each `UndeclareToken` the recorded links were handed names a key, in order: its wire
+/// expression extension (flags, scope, suffix) with a scope or a suffix.
+#[cfg(all(feature = "liveliness", feature = "config-policy"))]
+fn retractions_told(streams: &Streams) -> Vec<bool> {
+    let mut bytes = Vec::new();
+    for (_, handed) in streams.handed() {
+        if let Handed::Bytes(sent) = handed {
+            bytes.extend_from_slice(&sent);
+        }
+    }
+    let mut told = Vec::new();
+    let mut rest = &bytes[..];
+    while let [low, high, tail @ ..] = rest {
+        let length = usize::from(u16::from_le_bytes([*low, *high]));
+        let (batch, after) = tail.split_at(length.min(tail.len()));
+        rest = after;
+        let Some((&header, body)) = batch.split_first() else {
+            continue;
+        };
+        if header & 0x1f != wz_codecs::wire_const::T_MID_FRAME {
+            continue;
+        }
+        let mut message = zint(body).1;
+        if header & 0x80 != 0 {
+            message = after_extensions(message);
+        }
+        // Each Declare of the frame up to the first message of another kind, whose length this
+        // reader does not take.
+        while let [header, body @ ..] = message {
+            if header & 0x1f != 0x1e {
+                break;
+            }
+            let mut body = body;
+            if header & 0x20 != 0 {
+                body = zint(body).1;
+            }
+            if header & 0x80 != 0 {
+                body = after_extensions(body);
+            }
+            let Some((&inner, body)) = body.split_first() else {
+                break;
+            };
+            if inner & 0x1f != 0x07 {
+                break;
+            }
+            let body = zint(body).1;
+            let Some((&ext, body)) = body.split_first().filter(|_| inner & 0x80 != 0) else {
+                told.push(false);
+                message = body;
+                continue;
+            };
+            let (length, body) = zint(body);
+            let length = usize::try_from(length)
+                .unwrap_or(usize::MAX)
+                .min(body.len());
+            let (value, body) = body.split_at(length);
+            let named = match value.split_first() {
+                Some((_flags, scoped)) => {
+                    let (scope, suffix) = zint(scoped);
+                    scope != 0 || !suffix.is_empty()
+                }
+                None => false,
+            };
+            told.push(named);
+            message = if ext & 0x80 != 0 {
+                after_extensions(body)
+            } else {
+                body
+            };
+        }
+    }
+    told
 }
