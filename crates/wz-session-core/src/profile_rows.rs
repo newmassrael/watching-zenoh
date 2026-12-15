@@ -13,6 +13,27 @@
 //!
 //! Whether the build has each policy, value and limit a row names, and whether its domain holds
 //! the value, the crate decides when it compiles the profiles written here.
+//!
+//! # Statements for a build that has the policy
+//!
+//! One file of rows may be handed to builds that carry different capabilities, a build that reads
+//! its links on threads of their own and one that does not, while a policy a capability turns on
+//! is a policy only of the build that carries it. A row states such a policy in
+//! `[profile.when-built]`, a table of the form of `[profile.policies]`:
+//!
+//! ```toml
+//! [profile.when-built]
+//! concurrent-reads = "on"
+//! ```
+//!
+//! - A build that has the policy applies the statement as one of `[profile.policies]`: a value the
+//!   policy does not have, one its domain leaves out, or a policy only the build decides fails it.
+//! - A build that does not have it applies nothing and records the statement as not applied, which
+//!   `Profile::unapplied` of `crate::policy_document` reads.
+//! - A policy no build lets a profile state, and a value the policy has in no build, fail every
+//!   build, with the policy or without it: a misspelt name or value is never left out in silence.
+//! - `[profile.policies]` stays as strict as it was: a policy the build does not have fails the
+//!   build. A row states a policy once, in one table or the other.
 
 use std::format;
 use std::string::{String, ToString};
@@ -27,6 +48,9 @@ pub(crate) struct Row {
     pub(crate) help: String,
     /// Each policy the profile states and the value it states, in the file's order.
     pub(crate) policies: Vec<(String, String)>,
+    /// Each policy the profile states for a build that has it (`[profile.when-built]`) and the
+    /// value it states, in the file's order.
+    pub(crate) when_built: Vec<(String, String)>,
     /// Each limit the profile states and the value it states, in the file's order.
     pub(crate) limits: Vec<(String, Limit)>,
     /// The line of the file its `[[profile]]` is on.
@@ -47,6 +71,7 @@ pub(crate) enum Limit {
 enum Table {
     Head,
     Policies,
+    WhenBuilt,
     Limits,
 }
 
@@ -69,6 +94,7 @@ pub(crate) fn read(text: &str) -> Result<Vec<Row>, String> {
                 id: String::new(),
                 help: String::new(),
                 policies: Vec::new(),
+                when_built: Vec::new(),
                 limits: Vec::new(),
                 line: number,
             });
@@ -79,6 +105,7 @@ pub(crate) fn read(text: &str) -> Result<Vec<Row>, String> {
         if line.starts_with('[') {
             let named = match line {
                 "[profile.policies]" => Table::Policies,
+                "[profile.when-built]" => Table::WhenBuilt,
                 "[profile.limits]" => Table::Limits,
                 _ => return Err(refused(&format!("`{line}` is no table a profile has"))),
             };
@@ -116,15 +143,25 @@ pub(crate) fn read(text: &str) -> Result<Vec<Row>, String> {
                 }
                 *held = text;
             }
-            Table::Policies => {
+            Table::Policies | Table::WhenBuilt => {
                 let word = string(value, &mut lines).map_err(|why| refused(&why))?;
                 if !is_word(&word) {
                     return Err(refused(&format!("{word:?} is no value id")));
                 }
-                if row.policies.iter().any(|(stated, _)| stated == key) {
+                if row
+                    .policies
+                    .iter()
+                    .chain(&row.when_built)
+                    .any(|(stated, _)| stated == key)
+                {
                     return Err(refused(&format!("`{key}` is stated twice")));
                 }
-                row.policies.push((key.to_string(), word));
+                let held = if table == Table::Policies {
+                    &mut row.policies
+                } else {
+                    &mut row.when_built
+                };
+                held.push((key.to_string(), word));
             }
             Table::Limits => {
                 let limit = limit(value).map_err(|why| refused(&why))?;
@@ -149,7 +186,7 @@ pub(crate) fn read(text: &str) -> Result<Vec<Row>, String> {
         if row.help.trim().is_empty() {
             return Err(refused("it has no `help`"));
         }
-        if row.policies.is_empty() && row.limits.is_empty() {
+        if row.policies.is_empty() && row.when_built.is_empty() && row.limits.is_empty() {
             return Err(refused("it states no policy and no limit"));
         }
         if rows.iter().take(at).any(|earlier| earlier.id == row.id) {
@@ -278,6 +315,8 @@ pub(crate) fn emit_none() -> String {
 /// largest a `usize` of the target holds, is refused here.
 pub(crate) fn emit(rows: &[Row], source: &str, most: u64) -> Result<String, String> {
     let with_policies = rows.iter().any(|row| !row.policies.is_empty());
+    let with_when_built = rows.iter().any(|row| !row.when_built.is_empty());
+    let with_statements = with_policies || with_when_built;
     let with_limits = rows.iter().any(|row| !row.limits.is_empty());
     let mut out = std::vec![format!(
         "// The profiles this build declares, written by the build script from {}.",
@@ -287,14 +326,16 @@ pub(crate) fn emit(rows: &[Row], source: &str, most: u64) -> Result<String, Stri
     if with_limits {
         out.push("use crate::limit_binding::LimitValue;".to_string());
     }
-    if with_policies {
+    if with_when_built {
+        out.push("use crate::policy::{POLICIES, STATABLE_POLICY_NAMES};".to_string());
+    } else if with_policies {
         out.push("use crate::policy::POLICIES;".to_string());
     }
     let mut document = std::vec!["PolicySet", "Profile"];
     if with_limits {
         document.insert(0, "LimitStatement");
     }
-    if with_policies {
+    if with_statements {
         document.push("Statement");
     }
     out.push(format!(
@@ -304,6 +345,14 @@ pub(crate) fn emit(rows: &[Row], source: &str, most: u64) -> Result<String, Stri
     let mut table = std::vec!["names_a_core_profile"];
     if with_policies {
         table.extend(["check_statement", "StatementCheck"]);
+    }
+    if with_when_built {
+        table.extend([
+            "check_when_built",
+            "not_built",
+            "not_built_count",
+            "WhenBuiltCheck",
+        ]);
     }
     if with_limits {
         table.extend(["check_limit", "LimitCheck"]);
@@ -325,11 +374,13 @@ pub(crate) fn emit(rows: &[Row], source: &str, most: u64) -> Result<String, Stri
         }
         out.push("    Profile {".to_string());
         out.push(format!("        id: {:?},", row.id));
-        if row.policies.is_empty() {
+        if row.policies.is_empty() && row.when_built.is_empty() {
             out.push("        statements: PolicySet::new(),".to_string());
         } else {
+            // The set holds a statement of `[profile.when-built]` only where the build has its
+            // policy: one it does not have is left out, as `PolicySet::declared` leaves it.
             out.push("        statements: PolicySet::declared(&[".to_string());
-            for (policy, value) in &row.policies {
+            for (policy, value) in row.policies.iter().chain(&row.when_built) {
                 out.push(format!(
                     "            Statement::new({policy:?}, {value:?}),"
                 ));
@@ -377,6 +428,39 @@ pub(crate) fn emit(rows: &[Row], source: &str, most: u64) -> Result<String, Stri
             }
             out.push("};".to_string());
         }
+        for (policy, value) in &row.when_built {
+            out.push(String::new());
+            out.push("const _: () = {".to_string());
+            out.push(format!(
+                "    let check = check_when_built(&POLICIES, &STATABLE_POLICY_NAMES, {policy:?}, {value:?});"
+            ));
+            for (kind, why) in [
+                (
+                    "Undeclared",
+                    format!(
+                        "`{policy}` is no policy a profile may state, in this build or any other"
+                    ),
+                ),
+                ("NoValue", format!("`{value}` is no value of `{policy}`")),
+                (
+                    "BuildBound",
+                    format!("only the build decides `{policy}`, so no profile states it"),
+                ),
+                (
+                    "OutsideDomain",
+                    format!("the build's domain of `{policy}` leaves `{value}` out"),
+                ),
+            ] {
+                out.push("    assert!(".to_string());
+                out.push(format!("        !matches!(check, WhenBuiltCheck::{kind}),"));
+                out.push(format!("        {}", message(&format!("{whose}: {why}"))));
+                out.push("    );".to_string());
+            }
+            out.push("};".to_string());
+        }
+    }
+    if with_when_built {
+        out.extend(unapplied_table(rows));
     }
     if with_limits {
         out.push(String::new());
@@ -440,6 +524,54 @@ pub(crate) fn emit(rows: &[Row], source: &str, most: u64) -> Result<String, Stri
     }
     out.push(String::new());
     Ok(out.join("\n"))
+}
+
+/// The Rust of the statements of `[profile.when-built]` each row the build declares makes that the
+/// build does not apply, which the crate finds as it compiles: for each row that makes one, the
+/// statements and the static of those not applied, and `BUILD_PROFILE_UNAPPLIED`, every row's
+/// by its id.
+fn unapplied_table(rows: &[Row]) -> Vec<String> {
+    let const_name = |row: &Row| row.id.to_uppercase().replace('-', "_");
+    let mut out = Vec::new();
+    for row in rows.iter().filter(|row| !row.when_built.is_empty()) {
+        let name = const_name(row);
+        out.push(String::new());
+        out.push(format!(
+            "const WHEN_BUILT_{name}: [Statement<'static>; {}] = [",
+            row.when_built.len()
+        ));
+        for (policy, value) in &row.when_built {
+            out.push(format!("    Statement::new({policy:?}, {value:?}),"));
+        }
+        out.push("];".to_string());
+        out.push(format!(
+            "static UNAPPLIED_{name}: [Statement<'static>; not_built_count(&POLICIES, &WHEN_BUILT_{name})] ="
+        ));
+        out.push(format!("    not_built(&POLICIES, &WHEN_BUILT_{name});"));
+    }
+    out.push(String::new());
+    out.push(
+        "/// The statements of `[profile.when-built]` of each profile the build declares that the build"
+            .to_string(),
+    );
+    out.push("/// does not apply, by the profile's id.".to_string());
+    out.push(format!(
+        "pub(crate) static BUILD_PROFILE_UNAPPLIED: [(&str, &[Statement<'static>]); {}] = [",
+        rows.len()
+    ));
+    for row in rows {
+        if row.when_built.is_empty() {
+            out.push(format!("    ({:?}, &[]),", row.id));
+        } else {
+            out.push(format!(
+                "    ({:?}, &UNAPPLIED_{}),",
+                row.id,
+                const_name(row)
+            ));
+        }
+    }
+    out.push("];".to_string());
+    out
 }
 
 /// The Rust of a limit's `value`, or why it is refused: an integer past `most`.
@@ -642,6 +774,133 @@ reply-err-key = \"empty\"
         let text = emit(&policies_only, "f", u64::MAX).expect("written");
         assert!(!text.contains("LimitValue") && !text.contains("BUILD_PROFILE_LIMITS"));
         assert!(emit_none().contains("pub const BUILD_PROFILES: [Profile; 0] = [];"));
+    }
+
+    /// `[profile.when-built]` is read beside `[profile.policies]`, in the same form, and a row
+    /// states a policy once across the two. Turned red by the arm of `read` that names the table.
+    #[test]
+    fn a_when_built_table_is_read_beside_the_policies_and_states_a_policy_once() {
+        let rows = read(
+            "[[profile]]\nid = \"a\"\nhelp = \"h\"\n[profile.policies]\nx = \"on\"\n\
+             [profile.when-built]\ny = \"off\" # only where the build has it\n",
+        )
+        .expect("the rows");
+        assert_eq!(rows[0].policies, [("x".to_string(), "on".to_string())]);
+        assert_eq!(rows[0].when_built, [("y".to_string(), "off".to_string())]);
+        let alone =
+            read("[[profile]]\nid = \"a\"\nhelp = \"h\"\n[profile.when-built]\ny = \"off\"\n")
+                .expect("a row of statements for a build that has the policy alone");
+        assert!(alone[0].policies.is_empty());
+        assert_eq!(alone[0].when_built.len(), 1);
+        assert!(read(TWO)
+            .expect("the rows")
+            .iter()
+            .all(|row| row.when_built.is_empty()));
+        let head = "[[profile]]\nid = \"a\"\nhelp = \"h\"\n";
+        for (text, words) in [
+            (
+                "[profile.policies]\nx = \"on\"\n[profile.when-built]\nx = \"off\"\n",
+                "line 7: `x` is stated twice",
+            ),
+            (
+                "[profile.when-built]\nx = \"on\"\n[profile.policies]\nx = \"on\"\n",
+                "line 7: `x` is stated twice",
+            ),
+            (
+                "[profile.when-built]\nx = \"on\"\n[profile.when-built]\n",
+                "line 6: `[profile.when-built]` is stated twice",
+            ),
+            (
+                "[profile.when-built]\nx = on\n",
+                "line 5: \"on\" is no string",
+            ),
+            (
+                "[profile.when-built]\nx = \"o n\"\n",
+                "line 5: \"o n\" is no value id",
+            ),
+            (
+                "[profile.when_built]\nx = \"on\"\n",
+                "line 4: `[profile.when_built]` is no table a profile has",
+            ),
+        ] {
+            let why = refused(&format!("{head}{text}"));
+            assert!(why.contains(words), "{text:?}: {why}");
+        }
+    }
+
+    /// A statement for a build that has its policy is written into the profile's set beside the
+    /// others and checked by `check_when_built`, whose answer for a policy the build lacks refuses
+    /// nothing; the same statement in `[profile.policies]` keeps the check that refuses it. Turned
+    /// red by the loop of `emit` over `when_built`, or by `unapplied_table`.
+    #[test]
+    fn a_when_built_statement_is_written_with_a_check_that_records_it_rather_than_refusing() {
+        let rows = read(
+            "[[profile]]\nid = \"quiet-lantern\"\nhelp = \"h\"\n\
+             [profile.policies]\nlookup-after-loss = \"on\"\n\
+             [profile.when-built]\nconcurrent-reads = \"on\"\n\n\
+             [[profile]]\nid = \"open-meadow\"\nhelp = \"h\"\n\
+             [profile.policies]\nreply-err-key = \"empty\"\n",
+        )
+        .expect("the rows");
+        let text = emit(&rows, "f", u64::MAX).expect("written");
+        assert!(text.contains(
+            "            Statement::new(\"lookup-after-loss\", \"on\"),\n\
+             \x20           Statement::new(\"concurrent-reads\", \"on\"),\n"
+        ));
+        assert!(text.contains(
+            "    let check = check_statement(&POLICIES, \"lookup-after-loss\", \"on\");\n"
+        ));
+        assert!(text.contains("        !matches!(check, StatementCheck::NoPolicy),\n"));
+        assert!(!text.contains("check_statement(&POLICIES, \"concurrent-reads\""));
+        let check = text
+            .split("    let check = check_when_built(&POLICIES, &STATABLE_POLICY_NAMES, ")
+            .nth(1)
+            .and_then(|rest| rest.split("};").next())
+            .expect("the check of the statement");
+        assert!(check.starts_with("\"concurrent-reads\", \"on\");\n"));
+        for kind in ["Undeclared", "NoValue", "BuildBound", "OutsideDomain"] {
+            assert!(
+                check.contains(&format!(
+                    "        !matches!(check, WhenBuiltCheck::{kind}),\n"
+                )),
+                "{kind}"
+            );
+        }
+        assert!(!check.contains("NoPolicy") && !check.contains("NotBuilt"));
+        assert!(check.contains(
+            "the profile `quiet-lantern` the build declares (f, line 1): `concurrent-reads` is no \
+             policy a profile may state, in this build or any other"
+        ));
+        assert!(text.contains(
+            "const WHEN_BUILT_QUIET_LANTERN: [Statement<'static>; 1] = [\n\
+             \x20   Statement::new(\"concurrent-reads\", \"on\"),\n];\n"
+        ));
+        assert!(text.contains(
+            "static UNAPPLIED_QUIET_LANTERN: [Statement<'static>; \
+             not_built_count(&POLICIES, &WHEN_BUILT_QUIET_LANTERN)] =\n\
+             \x20   not_built(&POLICIES, &WHEN_BUILT_QUIET_LANTERN);\n"
+        ));
+        assert!(text.contains(
+            "pub(crate) static BUILD_PROFILE_UNAPPLIED: [(&str, &[Statement<'static>]); 2] = [\n\
+             \x20   (\"quiet-lantern\", &UNAPPLIED_QUIET_LANTERN),\n\
+             \x20   (\"open-meadow\", &[]),\n];\n"
+        ));
+        assert!(text.contains("use crate::policy::{POLICIES, STATABLE_POLICY_NAMES};\n"));
+        assert!(text.contains(
+            "use crate::profile_table::{StatementCheck, WhenBuiltCheck, check_statement, \
+             check_when_built, names_a_core_profile, not_built, not_built_count};\n"
+        ));
+        let plain = emit(&read(TWO).expect("the rows"), "f", u64::MAX).expect("written");
+        assert!(!plain.contains("STATABLE_POLICY_NAMES"));
+        assert!(!plain.contains("WhenBuiltCheck") && !plain.contains("BUILD_PROFILE_UNAPPLIED"));
+        let alone =
+            read("[[profile]]\nid = \"a\"\nhelp = \"h\"\n[profile.when-built]\ny = \"off\"\n")
+                .expect("the rows");
+        let alone = emit(&alone, "f", u64::MAX).expect("written");
+        assert!(!alone.contains("check_statement") && !alone.contains("StatementCheck"));
+        assert!(alone.contains(
+            "        statements: PolicySet::declared(&[\n            Statement::new(\"y\", \"off\"),\n"
+        ));
     }
 
     #[test]

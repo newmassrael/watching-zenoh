@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A profile file says which build it was written for in a table of its own, so a build refuses a profile written for another build by name instead of reading lines it was not meant for.
+'''
+changes = '''
+The session profiles file reader takes a [profile.when-built] table and refuses a mismatch by name; docs name the table and its keys.
+'''
+verification = '''
+Ten tests red before and green after; size verdict at 6c13dcd107: nostd, pdef, api and ship flash +0, RAM +0.
+'''
+carry = '''
+The package's profile writes the table; the per-link batch lane (link-batch-1215) follows.
+'''

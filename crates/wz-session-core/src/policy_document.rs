@@ -615,6 +615,22 @@ impl Profile {
         }
     }
 
+    /// The statements the profile makes for a build that has the policy (`[profile.when-built]`)
+    /// that this build does not apply, its policy being one only a build that carries another
+    /// capability has, in the order of the file: none but for a profile the build declares with
+    /// such a statement (`crate::profile_table`). A session opened under the profile runs without
+    /// them; a reader that names the profile reads here what it left out.
+    pub fn unapplied(&self) -> &'static [Statement<'static>] {
+        #[cfg(wz_profile_when_built)]
+        if let Some((_, unapplied)) = crate::profile_table::BUILD_PROFILE_UNAPPLIED
+            .iter()
+            .find(|(id, _)| *id == self.id)
+        {
+            return unapplied;
+        }
+        &[]
+    }
+
     /// The limits the profile states, as a layer of limits, whose values take
     /// [`Origin::Profile`]: none but for a profile the build declares with limits.
     #[cfg(wz_profile_limits)]
