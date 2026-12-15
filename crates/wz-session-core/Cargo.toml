@@ -465,7 +465,7 @@ close-scope-link = ["codec-close"]
 # judges their extension chains. On by default and named by every dependent that must stay
 # pico-compatible; an image of the zenoh preset leaves it off, and a Put or Del tag under a Request
 # is then refused by the decoder (SCE ADR 0072).
-request-put-del = ["wz-codecs/request-put-del"]
+request-put-del = ["wz-codecs/request-put-del", "rx-request"]
 # `alloc` brings `Box`/`Vec`/`String` into scope so the session machinery
 # (HashMap-backed mapping tables, Vec-backed ext chains, owned codec
 # byte buffers) can compose. R311di-2+ will gate the alloc-bound surface
@@ -855,6 +855,11 @@ codec-fragment = ["wz-codecs/codec-fragment"]
 # read as a MID this build has no decoder for, and ends the walk of its frame.
 rx-push = []
 rx-response = []
+# A Request read off the wire: what a node that answers a query (`query-queryable`) or hands a
+# publication a Request carries to its subscribers (`request-put-del`) reads. A node that only asks
+# writes Requests (`codec-request`) and reads none; one that arrives is refused by name and ends the
+# walk of its frame.
+rx-request = []
 # The control records of a peer: the declarations it makes (a key expression it aliases, a subscriber,
 # a queryable, a token), the interests it takes in ours and its OAM. A router declares a key
 # expression to a face only when the face is on its north side or sent a key-expression interest
@@ -1453,7 +1458,7 @@ multicast-ingress-gate = ["session-multicast", "alloc"]
 # (attachment ext extraction / selector-parameters projection / Err-form
 # reply emit); the wz-runtime-tokio side forwards its same-named features
 # here so the gated production arms compile consistently workspace-wide.
-query-queryable = ["codec-request", "codec-response"]
+query-queryable = ["codec-request", "codec-response", "rx-request"]
 # The requesting end's own capabilities, which `query_options::QueryOptions` reads (moved down
 # from `wz-runtime-tokio`, whose same-named features forward here): `query-get` asks a query at
 # all; `query-target`, `query-timeout` and `query-consolidation` are the three request slots a

@@ -1087,6 +1087,7 @@ pub(crate) struct ChainAdmission<'k, 'a> {
     #[cfg(all(
         feature = "codec-frame",
         feature = "codec-request",
+        feature = "rx-request",
         feature = "storage-profile",
         any(
             all(test, feature = "alloc"),
@@ -1460,6 +1461,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
             #[cfg(all(
                 feature = "codec-frame",
                 feature = "codec-request",
+                feature = "rx-request",
                 feature = "storage-profile",
                 any(
                     all(test, feature = "alloc"),
@@ -1526,6 +1528,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
     #[cfg(all(
         feature = "codec-frame",
         feature = "codec-request",
+        feature = "rx-request",
         feature = "storage-profile",
         any(
             all(test, feature = "alloc"),
@@ -1877,6 +1880,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
         #[cfg(all(
             feature = "codec-frame",
             feature = "codec-request",
+            feature = "rx-request",
             feature = "storage-profile",
             any(
                 all(test, feature = "alloc"),
@@ -1985,6 +1989,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
         #[cfg(all(
             feature = "codec-frame",
             feature = "codec-request",
+            feature = "rx-request",
             feature = "storage-profile",
             any(
                 all(test, feature = "alloc"),

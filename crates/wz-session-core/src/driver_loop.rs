@@ -1060,7 +1060,7 @@ pub(crate) enum RecordView<'a, 'f> {
     /// A Push: its view, which holds its extension chains as the bytes they occupy, and the
     /// extensions its delivery reads, picked out as they were decoded.
     Push(&'a crate::network_message::PushRead<'f>),
-    #[cfg(feature = "codec-request")]
+    #[cfg(all(feature = "codec-request", feature = "rx-request"))]
     /// A Request: its view, its extension chains as the bytes they occupy, and the extensions its
     /// dispatch reads, picked out as they were decoded.
     Request(&'a crate::network_message::RequestRead<'f>),
@@ -1365,6 +1365,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     #[cfg(feature = "codec-request")]
     pub fn request_read(&self) -> Option<&'a crate::network_message::RequestRead<'f>> {
         match self.record {
+            #[cfg(feature = "rx-request")]
             RecordView::Request(request) => Some(request),
             #[allow(unreachable_patterns)]
             _ => None,
@@ -1566,7 +1567,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
             RecordView::Never(never, _) => match never {},
             #[cfg(all(feature = "codec-push", feature = "rx-push"))]
             RecordView::Push(_) => RecordKind::Push,
-            #[cfg(feature = "codec-request")]
+            #[cfg(all(feature = "codec-request", feature = "rx-request"))]
             RecordView::Request(_) => RecordKind::Request,
             #[cfg(all(feature = "codec-response", feature = "rx-response"))]
             RecordView::Response(_) => RecordKind::Response,
@@ -3738,7 +3739,7 @@ mod record_view_tests {
 
     /// As above, for a Request: a sink keyed by kind hands it to the queryables and not to the
     /// subscribers. Turned red by `kind`'s Request arm naming another kind.
-    #[cfg(feature = "codec-request")]
+    #[cfg(all(feature = "codec-request", feature = "rx-request"))]
     #[test]
     fn a_requests_kind_is_request() {
         let request = crate::network_message::RequestRead::default();

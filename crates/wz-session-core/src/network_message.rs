@@ -684,6 +684,7 @@ fn judge_response_chains<E: crate::ext_view::ExtEntryView>(
     test,
     feature = "codec-frame",
     feature = "codec-request",
+    feature = "rx-request",
     any(feature = "alloc", feature = "session-unicast", wz_group_frames)
 ))]
 fn request_view_admission(
@@ -1830,6 +1831,7 @@ pub(crate) struct RequestExts<'f> {
 #[cfg(all(
     test,
     feature = "codec-request",
+    feature = "rx-request",
     feature = "storage-profile",
     any(
         all(
@@ -2607,7 +2609,7 @@ mod pull;
     ),
     any(
         all(feature = "codec-push", feature = "rx-push"),
-        feature = "codec-request",
+        all(feature = "codec-request", feature = "rx-request"),
         all(feature = "codec-response", feature = "rx-response"),
         all(feature = "codec-response-final", feature = "rx-response"),
         feature = "rx-control"
@@ -2637,7 +2639,7 @@ pub(crate) mod push_read;
 
 #[cfg(all(
     feature = "codec-frame",
-    feature = "codec-request",
+    all(feature = "codec-request", feature = "rx-request"),
     any(
         all(test, feature = "alloc"),
         feature = "session-unicast",
@@ -2720,7 +2722,7 @@ fn read_push<'f>(
 
 #[cfg(all(
     feature = "codec-frame",
-    feature = "codec-request",
+    all(feature = "codec-request", feature = "rx-request"),
     any(
         all(
             test,
@@ -2760,7 +2762,7 @@ fn read_request<'f>(
 /// key past the protocol's bound.
 #[cfg(all(
     feature = "codec-frame",
-    feature = "codec-request",
+    all(feature = "codec-request", feature = "rx-request"),
     feature = "session-unicast"
 ))]
 pub fn lend_kept_request<'f, R>(
@@ -4410,7 +4412,7 @@ impl<'k> RecordClass<'k> {
             WalkedRecord::Never(never, _) => match *never {},
             #[cfg(any(
                 all(feature = "codec-push", feature = "rx-push"),
-                feature = "codec-request",
+                all(feature = "codec-request", feature = "rx-request"),
                 all(feature = "codec-response", feature = "rx-response"),
                 feature = "rx-control",
                 all(feature = "codec-response-final", feature = "rx-response")
@@ -4420,7 +4422,7 @@ impl<'k> RecordClass<'k> {
             WalkedRecord::Lent(crate::driver_loop::RecordView::Push(push)) => {
                 Some(lent_push_class(&push.view))
             }
-            #[cfg(feature = "codec-request")]
+            #[cfg(all(feature = "codec-request", feature = "rx-request"))]
             WalkedRecord::Lent(crate::driver_loop::RecordView::Request(request)) => {
                 Some(lent_request_class(&request.view))
             }
@@ -5578,7 +5580,7 @@ mod record_walk_tests {
             asked.asked.clear();
             let read = pull::hand_records(crate::ext_admit::ChainRules::BUILD, &two, &mut asked);
             assert_eq!(read.ok(), Some((subscriber(7).len(), true)), "the second");
-            #[cfg(feature = "codec-request")]
+            #[cfg(all(feature = "codec-request", feature = "rx-request"))]
             {
                 asked.asked.clear();
                 let torn = [wire_const::N_MID_REQUEST];
@@ -5587,6 +5589,39 @@ mod record_walk_tests {
                 assert_eq!(read.ok(), Some((0, true)), "left, unread");
                 assert_eq!(asked.asked, vec![(false, true)]);
             }
+        }
+
+        /// A Request in a build that reads none (it writes Requests and neither answers them nor
+        /// hands the publication one carries: `codec-request` without `rx-request`) is refused by
+        /// name, the walk ending at it after the records before it. Turned red by a pull that reads
+        /// the Request, or one that skips it unread.
+        #[cfg(all(feature = "codec-request", not(feature = "rx-request")))]
+        #[test]
+        fn a_request_is_refused_by_name_where_the_build_reads_none() {
+            let request = crate::request_build::RequestQueryBuilder::new(
+                3,
+                crate::wire_key::WireKey::literal("q/1").expect("a literal key"),
+            )
+            .build()
+            .expect("build");
+            let rq = request.try_as_borrowed().expect("a view").encode_to_vec();
+            let payload = [subscriber(7), rq, subscriber(8)].concat();
+            let mut seen = Vec::new();
+            let mut each = |walked: WalkedRecord<'_, '_>| -> Result<(), InboundParseError> {
+                seen.push(tag(walked));
+                Ok(())
+            };
+            let read = pull::hand_records(crate::ext_admit::ChainRules::BUILD, &payload, &mut each);
+            assert!(
+                matches!(
+                    read,
+                    Err(InboundParseError::Codec(
+                        sce_forge_runtime::codec::CodecError::VariantArmNotBuilt
+                    ))
+                ),
+                "{read:?}"
+            );
+            assert_eq!(seen, vec![('s', 7)], "the record before it, and none after");
         }
 
         /// A record that does not decode ends the pull with its error, after the records before it
@@ -5767,7 +5802,7 @@ mod record_walk_tests {
     /// Request or a Response a participant must refuse ends the walk at its record, after the
     /// records before it.
     #[cfg(all(
-        feature = "codec-request",
+        all(feature = "codec-request", feature = "rx-request"),
         feature = "codec-response",
         feature = "rx-response"
     ))]
