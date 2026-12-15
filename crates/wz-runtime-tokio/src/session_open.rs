@@ -499,6 +499,7 @@ impl DialConfig {
             LinkSide::Dial,
         )
         .await
+        .map(|socket| socket.keeping_alive(self.tcp_keepalive))
     }
 
     /// Supply the TLS client material for a `tls/...` dial. Chain onto
@@ -747,6 +748,7 @@ impl AcceptConfig {
             LinkSide::Listen,
         )
         .await
+        .map(|socket| socket.keeping_alive(self.tcp_keepalive))
     }
 
     /// Supply the TLS server material for a `tls/...` acceptor. Chain onto

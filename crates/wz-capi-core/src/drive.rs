@@ -3360,16 +3360,20 @@ impl SessionLinks {
     /// What a dial of `endpoint` is made with: the material of its link ([`dial_config`]) over
     /// the layer of its kind, its stream sockets kept alive as the session's policy states.
     fn dial_config(&self, endpoint: &str) -> std::io::Result<DialConfig> {
-        dial_config(self.tls.for_link(TlsRole::Dial, endpoint), endpoint)
-            .map(|cfg| cfg.with_link_defaults(self.layer.clone()))
+        dial_config(self.tls.for_link(TlsRole::Dial, endpoint), endpoint).map(|cfg| {
+            cfg.with_link_defaults(self.layer.clone())
+                .with_tcp_keepalive(self.keepalive)
+        })
     }
 
     /// What a listener on `endpoint` is bound with: the material of its link
     /// ([`listen_accept_config`]) over the layer of its kind, kept alive as a dial is.
     #[cfg(feature = "peer")]
     fn accept_config(&self, endpoint: &str) -> std::io::Result<AcceptConfig> {
-        listen_accept_config(self.tls.for_link(TlsRole::Listen, endpoint))
-            .map(|cfg| cfg.with_link_defaults(self.layer.clone()))
+        listen_accept_config(self.tls.for_link(TlsRole::Listen, endpoint)).map(|cfg| {
+            cfg.with_link_defaults(self.layer.clone())
+                .with_tcp_keepalive(self.keepalive)
+        })
     }
 }
 

@@ -135,8 +135,14 @@ fn stream_socket(at: &SocketAddr) -> Result<c_int, ZephyrNetError> {
 }
 
 impl ZephyrTcpSocket {
-    /// Connect to `to`, blocking until the connection is made or refused.
+    /// Connect to `to`, blocking until the connection is made or refused, over a socket that
+    /// keeps the build's `tcp-keepalive`.
     pub fn connect(to: SocketAddr) -> Result<Self, ZephyrNetError> {
+        Self::connect_with(to, TcpKeepalive::DEFAULT)
+    }
+
+    /// [`Self::connect`] over a socket kept alive as `keepalive` says (`keep_alive`).
+    pub fn connect_with(to: SocketAddr, keepalive: TcpKeepalive) -> Result<Self, ZephyrNetError> {
         let peer = RawAddr::of(to)?;
         let fd = stream_socket(&to)?;
         // Owned from here, so an early return closes it.
@@ -148,7 +154,7 @@ impl ZephyrTcpSocket {
             _close: crate::fd::FdClose::new(fd),
         };
         set_nodelay(fd)?;
-        keep_alive(fd, TcpKeepalive::DEFAULT)?;
+        keep_alive(fd, keepalive)?;
         // SAFETY: `peer` is a live socket address of the length passed.
         let rc = unsafe { connect(fd, peer.as_ptr(), peer.size()) };
         if rc != 0 {
@@ -162,8 +168,13 @@ impl ZephyrTcpSocket {
     /// The socket of a connection a listener took: `fd` is its own descriptor, which this owns
     /// from here (an early return closes it), and the peer is the one `accept` named. The same
     /// stream a connect gives, because a connection is the same thing from either end.
-    /// A peer `accept` wrote in a form this crate does not read is asked of `getpeername`.
-    fn accepted(fd: c_int, peer: Option<SocketAddr>) -> Result<Self, ZephyrNetError> {
+    /// A peer `accept` wrote in a form this crate does not read is asked of `getpeername`. It is
+    /// kept alive as its listener's `keepalive` says.
+    fn accepted(
+        fd: c_int,
+        peer: Option<SocketAddr>,
+        keepalive: TcpKeepalive,
+    ) -> Result<Self, ZephyrNetError> {
         const UNNAMED: SocketAddr = SocketAddr::V4(core::net::SocketAddrV4::new(
             core::net::Ipv4Addr::UNSPECIFIED,
             0,
@@ -176,7 +187,7 @@ impl ZephyrTcpSocket {
             _close: crate::fd::FdClose::new(fd),
         };
         set_nodelay(fd)?;
-        keep_alive(fd, TcpKeepalive::DEFAULT)?;
+        keep_alive(fd, keepalive)?;
         this.local = name_of(fd, getsockname).map_err(ZephyrNetError::SockName)?;
         this.peer = match peer {
             Some(peer) => peer,
@@ -323,9 +334,33 @@ impl StreamSocket for ZephyrTcpSocket {
 }
 
 /// Zephyr's TCP connect as a stack's dial: the stream a `tcp/` link runs over is a plain
-/// connection.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ZephyrTcpDial;
+/// connection, kept alive as the session's `tcp-keepalive` says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ZephyrTcpDial {
+    /// Whether each socket it opens is kept alive (`keep_alive`).
+    keepalive: TcpKeepalive,
+}
+
+impl ZephyrTcpDial {
+    /// A dial whose sockets keep the build's `tcp-keepalive`.
+    pub const DEFAULT: Self = Self {
+        keepalive: TcpKeepalive::DEFAULT,
+    };
+
+    /// This dial with its sockets kept alive as `keepalive` says: the value of `tcp-keepalive` in
+    /// the snapshot of the session that opens them.
+    #[must_use]
+    pub const fn keeping_alive(mut self, keepalive: TcpKeepalive) -> Self {
+        self.keepalive = keepalive;
+        self
+    }
+}
+
+impl Default for ZephyrTcpDial {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
 
 impl StreamDial for ZephyrTcpDial {
     type Stream = ZephyrTcpSocket;
@@ -339,7 +374,7 @@ impl StreamDial for ZephyrTcpDial {
     const IPV6: bool = cfg!(wz_net_ipv6);
 
     fn dial(&self, to: SocketAddr) -> Result<ZephyrTcpSocket, LinkOpenError> {
-        ZephyrTcpSocket::connect(to).map_err(|e| match e {
+        ZephyrTcpSocket::connect_with(to, self.keepalive).map_err(|e| match e {
             // The stack had no socket to give: worth a later try, as a full table is.
             ZephyrNetError::Socket(_) => LinkOpenError::Exhausted,
             // A family the image was built without, and an end the stack cannot name, stay so.
@@ -366,6 +401,8 @@ pub struct ZephyrTcpListener {
     /// to report (the way `StreamFlow::error` keeps a link's last failure). Only the one thread
     /// that drives the node touches the listener.
     failed: Cell<Option<ZephyrNetError>>,
+    /// Whether the port and each connection it takes are kept alive (`keep_alive`).
+    keepalive: TcpKeepalive,
     /// The descriptor's close, shared with every wait made on it from another thread
     /// (`crate::fd`).
     _close: crate::fd::FdClose,
@@ -374,8 +411,18 @@ pub struct ZephyrTcpListener {
 impl ZephyrTcpListener {
     /// Listen on `at`, over a socket of its family, for connections, up to `backlog` of them
     /// queued before one is taken; port 0 has the stack choose one, which
-    /// [`StreamListen::local`] then names.
+    /// [`StreamListen::local`] then names. The port keeps the build's `tcp-keepalive`.
     pub fn listen(at: SocketAddr, backlog: u8) -> Result<Self, ZephyrNetError> {
+        Self::listen_with(at, backlog, TcpKeepalive::DEFAULT)
+    }
+
+    /// [`Self::listen`], the port and each connection it takes kept alive as `keepalive` says:
+    /// the value of `tcp-keepalive` in the snapshot of the session that listens.
+    pub fn listen_with(
+        at: SocketAddr,
+        backlog: u8,
+        keepalive: TcpKeepalive,
+    ) -> Result<Self, ZephyrNetError> {
         let local = RawAddr::of(at)?;
         let fd = stream_socket(&at)?;
         // Owned from here, so an early return closes it.
@@ -383,10 +430,11 @@ impl ZephyrTcpListener {
             fd,
             local: at,
             failed: Cell::new(None),
+            keepalive,
             _close: crate::fd::FdClose::new(fd),
         };
         set_reuseaddr(fd)?;
-        keep_alive(fd, TcpKeepalive::DEFAULT)?;
+        keep_alive(fd, keepalive)?;
         // SAFETY: `local` is a live socket address of the length passed.
         let rc = unsafe { bind(fd, local.as_ptr(), local.size()) };
         if rc != 0 {
@@ -439,7 +487,7 @@ impl StreamListen for ZephyrTcpListener {
             self.failed.set(Some(ZephyrNetError::Accept(fd)));
             return Err(LinkOpenError::Exhausted);
         }
-        match ZephyrTcpSocket::accepted(fd, name.to_socket_addr()) {
+        match ZephyrTcpSocket::accepted(fd, name.to_socket_addr(), self.keepalive) {
             Ok(socket) => Ok(Some(socket)),
             // The socket owns the descriptor from `accepted`'s first line, so it is closed.
             Err(e) => {
@@ -517,6 +565,24 @@ mod tests {
             let (socket, _peer) = pair();
             assert_eq!(keep_alive(socket.fd, keepalive), Ok(()), "{keepalive:?}");
             assert_eq!(keepalive_of(socket.fd), on, "{keepalive:?}");
+        }
+    }
+
+    /// A dial keeps the sockets it opens alive as the session's `tcp-keepalive` states, and a
+    /// dial no session stated one for keeps the build's. The socket's own option, which a host's
+    /// stack takes, is `a_stream_keeps_alive_as_the_value_it_was_given`'s; a dial cannot be made
+    /// over a host's sockets, whose address families number otherwise than Zephyr's. Turned red
+    /// by a dial that holds no value of its own (one that keeps the build's whatever the session
+    /// states).
+    #[test]
+    fn a_dial_holds_the_keepalive_its_session_states() {
+        assert_eq!(ZephyrTcpDial::default(), ZephyrTcpDial::DEFAULT);
+        assert_eq!(ZephyrTcpDial::DEFAULT.keepalive, TcpKeepalive::DEFAULT);
+        for keepalive in [TcpKeepalive::On, TcpKeepalive::OsDefault] {
+            assert_eq!(
+                ZephyrTcpDial::DEFAULT.keeping_alive(keepalive).keepalive,
+                keepalive
+            );
         }
     }
 

@@ -320,7 +320,9 @@ impl StreamDial for SteppingDial {
     type Stream = SteppingSocket;
 
     fn dial(&self, to: core::net::SocketAddr) -> Result<SteppingSocket, LinkOpenError> {
-        ZephyrTcpDial.dial(to).map(|inner| SteppingSocket { inner })
+        ZephyrTcpDial::DEFAULT
+            .dial(to)
+            .map(|inner| SteppingSocket { inner })
     }
 }
 
@@ -826,18 +828,19 @@ fn start_server(
     };
     let local = CoopLocalSet::new(&runtime);
     let address = core::net::IpAddr::from(address);
-    let stack: Stack = IpStack::new(address, &SERVER.rx, &SERVER.tx, ZephyrTcpDial).with_tls(
-        TlsDial::new(ZephyrTcpDial, identity)
-            .with_accept(AcceptBudget {
-                clock: clock_ms,
-                timeout_ms: ACCEPT_TIMEOUT_MS,
-            })
-            .with_rings(&SERVER_RINGS),
-    );
+    let stack: Stack = IpStack::new(address, &SERVER.rx, &SERVER.tx, ZephyrTcpDial::DEFAULT)
+        .with_tls(
+            TlsDial::new(ZephyrTcpDial::DEFAULT, identity)
+                .with_accept(AcceptBudget {
+                    clock: clock_ms,
+                    timeout_ms: ACCEPT_TIMEOUT_MS,
+                })
+                .with_rings(&SERVER_RINGS),
+        );
     let Ok(port) = ZephyrTcpListener::listen(core::net::SocketAddr::new(address, PORT), 2) else {
         return Err(c"wz: FAIL - the admin node could not listen");
     };
-    let tls = TlsDial::new(ZephyrTcpDial, identity)
+    let tls = TlsDial::new(ZephyrTcpDial::DEFAULT, identity)
         .with_accept(AcceptBudget {
             clock: clock_ms,
             timeout_ms: ACCEPT_TIMEOUT_MS,
@@ -968,7 +971,7 @@ pub extern "C" fn wz_app_main() -> i32 {
         core::net::IpAddr::from(LOOPBACK),
         &CLIENT.rx,
         &CLIENT.tx,
-        ZephyrTcpDial,
+        ZephyrTcpDial::DEFAULT,
     )
     .with_tls(
         TlsDial::new(SteppingDial, client_id)

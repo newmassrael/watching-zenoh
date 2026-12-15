@@ -217,7 +217,7 @@ mod zephyr_host {
     #[cfg(not(feature = "link-tcp"))]
     type TcpDial = wz_capi_coop::ip_links::NoDial;
     #[cfg(feature = "link-tcp")]
-    const TCP_DIAL: TcpDial = wz_runtime_zephyr::stream::ZephyrTcpDial;
+    const TCP_DIAL: TcpDial = wz_runtime_zephyr::stream::ZephyrTcpDial::DEFAULT;
     #[cfg(not(feature = "link-tcp"))]
     const TCP_DIAL: TcpDial = wz_capi_coop::ip_links::NoDial;
     /// The kernel's tick count.
@@ -229,12 +229,23 @@ mod zephyr_host {
     pub(crate) type Epoch = wz_runtime_zephyr::ZephyrEpoch;
 
     /// Links bound on every interface of the node, as pico's Zephyr links bind (the stack picks
-    /// the source address of each dial), whose `tcp/` dial is Zephyr's stream socket. Its sockets
-    /// keep the build's `tcp-keepalive` whatever the session's `policy` selects: Zephyr's dial
-    /// holds no value of its own.
-    pub(crate) fn links(_policy: &wz_session_core::policy::SessionPolicy) -> Links {
-        Made::new(core::net::Ipv4Addr::UNSPECIFIED, TCP_DIAL)
+    /// the source address of each dial), whose `tcp/` dial is Zephyr's stream socket, its sockets
+    /// kept alive as the session's `policy` states `tcp-keepalive`.
+    pub(crate) fn links(policy: &wz_session_core::policy::SessionPolicy) -> Links {
+        Made::new(core::net::Ipv4Addr::UNSPECIFIED, tcp_dial(policy))
             .counted_by::<wz_capi_coop::LinkCount>()
+    }
+
+    /// Zephyr's `tcp/` dial, its sockets kept alive as the session's `tcp-keepalive` states.
+    #[cfg(feature = "link-tcp")]
+    fn tcp_dial(policy: &wz_session_core::policy::SessionPolicy) -> TcpDial {
+        TCP_DIAL.keeping_alive(policy.tcp_keepalive())
+    }
+
+    /// No stream dial in a build without `link-tcp`, and so nothing to keep alive.
+    #[cfg(not(feature = "link-tcp"))]
+    fn tcp_dial(_policy: &wz_session_core::policy::SessionPolicy) -> TcpDial {
+        TCP_DIAL
     }
 
     pub(crate) fn clock() -> Clock {
