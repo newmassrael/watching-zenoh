@@ -304,7 +304,12 @@ pub(crate) fn begin_frame(
     // lands in `buf` in one write, whole or not at all: written into `buf` itself, each of its
     // bytes was a call through the buffer's table.
     let mut head = [0u8; frame_head::FRAME_HEAD_ROOM];
-    let len = frame_head::lay_frame_head(&mut head, sn, parent_flags, ext_qos)?;
+    let mut laid = frame_head::HeadSink {
+        out: &mut head,
+        at: 0,
+    };
+    write_frame_head(&mut laid, sn, parent_flags, ext_qos)?;
+    let len = laid.at;
     TxBuf::append(buf, head.get(..len).unwrap_or(&head))
 }
 
@@ -335,7 +340,7 @@ pub(crate) fn begin_frame(
     )
 ))]
 pub(crate) mod frame_head {
-    use super::{write_frame_head, CodecError, Priority};
+    use super::CodecError;
 
     /// The room of the longest Frame header: its header byte and an SN of the codec's widest VLE.
     pub(crate) const FRAME_HEAD_ROOM: usize = 1
@@ -347,33 +352,12 @@ pub(crate) mod frame_head {
             0
         };
 
-    /// The Frame header [`super::begin_frame`] writes, into the first bytes of `out`: how many they are.
-    ///
-    /// # Errors
-    ///
-    /// `BufferOverflow` for an `out` shorter than [`FRAME_HEAD_ROOM`].
-    // Out of line where a link lends its one ring record (`wz_rest_puts`), whose puts each open
-    // the frame they leave in: the codec's body then has this one copy, with its encoding inline.
-    // Elsewhere inlined into its one caller (`super::begin_frame`), the encoding's loop out of
-    // line, for what the image holds.
-    #[cfg_attr(wz_rest_puts, inline(never))]
-    #[cfg_attr(not(wz_rest_puts), inline(always))]
-    pub(crate) fn lay_frame_head(
-        out: &mut [u8],
-        sn: u64,
-        parent_flags: u8,
-        ext_qos: Option<Priority>,
-    ) -> Result<usize, CodecError> {
-        let mut laid = HeadSink { out, at: 0 };
-        write_frame_head(&mut laid, sn, parent_flags, ext_qos)?;
-        Ok(laid.at)
-    }
-
-    /// The room of one Frame header as its codec writes it: each write is a store in it, where a sink
-    /// over a buffer is a call of the buffer.
-    struct HeadSink<'r> {
-        out: &'r mut [u8],
-        at: usize,
+    /// The room of one Frame header as its codec writes it ([`super::begin_frame`]): each write
+    /// is a store in it, where a sink over a buffer is a call of the buffer. `at` is where the
+    /// header written so far ends.
+    pub(super) struct HeadSink<'r> {
+        pub(super) out: &'r mut [u8],
+        pub(super) at: usize,
     }
 
     impl sce_forge_runtime::codec::SceSink for HeadSink<'_> {
@@ -404,8 +388,7 @@ pub(crate) mod frame_head {
         }
 
         // Every width's encoding is the 64-bit one (`TxSink::write_vle_inner`), encoded where it
-        // lies: by the loop's one body out of line, but where the header has a body of its own
-        // (`wz_rest_puts`), which takes a copy of it here for what a put costs.
+        // lies by the loop's one body.
         #[inline(always)]
         fn write_vle_inner(&mut self, value: u64, _max_bits: u32) -> Result<(), CodecError> {
             let out = self
@@ -413,11 +396,7 @@ pub(crate) mod frame_head {
                 .get_mut(self.at..)
                 .and_then(<[u8]>::first_chunk_mut)
                 .ok_or(CodecError::BufferOverflow)?;
-            let len = if cfg!(wz_rest_puts) {
-                wz_codecs::vle::encode_zint(out, value)
-            } else {
-                wz_codecs::vle::encode_zint_out(out, value)
-            };
+            let len = wz_codecs::vle::encode_zint_out(out, value);
             self.at = self.at.saturating_add(len);
             Ok(())
         }

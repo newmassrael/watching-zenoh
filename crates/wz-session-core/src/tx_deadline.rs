@@ -163,10 +163,9 @@ pub struct PushDeadline {
     spent: bool,
 }
 
-/// How a message's deadline is made ([`PushDeadline`]): what its sender states of it before its
-/// conduit's lock is taken, made into the deadline ([`Self::made`]) only where a frame opens or
-/// a wait for the lock begins. A message that joins the frame its window holds open waits for
-/// nothing and makes none, so its send carries these few words and not the deadline's.
+/// How a message's deadline is made ([`PushDeadline`]): what its sender states of it, carried
+/// through the dispatch in these few words and not the deadline's, and made into the deadline
+/// ([`Self::made`]) once, where the push to its conduit begins.
 #[derive(Debug, Clone, Copy)]
 pub struct DeadlineAsk<'c> {
     droppable: bool,

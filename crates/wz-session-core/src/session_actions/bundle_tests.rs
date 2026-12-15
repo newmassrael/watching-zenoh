@@ -15007,11 +15007,10 @@ mod ring_lend {
             .expect("a declaration's head")
     }
 
-    /// A Put of [`head`], laid whole into the room its sink's buffer has left where `lays`
-    /// (`PutHead::write_to`), written from the head where not.
+    /// A Put on declaration 5, written from [`head`] where `from_head`, from its parts where not.
     struct Put<'a> {
         value: &'a [u8],
-        lays: bool,
+        from_head: bool,
     }
 
     impl crate::tx_buf::WireWrite for Put<'_> {
@@ -15019,16 +15018,28 @@ mod ring_lend {
             &self,
             sink: &mut crate::tx_buf::TxSink<'_>,
         ) -> Result<(), sce_forge_runtime::codec::CodecError> {
-            if self.lays {
-                head().write_to(sink, self.value)
-            } else {
+            if self.from_head {
                 head().write(sink, self.value)
+            } else {
+                crate::lent_push::write_plain_put(
+                    sink,
+                    5,
+                    None,
+                    self.value,
+                    crate::sample::QosLevel::DEFAULT,
+                )
             }
         }
     }
 
-    /// The Put of [`head`] carrying `value`, pushed on `reliable`'s channel, laid where `lays`.
-    fn pushed(group: &GroupTx<PlainRuntime>, reliable: bool, value: &[u8], lays: bool) -> bool {
+    /// The Put of [`head`] carrying `value`, pushed on `reliable`'s channel, written from the head
+    /// where `from_head`.
+    fn pushed(
+        group: &GroupTx<PlainRuntime>,
+        reliable: bool,
+        value: &[u8],
+        from_head: bool,
+    ) -> bool {
         use crate::transport_tx::{ConduitTake, FrameEmit, PushOn, Pushed};
         let pushed = group.route().push(
             ConduitTake::Wait,
@@ -15046,7 +15057,7 @@ mod ring_lend {
                 max_reassembly_bytes: usize::MAX,
                 deadline: crate::tx_deadline::DeadlineAsk::new(false, &tx_queue()),
             },
-            &Put { value, lays },
+            &Put { value, from_head },
         );
         matches!(
             pushed,
@@ -15054,27 +15065,27 @@ mod ring_lend {
         )
     }
 
-    /// A put laid whole into the record its link lends, behind the header of the frame it opens,
-    /// is the frame a write of it makes, byte for byte, on each channel, whatever came before it
-    /// on the conduit, and leaves in the call that sends it: each frame counted as one written in
-    /// its link's record, none kept on the link and none given back. Turned red by a lay at another
-    /// place than the header's end, of another byte, number or length than the write, or by a
-    /// frame laid and not handed over.
+    /// A put written from its head into the record its link lends, behind the header of the frame
+    /// it opens, is the frame the same put written from its parts makes, byte for byte, on each
+    /// channel, whatever came before it on the conduit, and leaves in the call that sends it: each
+    /// frame counted as one written in its link's record, none kept on the link and none given
+    /// back. Turned red by a head that writes another byte or length than the parts, or by a frame
+    /// written and not handed over.
     #[test]
-    fn a_put_laid_in_its_links_record_is_the_frame_a_write_of_it_makes() {
+    fn a_put_from_its_head_in_its_links_record_is_the_frame_its_parts_make() {
         let values: [(bool, &[u8]); 4] = [
             (true, b"first"),
             (false, b"other"),
             (true, b""),
             (true, b"longest of them"),
         ];
-        let frames = |lays: [bool; 4]| {
+        let frames = |from_head: [bool; 4]| {
             let link = Ring::new(LinkRoom::Free);
             let group = group(&link);
-            for ((reliable, value), lays) in values.into_iter().zip(lays) {
+            for ((reliable, value), from_head) in values.into_iter().zip(from_head) {
                 assert!(
-                    pushed(&group, reliable, value, lays),
-                    "the put of {value:?}, laid {lays}"
+                    pushed(&group, reliable, value, from_head),
+                    "the put of {value:?}, from its head {from_head}"
                 );
             }
             let route = group.route();
@@ -15088,7 +15099,7 @@ mod ring_lend {
         };
         let written = frames([false; 4]);
         assert_eq!(written.len(), 4, "CONTROL: each push is a frame of its own");
-        assert_eq!(frames([true; 4]), written, "every put laid");
+        assert_eq!(frames([true; 4]), written, "every put from its head");
         assert_eq!(frames([true, false, false, true]), written);
         assert_eq!(frames([false, true, true, false]), written);
     }
