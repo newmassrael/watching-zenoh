@@ -1,0 +1,469 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+//
+//! `link-lease` -- how long a link is held once its peer has gone quiet, when the two ends
+//! advertised different leases, read off each original and off wz in that original's place. A
+//! relay between the two ends stops carrying one side's bytes and times when the other side lets
+//! the link go, which it does by closing its end. Each wz arm is held to what its original did
+//! within the same budget. No lease is written here as the expected value: each original's run
+//! is.
+//!
+//! Two scenes, one for each side of the handshake:
+//!
+//! - the dialler's side: a client dials a stock zenohd that advertises a lease longer than the
+//!   client's own, and the relay stops carrying the router's bytes. zenoh holds the link for the
+//!   router's lease (`io/zenoh-transport/src/unicast/establishment/open.rs` @
+//!   `other_lease: open_ack.lease,`), zenoh-pico for the smaller of the two
+//!   (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+//!   `param->_lease = (oam._body._open._lease < Z_TRANSPORT_LEASE) ? oam._body._open._lease : Z_TRANSPORT_LEASE;`);
+//! - the acceptor's side: a peer listens and a real zenoh-c peer advertising a lease shorter than
+//!   the listener's own dials it, and the relay stops carrying the dialler's bytes. zenoh holds the
+//!   link for the dialler's lease (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
+//!   `other_lease: open_syn.lease,`), zenoh-pico for its own.
+//!
+//! ## The oracles are build products
+//!
+//! `libzenohpico.so` and the zenoh-c library are the `zenoh-pico` and `zenoh-c` test fixtures,
+//! the router is the pinned zenohd and the dialler of the second scene a real zenoh-c peer, so the
+//! row belongs to Layer C1cc.
+
+use std::fs::File;
+use std::io::{Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use wz_integration_tests::bounded::BoundedOutput as _;
+use wz_integration_tests::common::{
+    baked_library_dir, compile_zenoh_c_example, read_captured, wz_capi_c_cdylib,
+    wz_capi_pico_cdylib, zenoh_c_oracle, zenoh_c_shared_library, zenoh_pico_include_dirs,
+    zenoh_pico_library_dir, zenohd_binary, ChildGuard,
+};
+
+/// The lease the router of the first scene advertises: past the budget, so a client that holds
+/// the link for it is still holding it when the budget ends.
+const ROUTER_LEASE_MS: u64 = 60_000;
+
+/// The lease the zenoh-c programs of both scenes state for themselves: shorter than zenoh-pico's
+/// built-in one and than the router's.
+const SHORT_LEASE_MS: u64 = 2_000;
+
+/// How long the first scene waits for the client to let go. zenoh-pico judges its lease once a
+/// lease, so it lets go within two of its own; this is past that and short of the router's.
+const DIALLER_BUDGET: Duration = Duration::from_secs(25);
+
+/// How long the second scene waits for the listener to let go: past twice the dialler's lease and
+/// short of zenoh-pico's own.
+const ACCEPTOR_BUDGET: Duration = Duration::from_secs(6);
+
+/// The pico program: `argv[1]` is `client` or `peer`, `argv[2]` `connect` or `listen`,
+/// `argv[3]` the endpoint. It holds the session until it is killed.
+const PICO_SRC: &str = r#"
+#include <stdio.h>
+#include <string.h>
+#include <zenoh-pico.h>
+
+int main(int argc, char **argv) {
+    setvbuf(stdout, NULL, _IONBF, 0);
+    if (argc < 4) {
+        return 2;
+    }
+    z_owned_config_t config;
+    z_config_default(&config);
+    zp_config_insert(z_loan_mut(config), Z_CONFIG_MODE_KEY, argv[1]);
+    zp_config_insert(z_loan_mut(config),
+                     strcmp(argv[2], "listen") == 0 ? Z_CONFIG_LISTEN_KEY : Z_CONFIG_CONNECT_KEY, argv[3]);
+    z_owned_session_t s;
+    if (z_open(&s, z_move(config), NULL) < 0) {
+        printf("open failed\n");
+        return 0;
+    }
+    printf("open\n");
+    z_sleep_ms(60000);
+    z_drop(z_move(s));
+    return 0;
+}
+"#;
+
+/// The zenoh-c program: the pico one's twin, with `argv[4]` the lease it states in milliseconds,
+/// or `-` for its default.
+const ZENOH_C_SRC: &str = r#"
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include "zenoh.h"
+
+int main(int argc, char **argv) {
+    setvbuf(stdout, NULL, _IONBF, 0);
+    if (argc < 5) {
+        return 2;
+    }
+    z_owned_config_t config;
+    z_config_default(&config);
+    char buf[160];
+    snprintf(buf, sizeof buf, "\"%s\"", argv[1]);
+    zc_config_insert_json5(z_loan_mut(config), "mode", buf);
+    zc_config_insert_json5(z_loan_mut(config), "scouting/multicast/enabled", "false");
+    snprintf(buf, sizeof buf, "[\"%s\"]", argv[3]);
+    if (strcmp(argv[2], "listen") == 0) {
+        zc_config_insert_json5(z_loan_mut(config), "listen/endpoints", buf);
+    } else {
+        zc_config_insert_json5(z_loan_mut(config), "listen/endpoints", "[]");
+        zc_config_insert_json5(z_loan_mut(config), "connect/endpoints", buf);
+    }
+    if (strcmp(argv[4], "-") != 0) {
+        zc_config_insert_json5(z_loan_mut(config), "transport/link/tx/lease", argv[4]);
+    }
+    z_owned_session_t s;
+    if (z_open(&s, z_move(config), NULL) < 0) {
+        printf("open failed\n");
+        return 0;
+    }
+    printf("open\n");
+    sleep(60);
+    z_drop(z_move(s));
+    return 0;
+}
+"#;
+
+/// Compile the pico program against upstream's headers, linked to `libname` in `libdir`.
+fn compile_pico(out_dir: &Path, libdir: &Path, libname: &str, arm: &str) -> PathBuf {
+    let src = out_dir.join(format!("pico_lease_{arm}.c"));
+    std::fs::write(&src, PICO_SRC).expect("write the pico source");
+    let exe = out_dir.join(format!("pico_lease_{arm}"));
+    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
+    let mut cmd = Command::new(&cc);
+    cmd.arg(&src).arg("-DZENOH_LINUX");
+    for inc in zenoh_pico_include_dirs() {
+        cmd.arg(format!("-I{}", inc.display()));
+    }
+    cmd.arg("-o")
+        .arg(&exe)
+        .arg(format!("-L{}", libdir.display()))
+        .arg(format!("-l{libname}"))
+        .arg(baked_library_dir(libdir));
+    let out = cmd.output_bounded().expect("spawn C compiler");
+    assert!(
+        out.status.success(),
+        "{arm}: the pico program failed to build against {libname}:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    exe
+}
+
+/// Compile the zenoh-c program as `name` into `out_dir`, linked to `link` in `libdir`.
+fn compile_zenoh_c(
+    name: &str,
+    out_dir: &Path,
+    include: &Path,
+    libdir: &Path,
+    link: &str,
+) -> PathBuf {
+    let src = out_dir.join(format!("src_{name}"));
+    std::fs::create_dir_all(&src).expect("source dir");
+    std::fs::write(src.join(format!("{name}.c")), ZENOH_C_SRC).expect("write the zenoh-c source");
+    let build = out_dir.join(format!("build_{name}"));
+    std::fs::create_dir_all(&build).expect("build dir");
+    compile_zenoh_c_example(name, &build, include, &src, libdir, link)
+        .unwrap_or_else(|d| panic!("{name} does not link against {link}\n{d}"))
+}
+
+/// Wait until `capture` carries `needle`.
+fn wait_for_line(capture: &mut File, needle: &str, budget: Duration, what: &str) {
+    let deadline = Instant::now() + budget;
+    while Instant::now() < deadline {
+        if read_captured(capture).contains(needle) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!(
+        "{what}: never printed {needle:?}:\n{}",
+        read_captured(capture)
+    );
+}
+
+/// A running program whose output is captured.
+fn spawn(program: &Path, args: &[String], what: &str) -> (ChildGuard, File) {
+    let capture = tempfile::tempfile().expect("a capture");
+    let child = Command::new(program)
+        .args(args)
+        .stdout(capture.try_clone().expect("dup stdout handle"))
+        .stderr(capture.try_clone().expect("dup stderr handle"))
+        .spawn()
+        .unwrap_or_else(|e| panic!("{what}: failed to run: {e}"));
+    (ChildGuard::wrap(what.to_string(), child), capture)
+}
+
+/// Which end of the relayed link is timed: the other one is the end whose bytes stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Timed {
+    Dialler,
+    Listener,
+}
+
+/// A relay of one connection to `upstream` that drops the bytes of the end `timed` is not once
+/// it is silenced, and stamps when the end `timed` closed its side.
+struct SilencingRelay {
+    port: u16,
+    silenced: Arc<AtomicBool>,
+    closed_at: Arc<Mutex<Option<Instant>>>,
+}
+
+fn silencing_relay(upstream: u16, timed: Timed) -> SilencingRelay {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind the relay");
+    let port = listener.local_addr().expect("the relay's address").port();
+    let silenced = Arc::new(AtomicBool::new(false));
+    let closed_at = Arc::new(Mutex::new(None));
+    let (silence, closed) = (Arc::clone(&silenced), Arc::clone(&closed_at));
+    std::thread::spawn(move || {
+        let Ok((dialler, _)) = listener.accept() else {
+            return;
+        };
+        // One connection: a dialler that redials after letting go finds nothing to dial.
+        drop(listener);
+        let Ok(router) = TcpStream::connect(("127.0.0.1", upstream)) else {
+            return;
+        };
+        let (from_dialler, to_router) = (
+            dialler.try_clone().expect("clone"),
+            router.try_clone().expect("clone"),
+        );
+        let (dialler_quiets, listener_quiets) = match timed {
+            Timed::Dialler => (None, Some(Arc::clone(&silence))),
+            Timed::Listener => (Some(Arc::clone(&silence)), None),
+        };
+        let (dialler_closed, listener_closed) = match timed {
+            Timed::Dialler => (Some(Arc::clone(&closed)), None),
+            Timed::Listener => (None, Some(Arc::clone(&closed))),
+        };
+        let up = std::thread::spawn(move || {
+            pump(from_dialler, to_router, dialler_quiets, dialler_closed)
+        });
+        pump(router, dialler, listener_quiets, listener_closed);
+        let _ = up.join();
+    });
+    SilencingRelay {
+        port,
+        silenced,
+        closed_at,
+    }
+}
+
+/// Carry `from`'s bytes to `to` until `from` ends, dropping them once `quiet` is set, and stamp
+/// `ended` when `from` ends.
+fn pump(
+    mut from: TcpStream,
+    mut to: TcpStream,
+    quiet: Option<Arc<AtomicBool>>,
+    ended: Option<Arc<Mutex<Option<Instant>>>>,
+) {
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        match from.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if quiet.as_ref().is_some_and(|q| q.load(Ordering::Acquire)) {
+                    continue;
+                }
+                if to.write_all(&buf[..n]).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+    if let Some(ended) = ended {
+        ended
+            .lock()
+            .expect("the stamp's lock")
+            .get_or_insert_with(Instant::now);
+    }
+    let _ = to.shutdown(Shutdown::Write);
+}
+
+/// Whether the timed end let the link go within the budget once its peer went quiet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Held {
+    LetGoWithin,
+    StillHeld,
+}
+
+/// Silence the relay once the session over it is up and read whether the timed end let the link
+/// go within `budget`.
+fn time_the_quiet(relay: &SilencingRelay, budget: Duration) -> Held {
+    // The handshake's keepalives settle before the quiet starts.
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        relay.closed_at.lock().expect("the stamp's lock").is_none(),
+        "the timed end let go before its peer went quiet"
+    );
+    relay.silenced.store(true, Ordering::Release);
+    let deadline = Instant::now() + budget;
+    while Instant::now() < deadline {
+        if relay.closed_at.lock().expect("the stamp's lock").is_some() {
+            return Held::LetGoWithin;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Held::StillHeld
+}
+
+/// The first scene: `client` dials a stock zenohd advertising `ROUTER_LEASE_MS`, whose bytes
+/// stop; whether the client let go within `DIALLER_BUDGET`.
+fn dialler_scene(client: &Path, args: &[&str], arm: &str) -> Held {
+    let router_port = wz_host_test_support::free_port();
+    let mut router = Command::new(zenohd_binary());
+    router
+        .arg("-l")
+        .arg(format!("tcp/127.0.0.1:{router_port}"))
+        .arg("--rest-http-port")
+        .arg("none")
+        .arg("--no-multicast-scouting")
+        .arg("--cfg")
+        .arg(format!("transport/link/tx/lease:{ROUTER_LEASE_MS}"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let _router = ChildGuard::wrap(
+        format!("{arm} router"),
+        router.spawn().expect("spawn zenohd"),
+    );
+    wait_for_port(router_port, &format!("{arm} router"));
+    let relay = silencing_relay(router_port, Timed::Dialler);
+    let mut argv: Vec<String> = vec!["client".into(), "connect".into()];
+    argv.push(format!("tcp/127.0.0.1:{}", relay.port));
+    argv.extend(args.iter().map(|a| a.to_string()));
+    let (_client, mut out) = spawn(client, &argv, &format!("{arm} client"));
+    wait_for_line(
+        &mut out,
+        "open\n",
+        Duration::from_secs(15),
+        &format!("{arm} client"),
+    );
+    time_the_quiet(&relay, DIALLER_BUDGET)
+}
+
+/// The second scene: `listener` listens and a real zenoh-c peer stating `SHORT_LEASE_MS` dials
+/// it, whose bytes stop; whether the listener let go within `ACCEPTOR_BUDGET`.
+fn acceptor_scene(listener: &Path, args: &[&str], dialler: &Path, arm: &str) -> Held {
+    let port = wz_host_test_support::free_port();
+    let mut argv: Vec<String> = vec!["peer".into(), "listen".into()];
+    argv.push(format!("tcp/127.0.0.1:{port}"));
+    argv.extend(args.iter().map(|a| a.to_string()));
+    let (_listener, mut out) = spawn(listener, &argv, &format!("{arm} listener"));
+    wait_for_line(
+        &mut out,
+        "open\n",
+        Duration::from_secs(15),
+        &format!("{arm} listener"),
+    );
+    let relay = silencing_relay(port, Timed::Listener);
+    let dial = [
+        "peer".to_string(),
+        "connect".to_string(),
+        format!("tcp/127.0.0.1:{}", relay.port),
+        SHORT_LEASE_MS.to_string(),
+    ];
+    let (_dialler, mut dialled) = spawn(dialler, &dial, &format!("{arm} dialler"));
+    wait_for_line(
+        &mut dialled,
+        "open\n",
+        Duration::from_secs(15),
+        &format!("{arm} dialler"),
+    );
+    time_the_quiet(&relay, ACCEPTOR_BUDGET)
+}
+
+/// Wait until something listens on `port`.
+fn wait_for_port(port: u16, what: &str) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("{what}: nothing listens on {port}");
+}
+
+/// Each wz arm holds a quiet peer's link for as long as its original does, on the side that
+/// dialled and on the side that accepted: under the pico interface the dialler adopts the smaller
+/// lease and the acceptor keeps its own, under zenoh-c's each holds the peer for the lease the
+/// peer advertised. Turned red by a session that reads one rule under both values of
+/// `link-lease`.
+// wz-proves: none -- grades how long a quiet peer is held against both originals
+#[test]
+#[ignore = "cc-compiles a session program against both pico and both zenoh-c libraries and \
+            times a quiet peer against a stock zenohd and a real zenoh-c peer; run by run-ci \
+            Layer C1cc"]
+fn a_quiet_peer_is_held_for_the_lease_its_original_holds_it_for_on_wz_and_on_the_original() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (zc_include, _libdir, _examples) = zenoh_c_oracle();
+    let zc_libdir = zenoh_c_shared_library()
+        .parent()
+        .expect("libzenohc.so has a parent")
+        .to_path_buf();
+    let pico_lib = wz_capi_pico_cdylib();
+    let pico_wz_libdir = pico_lib.parent().expect("cdylib has a parent");
+    let capi_c_lib = wz_capi_c_cdylib();
+    let capi_c_libdir = capi_c_lib.parent().expect("cdylib has a parent");
+    let pico_reference = compile_pico(
+        dir.path(),
+        &zenoh_pico_library_dir(),
+        "zenohpico",
+        "reference",
+    );
+    let pico_wz = compile_pico(dir.path(), pico_wz_libdir, "wz_capi_pico", "wz");
+    let zc_reference = compile_zenoh_c(
+        "lease_reference",
+        dir.path(),
+        &zc_include,
+        &zc_libdir,
+        "zenohc",
+    );
+    let zc_wz = compile_zenoh_c(
+        "lease_wz",
+        dir.path(),
+        &zc_include,
+        capi_c_libdir,
+        "wz_capi_c",
+    );
+    let short = SHORT_LEASE_MS.to_string();
+
+    let pico = dialler_scene(&pico_reference, &[], "zenoh-pico dialler");
+    let zenoh_c = dialler_scene(&zc_reference, &[&short], "zenoh-c dialler");
+    assert_ne!(
+        pico, zenoh_c,
+        "the two originals' diallers held a quiet router alike, so this scene tells nothing apart"
+    );
+    assert_eq!(
+        dialler_scene(&pico_wz, &[], "wz pico dialler"),
+        pico,
+        "wz under the pico interface held a quiet router otherwise than zenoh-pico"
+    );
+    assert_eq!(
+        dialler_scene(&zc_wz, &[&short], "wz zenoh-c dialler"),
+        zenoh_c,
+        "wz under the zenoh-c interface held a quiet router otherwise than zenoh-c"
+    );
+
+    let pico = acceptor_scene(&pico_reference, &[], &zc_reference, "zenoh-pico listener");
+    let zenoh_c = acceptor_scene(&zc_reference, &["-"], &zc_reference, "zenoh-c listener");
+    assert_ne!(
+        pico, zenoh_c,
+        "the two originals' listeners held a quiet dialler alike, so this scene tells nothing apart"
+    );
+    assert_eq!(
+        acceptor_scene(&pico_wz, &[], &zc_reference, "wz pico listener"),
+        pico,
+        "wz under the pico interface held a quiet dialler otherwise than zenoh-pico"
+    );
+    assert_eq!(
+        acceptor_scene(&zc_wz, &["-"], &zc_reference, "wz zenoh-c listener"),
+        zenoh_c,
+        "wz under the zenoh-c interface held a quiet dialler otherwise than zenoh-c"
+    );
+}

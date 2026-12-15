@@ -9919,13 +9919,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // R311ke — the peer's announced initial_sn seeds the RX gate on the
             // ring the restored caps give (peer.c:212-214).
             self.seed_rx_sn(f, initial_sn);
-            // R311kv — the peer's advertised lease (ms, R311ku boundary
-            // projection) for the deadline comparator's min(); pico adopts it at
-            // OpenSyn arrival (unicast/transport.c:269), which on its accept path
-            // is after the cookie is judged.
-            self.fact_peer_open_lease_ms(|slot| *slot = Some(lease));
-            // A shorter lease adopted brings both deadlines earlier.
-            self.link.rearm();
+            // The acceptor takes the OpenSyn's lease under `peers`; under `dialler-adopts` it keeps
+            // its own, as zenoh-pico adds an accepted peer without the lease its accept computed.
+            if matches!(
+                self.params.policy.link_lease(),
+                crate::policy::LinkLease::Peers
+            ) {
+                self.fact_peer_open_lease_ms(|slot| *slot = Some(lease));
+                // A shorter lease adopted brings both deadlines earlier.
+                self.link.rearm();
+            }
         });
     }
 
@@ -16627,23 +16630,24 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.link.reached_session()
     }
 
-    /// R311kx — the governing lease window in milliseconds:
-    /// `min(params.lease_ms, peer OPEN-advertised)`, falling back to the
-    /// local window pre-OPEN (`peer_open_lease_ms` empty). The R311kv
-    /// comparator's min hoisted to an accessor so the lease-expiry check
-    /// ([`crate::drive::check_lease_deadline`]), the loop wake-deadline
-    /// computation ([`crate::drive::lease_wake_deadline`]), and the
-    /// keepalive TX cadence ([`crate::drive::keepalive_wake_deadline`])
-    /// share one definition — zenoh-pico adopts the min once at OPEN
-    /// arrival (unicast/transport.c:193/269) and every task reads the
-    /// same `_common._lease`.
+    /// The lease this link is let go for once its peer is quiet, in milliseconds, as the
+    /// session's `link-lease` says: under `peers` the one the peer's Open advertised, under
+    /// `dialler-adopts` the smaller of that and the link's own, where the link adopted it
+    /// (`admit_open_syn` adopts none under it). The link's own before the Open. The one
+    /// definition the lease-expiry check ([`crate::drive::check_lease_deadline`]), the loop's
+    /// wake ([`crate::drive::lease_wake_deadline`]) and a keepalive paced by the adopted lease
+    /// ([`crate::drive::keepalive_wake_deadline`]) read, as every task of zenoh-pico's transport
+    /// reads its one `_common._lease`.
     pub fn adopted_lease_ms(&self) -> u64 {
-        // The word of a peer that advertised none is above every lease, so it leaves the own one.
-        crate::runtime_cell::WordCell::load(
+        let advertised = crate::runtime_cell::WordCell::load(
             &self.peer_open_lease_ms,
             core::sync::atomic::Ordering::Acquire,
-        )
-        .min(self.own_lease_ms())
+        );
+        match self.params.policy.link_lease() {
+            crate::policy::LinkLease::Peers if advertised != NO_STAMP => advertised,
+            // The word of a peer that advertised none is above every lease, so it leaves the own one.
+            _ => advertised.min(self.own_lease_ms()),
+        }
     }
 
     /// The lease this link announces in its Open and adopts at most: the session's, or the one

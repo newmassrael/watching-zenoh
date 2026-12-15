@@ -878,6 +878,52 @@ config WZ_POLICY_OPEN_INITIAL_SN_ALLOWS_ZID_HASH
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+choice WZ_POLICY_LINK_LEASE
+	prompt "link-lease"
+	default WZ_POLICY_LINK_LEASE_DIALLER_ADOPTS
+	help
+	  The lease a quiet peer is let go for. `peers`, as zenoh does, holds each
+	  unicast link for the lease its peer advertised in its Open and each group member
+	  for the lease its Join advertised, whether longer or shorter than the node's
+	  own. `dialler-adopts`, as zenoh-pico does, holds a link the node dialled for
+	  the smaller of its own lease and the one the OpenAck advertised, a link it
+	  accepted for its own lease whatever the OpenSyn advertised, and a group member
+	  for at most the node's own lease. The keepalives of a session that paces them
+	  by the lease it adopted (zenoh-pico's) are paced by the same lease.
+	  Upstream: Ends a unicast link that has been quiet for the lease its peer
+	  advertised in its Open, longer or shorter than its own
+	  (`io/zenoh-transport/src/unicast/establishment/open.rs` @
+	  `other_lease: open_ack.lease,`,
+	  `io/zenoh-transport/src/unicast/establishment/accept.rs` @
+	  `other_lease: open_syn.lease,`), and a group member that has been quiet for
+	  the lease its Join advertised (`io/zenoh-transport/src/multicast/transport.rs`
+	  @
+	  `tokio::time::interval_at(tokio::time::Instant::now() + join.lease, join.lease);`).
+
+config WZ_POLICY_LINK_LEASE_DIALLER_ADOPTS
+	bool "dialler-adopts"
+
+config WZ_POLICY_LINK_LEASE_PEERS
+	bool "peers"
+
+endchoice
+
+config WZ_POLICY_LINK_LEASE_ALLOWS_DIALLER_ADOPTS
+	bool "link-lease allows dialler-adopts" if !WZ_POLICY_LINK_LEASE_DIALLER_ADOPTS
+	default y
+	help
+	  Whether `dialler-adopts` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_LINK_LEASE_ALLOWS_PEERS
+	bool "link-lease allows peers" if !WZ_POLICY_LINK_LEASE_PEERS
+	default y
+	help
+	  Whether `peers` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 choice WZ_POLICY_SUPERVISION_AFTER_EXPIRY
 	prompt "supervision-after-expiry"
 	default WZ_POLICY_SUPERVISION_AFTER_EXPIRY_LATCH

@@ -890,6 +890,17 @@ mod tests {
             original_default("join-sn-resolution", Original::ZenohC),
             Some("default")
         );
+        // zenoh-pico's dialler adopts the smaller lease and its acceptor keeps its own; zenoh holds
+        // each peer for the lease it advertised, and zenoh-c's links are zenoh's.
+        assert_eq!(original_default("link-lease", Original::ZenohPico), None);
+        assert_eq!(
+            original_default("link-lease", Original::Zenoh),
+            Some("peers")
+        );
+        assert_eq!(
+            original_default("link-lease", Original::ZenohC),
+            Some("peers")
+        );
         // zenoh-pico's Open announces 0; zenoh's a hash of the two zids, and zenoh-c opens zenoh's.
         assert_eq!(
             original_default("open-initial-sn", Original::ZenohPico),
@@ -1143,6 +1154,9 @@ mod tests {
             build
                 .select_open_initial_sn(own_or_build(original, OpenInitialSn::STATED))
                 .expect("inside the domain");
+            build
+                .select_link_lease(own_or_build(original, LinkLease::STATED))
+                .expect("inside the domain");
             assert_eq!(
                 opened,
                 build,
@@ -1191,6 +1205,7 @@ mod tests {
                     "lease-expiry",
                     "join-sn-resolution",
                     "open-initial-sn",
+                    "link-lease",
                 ]
                 .contains(policy),
                 "{policy} of {}: an original's value this test does not expect",
@@ -1284,6 +1299,13 @@ mod tests {
                 assert_eq!(
                     SessionPolicy::of_original(pico).link_refusal(),
                     LinkRefusal::Fin
+                );
+            }
+            if !LinkLease::STATED && !LinkLease::own_allowance_stated(pico) {
+                assert!(LinkLease::DOMAIN.contains(LinkLease::DiallerAdopts));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).link_lease(),
+                    LinkLease::DiallerAdopts
                 );
             }
             if !OpenInitialSn::STATED && !OpenInitialSn::own_allowance_stated(pico) {
@@ -1529,6 +1551,7 @@ mod tests {
         pico!(ReplyErrQos, ReplyErrQos::DataBlock);
         pico!(JoinSnResolution, JoinSnResolution::Own);
         pico!(OpenInitialSn, OpenInitialSn::Zero);
+        pico!(LinkLease, LinkLease::DiallerAdopts);
         pico!(LinkRefusal, LinkRefusal::Fin);
         pico!(EstablishmentFailure, EstablishmentFailure::Fin);
         let tls = if cfg!(feature = "carries-tls-empty-roots-refused") {

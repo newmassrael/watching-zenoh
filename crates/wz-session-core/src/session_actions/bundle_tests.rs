@@ -557,6 +557,25 @@ fn bundle_with_open_initial_sn(
     Some((actions, link))
 }
 
+/// [`bundle`] whose session states `value` for the lease it holds its peer for (`link-lease`);
+/// `None` where the build's domain leaves it out.
+#[cfg(feature = "codec-open-body")]
+fn bundle_with_link_lease(
+    value: crate::policy::LinkLease,
+) -> Option<(
+    Arc<SessionLinkActions<PlainRuntime, StillClock>>,
+    Arc<CountingLink>,
+)> {
+    let link = Arc::new(CountingLink::default());
+    let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+    let mut params = params();
+    params.policy.select_link_lease(value).ok()?;
+    let actions =
+        SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
+            .expect("the heap has room");
+    Some((actions, link))
+}
+
 /// [`bundle`] whose session states `rule` for its lease (`lease-expiry`).
 fn bundle_with_lease_expiry(
     rule: crate::policy::LeaseExpiry,
@@ -7389,19 +7408,71 @@ mod facts_lock {
         }
     }
 
-    /// An admitted OpenSyn spends the nonce that admitted it and takes the peer's lease.
+    /// An admitted OpenSyn spends the nonce that admitted it, and takes the peer's lease under
+    /// `link-lease` = `peers` and keeps the link's own under `dialler-adopts`, whether the peer's
+    /// is shorter or longer. Turned red by an `admit_open_syn` that adopts the lease under
+    /// `dialler-adopts`, or an `adopted_lease_ms` that takes the smaller under `peers`.
     #[cfg(all(feature = "codec-open-body", feature = "session-unicast-accept"))]
     #[test]
-    fn an_admitted_open_syn_spends_the_nonce_and_takes_the_lease() {
-        let (actions, _link) = bundle();
-        actions.fact_cookie_nonce(|slot| *slot = Some(7));
-        actions.admit_open_syn(5, 10);
-        let (nonce, lease) = (
-            actions.fact_cookie_nonce(|slot| *slot),
-            actions.fact_peer_open_lease_ms(|slot| *slot),
-        );
-        assert_eq!(nonce, None, "a spent nonce admits no replay");
-        assert_eq!(lease, Some(5), "the lease the OpenSyn advertised");
+    fn an_admitted_open_syn_spends_the_nonce_and_takes_the_lease_its_policy_says() {
+        use crate::policy::LinkLease;
+        let own = super::params().lease_ms;
+        let mut read = 0;
+        for advertised in [own / 2, own * 2] {
+            for (value, adopted, held) in [
+                (LinkLease::Peers, Some(advertised), advertised),
+                (LinkLease::DiallerAdopts, None, own),
+            ] {
+                let Some((actions, _link)) = bundle_with_link_lease(value) else {
+                    continue;
+                };
+                read += 1;
+                actions.fact_cookie_nonce(|slot| *slot = Some(7));
+                actions.admit_open_syn(advertised, 10);
+                assert_eq!(
+                    actions.fact_cookie_nonce(|slot| *slot),
+                    None,
+                    "a spent nonce admits no replay"
+                );
+                assert_eq!(
+                    actions.fact_peer_open_lease_ms(|slot| *slot),
+                    adopted,
+                    "{value:?}: the lease the OpenSyn advertised, {advertised}"
+                );
+                assert_eq!(actions.adopted_lease_ms(), held, "{value:?}: {advertised}");
+            }
+        }
+        assert!(read > 0, "the build's domain holds a value of link-lease");
+    }
+
+    /// A dialled link holds its peer for the lease the OpenAck advertised under `link-lease` =
+    /// `peers`, longer or shorter than its own, and for the smaller of the two under
+    /// `dialler-adopts`. Turned red by an `adopted_lease_ms` that reads one rule under both.
+    #[cfg(feature = "codec-open-body")]
+    #[test]
+    fn a_dialled_link_holds_its_peer_for_the_lease_its_policy_says() {
+        use crate::policy::LinkLease;
+        let own = super::params().lease_ms;
+        let mut read = 0;
+        for advertised in [own / 2, own * 2] {
+            for (value, held) in [
+                (LinkLease::Peers, advertised),
+                (LinkLease::DiallerAdopts, advertised.min(own)),
+            ] {
+                let Some((actions, _link)) = bundle_with_link_lease(value) else {
+                    continue;
+                };
+                read += 1;
+                assert_eq!(
+                    actions.adopted_lease_ms(),
+                    own,
+                    "{value:?}: its own before the Open"
+                );
+                assert!(actions.admit_open_ack(advertised, 0, Ok(None)));
+                assert_eq!(actions.adopted_lease_ms(), held, "{value:?}: {advertised}");
+            }
+        }
+        assert!(read > 0, "the build's domain holds a value of link-lease");
     }
 
     /// An InitAck at patch level 0 naming the zid `0x0C` four times, as its read hands it on.

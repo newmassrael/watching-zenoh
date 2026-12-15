@@ -24,6 +24,7 @@ mod ip_protocol_opinion_split;
 mod join_sn_resolution_zenohd_differential;
 mod layer3_inbound_declare;
 mod link_emitter_b6;
+mod link_lease_twice_and_diff;
 mod network_isolation_netns;
 mod open_initial_sn_twice_and_diff;
 mod pcap_dlt_header_adjudicator;

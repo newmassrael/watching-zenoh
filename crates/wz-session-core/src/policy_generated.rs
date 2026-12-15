@@ -461,6 +461,54 @@ impl Default for OpenInitialSn {
     }
 }
 
+/// `link-lease`: The lease a quiet peer is let go for. `peers`, as zenoh does, holds each
+/// unicast link for the lease its peer advertised in its Open and each group member for the
+/// lease its Join advertised, whether longer or shorter than the node's own.
+/// `dialler-adopts`, as zenoh-pico does, holds a link the node dialled for the smaller of
+/// its own lease and the one the OpenAck advertised, a link it accepted for its own lease
+/// whatever the OpenSyn advertised, and a group member for at most the node's own lease.
+/// The keepalives of a session that paces them by the lease it adopted (zenoh-pico's) are
+/// paced by the same lease.
+/// Upstream: Ends a unicast link that has been quiet for the lease its peer advertised in
+/// its Open, longer or shorter than its own
+/// (`io/zenoh-transport/src/unicast/establishment/open.rs` @
+/// `other_lease: open_ack.lease,`, `io/zenoh-transport/src/unicast/establishment/accept.rs`
+/// @ `other_lease: open_syn.lease,`), and a group member that has been quiet for the lease
+/// its Join advertised (`io/zenoh-transport/src/multicast/transport.rs` @
+/// `tokio::time::interval_at(tokio::time::Instant::now() + join.lease, join.lease);`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkLease {
+    /// `dialler-adopts`.
+    DiallerAdopts,
+    /// `peers`.
+    Peers,
+}
+
+impl LinkLease {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::DiallerAdopts => "dialler-adopts",
+            Self::Peers => "peers",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["dialler-adopts", "peers"];
+    const ALL: [Self; 2] = [Self::DiallerAdopts, Self::Peers];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_LINK_LEASE");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::DiallerAdopts)
+    }
+}
+
+impl Default for LinkLease {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// `supervision-after-expiry`: What a checkpoint does when it is fed after its deadline was
 /// missed. `latch` leaves it expired: the missed deadline stays visible, the node stays
 /// unhealthy, and the checkpoint is supervised again only when it is stopped and started,
@@ -2286,6 +2334,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("join-sn-resolution", Original::Zenoh, "default"),
     ("open-initial-sn", Original::ZenohC, "zid-hash"),
     ("open-initial-sn", Original::Zenoh, "zid-hash"),
+    ("link-lease", Original::ZenohC, "peers"),
+    ("link-lease", Original::Zenoh, "peers"),
     ("crossing-links", Original::ZenohC, "tie-by-zid"),
     ("crossing-links", Original::Zenoh, "tie-by-zid"),
     ("handshake-cookie", Original::ZenohC, "stateless"),
@@ -2462,6 +2512,15 @@ pub struct SessionPolicy {
     /// nodes (`io/zenoh-transport/src/unicast/establishment/mod.rs` @
     /// `let mut hasher = Shake128::default();`).
     open_initial_sn: OpenInitialSnBound,
+    /// `link-lease`. Upstream: Ends a unicast link that has been quiet for the lease its
+    /// peer advertised in its Open, longer or shorter than its own
+    /// (`io/zenoh-transport/src/unicast/establishment/open.rs` @
+    /// `other_lease: open_ack.lease,`,
+    /// `io/zenoh-transport/src/unicast/establishment/accept.rs` @
+    /// `other_lease: open_syn.lease,`), and a group member that has been quiet for the
+    /// lease its Join advertised (`io/zenoh-transport/src/multicast/transport.rs` @
+    /// `tokio::time::interval_at(tokio::time::Instant::now() + join.lease, join.lease);`).
+    link_lease: LinkLeaseBound,
     /// `supervision-after-expiry`. Upstream: Supervises nothing: an application that stops
     /// making progress is not noticed by the library, so there is no expiry and nothing for
     /// a later feed to do.
@@ -2862,6 +2921,7 @@ impl SessionPolicy {
             sn_resolution: Bound::build_default(),
             join_sn_resolution: Bound::build_default(),
             open_initial_sn: Bound::build_default(),
+            link_lease: Bound::build_default(),
             supervision_after_expiry: Bound::build_default(),
             e2e_supervision_notify: Bound::build_default(),
             replay_reply_shape: Bound::build_default(),
@@ -2957,6 +3017,7 @@ impl SessionPolicy {
             )),
             join_sn_resolution: Bound::inside(JoinSnResolution::of_original(original)),
             open_initial_sn: Bound::inside(OpenInitialSn::of_original(original)),
+            link_lease: Bound::inside(LinkLease::of_original(original)),
             crossing_links: Bound::inside(CrossingLinks::of_original(original)),
             handshake_cookie: Bound::inside(HandshakeCookie::of_original(original)),
             held_publish_drop: Bound::inside(HeldPublishDrop::of_original(original)),
@@ -3283,6 +3344,17 @@ impl SessionPolicy {
         value: OpenInitialSn,
     ) -> Result<(), OutsideDomain<OpenInitialSn>> {
         self.open_initial_sn = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `link-lease` as this snapshot holds it.
+    pub const fn link_lease(&self) -> LinkLease {
+        self.link_lease.get()
+    }
+
+    /// Selects `link-lease`, when the build's domain holds `value`.
+    pub fn select_link_lease(&mut self, value: LinkLease) -> Result<(), OutsideDomain<LinkLease>> {
+        self.link_lease = Bound::select(value)?;
         Ok(())
     }
 
@@ -6400,6 +6472,102 @@ impl PolicyField for OpenInitialSn {
 
     fn held_in(policy: &SessionPolicy) -> Self {
         policy.open_initial_sn.get()
+    }
+}
+
+/// How `link-lease` is held: in no byte when its domain is one value.
+type LinkLeaseBound = Bound<LinkLease, { LinkLease::HELD }>;
+
+impl PolicyValue for LinkLease {
+    const POLICY: &'static str = "link-lease";
+    const ALL: &'static [Self] = &[Self::DiallerAdopts, Self::Peers];
+    const IDS: &'static [&'static str] = &["dialler-adopts", "peers"];
+    const NAMES: &'static str = "link-lease\0dialler-adopts\0peers";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_LINK_LEASE_ALLOWS_DIALLER_ADOPTS"),
+            option_env!("WZ_POLICY_LINK_LEASE_ALLOWS_PEERS"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_LINK_LEASE_ALLOWS_PEERS"),
+        Self::Peers as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_LINK_LEASE_ALLOWS_PEERS"),
+        Self::Peers as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::DiallerAdopts,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl LinkLease {
+    /// Whether the build's environment states `link-lease` (`WZ_POLICY_LINK_LEASE`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_LINK_LEASE").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::Peers,
+            Original::Zenoh => Self::Peers,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_LINK_LEASE_ALLOWS_PEERS"),
+            Original::Zenoh => option_env!("WZ_POLICY_LINK_LEASE_ALLOWS_PEERS"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+}
+
+const _: () = assert!(
+    LinkLease::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<LinkLease>(LinkLease::DEFAULT as usize),
+    "the default of link-lease is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for LinkLease {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::LinkLease);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_link_lease(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.link_lease.get()
     }
 }
 
@@ -14555,6 +14723,7 @@ pub enum SnapshotField {
     SnResolution,
     JoinSnResolution,
     OpenInitialSn,
+    LinkLease,
     SupervisionAfterExpiry,
     E2eSupervisionNotify,
     ReplayReplyShape,
@@ -14692,6 +14861,7 @@ impl SnapshotField {
             Self::SnResolution => SnResolution::NAMES,
             Self::JoinSnResolution => JoinSnResolution::NAMES,
             Self::OpenInitialSn => OpenInitialSn::NAMES,
+            Self::LinkLease => LinkLease::NAMES,
             Self::SupervisionAfterExpiry => SupervisionAfterExpiry::NAMES,
             Self::E2eSupervisionNotify => E2eSupervisionNotify::NAMES,
             Self::ReplayReplyShape => ReplayReplyShape::NAMES,
@@ -14834,6 +15004,7 @@ impl SnapshotField {
             Self::SnResolution => select_at::<SnResolution>(policy, index),
             Self::JoinSnResolution => select_at::<JoinSnResolution>(policy, index),
             Self::OpenInitialSn => select_at::<OpenInitialSn>(policy, index),
+            Self::LinkLease => select_at::<LinkLease>(policy, index),
             Self::SupervisionAfterExpiry => select_at::<SupervisionAfterExpiry>(policy, index),
             Self::E2eSupervisionNotify => select_at::<E2eSupervisionNotify>(policy, index),
             Self::ReplayReplyShape => select_at::<ReplayReplyShape>(policy, index),
@@ -14975,6 +15146,7 @@ impl SnapshotField {
             Self::SnResolution => held_at::<SnResolution>(policy),
             Self::JoinSnResolution => held_at::<JoinSnResolution>(policy),
             Self::OpenInitialSn => held_at::<OpenInitialSn>(policy),
+            Self::LinkLease => held_at::<LinkLease>(policy),
             Self::SupervisionAfterExpiry => held_at::<SupervisionAfterExpiry>(policy),
             Self::E2eSupervisionNotify => held_at::<E2eSupervisionNotify>(policy),
             Self::ReplayReplyShape => held_at::<ReplayReplyShape>(policy),
@@ -15091,7 +15263,7 @@ impl SnapshotField {
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 59 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 60 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -15117,6 +15289,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<SnResolution>(),
     PolicyEntry::of::<JoinSnResolution>(),
     PolicyEntry::of::<OpenInitialSn>(),
+    PolicyEntry::of::<LinkLease>(),
     PolicyEntry::of::<SupervisionAfterExpiry>(),
     PolicyEntry::of::<E2eSupervisionNotify>(),
     PolicyEntry::of::<ReplayReplyShape>(),
@@ -15233,7 +15406,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
 /// carries its capability: its id, then each of its values after a NUL, as its value type
 /// keeps them (`NAMES`). What a profile the build declares may state for a build that has the
 /// policy (`crate::profile_table::check_when_built`); read as the build compiles.
-pub const STATABLE_POLICY_NAMES: [&str; 93] = [
+pub const STATABLE_POLICY_NAMES: [&str; 94] = [
     MulticastLoopback::NAMES,
     TcpKeepalive::NAMES,
     TxNoProgressDeadline::NAMES,
@@ -15255,6 +15428,7 @@ pub const STATABLE_POLICY_NAMES: [&str; 93] = [
     SnResolution::NAMES,
     JoinSnResolution::NAMES,
     OpenInitialSn::NAMES,
+    LinkLease::NAMES,
     SupervisionAfterExpiry::NAMES,
     E2eSupervisionNotify::NAMES,
     ReplayReplyShape::NAMES,
@@ -15357,6 +15531,7 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("sn-resolution", "bits-32"),
         Statement::new("join-sn-resolution", "own"),
         Statement::new("open-initial-sn", "zero"),
+        Statement::new("link-lease", "dialler-adopts"),
         Statement::new("supervision-after-expiry", "latch"),
         Statement::new("e2e-supervision-notify", "status-only"),
         Statement::new("replay-reply-shape", "frame-per-sample"),
@@ -15469,7 +15644,7 @@ const PROFILE_STANDARD: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 57 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 58 + count_set(&CARRIED));
 
 /// The profile `fixed-keys`: For a deployment whose nodes share one dictionary of key ids
 /// and send no declarations: keys go on the wire by their id, a peer that echoes no
@@ -15502,6 +15677,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("sn-resolution", "bits-32"),
         Statement::new("join-sn-resolution", "own"),
         Statement::new("open-initial-sn", "zero"),
+        Statement::new("link-lease", "dialler-adopts"),
         Statement::new("supervision-after-expiry", "latch"),
         Statement::new("e2e-supervision-notify", "status-only"),
         Statement::new("replay-reply-shape", "frame-per-sample"),
@@ -15614,7 +15790,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 57 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 58 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at its default, as in standard. A
@@ -15643,6 +15819,7 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("sn-resolution", "bits-32"),
         Statement::new("join-sn-resolution", "own"),
         Statement::new("open-initial-sn", "zero"),
+        Statement::new("link-lease", "dialler-adopts"),
         Statement::new("supervision-after-expiry", "latch"),
         Statement::new("e2e-supervision-notify", "status-only"),
         Statement::new("replay-reply-shape", "frame-per-sample"),
@@ -15755,7 +15932,7 @@ const PROFILE_EXTENDED: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 57 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 58 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub const DECLARED_PROFILES: [Profile; 3] =
@@ -15763,7 +15940,7 @@ pub const DECLARED_PROFILES: [Profile; 3] =
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 95] = [
+const OWN_ZENOH_PICO: [OwnValue; 96] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -15864,6 +16041,11 @@ const OWN_ZENOH_PICO: [OwnValue; 95] = [
         "open-initial-sn",
         "zero",
         <OpenInitialSn as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "link-lease",
+        "dialler-adopts",
+        <LinkLease as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "supervision-after-expiry",
@@ -16263,6 +16445,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
         Statement::new("sn-resolution", "bits-32"),
         Statement::new("join-sn-resolution", "own"),
         Statement::new("open-initial-sn", "zero"),
+        Statement::new("link-lease", "dialler-adopts"),
         Statement::new("supervision-after-expiry", "latch"),
         Statement::new("e2e-supervision-notify", "status-only"),
         Statement::new("replay-reply-shape", "frame-per-sample"),
@@ -16340,7 +16523,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 95] = [
+const OWN_ZENOH_C: [OwnValue; 96] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -16441,6 +16624,11 @@ const OWN_ZENOH_C: [OwnValue; 95] = [
         "open-initial-sn",
         "zid-hash",
         <OpenInitialSn as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "link-lease",
+        "peers",
+        <LinkLease as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "supervision-after-expiry",
@@ -16840,6 +17028,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
         Statement::new("sn-resolution", "bits-32"),
         Statement::new("join-sn-resolution", "default"),
         Statement::new("open-initial-sn", "zid-hash"),
+        Statement::new("link-lease", "peers"),
         Statement::new("supervision-after-expiry", "latch"),
         Statement::new("e2e-supervision-notify", "status-only"),
         Statement::new("replay-reply-shape", "frame-per-sample"),
@@ -16917,7 +17106,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 95] = [
+const OWN_ZENOH: [OwnValue; 96] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -17018,6 +17207,11 @@ const OWN_ZENOH: [OwnValue; 95] = [
         "open-initial-sn",
         "zid-hash",
         <OpenInitialSn as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "link-lease",
+        "peers",
+        <LinkLease as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "supervision-after-expiry",
@@ -17417,6 +17611,7 @@ const PROFILE_OF_ZENOH: Profile = Profile {
         Statement::new("sn-resolution", "bits-32"),
         Statement::new("join-sn-resolution", "default"),
         Statement::new("open-initial-sn", "zid-hash"),
+        Statement::new("link-lease", "peers"),
         Statement::new("supervision-after-expiry", "latch"),
         Statement::new("e2e-supervision-notify", "status-only"),
         Statement::new("replay-reply-shape", "frame-per-sample"),
