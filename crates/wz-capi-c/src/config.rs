@@ -43,6 +43,10 @@ use wz_session_core::text_out::{HeapText, TextOut};
 /// out here rather than cited to a `#define` that does not exist.
 pub(crate) const SESSION_ZID_KEY: &str = "id";
 
+/// `scouting/multicast/address`, the scouting group (`Z_CONFIG_MULTICAST_IPV4_ADDRESS_KEY`,
+/// `zenoh_constants.h:30`).
+const SCOUTING_ADDRESS_KEY: &str = "scouting/multicast/address";
+
 /// How a stored value was SPELLED in the json5 the caller wrote.
 ///
 /// The key/value store behind an owned config: THE DOCUMENT, held as its LEAF
@@ -370,14 +374,18 @@ impl ConfigState {
     ///
     /// Upstream's config is TYPED: a value is deserialised into the field it is
     /// for at the moment it is inserted, so a value the field cannot hold never
-    /// reaches a session. Measured on `libzenohc.so` 1.10.1 for the session `id`,
-    /// which is the one key checked here: it is a `ZenohId`, and the insert
+    /// reaches a session. Two keys are checked here. Measured on `libzenohc.so`
+    /// 1.10.1 for the session `id`: it is a `ZenohId`, and the insert
     /// refuses an empty string, `0`, a leading `0`, uppercase, a non-hex digit,
     /// more than sixteen bytes and a value that is neither a string nor `null`,
     /// while accepting an odd number of digits and a leading `+`. A `null` is
     /// accepted because it is how zenoh spells an id never given (measured on the
     /// same library: both doors answer `Z_OK`). What is refused is exactly what
-    /// [`ConfiguredZid::from_zenoh_text`] refuses, so the two are one rule.
+    /// [`ConfiguredZid::from_zenoh_text`] refuses, so the two are one rule. And
+    /// `scouting/multicast/address`, a socket address
+    /// (`commons/zenoh-config/src/lib.rs` @ `address: Option<SocketAddr>,`): a
+    /// value that is not one, a zenoh-pico locator or a group with no port among
+    /// them, is refused, and `null` is the address never given.
     ///
     /// The question is asked of the LEAVES the insert would write, by
     /// [`Self::try_insert_value`]'s own decomposition, so `insert("id", "\"01\"")` and
@@ -385,33 +393,35 @@ impl ConfigState {
     /// question and not a change to `try_insert_value`, which the reader's defaults
     /// and this module's tests call with values of their own.
     fn refuses(key: &str, value: &Json5Value) -> bool {
-        let names_an_id_zenoh_refuses = |path: &str, leaf: &Json5Value| {
-            path == SESSION_ZID_KEY
-                && match leaf {
-                    // `null` is how zenoh's own config spells an id it was never
-                    // given -- its default document opens `{"id":null,...}` -- and
-                    // both doors take it, so it names no identity to refuse. The
-                    // reader reads it the same way: a null is the absence of an
-                    // instruction, not one.
-                    Json5Value::Null => false,
-                    Json5Value::String(text) => ConfiguredZid::from_zenoh_text(text).is_none(),
-                    _ => true,
-                }
+        let names_an_id_zenoh_refuses = |leaf: &Json5Value| match leaf {
+            // `null` is how zenoh's own config spells an id it was never
+            // given -- its default document opens `{"id":null,...}` -- and
+            // both doors take it, so it names no identity to refuse. The
+            // reader reads it the same way: a null is the absence of an
+            // instruction, not one.
+            Json5Value::Null => false,
+            Json5Value::String(text) => ConfiguredZid::from_zenoh_text(text).is_none(),
+            _ => true,
         };
-        if matches!(value, Json5Value::Object(entries) if !entries.is_empty()) {
-            // The one path refused is the id's, so a leaf is asked of only where `key`'s leaves
-            // would reach it.
-            SESSION_ZID_KEY
-                .strip_prefix(key)
-                .and_then(|rest| rest.strip_prefix('/'))
-                .is_some_and(|below| {
-                    any_leaf_at(value, below, &|leaf| {
-                        names_an_id_zenoh_refuses(SESSION_ZID_KEY, leaf)
-                    })
-                })
-        } else {
-            names_an_id_zenoh_refuses(key, value)
-        }
+        let names_no_socket_address = |leaf: &Json5Value| match leaf {
+            Json5Value::Null => false,
+            Json5Value::String(text) => text.parse::<std::net::SocketAddr>().is_err(),
+            _ => true,
+        };
+        let typed: [(&str, &dyn Fn(&Json5Value) -> bool); 2] = [
+            (SESSION_ZID_KEY, &names_an_id_zenoh_refuses),
+            (SCOUTING_ADDRESS_KEY, &names_no_socket_address),
+        ];
+        typed.iter().any(|(path, refused)| {
+            if matches!(value, Json5Value::Object(entries) if !entries.is_empty()) {
+                // A leaf is asked of only where `key`'s leaves would reach the typed path.
+                path.strip_prefix(key)
+                    .and_then(|rest| rest.strip_prefix('/'))
+                    .is_some_and(|below| any_leaf_at(value, below, refused))
+            } else {
+                *path == key && refused(value)
+            }
+        })
     }
 
     /// Render one key's value back in the json5 form the insert path accepts,
