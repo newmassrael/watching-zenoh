@@ -47,6 +47,17 @@
 	MBEDTLS_TLS_PSK_WITH_AES_128_GCM_SHA256
 #endif
 
+/* Datagram sessions (`dtls` feature of the crate, which defines WZ_TLS_DTLS beside WZ_TLS_PSK):
+ * DTLS 1.2 (RFC 6347), the datagram form of the TLS 1.2 above, with the cookie exchange a server
+ * holds every client hello to (section 4.2.1, `MBEDTLS_SSL_DTLS_HELLO_VERIFY` and the cookies of
+ * `MBEDTLS_SSL_COOKIE_C`) and the window that discards a record received twice (section 4.1.2.6). */
+#if defined(WZ_TLS_DTLS)
+#define MBEDTLS_SSL_PROTO_DTLS
+#define MBEDTLS_SSL_DTLS_HELLO_VERIFY
+#define MBEDTLS_SSL_COOKIE_C
+#define MBEDTLS_SSL_DTLS_ANTI_REPLAY
+#endif
+
 /* The host name a dial names goes into its hello (RFC 6066 section 3), as zenoh-pico's dial sends it
  * over the stock configuration, which defines this: without it the name is still checked against
  * the certificate and never sent, so a server that picks its certificate by name cannot. */

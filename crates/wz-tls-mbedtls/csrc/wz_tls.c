@@ -23,6 +23,9 @@
 #include <mbedtls/platform_util.h>
 #endif
 #include <mbedtls/ssl.h>
+#if defined(WZ_TLS_DTLS)
+#include <mbedtls/ssl_cookie.h>
+#endif
 #include <mbedtls/x509_crt.h>
 
 #if defined(MBEDTLS_MEMORY_BUFFER_ALLOC_C)
@@ -546,6 +549,19 @@ struct wz_tls_session {
 	unsigned char address[16];
 	size_t address_len;
 	int check_name;
+#if defined(WZ_TLS_DTLS)
+	/* The retransmission timer of a datagram session (`mbedtls_ssl_set_timer_cb`): when it was
+	 * set and its two delays, read against the caller's clock; a final delay of 0 is no timer. */
+	wz_tls_now_ms now_ms;
+	uint64_t timer_start;
+	uint32_t timer_int_ms;
+	uint32_t timer_fin_ms;
+	/* A server's client transport address, bound into its cookies and set again after every
+	 * HelloVerifyRequest (the reset that follows one forgets it), and how many it sent. */
+	unsigned char peer[WZ_TLS_DTLS_PEER_MAX];
+	size_t peer_len;
+	unsigned cookie_requests;
+#endif
 };
 
 /* Called for every certificate of the chain, the server's own last (depth 0), whose flags carry
@@ -735,9 +751,14 @@ int wz_tls_session_open_chain(struct wz_tls_session **out, int role,
 /* The one suite a session of a pre-shared key offers and takes. */
 static const int psk_suites[] = { MBEDTLS_TLS_PSK_WITH_AES_128_GCM_SHA256, 0 };
 
-int wz_tls_session_open_psk(struct wz_tls_session **out, int role, const unsigned char *psk,
-			    size_t psk_len, const unsigned char *identity, size_t identity_len,
-			    const struct wz_tls_io *io)
+/* A session of a pre-shared key over `transport` (MBEDTLS_SSL_TRANSPORT_STREAM or _DATAGRAM),
+ * configured and set up; `ready`, when not NULL, states what the transport needs before the
+ * context is set up and before the session is handed out. */
+static int psk_open(struct wz_tls_session **out, int role, int transport, const unsigned char *psk,
+		    size_t psk_len, const unsigned char *identity, size_t identity_len,
+		    const struct wz_tls_io *io,
+		    int (*ready)(struct wz_tls_session *s, int endpoint, const void *arg),
+		    const void *arg)
 {
 	int endpoint = role == WZ_TLS_SERVER ? MBEDTLS_SSL_IS_SERVER : MBEDTLS_SSL_IS_CLIENT;
 	struct wz_tls_session *s;
@@ -757,7 +778,7 @@ int wz_tls_session_open_psk(struct wz_tls_session **out, int role, const unsigne
 	mbedtls_ssl_init(&s->ssl);
 	s->io = *io;
 
-	rc = mbedtls_ssl_config_defaults(&s->conf, endpoint, MBEDTLS_SSL_TRANSPORT_STREAM,
+	rc = mbedtls_ssl_config_defaults(&s->conf, endpoint, transport,
 					 MBEDTLS_SSL_PRESET_DEFAULT);
 	if (rc == 0) {
 		/* The key is the proof: no certificate is asked for or read. A server that has the
@@ -769,6 +790,9 @@ int wz_tls_session_open_psk(struct wz_tls_session **out, int role, const unsigne
 		mbedtls_ssl_conf_ciphersuites(&s->conf, psk_suites);
 		mbedtls_ssl_conf_authmode(&s->conf, MBEDTLS_SSL_VERIFY_NONE);
 		rc = mbedtls_ssl_conf_psk(&s->conf, psk, psk_len, identity, identity_len);
+	}
+	if (rc == 0 && ready != NULL) {
+		rc = ready(s, endpoint, arg);
 	}
 	if (rc == 0) {
 		rc = mbedtls_ssl_setup(&s->ssl, &s->conf);
@@ -784,6 +808,173 @@ int wz_tls_session_open_psk(struct wz_tls_session **out, int role, const unsigne
 	mbedtls_ssl_set_bio(&s->ssl, s, bio_send, bio_recv, NULL);
 	*out = s;
 	return 0;
+}
+
+int wz_tls_session_open_psk(struct wz_tls_session **out, int role, const unsigned char *psk,
+			    size_t psk_len, const unsigned char *identity, size_t identity_len,
+			    const struct wz_tls_io *io)
+{
+	return psk_open(out, role, MBEDTLS_SSL_TRANSPORT_STREAM, psk, psk_len, identity,
+			identity_len, io, NULL, NULL);
+}
+#endif
+
+#if defined(WZ_TLS_DTLS)
+struct wz_tls_cookies {
+	mbedtls_ssl_cookie_ctx ctx;
+};
+
+int wz_tls_cookies_new(struct wz_tls_cookies **out)
+{
+	struct wz_tls_cookies *c;
+	int rc;
+
+	if (!started) {
+		return WZ_TLS_E_STATE;
+	}
+	c = mbedtls_calloc(1, sizeof(*c));
+	if (c == NULL) {
+		return MBEDTLS_ERR_SSL_ALLOC_FAILED;
+	}
+	mbedtls_ssl_cookie_init(&c->ctx);
+	rc = mbedtls_ssl_cookie_setup(&c->ctx);
+	if (rc != 0) {
+		wz_tls_cookies_free(c);
+		return rc;
+	}
+	*out = c;
+	return 0;
+}
+
+void wz_tls_cookies_free(struct wz_tls_cookies *cookies)
+{
+	if (cookies == NULL) {
+		return;
+	}
+	mbedtls_ssl_cookie_free(&cookies->ctx);
+	mbedtls_free(cookies);
+}
+
+/* The timer pair of `mbedtls_ssl_set_timer_cb`, over the caller's clock, which the session reads
+ * through the context of the call under way (`wz_tls_session_set_io_ctx`). */
+static void timer_set(void *ctx, uint32_t int_ms, uint32_t fin_ms)
+{
+	struct wz_tls_session *s = ctx;
+
+	s->timer_int_ms = int_ms;
+	s->timer_fin_ms = fin_ms;
+	if (fin_ms != 0) {
+		s->timer_start = s->now_ms(s->io.ctx);
+	}
+}
+
+static int timer_get(void *ctx)
+{
+	const struct wz_tls_session *s = ctx;
+	uint64_t elapsed;
+
+	if (s->timer_fin_ms == 0) {
+		return -1;
+	}
+	elapsed = s->now_ms(s->io.ctx) - s->timer_start;
+	if (elapsed >= s->timer_fin_ms) {
+		return 2;
+	}
+	return elapsed >= s->timer_int_ms ? 1 : 0;
+}
+
+/* What a datagram session's open hands `psk_open` to state. */
+struct dtls_open {
+	const struct wz_tls_cookies *cookies;
+};
+
+static int dtls_ready(struct wz_tls_session *s, int endpoint, const void *arg)
+{
+	const struct dtls_open *open = arg;
+
+	if (endpoint == MBEDTLS_SSL_IS_SERVER) {
+		mbedtls_ssl_conf_dtls_cookies(&s->conf, mbedtls_ssl_cookie_write,
+					      mbedtls_ssl_cookie_check,
+					      (mbedtls_ssl_cookie_ctx *)&open->cookies->ctx);
+	}
+	return 0;
+}
+
+int wz_tls_dtls_open_psk(struct wz_tls_session **out, int role, const unsigned char *psk,
+			 size_t psk_len, const unsigned char *identity, size_t identity_len,
+			 const struct wz_tls_cookies *cookies, const unsigned char *peer,
+			 size_t peer_len, const struct wz_tls_io *io, wz_tls_now_ms now_ms)
+{
+	struct dtls_open open = { cookies };
+	struct wz_tls_session *s;
+	int rc;
+
+	if (now_ms == NULL) {
+		return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
+	}
+	if (role == WZ_TLS_SERVER &&
+	    (cookies == NULL || peer == NULL || peer_len == 0 || peer_len > WZ_TLS_DTLS_PEER_MAX)) {
+		return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
+	}
+	rc = psk_open(&s, role, MBEDTLS_SSL_TRANSPORT_DATAGRAM, psk, psk_len, identity,
+		      identity_len, io, dtls_ready, &open);
+	if (rc != 0) {
+		return rc;
+	}
+	s->now_ms = now_ms;
+	mbedtls_ssl_set_timer_cb(&s->ssl, s, timer_set, timer_get);
+	mbedtls_ssl_set_mtu(&s->ssl, WZ_TLS_DTLS_DATAGRAM_MAX);
+	if (role == WZ_TLS_SERVER) {
+		memcpy(s->peer, peer, peer_len);
+		s->peer_len = peer_len;
+		rc = mbedtls_ssl_set_client_transport_id(&s->ssl, s->peer, s->peer_len);
+		if (rc != 0) {
+			wz_tls_session_free(s);
+			return rc;
+		}
+	}
+	*out = s;
+	return 0;
+}
+
+/* A server's HelloVerifyRequest is sent: the hello it answered is forgotten with the session's
+ * state (RFC 6347 section 4.2.1 keeps the server stateless until a cookie returns), the client's
+ * address bound again, and the handshake waits for the hello that carries the cookie. */
+static int hello_verified(struct wz_tls_session *s)
+{
+	int rc = mbedtls_ssl_session_reset(&s->ssl);
+
+	if (rc == 0) {
+		rc = mbedtls_ssl_set_client_transport_id(&s->ssl, s->peer, s->peer_len);
+	}
+	if (rc != 0) {
+		return rc;
+	}
+	s->cookie_requests++;
+	return WZ_TLS_WANT_READ;
+}
+
+int64_t wz_tls_dtls_timer_ms(const struct wz_tls_session *s)
+{
+	uint64_t elapsed;
+
+	if (s->now_ms == NULL || s->timer_fin_ms == 0) {
+		return -1;
+	}
+	elapsed = s->now_ms(s->io.ctx) - s->timer_start;
+	/* The library sends the flight again when the final delay is out
+	 * (`mbedtls_ssl_check_timer`); the intermediate one times a blocking read alone. */
+	return elapsed >= s->timer_fin_ms ? 0 : (int64_t)(s->timer_fin_ms - elapsed);
+}
+
+unsigned wz_tls_dtls_cookie_requests(const struct wz_tls_session *s)
+{
+	return s->cookie_requests;
+}
+
+int wz_tls_dtls_payload_max(const struct wz_tls_session *s)
+{
+	return mbedtls_ssl_get_max_out_record_payload(&s->ssl);
 }
 #endif
 
@@ -809,6 +1000,12 @@ static int key_store_is_full(void)
 int wz_tls_session_handshake(struct wz_tls_session *s)
 {
 	int rc = result(s, mbedtls_ssl_handshake(&s->ssl));
+
+#if defined(WZ_TLS_DTLS)
+	if (rc == MBEDTLS_ERR_SSL_HELLO_VERIFY_REQUIRED) {
+		return hello_verified(s);
+	}
+#endif
 
 	if (rc == MBEDTLS_ERR_SSL_HANDSHAKE_FAILURE && key_store_is_full()) {
 		/* A refused peer gives the same code; with no slot free, a later try can still succeed. */

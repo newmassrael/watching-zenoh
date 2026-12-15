@@ -51,6 +51,25 @@ pub struct Session {
     _marker: PhantomData<(*mut u8, PhantomPinned)>,
 }
 
+/// `struct wz_tls_cookies`, only ever behind a pointer.
+#[cfg(feature = "dtls")]
+#[repr(C)]
+pub struct Cookies {
+    _opaque: [u8; 0],
+    _marker: PhantomData<(*mut u8, PhantomPinned)>,
+}
+
+/// `WZ_TLS_DTLS_DATAGRAM_MAX`.
+#[cfg(feature = "dtls")]
+pub const DTLS_DATAGRAM_MAX: usize = 1024;
+/// `WZ_TLS_DTLS_PEER_MAX`.
+#[cfg(feature = "dtls")]
+pub const DTLS_PEER_MAX: usize = 32;
+
+/// `wz_tls_now_ms`.
+#[cfg(feature = "dtls")]
+pub type NowMs = unsafe extern "C" fn(ctx: *mut c_void) -> u64;
+
 /// `struct wz_tls_io`.
 #[repr(C)]
 pub struct Io {
@@ -154,6 +173,30 @@ locked_calls! {
         identity_len: usize,
         io: *const Io,
     ) -> c_int;
+    #[cfg(feature = "dtls")]
+    fn wz_tls_cookies_new(out: *mut *mut Cookies) -> c_int;
+    #[cfg(feature = "dtls")]
+    fn wz_tls_cookies_free(cookies: *mut Cookies);
+    #[cfg(feature = "dtls")]
+    fn wz_tls_dtls_open_psk(
+        out: *mut *mut Session,
+        role: c_int,
+        psk: *const u8,
+        psk_len: usize,
+        identity: *const u8,
+        identity_len: usize,
+        cookies: *const Cookies,
+        peer: *const u8,
+        peer_len: usize,
+        io: *const Io,
+        now_ms: NowMs,
+    ) -> c_int;
+    #[cfg(feature = "dtls")]
+    fn wz_tls_dtls_timer_ms(s: *const Session) -> i64;
+    #[cfg(feature = "dtls")]
+    fn wz_tls_dtls_cookie_requests(s: *const Session) -> core::ffi::c_uint;
+    #[cfg(feature = "dtls")]
+    fn wz_tls_dtls_payload_max(s: *const Session) -> c_int;
     fn wz_tls_session_set_io_ctx(s: *mut Session, ctx: *mut c_void);
     fn wz_tls_session_handshake(s: *mut Session) -> c_int;
     fn wz_tls_session_peer_zid(s: *const Session, zid: *mut u8) -> c_int;

@@ -9659,6 +9659,14 @@
 "wz-tls-mbedtls:quic:8d8d19a5 quic" = ""
 "wz-tls-mbedtls:quic:8d8d19a5 vendored" = ""
 
+# Datagram sessions of a pre-shared key (`dtls`): DTLS 1.2 after one cookie exchange, a hello
+# without the cookie of its address answered with a cookie request alone, a lost flight sent again
+# when its timer runs out, and every datagram within the MTU (`tests::dtls::`).
+"wz-tls-mbedtls:tests::dtls:::130c0c15" = "wz-tls-mbedtls|hook|tests::dtls::|"
+"wz-tls-mbedtls:tests::dtls:::130c0c15 dtls" = ""
+"wz-tls-mbedtls:tests::dtls:::130c0c15 host-lock" = ""
+"wz-tls-mbedtls:tests::dtls:::130c0c15 vendored" = ""
+
 # ES256 over the library's PSA Crypto (`es256`, decision D17): a signature `ring` made verifies
 # and any change does not, two echoes drawn differ, and an identity's signer signs under the key
 # of its zid (`tests::es256::`), which only that feature compiles. The build of the first row

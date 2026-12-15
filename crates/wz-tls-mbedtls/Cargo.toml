@@ -150,6 +150,13 @@ quic = ["dep:wz-quic"]
 # schedule (`WZ_TLS_PSK`, `config/`) are built only for an image whose links take such a key.
 # Needs `vendored` to build that configuration here.
 psk = []
+# Datagram sessions: DTLS 1.2 (RFC 6347) of a pre-shared key, with the cookie exchange a server holds
+# every client hello to and the window that discards a record received twice
+# (`channel::Session::dial_dtls_psk`, `channel::Session::accept_dtls_psk`, `channel::Cookies`).
+# Every datagram is at most `channel::DTLS_DATAGRAM_MAX` bytes. Off by default, and built for Linux
+# and QNX alone (refused by name elsewhere, src/lib.rs). Needs `vendored` to build that
+# configuration here.
+dtls = ["psk"]
 
 [lints]
 workspace = true
