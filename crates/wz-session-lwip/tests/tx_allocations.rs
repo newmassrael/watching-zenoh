@@ -68,6 +68,7 @@ use wz_session_core::ext_chain_role::ExtChainRole;
 use wz_session_core::handshake_encode::{encode_close, encode_keep_alive};
 use wz_session_core::inbound::{parse_inbound, InboundFrame};
 use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
+use wz_session_core::policy::EstablishmentFailure;
 use wz_session_core::session_actions::SessionActionsBinding;
 use wz_session_core::session_fsm_unicast::SessionFsmUnicastActions;
 use wz_session_core::session_init_params::SessionInitParams;
@@ -485,9 +486,11 @@ fn every_handshake_message_is_encoded_without_the_heap() {
 /// A Close and a KeepAlive.
 ///
 /// The Close is sent by both of its senders: the public one a host calls to end
-/// a session, and the FSM's own `Closing` action. A KeepAlive is a one-byte
-/// constant array and costs the heap nothing in either profile, which this pins
-/// as a control of its own: the lend-only profile did not have to change it.
+/// a session, and the FSM's own `Closing` action, which on this link that reached
+/// no session writes one only where `establishment-failure` is
+/// `close-with-reason`. A KeepAlive is a one-byte constant array and costs the
+/// heap nothing in either profile, which this pins as a control of its own: the
+/// lend-only profile did not have to change it.
 #[test]
 fn a_close_and_a_keep_alive_are_sent_without_the_heap() {
     let (_serial, link) = wz_link_lwip::lwip_test_link();
@@ -523,12 +526,29 @@ fn a_close_and_a_keep_alive_are_sent_without_the_heap() {
     // The reason staged on this link, or the wire's default when none is.
     let staged = acceptor.actions.close_reason().unwrap_or_default() as u8;
     let ((), n) = m.count(|| acceptor.fsm().send_close_frame_with_reason());
-    costs.check("Close (FSM Closing action)", n);
-    assert_eq!(
-        initiator.one(),
-        encode_close(staged, false).to_vec(),
-        "the FSM's Close on the wire is the one the heap encoder writes"
-    );
+    // The acceptor reached no session, so what its Closing action tells the peer is the
+    // session's `establishment-failure`: its Close, or the link's end alone, which writes and
+    // allocates nothing on either profile.
+    match acceptor.actions.params.policy.establishment_failure() {
+        EstablishmentFailure::CloseWithReason => {
+            costs.check("Close (FSM Closing action)", n);
+            assert_eq!(
+                initiator.one(),
+                encode_close(staged, false).to_vec(),
+                "the FSM's Close on the wire is the one the heap encoder writes"
+            );
+        }
+        EstablishmentFailure::Fin => {
+            assert_eq!(
+                n, 0,
+                "a link ended with nothing on the wire allocates nothing"
+            );
+            assert!(
+                initiator.received().is_empty(),
+                "a link that reached no session is ended with no Close under `fin`"
+            );
+        }
+    }
     costs.finish();
 }
 
