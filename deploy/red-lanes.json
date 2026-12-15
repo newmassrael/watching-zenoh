@@ -1,4 +1,35 @@
 {
   "about": "The units red on main until a run sees them go: hosted CI's, landed by the red sheriff (scripts/lib/red_life.py --sheriff --land), and the postsubmit tier's, written by its sheriff's clone; a test case's row closes the landing queue to the items that move it. Held by scripts/lib/red_lanes.py --check (Layer C0); read by pre-push gate 0t from the merged tree; life and states in docs/design/red-lifecycle.md.",
-  "rows": []
+  "rows": [
+    {
+      "lane": "C1cs:case-pico-api-coop-nostd",
+      "digest": "e2922556ed823f1f1b5ef41a41b6d65282b80a350996759b2078cbe4b3c90d96",
+      "tip": "24e121a474c97f91b83974fe06dffffed8bb293a",
+      "culprit": null,
+      "since": "2026-12-15",
+      "note": "size_ledger_gate.py --check at 24e121a474, every job ceiling of pico-api-coop-nostd read over: session 171963 over 171953, tasks 10603 over 10602, unicast 33148 over 33146, links 17969 over 17814, codec 58822 over 57281, doors/payload 11087 over 11056, doors/ownership 763 over 555, doors/connectivity 658 over 582, doors/declare 2868 over 2838, heap 4381 over 4379; session, tasks, unicast, links and heap went over when 71b52391c4 lowered them to the 1d660da739 reading and later landings added bytes, the rest read over at that reading too",
+      "owner": "sz-codec (codec); F7/F8 one-table (links); L3/F5/F8 (session, tasks, unicast, heap, doors families)",
+      "source": "postsubmit"
+    },
+    {
+      "lane": "C1cs:case-pico-client-coop-nostd",
+      "digest": "b7d59689f6669126cec400e972c3cf2fdc1eb3f5ac90618c81ef898d894365db",
+      "tip": "24e121a474c97f91b83974fe06dffffed8bb293a",
+      "culprit": null,
+      "since": "2026-12-15",
+      "note": "size_ledger_gate.py --check at 24e121a474, every job ceiling of pico-client-coop-nostd read over: session 53050 over 43943, tasks 6354 over 6353, links 12479 over 8245, text 7516 over 5180, codec 33271 over 32328, doors 26905 over 26341, doors/query-get 136 over 0, doors/pubsub 4584 over 4558, doors/session 3480 over 2748, doors/declare 2603 over 2573, doors/other 820 over 171, advanced 63 over 56, scouting 5 over 0; tasks went over when 71b52391c4 lowered it to the 1d660da739 reading, links grew 121 B past that reading, the rest read over at that reading too",
+      "owner": "L3/F5/F8 (session, tasks, doors, text, advanced, scouting); F7/F8 one-table (links); sz-codec (codec)",
+      "source": "postsubmit"
+    },
+    {
+      "lane": "C1tw",
+      "digest": "a86da0ec26ac6e2c247c6702846e8be3d10feb7df9a3f8531801f5a60dcdd503",
+      "tip": "24e121a474c97f91b83974fe06dffffed8bb293a",
+      "culprit": null,
+      "since": "2026-12-15",
+      "note": "the twin's job grade (size_ledger_gate.py --landing) at 24e121a474, every job ceiling of pico-api-coop-nostd read over: session 171963 over 171953, tasks 10603 over 10602, unicast 33148 over 33146, links 17969 over 17814, codec 58822 over 57281, doors/payload 11087 over 11056, doors/ownership 763 over 555, doors/connectivity 658 over 582, doors/declare 2868 over 2838, heap 4381 over 4379; session, tasks, unicast, links and heap went over when 71b52391c4 lowered them to the 1d660da739 reading and later landings added bytes, the rest read over at that reading too",
+      "owner": "sz-codec (codec); F7/F8 one-table (links); L3/F5/F8 (session, tasks, unicast, heap, doors families)",
+      "source": "postsubmit"
+    }
+  ]
 }
