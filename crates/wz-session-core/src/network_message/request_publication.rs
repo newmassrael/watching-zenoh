@@ -85,6 +85,12 @@ fn publication_exts<'f>(
 ) -> PushExts<'f> {
     #[cfg(any(feature = "pubsub-attachment", feature = "pubsub-source-info"))]
     let [attachment, source_info] = body_entries(body);
+    // The chain is walked once for both; a build that delivers one of them reads the other
+    // nowhere.
+    #[cfg(all(feature = "pubsub-attachment", not(feature = "pubsub-source-info")))]
+    let _ = source_info;
+    #[cfg(all(feature = "pubsub-source-info", not(feature = "pubsub-attachment")))]
+    let _ = attachment;
     PushExts {
         #[cfg(feature = "pubsub-qos")]
         qos: request.exts.qos.clone(),
