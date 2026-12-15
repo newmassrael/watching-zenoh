@@ -778,8 +778,17 @@ const fn names_are(names: &str, policy: &str, ids: &[&str]) -> bool {
 /// Of `names`, a policy's names as [`PolicyValue::NAMES`] keeps them: whether the policy has a
 /// value whose id is `value` where its id is `policy`, and `None` where its id is another.
 pub(crate) const fn names_value(names: &str, policy: &str, value: &str) -> Option<bool> {
-    let _ = (names, policy, value, strip_name, past_name);
-    None
+    let mut rest = match strip_name(names.as_bytes(), policy.as_bytes()) {
+        Some(rest @ ([] | [0, ..])) => rest,
+        _ => return None,
+    };
+    while let [0, after @ ..] = rest {
+        if let Some([] | [0, ..]) = strip_name(after, value.as_bytes()) {
+            return Some(true);
+        }
+        rest = past_name(after);
+    }
+    Some(false)
 }
 
 /// Some of the values of one policy, by their ids: the build's domain of the policy, or any other

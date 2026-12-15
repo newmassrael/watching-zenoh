@@ -311,8 +311,23 @@ pub const fn check_when_built(
     policy: &str,
     value: &str,
 ) -> WhenBuiltCheck {
-    let _ = (table, statable, policy, value, names_value);
-    WhenBuiltCheck::Undeclared
+    match check_statement(table, policy, value) {
+        StatementCheck::Holds => WhenBuiltCheck::Holds,
+        StatementCheck::NoValue => WhenBuiltCheck::NoValue,
+        StatementCheck::BuildBound => WhenBuiltCheck::BuildBound,
+        StatementCheck::OutsideDomain => WhenBuiltCheck::OutsideDomain,
+        StatementCheck::NoPolicy => {
+            let mut rest = statable;
+            while let [names, tail @ ..] = rest {
+                match names_value(names, policy, value) {
+                    Some(true) => return WhenBuiltCheck::NotBuilt,
+                    Some(false) => return WhenBuiltCheck::NoValue,
+                    None => rest = tail,
+                }
+            }
+            WhenBuiltCheck::Undeclared
+        }
+    }
 }
 
 /// How many of `statements` the build does not apply: those whose policy `table` does not have.
@@ -335,6 +350,10 @@ pub const fn not_built<const N: usize>(
     table: &[PolicyEntry],
     statements: &[Statement<'static>],
 ) -> [Statement<'static>; N] {
+    assert!(
+        not_built_count(table, statements) == N,
+        "the statements not applied are not as many as their table holds"
+    );
     let mut held = [Statement::new("", ""); N];
     let _ = place_not_built(&mut held, table, statements);
     held

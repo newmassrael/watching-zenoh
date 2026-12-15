@@ -156,7 +156,12 @@ pub(crate) fn read(text: &str) -> Result<Vec<Row>, String> {
                 {
                     return Err(refused(&format!("`{key}` is stated twice")));
                 }
-                row.policies.push((key.to_string(), word));
+                let held = if table == Table::Policies {
+                    &mut row.policies
+                } else {
+                    &mut row.when_built
+                };
+                held.push((key.to_string(), word));
             }
             Table::Limits => {
                 let limit = limit(value).map_err(|why| refused(&why))?;
