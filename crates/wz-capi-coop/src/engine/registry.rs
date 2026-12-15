@@ -3128,6 +3128,7 @@ pub(super) mod test_faces {
         open_retry: wz_session_core::link_life::OpenRetry::Once,
         pace: wz_session_core::link_life::PaceRule::PICO,
         reconnect: wz_session_core::link_life::Reconnect::AT_ONCE,
+        holds_retried_endpoint: false,
     };
 
     /// The declaration watches a test's session holds beside its registry.

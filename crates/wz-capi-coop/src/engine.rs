@@ -8886,6 +8886,7 @@ fn link_times<E>(config: &CoopConfig<E>) -> LinkTimes {
         open_retry: config.persistence.connect,
         pace: config.persistence.connect_pace,
         reconnect: config.reconnect,
+        holds_retried_endpoint: false,
     }
 }
 
@@ -15596,7 +15597,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The dial role's face's life, over the endpoints it dials. Its record is built where its
         // place lies, with the face table, inside the engine's state below.
         let dial_life = (
-            link_times(&config),
+            LinkTimes {
+                // A client's open holds the endpoint it retries where the session's policy says,
+                // as zenoh's client connect does; a peer and a router dial every endpoint.
+                holds_retried_endpoint: config.whatami == WhatAmI::Client
+                    && policy.client_connect_holds_endpoint(),
+                ..link_times(&config)
+            },
             LinkRole::Dial,
             // SAFETY: the lend wrote the endpoints' rows whole where the transport keeps them. A
             // walk that looks its node up has written none yet, and walks over the row its lookup

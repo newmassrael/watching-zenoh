@@ -165,6 +165,12 @@ pub struct LinkTimes {
     pub pace: PaceRule,
     /// How a session that dials again after its established link was lost paces those dials.
     pub reconnect: Reconnect,
+    /// Whether the open's retry dials the endpoint that did not answer again, alone, until the
+    /// retry is over, rather than the next one: zenoh's client connect, which retries one endpoint
+    /// until its timeout and fails the open then (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `.peers_connector_retry(peers_to_retry, false)`). Read only for the dial role's face before
+    /// its link was ever up, in a build that carries it (`carries-connect-holds-endpoint`).
+    pub holds_retried_endpoint: bool,
 }
 
 /// How a session that dials its endpoints again after its established link was lost paces those
@@ -875,6 +881,8 @@ struct TimesUs {
     grows: bool,
     #[cfg(feature = "carries-peer-close-final")]
     after_peer_close: bool,
+    #[cfg(feature = "carries-connect-holds-endpoint")]
+    holds: bool,
 }
 
 impl TimesUs {
@@ -897,6 +905,8 @@ impl TimesUs {
             grows: times.reconnect.grows,
             #[cfg(feature = "carries-peer-close-final")]
             after_peer_close: times.reconnect.after_peer_close,
+            #[cfg(feature = "carries-connect-holds-endpoint")]
+            holds: times.holds_retried_endpoint,
         }
     }
 
@@ -970,6 +980,10 @@ struct LinkData {
     /// Whether the peer ended the link that is up with a Close ([`UnicastLink::closed_by_peer`]).
     #[cfg(feature = "carries-peer-close-final")]
     peer_closed: bool,
+    /// Whether the wait under way is the hold's, past which the endpoint held is dialled again
+    /// rather than the first (`UnicastLink::hold`).
+    #[cfg(feature = "carries-connect-holds-endpoint")]
+    held: bool,
 }
 
 /// What the endpoints dialled in a round state of the wait before the next
@@ -1014,6 +1028,15 @@ impl RoundWait {
     const fn over(self, session_us: u64) -> u64 {
         session_us
     }
+
+    /// Whether the endpoints left state a first wait of none: dialled once under the hold, as
+    /// zenoh's connect tries once an endpoint whose retry has no first period
+    /// (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `if retry_config.timeout().is_zero() || self.get_global_connect_timeout().is_zero() {`).
+    #[cfg(all(feature = "link-times", feature = "carries-connect-holds-endpoint"))]
+    const fn states_no_wait(self) -> bool {
+        !self.unstated && self.least_us == 0
+    }
 }
 
 impl LinkData {
@@ -1046,6 +1069,16 @@ impl LinkData {
     fn restart_rounds(&mut self) {
         self.round = RoundWait::NEW;
         self.rounds = 0;
+    }
+
+    /// Whether the walk holds on the endpoint it dials: the dial role's face, before its link was
+    /// ever up, of a session whose open retries and holds (`LinkTimes::holds_retried_endpoint`).
+    #[cfg(feature = "carries-connect-holds-endpoint")]
+    fn holds_row(&self) -> bool {
+        self.times.holds
+            && !self.has_been_up
+            && self.role == LinkRole::Dial
+            && self.times.retry != OpenRetry::Once
     }
 
     /// Whether the session dials its endpoints again once they all failed.
@@ -1182,6 +1215,8 @@ impl UnicastLink {
                 waits_after_departure: false,
                 #[cfg(feature = "carries-peer-close-final")]
                 peer_closed: false,
+                #[cfg(feature = "carries-connect-holds-endpoint")]
+                held: false,
             });
             let engine = &mut *addr_of_mut!((*at).engine)
                 .cast::<MaybeUninit<UnicastLinkMachine<LinkBinding>>>();
@@ -1553,7 +1588,16 @@ impl UnicastLink {
                     _ => None,
                 },
                 UnicastLinkState::Backoff if now_us >= self.data.until_us => {
-                    self.dial_row(self.data.role.first_row());
+                    // The hold's wait over, the endpoint held is dialled again.
+                    #[cfg(feature = "carries-connect-holds-endpoint")]
+                    let row = if core::mem::take(&mut self.data.held) {
+                        self.data.row
+                    } else {
+                        self.data.role.first_row()
+                    };
+                    #[cfg(not(feature = "carries-connect-holds-endpoint"))]
+                    let row = self.data.role.first_row();
+                    self.dial_row(row);
                     Some(UnicastLinkEvent::BackoffOver)
                 }
                 UnicastLinkState::Held => match input {
@@ -1665,8 +1709,17 @@ impl UnicastLink {
         if role == LinkRole::Taken {
             return from.gone;
         }
+        // Only the walk on past the endpoint dialled is held, not a walk sent past the last.
+        #[cfg(feature = "carries-connect-holds-endpoint")]
+        let held = self.data.holds_row() && row == self.data.row.saturating_add(1);
         #[cfg(feature = "link-times")]
         self.data.leave_row();
+        #[cfg(feature = "carries-connect-holds-endpoint")]
+        if held {
+            if let Some(event) = self.hold(now_us, from) {
+                return event;
+            }
+        }
         if row < self.walk_end() {
             self.dial_row(row);
             return from.next;
@@ -1695,6 +1748,35 @@ impl UnicastLink {
                 from.exhausted
             }
             _ => from.ended,
+        }
+    }
+
+    /// The event the hold of the endpoint that did not answer at `now_us` comes to, by `from`: a
+    /// wait of the open's retry, past which that endpoint is dialled again; the session's end, or
+    /// the life's rest where the session goes on without it, once the retry is over, as zenoh's
+    /// client connect fails at its timeout with no endpoint after the held one dialled
+    /// (`zenoh/src/net/runtime/orchestrator.rs` @ `.peers_connector_retry(peers_to_retry, false)`);
+    /// `None` for an endpoint that states no wait, which is dialled once, and the walk goes on.
+    #[cfg(feature = "carries-connect-holds-endpoint")]
+    fn hold(&mut self, now_us: u64, from: &WalkEvents) -> Option<UnicastLinkEvent> {
+        #[cfg(feature = "link-times")]
+        if self.data.round.states_no_wait() {
+            self.data.round = RoundWait::NEW;
+            return None;
+        }
+        let round = self.data.end_round();
+        match self
+            .data
+            .pace
+            .next_wait_as(now_us, |wait_us| round.over(wait_us))
+        {
+            Some(wait_us) => {
+                self.data.until_us = now_us.saturating_add(wait_us);
+                self.data.held = true;
+                Some(from.exhausted)
+            }
+            None if self.data.rests_unreached => Some(from.gone),
+            None => Some(from.ended),
         }
     }
 
@@ -2255,6 +2337,7 @@ mod state_look_tests {
         open_retry: OpenRetry::Once,
         pace: PaceRule::PICO,
         reconnect: Reconnect::AT_ONCE,
+        holds_retried_endpoint: false,
     };
 
     /// Rows that hold no callback, of no optional kind.
@@ -3118,6 +3201,7 @@ mod tests {
         open_retry: OpenRetry::Once,
         pace: PaceRule::PICO,
         reconnect: Reconnect::AT_ONCE,
+        holds_retried_endpoint: false,
     };
 
     fn made(
@@ -3216,6 +3300,7 @@ mod tests {
             open_retry: OpenRetry::Endless,
             pace: PaceRule::PICO,
             reconnect: Reconnect::AT_ONCE,
+            holds_retried_endpoint: false,
         };
         let us = TimesUs::of(endless);
         assert_eq!(
@@ -3936,6 +4021,147 @@ mod tests {
             redial_of(at_once, lost, 10 * MS).dial(),
             Some(0),
             "CONTROL: a first wait of 0 dials at once"
+        );
+    }
+
+    /// A client's open that holds the endpoint it retries dials that endpoint again, alone, at
+    /// the pace of its retry, and ends once the retry is over without dialling the one after it,
+    /// as zenoh's client connect retries one endpoint until its timeout
+    /// (`zenoh/src/net/runtime/orchestrator.rs` @ `.peers_connector_retry(peers_to_retry, false)`);
+    /// a dial again that answers brings the link up through it. The CONTROL is the same open
+    /// without the hold, which dials the second endpoint at once, and the hold under an open with
+    /// no retry, which dials each endpoint once. Turned red by a hold that walks on
+    /// (`UnicastLink::walk`), or one that outlives the retry (`UnicastLink::hold`).
+    #[cfg(feature = "carries-connect-holds-endpoint")]
+    #[test]
+    fn a_held_open_dials_its_endpoint_again_until_its_retry_is_over() {
+        let times = LinkTimes {
+            open_retry: OpenRetry::For { ms: 250 },
+            holds_retried_endpoint: true,
+            ..TIMES
+        };
+        let mut slot = MaybeUninit::uninit();
+        let link = made(&mut slot, times, 2);
+        assert_eq!(link.input(LinkInput::Open, 0).dial(), Some(0));
+        let off = link.input(LinkInput::DialRefused, 1);
+        assert!(off.backs_off());
+        assert_eq!(
+            off.dial(),
+            None,
+            "the endpoint after the held one is not dialled"
+        );
+        assert_eq!(
+            link.phase(),
+            LinkPhase::Backoff {
+                until_us: 1 + 100 * MS
+            }
+        );
+        assert!(!link.open_settled(), "an open waits through the hold");
+        assert_eq!(link.input(LinkInput::Tick, 1 + 100 * MS).dial(), Some(0));
+        link.input(LinkInput::DialRefused, 2 + 100 * MS);
+        assert_eq!(
+            link.phase(),
+            LinkPhase::Backoff { until_us: 250 * MS },
+            "the second wait is cut to the bound"
+        );
+        assert_eq!(link.input(LinkInput::Tick, 250 * MS).dial(), Some(0));
+        let last = link.input(LinkInput::DialRefused, 250 * MS + 1);
+        assert_eq!(last.dial(), None);
+        assert!(last.ends_session(), "the retry is over: the open fails");
+        assert_eq!(link.phase(), LinkPhase::Closed);
+
+        let mut slot = MaybeUninit::uninit();
+        let link = made(&mut slot, times, 2);
+        link.input(LinkInput::Open, 0);
+        link.input(LinkInput::DialRefused, 1);
+        assert_eq!(link.input(LinkInput::Tick, 1 + 100 * MS).dial(), Some(0));
+        assert!(link
+            .input(LinkInput::DialMade, 2 + 100 * MS)
+            .begin_handshake());
+        assert!(link
+            .input(LinkInput::HandshakeBegun, 2 + 100 * MS)
+            .is_empty());
+        assert!(link.input(LinkInput::Established, 3 + 100 * MS).bring_up());
+        assert_eq!(link.endpoint_row(), 0, "up through the endpoint held");
+
+        let mut slot = MaybeUninit::uninit();
+        let control = made(
+            &mut slot,
+            LinkTimes {
+                holds_retried_endpoint: false,
+                ..times
+            },
+            2,
+        );
+        control.input(LinkInput::Open, 0);
+        assert_eq!(
+            control.input(LinkInput::DialRefused, 1).dial(),
+            Some(1),
+            "CONTROL: without the hold the walk goes on"
+        );
+        let mut slot = MaybeUninit::uninit();
+        let once = made(
+            &mut slot,
+            LinkTimes {
+                open_retry: OpenRetry::Once,
+                ..times
+            },
+            2,
+        );
+        once.input(LinkInput::Open, 0);
+        assert_eq!(
+            once.input(LinkInput::DialRefused, 1).dial(),
+            Some(1),
+            "CONTROL: an open with no retry dials each endpoint once"
+        );
+    }
+
+    /// Under the hold an endpoint whose retry states no first wait is dialled once and the walk
+    /// goes on past it, as zenoh's connect tries once an endpoint whose retry has no first period;
+    /// the next endpoint is held, and once the hold's wait is over it is that endpoint that is
+    /// dialled again, not the first. Turned red by a hold that waits on an endpoint stating no
+    /// wait (`RoundWait::states_no_wait`), or a wait past which the walk starts again at the
+    /// first endpoint (`LinkData::held`).
+    #[cfg(all(
+        feature = "carries-connect-holds-endpoint",
+        feature = "link-settings",
+        feature = "link-times"
+    ))]
+    #[test]
+    fn a_held_open_walks_past_an_endpoint_that_states_no_wait_and_holds_the_next() {
+        let times = LinkTimes {
+            open_retry: OpenRetry::Endless,
+            holds_retried_endpoint: true,
+            ..TIMES
+        };
+        let mut slot = MaybeUninit::uninit();
+        let link = made(&mut slot, times, 2);
+        assert_eq!(link.input(LinkInput::Open, 0).dial(), Some(0));
+        link.bound_dial(LifeTimes {
+            handshake_ms: None,
+            retry: Some(crate::link_settings::LinkRetry {
+                first_ms: 0,
+                most_ms: 0,
+            }),
+        });
+        assert_eq!(
+            link.input(LinkInput::DialRefused, 1).dial(),
+            Some(1),
+            "an endpoint that states no wait is dialled once"
+        );
+        let off = link.input(LinkInput::DialRefused, 2);
+        assert!(off.backs_off());
+        assert_eq!(
+            link.phase(),
+            LinkPhase::Backoff {
+                until_us: 2 + 100 * MS
+            },
+            "the first wait of the retry, for the endpoint held"
+        );
+        assert_eq!(
+            link.input(LinkInput::Tick, 2 + 100 * MS).dial(),
+            Some(1),
+            "the endpoint held, not the first"
         );
     }
 

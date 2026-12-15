@@ -5987,6 +5987,7 @@ mod tests {
             open_retry,
             pace: wz_session_core::link_life::PaceRule::PICO,
             reconnect: wz_session_core::link_life::Reconnect::AT_ONCE,
+            holds_retried_endpoint: false,
         };
         let mut life = UnicastLink::new(times, role, 2);
         for input in inputs {

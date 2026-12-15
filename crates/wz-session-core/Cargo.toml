@@ -194,6 +194,9 @@ carries-handshake-sieve = []
 carries-reconnect-pace = []
 # A peer's Close taken as the end of the dials of its endpoint (`link_life::Reconnect`).
 carries-peer-close-final = []
+# A client's open that dials the endpoint it retries again, alone, until its retry is over
+# (`link_life::LinkTimes::holds_retried_endpoint`).
+carries-connect-holds-endpoint = []
 carries-listen-in-background = []
 carries-accept-pending-close = []
 carries-concurrent-reads = []
