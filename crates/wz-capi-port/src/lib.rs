@@ -111,6 +111,7 @@ pub mod lodge;
 mod peers;
 mod query;
 mod refusal;
+pub mod result_kind;
 pub mod scout_ask;
 // An in-memory network of groups over the program's transport, for the tests of both engines.
 #[cfg(feature = "test-groups")]
@@ -144,6 +145,7 @@ pub use query::{
     ReplyCallback, SessionWord, SharedQueryFn, ToldState, CALL_ROWS,
 };
 pub use refusal::Refusal;
+pub use result_kind::ResultKind;
 pub use scout_ask::ScoutAsk;
 // Whether a thread delivers for an engine is the session core's question; the port's engines and
 // its doors name it here as they did before it moved.

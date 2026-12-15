@@ -1907,16 +1907,6 @@ pub unsafe extern "C" fn z_keyexpr_is_canon(start: *const c_char, len: usize) ->
     )
 }
 
-// zenoh-pico's key expression canon statuses that a refused key is answered with, by its public
-// names (`vendor/zenoh-pico/include/zenoh-pico/api/constants.h` @
-// `Z_KEYEXPR_CANON_CONTAINS_UNBOUND_DOLLAR = -8`). The library's own codes keep out of -8 to -1
-// for them (`zext/errors.h`).
-const Z_KEYEXPR_CANON_EMPTY_CHUNK: ZResult = -4;
-const Z_KEYEXPR_CANON_STARS_IN_CHUNK: ZResult = -5;
-const Z_KEYEXPR_CANON_DOLLAR_AFTER_DOLLAR_OR_STAR: ZResult = -6;
-const Z_KEYEXPR_CANON_CONTAINS_SHARP_OR_QMARK: ZResult = -7;
-const Z_KEYEXPR_CANON_CONTAINS_UNBOUND_DOLLAR: ZResult = -8;
-
 /// wz's typed canon error as pico's `zp_keyexpr_canon_status_t`
 /// (`api/constants.h:90-100`).
 ///
@@ -1933,6 +1923,11 @@ const Z_KEYEXPR_CANON_CONTAINS_UNBOUND_DOLLAR: ZResult = -8;
 /// in `pico_pure_function_oracle.rs`, which compares the two libraries' EXPORTS
 /// rather than wz's Rust function.
 fn pico_canon_status(err: &wz_session_core::keyexpr_canon::KeyexprCanonError) -> ZResult {
+    use crate::result::{
+        Z_KEYEXPR_CANON_CONTAINS_SHARP_OR_QMARK, Z_KEYEXPR_CANON_CONTAINS_UNBOUND_DOLLAR,
+        Z_KEYEXPR_CANON_DOLLAR_AFTER_DOLLAR_OR_STAR, Z_KEYEXPR_CANON_EMPTY_CHUNK,
+        Z_KEYEXPR_CANON_STARS_IN_CHUNK,
+    };
     use wz_session_core::keyexpr_canon::KeyexprCanonError as E;
     match err {
         E::EmptyChunk => Z_KEYEXPR_CANON_EMPTY_CHUNK,
