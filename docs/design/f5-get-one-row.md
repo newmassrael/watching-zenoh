@@ -160,12 +160,29 @@ family would change the reading and not the image, and the whole image is read b
 | F5-6a | a query's answer kept in its row (`FinalHolds::answering`), and every reply and keep made by one path from any thread, as zenoh's and zenoh-pico's queries answer wherever they are held | the per-thread table of answers (`answering::HEADS`, its lock and search per call and per reply), the answer's record in the call's frame, the in-call reply path beside the kept one, the kept answer's copy in the column of keeps | 1,331 of `run_peer_queryable`, part of `reply_row` and `RowCall::keep` | -600 to -1,000 | set on F5-3's tip |
 | F5-4 | a held reply kept as its Response, read by the one reader of a Response (`lend_response`) | `HeldReply::record`'s rebuild of a reply, the held reply's own projection | 711, inside F5-1's bodies today | -400 to -700 | set on F5-3's tip |
 | F5-5 | the selector's parameters read once, into one value every reader takes (the reply key's gate, the advanced cache's range, the program's `z_query_parameters`) | `ReplyKeyExpr::from_parameter_bytes_in`'s own walk, `next_param`'s second caller, the advanced cache's own parameter walk | 1,068 | -500 to -700 | set on F5-4's tip |
-| F5-6 | one answer turn: a queryable's reply staged, written and its Final owed by one writer, whatever answers (the program, the admin space, the advanced cache) | `Replying::stage` and `reply_row` as two stagings, `end_answer`'s closures, the per-answerer reply closures (`QueryMarshal::reply`, the admin space's and the cache's `answer` closures, `keyed_meta_run`), `RowCall::keep`'s copy of the row's answer | 4,690 | -1,500 to -2,300 | set on F5-5's tip |
+| F5-6 | one answer turn and one route of a reply: a queryable's reply staged, written and its Final owed by one writer, whatever answers (the program, the admin space, the advanced cache), and the door's marshal holding the session and the row it is answered by, the call's and then the keep's (the door half of `docs/c-abi-migration/doors-l4.md` section 12's GF-2, taken into this step) | `Replying::stage` and `reply_row` as two stagings, `end_answer`'s closures, the per-answerer reply closures (`QueryMarshal::reply`, the admin space's and the cache's `answer` closures, `keyed_meta_run`), `RowCall::keep`'s copy of the row's answer; the `QueryCall` trait, `RowCall`, `lend_call`, `set_call`, `set_session` and the reply's match of two routes | 4,690 | -1,500 to -2,300 | set on F5-7's tip |
+| F5-7 | one decision of an operation: a put and a get fill one record of what they send (the key, the reach, the message, a Push or a Request, the report and the shared buffer), decided under the take by the one body both call (`decided`); the get keeps its row's begin and its own legs (the session's, the router's) as members of the plan's column | the issue's own decision (`ask_legs`'s closure: the closing check, the key's wire form, `passes_ended`, the reach and its filter, the report's notes), `GetSend`'s cells for them, the get's own `Reach` beside the put's | about 4,300 of the issue's 6,093 excess left after F5-2 | -1,500 to -3,000 | set on F5-2t's tip; a dialler's get made in one wait (section 6) |
+| F5-8 | a get's calls by the one hand-out: a reply, a held reply and a get's end are arms of the walk every sample, token, query and verdict is handed by (`call_pinned`), on the get's row as on an entity's | `make_get_call`, `end_get_call`, `get_call_ended`, `hand_ended_gets`' own delivery, `end_gets` and `end_held`, `retire_gets_by`'s loop (its name kept where the run's text layout places it, or the layout changed with it) | about 1,800 of the end's and 629 of the hand-out's excess left after F5-1 | -800 to -1,800 | set on F5-6's tip |
 
 **The sum.** -6,700 to -10,400 family B, which puts the family at 15,326 to 11,626. The low end is
 under zenoh-pico's 15,454. After each step, the figures of the steps after it are fixed again on
 its tip. A step that lands under its range raises the next steps' targets by what it missed, so
 the family is held under 15,454 at every reading after F5-6, not only by the estimate.
+
+**The residue walked by job (2026-12-16).** Walked again by job from section 1's reading, after
+F5-1, F5-2's first half, F5-3 and F5-6a were written. The doors' steps of
+`docs/c-abi-migration/doors-l4.md` section 12 (GF-1 to GF-3) count the door crates' bodies, outside
+this family. Inside it they reach only GF-1's engine entries and `RowCall::keep`, and F5-6 takes the
+latter. What the planned steps leave, and the step that takes it:
+
+| job | excess | steps before | left | taken by |
+|---|---:|---|---:|---|
+| issue | 6,093 | F5-2, F5-2t, F5-2g | 2,700 to 4,300 | F5-7 |
+| end | 2,523 | F5-1 | 1,000 to 1,800 | F5-8 |
+| a reply handed to the program | 629 | none | 629 | F5-8 |
+| a reply read and admitted | 923 | F5-4 | 200 to 500 | the codec's lanes: a Response read as a Push with its request id |
+
+The order from here is F5-2t, F5-7, F5-6, then F5-8. Each figure is set again on its step's tip.
 
 ## 5. What stays, and why
 
@@ -195,3 +212,6 @@ behaviour it moves:
 | F5-2 | `SessionTables::get_issue` with a column of three faces, the local place and one group | every leg owed in one call; a refused key leaves no slot; a table full refuses with its callback handed back |
 | F5-2 | `settle_get_issue` with one face untaken and one group written to no member | both taken back; the get ends answered once, in that call |
 | F5-2 | engine: a get whose one link refuses its write and whose group is asked | the face's leg taken back, the group's Final ends it |
+| F5-7 | `tests::listen_host::a_diallers_gets_are_each_answered_in_one_wait_on_the_kept_set`, taken whole from an earlier lane by its own change | a run of a dialler's gets makes one wait a get, none gathered under the lock; red on the main of 2026-12-16 (79 waits for 40 gets) |
+| F5-7 | a put and a get to the same faces under a link rule, a write filter and a report | both reach the same faces, each face reported once, by one decision |
+| F5-8 | engine: a get whose two held replies and end are handed while a subscriber's sample is handed on the same thread | each call made once, in order, no lock held, the row let go of after its last call |
