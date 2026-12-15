@@ -703,7 +703,9 @@ fi
 # ─── Check 16: a shipped header the reference export or a package refuses (2026-12-15) ─
 # grades: index-content
 #
-# A public type of a shipped header with no comment fails the reference export a
+# A public type of a shipped header with no comment, and a type or a constant
+# under a capability's guard (the ABI baseline's rule, which the baseline asks
+# only of the arms and targets a lane compiles), fail the reference export a
 # package makes of the headers (scripts/lib/capi_manual.py --check), and a word
 # of the core's design or a core name in one refuses every package
 # (scripts/lib/pico_windows_package.py --check); both were asked by Layer C0
@@ -712,7 +714,7 @@ fi
 # tree written out, each gate's own copy run over it), when the commit moves a
 # shipped header or what judges one. A checkout whose zenoh-pico is not at the
 # staged gitlink is told so and the package's check passed to Layer C0.
-staged_shipped=$(_staged_matching '^(crates/[^/]+/include/|deploy/capi-reference|scripts/lib/(capi_manual|capi_headers|shipped_names|pico_windows_package|abi_register|tree_run|git_tree)\.py$)') || exit 1
+staged_shipped=$(_staged_matching '^(crates/[^/]+/include/|deploy/capi-reference|scripts/lib/(capi_manual|capi_abi_baseline_gate|capi_headers|shipped_names|pico_windows_package|abi_register|tree_run|git_tree)\.py$)') || exit 1
 if [[ -n "$staged_shipped" ]]; then
     if ! shipped_tree="$(git write-tree)"; then
         echo "pre-commit: git could not write the tree of the index." >&2

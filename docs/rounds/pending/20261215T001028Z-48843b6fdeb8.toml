@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The three close values a program passes to the session close (stay closing, pending refuse kept, wait forever) are declared in every build of zext/session.h, not only under the session-state guard, so a program that names them compiles whatever switches the library was built with. capi_manual --check now runs the ABI baseline guard check, and the pre-commit trigger includes it.
+'''
+changes = '''
+crates/wz-capi-core/include/zext/session.h moves ZEXT_CLOSE_STAY_CLOSING, _PENDING_REFUSE_KEPT and _WAIT_FOREVER out of the SESSION_STATE guard; capi_manual --check calls capi_abi_baseline_gate.guard_findings; pre-commit Check 16 triggers on it; docs/abi/pending/close-values-in-every-build.toml.
+'''
+verification = '''
+Red first: the guard rule commit was refused by the hook at the three guarded values, green after the header move. Size against 932fc38f05: nostd +0, pdef +0, api +0, ship +0.
+'''
+carry = '''
+None.
+'''
