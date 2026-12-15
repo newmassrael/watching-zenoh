@@ -618,6 +618,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/link_sets.rs` | S7 | |
 | `crates/wz-capi-pico/src/link_settings.rs` | S7 | |
 | `crates/wz-capi-pico/src/link_slots.rs` | S7 | |
+| `crates/wz-capi-pico/src/link_stability_tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-pico/src/link_stability_tests/thread_stacks.rs` | excluded: test | A module of a test-only file, compiled in its tests alone. |
 | `crates/wz-capi-pico/src/link_table.rs` | S7 | |
 | `crates/wz-capi-pico/src/liveliness.rs` | S7 | |
 | `crates/wz-capi-pico/src/locality.rs` | S7 | |
