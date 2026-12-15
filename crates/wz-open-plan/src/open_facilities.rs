@@ -114,17 +114,29 @@ mod tests {
         );
     }
 
+    /// A client's dial fails its open when it reaches none of its targets whatever
+    /// `connect/exit_on_failure` says, as zenoh's client connect never reads that key
+    /// (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `async fn connect_peers_single_link(&self, peers: &[EndPoints]) -> ZResult<()> {`), so its
+    /// target's socket is required; a peer's dial that may fail requires nothing of its targets.
+    /// Turned red by the client's requirement read off `exit_on_failure`.
     #[test]
-    fn a_dial_that_may_fail_requires_nothing_of_its_targets() {
-        let got = plan(
-            WhatAmI::Client,
-            &["tcp/192.0.2.1:7447"],
-            &[],
-            "scouting: { multicast: { enabled: false } }, connect: { exit_on_failure: false }",
-        )
-        .device_requires();
-        assert_eq!(got.requires, ["entropy", "threads"]);
-        assert_eq!(got.may_require, Some(vec!["interface-list", "sockets-tcp"]));
+    fn a_dial_that_may_fail_requires_nothing_of_its_targets_but_a_clients_must_succeed() {
+        let may_fail =
+            "scouting: { multicast: { enabled: false } }, connect: { exit_on_failure: false }";
+        let client =
+            plan(WhatAmI::Client, &["tcp/192.0.2.1:7447"], &[], may_fail).device_requires();
+        assert_eq!(client.requires, ["entropy", "sockets-tcp", "threads"]);
+        assert_eq!(client.may_require, Some(vec!["interface-list"]));
+
+        let peer = plan(WhatAmI::Peer, &["tcp/192.0.2.1:7447"], &[], may_fail).device_requires();
+        assert!(!peer.requires.contains(&"sockets-tcp"), "{peer:?}");
+        assert!(
+            peer.may_require
+                .as_ref()
+                .is_some_and(|may| may.contains(&"sockets-tcp")),
+            "{peer:?}"
+        );
     }
 
     #[test]
