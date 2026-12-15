@@ -8,7 +8,8 @@
 //! The reading is the plan the open itself runs on, so the answer cannot read a document
 //! differently from the open that consumes it: a listener fails the open under
 //! `listen/exit_on_failure`, a dial that reaches no target fails it under
-//! `connect/exit_on_failure`, a client with no endpoint to dial has only its scouting, and the
+//! `connect/exit_on_failure` or, for a client, always, a client with no endpoint to dial has only
+//! its scouting, and the
 //! certificate and credential files the plan read are files the open cannot go on without.
 
 use wz_session_core::facilities::{device_requires, OpenFacts, Scouting};
@@ -28,7 +29,10 @@ impl OpenPlan {
         };
         device_requires(&OpenFacts {
             connect: &self.connect,
-            dial_must_succeed: self.dial.policy.exit_on_failure,
+            // A client's connect fails its open when no target answers and reads no
+            // `exit_on_failure` (`zenoh/src/net/runtime/orchestrator.rs` @
+            // `async fn connect_peers_single_link(&self, peers: &[EndPoints]) -> ZResult<()> {`).
+            dial_must_succeed: self.role == WhatAmI::Client || self.dial.policy.exit_on_failure,
             listen: &self.listen,
             groups: self
                 .groups
