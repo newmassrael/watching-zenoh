@@ -31,11 +31,8 @@ pub(crate) enum Door {
     /// A subscriber, a liveliness subscriber or a queryable, declared once its key is.
     Entity,
     /// What a session is asked of itself apart from any entity: the watch of its faces its open
-    /// makes for the connectivity plane, and `zp_send_join`.
-    #[cfg(any(
-        feature = "connectivity",
-        all(feature = "multicast-transport", not(feature = "multi-thread"))
-    ))]
+    /// makes for the connectivity plane.
+    #[cfg(feature = "connectivity")]
     Session,
     /// A listener of what the peers declare (`zext_declare_declaration_listener`), wz's own door,
     /// which a build without the declaration listener has none of.
@@ -123,10 +120,7 @@ pub(crate) fn refusal_code(refusal: Refusal, door: Door) -> ZResult {
         // (`vendor/zenoh-pico/src/net/primitives.c` @
         // `return _z_session_is_closed(zn) ? _Z_ERR_SESSION_CLOSED : _Z_RES_OK;`), and has no other
         // refusal of these.
-        #[cfg(any(
-            feature = "connectivity",
-            all(feature = "multicast-transport", not(feature = "multi-thread"))
-        ))]
+        #[cfg(feature = "connectivity")]
         Door::Session => match refusal {
             Refusal::Closed => Z_ERR_SESSION_CLOSED,
             _ => Z_ERR_GENERIC,
@@ -372,10 +366,7 @@ mod tests {
     }
 
     /// A session closed under a call on itself answers pico's code for a closed session.
-    #[cfg(any(
-        feature = "connectivity",
-        all(feature = "multicast-transport", not(feature = "multi-thread"))
-    ))]
+    #[cfg(feature = "connectivity")]
     #[test]
     fn a_refusal_of_the_session_itself_answers_picos_code() {
         assert_eq!(

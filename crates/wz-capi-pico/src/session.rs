@@ -7006,41 +7006,32 @@ pub unsafe extern "C" fn zp_send_join_options_default(options: *mut zp_send_join
     unsafe { write_defaults(options.cast(), &SEND_JOIN_DEFAULTS) };
 }
 
-/// pico `zp_send_join`: send a Join now. Upstream sends one only on a multicast or
-/// raw-ethernet transport and answers `_Z_RES_OK` on a unicast one without sending
-/// (`vendor/zenoh-pico/src/transport/common/lease.c` @ `z_result_t _z_send_join(`). A
-/// session that joined a group asks the group's loop for its JOIN, which then keeps its
-/// cadence from it; a session with none sends nothing. A live session answers `Z_OK`.
+/// pico `zp_send_join`: send a Join now. zenoh-pico sends one only on a multicast or raw-ethernet
+/// transport and answers `_Z_ERR_TRANSPORT_NOT_AVAILABLE` on any other: a unicast one, or one its
+/// close or the loss of its link cleared (`vendor/zenoh-pico/src/transport/common/lease.c` @
+/// `// Join task only applies to multicast transports`). A session that joined a group asks the
+/// group's loop for its JOIN, which then keeps its cadence from it, and answers `Z_OK`; one that
+/// joined none, or that is closed, its close having let its links go, has no such transport. A null
+/// session answers `_Z_ERR_SESSION_CLOSED`, where zenoh-pico reads through the pointer.
 #[cfg(not(feature = "multi-thread"))]
 #[no_mangle]
 pub unsafe extern "C" fn zp_send_join(
     zs: *const z_loaned_session_t,
     _options: *const zp_send_join_options_t,
 ) -> ZResult {
-    guarded(|| {
-        let live = live_session_result(zs);
-        // Either engine's groups, through the port; a session closed meanwhile answers as one
-        // closed before the call.
+    guarded(|| match session_handle(zs) {
+        None => Z_ERR_SESSION_CLOSED,
+        // Either engine's groups, through the port; a session closed meanwhile is refused there.
         #[cfg(feature = "multicast-transport")]
-        if live == Z_OK {
-            if let Some(handle) = session_handle(zs) {
-                if let Err(refused) = engine_ref(handle).send_join_on_groups() {
-                    return crate::refusal::refusal_code(refused, crate::refusal::Door::Session);
-                }
-            }
+        Some(handle)
+            if engine_ref(handle)
+                .send_join_on_groups()
+                .is_ok_and(|asked| asked != 0) =>
+        {
+            Z_OK
         }
-        live
+        Some(_) => Z_ERR_TRANSPORT_NOT_AVAILABLE,
     })
-}
-
-/// What `zp_send_join` answers for `zs`: `Z_OK` for an open session,
-/// `_Z_ERR_SESSION_CLOSED` for a null or closed one.
-#[cfg(not(feature = "multi-thread"))]
-unsafe fn live_session_result(zs: *const z_loaned_session_t) -> ZResult {
-    match session_handle(zs) {
-        Some(handle) if !handle.drive.is_closed() => Z_OK,
-        _ => Z_ERR_SESSION_CLOSED,
-    }
 }
 
 // --- TX batching (pico `zp_batch_*`) ---------------------------------------

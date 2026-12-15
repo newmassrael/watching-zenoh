@@ -343,10 +343,13 @@ fn the_single_threaded_entry_points_answer_an_open_session() {
         let mut join = zp_send_join_options_t { __dummy: 7 };
         zp_send_join_options_default(&mut join);
         assert_eq!(join.__dummy, 0);
+        // zenoh-pico sends a Join on a multicast or raw-ethernet transport alone
+        // (`vendor/zenoh-pico/src/transport/common/lease.c` @
+        // `// Join task only applies to multicast transports`).
         assert_eq!(
             zp_send_join(session, &join),
-            Z_OK,
-            "upstream answers OK on a unicast transport without sending"
+            TRANSPORT_NOT_AVAILABLE,
+            "a session that joined no group"
         );
         assert!(zp_spin_once(session), "an open session spins");
 
@@ -384,7 +387,11 @@ fn the_single_threaded_entry_points_answer_a_closed_session() {
             zp_send_keep_alive(session, std::ptr::null()),
             SESSION_CLOSED
         );
-        assert_eq!(zp_send_join(session, std::ptr::null()), SESSION_CLOSED);
+        assert_eq!(
+            zp_send_join(session, std::ptr::null()),
+            TRANSPORT_NOT_AVAILABLE,
+            "a closed session, whose close let its links go, joined no group"
+        );
         assert!(
             !zp_spin_once(session),
             "upstream answers false for a closed session (`!z_session_is_closed`)"
