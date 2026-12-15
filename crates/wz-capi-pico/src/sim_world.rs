@@ -148,9 +148,10 @@ struct State {
     peer_next: bool,
     /// The opens of a dial the program was asked for, as a program counts its connect attempts.
     dials: usize,
-    /// Whether the program refuses every dial it is asked to open from now on, as a stack whose
-    /// connect the network refuses at once does (`World::refuse_dials`).
-    refuse_dials: bool,
+    /// How many of the dials the program is asked to open from now on it refuses, as a stack
+    /// whose connect the network refuses at once does: `usize::MAX` for every one
+    /// (`World::refuse_dials`), a count that runs down for the next few.
+    refusing: usize,
     /// The transports whose next send the program answers as one that would block, the link
     /// failing before it is writable again (`Fault::SendFails`).
     send_fails: Vec<usize>,
@@ -717,6 +718,12 @@ impl World {
         self.open(Z_CONFIG_CONNECT_KEY, true)
     }
 
+    /// [`Self::driven`], or the code the library refused the open with.
+    #[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+    pub(crate) fn try_driven(self: &Arc<Self>) -> Result<Node, ZResult> {
+        self.try_open(Z_CONFIG_CONNECT_KEY, true)
+    }
+
     /// A client session driven by the application whose dial's open the program answers as under
     /// way: the open returns with the dial unanswered, which [`Self::report_dial_refused`]
     /// reports refused.
@@ -768,7 +775,14 @@ impl World {
     /// Have the program refuse every dial it is asked to open from now on, each counted
     /// ([`Self::dials`]) and answered closed at once, while the listening session goes on.
     pub(crate) fn refuse_dials(&self) {
-        self.state().refuse_dials = true;
+        self.state().refusing = usize::MAX;
+    }
+
+    /// Have the program refuse the next `count` dials it is asked to open, each counted
+    /// ([`Self::dials`]) and answered closed at once, and take the ones after them.
+    #[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+    pub(crate) fn refuse_next_dials(&self, count: usize) {
+        self.state().refusing = count;
     }
 
     /// The world's time, in whole milliseconds, which only a rest that waits or
@@ -1050,7 +1064,14 @@ impl World {
     fn dial(&self, dial: End) -> zext_link_result_t {
         let (listener, accepted) = {
             let mut state = self.state();
-            let Some(listener) = state.listener.filter(|_| !state.refuse_dials) else {
+            if state.refusing > 0 {
+                // Every dial from now on stays refused; a count of them runs down.
+                if state.refusing != usize::MAX {
+                    state.refusing -= 1;
+                }
+                return ZEXT_LINK_CLOSED;
+            }
+            let Some(listener) = state.listener else {
                 return ZEXT_LINK_CLOSED;
             };
             state.accepted += 1;

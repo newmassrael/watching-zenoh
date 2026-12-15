@@ -802,3 +802,62 @@ fn a_put_waiting_on_a_world_its_own_thread_turns_ends_the_run_by_name() {
         ran.status
     );
 }
+
+/// A peer whose one endpoint to dial the network refuses at its open, its first two dials, under
+/// `listen-in-background` off and on, driven by the application or by the library. On, the session
+/// starts alone with no link, as zenoh's peer does, and dials the endpoint again behind the open
+/// at its connect pace until the third dial is taken and the link is up: zenoh's peer reads an
+/// unstated connect timeout as `-1` and connects in the background
+/// (`commons/zenoh-config/src/defaults.rs` @ `peer: Some(-1),`,
+/// `zenoh/src/net/runtime/orchestrator.rs` @
+/// `if let Err(e) = self.spawn_peer_connector(endpoint.clone()).await {`). Off, the open is
+/// zenoh-pico's: the endpoint is dialled once and, nothing else held, the open fails.
+/// The CONTROL is the off cell. Turned red by a session that starts alone and rests with no link
+/// and no dial again (`OpenPersistence` read with pico's connect timeout under the policy).
+#[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+#[test]
+fn a_peer_starting_alone_dials_its_refused_endpoint_until_its_link_is_up() {
+    for driven in [true, false] {
+        for background in [false, true] {
+            let world = World::new();
+            let listening = world.listening();
+            world.peer_next_open();
+            let stated: &'static [(&'static CStr, &'static CStr)] = if background {
+                &[(c"listen-in-background", c"on")]
+            } else {
+                &[(c"listen-in-background", c"off")]
+            };
+            policies_next_open(&world, stated);
+            world.refuse_next_dials(2);
+            let cell = format!("driven {driven}, {stated:?}");
+            let opened = if driven {
+                world.try_driven()
+            } else {
+                world.try_dialling_by(|session, config, options| {
+                    // SAFETY: the open's own arguments, handed on whole.
+                    unsafe { crate::z_open(session, config, options) }
+                })
+            };
+            if !background {
+                assert_eq!(
+                    opened.err(),
+                    Some(crate::result::Z_ERR_TRANSPORT_OPEN_FAILED),
+                    "CONTROL: {cell}: the open fails"
+                );
+                assert_eq!(
+                    world.dials(),
+                    1,
+                    "CONTROL: {cell}: the endpoint dialled once"
+                );
+                world.end([listening]);
+                continue;
+            }
+            let dialling = opened.unwrap_or_else(|code| panic!("{cell}: the open answered {code}"));
+            world.turns_until("the link dialled behind the open to come up", || {
+                faces_up(&dialling) == 1
+            });
+            assert_eq!(world.dials(), 3, "{cell}: two refused, the third taken");
+            world.end([dialling, listening]);
+        }
+    }
+}
