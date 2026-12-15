@@ -10,8 +10,9 @@
 //! it states none, and a test names another value with the field's `select_*`.
 //!
 //! A reader that names a policy by its id, as the open-stage document does, dispatches on the
-//! policy's row of [`POLICIES`]; [`PROFILES`] holds the named sets of policy values the
-//! declaration states (`[[profile]]`), which a document starts from.
+//! policy's row of [`POLICIES`]; [`PROFILES`] holds the named sets of policy values a document
+//! starts from: those the declaration states (`[[profile]]`), the profile of each original the
+//! build can behave as, and those the build declares (`crate::profile_table`).
 //!
 //! Each policy's value type, an `Off` and `On` enum of its own for a bool policy, implements
 //! [`PolicyValue`]: the domain the build allows (`WZ_POLICY_<NAME>_ALLOWS_<VALUE>`, an unset name
@@ -26,6 +27,9 @@ use crate::policy_binding::{
     OutsideDomain, PolicyEntry, PolicyField, PolicyValue, Scope, Wire,
 };
 use crate::policy_document::{PolicySet, Profile, Statement};
+use crate::profile_table::{
+    departure, held_count, joined, OriginalProfile, OwnValue, BUILD_PROFILES,
+};
 
 /// What `WZ_POLICY_DOMAINS` states: whether an allowance the build does not state keeps
 /// only the build default, else whether the target has no operating system or nothing in
@@ -13700,4 +13704,1581 @@ const PROFILE_EXTENDED: Profile = Profile {
 const _: () = assert!(PROFILE_EXTENDED.statements.len() == 50 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
-pub static PROFILES: [Profile; 3] = [PROFILE_STANDARD, PROFILE_FIXED_KEYS, PROFILE_EXTENDED];
+pub const DECLARED_PROFILES: [Profile; 3] =
+    [PROFILE_STANDARD, PROFILE_FIXED_KEYS, PROFILE_EXTENDED];
+
+/// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
+/// default among the policy's values.
+const OWN_ZENOH_PICO: [OwnValue; 85] = [
+    OwnValue::new(
+        "multicast-loopback",
+        "os-default",
+        <MulticastLoopback as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tx-no-progress-deadline",
+        "off",
+        <TxNoProgressDeadline as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tx-expiry-keeps-session",
+        "on",
+        <TxExpiryKeepsSession as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "declaration-sync-pacing",
+        "off",
+        <DeclarationSyncPacing as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "declaration-sync-final-in-burst",
+        "off",
+        <DeclarationSyncFinalInBurst as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "datagram-fragment-pacing",
+        "off",
+        <DatagramFragmentPacing as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "multicast-link-requires-iface",
+        "on",
+        <MulticastLinkRequiresIface as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "reliable-gap-reconnect",
+        "off",
+        <ReliableGapReconnect as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "entity-link-restriction",
+        "off",
+        <EntityLinkRestriction as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "targeted-query",
+        "off",
+        <TargetedQuery as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "targeted-publication",
+        "off",
+        <TargetedPublication as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "publisher-admission-retry",
+        "off",
+        <PublisherAdmissionRetry as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "multi-route-atomic-tx",
+        "off",
+        <MultiRouteAtomicTx as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "entity-timestamp-opt-in",
+        "off",
+        <EntityTimestampOptIn as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "reply-auto-timestamp",
+        "off",
+        <ReplyAutoTimestamp as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "subscriber-overload",
+        "block",
+        <SubscriberOverload as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new("key-set", "open", <KeySet as PolicyValue>::DEFAULT as usize),
+    OwnValue::new(
+        "sn-resolution",
+        "bits-32",
+        <SnResolution as PolicyValue>::DEFAULT.position(),
+    ),
+    OwnValue::new(
+        "supervision-after-expiry",
+        "latch",
+        <SupervisionAfterExpiry as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "e2e-supervision-notify",
+        "status-only",
+        <E2eSupervisionNotify as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "replay-reply-shape",
+        "frame-per-sample",
+        <ReplayReplyShape as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "replay-serve-holds-sends",
+        "off",
+        <ReplayServeHoldsSends as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "replay-live-before-answer",
+        "deliver",
+        <ReplayLiveBeforeAnswer as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "event-ring-full",
+        "overwrite-oldest",
+        <EventRingFull as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "clock-quality-stamping",
+        "always",
+        <ClockQualityStamping as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "routing-face-drive",
+        "task-per-face",
+        <RoutingFaceDrive as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "routing-table-sharing",
+        "rwlock",
+        <RoutingTableSharing as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "reassembly-pool-overflow",
+        "reject",
+        <ReassemblyPoolOverflow as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "link-tie-order",
+        "zid-number",
+        <LinkTieOrder as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "crossing-links",
+        "keep-each",
+        <CrossingLinks as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "query-unanswerable-final",
+        "none",
+        <QueryUnanswerableFinal as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "zid-derivation",
+        "random",
+        <ZidDerivation as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "handshake-stray-message",
+        "fail",
+        <HandshakeStrayMessage as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "handshake-cookie",
+        "fixed",
+        <HandshakeCookie as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "key-wire-form",
+        "declared",
+        <KeyWireForm as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "held-publish-drop",
+        "every-face",
+        <HeldPublishDrop as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "write-filter-scope",
+        "session",
+        <WriteFilterScope as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "querier-matching-includes",
+        "off",
+        <QuerierMatchingIncludes as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "aggregate-filter-match",
+        "equals",
+        <AggregateFilterMatch as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "multicast-declarations",
+        "off",
+        <MulticastDeclarations as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "local-subscriber",
+        "off",
+        <LocalSubscriber as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "local-queryable",
+        "off",
+        <LocalQueryable as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "advanced-source-retention",
+        "off",
+        <AdvancedSourceRetention as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "advanced-node-clock",
+        "off",
+        <AdvancedNodeClock as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "advanced-time-grammar",
+        "off",
+        <AdvancedTimeGrammar as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "scout-group-socket",
+        "off",
+        <ScoutGroupSocket as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "scout-wildcard-ask",
+        "off",
+        <ScoutWildcardAsk as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "scout-rx-verdicts",
+        "off",
+        <ScoutRxVerdicts as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "scouting-ext-read-past",
+        "off",
+        <ScoutingExtReadPast as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tx-fragment-credit",
+        "off",
+        <TxFragmentCredit as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tx-held-wait",
+        "off",
+        <TxHeldWait as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "dial-in-flight",
+        "off",
+        <DialInFlight as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "dial-address-reader",
+        "off",
+        <DialAddressReader as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "handshake-sieve",
+        "off",
+        <HandshakeSieve as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "interest-future",
+        "off",
+        <InterestFuture as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "interest-answer",
+        "off",
+        <InterestAnswer as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "lookup-after-loss",
+        "on",
+        <LookupAfterLoss as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "no-redial",
+        "off",
+        <NoRedial as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "listen-in-background",
+        "off",
+        <ListenInBackground as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "accept-pending-close",
+        "off",
+        <AcceptPendingClose as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "concurrent-reads",
+        "off",
+        <ConcurrentReads as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "query-replies-with-final",
+        "off",
+        <QueryRepliesWithFinal as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "reassembly-router",
+        "off",
+        <ReassemblyRouter as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "multicast-send-hold",
+        "off",
+        <MulticastSendHold as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "group-tx-coalesce",
+        "off",
+        <GroupTxCoalesce as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "govern-multicast",
+        "off",
+        <GovernMulticast as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "link-admission",
+        "off",
+        <LinkAdmission as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "handshake-regions",
+        "off",
+        <HandshakeRegions as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "ext-body-rules",
+        "off",
+        <ExtBodyRules as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "outbound-key-canon",
+        "off",
+        <OutboundKeyCanon as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tls-material-at-link",
+        "off",
+        <TlsMaterialAtLink as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tls-empty-roots-refused",
+        "on",
+        <TlsEmptyRootsRefused as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "declare-qos-ext",
+        "implied",
+        <DeclareQosExt as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "held-replies-at-deadline",
+        "discard",
+        <HeldRepliesAtDeadline as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "redeclared-key-announce",
+        "again",
+        <RedeclaredKeyAnnounce as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "reply-err-key",
+        "empty",
+        <ReplyErrKey as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "liveliness-interest-keyexprs",
+        "ask",
+        <LivelinessInterestKeyexprs as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "declared-key-announce",
+        "at-declare",
+        <DeclaredKeyAnnounce as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "declared-key-retire",
+        "at-undeclare",
+        <DeclaredKeyRetire as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "retraction-naming",
+        "declared",
+        <RetractionNaming as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "entity-key-declaration",
+        "zenoh-pico",
+        <EntityKeyDeclaration as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "link-refusal",
+        "fin",
+        <LinkRefusal as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "establishment-failure",
+        "fin",
+        <EstablishmentFailure as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "link-activation",
+        "at-open",
+        <LinkActivation as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "lease-expiry",
+        "once-a-lease",
+        <LeaseExpiry as PolicyValue>::DEFAULT as usize,
+    ),
+];
+
+/// The profile `zenoh-pico`: every policy a document may state at `zenoh-pico`'s own value,
+/// so a session opened under it behaves as `zenoh-pico` whatever the build's defaults are.
+const PROFILE_OF_ZENOH_PICO: Profile = Profile {
+    id: "zenoh-pico",
+    statements: PolicySet::declared(&[
+        Statement::new("multicast-loopback", "os-default"),
+        Statement::new("tx-no-progress-deadline", "off"),
+        Statement::new("tx-expiry-keeps-session", "on"),
+        Statement::new("declaration-sync-pacing", "off"),
+        Statement::new("declaration-sync-final-in-burst", "off"),
+        Statement::new("datagram-fragment-pacing", "off"),
+        Statement::new("multicast-link-requires-iface", "on"),
+        Statement::new("reliable-gap-reconnect", "off"),
+        Statement::new("entity-link-restriction", "off"),
+        Statement::new("targeted-query", "off"),
+        Statement::new("targeted-publication", "off"),
+        Statement::new("publisher-admission-retry", "off"),
+        Statement::new("multi-route-atomic-tx", "off"),
+        Statement::new("entity-timestamp-opt-in", "off"),
+        Statement::new("reply-auto-timestamp", "off"),
+        Statement::new("subscriber-overload", "block"),
+        Statement::new("key-set", "open"),
+        Statement::new("sn-resolution", "bits-32"),
+        Statement::new("supervision-after-expiry", "latch"),
+        Statement::new("e2e-supervision-notify", "status-only"),
+        Statement::new("replay-reply-shape", "frame-per-sample"),
+        Statement::new("replay-serve-holds-sends", "off"),
+        Statement::new("replay-live-before-answer", "deliver"),
+        Statement::new("event-ring-full", "overwrite-oldest"),
+        Statement::new("clock-quality-stamping", "always"),
+        Statement::new("routing-face-drive", "task-per-face"),
+        Statement::new("routing-table-sharing", "rwlock"),
+        Statement::new("reassembly-pool-overflow", "reject"),
+        Statement::new("link-tie-order", "zid-number"),
+        Statement::new("crossing-links", "keep-each"),
+        Statement::new("query-unanswerable-final", "none"),
+        Statement::new("zid-derivation", "random"),
+        Statement::new("handshake-stray-message", "fail"),
+        Statement::new("handshake-cookie", "fixed"),
+        Statement::new("key-wire-form", "declared"),
+        Statement::new("held-publish-drop", "every-face"),
+        Statement::new("write-filter-scope", "session"),
+        Statement::new("querier-matching-includes", "off"),
+        Statement::new("aggregate-filter-match", "equals"),
+        Statement::new("multicast-declarations", "off"),
+        Statement::new("local-subscriber", "off"),
+        Statement::new("local-queryable", "off"),
+        Statement::new("advanced-source-retention", "off"),
+        Statement::new("advanced-node-clock", "off"),
+        Statement::new("advanced-time-grammar", "off"),
+        Statement::new("scout-group-socket", "off"),
+        Statement::new("scout-wildcard-ask", "off"),
+        Statement::new("scout-rx-verdicts", "off"),
+        Statement::new("scouting-ext-read-past", "off"),
+        Statement::new("tx-fragment-credit", "off"),
+        Statement::new("tx-held-wait", "off"),
+        Statement::new("dial-in-flight", "off"),
+        Statement::new("dial-address-reader", "off"),
+        Statement::new("handshake-sieve", "off"),
+        Statement::new("interest-future", "off"),
+        Statement::new("interest-answer", "off"),
+        Statement::new("lookup-after-loss", "on"),
+        Statement::new("no-redial", "off"),
+        Statement::new("listen-in-background", "off"),
+        Statement::new("accept-pending-close", "off"),
+        Statement::new("concurrent-reads", "off"),
+        Statement::new("query-replies-with-final", "off"),
+        Statement::new("reassembly-router", "off"),
+        Statement::new("multicast-send-hold", "off"),
+        Statement::new("group-tx-coalesce", "off"),
+        Statement::new("govern-multicast", "off"),
+        Statement::new("link-admission", "off"),
+        Statement::new("handshake-regions", "off"),
+        Statement::new("ext-body-rules", "off"),
+        Statement::new("outbound-key-canon", "off"),
+        Statement::new("tls-material-at-link", "off"),
+        Statement::new("tls-empty-roots-refused", "on"),
+        Statement::new("declare-qos-ext", "implied"),
+        Statement::new("redeclared-key-announce", "again"),
+        Statement::new("reply-err-key", "empty"),
+        Statement::new("liveliness-interest-keyexprs", "ask"),
+        Statement::new("declared-key-announce", "at-declare"),
+        Statement::new("declared-key-retire", "at-undeclare"),
+        Statement::new("link-refusal", "fin"),
+        Statement::new("establishment-failure", "fin"),
+        Statement::new("link-activation", "at-open"),
+    ]),
+};
+
+/// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
+/// among the policy's values.
+const OWN_ZENOH_C: [OwnValue; 85] = [
+    OwnValue::new(
+        "multicast-loopback",
+        "os-default",
+        <MulticastLoopback as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tx-no-progress-deadline",
+        "off",
+        <TxNoProgressDeadline as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tx-expiry-keeps-session",
+        "off",
+        <TxExpiryKeepsSession as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "declaration-sync-pacing",
+        "off",
+        <DeclarationSyncPacing as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "declaration-sync-final-in-burst",
+        "off",
+        <DeclarationSyncFinalInBurst as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "datagram-fragment-pacing",
+        "off",
+        <DatagramFragmentPacing as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "multicast-link-requires-iface",
+        "off",
+        <MulticastLinkRequiresIface as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "reliable-gap-reconnect",
+        "off",
+        <ReliableGapReconnect as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "entity-link-restriction",
+        "off",
+        <EntityLinkRestriction as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "targeted-query",
+        "off",
+        <TargetedQuery as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "targeted-publication",
+        "off",
+        <TargetedPublication as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "publisher-admission-retry",
+        "off",
+        <PublisherAdmissionRetry as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "multi-route-atomic-tx",
+        "off",
+        <MultiRouteAtomicTx as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "entity-timestamp-opt-in",
+        "off",
+        <EntityTimestampOptIn as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "reply-auto-timestamp",
+        "off",
+        <ReplyAutoTimestamp as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "subscriber-overload",
+        "block",
+        <SubscriberOverload as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new("key-set", "open", <KeySet as PolicyValue>::DEFAULT as usize),
+    OwnValue::new(
+        "sn-resolution",
+        "bits-32",
+        <SnResolution as PolicyValue>::DEFAULT.position(),
+    ),
+    OwnValue::new(
+        "supervision-after-expiry",
+        "latch",
+        <SupervisionAfterExpiry as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "e2e-supervision-notify",
+        "status-only",
+        <E2eSupervisionNotify as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "replay-reply-shape",
+        "frame-per-sample",
+        <ReplayReplyShape as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "replay-serve-holds-sends",
+        "off",
+        <ReplayServeHoldsSends as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "replay-live-before-answer",
+        "deliver",
+        <ReplayLiveBeforeAnswer as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "event-ring-full",
+        "overwrite-oldest",
+        <EventRingFull as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "clock-quality-stamping",
+        "always",
+        <ClockQualityStamping as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "routing-face-drive",
+        "task-per-face",
+        <RoutingFaceDrive as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "routing-table-sharing",
+        "rwlock",
+        <RoutingTableSharing as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "reassembly-pool-overflow",
+        "reject",
+        <ReassemblyPoolOverflow as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "link-tie-order",
+        "zid-number",
+        <LinkTieOrder as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "crossing-links",
+        "tie-by-zid",
+        <CrossingLinks as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "query-unanswerable-final",
+        "none",
+        <QueryUnanswerableFinal as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "zid-derivation",
+        "random",
+        <ZidDerivation as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "handshake-stray-message",
+        "fail",
+        <HandshakeStrayMessage as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "handshake-cookie",
+        "stateless",
+        <HandshakeCookie as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "key-wire-form",
+        "declared",
+        <KeyWireForm as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "held-publish-drop",
+        "held-faces",
+        <HeldPublishDrop as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "write-filter-scope",
+        "session",
+        <WriteFilterScope as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "querier-matching-includes",
+        "on",
+        <QuerierMatchingIncludes as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "aggregate-filter-match",
+        "intersects",
+        <AggregateFilterMatch as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "multicast-declarations",
+        "off",
+        <MulticastDeclarations as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "local-subscriber",
+        "on",
+        <LocalSubscriber as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "local-queryable",
+        "on",
+        <LocalQueryable as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "advanced-source-retention",
+        "off",
+        <AdvancedSourceRetention as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "advanced-node-clock",
+        "off",
+        <AdvancedNodeClock as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "advanced-time-grammar",
+        "off",
+        <AdvancedTimeGrammar as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "scout-group-socket",
+        "off",
+        <ScoutGroupSocket as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "scout-wildcard-ask",
+        "on",
+        <ScoutWildcardAsk as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "scout-rx-verdicts",
+        "off",
+        <ScoutRxVerdicts as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "scouting-ext-read-past",
+        "off",
+        <ScoutingExtReadPast as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tx-fragment-credit",
+        "off",
+        <TxFragmentCredit as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tx-held-wait",
+        "off",
+        <TxHeldWait as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "dial-in-flight",
+        "off",
+        <DialInFlight as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "dial-address-reader",
+        "off",
+        <DialAddressReader as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "handshake-sieve",
+        "on",
+        <HandshakeSieve as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "interest-future",
+        "on",
+        <InterestFuture as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "interest-answer",
+        "on",
+        <InterestAnswer as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "lookup-after-loss",
+        "off",
+        <LookupAfterLoss as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "no-redial",
+        "off",
+        <NoRedial as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "listen-in-background",
+        "on",
+        <ListenInBackground as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "accept-pending-close",
+        "on",
+        <AcceptPendingClose as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "concurrent-reads",
+        "on",
+        <ConcurrentReads as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "query-replies-with-final",
+        "off",
+        <QueryRepliesWithFinal as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "reassembly-router",
+        "off",
+        <ReassemblyRouter as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "multicast-send-hold",
+        "off",
+        <MulticastSendHold as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "group-tx-coalesce",
+        "off",
+        <GroupTxCoalesce as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "govern-multicast",
+        "off",
+        <GovernMulticast as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "link-admission",
+        "on",
+        <LinkAdmission as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "handshake-regions",
+        "off",
+        <HandshakeRegions as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "ext-body-rules",
+        "off",
+        <ExtBodyRules as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "outbound-key-canon",
+        "off",
+        <OutboundKeyCanon as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tls-material-at-link",
+        "on",
+        <TlsMaterialAtLink as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tls-empty-roots-refused",
+        "off",
+        <TlsEmptyRootsRefused as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "declare-qos-ext",
+        "stamped",
+        <DeclareQosExt as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "held-replies-at-deadline",
+        "deliver",
+        <HeldRepliesAtDeadline as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "redeclared-key-announce",
+        "once",
+        <RedeclaredKeyAnnounce as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "reply-err-key",
+        "query-key",
+        <ReplyErrKey as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "liveliness-interest-keyexprs",
+        "ask",
+        <LivelinessInterestKeyexprs as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "declared-key-announce",
+        "at-declare",
+        <DeclaredKeyAnnounce as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "declared-key-retire",
+        "at-undeclare",
+        <DeclaredKeyRetire as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "retraction-naming",
+        "none",
+        <RetractionNaming as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "entity-key-declaration",
+        "zenoh",
+        <EntityKeyDeclaration as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "link-refusal",
+        "close-with-reason",
+        <LinkRefusal as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "establishment-failure",
+        "close-with-reason",
+        <EstablishmentFailure as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "link-activation",
+        "at-open",
+        <LinkActivation as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "lease-expiry",
+        "after-last-receipt",
+        <LeaseExpiry as PolicyValue>::DEFAULT as usize,
+    ),
+];
+
+/// The profile `zenoh-c`: every policy a document may state at `zenoh-c`'s own value, so a
+/// session opened under it behaves as `zenoh-c` whatever the build's defaults are.
+const PROFILE_OF_ZENOH_C: Profile = Profile {
+    id: "zenoh-c",
+    statements: PolicySet::declared(&[
+        Statement::new("multicast-loopback", "os-default"),
+        Statement::new("tx-no-progress-deadline", "off"),
+        Statement::new("tx-expiry-keeps-session", "off"),
+        Statement::new("declaration-sync-pacing", "off"),
+        Statement::new("declaration-sync-final-in-burst", "off"),
+        Statement::new("datagram-fragment-pacing", "off"),
+        Statement::new("multicast-link-requires-iface", "off"),
+        Statement::new("reliable-gap-reconnect", "off"),
+        Statement::new("entity-link-restriction", "off"),
+        Statement::new("targeted-query", "off"),
+        Statement::new("targeted-publication", "off"),
+        Statement::new("publisher-admission-retry", "off"),
+        Statement::new("multi-route-atomic-tx", "off"),
+        Statement::new("entity-timestamp-opt-in", "off"),
+        Statement::new("reply-auto-timestamp", "off"),
+        Statement::new("subscriber-overload", "block"),
+        Statement::new("key-set", "open"),
+        Statement::new("sn-resolution", "bits-32"),
+        Statement::new("supervision-after-expiry", "latch"),
+        Statement::new("e2e-supervision-notify", "status-only"),
+        Statement::new("replay-reply-shape", "frame-per-sample"),
+        Statement::new("replay-serve-holds-sends", "off"),
+        Statement::new("replay-live-before-answer", "deliver"),
+        Statement::new("event-ring-full", "overwrite-oldest"),
+        Statement::new("clock-quality-stamping", "always"),
+        Statement::new("routing-face-drive", "task-per-face"),
+        Statement::new("routing-table-sharing", "rwlock"),
+        Statement::new("reassembly-pool-overflow", "reject"),
+        Statement::new("link-tie-order", "zid-number"),
+        Statement::new("crossing-links", "tie-by-zid"),
+        Statement::new("query-unanswerable-final", "none"),
+        Statement::new("zid-derivation", "random"),
+        Statement::new("handshake-stray-message", "fail"),
+        Statement::new("handshake-cookie", "stateless"),
+        Statement::new("key-wire-form", "declared"),
+        Statement::new("held-publish-drop", "held-faces"),
+        Statement::new("write-filter-scope", "session"),
+        Statement::new("querier-matching-includes", "on"),
+        Statement::new("aggregate-filter-match", "intersects"),
+        Statement::new("multicast-declarations", "off"),
+        Statement::new("local-subscriber", "on"),
+        Statement::new("local-queryable", "on"),
+        Statement::new("advanced-source-retention", "off"),
+        Statement::new("advanced-node-clock", "off"),
+        Statement::new("advanced-time-grammar", "off"),
+        Statement::new("scout-group-socket", "off"),
+        Statement::new("scout-wildcard-ask", "on"),
+        Statement::new("scout-rx-verdicts", "off"),
+        Statement::new("scouting-ext-read-past", "off"),
+        Statement::new("tx-fragment-credit", "off"),
+        Statement::new("tx-held-wait", "off"),
+        Statement::new("dial-in-flight", "off"),
+        Statement::new("dial-address-reader", "off"),
+        Statement::new("handshake-sieve", "on"),
+        Statement::new("interest-future", "on"),
+        Statement::new("interest-answer", "on"),
+        Statement::new("lookup-after-loss", "off"),
+        Statement::new("no-redial", "off"),
+        Statement::new("listen-in-background", "on"),
+        Statement::new("accept-pending-close", "on"),
+        Statement::new("concurrent-reads", "on"),
+        Statement::new("query-replies-with-final", "off"),
+        Statement::new("reassembly-router", "off"),
+        Statement::new("multicast-send-hold", "off"),
+        Statement::new("group-tx-coalesce", "off"),
+        Statement::new("govern-multicast", "off"),
+        Statement::new("link-admission", "on"),
+        Statement::new("handshake-regions", "off"),
+        Statement::new("ext-body-rules", "off"),
+        Statement::new("outbound-key-canon", "off"),
+        Statement::new("tls-material-at-link", "on"),
+        Statement::new("tls-empty-roots-refused", "off"),
+        Statement::new("declare-qos-ext", "stamped"),
+        Statement::new("redeclared-key-announce", "once"),
+        Statement::new("reply-err-key", "query-key"),
+        Statement::new("liveliness-interest-keyexprs", "ask"),
+        Statement::new("declared-key-announce", "at-declare"),
+        Statement::new("declared-key-retire", "at-undeclare"),
+        Statement::new("link-refusal", "close-with-reason"),
+        Statement::new("establishment-failure", "close-with-reason"),
+        Statement::new("link-activation", "at-open"),
+    ]),
+};
+
+/// The value `zenoh`'s own build gives each policy, and the place of this build's default
+/// among the policy's values.
+const OWN_ZENOH: [OwnValue; 85] = [
+    OwnValue::new(
+        "multicast-loopback",
+        "os-default",
+        <MulticastLoopback as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tx-no-progress-deadline",
+        "off",
+        <TxNoProgressDeadline as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tx-expiry-keeps-session",
+        "off",
+        <TxExpiryKeepsSession as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "declaration-sync-pacing",
+        "off",
+        <DeclarationSyncPacing as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "declaration-sync-final-in-burst",
+        "off",
+        <DeclarationSyncFinalInBurst as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "datagram-fragment-pacing",
+        "off",
+        <DatagramFragmentPacing as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "multicast-link-requires-iface",
+        "off",
+        <MulticastLinkRequiresIface as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "reliable-gap-reconnect",
+        "off",
+        <ReliableGapReconnect as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "entity-link-restriction",
+        "off",
+        <EntityLinkRestriction as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "targeted-query",
+        "off",
+        <TargetedQuery as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "targeted-publication",
+        "off",
+        <TargetedPublication as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "publisher-admission-retry",
+        "off",
+        <PublisherAdmissionRetry as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "multi-route-atomic-tx",
+        "off",
+        <MultiRouteAtomicTx as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "entity-timestamp-opt-in",
+        "off",
+        <EntityTimestampOptIn as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "reply-auto-timestamp",
+        "off",
+        <ReplyAutoTimestamp as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "subscriber-overload",
+        "block",
+        <SubscriberOverload as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new("key-set", "open", <KeySet as PolicyValue>::DEFAULT as usize),
+    OwnValue::new(
+        "sn-resolution",
+        "bits-32",
+        <SnResolution as PolicyValue>::DEFAULT.position(),
+    ),
+    OwnValue::new(
+        "supervision-after-expiry",
+        "latch",
+        <SupervisionAfterExpiry as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "e2e-supervision-notify",
+        "status-only",
+        <E2eSupervisionNotify as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "replay-reply-shape",
+        "frame-per-sample",
+        <ReplayReplyShape as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "replay-serve-holds-sends",
+        "off",
+        <ReplayServeHoldsSends as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "replay-live-before-answer",
+        "deliver",
+        <ReplayLiveBeforeAnswer as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "event-ring-full",
+        "overwrite-oldest",
+        <EventRingFull as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "clock-quality-stamping",
+        "always",
+        <ClockQualityStamping as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "routing-face-drive",
+        "task-per-face",
+        <RoutingFaceDrive as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "routing-table-sharing",
+        "rwlock",
+        <RoutingTableSharing as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "reassembly-pool-overflow",
+        "reject",
+        <ReassemblyPoolOverflow as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "link-tie-order",
+        "zid-number",
+        <LinkTieOrder as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "crossing-links",
+        "tie-by-zid",
+        <CrossingLinks as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "query-unanswerable-final",
+        "none",
+        <QueryUnanswerableFinal as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "zid-derivation",
+        "random",
+        <ZidDerivation as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "handshake-stray-message",
+        "fail",
+        <HandshakeStrayMessage as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "handshake-cookie",
+        "stateless",
+        <HandshakeCookie as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "key-wire-form",
+        "declared",
+        <KeyWireForm as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "held-publish-drop",
+        "held-faces",
+        <HeldPublishDrop as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "write-filter-scope",
+        "session",
+        <WriteFilterScope as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "querier-matching-includes",
+        "on",
+        <QuerierMatchingIncludes as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "aggregate-filter-match",
+        "intersects",
+        <AggregateFilterMatch as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "multicast-declarations",
+        "off",
+        <MulticastDeclarations as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "local-subscriber",
+        "on",
+        <LocalSubscriber as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "local-queryable",
+        "on",
+        <LocalQueryable as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "advanced-source-retention",
+        "off",
+        <AdvancedSourceRetention as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "advanced-node-clock",
+        "off",
+        <AdvancedNodeClock as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "advanced-time-grammar",
+        "off",
+        <AdvancedTimeGrammar as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "scout-group-socket",
+        "off",
+        <ScoutGroupSocket as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "scout-wildcard-ask",
+        "on",
+        <ScoutWildcardAsk as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "scout-rx-verdicts",
+        "off",
+        <ScoutRxVerdicts as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "scouting-ext-read-past",
+        "off",
+        <ScoutingExtReadPast as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tx-fragment-credit",
+        "off",
+        <TxFragmentCredit as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tx-held-wait",
+        "off",
+        <TxHeldWait as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "dial-in-flight",
+        "off",
+        <DialInFlight as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "dial-address-reader",
+        "off",
+        <DialAddressReader as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "handshake-sieve",
+        "on",
+        <HandshakeSieve as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "interest-future",
+        "on",
+        <InterestFuture as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "interest-answer",
+        "on",
+        <InterestAnswer as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "lookup-after-loss",
+        "off",
+        <LookupAfterLoss as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "no-redial",
+        "off",
+        <NoRedial as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "listen-in-background",
+        "on",
+        <ListenInBackground as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "accept-pending-close",
+        "on",
+        <AcceptPendingClose as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "concurrent-reads",
+        "on",
+        <ConcurrentReads as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "query-replies-with-final",
+        "off",
+        <QueryRepliesWithFinal as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "reassembly-router",
+        "off",
+        <ReassemblyRouter as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "multicast-send-hold",
+        "off",
+        <MulticastSendHold as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "group-tx-coalesce",
+        "on",
+        <GroupTxCoalesce as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "govern-multicast",
+        "off",
+        <GovernMulticast as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "link-admission",
+        "on",
+        <LinkAdmission as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "handshake-regions",
+        "off",
+        <HandshakeRegions as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "ext-body-rules",
+        "off",
+        <ExtBodyRules as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "outbound-key-canon",
+        "off",
+        <OutboundKeyCanon as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tls-material-at-link",
+        "on",
+        <TlsMaterialAtLink as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tls-empty-roots-refused",
+        "off",
+        <TlsEmptyRootsRefused as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "declare-qos-ext",
+        "stamped",
+        <DeclareQosExt as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "held-replies-at-deadline",
+        "deliver",
+        <HeldRepliesAtDeadline as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "redeclared-key-announce",
+        "once",
+        <RedeclaredKeyAnnounce as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "reply-err-key",
+        "query-key",
+        <ReplyErrKey as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "liveliness-interest-keyexprs",
+        "ask",
+        <LivelinessInterestKeyexprs as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "declared-key-announce",
+        "at-declare",
+        <DeclaredKeyAnnounce as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "declared-key-retire",
+        "at-undeclare",
+        <DeclaredKeyRetire as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "retraction-naming",
+        "none",
+        <RetractionNaming as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "entity-key-declaration",
+        "zenoh",
+        <EntityKeyDeclaration as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "link-refusal",
+        "close-with-reason",
+        <LinkRefusal as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "establishment-failure",
+        "close-with-reason",
+        <EstablishmentFailure as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "link-activation",
+        "at-open",
+        <LinkActivation as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "lease-expiry",
+        "after-last-receipt",
+        <LeaseExpiry as PolicyValue>::DEFAULT as usize,
+    ),
+];
+
+/// The profile `zenoh`: every policy a document may state at `zenoh`'s own value, so a
+/// session opened under it behaves as `zenoh` whatever the build's defaults are.
+const PROFILE_OF_ZENOH: Profile = Profile {
+    id: "zenoh",
+    statements: PolicySet::declared(&[
+        Statement::new("multicast-loopback", "os-default"),
+        Statement::new("tx-no-progress-deadline", "off"),
+        Statement::new("tx-expiry-keeps-session", "off"),
+        Statement::new("declaration-sync-pacing", "off"),
+        Statement::new("declaration-sync-final-in-burst", "off"),
+        Statement::new("datagram-fragment-pacing", "off"),
+        Statement::new("multicast-link-requires-iface", "off"),
+        Statement::new("reliable-gap-reconnect", "off"),
+        Statement::new("entity-link-restriction", "off"),
+        Statement::new("targeted-query", "off"),
+        Statement::new("targeted-publication", "off"),
+        Statement::new("publisher-admission-retry", "off"),
+        Statement::new("multi-route-atomic-tx", "off"),
+        Statement::new("entity-timestamp-opt-in", "off"),
+        Statement::new("reply-auto-timestamp", "off"),
+        Statement::new("subscriber-overload", "block"),
+        Statement::new("key-set", "open"),
+        Statement::new("sn-resolution", "bits-32"),
+        Statement::new("supervision-after-expiry", "latch"),
+        Statement::new("e2e-supervision-notify", "status-only"),
+        Statement::new("replay-reply-shape", "frame-per-sample"),
+        Statement::new("replay-serve-holds-sends", "off"),
+        Statement::new("replay-live-before-answer", "deliver"),
+        Statement::new("event-ring-full", "overwrite-oldest"),
+        Statement::new("clock-quality-stamping", "always"),
+        Statement::new("routing-face-drive", "task-per-face"),
+        Statement::new("routing-table-sharing", "rwlock"),
+        Statement::new("reassembly-pool-overflow", "reject"),
+        Statement::new("link-tie-order", "zid-number"),
+        Statement::new("crossing-links", "tie-by-zid"),
+        Statement::new("query-unanswerable-final", "none"),
+        Statement::new("zid-derivation", "random"),
+        Statement::new("handshake-stray-message", "fail"),
+        Statement::new("handshake-cookie", "stateless"),
+        Statement::new("key-wire-form", "declared"),
+        Statement::new("held-publish-drop", "held-faces"),
+        Statement::new("write-filter-scope", "session"),
+        Statement::new("querier-matching-includes", "on"),
+        Statement::new("aggregate-filter-match", "intersects"),
+        Statement::new("multicast-declarations", "off"),
+        Statement::new("local-subscriber", "on"),
+        Statement::new("local-queryable", "on"),
+        Statement::new("advanced-source-retention", "off"),
+        Statement::new("advanced-node-clock", "off"),
+        Statement::new("advanced-time-grammar", "off"),
+        Statement::new("scout-group-socket", "off"),
+        Statement::new("scout-wildcard-ask", "on"),
+        Statement::new("scout-rx-verdicts", "off"),
+        Statement::new("scouting-ext-read-past", "off"),
+        Statement::new("tx-fragment-credit", "off"),
+        Statement::new("tx-held-wait", "off"),
+        Statement::new("dial-in-flight", "off"),
+        Statement::new("dial-address-reader", "off"),
+        Statement::new("handshake-sieve", "on"),
+        Statement::new("interest-future", "on"),
+        Statement::new("interest-answer", "on"),
+        Statement::new("lookup-after-loss", "off"),
+        Statement::new("no-redial", "off"),
+        Statement::new("listen-in-background", "on"),
+        Statement::new("accept-pending-close", "on"),
+        Statement::new("concurrent-reads", "on"),
+        Statement::new("query-replies-with-final", "off"),
+        Statement::new("reassembly-router", "off"),
+        Statement::new("multicast-send-hold", "off"),
+        Statement::new("group-tx-coalesce", "on"),
+        Statement::new("govern-multicast", "off"),
+        Statement::new("link-admission", "on"),
+        Statement::new("handshake-regions", "off"),
+        Statement::new("ext-body-rules", "off"),
+        Statement::new("outbound-key-canon", "off"),
+        Statement::new("tls-material-at-link", "on"),
+        Statement::new("tls-empty-roots-refused", "off"),
+        Statement::new("declare-qos-ext", "stamped"),
+        Statement::new("redeclared-key-announce", "once"),
+        Statement::new("reply-err-key", "query-key"),
+        Statement::new("liveliness-interest-keyexprs", "ask"),
+        Statement::new("declared-key-announce", "at-declare"),
+        Statement::new("declared-key-retire", "at-undeclare"),
+        Statement::new("link-refusal", "close-with-reason"),
+        Statement::new("establishment-failure", "close-with-reason"),
+        Statement::new("link-activation", "at-open"),
+    ]),
+};
+
+/// The profile of each original, and why the build leaves it out where it does: the first
+/// policy whose value in that original's own build this build cannot give a session.
+pub const ORIGINAL_PROFILES: [OriginalProfile; 3] = [
+    OriginalProfile {
+        original: Original::ZenohPico,
+        profile: PROFILE_OF_ZENOH_PICO,
+        departure: departure(&OWN_ZENOH_PICO),
+    },
+    OriginalProfile {
+        original: Original::ZenohC,
+        profile: PROFILE_OF_ZENOH_C,
+        departure: departure(&OWN_ZENOH_C),
+    },
+    OriginalProfile {
+        original: Original::Zenoh,
+        profile: PROFILE_OF_ZENOH,
+        departure: departure(&OWN_ZENOH),
+    },
+];
+
+/// How many profiles the build holds: those the declaration states, the profile of each
+/// original the build holds, and those the build declares.
+pub const PROFILE_COUNT: usize =
+    DECLARED_PROFILES.len() + held_count(&ORIGINAL_PROFILES) + BUILD_PROFILES.len();
+
+/// Every profile the build holds, which a document names by its id (`zext/profile`):
+/// those the declaration states, the profile of each original the build holds
+/// ([`ORIGINAL_PROFILES`]), and those the build declares (`crate::profile_table`).
+pub static PROFILES: [Profile; PROFILE_COUNT] =
+    joined(&DECLARED_PROFILES, &ORIGINAL_PROFILES, &BUILD_PROFILES);

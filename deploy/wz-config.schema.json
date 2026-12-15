@@ -13,11 +13,14 @@
           "const": 1
         },
         "profile": {
-          "description": "The profile the document starts from: a named set of policy values the build declares, which the document's own policies override.",
+          "description": "The profile the document starts from: a named set of policy values the build declares, which the document's own policies override. The profile of an original, named by its id, opens a session that behaves as that original where the build holds it.",
           "enum": [
             "standard",
             "fixed-keys",
-            "extended"
+            "extended",
+            "zenoh-pico",
+            "zenoh-c",
+            "zenoh"
           ]
         },
         "policies": {

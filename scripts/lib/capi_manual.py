@@ -100,7 +100,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from wz_config import read_decl_toml  # noqa: E402
 import abi_register  # noqa: E402  (the register's reader, and what a revision says to a reader)
-import capi_abi_baseline_gate  # noqa: E402  (the header rule of a feature guard, one rule for both)
+import capi_abi_baseline_gate  # noqa: E402  (the header rules of a guard and an error name, one each)
 import capi_headers  # noqa: E402  (a header as a package ships it, each note's revision written in)
 import shipped_names  # noqa: E402  (the words of the core's design no shipped text says)
 
@@ -597,6 +597,48 @@ def guard_rule_findings(headers: list[Header]) -> list[str]:
     return capi_abi_baseline_gate.guard_findings(decls, code)
 
 
+# An integer constant as a header's text defines it, read with no compiler: an object-like macro that
+# has a value, or an enumerator (its name first in the body of an enum or after a comma there).
+OBJECT_MACRO = re.compile(r"^[ \t]*#[ \t]*define[ \t]+([A-Za-z_]\w*)(?![\w(])[ \t]*\S", re.M)
+ENUM_BODY = re.compile(r"\benum\b[^{;]*\{([^}]*)\}")
+ENUMERATOR = re.compile(r"(?:^|,)\s*([A-Za-z_]\w*)\s*(?==|,|$)")
+# The error names zext's headers alone define (capi_abi_baseline_gate.ERROR_NAME_RE holds them too).
+OWN_ERROR_PREFIX = "ZEXT_ERR_"
+
+
+def defined_constants(texts: list[str]) -> set[str]:
+    """The names the C headers of 'texts' define as an integer constant (OBJECT_MACRO, ENUMERATOR)."""
+    names: set[str] = set()
+    for text in texts:
+        code = strip_c_comments(text)
+        names.update(OBJECT_MACRO.findall(code))
+        for body in ENUM_BODY.findall(code):
+            names.update(ENUMERATOR.findall(body))
+    return names
+
+
+def error_rule_findings(root: Path, headers: list[Header]) -> list[str]:
+    """The ABI baseline's rule that an error a comment of the shipped headers names is an integer
+    constant a shipped header defines (`capi_abi_baseline_gate.error_findings`), asked of the
+    headers' text and zenoh-pico's with no compiler: the baseline asks it only where a lane runs the
+    pinned compiler, so a door's text that names a code no program can compare with by that name
+    reached a package before the core refused it. Where zenoh-pico's headers are absent (the
+    reference is judged without them) only zext's own names (ZEXT_ERR_*) are asked, which no header
+    but zext's defines; the rest stay the baseline's."""
+    try:
+        pico = [p.read_text(encoding="utf-8", errors="replace") for p in pico_headers(root)]
+    except Refusal:
+        pico = None
+    defined = defined_constants([h.text for h in headers] + (pico or []))
+
+    def undefined(names: set[str]) -> set[str]:
+        asked = names if pico is not None else {n for n in names if n.startswith(OWN_ERROR_PREFIX)}
+        return asked - defined
+
+    notes = {str(h.path): capi_abi_baseline_gate.split_comments(h.text.split("\n"))[1] for h in headers}
+    return capi_abi_baseline_gate.error_findings(notes, undefined)
+
+
 # The document the rules' ids are the headings of ('### E2. ...'): an id a comment names bare, with
 # no 'rule' before it ('the L2 forms'), is read against them (`shipped_names.design_words`).
 CONVENTIONS = Path("docs/design/zext-conventions.md")
@@ -892,14 +934,19 @@ def load_sections(root: Path, directory: Path, extras: list[Path]) -> tuple[dict
     return title, ordered, findings
 
 
-def pico_names(root: Path) -> set[str]:
+def pico_headers(root: Path) -> list[Path]:
+    """zenoh-pico's headers, the config template among them; none is a Refusal."""
     include = root / PICO_INCLUDE
     files = sorted(list(include.rglob("*.h")) + list(include.rglob("*.h.in"))) if include.is_dir() else []
     if not files:
         raise Refusal(f"{PICO_INCLUDE.as_posix()} holds no header: zenoh-pico's names cannot be read "
                       "(git submodule update --init vendor/zenoh-pico)")
+    return files
+
+
+def pico_names(root: Path) -> set[str]:
     names: set[str] = set()
-    for path in files:
+    for path in pico_headers(root):
         names.update(re.findall(r"[A-Za-z_][A-Za-z0-9_]*",
                                 strip_c_comments(path.read_text(encoding="utf-8", errors="replace"))))
     return names
@@ -1934,6 +1981,7 @@ def export_document(root: Path) -> tuple[dict, list[str]]:
     findings += vocabulary_findings(headers, config, INCLUDE.as_posix(), rule_ids(root))
     findings += implementation_vocabulary_findings(root, headers, INCLUDE.as_posix())
     findings += guard_rule_findings(headers)
+    findings += error_rule_findings(root, headers)
     revisions = [] if register is None else [
         dict(row, summary=abi_register.shown_summary(register, row["revision"])) for row in register["revisions"]]
     last = revisions[-1] if revisions else {}
@@ -2501,6 +2549,43 @@ def selftest() -> int:
                not has(found, "zext_thing_open") and not has(found, "ZEXT_HAS_THING_KIND"), found)
         expect("CONTROL: a guard that holds a function alone is no finding", guards(FIXTURE_A) == [],
                guards(FIXTURE_A))
+        expect("a header's integer constants are its valued object-like macros and its enumerators",
+               defined_constants(["#define A_ONE (-1) /* x */\n#define A_EMPTY\n#define A_FN(x) (x)\n"
+                                  "/* #define A_SAID 2 */\ntypedef enum { _A_TWO = -2, A_THREE,\n"
+                                  "  A_FOUR = (A_THREE - 1) } a_t;\n"])
+               == {"A_ONE", "_A_TWO", "A_THREE", "A_FOUR"})
+
+        def errors(text: str) -> list[str]:
+            units, _ = parse_header(text, "zext/a.h", "ref-a")
+            return error_rule_findings(root, [Header("zext/a.h", a_path, "ref-a", units, text)])
+
+        pico_codes = root / PICO_INCLUDE / "zenoh-pico" / "utils" / "result.h"
+        put(pico_codes, "typedef enum { _Z_ERR_GENERIC = -128, Z_EINVAL = -75 } _z_res_t;\n")
+        try:
+            said = FIXTURE_A.replace("/* How a thing is driven. */",
+                                     "/* How a thing is driven: Z_EINVAL for an unknown one,\n"
+                                     " * ZEXT_ERR_FAR when it is too far, _Z_ERR_GENERIC otherwise. */")
+            expect("CONTROL: an error a comment names that zext's or zenoh-pico's headers define is no "
+                   "finding", errors(said) == [], errors(said))
+            line = said.split("\n").index(" * ZEXT_ERR_FAR when it is too far, _Z_ERR_GENERIC otherwise. */") + 1
+            found = errors(said.replace("ZEXT_ERR_FAR when", "ZEXT_ERR_NEAR when"))
+            expect("RED: an error a comment names that no shipped header defines is a finding at its line",
+                   has(found, f"error name: a.h:{line}:", "names ZEXT_ERR_NEAR"), found)
+            found = errors(said.replace("_Z_ERR_GENERIC otherwise", "Z_ERR_GENERIC otherwise"))
+            expect("RED: zenoh-pico's reserved name without its underscore is none it defines",
+                   has(found, "names Z_ERR_GENERIC") and not has(found, "_Z_ERR_GENERIC"), found)
+            pico_include, pico_aside = root / PICO_INCLUDE, root / "pico-aside"
+            pico_include.rename(pico_aside)
+            try:
+                found = errors(said.replace("_Z_ERR_GENERIC otherwise", "Z_ERR_GENERIC otherwise")
+                               .replace("ZEXT_ERR_FAR when", "ZEXT_ERR_NEAR when"))
+                expect("without zenoh-pico's headers only zext's own error names are asked",
+                       has(found, "names ZEXT_ERR_NEAR") and not has(found, "Z_EINVAL")
+                       and not has(found, "names Z_ERR_GENERIC"), found)
+            finally:
+                pico_aside.rename(pico_include)
+        finally:
+            pico_codes.unlink()
         index = book / "en" / "index.md"
         for bad, needle in (("Call " + BT + "zext_nothing" + BT + ".", "names zext_nothing"),
                             ("Call " + BT + "zext_none_*" + BT + ".", "a prefix of nothing"),

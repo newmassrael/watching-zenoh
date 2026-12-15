@@ -1,0 +1,25 @@
+# Profiles a build of this crate declares in its own tests (src/profile_table.rs): a build that
+# names this file in WZ_SESSION_PROFILES_FILE holds each row as a profile beside the core's, which
+# the test of the rows opens a session under. The names are made up for the test.
+
+[[profile]]
+id = "quiet-lantern"
+help = '''
+Keeps the session through a transmit expiry, looks a key up again after a loss, and paces its
+declarations in short bursts.
+'''
+
+[profile.policies]
+tx-expiry-keeps-session = "on"
+lookup-after-loss = "on"
+
+[profile.limits]
+DECLARATION_SYNC_BURST_MESSAGES = 3
+DECLARATION_SYNC_INTERVAL_MS = 25
+
+[[profile]]
+id = "open-meadow"
+help = "Answers an error to a query with an empty key."
+
+[profile.policies]
+reply-err-key = "empty" # the one policy it changes

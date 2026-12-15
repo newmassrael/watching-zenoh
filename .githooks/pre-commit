@@ -703,9 +703,10 @@ fi
 # ─── Check 16: a shipped header the reference export or a package refuses (2026-12-15) ─
 # grades: index-content
 #
-# A public type of a shipped header with no comment, and a type or a constant
-# under a capability's guard (the ABI baseline's rule, which the baseline asks
-# only of the arms and targets a lane compiles), fail the reference export a
+# A public type of a shipped header with no comment, a type or a constant
+# under a capability's guard and an error a comment names that no shipped
+# header defines (the ABI baseline's rules, which the baseline asks only where
+# a lane runs its compiler), fail the reference export a
 # package makes of the headers (scripts/lib/capi_manual.py --check), and a word
 # of the core's design or a core name in one refuses every package
 # (scripts/lib/pico_windows_package.py --check); both were asked by Layer C0
@@ -730,7 +731,17 @@ if [[ -n "$staged_shipped" ]]; then
             shipped_failed=1
         fi
     }
-    _shipped_judged -- scripts/lib/capi_manual.py --check
+    # zenoh-pico's headers define the codes the extension headers' comments name
+    # beside their own, so the reference is judged with them; off the staged
+    # gitlink it is judged without them, those names then Layer C0's alone.
+    manual_rc=0
+    python3 -I -B scripts/lib/tree_run.py "$shipped_tree" --with vendor/zenoh-pico \
+        -- scripts/lib/capi_manual.py --check || manual_rc=$?
+    if (( manual_rc == 3 )); then
+        _shipped_judged -- scripts/lib/capi_manual.py --check
+    elif (( manual_rc )); then
+        shipped_failed=1
+    fi
     _shipped_judged --with vendor/zenoh-pico -- scripts/lib/pico_windows_package.py --check
     if (( shipped_failed )); then
         echo "  Write what each finding above asks of the shipped header, and stage it." >&2

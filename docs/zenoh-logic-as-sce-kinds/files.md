@@ -1468,6 +1468,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/pool_gauge.rs` | S3 | |
 | `crates/wz-session-core/src/process_limits.rs` | S10 | |
 | `crates/wz-session-core/src/process_limits/snapshot.rs` | S10 | |
+| `crates/wz-session-core/src/profile_rows.rs` | S10 | |
+| `crates/wz-session-core/src/profile_table.rs` | S10 | |
 | `crates/wz-session-core/src/publication_cache_store.rs` | S6 | |
 | `crates/wz-session-core/src/publish_options.rs` | S2 | |
 | `crates/wz-session-core/src/pubsub.rs` | S2 | |
