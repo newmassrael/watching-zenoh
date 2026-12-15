@@ -1621,8 +1621,45 @@ pub fn zenoh_c_checkout(cx: &Context) -> Result<ZenohCCheckout, String> {
 /// `scan_zenoh_c`: the anchored citations of zenoh-c, counted and, when `dir` is the checkout at
 /// the pin, a finding for each whose file the checkout lacks or whose needle that file lacks.
 pub fn scan_zenoh_c(files: &[Cited], dir: Option<CheckoutDir<'_>>) -> (usize, Vec<Finding>) {
-    let _ = (files, dir);
-    (0, Vec::new())
+    let source = CheckoutSource {
+        dir,
+        root: ZENOH_C_ROOT,
+        cache: Mutex::new(HashMap::new()),
+    };
+    let per_file = par_map(files, |file| {
+        let anchors = ZENOH_C_ANCHOR_CITE.finditer(&file.text);
+        let mut findings = Vec::new();
+        if dir.is_some() {
+            for m in &anchors {
+                match source.get(m.g(1)) {
+                    None => findings.push(Finding::new(
+                        &file.rel,
+                        format!(
+                            "anchor cites `{}`, which the zenoh-c checkout does not have",
+                            m.g(1)
+                        ),
+                    )),
+                    Some(body) if !body.contains(m.g(2)) => findings.push(Finding::new(
+                        &file.rel,
+                        format!(
+                            "anchor `{}` does not occur in `{}` at the pinned zenoh-c",
+                            m.g(2),
+                            m.g(1)
+                        ),
+                    )),
+                    Some(_) => {}
+                }
+            }
+        }
+        (anchors.len(), findings)
+    });
+    let mut anchored = 0;
+    let mut findings = Vec::new();
+    for (n, f) in per_file {
+        anchored += n;
+        findings.extend(f);
+    }
+    (anchored, findings)
 }
 
 /// `zenoh_c_verdict`: the refusals of the zenoh-c axis. A tree that pins zenoh-c and cites none of
@@ -1634,8 +1671,26 @@ pub fn zenoh_c_verdict(
     checkout: &ZenohCCheckout,
     resolve: bool,
 ) -> Vec<String> {
-    let _ = (anchored, findings, checkout, resolve);
-    Vec::new()
+    let mut refusals = Vec::new();
+    if checkout.pinned && anchored == 0 {
+        refusals.push(format!(
+            "this tree pins zenoh-c ({ZENOH_C_PIN}) and the zenoh-c axis found ZERO anchored \
+             citations of it -- the pattern stopped matching, which a green run would hide"
+        ));
+    }
+    if resolve && anchored > 0 && checkout.dir.is_none() {
+        refusals.push(format!(
+            "--resolve asks each of the {anchored} zenoh-c anchor(s) to resolve, and there is no \
+             checkout to resolve them against: {}",
+            checkout.why
+        ));
+    }
+    refusals.extend(
+        findings
+            .iter()
+            .map(|f| format!("{}: {}", f.where_, f.detail)),
+    );
+    refusals
 }
 
 /// `scan_basenames`: the basename line citations whose file name is not in `names`.
