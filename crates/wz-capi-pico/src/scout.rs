@@ -437,7 +437,8 @@ pub unsafe extern "C" fn z_whatami_to_view_string(
     if str_out.is_null() {
         return crate::result::Z_EINVAL;
     }
-    let idx = whatami as usize;
+    // zenoh-pico's index is the value's low byte (`api.c` @ `uint8_t idx = (uint8_t)whatami;`).
+    let idx = usize::from(whatami as u8);
     let (text, res) = match WHATAMI_STRINGS.get(idx) {
         Some(text) if idx != 0 => (*text, crate::result::Z_OK),
         _ => (WHATAMI_STRINGS[0], crate::result::Z_EINVAL),
