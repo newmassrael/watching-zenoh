@@ -532,6 +532,9 @@ where
     #[cfg(feature = "fragment-pacing")]
     const DATAGRAMS_HOLD: bool = A::DATAGRAMS_HOLD && B::DATAGRAMS_HOLD;
 
+    #[cfg(feature = "fragment-pacing")]
+    const GROUPS_HOLD: bool = A::GROUPS_HOLD && B::GROUPS_HOLD;
+
     // A plan is laid out before a stack is chosen, so either stack that opens a stream does.
     const STREAMS: bool = A::STREAMS || B::STREAMS;
 

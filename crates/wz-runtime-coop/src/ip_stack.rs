@@ -973,6 +973,9 @@ where
     #[cfg(feature = "fragment-pacing")]
     const DATAGRAMS_HOLD: bool = !U::CARRIED || U::HOLDS;
 
+    #[cfg(feature = "fragment-pacing")]
+    const GROUPS_HOLD: bool = G::HOLDS;
+
     // A stream is opened by the plain dial or the secure one; a stack that names neither
     // (`NoDial`) opens datagram links alone.
     const STREAMS: bool = D::CARRIED || L::CARRIED;

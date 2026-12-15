@@ -27,7 +27,8 @@ fn under(pacing: DatagramFragmentPacing) -> SessionPolicy {
 /// The open admits the policy on where the build sends from bytes and the stack's datagram
 /// sockets hold a sender that waits in place, and refuses it by name where they do not: a build
 /// that sends only from lent slots (`PacingRefused::LendOnly`), and one whose senders wait in place
-/// over a socket that cannot hold them (`PacingRefused::NoHold`), such as the program's own. The
+/// over a socket that cannot hold them, or whose stack joins groups that cannot hold a sender
+/// (`PacingRefused::NoHold`), such as the program's own. The
 /// policy off, upstream's behaviour, is admitted on every stack. Turned red by an open that admits
 /// a session it cannot pace, or refuses one it can (`engine::admit_fragment_pacing`).
 #[test]
@@ -48,12 +49,11 @@ fn the_open_admits_pacing_only_where_the_build_and_the_stack_can_pace() {
     );
     #[cfg(all(feature = "app-transport", any(feature = "group", feature = "listen")))]
     {
+        // Its groups cannot hold a sender, whatever the build's sends wait in.
         let not_holding = if wz_session_core::tx_buf::TX_LEND_ONLY {
             lend_only
-        } else if cfg!(wz_links_wait) {
-            Err(OpenError::FragmentPacing(PacingRefused::NoHold))
         } else {
-            Ok(())
+            Err(OpenError::FragmentPacing(PacingRefused::NoHold))
         };
         assert_eq!(admit_fragment_pacing::<super::AppLinks>(&off), Ok(()));
         assert_eq!(

@@ -1167,6 +1167,11 @@ impl<G: GroupTransport, R: GroupReceive> GroupTransport for GroupSide<G, R> {
         self.link.wait_for_room(timeout_us)
     }
 
+    #[cfg(feature = "fragment-pacing")]
+    fn hold_for(&self, timeout_us: u64) -> (bool, u64) {
+        self.link.hold_for(timeout_us)
+    }
+
     fn room_wait(&self) -> Option<WaitOn> {
         self.link.room_wait()
     }
@@ -1591,7 +1596,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
                 // A kept datagram is the session's to have only by its policy: off, as zenoh-pico's
                 // group send, a send waits on the socket.
                 |link| {
-                    ReadyDriver::over(
+                    let ready = ReadyDriver::over(
                         link,
                         &params,
                         params.policy.multicast_send_hold(),
@@ -1600,7 +1605,19 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
                             room,
                             link: sender,
                         },
-                    )
+                    );
+                    // The group's fragments are paced as the session's are, by its limits.
+                    #[cfg(feature = "fragment-pacing")]
+                    let ready = ready.map(|ready| {
+                        if params.policy.datagram_fragment_pacing() {
+                            ready.paced(wz_session_core::fragment_pacing::FragmentPacer::of_limits(
+                                &limits,
+                            ))
+                        } else {
+                            ready
+                        }
+                    });
+                    ready
                 },
                 |held| {
                     let core = held.placed(&params, &limits);
@@ -2335,6 +2352,13 @@ impl<
             Some(true) => Some(0),
             Some(false) if self.counts().holds() || owes_answer || self.drive_owed() => {
                 let tick_us = self.pace.now_us().saturating_add(GROUP_TICK_US);
+                // A datagram kept for its gap is offered again when the gap has passed, which a
+                // tick would overshoot.
+                #[cfg(feature = "fragment-pacing")]
+                let tick_us = self
+                    .counts()
+                    .paced_due_us()
+                    .map_or(tick_us, |due_us| due_us.min(tick_us));
                 Some(
                     self.session_due_us()
                         .map_or(0, |due_us| due_us.min(tick_us)),
@@ -4379,6 +4403,13 @@ impl<G: GroupTransport> GroupTxPace for DriverPace<G> {
 
     fn ended(&self) -> bool {
         !self.link.is_open()
+    }
+
+    // The gap of a group that paces its fragments is the transport's hold to measure: the
+    // session's clock reads it after.
+    #[cfg(feature = "fragment-pacing")]
+    fn hold_for(&self, wait_us: u64) -> (bool, u64) {
+        self.link.hold_for(wait_us)
     }
 }
 

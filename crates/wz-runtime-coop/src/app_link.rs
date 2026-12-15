@@ -1836,6 +1836,11 @@ where
     #[cfg(feature = "fragment-pacing")]
     const DATAGRAMS_HOLD: bool = <AppDatagramSocket as DatagramSocket>::HOLDS;
 
+    // Nor does the program's group transport (`AppGroupTransport`'s `hold_for` is the provided
+    // one).
+    #[cfg(feature = "fragment-pacing")]
+    const GROUPS_HOLD: bool = false;
+
     fn waits(&self) -> AppWaits {
         self.waits.clone()
     }

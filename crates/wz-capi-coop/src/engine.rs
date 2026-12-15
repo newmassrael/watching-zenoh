@@ -2657,13 +2657,15 @@ pub enum PacingRefused {
     LendOnly,
     /// The build's senders wait in place for their link's room, and a datagram link of its stack
     /// cannot hold them (`DatagramSocket::hold_for` is the provided one): a full ring would be
-    /// answered with congestion, never with the room its due frees.
+    /// answered with congestion, never with the room its due frees. Or the stack joins groups
+    /// whose transport cannot hold a sender (`GroupJoiner::HOLDS`), whose sends wait out a gap.
     NoHold,
 }
 
-/// Whether a session under `policy` may pace the fragments of the datagram links of the stack
-/// `L` in this build: refused where the build sends only from lent slots, and where its senders
-/// wait in place over a datagram socket that cannot hold them.
+/// Whether a session under `policy` may pace the fragments of the datagram links and groups of
+/// the stack `L` in this build: refused where the build sends only from lent slots, where its
+/// senders wait in place over a datagram socket that cannot hold them, and where the stack joins
+/// groups whose transport cannot hold a sender, which a group's sends wait in to the gap.
 #[cfg(feature = "fragment-pacing")]
 pub(crate) fn admit_fragment_pacing<L: SessionLinks<LinkCount>>(
     policy: &SessionPolicy,
@@ -2674,7 +2676,7 @@ pub(crate) fn admit_fragment_pacing<L: SessionLinks<LinkCount>>(
     if wz_session_core::tx_buf::TX_LEND_ONLY {
         return Err(OpenError::FragmentPacing(PacingRefused::LendOnly));
     }
-    if cfg!(wz_links_wait) && !L::DATAGRAMS_HOLD {
+    if (cfg!(wz_links_wait) && !L::DATAGRAMS_HOLD) || !L::GROUPS_HOLD {
         return Err(OpenError::FragmentPacing(PacingRefused::NoHold));
     }
     Ok(())
