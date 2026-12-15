@@ -696,11 +696,16 @@ pub(crate) enum SessionStacks {
 
 /// The stacks a session opened from `cfg` opens over: those its links ride, or, when it names
 /// no link, the program's transport if the config is handed one. Its links are the group its keys
-/// join alone, which is their one transport (`crate::session::opened_group`), and otherwise every
+/// join alone, which is their one transport (`crate::session::opened_group`, a connect locator one
+/// only where the session joins dialled groups, `joins`), and otherwise every
 /// connect locator and the listen locator; and beside them the groups the config's rows join, which
 /// ride a stack as the keys' links do.
 #[cfg(feature = "app-transport")]
-pub(crate) fn session_stacks(cfg: &ConfigState, open: &OpenConfig<'_>) -> SessionStacks {
+pub(crate) fn session_stacks(
+    cfg: &ConfigState,
+    open: &OpenConfig<'_>,
+    joins: bool,
+) -> SessionStacks {
     let mut stacks = None;
     // Every link is read, as two links of one stack say nothing of the third.
     let mut read = |link: &str| {
@@ -714,7 +719,7 @@ pub(crate) fn session_stacks(cfg: &ConfigState, open: &OpenConfig<'_>) -> Sessio
             _ => Some(on),
         };
     };
-    if let Some(group) = crate::session::opened_group(open.listen, open.connect) {
+    if let Some(group) = crate::session::opened_group(open.listen, open.connect, joins) {
         read(group);
     } else {
         open.connect.iter().chain(open.listen).for_each(&mut read);
@@ -2037,32 +2042,32 @@ mod tests {
         assert!(!rides_program(&cfg, unknown));
         assert!(!matches!(read(&cfg), Err(OpenRefused::NotCarried(_))));
         let open = open_config(&cfg).unwrap();
-        assert_eq!(session_stacks(&cfg, &open), SessionStacks::System);
+        assert_eq!(session_stacks(&cfg, &open, false), SessionStacks::System);
 
         // A config handed a transport that states nothing rides the transport alone.
         let mut cfg = config(true);
         handed(&mut cfg);
         let open = open_config(&cfg).unwrap();
-        assert_eq!(session_stacks(&cfg, &open), SessionStacks::Program);
+        assert_eq!(session_stacks(&cfg, &open, false), SessionStacks::Program);
 
         // One link on the sockets and the other on the transport: both stacks, each link on its
         // own, the dial's whichever of the two names it.
         assert_eq!(state(&mut cfg, DIAL, &system), Z_OK);
         assert!(admitted(&cfg).is_ok(), "the links ride both stacks");
         let open = open_config(&cfg).unwrap();
-        assert_eq!(session_stacks(&cfg, &open), SessionStacks::Both);
+        assert_eq!(session_stacks(&cfg, &open, false), SessionStacks::Both);
         let mut cfg = config(true);
         handed(&mut cfg);
         assert_eq!(state(&mut cfg, LISTEN, &system), Z_OK);
         let open = open_config(&cfg).unwrap();
-        assert_eq!(session_stacks(&cfg, &open), SessionStacks::Both);
+        assert_eq!(session_stacks(&cfg, &open, false), SessionStacks::Both);
         assert_eq!(state(&mut cfg, DIAL, &system), Z_OK);
         assert!(admitted(&cfg).is_ok(), "both links on the sockets");
         let open = open_config(&cfg).unwrap();
-        assert_eq!(session_stacks(&cfg, &open), SessionStacks::System);
+        assert_eq!(session_stacks(&cfg, &open, false), SessionStacks::System);
 
-        // A group past a locator the open passes over is the one transport, so the stack stated for
-        // the locator it passes over is none of the session's.
+        // A group past a locator the open passes over is the one transport, where the session joins
+        // dialled groups, so the stack stated for the locator it passes over is none of the session's.
         let mut cfg = ConfigState::default();
         let group = c"udp/224.0.0.224:7447#iface=lo";
         for locator in [group.to_str().unwrap(), unknown] {
@@ -2072,6 +2077,6 @@ mod tests {
         assert_eq!(state(&mut cfg, group, &system), Z_OK);
         let open = open_config(&cfg).unwrap();
         assert_eq!(open.connect.first(), Some(unknown), "CONTROL: tried first");
-        assert_eq!(session_stacks(&cfg, &open), SessionStacks::System);
+        assert_eq!(session_stacks(&cfg, &open, true), SessionStacks::System);
     }
 }

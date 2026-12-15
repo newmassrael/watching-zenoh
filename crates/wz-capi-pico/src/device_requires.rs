@@ -185,8 +185,9 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
     // The locator pico opens its one transport on, the listen locator or else the connect one, is
     // that transport when it names a group, and a connect locator beside a listened group opens
     // nothing (pico adds a peer to a unicast transport only). Both engines read it with
-    // `opened_group`.
-    let group = crate::session::opened_group(listen, connect);
+    // `opened_group`, a connect locator a group only where the session joins dialled groups.
+    let joins = reading.policy.connect_multicast_joins();
+    let group = crate::session::opened_group(listen, connect, joins);
     // A config naming no locator is one the reading admits only in a build that scouts, and the
     // scout is then the only way to a node.
     let scouting = if connect.is_empty() && listen.is_none() {
@@ -448,29 +449,36 @@ mod tests {
         );
     }
 
-    /// The locator pico opens its one transport on is a group when it names one, a client's
-    /// connect locator too, and a connect locator beside a listened one is a peer of that one's
-    /// transport and no group. Turned red by a group read off the listen locator alone.
+    /// The locator pico opens its one transport on is a group when it names one: the listen
+    /// locator as pico's listen reads it, and a connect locator only where the session joins
+    /// dialled groups, as pico's open dials every connect locator over a unicast link
+    /// (`vendor/zenoh-pico/src/link/link.c` @ `if (_z_endpoint_udp_unicast_valid(&ep) == _Z_RES_OK) {`).
+    /// A connect locator beside a listened one is a peer of that one's transport and no group.
+    /// Turned red by a group read off the listen locator alone, or by a connect locator joined
+    /// where the session dials it.
     #[test]
     fn the_one_transport_is_a_group_when_its_locator_names_one() {
-        let joined = |listen: Option<&str>, connect: &'static str| {
+        let joined = |listen: Option<&str>, connect: &'static str, joins: bool| {
             let cfg = config(&[(Z_CONFIG_CONNECT_KEY, connect)]);
-            crate::session::opened_group(listen, cfg.values(Z_CONFIG_CONNECT_KEY)).map(String::from)
+            crate::session::opened_group(listen, cfg.values(Z_CONFIG_CONNECT_KEY), joins)
+                .map(String::from)
         };
         let udp = "udp/224.0.0.224:7447#iface=lo";
         let tcp = "tcp/127.0.0.1:7447";
-        assert_eq!(joined(None, udp).as_deref(), Some(udp));
-        assert_eq!(joined(Some(udp), tcp).as_deref(), Some(udp));
+        assert_eq!(joined(None, udp, false), None, "dialled, as pico dials it");
+        assert_eq!(joined(None, udp, true).as_deref(), Some(udp));
+        assert_eq!(joined(None, "udp/127.0.0.1:7447#iface=lo", true), None);
+        assert_eq!(joined(Some(udp), tcp, false).as_deref(), Some(udp));
         #[cfg(feature = "link-tcp")]
-        assert_eq!(joined(Some(tcp), udp), None);
+        assert_eq!(joined(Some(tcp), udp, true), None);
         assert_eq!(
-            joined(None, "udp/224.0.0.224:7447"),
+            joined(None, "udp/224.0.0.224:7447", true),
             None,
             "a UDP locator naming no interface is pico's unicast UDP link"
         );
         let reth = "reth/30:03:8c:c8:00:a2#iface=lo";
         assert_eq!(
-            joined(None, reth).as_deref(),
+            joined(None, reth, false).as_deref(),
             cfg!(all(feature = "raweth-transport", target_os = "linux")).then_some(reth)
         );
     }
@@ -495,18 +503,33 @@ mod tests {
         assert!(!is_group_endpoint(""));
     }
 
-    /// A client whose connect locator names a group joins it, as pico's client opens a multicast
-    /// or raweth transport on it: the door asks for the group's membership, or for the
-    /// link-layer socket. Turned red by a connect locator read as a unicast dial.
+    /// A client whose connect locator is a group's address naming an interface dials it at
+    /// zenoh-pico's own value of `connect-multicast-joins`, and the door asks for no membership;
+    /// under the policy on it joins the group, and the door asks for the membership. A `reth/`
+    /// connect locator asks for the link-layer socket. Turned red by a connect locator read as a
+    /// group where the session dials it, or as a dial where it joins it.
     #[cfg(feature = "multicast-transport")]
     #[test]
-    fn a_client_connecting_to_a_group_requires_its_membership() {
-        let got = requirement_of(&config(&[(
-            Z_CONFIG_CONNECT_KEY,
-            "udp/224.0.0.224:7447#iface=lo",
-        )]))
-        .unwrap();
-        assert!(got.contains("\"multicast\""), "{got}");
+    fn a_client_connecting_to_a_group_requires_its_membership_where_it_joins_it() {
+        let group = "udp/224.0.0.224:7447#iface=lo";
+        #[cfg(feature = "link-udp")]
+        if !wz_session_core::policy::SessionPolicy::defaults().connect_multicast_joins() {
+            let got = requirement_of(&config(&[(Z_CONFIG_CONNECT_KEY, group)])).unwrap();
+            assert!(!got.contains("\"multicast\""), "{got}");
+        }
+        #[cfg(feature = "config-policy")]
+        {
+            use wz_session_core::policy::ConnectMulticastJoins as Joins;
+            use wz_session_core::policy_binding::PolicyValue;
+            if Joins::DOMAIN.contains(Joins::On) {
+                let mut cfg = config(&[(Z_CONFIG_CONNECT_KEY, group)]);
+                cfg.policies
+                    .state_policy("connect-multicast-joins", "on")
+                    .expect("a policy of the build at a value of its domain");
+                let got = requirement_of(&cfg).unwrap();
+                assert!(got.contains("\"multicast\""), "{got}");
+            }
+        }
         #[cfg(all(feature = "raweth-transport", target_os = "linux"))]
         {
             let got = requirement_of(&config(&[(

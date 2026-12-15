@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
-//! A session whose connect locator names a multicast group joins that group as its one transport,
-//! as pico's client opens a multicast transport on such a locator
-//! (`vendor/zenoh-pico/src/transport/manager.c` @ `case Z_LINK_CAP_TRANSPORT_RAWETH:`, in its
-//! client open as in its peer open), and its puts reach the other members and theirs reach it.
-//! Driven through the exported `z_*` symbols, as a C program drives them.
+//! A session whose policy `connect-multicast-joins` is on joins the group its connect locator names
+//! as its one transport, and its puts reach the other members and theirs reach it. zenoh-pico's own
+//! open dials such a locator over its unicast link
+//! (`vendor/zenoh-pico/src/link/link.c` @ `if (_z_endpoint_udp_unicast_valid(&ep) == _Z_RES_OK) {`),
+//! which is the policy off; the members here that dial the group state it on. Driven through the
+//! exported `z_*` symbols, as a C program drives them.
 //!
 //! Two shapes: a client that connects to the group beside a peer that listens on it, and two
 //! clients that both connect to it. A session that read its connect locator as a unicast dial
@@ -21,12 +22,17 @@
 //! test is about. The group is a real one on the loopback interface, so the test
 //! needs a multicast route on the host, as every group test of the host's sockets does.
 
-#![cfg(all(feature = "multicast-transport", target_os = "linux"))]
+#![cfg(all(
+    feature = "multicast-transport",
+    feature = "config-policy",
+    target_os = "linux"
+))]
 
 use std::ffi::{c_void, CStr, CString};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use wz_capi_pico::config_policy::zext_config_set_policy;
 #[cfg(feature = "peer")]
 use wz_capi_pico::Z_CONFIG_LISTEN_KEY;
 use wz_capi_pico::{
@@ -98,6 +104,20 @@ impl Member {
         for (config_key, value) in entries {
             assert_eq!(
                 zp_config_insert(z_config_loan_mut(&mut cfg), *config_key, value.as_ptr()),
+                Z_OK
+            );
+        }
+        // A member that dials the group joins it only under the policy that joins dialled groups.
+        if entries
+            .iter()
+            .any(|(config_key, _)| *config_key == Z_CONFIG_CONNECT_KEY)
+        {
+            assert_eq!(
+                zext_config_set_policy(
+                    z_config_loan_mut(&mut cfg),
+                    c"connect-multicast-joins".as_ptr(),
+                    c"on".as_ptr()
+                ),
                 Z_OK
             );
         }

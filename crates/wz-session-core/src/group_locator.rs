@@ -33,9 +33,12 @@ use crate::caps::MAX_GROUP_ENDPOINT_LEN;
 use crate::endpoint::{read_endpoint, Scheme};
 #[cfg(feature = "multicast-locator-keys")]
 use crate::locator_grammar::parse_dscp_value;
-use crate::locator_grammar::{config_value, config_values, pairs, span_in, span_text};
-/// `iface=<name-or-address>` (zenoh `BIND_INTERFACE`): the key whose presence in a `udp/`
-/// endpoint's config span makes the endpoint a group pico's listen opens.
+use crate::locator_grammar::{
+    config_value, config_values, endpoint_config, pairs, span_in, span_text,
+};
+/// `iface=<name-or-address>` (zenoh `BIND_INTERFACE`): the interface a `udp/` endpoint's link is
+/// placed on. An endpoint to listen on that names one is the group pico's listen opens there, and
+/// one to dial is dialled from it ([`udp_link`]).
 pub const IFACE_KEY: &str = "iface";
 /// `join=<group>` (zenoh `UDP_MULTICAST_JOIN`), read as often as it is written.
 const JOIN_KEY: &str = "join";
@@ -372,6 +375,61 @@ pub fn sent_by_own(own: SocketAddr, from: SocketAddr) -> bool {
         (SocketAddr::V4(own), SocketAddr::V4(from)) => own == from,
         _ => false,
     }
+}
+
+/// The side of an open an endpoint is read for: one the open dials, or the one it listens on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenSide {
+    /// A locator of the config's connect list.
+    Connect,
+    /// The locator the config listens on.
+    Listen,
+}
+
+/// The link a `udp/` endpoint opens on one side of an open ([`udp_link`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UdpLink {
+    /// A unicast link: dialled, or bound to listen on.
+    Unicast,
+    /// The group the endpoint's address names, joined on the interface its `iface` key names.
+    Group,
+    /// A group's address to listen on that names no interface: zenoh-pico's listen has no link for
+    /// it, and the policy `multicast-link-requires-iface` decides whether a session joins it.
+    UnpinnedGroup,
+}
+
+/// The link `endpoint` opens on `side`, read off its text as zenoh-pico's open selects one;
+/// `None` for an endpoint that is no `udp/` one.
+///
+/// To listen on, an endpoint whose config span names an interface is a group whatever its address,
+/// as zenoh-pico's listen takes its multicast link for it
+/// (`vendor/zenoh-pico/src/link/link.c` @ `if (_z_endpoint_udp_multicast_valid(&ep) == _Z_RES_OK) {`),
+/// whose test asks for the key and nothing of the address
+/// (`vendor/zenoh-pico/src/link/multicast/udp.c` @ `if (iface == NULL) {`); one that names none
+/// is a group with no interface where its address is a group's, and unicast otherwise.
+///
+/// To dial, an endpoint is unicast whatever it names: zenoh-pico's open has no multicast arm
+/// (`vendor/zenoh-pico/src/link/link.c` @ `if (_z_endpoint_udp_unicast_valid(&ep) == _Z_RES_OK) {`)
+/// and its unicast link dials from the interface the key names
+/// (`vendor/zenoh-pico/src/link/unicast/udp.c` @ `return _z_udp_unicast_open(`). Where the
+/// session joins a dialled group (`connect_joins`, the policy `connect-multicast-joins`), a
+/// group's address that names its interface is the group instead.
+pub fn udp_link(endpoint: &str, side: OpenSide, connect_joins: bool) -> Option<UdpLink> {
+    let parts = read_endpoint(endpoint);
+    if parts.scheme != Scheme::Udp {
+        return None;
+    }
+    let names_iface = config_value(endpoint_config(endpoint), IFACE_KEY).is_some();
+    let group_address = || {
+        read_socket_addr(parts.address.as_bytes())
+            .is_some_and(|address| address.ip().is_multicast())
+    };
+    Some(match side {
+        OpenSide::Listen if names_iface => UdpLink::Group,
+        OpenSide::Listen if group_address() => UdpLink::UnpinnedGroup,
+        OpenSide::Connect if connect_joins && names_iface && group_address() => UdpLink::Group,
+        OpenSide::Listen | OpenSide::Connect => UdpLink::Unicast,
+    })
 }
 
 #[cfg(test)]
@@ -763,5 +821,70 @@ mod tests {
             endpoint.push_str(";join=ff00::");
         }
         assert_eq!(udp(&endpoint).joins().len(), GROUP_JOIN_CAPACITY);
+    }
+
+    /// To listen on, a `udp/` endpoint naming an interface in its config span is a group whatever
+    /// its address, one naming none is a group with no interface at a group's address and unicast
+    /// otherwise; to dial, one is unicast whatever it names, unless the session joins a dialled
+    /// group, and then a group's address naming its interface is the group. Another scheme opens
+    /// no `udp/` link. Turned red by a dialled unicast address naming an interface read as a group,
+    /// by a dialled group joined without the policy or dialled with it, and by an interface read off
+    /// the metadata span.
+    #[test]
+    fn a_udp_endpoint_opens_the_link_its_side_and_its_text_select() {
+        use OpenSide::{Connect, Listen};
+        use UdpLink::{Group, Unicast, UnpinnedGroup};
+        let cases: [(&str, OpenSide, bool, Option<UdpLink>); 18] = [
+            ("udp/224.0.0.224:7447#iface=lo", Listen, false, Some(Group)),
+            ("udp/127.0.0.1:7447#iface=lo", Listen, false, Some(Group)),
+            (
+                "udp/[ff02::1]:7447#tout=5;iface=lo",
+                Listen,
+                false,
+                Some(Group),
+            ),
+            ("udp/224.0.0.224:7447", Listen, false, Some(UnpinnedGroup)),
+            ("udp/224.0.0.224:7447", Listen, true, Some(UnpinnedGroup)),
+            ("udp/[ff02::1]:7447", Listen, false, Some(UnpinnedGroup)),
+            (
+                "udp/224.0.0.224:7447?iface=lo",
+                Listen,
+                false,
+                Some(UnpinnedGroup),
+            ),
+            ("udp/127.0.0.1:7447", Listen, false, Some(Unicast)),
+            (
+                "udp/224.0.0.224:7447#iface=lo",
+                Connect,
+                false,
+                Some(Unicast),
+            ),
+            ("udp/127.0.0.1:7447#iface=lo", Connect, false, Some(Unicast)),
+            ("udp/127.0.0.1:7447#iface=lo", Connect, true, Some(Unicast)),
+            ("udp/224.0.0.224:7447#iface=lo", Connect, true, Some(Group)),
+            (
+                "udp/[ff02::1]:7447#tout=5;iface=lo",
+                Connect,
+                true,
+                Some(Group),
+            ),
+            ("udp/224.0.0.224:7447", Connect, true, Some(Unicast)),
+            (
+                "udp/224.0.0.224:7447?iface=lo",
+                Connect,
+                true,
+                Some(Unicast),
+            ),
+            ("tcp/224.0.0.224:7447#iface=lo", Listen, false, None),
+            ("tcp/224.0.0.224:7447#iface=lo", Connect, true, None),
+            ("udp#iface=lo", Listen, false, None),
+        ];
+        for (endpoint, side, joins, link) in cases {
+            assert_eq!(
+                udp_link(endpoint, side, joins),
+                link,
+                "{endpoint} {side:?} {joins}"
+            );
+        }
     }
 }
