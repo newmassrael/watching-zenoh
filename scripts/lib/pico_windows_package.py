@@ -78,7 +78,8 @@ and holds the DLL and its import library to what `--build` refuses a package's f
 (`linked_findings`): an import of Visual Studio's C runtime, an import of an API set of the C runtime
 by a name the set does not export, a DLL that does not take part in Control Flow Guard
 (`guard_findings`), a mapped path of the build or an
-internal name, and a name of the core in its strings, and the link's map to naming functions the
+internal name, a name of the core in its strings, and what tells how the release image is made
+(`shipped_names.release_image_findings`), and the link's map to naming functions the
 list lays out, which `--build` orders its second link by. It holds the DLL's exports to what the
 package's headers declare, as the package test does, the headers read by this host's C preprocessor
 (`build_header_doors`), and does the same for each arm of a profile that has one zenoh-pico switch
@@ -400,6 +401,13 @@ on a finding.
   so a header names wz's header by the name the package gives it. `--dll-repro` builds the DLL twice
   and holds the two to the same bytes, and `--compare-builds` holds two `--build` outputs to each
   other.
+* The release build's DLL tells a reader nothing of how it is made (owner, 2026-12-15): it holds no
+  virtual root of the toolchain, no source path of the toolchain's library under any root and no
+  panic's report (`shipped_names.release_image_findings`, `release_image_refusal`), since the
+  library's panic handler reads nothing of a panic in a release build and so none of the places a
+  panic would be handed is linked. `--build` refuses such a DLL, and `--dll-check-release` finds
+  it. A build that asks for the panic's report formatted (`PANIC_REPORT_FEATURE`) keeps the places
+  of its panics by design, and its package is not held to this.
 * The notices are derived, never listed: the packages are the normal-dependency graph of the build
   (`cargo tree` with the profile's features for the target, procedural macros apart), each joined
   with its manifest (`cargo metadata`) for its licence expression, source, and the licence, copyright
@@ -582,6 +590,11 @@ ENGINE_FEATURE = wz_config.BASE_ENGINE_FEATURE
 # The feature of the host's library with `std` (`host-std`), which links `std` and so builds no
 # library of a package.
 STD_FEATURE = "host-std"
+# The feature that has a panic of the library write its report with its place and its message
+# (`wz-cdylib-runtime`'s feature of this name): a build that names it keeps the places of its
+# panics, the toolchain's source paths among them, so its release DLL is not held to
+# `release_image_refusal`.
+PANIC_REPORT_FEATURE = "panic-report-formatted"
 # How a library without `std` is built (Cargo.toml, crates/.cargo/capi-nostd.toml), each build a
 # package ships by the directory it ships in: the release build alone, with the profile of the
 # Windows image's level (`capi_library_build.IMAGES`; abort, since nothing without `std` unwinds,
@@ -5426,15 +5439,29 @@ def dll_check_commands(features: list[str], env: dict[str, str], target: str, ta
                                  (*capi_library_build.first_link_args(link_map), *DLL_CHECK_LINK_ARGS))
 
 
+def release_image_refusal(features: list[str], where: str, image: bytes, file: str) -> list[str]:
+    """What `build` refuses the `where` build's DLL `image`, shipped as `file`, of a library of
+    `features` for, as the release image of a library without `std`
+    (`shipped_names.release_image_findings`): nothing of another build than the release's, nor of a
+    build that asks for the panic's report formatted (`PANIC_REPORT_FEATURE`), which keeps the
+    places of its panics by design."""
+    if where != "release" or PANIC_REPORT_FEATURE in features:
+        return []
+    return shipped_names.release_image_findings(image, file)
+
+
 def linked_findings(linked: LinkedLibrary, rule: shipped_names.Rule, own: tuple[str, ...]) -> list[str]:
     """What `build` refuses a package for in the DLL and the import library of the one library's link
     `linked`: an import or an export that keeps the DLL from loading on a machine without Visual
     Studio (`library_findings`), what keeps it from taking part in Control Flow Guard
-    (`guard_findings`), a mapped path of the build or an internal name (`rule`), and a name of the
-    core (`shipped_names.core_name_findings`), the package's own words `own` apart. Each finding names
-    its file by its file name."""
+    (`guard_findings`), a mapped path of the build or an internal name (`rule`), a name of the
+    core (`shipped_names.core_name_findings`), the package's own words `own` apart, and what tells
+    how the DLL is made (`shipped_names.release_image_findings`), since the DLL is a release
+    profile's, which asks for no panic's report formatted. Each finding names its file by its file
+    name."""
     image = linked.dll.read_bytes()
     out = [f"{linked.dll.name}: {finding}" for finding in library_findings(image) + guard_findings(image)]
+    out += shipped_names.release_image_findings(image, linked.dll.name)
     for path in (linked.dll, linked.implib):
         out += shipped_names.path_findings(path, rule, path.parent)
         out += shipped_names.core_name_findings(path.read_bytes(), path.name, own)
@@ -6104,6 +6131,9 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
             misnamed += resource_name_findings(shipped[0].read_bytes(), file)
         if misnamed:
             raise Refusal(f"the {where} build's {file}: " + "; ".join(misnamed))
+        told = release_image_refusal(features, where, dll.read_bytes(), file)
+        if told:
+            raise Refusal(f"the {where} build's {file} tells how it is made: " + "; ".join(told))
         found = [finding for path in shipped for finding in shipped_names.path_findings(path, ship_check, stage)]
         if found:
             raise Refusal(f"the {where} build's {library} holds what a shipped file must not: " + "; ".join(found))
@@ -10215,6 +10245,11 @@ def selftest() -> int:
                                                                         own_words)]
         expect(f"a log module in the core's name among a DLL's strings is a finding of the DLL ({found})",
                found == [[linked.dll.name, shipped_names.CORE_NAME_KIND]] * 2)
+        linked.dll.write_bytes(pe_with_tables(system, ["z_open"]) + b"\0panicked at :...\0")
+        found = [finding.split(": ")[:2] for finding in linked_findings(linked, shipped_names.Rule(own=(LIBRARY,)),
+                                                                        own_words)]
+        expect(f"a panic's report among a release DLL's strings is a finding of the DLL ({found})",
+               found == [[linked.dll.name, "the start of a panic's report"]])
         linked.dll.write_bytes(pe_with_tables(system + ["VCRUNTIME140.dll"], ["z_open"]))
         expect("a DLL the Linux host links that imports Visual Studio's C runtime is a finding",
                len(linked_findings(linked, shipped_names.Rule(own=(LIBRARY,)), own_words)) == 1)
@@ -10222,6 +10257,17 @@ def selftest() -> int:
         unguarded = linked_findings(linked, shipped_names.Rule(own=(LIBRARY,)), own_words)
         expect(f"a DLL the Linux host links without Control Flow Guard is a finding of the DLL ({unguarded})",
                len(unguarded) == 2 and all(finding.startswith(f"{linked.dll.name}: ") for finding in unguarded))
+    told = b"\0/rustc/" + b"0" * 40 + b"/library/core/src/x.rs\0panicked at :...\0"
+    expect("a release DLL of a library without the formatted report is refused for what tells how it is "
+           "made, each run by its rule",
+           [f.split(": ")[1] for f in release_image_refusal(["os-host"], "release", told, "w.dll")]
+           == ["the toolchain's virtual root", "a source path of the toolchain's library",
+               "the start of a panic's report"])
+    expect("a build that asks for the formatted report, and a build that is not the release's, are not "
+           "held to it",
+           release_image_refusal(["os-host", PANIC_REPORT_FEATURE], "release", told, "w.dll") == []
+           and release_image_refusal(["os-host"], "debug", told, "w.dll") == []
+           and release_image_refusal(["os-host"], "release", b"\0z_open\0", "w.dll") == [])
     ship = pathlib.Path("/t/ship.toml")
     stable = StableLink(pathlib.Path("/t/wz-stable-link/release/wz-stable-link"), pathlib.Path("/t/ship.args"))
     links = dll_check_commands(["os-host", "door"], {"WZ_LIMIT_X": "3"}, "x86_64-pc-windows-msvc",
