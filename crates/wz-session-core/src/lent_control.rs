@@ -3366,11 +3366,6 @@ mod tests {
             .is_err());
     }
 
-    /// A declaration written in the envelope of an interest carries its id with the `I` flag, as
-    /// the borrowed form stamped by `answering` and the owned form stamped by
-    /// `declare_build::in_envelope_of` do, its count counting it; an answer's envelope keeps its
-    /// own whatever it is asked. Turned red by a declaration arm of the one writer whose envelope
-    /// is `envelope(None)` again, or a count that leaves the id out.
     /// An Interest asked on a key expression declaration alone, aggregated over subscribers, is
     /// zenoh-pico's own four bytes: the id with no suffix and no `N` flag, as zenoh-pico writes it
     /// (`vendor/zenoh-pico/src/protocol/codec/interest.c` @
@@ -3404,6 +3399,11 @@ mod tests {
         );
     }
 
+    /// A declaration written in the envelope of an interest carries its id with the `I` flag, as
+    /// the borrowed form stamped by `answering` and the owned form stamped by
+    /// `declare_build::in_envelope_of` do, its count counting it; an answer's envelope keeps its
+    /// own whatever it is asked. Turned red by a declaration arm of the one writer whose envelope
+    /// is `envelope(None)` again, or a count that leaves the id out.
     #[cfg(all(
         feature = "alloc",
         feature = "declare-subscriber",
@@ -3429,10 +3429,14 @@ mod tests {
             .encode_to_vec()
         );
         assert_eq!(marked.encoded_len(), bytes.len(), "the count");
-        #[cfg(any(
-            feature = "declare-keyexpr",
-            not(feature = "tx-lend-only"),
-            feature = "routing-namespace"
+        #[cfg(all(
+            feature = "storage-profile",
+            feature = "session-unicast",
+            any(
+                feature = "declare-keyexpr",
+                not(feature = "tx-lend-only"),
+                feature = "routing-namespace"
+            )
         ))]
         assert_eq!(
             owned_declare(&owned::in_envelope_of(

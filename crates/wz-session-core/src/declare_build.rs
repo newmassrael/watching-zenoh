@@ -980,14 +980,20 @@ fn stamp_interest_reply(declare: &mut DeclareOwned, interest_id: u64) {
 /// `declare` in the envelope of the interest `interest` names, as the session's envelope rule
 /// settles it for the declaration's cause (`crate::extbound::declaration_interest`); unchanged
 /// where it names none.
-#[cfg(any(
-    feature = "declare-keyexpr",
-    all(
-        any(not(feature = "tx-lend-only"), feature = "routing-namespace"),
-        any(
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token"
+// Gated as its senders in `session_actions` are: the keyexpr declaration's, and the owned
+// entity declaration's.
+#[cfg(all(
+    feature = "storage-profile",
+    feature = "session-unicast",
+    any(
+        feature = "declare-keyexpr",
+        all(
+            any(not(feature = "tx-lend-only"), feature = "routing-namespace"),
+            any(
+                feature = "declare-subscriber",
+                feature = "declare-queryable",
+                feature = "declare-token"
+            )
         )
     )
 ))]
