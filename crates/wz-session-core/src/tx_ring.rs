@@ -605,6 +605,49 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
         self.take_first(|rest, _| write(rest))
     }
 
+    /// Hand `write` what is left of every published record from the first on, oldest first, as
+    /// many as lie published before the first one still reserved, and count as many bytes as it
+    /// answers it took, no more than it was handed, across them: each record taken whole is let
+    /// go and the next is first, and the one a short write ends in keeps its rest first, as
+    /// [`Self::take_record_part`] leaves it. What a stream link writes by where its stack takes
+    /// several records in one call, so the records a window published leave in one write. The
+    /// bytes taken; zero where the first record is not published or another reader is taking.
+    #[cfg(not(wz_one_record))]
+    #[inline(never)]
+    pub fn take_records_part(&self, write: impl FnOnce(&[&[u8]]) -> usize) -> usize {
+        if !self.reading.take() {
+            return 0;
+        }
+        let mut bounds = [(0usize, 0usize); RING_RECORDS];
+        let count = self.with_book(|book| book.published_run(&mut bounds));
+        let none: &[u8] = &[];
+        let mut parts = [none; RING_RECORDS];
+        let mut handed = 0usize;
+        for (part, &(from, to)) in parts.iter_mut().zip(bounds.iter().take(count)) {
+            // SAFETY: each span is what is left of a published record from the oldest on: the
+            // writer reaches none of them, and `reading` makes this the one reader until it is
+            // let go below. The spans lie in records of their own, so none overlaps another.
+            *part = unsafe { self.part(from, to) };
+            handed = handed.saturating_add(part.len());
+        }
+        let taken = if count == 0 {
+            0
+        } else {
+            min(write(parts.get(..count).unwrap_or_default()), handed)
+        };
+        if taken != 0 {
+            self.with_book(|book| book.took_run(taken));
+        }
+        self.reading.store(false, Ordering::Release);
+        taken
+    }
+
+    /// See the form whose ring holds several records: its one record is the run.
+    #[cfg(wz_one_record)]
+    pub fn take_records_part(&self, write: impl FnOnce(&[&[u8]]) -> usize) -> usize {
+        self.take_first(|rest, _| write(&[rest]))
+    }
+
     /// Hand `f` what is left of the first record's wire bytes and the reader's progress in them,
     /// and count as many as it answers, no more than it was handed.
     fn take_first(&self, f: impl FnOnce(&[u8], usize) -> usize) -> usize {
@@ -703,6 +746,70 @@ mod tests {
         for reserved in held {
             ring.abort(reserved);
         }
+    }
+
+    /// Every record published from the first on is handed to one write, oldest first, and what
+    /// the write took is counted across them: the records it took whole are let go, the one it
+    /// ended inside keeps its rest first, and a record still reserved ends the run. Turned red by
+    /// a run of the first record alone, or by a take counted against the first record only.
+    #[test]
+    fn published_records_leave_in_one_write_and_are_taken_across_it() {
+        let mut bytes = [0u8; 32];
+        let ring = Ring::over(&mut bytes);
+        put(&ring, b"ab");
+        put(&ring, b"cde");
+        let mut held = ring.reserve(4).expect("room behind them");
+        let mut handed: Vec<Vec<u8>> = Vec::new();
+        let taken = ring.take_records_part(|parts| {
+            handed = parts.iter().map(|part| part.to_vec()).collect();
+            3
+        });
+        assert_eq!(
+            handed,
+            [b"ab".to_vec(), b"cde".to_vec()],
+            "both published records, and not the reserved one"
+        );
+        assert_eq!(taken, 3, "the first whole and one byte of the second");
+        ring.bytes_mut(&mut held)[..2].copy_from_slice(b"fg");
+        assert_eq!(ring.commit(held, 2), 2);
+        let taken = ring.take_records_part(|parts| {
+            handed = parts.iter().map(|part| part.to_vec()).collect();
+            parts.iter().map(|part| part.len()).sum()
+        });
+        assert_eq!(
+            handed,
+            [b"de".to_vec(), b"fg".to_vec()],
+            "the rest of the record the first write ended inside leads"
+        );
+        assert_eq!(taken, 4);
+        assert!(ring.is_empty(), "every record taken whole is let go");
+        assert_eq!(
+            ring.take_records_part(|_| unreachable!("nothing is published")),
+            0
+        );
+    }
+
+    /// A record sent out of its turn between two published ones is no part of the run: the write
+    /// is handed the two around it. Turned red by a run that stops at the gone record, or hands
+    /// its bytes.
+    #[test]
+    fn a_record_sent_out_of_turn_is_passed_over_by_the_run() {
+        let mut bytes = [0u8; 32];
+        let ring = Ring::over(&mut bytes);
+        put(&ring, b"ab");
+        let datagram = ring.reserve(2).expect("room for a datagram");
+        let mut last = ring.reserve(2).expect("room behind it");
+        assert_eq!(ring.take_now(datagram, 0, 2, |_| ()), Some(()));
+        ring.bytes_mut(&mut last).copy_from_slice(b"yz");
+        assert_eq!(ring.commit(last, 2), 2);
+        let mut handed: Vec<Vec<u8>> = Vec::new();
+        let taken = ring.take_records_part(|parts| {
+            handed = parts.iter().map(|part| part.to_vec()).collect();
+            parts.iter().map(|part| part.len()).sum()
+        });
+        assert_eq!(handed, [b"ab".to_vec(), b"yz".to_vec()]);
+        assert_eq!(taken, 4);
+        assert!(ring.is_empty());
     }
 
     /// A commit publishes the bytes written and no more than the reservation held, and the reader

@@ -263,6 +263,53 @@ impl Book {
         self.settle();
     }
 
+    /// Where what is left of each published record lies, from the oldest on, into `run`: the
+    /// records gone among them (sent out of their turn) passed over, up to the first that is not
+    /// published or gone. How many spans were written.
+    pub(super) fn published_run(&self, run: &mut [(usize, usize); RING_RECORDS]) -> usize {
+        let mut part = self.part;
+        let mut spans = 0;
+        for nth in 0..self.count {
+            let Some(record) = self.nth(nth) else {
+                break;
+            };
+            let State::Published { from, end } = record.state else {
+                if record.state == State::Gone {
+                    continue;
+                }
+                break;
+            };
+            let Some(span) = run.get_mut(spans) else {
+                break;
+            };
+            *span = (
+                record.at.saturating_add(from).saturating_add(part),
+                record.at.saturating_add(end),
+            );
+            part = 0;
+            spans = spans.saturating_add(1);
+        }
+        spans
+    }
+
+    /// The reader took `taken` bytes of the run [`Self::published_run`] answered, from the
+    /// oldest record on: each record whose rest they cover is taken whole, and the one they end
+    /// inside keeps the rest first.
+    pub(super) fn took_run(&mut self, mut taken: usize) {
+        while taken != 0 {
+            let Some((from, to, _, _)) = self.first() else {
+                return;
+            };
+            let rest = to.saturating_sub(from);
+            if taken < rest {
+                self.took(taken, false);
+                return;
+            }
+            self.took(rest, true);
+            taken = taken.saturating_sub(rest);
+        }
+    }
+
     /// The reader took `taken` more bytes of the oldest record, `whole` where that is the rest.
     pub(super) fn took(&mut self, taken: usize, whole: bool) {
         if whole {

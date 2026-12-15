@@ -474,6 +474,19 @@ impl<F: CellFlag> TxRegion<F> {
         self.ring.take_record_part(|rest| write(rest).unwrap_or(0))
     }
 
+    /// Hand `write` what is left of every published record from the first on, as many as lie
+    /// published one after another, oldest first ([`TxRing::take_records_part`]), and count what
+    /// it answers it took across them: the bytes taken. A link whose stream takes several records
+    /// in one call writes the records a window published in one write. Lanes hand their first
+    /// record alone.
+    pub fn write_published(&self, write: impl FnOnce(&[&[u8]]) -> usize) -> usize {
+        #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+        if let RegionBytes::Lanes(lanes) = &self.bytes {
+            return lanes.write_first(|rest| write(&[rest]));
+        }
+        self.ring.take_records_part(write)
+    }
+
     /// Drop every published record unwritten: the link has ended.
     #[cold]
     #[inline(never)]
@@ -1230,6 +1243,48 @@ mod tests {
             "past its memory"
         );
         assert!(region.has_room(), "both frames are back");
+    }
+
+    /// Publish the first `len` bytes of the frame lent as `slot` and write none of them, as a
+    /// stream that takes nothing leaves a frame: whether it was published.
+    #[cfg(not(wz_one_record))]
+    fn left(region: &TxRegion, slot: TxSlot, len: usize) -> bool {
+        region
+            .publish(slot, 0, len, 0, |_, from, end| Some((from, end)), |_| 0)
+            .is_some()
+    }
+
+    /// The frames published one after another are handed to one write, in the order they were
+    /// lent, and a write that took part of them leaves the rest of the frame it ended inside
+    /// first. Turned red by a write handed the first frame alone, or by bytes taken counted
+    /// against the first frame only.
+    #[cfg(not(wz_one_record))]
+    #[test]
+    fn frames_published_together_leave_in_one_write() {
+        let buffers = table(32, 1);
+        let region = TxRegion::slotted(buffers.claim().expect("a buffer"), 16);
+        let first = region.lend(4, 0).expect("a first frame");
+        let second = region.lend(4, 0).expect("a second frame");
+        // SAFETY: the frames' memory was lent to this test alone, four bytes each.
+        unsafe {
+            core::ptr::copy_nonoverlapping(b"one".as_ptr(), first.base, 3);
+            core::ptr::copy_nonoverlapping(b"two".as_ptr(), second.base, 3);
+        }
+        assert!(left(&region, first.grant.slot, 3));
+        assert!(left(&region, second.grant.slot, 3));
+        let mut handed: std::vec::Vec<std::vec::Vec<u8>> = std::vec::Vec::new();
+        let taken = region.write_published(|parts| {
+            handed = parts.iter().map(|part| part.to_vec()).collect();
+            4
+        });
+        assert_eq!(handed, [b"one".to_vec(), b"two".to_vec()]);
+        assert_eq!(taken, 4);
+        assert_eq!(
+            written(&region).as_deref(),
+            Some(&b"wo"[..]),
+            "the rest leads"
+        );
+        assert!(!region.owes() && region.has_room());
     }
 
     /// The heap's ring is the region's own, zeroed whole, and a link's ring holds at least the

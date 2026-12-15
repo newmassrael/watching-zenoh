@@ -216,6 +216,24 @@ pub trait StreamSocket: Sized {
     /// the stream holds: the link writes nothing more and is lost where its receive meets that end.
     fn write(&self, bytes: &[u8]) -> Result<usize, Self::Error>;
 
+    /// [`Self::write`] of `parts`, one after another as one run of bytes, as far as the stream
+    /// takes them: how many it took, counted from the first byte of the first part, fewer than
+    /// all only where the stream had no room for more. The link hands it every record its ring has
+    /// published, so a stack that takes several buffers in one call (a socket's `sendmsg`) writes
+    /// them in one. The provided form writes them part by part, a write each, up to the first the
+    /// stream did not take whole.
+    fn write_gather(&self, parts: &[&[u8]]) -> Result<usize, Self::Error> {
+        let mut taken = 0usize;
+        for part in parts {
+            let took = self.write(part)?;
+            taken = taken.saturating_add(took);
+            if took < part.len() {
+                break;
+            }
+        }
+        Ok(taken)
+    }
+
     /// [`Self::write`] of a frame the session sends at the priority `lane`: a connection that
     /// carries each priority apart (a QUIC link's stream per priority) writes it where that
     /// priority goes. The link hands each frame over whole, its rest after a write that took part
@@ -3321,15 +3339,29 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     }
                 }
             });
-            #[cfg(not(feature = "posted-writes"))]
+            #[cfg(all(not(feature = "posted-writes"), feature = "quic"))]
             tx.region().write_first(|rest| {
-                #[cfg(feature = "quic")]
-                let written = self.socket.write_lane(rest, Priority::from_wire(mark));
-                #[cfg(not(feature = "quic"))]
-                let written = self.socket.write(rest);
-                match written {
+                match self.socket.write_lane(rest, Priority::from_wire(mark)) {
                     Ok(taken) => {
                         short = taken < rest.len();
+                        took |= taken > 0;
+                        taken
+                    }
+                    Err(e) => {
+                        failed = Some(e);
+                        0
+                    }
+                }
+            });
+            // Every record published one after another goes to the stream in one write.
+            #[cfg(all(not(feature = "posted-writes"), not(feature = "quic")))]
+            tx.region().write_published(|parts| {
+                let handed = parts
+                    .iter()
+                    .fold(0usize, |sum, part| sum.saturating_add(part.len()));
+                match self.socket.write_gather(parts) {
+                    Ok(taken) => {
+                        short = taken < handed;
                         took |= taken > 0;
                         taken
                     }
@@ -4656,6 +4688,9 @@ mod tests {
         low_water: Cell<Option<usize>>,
         /// How many shutdowns the stream was asked.
         shutdowns: Cell<u32>,
+        /// The stream takes the parts of a gathered write in one write, as a socket's `sendmsg`
+        /// does; otherwise it writes them as the provided form does, a write each.
+        gathers: Cell<bool>,
         /// How many asks of whether the peer has every byte answer that it has not yet.
         undelivered: Cell<u32>,
         /// Each ask of whether the peer has every byte, and the answer.
@@ -4724,6 +4759,21 @@ mod tests {
             }
             if taken > 0 {
                 self.writes.borrow_mut().push(bytes[..taken].to_vec());
+            }
+            Ok(taken)
+        }
+
+        fn write_gather(&self, parts: &[&[u8]]) -> Result<usize, Broken> {
+            if self.gathers.get() {
+                return self.write(&parts.concat());
+            }
+            let mut taken = 0;
+            for part in parts {
+                let took = self.write(part)?;
+                taken += took;
+                if took < part.len() {
+                    break;
+                }
             }
             Ok(taken)
         }
@@ -8413,6 +8463,34 @@ mod tests {
         link.tx_slot_abort(other.grant.slot);
         link.tx_slot_abort(freed.grant.slot);
         assert!(ring_is_free(&link));
+    }
+
+    /// The frames a link published while its stream had no room leave together once it has: the
+    /// stream is handed them in one gathered write. CONTROL: a stream that writes the parts one by
+    /// one is handed the same bytes, a write each. Turned red by a link that writes what it owes a
+    /// record at a time (`TxRegion::write_first` in `StreamFlow::write_owed`). A build whose
+    /// streams post their writes or carry lanes writes a record at a time.
+    #[cfg(not(any(feature = "quic", feature = "posted-writes")))]
+    #[test]
+    fn frames_owed_together_leave_in_one_write() {
+        for gathers in [true, false] {
+            let link = trying();
+            link.pipe().gathers.set(gathers);
+            link.pipe().full.set(true);
+            assert_eq!(send_lent(&link, b"one", None), LinkSendOutcome::Sent);
+            assert_eq!(send_lent(&link, b"two", None), LinkSendOutcome::Sent);
+            assert!(link.pipe().writes.borrow().is_empty(), "nothing taken yet");
+            link.pipe().full.set(false);
+            link.service();
+            assert!(!link.owes(), "everything owed is written");
+            let written = link.pipe().writes.borrow().clone();
+            assert_eq!(written.concat(), [batch(b"one"), batch(b"two")].concat());
+            assert_eq!(
+                written.len(),
+                if gathers { 1 } else { 2 },
+                "one write for both frames where the stream gathers"
+            );
+        }
     }
 
     /// A frame `link` lends of 16 bytes behind its headroom, with `bytes` written there.
