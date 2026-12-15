@@ -70,8 +70,10 @@ The path comes from the configuration, as the session profiles a build declares 
   content. The run's digest names the package crate's bytes.
 
 A patch whose source is in no crate's graph is one cargo warns of and builds without, so a patch
-computed for another machine's tree would build the preset silently. The check that a build named
-a package and linked it is the face's to state; it comes with the first point a package fills.
+computed for another machine's tree would build the preset. That is a build failure, not a
+warning: the configuration that names a package hands the build the name, and a constant of the
+face compared with the linked `Selected`'s stops a build that linked the tree's slot instead. It
+comes with the first point a package fills.
 
 **The lock holds the package to the face.** `Cargo.lock` records the slot with its dependencies:
 the face, and nothing else. A build with `--locked` (every release build is one) refuses a package
@@ -121,17 +123,27 @@ exact signatures are fixed by the step that moves each, before the face's first 
 | Point | Policy, and the value that goes | `Package` item (default) | Face types it uses |
 |---|---|---|---|
 | Result numbers | `result-codes` (new): `preset` or `package` | `const RESULT_CODES: &[(ResultKind, i8)] = &[]`, the rows that differ from the preset's table | `ResultKind` |
-| Key names by a dictionary | `key-wire-form`: `shared` goes, `package` comes; `declared`, `literal` and `on-use` stay | `fn key_name(key: &str, ids: KeyIds<'_>) -> Option<KeyName>` (`None`), `const MAX_KEY_IDS: usize = 0` | `KeyIds` (a view of the dictionary the session was given, `zext/key-ids`), `KeyName` (an id, or the whole key) |
+| Key wire forms and their dictionary | `key-wire-form`: every form and the code that reads and writes it stay in wz, each on its basis (an upstream pin's file:line, or a use the protocol allows); which form a session takes is its profile's value | `const KEY_IDS: &[(u16, &str)] = &[]`, the dictionary a form that names keys by id reads; its digest for the Init is computed as a `const` | none |
 | Liveliness interest without keys | `liveliness-interest-keyexprs`: `omit` goes, `package` comes | `fn liveliness_interest_asks_keys() -> bool` (`true`) | none |
 | Link tie order | `link-tie-order`: `zid-bytes` goes, `package` comes; `zid-number` stays | `fn zid_order(own: Zid<'_>, other: Zid<'_>) -> Option<core::cmp::Ordering>` (`None`) | `Zid` (the id's wire bytes) |
 | Retraction names | `retraction-naming`: `whole` goes, `package` comes; `none` and `declared` stay | `fn retraction_name(key: RetractedKey<'_>, out: &mut KeyText<'_>) -> Option<RetractionName>` (`None`) | `RetractedKey` (the declared prefix and the rest), `KeyText` (a bounded buffer the caller owns), `RetractionName` |
 | Turn accounting of a paced sync | `declaration-sync-final-in-burst` (a bool, `on`) becomes a choice `off` or `package` | `fn final_counts_in_burst() -> bool` (`false`) | none |
 | Gap verdict and the state of a declaration sync | `reliable-gap-reconnect`: `until-declarations-synced` and `until-declarations-synced-when-begun` go, `package` comes; `off` and `always` stay; the three `DECLARATION_SYNC_*_NO_PROGRESS_MS` / `_RETRY_INTERVAL_MS` limits go with them | `fn gap_verdict(sync: DeclarationSync) -> GapVerdict` (`GapVerdict::Preset`), `const SYNC_WATCH: Option<SyncWatch> = None` | `DeclarationSync` (read-only: the link accepted or dialled, the peer's sync begun, settled, the time since its last progress), `GapVerdict`, `SyncWatch` (the three times) |
+| Takeover of a held link | `link-takeover`: `keep-held` stays, `retire-held` goes, `package` comes; the act of retiring a held link stays in wz | `fn takes_over(held: HeldLink) -> bool` (`false`) | `HeldLink` (dialled or taken, established, its node's id) |
+| A new link gated on its history | `link-history-gate` (new): `off` or `package`; the capability of that name and its limits `MAX_GATED_PUBLISHERS`, `MAX_GATED_LINKS` go | `fn link_send_admits(link: GatedLink, state: &mut GateWord) -> bool` (`true`), `fn link_query_answered(link: GatedLink, state: &mut GateWord)` (nothing), `const GATED_ROWS: usize = 0` | `GatedLink`, `GateWord` (a row of state the caller owns) |
+| Link rules of an entity's set | `entity-link-rules` (new): `set` or `package`; the capability of that name, its readings and the table of registered peers go; the entity's set of links and its door stay | `fn link_admits(entity: EntityRule, link: LinkView, peer: PeerView) -> Option<bool>` (`None`: the set alone decides) | `EntityRule`, `LinkView`, `PeerView` |
 
 Every hook is an associated function with no receiver: one `Selected` per build, named by type, so
 every call is static. A hook takes and returns face types only. A buffer it writes is the caller's,
-bounded, and nothing allocates. A size a package states (`MAX_KEY_IDS`) is a `const` that sizes a
-wz array at compile time.
+bounded, and nothing allocates. A size a package states (`KEY_IDS`'s rows, `GATED_ROWS`) is a
+`const` that sizes a wz array at compile time; at its default the point holds no byte.
+
+A hook that remembers something per link has no receiver to keep it in, so the caller keeps it: a
+row of a face type (`GateWord`) in a wz array of `GATED_ROWS` rows, handed to the hook by `&mut`.
+
+A member of a C ABI that selects a behaviour leaving wz (`link_history_ms`, the link rule of a
+publication) stays, so the family's revision does not move: wz reads no meaning into it and hands
+its value to the item, and its header comment and register row say so.
 
 The profile `fixed-keys` needs no point: it is a profile, and it moves whole to the package's
 session-profiles file.
