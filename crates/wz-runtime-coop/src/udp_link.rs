@@ -693,17 +693,16 @@ pub struct DatagramFlow<P, C: CellFlag = Cell<bool>> {
     /// yet.
     #[cfg(feature = "link-interfaces")]
     subject: wz_session_core::link::LinkSubject,
-    /// The frames the link keeps for the pacing of its fragments, and the slots its session holds
-    /// lent (`fragment-pacing`).
+    /// The frames the link keeps for the pacing of its fragments (`fragment-pacing`).
     #[cfg(feature = "fragment-pacing")]
     paced: Paced,
 }
 
-/// How many frames a link that paces its fragments keeps and lends at once, at most: the bound
-/// of its queue, past which a sender waits for room (`fragment-pacing`). A link's ring may hold
-/// fewer, and is then the bound.
+/// How many frames a link that paces its fragments keeps at once, at most: as many as its ring
+/// holds records, each kept frame lying in the record it was lent, so the ring is the writer's
+/// queue and a sender waits for room only while the ring is full (`fragment-pacing`).
 #[cfg(feature = "fragment-pacing")]
-pub const PACED_FRAMES: usize = 8;
+pub const PACED_FRAMES: usize = wz_session_core::tx_ring::RING_RECORDS;
 
 /// A frame a link that paces its fragments keeps: the slot it lies in and where in it.
 #[cfg(feature = "fragment-pacing")]
@@ -729,8 +728,6 @@ struct Paced {
     /// Where the first kept frame lies in `kept`, and how many there are.
     first: Cell<usize>,
     count: Cell<usize>,
-    /// The slots the session holds lent, which a kept frame is made of once handed back.
-    lent: Cell<usize>,
     /// Whether a kept frame's write ended the link's writer: every later send is answered so.
     gone: Cell<bool>,
 }
@@ -744,15 +741,8 @@ impl Paced {
             kept: [const { Cell::new(None) }; PACED_FRAMES],
             first: Cell::new(0),
             count: Cell::new(0),
-            lent: Cell::new(0),
             gone: Cell::new(false),
         }
-    }
-
-    /// Whether the session may be lent another slot: kept and lent frames together stay inside
-    /// the queue, so a frame handed back always finds its place there.
-    fn may_lend(&self) -> bool {
-        self.count.get() + self.lent.get() < PACED_FRAMES
     }
 
     fn front(&self) -> Option<KeptFrame> {
@@ -1314,17 +1304,8 @@ impl<P: PlacedSockets, C: CellFlag> DatagramFlow<P, C> {
     // profile counts rather than answering from the heap.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     pub(crate) fn tx_lend(&self, want: usize, priority: Priority) -> Option<TxLent> {
-        #[cfg(feature = "fragment-pacing")]
-        if self.paced.pacer.get().is_some() && !self.paced.may_lend() {
-            return None;
-        }
         // The socket writes the datagram's own headers, so the frame starts at the record's front.
-        let lent = self.tx.lend_for(want, 0, TxLane::of(priority));
-        #[cfg(feature = "fragment-pacing")]
-        if lent.is_some() {
-            self.paced.lent.set(self.paced.lent.get() + 1);
-        }
-        lent
+        self.tx.lend_for(want, 0, TxLane::of(priority))
     }
 
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
@@ -1337,11 +1318,8 @@ impl<P: PlacedSockets, C: CellFlag> DatagramFlow<P, C> {
         _priority: Priority,
     ) -> LinkSendOutcome {
         #[cfg(feature = "fragment-pacing")]
-        {
-            self.paced.lent.set(self.paced.lent.get().saturating_sub(1));
-            if let Some(outcome) = self.keep_paced(slot, start, len) {
-                return outcome;
-            }
+        if let Some(outcome) = self.keep_paced(slot, start, len) {
+            return outcome;
         }
         self.tx
             .send_now(slot, start, len, |frame| self.send_datagram(frame))
@@ -1350,20 +1328,18 @@ impl<P: PlacedSockets, C: CellFlag> DatagramFlow<P, C> {
 
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     pub(crate) fn tx_slot_abort(&self, slot: TxSlot) {
-        #[cfg(feature = "fragment-pacing")]
-        self.paced.lent.set(self.paced.lent.get().saturating_sub(1));
         self.tx.abort(slot);
     }
 
     // The socket takes a datagram whole and at once, so the link's ring holds only the frames the
     // session holds lent, which the session's own sends settle: the link always has room, and never
-    // waits under the session's lock. A link that paces its fragments has room while its queue
-    // does, and its sender waits only while that queue is full.
+    // waits under the session's lock. A link that paces its fragments keeps a fragment not due yet
+    // in the record it was lent: its sender waits only while those fill the ring.
     #[cfg(any(feature = "session-unicast-accept", feature = "fragment-pacing"))]
     pub(crate) fn wait_for_room(&self, _priority: Priority, wait: RoomWait) -> RoomAnswer {
         #[cfg(feature = "fragment-pacing")]
         if self.paced.pacer.get().is_some() {
-            return self.wait_paced(wait, || self.paced.may_lend() && self.tx.has_room());
+            return self.wait_paced(wait, || self.tx.has_room());
         }
         let _ = wait;
         RoomAnswer::at_once(LinkRoom::Free)
@@ -1380,7 +1356,7 @@ impl<P: PlacedSockets, C: CellFlag> DatagramFlow<P, C> {
     ) -> (RoomAnswer, Option<TxLent>) {
         #[cfg(feature = "fragment-pacing")]
         if self.paced.pacer.get().is_some() {
-            let answer = self.wait_paced(wait, || self.paced.may_lend() && self.tx.has_room());
+            let answer = self.wait_paced(wait, || self.tx.has_room());
             if answer.room != LinkRoom::Free {
                 return (answer, None);
             }
@@ -1518,8 +1494,8 @@ impl<P: PlacedSockets, C: CellFlag> DatagramFlow<P, C> {
             return Some(LinkSendOutcome::Dropped(LinkDropCause::Oversize));
         }
         if !self.paced.push(frame) {
-            // Kept and lent frames are held inside the queue, so a frame handed back finds room;
-            // one that does not is written now rather than lost.
+            // Each kept frame lies in a record of the ring, which holds no more than the queue,
+            // so a frame handed back finds room; one that does not is written now, not lost.
             return None;
         }
         Some(LinkSendOutcome::Sent)
@@ -5204,29 +5180,36 @@ mod tests {
             }
         }
 
-        /// The link lends no slot past its queue's bound, so a frame handed back always finds its
-        /// place in the queue; and its Close writes what it keeps first, the pacing set aside.
-        /// Turned red by a lend that does not count the queue (`Paced::may_lend`), or a close
-        /// that leaves kept frames behind (`write_kept_now`).
+        /// A paced link keeps a fragment not due yet in the record it was lent, so its ring is its
+        /// writer's queue: once the kept fragments fill it no slot is lent; and its Close writes all
+        /// it keeps, in order, the pacing set aside, which gives the records back. Turned red by a
+        /// link that keeps a frame outside its record, or a close that leaves kept frames behind
+        /// (`write_kept_now`).
         #[test]
-        fn a_paced_link_lends_no_slot_past_its_queue_and_writes_all_it_keeps_at_its_close() {
-            let link = paced(LoopState::default(), 2 * PACED_FRAMES, 1, 1_000);
+        fn a_paced_links_kept_fragments_fill_its_ring_and_its_close_writes_them_all() {
+            let link = paced(LoopState::default(), PACED_FRAMES, 1, 1_000);
             assert_eq!(hand(&link, FRAGMENT, 0), LinkSendOutcome::Sent);
-            for tag in 1..=u8::try_from(PACED_FRAMES).expect("a small bound") {
-                assert_eq!(hand(&link, FRAGMENT, tag), LinkSendOutcome::Sent);
+            let mut tag = 1u8;
+            while let Some(lent) = link.tx_lend(32, Priority::Data) {
+                assert!(
+                    usize::from(tag) <= PACED_FRAMES,
+                    "no more kept than the ring holds records"
+                );
+                assert_eq!(hand_in(&link, lent, FRAGMENT, tag), LinkSendOutcome::Sent);
+                tag += 1;
             }
+            assert!(tag > 1, "CONTROL: a fragment was kept");
             assert_eq!(tags(&link), [0], "every later fragment kept");
-            assert!(
-                link.tx_lend(32, Priority::Data).is_none(),
-                "no slot past the queue's bound, though the ring has more"
-            );
             link.write_kept_now();
             assert_eq!(
-                tags(&link).len(),
-                PACED_FRAMES + 1,
-                "all written at the close"
+                tags(&link),
+                (0..tag).collect::<Vec<u8>>(),
+                "all written at the close, in order"
             );
-            assert!(link.tx_lend(32, Priority::Data).is_some());
+            assert!(
+                link.tx_lend(32, Priority::Data).is_some(),
+                "their records are given back"
+            );
         }
     }
 
