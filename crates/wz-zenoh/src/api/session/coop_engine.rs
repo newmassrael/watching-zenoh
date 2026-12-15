@@ -1423,6 +1423,8 @@ pub(super) fn start_scout(
                     ask,
                     sockets,
                     &mut buffer,
+                    // A scout that is no session's answers no Scout, so it has none to pass over.
+                    |_| {},
                     |hello| {
                         if let Some(hello) = hello_of(hello) {
                             callback.call(hello);

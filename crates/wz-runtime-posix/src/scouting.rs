@@ -299,6 +299,16 @@ impl<S: ReadableAmong> ScoutMembers<S> {
         self.members.iter().filter(|member| member.asks()).count()
     }
 
+    /// Hand `each` the address each member that writes the Scout is bound to, in the members'
+    /// order: where a Scout of the window comes from, as a node of the group that answers it too
+    /// passes over its own (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `if local_addrs.contains(&peer) {`).
+    pub fn each_asking_from(&self, mut each: impl FnMut(SocketAddr)) {
+        for member in self.members.iter().filter(|member| member.asks()) {
+            each(member.socket.local());
+        }
+    }
+
     /// Write `scout` from every ask member: whether at least one sent it.
     pub fn send(&self, scout: &[u8]) -> bool {
         let mut sent = false;
@@ -489,6 +499,22 @@ mod tests {
             "the ask socket asks, the group socket listens"
         );
         assert_eq!(both.members.len(), 2);
+    }
+
+    /// Each ask member names the address it is bound to, in order, and the group's socket that only
+    /// listens names none. Turned red by a window that names a listening member, or leaves out an
+    /// asker.
+    #[test]
+    fn a_window_names_the_addresses_its_scouts_leave_from() {
+        let responder = loopback();
+        let (a, b) = (asking(responder.local()), asking(responder.local()));
+        let expected = vec![a.socket.local(), b.socket.local()];
+        let members = ScoutMembers::asking([a, b]);
+        #[cfg(feature = "scout-group-socket")]
+        let members = members.listening_on_group(unjudged_group(loopback(), responder.local()));
+        let mut named = Vec::new();
+        members.each_asking_from(|at| named.push(at));
+        assert_eq!(named, expected);
     }
 
     /// A window joins the scouting group only when it is asked to (the session's

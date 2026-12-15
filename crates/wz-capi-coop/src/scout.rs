@@ -244,17 +244,23 @@ pub fn survey<S: MulticastSocket + ReadableAmong, C: ClockSource>(
 
 /// [`survey`] that ends as well once `stop` answers true, looked at every [`STOP_LOOK_MS`] at
 /// least, between windows as within one: a survey for a session's life (its autoconnect), whose
-/// budget is none and which ends with the session.
+/// budget is none and which ends with the session. `asking_from` is handed the address each
+/// socket the Scouts leave by is bound to ([`ScoutMembers::each_asking_from`]) before the first
+/// Scout leaves, so a session that answers its group as well can pass over its own.
 #[cfg(feature = "scout-survey")]
 pub fn survey_until<S: MulticastSocket + ReadableAmong, C: ClockSource>(
     clock: &C,
     ask: ScoutAsk,
     sockets: AskSockets<'_>,
     buffer: &mut [u8],
+    asking_from: impl FnOnce(&[core::net::SocketAddr]),
     on_hello: impl FnMut(&ScoutedHello) -> bool,
     stop: &dyn Fn() -> bool,
 ) {
     let members = members_by::<S>(&ask, &sockets);
+    let mut askers = alloc::vec::Vec::new();
+    members.each_asking_from(|at| askers.push(at));
+    asking_from(&askers);
     survey_over_until::<true, _>(&mut HostIo { members, clock }, ask, buffer, on_hello, stop);
 }
 

@@ -15107,6 +15107,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = armed;
     }
 
+    /// Have the session's answering pass over every Scout from `askers` (`scout-answer`): the
+    /// addresses its own scouting asks by, whose Scouts the group carries back to it with no zid
+    /// to tell them by, as zenoh's autoconnect sends them. Empty once that scouting ended. A
+    /// session that answers no Scout, or is closed, has nothing to pass over.
+    #[cfg(feature = "scout-answer")]
+    pub(crate) fn answer_none_from(&self, askers: &[core::net::SocketAddr]) {
+        if let Some(mut core) = self.live() {
+            if let Some(answer) = core.0.engine.scout_answer.as_mut() {
+                answer.pass_over(askers);
+            }
+        }
+    }
+
     /// The engine [`Self::open_made_in`] opens, built where it is kept and not yet bound, joined
     /// or dialled: the config made, the key-wire form judged, the arena reserved and its tables
     /// lent, the zid decided; then the links lent their buffers and cells, the task and timer
