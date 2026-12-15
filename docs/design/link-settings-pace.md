@@ -47,6 +47,7 @@ anything is bound or dialled, as a stated origin past its ring is today.
 |---|---|---|---|---|
 | link batch | A link over a carrier that carries small frames sends batches it carries, while the node's other links keep large ones. | `LinkSettings::batch_size`, at most the session's batch; the link offers it in its handshake, and the batch both ends use is the smaller offer, as upstream negotiates. | It states a listener's or a dialled link's batch through the statement of its endpoint. | Frames and bytes on a narrow link and on a wide one of the same node, against the node-wide batch upstream has: counted on the wire of one run. |
 | link lease and keep-alive | A link is judged lost on its own carrier's clock: a short lease on a link that must fail fast, a long one on a slow carrier, in one node. | `LinkSettings::lease_ms` and `keep_alive`, offered in that link's handshake and run by that link's session. | It states them per listener or dialled link. | Time from a link's silence to its loss, on two links of one node with two leases, against upstream's one lease. |
+| link batch on the endpoint | A link's batch is written where the link is: the endpoint the program dials or listens on, as the comparison targets write theirs. | The endpoint's `#batch_size=` (`BATCH_SIZE_KEY`, `link-settings`), read once for every ABI (`endpoint_batch`) and stated as the batch member of the endpoint's statement, so a link has its batch in one place; section 4.1. | It writes the key into the endpoint. | The link batch's. |
 | link socket buffers | A link's kernel buffers fit its carrier. | Already there: the endpoint's `#so_rcvbuf=` and `#so_sndbuf=` (`stream-socket-buffers`), upstream's own surface; the pico ABI keeps them on a `tcp/` and a `tls/` endpoint under `link-settings`, so a listener and a link each state their own. | It writes them into the endpoint. | None claimed: upstream's surface. |
 | group beacon and capacity | One node beacons a busy group less often than a quiet one, and holds a member count per group. | `LinkSettings::join_interval_ms` and `max_members` on the group's endpoint, into the group's profile (`GroupProfile`), which already holds them per group; the capacity at most the session's. | It states them per group it joins. | Beacons per second on each of two groups of one node. |
 | crossing dials | When two nodes dial each other at once, both keep the same link. | Later step: today `link-admission` keeps the link the node with the lower zid dialled, one rule per session; a per-link rule is a member of the same statement. | It states the rule its peers use. | The links kept after N crossing dials, both ends read. |
@@ -68,6 +69,25 @@ the open already calls for the origin.
 
 The C door's struct gains the same members at its end, zero for the session's, under the sized
 rule: a program built against the earlier header reads them as zero.
+
+### 4.1 The batch on the endpoint
+
+An endpoint states its links' batch in its config part, beside the keys of its link:
+`tcp/192.0.2.7:7447#batch_size=2048`. The key is wz's own; no link of either preset reads it.
+
+| | |
+|---|---|
+| key | `batch_size` (`wz_session_core::locator_grammar::BATCH_SIZE_KEY`), with `link-settings` |
+| schemes | `tcp/`, `udp/`, `tls/`, `ws/`, on an endpoint to dial and one to listen on alike |
+| value | a decimal number from 1 to the session's batch (`transport/link/tx/batch_size`), which sizes every link's buffers |
+| default | the key absent: the session's batch |
+| refused | 0, a value that is no decimal number, the key twice, a value past the session's batch, and one other than the batch the door's statement for the same endpoint states; `z_open` refuses each before anything is bound or dialled, naming the endpoint, the key, the value and the bound, never cutting the value to the bound |
+| on the wire | a dialled link offers it in its InitSyn, a link taken on the endpoint's listener in its InitAck; the batch both ends use is the smaller of the two offers, as upstream negotiates |
+| without `link-settings` | the key is one no link of the build reads: the pico ABI's reading stops at it as pico's does, and the zenoh-c ABI and the Rust API refuse the endpoint by the key's name |
+
+The key is the batch member of the endpoint's statement (`LinkStatements::state_endpoint_batch`):
+a statement made through the door for the same endpoint keeps its other members, and the open
+judges the whole against the endpoint's layer as it judges any statement.
 
 ## 5. Order
 

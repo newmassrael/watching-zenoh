@@ -223,12 +223,15 @@ fn kept_text<'a>(
 /// ([`Scheme::pico_config_keys`]), and with `link-settings` a `tcp/` link's two socket buffers
 /// after its timeout, the keys zenoh's tcp link sizes its socket by
 /// (`io/zenoh-links/zenoh-link-tcp/src/utils.rs` @ `if let Some(size) = config.get(TCP_SO_RCV_BUF) {`),
-/// which the engine reads as zenoh's link does. `None` for a scheme whose config this ABI does
-/// not read.
+/// which the engine reads as zenoh's link does, and last the batch of a `tcp/` or a `udp/`
+/// endpoint's links, which the open reads of the endpoint as written. `None` for a scheme whose
+/// config this ABI does not read.
 pub(crate) fn link_keys(scheme: Scheme) -> Option<&'static [&'static str]> {
     #[cfg(feature = "link-settings")]
-    if scheme == Scheme::Tcp {
-        return Some(&TCP_KEYS);
+    match scheme {
+        Scheme::Tcp => return Some(&TCP_KEYS),
+        Scheme::Udp => return Some(&UDP_KEYS),
+        _ => {}
     }
     scheme.pico_config_keys()
 }
@@ -241,12 +244,24 @@ pub(crate) const STREAM_BUFFER_KEYS: [&str; 2] = [
     wz_session_core::locator_grammar::SO_RCVBUF_KEY,
 ];
 
-/// A `tcp/` link's keys with `link-settings`: pico's timeout, then the socket's buffers.
+/// A `tcp/` link's keys with `link-settings`: pico's timeout, then the socket's buffers, then
+/// the batch of the endpoint's links, which the session reads of the endpoint itself
+/// (`wz_session_core::locator_grammar::BATCH_SIZE_KEY`).
 #[cfg(feature = "link-settings")]
-const TCP_KEYS: [&str; 3] = [
+const TCP_KEYS: [&str; 4] = [
     wz_session_core::locator_grammar::TOUT_KEY,
     wz_session_core::locator_grammar::SO_SNDBUF_KEY,
     wz_session_core::locator_grammar::SO_RCVBUF_KEY,
+    wz_session_core::locator_grammar::BATCH_SIZE_KEY,
+];
+
+/// A `udp/` link's keys with `link-settings`: pico's, then the batch of the endpoint's links.
+#[cfg(feature = "link-settings")]
+const UDP_KEYS: [&str; 4] = [
+    "iface",
+    wz_session_core::locator_grammar::TOUT_KEY,
+    "join",
+    wz_session_core::locator_grammar::BATCH_SIZE_KEY,
 ];
 
 /// `piece` appended to `kept` with one copy; `false`, and `kept` as it was, when it has no room
@@ -449,6 +464,40 @@ mod tests {
                 "tcp/127.0.0.1:9000#tout=5;so_sndbuf=8192;iface=lo;so_rcvbuf=1",
                 "tcp/127.0.0.1:9000#tout=5;so_sndbuf=8192",
                 "tcp/127.0.0.1:9000#tout=5",
+            ),
+        ];
+        for (written, stated, unstated) in cases {
+            let expected = if cfg!(feature = "link-settings") {
+                stated
+            } else {
+                unstated
+            };
+            assert_eq!(dialled(written).as_deref(), Ok(expected), "{written}");
+            assert_eq!(kept_len(written), expected.len(), "{written}");
+        }
+    }
+
+    /// With `link-settings` a `tcp/` or a `udp/` endpoint keeps the batch of its links after
+    /// its link's own keys, for the open to state and the engine to read as the endpoint's text;
+    /// without it the key ends the reading as any key pico's link does not know. Turned red by
+    /// the batch left out of the keys of either scheme (`TCP_KEYS`, `UDP_KEYS`).
+    #[test]
+    fn an_endpoint_keeps_the_batch_of_its_links_where_links_are_stated() {
+        let cases: [(&str, &str, &str); 3] = [
+            (
+                "tcp/127.0.0.1:9000#batch_size=2048",
+                "tcp/127.0.0.1:9000#batch_size=2048",
+                "tcp/127.0.0.1:9000",
+            ),
+            (
+                "tcp/127.0.0.1:9000#batch_size=2048;tout=5",
+                "tcp/127.0.0.1:9000#tout=5;batch_size=2048",
+                "tcp/127.0.0.1:9000",
+            ),
+            (
+                "udp/127.0.0.1:9000#tout=5;batch_size=1024",
+                "udp/127.0.0.1:9000#tout=5;batch_size=1024",
+                "udp/127.0.0.1:9000#tout=5",
             ),
         ];
         for (written, stated, unstated) in cases {

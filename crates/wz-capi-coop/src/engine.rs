@@ -15313,12 +15313,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The texts of the endpoints, each read and written once into the row the plan laid out
         // for it: the session names an endpoint by its row from here, and a text that has no row
         // is refused here, before anything is bound or dialled.
-        let written = endpoints.write_into(held.endpoints());
-        // The locators a lookup finds are read as the endpoints the ABI states are.
-        #[cfg(feature = "lookup-walk")]
-        if let Some(lookup) = held.lookup() {
-            lookup.read_found_by(endpoints.reading);
-        }
+        let written = endpoints.write_into(
+            held.endpoints(),
+            #[cfg(feature = "link-settings")]
+            config.batch_size,
+        );
         // Every step from here that can refuse reads what the arena lent where the lend wrote it,
         // and the runtime takes of it only its span, which has nothing to drop: a refusal lets go
         // of each part where it lies, and gives the engine's place back, by its hold (`OpenHold`),

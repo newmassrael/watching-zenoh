@@ -637,6 +637,92 @@ pub fn names_only(config: &str, keys: &[&str]) -> bool {
     pairs(config).all(|pair| pair.is_ok_and(|(key, _)| keys.contains(&key)))
 }
 
+/// The key of an endpoint's config that states the batch its links offer in place of the session's
+/// (`link-settings`): a key of wz's own, which no link of either preset reads, read by the session
+/// on every scheme it takes it on, for the links it dials to the endpoint and those it takes on the
+/// endpoint's listener alike. The batch both ends use stays the smaller of the two offers.
+pub const BATCH_SIZE_KEY: &str = "batch_size";
+
+/// Why the batch an endpoint's config states ([`BATCH_SIZE_KEY`]) was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndpointBatchRefused {
+    /// A value that is no decimal number: empty, signed, or holding any byte but a digit.
+    NotANumber,
+    /// 0, which names no batch.
+    Zero,
+    /// The key stated more than once: an endpoint has one batch.
+    Twice,
+    /// A batch past the session's, by which the open sized the buffers of every link.
+    PastSession {
+        /// The batch stated, `u32::MAX` for one past a `u32`.
+        stated: u32,
+        /// The session's batch, the bound.
+        session: u16,
+    },
+    /// The statement made apart from the config for the same endpoint states another batch.
+    Disagrees {
+        /// The batch the config states.
+        stated: u16,
+        /// The batch the statement states.
+        statement: u16,
+    },
+    /// The heap had no room to keep the endpoint's statement.
+    NoRoom,
+}
+
+impl core::fmt::Display for EndpointBatchRefused {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "endpoint config key `{BATCH_SIZE_KEY}` ")?;
+        match *self {
+            Self::NotANumber => f.write_str("holds no decimal number"),
+            Self::Zero => f.write_str("is 0, which names no batch"),
+            Self::Twice => f.write_str("is stated more than once"),
+            Self::PastSession { stated, session } => write!(
+                f,
+                "is {stated}, past {session}, the batch of the session's links, which sizes their \
+                 buffers"
+            ),
+            Self::Disagrees { stated, statement } => write!(
+                f,
+                "is {stated}, and the statement made for the same endpoint states {statement}"
+            ),
+            Self::NoRoom => f.write_str("found no room on the heap to be kept"),
+        }
+    }
+}
+
+/// The batch `config`, an endpoint's config span ([`endpoint_config`]), states for the
+/// endpoint's links ([`BATCH_SIZE_KEY`]), judged against `session`, the batch of the session's
+/// links: `None` where it states none, which leaves each link the session's. The one reading of
+/// the key, for every engine and every ABI, so a value is judged once and alike. A value is never
+/// cut to the bound: one past it is refused with the bound named.
+pub fn endpoint_batch(config: &str, session: u16) -> Result<Option<u16>, EndpointBatchRefused> {
+    let mut values = config_values(config, BATCH_SIZE_KEY);
+    let Some(value) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_some() {
+        return Err(EndpointBatchRefused::Twice);
+    }
+    if value.is_empty() {
+        return Err(EndpointBatchRefused::NotANumber);
+    }
+    let stated = value
+        .bytes()
+        .try_fold(0u32, |held, byte| {
+            byte.is_ascii_digit().then(|| {
+                held.saturating_mul(10)
+                    .saturating_add(u32::from(byte.wrapping_sub(b'0')))
+            })
+        })
+        .ok_or(EndpointBatchRefused::NotANumber)?;
+    match u16::try_from(stated) {
+        Ok(0) => Err(EndpointBatchRefused::Zero),
+        Ok(batch) if batch <= session => Ok(Some(batch)),
+        _ => Err(EndpointBatchRefused::PastSession { stated, session }),
+    }
+}
+
 /// The first value a `key=value;...` span gives `key`, as upstream's `Parameters::get` reads it;
 /// `None` when no pair names it. The one reader of a key of a span, for this grammar's leaves and
 /// for a reader of an endpoint's config elsewhere ([`endpoint_config`]). Out of line: a reader
@@ -720,6 +806,64 @@ mod tests {
         );
         assert!(super::names_only(";so_sndbuf=1;;", &["so_sndbuf"]));
         assert!(!super::names_only("so_sndbuf=1;b", &["so_sndbuf"]));
+    }
+
+    /// An endpoint's batch is the one value its config states for the key, at most the session's,
+    /// the bound itself taken; no key, another key that holds its name, and a pair with no `=`
+    /// state none. Turned red by a reading past the session's bound (`batch <= session`), a value
+    /// cut to it, a second value read over the first, or a value read off another key.
+    #[test]
+    fn an_endpoints_batch_is_read_once_and_held_to_the_sessions() {
+        use super::{endpoint_batch, EndpointBatchRefused};
+        for (config, read) in [
+            ("", None),
+            ("tout=5", None),
+            ("xbatch_size=1", None),
+            ("batch_size", None),
+            ("batch_size=2048", Some(2048)),
+            ("tout=5;batch_size=1024;so_rcvbuf=1", Some(1024)),
+            ("batch_size=65535", Some(65535)),
+        ] {
+            assert_eq!(endpoint_batch(config, u16::MAX), Ok(read), "{config}");
+        }
+        assert_eq!(endpoint_batch("batch_size=2048", 2048), Ok(Some(2048)));
+        let past = |stated, session| EndpointBatchRefused::PastSession { stated, session };
+        for (config, session, refused) in [
+            ("batch_size=2049", 2048, past(2049, 2048)),
+            ("batch_size=65536", u16::MAX, past(65_536, u16::MAX)),
+            ("batch_size=99999999999", u16::MAX, past(u32::MAX, u16::MAX)),
+            ("batch_size=0", u16::MAX, EndpointBatchRefused::Zero),
+            ("batch_size=00", u16::MAX, EndpointBatchRefused::Zero),
+            ("batch_size=", u16::MAX, EndpointBatchRefused::NotANumber),
+            ("batch_size=2k", u16::MAX, EndpointBatchRefused::NotANumber),
+            ("batch_size=+5", u16::MAX, EndpointBatchRefused::NotANumber),
+            ("batch_size=-1", u16::MAX, EndpointBatchRefused::NotANumber),
+            (
+                "batch_size=1;batch_size=1",
+                u16::MAX,
+                EndpointBatchRefused::Twice,
+            ),
+        ] {
+            assert_eq!(endpoint_batch(config, session), Err(refused), "{config}");
+        }
+    }
+
+    /// A refusal of an endpoint's batch names the key, the value and the bound it is past. Turned
+    /// red by a sentence that leaves any of the three out.
+    #[test]
+    fn a_refused_batch_names_its_key_its_value_and_its_bound() {
+        use super::EndpointBatchRefused;
+        let said = std::format!(
+            "{}",
+            EndpointBatchRefused::PastSession {
+                stated: 70_000,
+                session: 2048,
+            }
+        );
+        for word in ["`batch_size`", "70000", "2048"] {
+            assert!(said.contains(word), "{word} in {said}");
+        }
+        assert!(std::format!("{}", EndpointBatchRefused::Zero).contains("`batch_size` is 0"));
     }
 
     /// A byte split gives the pieces `str::split` gives at the same ASCII byte, an empty piece for

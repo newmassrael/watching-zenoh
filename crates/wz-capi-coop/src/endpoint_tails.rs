@@ -37,19 +37,28 @@ enum Reads {
     Expiry,
     /// How a QUIC connection sizes and sends its datagrams.
     QuicTuning,
+    /// The batch of the endpoint's links, a key of wz's own that no link of upstream's reads
+    /// (`wz_session_core::locator_grammar::BATCH_SIZE_KEY`): the engine states it for the
+    /// endpoint's links where the build states links apart from the session (`link-settings`).
+    LinkBatch,
 }
 
 impl Reads {
     /// Whether this engine's links act on the keys: the connection keys, read into the open's
-    /// phases (`crate::open_plan::PlannedOpen::of`), and a stream's socket buffers, which the
-    /// engine reads itself ([`Self::handed`]).
+    /// phases (`crate::open_plan::PlannedOpen::of`), a stream's socket buffers, which the
+    /// engine reads itself ([`Self::handed`]), and an endpoint's batch where the build states
+    /// links apart from the session; one built without refuses the batch by its name.
     const fn acted_on(self) -> bool {
-        matches!(self, Self::Connection | Self::SocketBuffers)
+        match self {
+            Self::Connection | Self::SocketBuffers => true,
+            Self::LinkBatch => cfg!(feature = "link-settings"),
+            Self::SocketPlace | Self::Tls | Self::Expiry | Self::QuicTuning => false,
+        }
     }
 
     /// Whether the keys stay in the text the engine is handed, for its locator reader to read.
     const fn handed(self) -> bool {
-        matches!(self, Self::SocketBuffers)
+        matches!(self, Self::SocketBuffers | Self::LinkBatch)
     }
 }
 
@@ -63,6 +72,9 @@ const STREAM: &[&str] = &["tcp", "tls"];
 const BOUND: &[&str] = &["udp", "tcp", "tls", "quic", "quic-datagram"];
 /// The schemes of a link sealed by TLS.
 const SECURE: &[&str] = &["tls", "quic", "quic-datagram"];
+/// The schemes whose links the engine opens with the batch their endpoint states: those its locator
+/// reader takes the key on beside the keys of the link.
+const BATCHED: &[&str] = &["udp", "tcp", "tls", "ws"];
 
 /// The keys of an IP endpoint's `#` config upstream acts on, what each asks for and the schemes
 /// whose links read it. The TLS keys are those of `io/zenoh-link-commons/src/tls.rs` @
@@ -74,6 +86,11 @@ const KEYS: &[(&str, Reads, &[&str])] = &[
     ("retry_period_init_ms", Reads::Connection, IP),
     ("retry_period_max_ms", Reads::Connection, IP),
     ("retry_period_increase_factor", Reads::Connection, IP),
+    (
+        wz_session_core::locator_grammar::BATCH_SIZE_KEY,
+        Reads::LinkBatch,
+        BATCHED,
+    ),
     ("so_rcvbuf", Reads::SocketBuffers, STREAM),
     ("so_sndbuf", Reads::SocketBuffers, STREAM),
     ("iface", Reads::SocketPlace, BOUND),
@@ -261,5 +278,31 @@ mod tests {
         ] {
             assert_eq!(uncarried_key(passed), None, "{passed}");
         }
+    }
+
+    /// An endpoint's batch is handed to the engine beside the stream's buffers, in the order
+    /// written, on every scheme the engine opens with it; it refuses the open by its name in a
+    /// build that states no link apart from the session, and is no key of a `quic/` link. Turned
+    /// red by a batch cut from the text the engine reads, or one let through a build that drops it.
+    #[test]
+    fn an_endpoints_batch_is_handed_where_the_engine_states_it_and_named_where_not() {
+        assert_eq!(
+            engine_text("tcp/127.0.0.1:7447#so_rcvbuf=1;retry_period_init_ms=250;batch_size=1024"),
+            "tcp/127.0.0.1:7447#so_rcvbuf=1;batch_size=1024"
+        );
+        for endpoint in [
+            "udp/127.0.0.1:7447#batch_size=1024",
+            "tls/127.0.0.1:7447#batch_size=1024",
+            "ws/127.0.0.1:7447#batch_size=1024",
+        ] {
+            assert_eq!(engine_text(endpoint), endpoint);
+            let named = (!cfg!(feature = "link-settings")).then_some("batch_size");
+            assert_eq!(uncarried_key(endpoint), named, "{endpoint}");
+        }
+        assert_eq!(
+            engine_text("quic/127.0.0.1:7447#batch_size=1024"),
+            "quic/127.0.0.1:7447",
+            "no key of a quic link"
+        );
     }
 }

@@ -44,6 +44,7 @@ use alloc::vec::Vec;
 use core::num::NonZeroUsize;
 
 use crate::credential_identity::{zid_from_wire, CREDENTIAL_ZID_BYTES};
+use crate::locator_grammar::EndpointBatchRefused;
 use crate::policy::{CrossingLinks, SnResolution, SubscriberOverload};
 use crate::policy_binding::PolicyValue;
 
@@ -927,6 +928,34 @@ impl LinkStatements {
         Ok(())
     }
 
+    /// State `batch`, the batch the config of the endpoint `locator` states
+    /// (`crate::locator_grammar::endpoint_batch`), as that endpoint's own, beside every other
+    /// member the statement made for the endpoint states: an endpoint has one batch, so a statement
+    /// made for it that states another is refused, and one that states the same is kept. A refusal
+    /// leaves the statements as they were.
+    pub fn state_endpoint_batch(
+        &mut self,
+        locator: &str,
+        batch: u16,
+    ) -> Result<(), EndpointBatchRefused> {
+        let held = self
+            .links
+            .iter()
+            .find(|(stated, _)| stated == locator)
+            .map(|(_, settings)| *settings)
+            .unwrap_or_default();
+        if let Some(statement) = held.batch_size().filter(|statement| *statement != batch) {
+            return Err(EndpointBatchRefused::Disagrees {
+                stated: batch,
+                statement,
+            });
+        }
+        // The statement held was judged when it was made and a batch read off a config is at least
+        // 1, so the heap is the one refusal left.
+        self.state(locator, held.with_batch_size(Some(batch)))
+            .map_err(|_| EndpointBatchRefused::NoRoom)
+    }
+
     /// State `settings` for every link to the node whose zid is `zid` (its bytes on the wire), in
     /// place of whatever was stated for it before, judged as a node's
     /// ([`LinkSettingsRefused::NotOfItsKind`] for a carrier, a beacon interval or a member cap). A
@@ -1277,6 +1306,42 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The batch an endpoint's config states joins the members the statement made for the
+    /// endpoint states, or makes one where none is made; a statement that states another batch
+    /// refuses it and is left as it was, and one that states the same keeps it. Turned red by a
+    /// batch that replaces the statement whole, or one stated over another batch.
+    #[test]
+    fn an_endpoints_batch_joins_its_statement_and_never_overrides_another() {
+        let mut statements = LinkStatements::new();
+        assert_eq!(statements.state_endpoint_batch(LISTEN, 1024), Ok(()));
+        assert_eq!(
+            statements.of(Some(LISTEN)),
+            LinkSettings::default().with_batch_size(Some(1024))
+        );
+        let lease = LinkSettings::default().with_lease_ms(Some(4_500));
+        assert_eq!(statements.state(DIAL, lease), Ok(()));
+        assert_eq!(statements.state_endpoint_batch(DIAL, 512), Ok(()));
+        assert_eq!(
+            statements.of(Some(DIAL)),
+            lease.with_batch_size(Some(512)),
+            "the lease stated before stays"
+        );
+        assert_eq!(
+            statements.state_endpoint_batch(DIAL, 512),
+            Ok(()),
+            "the same"
+        );
+        assert_eq!(
+            statements.state_endpoint_batch(DIAL, 1024),
+            Err(EndpointBatchRefused::Disagrees {
+                stated: 1024,
+                statement: 512,
+            })
+        );
+        assert_eq!(statements.of(Some(DIAL)), lease.with_batch_size(Some(512)));
+        assert_eq!(statements.iter().count(), 2);
     }
 
     /// A statement replaces the one for its endpoint whole, and a refused one leaves the earlier
