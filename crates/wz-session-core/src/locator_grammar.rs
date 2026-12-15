@@ -23,6 +23,8 @@ pub(crate) const LOCATOR_CONFIG_SEPARATOR: u8 = b'#';
 /// The separator of the pairs of a `key=value;...` span, and of a pair's key from its value.
 const PAIR_SEPARATOR: u8 = b';';
 const KEY_SEPARATOR: u8 = b'=';
+/// The byte between the values of a key's list (zenoh `VALUE_SEPARATOR`).
+const VALUE_SEPARATOR: u8 = b'|';
 
 /// Where `part`, a view of `whole`, lies in it: the byte offsets a value read from `whole` keeps
 /// in place of a copy of `part`, so the text it was read from stays its one copy. `None` for a
@@ -750,7 +752,10 @@ pub const WRITE_FILTER_SCOPE: WordKey = WordKey {
 /// of several keys (a group's endpoint reads five) carried the walk of the pairs once per key.
 #[inline(never)]
 pub fn config_value<'a>(config: &'a str, key: &'a str) -> Option<&'a str> {
-    config_values(config, key).next()
+    split_byte(config, PAIR_SEPARATOR)
+        .filter_map(|pair| split_once_byte(pair, KEY_SEPARATOR))
+        .find(|(k, _)| *k == key)
+        .map(|(_, value)| value)
 }
 
 /// Every key a `key=value;...` span names, in the order written: a pair with no `=` names none.
@@ -762,16 +767,18 @@ pub fn config_keys(config: &str) -> impl Iterator<Item = &str> {
         .map(|(key, _)| key)
 }
 
-/// Every value a `key=value;...` span gives `key`, in the order written, as upstream's
-/// `Parameters::values` reads them: a key a link reads more than once (`join`) takes them all.
+/// The list `key`'s first value is, cut at each `|`, as upstream's `Parameters::values` reads it
+/// (`commons/zenoh-protocol/src/core/parameters.rs` @
+/// `Some(v) => v.split(VALUE_SEPARATOR),`): a key a link reads a list of (`join`) is written once
+/// with the list as its value, and a later pair of the key is not read. An empty value is a list
+/// of one empty piece; no pair of the key is no list.
 pub(crate) fn config_values<'a>(
     config: &'a str,
     key: &'a str,
 ) -> impl Iterator<Item = &'a str> + 'a {
-    split_byte(config, PAIR_SEPARATOR)
-        .filter_map(|pair| split_once_byte(pair, KEY_SEPARATOR))
-        .filter(move |(k, _)| *k == key)
-        .map(|(_, value)| value)
+    config_value(config, key)
+        .into_iter()
+        .flat_map(|list| split_byte(list, VALUE_SEPARATOR))
 }
 
 /// A `dscp` value in upstream's exact accepted set, or `None`.
@@ -794,7 +801,7 @@ pub fn parse_dscp_value(value: &str) -> Option<u32> {
             s.parse::<u32>().ok()
         }
     }
-    split_byte(value, b'|')
+    split_byte(value, VALUE_SEPARATOR)
         .map(part)
         .reduce(|a, b| Some(a? | b?))
         .flatten()

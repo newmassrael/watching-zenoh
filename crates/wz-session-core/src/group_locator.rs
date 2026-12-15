@@ -38,7 +38,7 @@ use crate::locator_grammar::{config_value, config_values, pairs, span_in, span_t
 /// placed on. An endpoint to listen on that names one is the group pico's listen opens there, and
 /// one to dial is dialled from it ([`udp_link`]).
 pub const IFACE_KEY: &str = "iface";
-/// `join=<group>` (zenoh `UDP_MULTICAST_JOIN`), read as often as it is written.
+/// `join=<group>|<group>...` (zenoh `UDP_MULTICAST_JOIN`): one list, the first pair's.
 const JOIN_KEY: &str = "join";
 /// `ttl=<n>` (zenoh `UDP_MULTICAST_TTL`).
 pub const TTL_KEY: &str = "ttl";
@@ -55,13 +55,14 @@ const BEST_EFFORT: &str = "0";
 /// written (`ff00::`) on port 0.
 const SHORTEST_GROUP_HEAD: usize = "udp/[ff00::]:0#".len();
 
-/// The shortest text one more extra group takes in a config span.
-const SHORTEST_JOIN: usize = ";join=ff00::".len();
+/// The shortest text one more extra group takes in a `join` list.
+const SHORTEST_JOIN: usize = "|ff00::".len();
 
 /// The most extra groups an endpoint of [`MAX_GROUP_ENDPOINT_LEN`] bytes can name: what its field
-/// holds. The first `join` of a span needs no separator before it, hence the one byte added.
+/// holds. The list's first group follows `join=` and no separator, hence the one byte added.
 pub const GROUP_JOIN_CAPACITY: usize =
-    (MAX_GROUP_ENDPOINT_LEN.saturating_sub(SHORTEST_GROUP_HEAD) + 1) / SHORTEST_JOIN;
+    (MAX_GROUP_ENDPOINT_LEN.saturating_sub(SHORTEST_GROUP_HEAD + "join=".len()) + 1)
+        / SHORTEST_JOIN;
 
 /// A group endpoint, read: what a session joins and which sockets it opens for it.
 ///
@@ -145,8 +146,8 @@ impl UdpGroup {
         (!iface.is_empty()).then_some(iface)
     }
 
-    /// Every `join=` group, in the order written, each of the group's family: joined beside the
-    /// group on the same socket.
+    /// Every group of the `join=` list, in the order written, each of the group's family: joined
+    /// beside the group on the same socket.
     pub fn joins(&self) -> &[IpAddr] {
         &self.joins
     }
@@ -200,7 +201,14 @@ impl UdpGroup {
             None => (0, 0),
         };
         let mut joins = heapless::Vec::new();
-        for text in config_values(config, JOIN_KEY).filter(|text| !text.is_empty()) {
+        // Both presets join each group of one list: zenoh its first pair's
+        // (`io/zenoh-links/zenoh-link-udp/src/multicast.rs` @
+        // `let join = config.values(UDP_MULTICAST_JOIN);`), pico the one value its parser keeps
+        // (`vendor/zenoh-pico/src/link/transport/udp/udp_multicast_posix.c` @
+        // `for (char *ip = strsep(&joins_cursor, "|"); ip != NULL; ip = strsep(&joins_cursor, "|")) {`),
+        // and neither joins an empty piece: zenoh reads no address in it, pico's membership of it
+        // fails.
+        for text in config_values(config, JOIN_KEY) {
             let join = read_ip_addr(text.as_bytes())
                 .filter(|join| join.is_ipv4() == group.is_ipv4() && join.is_multicast())
                 .ok_or(GroupLocatorError::BadValue(JOIN_KEY))?;
@@ -491,14 +499,13 @@ mod tests {
         }
     }
 
-    /// Every key is read into its field, a repeated `join` as often as it is written and any
-    /// other key from its first value. The keys are spread over two endpoints, each within
+    /// Every key is read into its field from its first value, `join` as the list that value is. The keys are spread over two endpoints, each within
     /// `MAX_GROUP_ENDPOINT_LEN`.
     #[cfg(feature = "multicast-locator-keys")]
     #[test]
     fn every_key_is_read_into_its_field() {
         let group = udp(
-            "udp/239.1.2.3:7447?rel=0#iface=eth0;ttl=8;join=239.1.2.4;join=;join=239.1.2.5;ttl=9",
+            "udp/239.1.2.3:7447?rel=0#iface=eth0;ttl=8;join=239.1.2.4|239.1.2.5;join=239.1.2.6;ttl=9",
         );
         assert_eq!(
             group.group(),
@@ -550,9 +557,9 @@ mod tests {
     }
 
     /// An endpoint with two bad keys is refused for the one judged first, whatever the order they
-    /// are written in: the interface, then every `join`, then the rest. A bad `join` written
-    /// after a good one refuses the endpoint as well. Turned red by a reader that judges the keys
-    /// in the order they are written, or one that stops at the first `join`.
+    /// are written in: the interface, then every group of the `join` list, then the rest. A bad
+    /// group written after a good one refuses the endpoint as well. Turned red by a reader that
+    /// judges the keys in the order they are written, or one that stops at the list's first group.
     #[test]
     fn two_bad_keys_are_refused_for_the_first_one_judged() {
         assert_eq!(
@@ -560,7 +567,7 @@ mod tests {
             Err(GroupLocatorError::BadValue(JOIN_KEY))
         );
         assert_eq!(
-            parse_group_locator("udp/239.1.2.3:7447#join=239.1.2.4;join=10.0.0.1"),
+            parse_group_locator("udp/239.1.2.3:7447#join=239.1.2.4|10.0.0.1"),
             Err(GroupLocatorError::BadValue(JOIN_KEY))
         );
         assert_eq!(
@@ -830,9 +837,54 @@ mod tests {
 
         let mut endpoint = String::from("udp/[ff00::]:0#join=ff00::");
         while endpoint.len() + SHORTEST_JOIN <= MAX_GROUP_ENDPOINT_LEN {
-            endpoint.push_str(";join=ff00::");
+            endpoint.push_str("|ff00::");
         }
         assert_eq!(udp(&endpoint).joins().len(), GROUP_JOIN_CAPACITY);
+    }
+
+    /// The groups joined beside the group are the list the first `join` pair's value is, cut at
+    /// each `|`, as zenoh's link reads them
+    /// (`commons/zenoh-protocol/src/core/parameters.rs` @
+    /// `iter(s).find(|(key, _)| *key == k).map(|(_, value)| value)`, and @
+    /// `Some(v) => v.split(VALUE_SEPARATOR),`) and as pico's link cuts the one value its parser
+    /// keeps (`vendor/zenoh-pico/src/link/transport/udp/udp_multicast_posix.c` @
+    /// `for (char *ip = strsep(&joins_cursor, "|"); ip != NULL; ip = strsep(&joins_cursor, "|")) {`).
+    /// An empty piece is refused: zenoh parses it as no address (@
+    /// `g.parse().map_err(|e| zerror!("{}: {}", mcast_addr, e))?;`). Turned red by a list read
+    /// from every `join` pair, by a value not cut at `|`, or by an empty piece passed over.
+    #[test]
+    fn the_joined_groups_are_the_first_join_values_list() {
+        let four = IpAddr::V4(Ipv4Addr::new(239, 1, 2, 4));
+        let both = [four, IpAddr::V4(Ipv4Addr::new(239, 1, 2, 5))];
+        let cases: [(&str, Result<&[IpAddr], GroupLocatorError>); 8] = [
+            ("", Ok(&[])),
+            ("#join=239.1.2.4|239.1.2.5", Ok(&both)),
+            ("#join=239.1.2.4;join=239.1.2.5", Ok(&both[..1])),
+            ("#join=239.1.2.4|239.1.2.5;join=10.0.0.1", Ok(&both)),
+            ("#join=", Err(GroupLocatorError::BadValue(JOIN_KEY))),
+            (
+                "#join=239.1.2.4|",
+                Err(GroupLocatorError::BadValue(JOIN_KEY)),
+            ),
+            (
+                "#join=|239.1.2.4",
+                Err(GroupLocatorError::BadValue(JOIN_KEY)),
+            ),
+            (
+                "#join=239.1.2.4||239.1.2.5",
+                Err(GroupLocatorError::BadValue(JOIN_KEY)),
+            ),
+        ];
+        for (tail, expected) in cases {
+            let endpoint = alloc::format!("udp/239.1.2.3:7447{tail}");
+            let read = parse_group_locator(&endpoint);
+            assert_eq!(
+                read.as_ref()
+                    .map(|group| group.udp().map_or(&[][..], UdpGroup::joins)),
+                expected.as_ref().copied(),
+                "{endpoint}"
+            );
+        }
     }
 
     /// To listen on, a `udp/` endpoint naming an interface in its config span is a group whatever

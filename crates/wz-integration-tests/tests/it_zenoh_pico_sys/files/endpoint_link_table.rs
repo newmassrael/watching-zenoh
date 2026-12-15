@@ -151,6 +151,7 @@ fn endpoints() -> Vec<String> {
                 "?rel=1#iface=lo",
                 "?rel=1#ttl=x;iface=lo",
                 "?rel#iface=lo",
+                "#iface=lo;join=224.0.0.225|224.0.0.226;join=224.0.0.227",
             ] {
                 rows.push(format!("{scheme}/{address}{tail}"));
             }
@@ -261,8 +262,9 @@ fn joining_dialled_groups_parts_from_zenoh_pico_only_at_a_dialled_group_naming_i
 /// The text each row's link keeps is the text zenoh-pico keeps: the locator and the keys its link
 /// read up to the first it does not know, in the link's order, the metadata left out, and none
 /// where pico's parser refuses the row. The CONTROL is a row whose kept text is not its written
-/// one. Turned red by a reading that keeps a key past one the link does not know, a key's first
-/// value, the pairs in the order written, or the metadata.
+/// one, and a group's `join` list, of which pico keeps the last value. Turned red by a reading that
+/// keeps a key past one the link does not know, a key's first value, the pairs in the order
+/// written, or the metadata.
 #[test]
 fn every_endpoint_keeps_the_text_zenoh_pico_keeps() {
     for endpoint in endpoints() {
@@ -272,5 +274,12 @@ fn every_endpoint_keeps_the_text_zenoh_pico_keeps() {
         pico_kept("udp/127.0.0.1:7447?rel=1#tout=5;iface=lo;ttl=1").as_deref(),
         Some("udp/127.0.0.1:7447iface=lo;tout=5"),
         "CONTROL: pico keeps its own order and drops what it does not read"
+    );
+    let joins =
+        pico_kept("udp/224.0.0.224:7447#iface=lo;join=224.0.0.225|224.0.0.226;join=224.0.0.227")
+            .expect("pico reads a join list");
+    assert!(
+        joins.contains("join=224.0.0.227") && !joins.contains("224.0.0.225"),
+        "CONTROL: pico keeps the last `join` whole, the list its link cuts at `|`: {joins}"
     );
 }
