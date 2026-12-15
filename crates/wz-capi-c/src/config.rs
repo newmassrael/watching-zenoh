@@ -31,7 +31,9 @@ use std::ffi::{c_char, CStr};
 
 use crate::abi::{z_loaned_config_t, z_moved_config_t, z_owned_config_t, Handle};
 use crate::ffi::guarded;
-use crate::result::{ZResult, Z_EGENERIC, Z_EINVAL, Z_EIO, Z_ENULL, Z_EPARSE, Z_OK};
+use crate::result::{
+    ZResult, Z_EGENERIC, Z_EINVAL, Z_EIO, Z_ENULL, Z_EPARSE, Z_EUNAVAILABLE, Z_OK,
+};
 use wz_open_plan::configured_zid::ConfiguredZid;
 use wz_session_core::bounded::{heap_text_copy, insert_heap_row, push_heap_row, CapacityFull};
 use wz_session_core::json5::Json5Value;
@@ -1372,12 +1374,14 @@ pub unsafe extern "C" fn zc_config_get_from_str(
         }
         // SAFETY: the caller's contract.
         unsafe { *out_value_string = crate::string::null_string() };
+        // A key that is null or not UTF-8 is no key to look for (zenoh-c `src/config.rs` @
+        // `crate::report_error!("Key should not be null");`).
         if key.is_null() {
-            return Z_ENULL;
+            return Z_EINVAL;
         }
         // SAFETY: as above.
         let Ok(key) = (unsafe { CStr::from_ptr(key) }).to_str() else {
-            return Z_EPARSE;
+            return Z_EINVAL;
         };
         // SAFETY: as above.
         unsafe { get_into(this_, key, out_value_string) }
@@ -1403,13 +1407,14 @@ pub unsafe extern "C" fn zc_config_get_from_substr(
         }
         // SAFETY: the caller's contract.
         unsafe { *out_value_string = crate::string::null_string() };
+        // As the NUL-terminated door reads them.
         if key.is_null() {
-            return Z_ENULL;
+            return Z_EINVAL;
         }
         // SAFETY: as above — `key_len` readable bytes.
         let bytes = unsafe { std::slice::from_raw_parts(key.cast::<u8>(), key_len) };
         let Ok(key) = std::str::from_utf8(bytes) else {
-            return Z_EPARSE;
+            return Z_EINVAL;
         };
         // SAFETY: as above.
         unsafe { get_into(this_, key, out_value_string) }
@@ -1437,9 +1442,9 @@ unsafe fn get_into(
         return Z_EINVAL;
     };
     let Some(rendered) = rendered else {
-        // Upstream distinguishes "no such key" from a bad argument; this is the
-        // former, and the out-param stays a gravestone.
-        return Z_EPARSE;
+        // A key that names no value, and the out-param stays a gravestone (zenoh-c
+        // `src/config.rs` @ `crate::report_error!("No value was found in the config for key: '{}'", key);`).
+        return Z_EUNAVAILABLE;
     };
     let Ok(owned) = crate::string::owned_string_of(rendered) else {
         return Z_EINVAL;
@@ -1627,7 +1632,6 @@ pub unsafe extern "C" fn z_internal_config_null(this_: *mut z_owned_config_t) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::result::Z_EUNAVAILABLE;
 
     /// The value at `key` as [`ConfigState::render`] answers it, on a heap with room for it.
     fn rendered(state: &ConfigState, key: &str) -> Option<String> {
