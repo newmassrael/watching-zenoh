@@ -48,9 +48,10 @@ impl PieceOut for PieceSink<'_, '_> {
 
 /// Whether a unicast endpoint the program wrote can be handed to a session of the cooperative
 /// engine as pico reads it ([`engine_text`]): a scheme this build has no link for is refused
-/// first, with pico's `_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN` ([`link_built`]), a malformed config
-/// with pico's
-/// `_Z_ERR_CONFIG_INVALID_VALUE`, and a kept text past the build's `MAX_LOCATOR_LEN`, the bound
+/// first, with pico's `_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN` ([`link_built`]), a config or a
+/// metadata pico's reading refuses with `_Z_ERR_CONFIG_LOCATOR_INVALID`, the code its open and its
+/// listen answer for any endpoint their reading refuses (`vendor/zenoh-pico/src/link/link.c` @
+/// `ret = _Z_ERR_CONFIG_LOCATOR_INVALID;`), and a kept text past the build's `MAX_LOCATOR_LEN`, the bound
 /// every locator text of a session is held to, with pico's `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, what its
 /// reading of a config answers when it has no memory to hold a value in
 /// (`vendor/zenoh-pico/src/protocol/config.c` @ `ret = _Z_ERR_SYSTEM_OUT_OF_MEMORY;`). Judged
@@ -145,7 +146,7 @@ fn kept_text<'a>(
     if view.scheme == Scheme::Tls {
         let read = crate::tls_config::LocatorTls::read(endpoint);
         if read.is_malformed() {
-            return Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE);
+            return Err(crate::result::Z_ERR_CONFIG_LOCATOR_INVALID);
         }
         #[cfg(feature = "link-settings")]
         if read.link_values.iter().any(Option::is_some) {
@@ -208,7 +209,7 @@ fn keep<'a>(
 ) -> Result<&'a str, crate::result::ZResult> {
     let read = view.link_config(keys);
     if read.is_malformed() {
-        return Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE);
+        return Err(crate::result::Z_ERR_CONFIG_LOCATOR_INVALID);
     }
     // A text with no config and no metadata is its own kept text: nothing is left out or put in
     // order, so it is answered where it lies, held to the bound `kept` holds a text to.
@@ -383,7 +384,7 @@ mod tests {
     use super::*;
     use crate::prelude::*;
     use crate::result::{
-        ZResult, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
+        ZResult, Z_ERR_CONFIG_LOCATOR_INVALID, Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
         Z_ERR_SYSTEM_OUT_OF_MEMORY,
     };
     use wz_session_core::caps::MAX_LOCATOR_LEN;
@@ -489,7 +490,7 @@ mod tests {
     fn a_malformed_config_is_refused_and_an_unread_scheme_goes_as_written() {
         assert_eq!(
             dialled("tcp/127.0.0.1:9000#iface"),
-            Err(Z_ERR_CONFIG_INVALID_VALUE)
+            Err(Z_ERR_CONFIG_LOCATOR_INVALID)
         );
         assert_eq!(
             dialled("quic/127.0.0.1:9000#path=x").as_deref(),
@@ -526,7 +527,7 @@ mod tests {
         }
         assert_eq!(
             dialled("ws/127.0.0.1:9000#tout"),
-            Err(Z_ERR_CONFIG_INVALID_VALUE)
+            Err(Z_ERR_CONFIG_LOCATOR_INVALID)
         );
     }
 
@@ -553,7 +554,7 @@ mod tests {
         }
         assert_eq!(
             dialled("tls/127.0.0.1:9000#enable_mtls=1;garbage"),
-            Err(Z_ERR_CONFIG_INVALID_VALUE)
+            Err(Z_ERR_CONFIG_LOCATOR_INVALID)
         );
     }
 
@@ -766,7 +767,10 @@ mod tests {
         assert_eq!(checked_endpoint(&long), Err(Z_ERR_SYSTEM_OUT_OF_MEMORY));
         assert_eq!(engine_string(&long), long);
         let malformed = "tcp/127.0.0.1:9000#tout";
-        assert_eq!(checked_endpoint(malformed), Err(Z_ERR_CONFIG_INVALID_VALUE));
+        assert_eq!(
+            checked_endpoint(malformed),
+            Err(Z_ERR_CONFIG_LOCATOR_INVALID)
+        );
         assert_eq!(engine_string(malformed), malformed);
         let tls = "tls/127.0.0.1:9000#root_ca_certificate=x";
         let (tls_checked, tls_handed) = if cfg!(feature = "link-tls") {

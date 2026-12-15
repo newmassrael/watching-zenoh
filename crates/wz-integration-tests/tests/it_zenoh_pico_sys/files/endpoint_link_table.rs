@@ -20,8 +20,9 @@
 //!
 //! No row's answer is written here: pico's is its code at the pin, so a pin that moves moves it.
 //!
-//! Not judged here: the code an open answers a refusal with; that is the open's
-//! (`crates/wz-capi-pico/src/endpoint.rs`).
+//! The code pico's open and its listen answer a row no validator of the side takes is asked of
+//! pico itself, and a row it refuses as unread is one wz's reading finds unread; the number the
+//! pico ABI answers each with is the ABI's (`crates/wz-capi-pico/src/endpoint.rs`).
 
 use std::ffi::CString;
 
@@ -74,6 +75,24 @@ fn pico_link(endpoint: &str, side: OpenSide) -> Link {
         }
     })
     .unwrap_or(Link::Refused)
+}
+
+/// The code zenoh-pico's open (`Connect`) or its listen (`Listen`) answers `endpoint` with: asked
+/// only of a row no validator of the side takes, which the open refuses before it makes a link.
+fn pico_refusal_code(endpoint: &str, side: OpenSide) -> pico::z_result_t {
+    let text = CString::new(endpoint).expect("a row holds no NUL");
+    // SAFETY: as `pico_read`'s string, and a link whose all-zero value is its empty one: a refused
+    // endpoint makes no link, and the open clears the endpoint it read on every path.
+    unsafe {
+        let mut locator: pico::_z_string_t = core::mem::zeroed();
+        locator._slice.len = endpoint.len();
+        locator._slice.start = text.as_ptr().cast();
+        let mut link: pico::_z_link_t = core::mem::zeroed();
+        match side {
+            OpenSide::Connect => pico::_z_open_link(&mut link, &locator, core::ptr::null()),
+            OpenSide::Listen => pico::_z_listen_link(&mut link, &locator, core::ptr::null()),
+        }
+    }
 }
 
 /// The text zenoh-pico keeps of `endpoint` (`_z_endpoint_to_string`): its locator and the config
@@ -282,4 +301,40 @@ fn every_endpoint_keeps_the_text_zenoh_pico_keeps() {
         joins.contains("join=224.0.0.227") && !joins.contains("224.0.0.225"),
         "CONTROL: pico keeps the last `join` whole, the list its link cuts at `|`: {joins}"
     );
+}
+
+/// A row zenoh-pico's open or listen refuses as unread, before it asks a validator, is a row wz's
+/// reading finds unread, and every other row either takes refuses as a scheme it has no link for
+/// (`vendor/zenoh-pico/src/link/link.c` @ `ret = _Z_ERR_CONFIG_LOCATOR_INVALID;`). The two codes
+/// are pico's own, read off a CONTROL row of each, and must differ. Turned red by a reading that
+/// takes a config pico's parser refuses, or refuses one it reads.
+#[test]
+fn every_endpoint_zenoh_pico_refuses_unread_is_one_wz_reads_as_unread() {
+    let unread = pico_refusal_code("tcp/127.0.0.1:7447#tout", OpenSide::Connect);
+    let unknown = pico_refusal_code("nope/127.0.0.1:7447", OpenSide::Connect);
+    assert_ne!(
+        unread, unknown,
+        "CONTROL: an unread row and an unknown scheme differ"
+    );
+    let mut asked = 0;
+    for endpoint in endpoints() {
+        for side in [OpenSide::Connect, OpenSide::Listen] {
+            // A row a validator takes would make a link: its code is the link's, not the reading's.
+            if pico_link(&endpoint, side) != Link::Refused {
+                continue;
+            }
+            asked += 1;
+            let pico = pico_refusal_code(&endpoint, side);
+            assert!(
+                pico == unread || pico == unknown,
+                "{endpoint} {side:?}: {pico}"
+            );
+            assert_eq!(
+                pico == unread,
+                wz_kept(&endpoint).is_none(),
+                "{endpoint} {side:?}"
+            );
+        }
+    }
+    assert!(asked > 0, "CONTROL: rows are refused");
 }
