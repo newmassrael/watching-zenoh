@@ -2121,16 +2121,19 @@ impl<Q: Storage> SubscriberPeer<Q> {
             #[cfg(any(feature = "pubsub-put", feature = "pubsub-delete"))]
             crate::driver_loop::RecordKind::Push => self.dispatch_in_place(keys, subs, cx, record),
             // A publication's Request is handed to the subscribers as the Push of its body; its
-            // Final is the queryables' side's.
+            // Final is the queryables' side's. It counts as no Push left untaken, taken or not:
+            // the count says what of the peer's Pushes reached no one, and zenoh-pico counts no
+            // Request there either.
             #[cfg(all(
                 feature = "codec-request",
                 feature = "request-put-del",
                 feature = "codec-push",
                 any(feature = "pubsub-put", feature = "pubsub-delete")
             ))]
-            crate::driver_loop::RecordKind::Request => record
-                .lend_publication(|push| self.dispatch_in_place(keys, subs, cx, push))
-                .unwrap_or(0),
+            crate::driver_loop::RecordKind::Request => {
+                record.lend_publication(|push| self.dispatch_in_place(keys, subs, cx, push));
+                0
+            }
             crate::driver_loop::RecordKind::Declare => {
                 #[cfg(feature = "codec-declare")]
                 if let Some(declare) = record.lent_declare() {
@@ -2253,7 +2256,8 @@ impl<Q: Storage> SubscriberPeer<Q> {
         if let NetworkMessage::Push(push) = message {
             return self.dispatch_push(keys, subs, cx, push, reliability, 0);
         }
-        // A publication's Request is handed to the subscribers as the Push of its body.
+        // A publication's Request is handed to the subscribers as the Push of its body, and
+        // counts as no Push left untaken, as `Self::dispatch_record` says.
         #[cfg(all(
             feature = "codec-request",
             feature = "request-put-del",
@@ -2261,7 +2265,8 @@ impl<Q: Storage> SubscriberPeer<Q> {
             any(feature = "pubsub-put", feature = "pubsub-delete")
         ))]
         if let Some(push) = publication_of_message(message) {
-            return self.dispatch_push(keys, subs, cx, &push, reliability, 0);
+            self.dispatch_push(keys, subs, cx, &push, reliability, 0);
+            return 0;
         }
         self.take_control_record(keys, subs, message, answers);
         // `cx` is read by the Push's arm alone, which a build with no body op lacks.
@@ -7286,6 +7291,52 @@ mod tests {
             });
             assert_eq!(*heard.lock().unwrap(), expected, "lent");
         }
+    }
+
+    /// A publication's Request counts as no Push left untaken on the copying path either, whether
+    /// a subscriber takes it or none does, while the Push of the same body that none takes counts
+    /// one. Turned red by a Request arm that returns the count of the Push it reads it as.
+    #[cfg(all(feature = "codec-request", feature = "request-put-del"))]
+    #[test]
+    fn a_publications_request_counts_as_no_untaken_push_when_copied() {
+        use crate::network_message::request_publication::request_of;
+        let counter = Arc::new(AtomicUsize::new(0));
+        let counted = counter.clone();
+        let mut table = SubscriberTable::<BoxedSink>::new();
+        table
+            .register_sink(
+                "topic/a",
+                crate::locality::Locality::Any,
+                BoxedSink::new(move |_| {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                }),
+            )
+            .expect("an empty table has room");
+        let mut peer: SubscriberPeer = SubscriberPeer::default();
+        let mut untaken = |message: NetworkMessage| {
+            peer.dispatch(
+                &Default::default(),
+                &mut table,
+                &mut (),
+                &message,
+                Reliability::Reliable,
+                &crate::declare_reply_sink::Unanswered,
+            )
+        };
+        let request =
+            |rid, key| NetworkMessage::Request(Box::new(request_of(rid, push_with_keyexpr(key))));
+        assert_eq!(untaken(request(1, "topic/a")), 0, "taken");
+        assert_eq!(untaken(request(2, "topic/b")), 0, "taken by none");
+        assert_eq!(
+            untaken(NetworkMessage::Push(Box::new(push_with_keyexpr("topic/b")))),
+            1,
+            "CONTROL: the Push none takes"
+        );
+        assert_eq!(
+            counter.load(Ordering::SeqCst),
+            1,
+            "the subscribed key, once"
+        );
     }
 
     #[test]
