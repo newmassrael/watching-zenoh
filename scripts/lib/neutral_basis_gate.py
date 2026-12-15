@@ -66,11 +66,8 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import os
 import subprocess
 import sys
-import tempfile
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -104,10 +101,20 @@ USE_MOST = 300
 TEXT_KEYS = ("help", "upstream")
 #: What an owed row of the class `target-candidate` is held to while it is decided.
 CANDIDATE = "target-candidate"
-#: The shared reader of the protected vocabulary, which every push's gate 0 runs.
-NDA_SCAN = "scripts/lib/nda-scan.sh"
+#: What a candidate's name and words may not hold, each a public rule of description: a candidate
+#: describes a use the protocol permits, never one deployment, its owner or one instance of it. The
+#: protected vocabulary of a package is no part of it (it is kept out of the repository).
+DEPLOYMENT_SHAPES = (
+    ("a word that names a deployment or its owner, not a use", re.compile(
+        r"(?i)\b(?:vehicles?|cars?|ECUs?|OEMs?|customers?|brands?|factor(?:y|ies)|plants?|our|we"
+        r"|(?:this|that|the) deployment)\b")),
+    ("a ticket's id", re.compile(r"\b[A-Z][A-Z0-9]{1,9}-\d{2,}\b")),
+    ("an address", re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")),
+    ("an endpoint", re.compile(r"\b(?:tcp|udp|tls|quic|ws|serial|unixsock-stream)/\S*:\d+")),
+    ("a node's id", re.compile(r"\b[0-9a-f]{16,32}\b")),
+)
 #: What each arm that builds nothing reads of the tree (changed_gate_selftests.py).
-ARM_READS = {"--check": (DECL, OWED, "crates/**/Cargo.toml", NDA_SCAN)}
+ARM_READS = {"--check": (DECL, OWED, "crates/**/Cargo.toml")}
 
 HEADER = (
     "# The items of wz that have no basis yet (docs/design/neutral-basis.md): a row table\n"
@@ -324,7 +331,6 @@ def feature_items(data: dict, manifests: list[Manifest]) -> tuple[list[Item], li
 
 def basis_findings(basis: str) -> list[str]:
     """What is wrong with what a basis says (empty when it is in the form)."""
-    return []
     if basis.startswith("upstream: "):
         text = basis[len("upstream: "):]
         out = []
@@ -349,7 +355,6 @@ def basis_findings(basis: str) -> list[str]:
 def judge(items: list[Item], owed: dict[str, str]) -> list[str]:
     """The findings of the items against the owed table: each basis in its form, none a copy of a
     derived one, a policy's default an original's, and the rows exactly the items with none."""
-    return []
     out: list[str] = []
     seen: set[str] = set()
     for item in items:
@@ -383,56 +388,45 @@ def grown(base: dict[str, str] | None, tip: dict[str, str]) -> list[str]:
             "basis, or make it in a package" for key in sorted(set(tip) - set(base))]
 
 
-def candidate_findings(items: list[Item], owed: dict[str, str],
-                       clean: Callable[[str], bool] | None) -> tuple[list[str], int]:
+def described_instance(words: str) -> list[str]:
+    """The `DEPLOYMENT_SHAPES` the words hold, each named with what it matched."""
+    return [f"{what} ({m.group(0)!r})" for what, shape in DEPLOYMENT_SHAPES
+            for m in [shape.search(words)] if m]
+
+
+def candidate_findings(items: list[Item], owed: dict[str, str]) -> list[str]:
     """What holds a `target-candidate` row while it is decided: the item is not on where zenoh-pico
-    does not run it, and its words hold none of the protected vocabulary (`clean`, None where the
-    term list cannot be read). The second value is how many candidates' words were not read."""
-    return [], 0
+    does not run it, and its name and words describe a use, not a deployment."""
     out: list[str] = []
-    unread = 0
     for item in items:
         if owed.get(item.key) != CANDIDATE:
             continue
         if not item.pico_default:
             out.append(f"{item.where}: `{item.key}` is a candidate and on by default, which "
                        "zenoh-pico is not: a candidate keeps zenoh-pico's default")
-        if clean is None:
-            unread += 1
-        elif item.text and not clean(item.text):
-            out.append(f"{item.where}: the words of `{item.key}` hold the protected vocabulary "
-                       f"({NDA_SCAN}, above): a candidate describes a general use, in wz's words")
-    return out, unread
-
-
-def nda_reader(root: Path = ROOT) -> Callable[[str], bool] | None:
-    """The protected-vocabulary match of `NDA_SCAN` over one text, or None where its term list
-    cannot be read (the push's gate 0 refuses that case)."""
-    def run(script: str, *args: str) -> int:
-        return subprocess.run(["bash", "-c", f"source {NDA_SCAN} && {script}", "nda", *args],
-                              cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
-    if run('wz_nda_terms_readable') != 0:
-        return None
-
-    def clean(text: str) -> bool:
-        with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".txt") as handle:
-            handle.write(text)
-            handle.flush()
-            return run('wz_nda_scan_message "$1"', handle.name) == 0
-    return clean
+        for shape in described_instance(f"{item.key}\n{item.text}"):
+            out.append(f"{item.where}: `{item.key}` is a candidate and its name or words hold "
+                       f"{shape}: a candidate describes a use the protocol permits")
+    return out
 
 
 # --- a tree, whole ----------------------------------------------------------------------------
 
 
-def read_owed(text: str | None) -> dict[str, str] | None:
+def read_rows(text: str | None) -> dict[str, row_table.Row] | None:
+    """The owed table's rows by item, each with its notes; None for no table."""
     if text is None:
         return None
     try:
         table = row_table.parse(text)
     except row_table.Malformed as exc:
         raise Refused(f"{OWED}: {exc}") from exc
-    return {row.key: row.value for row in table.rows}
+    return {row.key: row for row in table.rows}
+
+
+def read_owed(text: str | None) -> dict[str, str] | None:
+    rows = read_rows(text)
+    return None if rows is None else {key: row.value for key, row in rows.items()}
 
 
 def tree_items(tree: Tree) -> tuple[list[Item], list[str]]:
@@ -455,11 +449,14 @@ def check_tree(tree: Tree) -> tuple[list[str], list[Item], dict[str, str]]:
     return findings + judge(items, owed), items, owed
 
 
-def render(items: list[Item], kept: dict[str, str]) -> str:
-    rows = [row_table.Row(item.key, kept.get(item.key, "unclassified"), [])
-            for item in sorted(items, key=lambda i: i.key)
-            if item.basis is None and item.derived is None]
-    return row_table.render(row_table.Table(HEADER.rstrip("\n").split("\n"), rows))
+def render(items: list[Item], kept: dict[str, row_table.Row]) -> str:
+    """The owed table of `items`: a row for each with no basis, its class and notes kept."""
+    rows = tuple(
+        row_table.Row(item.key, kept[item.key].value, kept[item.key].comments)
+        if item.key in kept else row_table.Row(item.key, "unclassified")
+        for item in sorted(items, key=lambda i: i.key)
+        if item.basis is None and item.derived is None)
+    return row_table.render(row_table.Table(tuple(HEADER.rstrip("\n").split("\n")), rows))
 
 
 # --- selftest ---------------------------------------------------------------------------------
@@ -534,31 +531,21 @@ def selftest() -> int:
     expect("a zenoh-pico and a zenoh-c anchor are upstream bases too",
            basis_findings(pico_cite) == [] and basis_findings(zc_cite) == [])
     flagged = {**base, "capability": base["capability"] + [
-        {"id": "on-door", "upstream_off": ["zenoh-pico"], "help": "Opens the zorblax door."},
-        {"id": "off-door", "default": "off", "help": "Opens a door."}]}
+        {"id": "on-door", "upstream_off": ["zenoh-pico"], "help": "Opens a door."},
+        {"id": "off-door", "default": "off", "help": "Opens the door our cars ask for."}]}
     rows = {**owed_now, "capability on-door": CANDIDATE, "capability off-door": CANDIDATE}
-    held, unread = candidate_findings(decl_items(flagged), rows, lambda t: "zorblax" not in t)
-    expect("a candidate on by default where zenoh-pico is not, or in protected words, is refused",
-           len(held) == 2 and any("on by default" in f for f in held)
-           and any("protected vocabulary" in f for f in held) and unread == 0)
-    held, unread = candidate_findings(decl_items(flagged), rows, None)
-    expect("a candidate whose words cannot be read is counted, not passed in silence",
-           unread == 2 and len(held) == 1)
-    held, _ = candidate_findings(decl_items(base), {"policy keep on": CANDIDATE},
-                                 lambda t: True)
-    expect("a candidate policy value that is not the default holds", held == [])
-    terms = tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".txt", delete=False)
-    try:
-        terms.write("zorblax\n")
-        terms.close()
-        os.environ["WZ_NDA_TERMS"] = terms.name
-        clean = nda_reader()
-        expect("the shared reader of the protected vocabulary finds a term and passes a text "
-               "without one", clean is not None and not clean("the zorblax door.")
-               and clean("a general door."))
-    finally:
-        os.environ.pop("WZ_NDA_TERMS", None)
-        os.unlink(terms.name)
+    held = candidate_findings(decl_items(flagged), rows)
+    expect("a candidate on by default where zenoh-pico is not, or describing a deployment, is "
+           "refused", len(held) == 2 and any("on-door` is a candidate and on by default" in f
+                                              for f in held)
+           and any("off-door` is a candidate and its name or words hold a word" in f for f in held))
+    expect("a candidate policy value that is not the default holds",
+           candidate_findings(decl_items(base), {"policy keep on": CANDIDATE}) == [])
+    expect("a ticket's id, an address, an endpoint and a node's id describe an instance, and a "
+           "use does not", all(described_instance(w) for w in (
+               "asked in AB-1234", "at 192.168.1.10", "tcp/[::1]:7447", "node 0123456789abcdef"))
+           and described_instance("UTF-8 text of a deployment, kept by a vendor/zenoh-pico "
+                                  "consumer for a product of two sizes.") == [])
     manifest = read_manifest("crates/x/Cargo.toml", (
         '[package]\nname = "x"\n\n[features]\ndefault = ["a"]\na = []\nb = [\n    "a",\n]\n'
         '"c" = []\n\n[[bin]]\nname = "x"\n\n[package.metadata.wz.basis]\na = "use: a thing."\nz = \'use: gone.\'\n'))
@@ -582,10 +569,12 @@ def selftest() -> int:
                                              "class": "maps", "anchor": "wz-capi-pico/plumbing"}]}
     expect("a feature a maps row anchors is derived",
            feature_items(switched, [held])[0][0].derived == "upstream_switch zenoh-pico Z_FEATURE_X")
-    owed_text = render(items, {"limit ROWS": "target"})
-    expect("the rendered table is the owed items, each class kept, and reads back",
+    noted = row_table.Row("limit ROWS", "target", ("# owed a move",))
+    owed_text = render(items, {"limit ROWS": noted})
+    expect("the rendered table is the owed items, each class and note kept, and reads back",
            read_owed(owed_text) == {"capability own-door": "unclassified",
-                                    "limit ROWS": "target", "policy keep on": "unclassified"})
+                                    "limit ROWS": "target", "policy keep on": "unclassified"}
+           and read_rows(owed_text)["limit ROWS"] == noted)
     for name in failures:
         print(f"neutral_basis_gate selftest: FAIL {name}", file=sys.stderr)
     if failures:
@@ -611,9 +600,10 @@ def main(argv: list[str]) -> int:
     try:
         if args.fill or args.list:
             items, _ = tree_items(Tree())
-            owed = read_owed(Tree().read(OWED)) or {}
+            kept = read_rows(Tree().read(OWED)) or {}
+            owed = {key: row.value for key, row in kept.items()}
             if args.fill:
-                sys.stdout.write(render(items, owed))
+                sys.stdout.write(render(items, kept))
             else:
                 for item in sorted(items, key=lambda i: i.key):
                     where = ("basis" if item.basis is not None else item.derived
@@ -628,16 +618,12 @@ def main(argv: list[str]) -> int:
             findings += grown(read_owed(Tree(base).read(OWED)), owed)
         else:
             findings, items, owed = check_tree(Tree())
-        held, unread = candidate_findings(items, owed, nda_reader())
-        findings += held
+        findings += candidate_findings(items, owed)
     except Refused as exc:
         print(f"neutral_basis_gate: cannot judge: {exc}", file=sys.stderr)
         return 2
     for finding in findings:
         print(f"neutral_basis_gate: FAIL {finding}")
-    if unread:
-        print(f"neutral_basis_gate: the words of {unread} candidate row(s) were NOT read: the "
-              f"protected-vocabulary term list of {NDA_SCAN} cannot be read here")
     grounded = sum(1 for i in items if i.basis is not None or i.derived is not None)
     print(f"neutral_basis_gate: {len(items)} item(s), {grounded} with a basis, {len(owed)} owed "
           f"row(s): {'FAIL' if findings else 'PASS'}")

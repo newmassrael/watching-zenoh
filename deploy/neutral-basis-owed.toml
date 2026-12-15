@@ -18,7 +18,12 @@
 "axis_option table-memory at-open" = "use"
 "capability accept-cookie" = "upstream"
 "capability access-acl-multicast" = "use"
-"capability advanced-lent-storage" = "use"
+
+# Held while it is decided: a full cache lets its oldest sample go by default
+# (ZEXT_HISTORY_EVICT_OLDEST), as zenoh's history cache does
+# (`zenoh-ext/src/advanced_cache.rs` @ `queue.pop_front();`); ZEXT_HISTORY_REFUSE_NEW
+# is owed a use.
+"capability advanced-lent-storage" = "target-candidate"
 "capability advanced-node-clock" = "use"
 "capability advanced-number-after-time" = "use"
 "capability advanced-periodic-at-declare" = "use"
@@ -81,7 +86,10 @@
 "capability link-history-gate" = "target"
 "capability link-loss-detail" = "target-candidate"
 "capability link-peer" = "use"
-"capability link-report" = "use"
+
+# Held while it is decided, with query-request-id, session-step, task-attributes and
+# task-deadlines: their doors' names and words describe a use, not one deployment.
+"capability link-report" = "target-candidate"
 "capability link-set-reads" = "use"
 "capability link-settings" = "use"
 "capability link-takeover" = "target"
@@ -115,7 +123,7 @@
 "capability publisher-settings" = "use"
 "capability push-runs" = "use"
 "capability query-replies-with-final" = "use"
-"capability query-request-id" = "use"
+"capability query-request-id" = "target-candidate"
 "capability reader-never-waits" = "use"
 "capability reassembly-router" = "use"
 "capability redeclare" = "use"
@@ -135,13 +143,13 @@
 "capability session-groups" = "use"
 "capability session-memory" = "use"
 "capability session-state" = "use"
-"capability session-step" = "use"
+"capability session-step" = "target-candidate"
 "capability shared-key-ids" = "target"
 "capability static-key-ids" = "target"
 "capability supervision" = "use"
 "capability switch-doors" = "target-candidate"
-"capability task-attributes" = "use"
-"capability task-deadlines" = "use"
+"capability task-attributes" = "target-candidate"
+"capability task-deadlines" = "target-candidate"
 "capability testing-doors" = "target-candidate"
 "capability time-base" = "use"
 "capability tls-mbedtls" = "use"
@@ -1824,13 +1832,17 @@
 "limit HELD_CONFIGS" = "use"
 "limit HELD_ENCODINGS" = "use"
 "limit HELD_HELLOS" = "use"
-"limit HELD_LARGE_PAYLOAD_BLOCKS" = "use"
-"limit HELD_MEDIUM_PAYLOAD_BLOCKS" = "use"
+
+# Held while it is decided, with the four limits after it: the three classes of payload
+# block and their sizes are owed a basis, a size derived from what a block holds, or a
+# move to a package.
+"limit HELD_LARGE_PAYLOAD_BLOCKS" = "target-candidate"
+"limit HELD_MEDIUM_PAYLOAD_BLOCKS" = "target-candidate"
 "limit HELD_QUERIES" = "use"
 "limit HELD_REPLIES" = "use"
 "limit HELD_SAMPLES" = "use"
 "limit HELD_SESSIONS" = "use"
-"limit HELD_SMALL_PAYLOAD_BLOCKS" = "use"
+"limit HELD_SMALL_PAYLOAD_BLOCKS" = "target-candidate"
 "limit HELD_WRITERS" = "use"
 "limit INSTANCES_PER_MESSAGE" = "use"
 "limit INSTANCE_KEY_FIELDS" = "use"
@@ -1884,8 +1896,8 @@
 "limit MAX_TRANSPORT_EVENTS_LISTENERS" = "use"
 "limit MESSAGE_CATALOG_ENTRIES" = "use"
 "limit OPEN_COMMITTED_ROWS" = "use"
-"limit PAYLOAD_MEDIUM_BLOCK_BYTES" = "use"
-"limit PAYLOAD_SMALL_BLOCK_BYTES" = "use"
+"limit PAYLOAD_MEDIUM_BLOCK_BYTES" = "target-candidate"
+"limit PAYLOAD_SMALL_BLOCK_BYTES" = "target-candidate"
 "limit PICO_SOCKET_TIMEOUT_MS" = "upstream"
 "limit PLAN_SLOTS" = "use"
 "limit QUERIER_MAX_PENDING_QUERIES" = "use"
