@@ -407,6 +407,11 @@ pub struct LinkTlsMaterial {
     /// roots. A tail written for the dial half would otherwise make a listener
     /// DEMAND client certificates, which upstream does only under this flag.
     pub enable_mtls: Option<bool>,
+    /// `verify_name_on_connect` — whether a DIAL checks that the server's
+    /// certificate names the host it dialled. Upstream defaults it to `true`
+    /// (`io/zenoh-link-commons/src/tls.rs` @ `pub const TLS_VERIFY_NAME_ON_CONNECT_DEFAULT: bool = true;`),
+    /// and an endpoint's key wins over its link kind's as every key here does.
+    pub verify_name_on_connect: Option<bool>,
     /// R2600 — `close_link_on_expiration`: tear the link down when the peer's
     /// certificate chain expires, rather than letting an expired identity keep
     /// a session alive. Upstream defaults it to `false`
@@ -446,6 +451,7 @@ impl LinkTlsMaterial {
         connect_certificate: None,
         connect_private_key: None,
         enable_mtls: None,
+        verify_name_on_connect: None,
         close_link_on_expiration: None,
         handshake_timeout_ms: None,
     };
@@ -472,6 +478,7 @@ impl LinkTlsMaterial {
             && self.connect_certificate.is_none()
             && self.connect_private_key.is_none()
             && self.enable_mtls.is_none()
+            && self.verify_name_on_connect.is_none()
             && self.close_link_on_expiration.is_none()
             // R2609 — and the handshake bound, for the reason R2600 spells out
             // directly above: a tail naming ONLY this key means to move the
@@ -762,6 +769,10 @@ const LOCATOR_TLS_CONNECT_KEY_FILE_KEY: &str = "connect_private_key_file";
 /// without which the five materials above cannot be honoured faithfully.
 const LOCATOR_TLS_ENABLE_MTLS_KEY: &str = "enable_mtls";
 
+/// Whether a dial checks the server's certificate names the host it dialled
+/// (`io/zenoh-link-commons/src/tls.rs` @ `pub const TLS_VERIFY_NAME_ON_CONNECT: &str = "verify_name_on_connect";`).
+const LOCATOR_TLS_VERIFY_NAME_KEY: &str = "verify_name_on_connect";
+
 /// R2600 — close the link when the PEER's certificate chain expires
 /// (`io/zenoh-link-commons/src/tls.rs` @ `pub const TLS_CLOSE_LINK_ON_EXPIRATION: &str = "close_link_on_expiration";`).
 /// The last upstream key of the quic family's vocabulary wz did not read, and
@@ -1009,6 +1020,7 @@ fn parse_tls_material(config: &str) -> Result<Option<Box<LinkTlsMaterial>>, Loca
             LOCATOR_TLS_CONNECT_KEY_FILE_KEY,
         )?,
         enable_mtls: bool_flag(config, LOCATOR_TLS_ENABLE_MTLS_KEY)?,
+        verify_name_on_connect: bool_flag(config, LOCATOR_TLS_VERIFY_NAME_KEY)?,
         close_link_on_expiration: bool_flag(config, LOCATOR_TLS_CLOSE_ON_EXPIRATION_KEY)?,
         handshake_timeout_ms: match lookup_param(config, LOCATOR_TLS_HANDSHAKE_TIMEOUT_MS_KEY) {
             None => None,
@@ -4165,8 +4177,8 @@ mod tests {
         assert!(on.tls().closes_on_expiration_over(None));
     }
 
-    /// R2600 — both tail booleans parse, default upstream's way, and refuse
-    /// what upstream's `s.parse()` refuses. ONE test for both keys because
+    /// R2600 — the tail booleans parse, default upstream's way, and refuse
+    /// what upstream's `s.parse()` refuses. ONE test for every such key because
     /// R2600 made them one reader (`bool_flag`); it is also the parse branch
     /// open-debt item 728 names for `enable_mtls`.
     #[test]
@@ -4174,9 +4186,10 @@ mod tests {
         let at = |tail: &str| {
             parse_locator(&alloc::format!("quic/1.2.3.4:7447#{tail}")).expect("addr parses")
         };
-        let on = at("enable_mtls=true;close_link_on_expiration=true");
+        let on = at("enable_mtls=true;close_link_on_expiration=true;verify_name_on_connect=false");
         assert!(on.tls().mtls());
         assert!(on.tls().closes_on_expiration());
+        assert_eq!(on.tls().verify_name_on_connect, Some(false));
         let off = at("enable_mtls=false;close_link_on_expiration=false");
         assert!(!off.tls().mtls());
         assert!(!off.tls().closes_on_expiration());
@@ -4186,7 +4199,19 @@ mod tests {
         let silent = at("iface=eth0");
         assert!(!silent.tls().mtls());
         assert!(!silent.tls().closes_on_expiration());
-        for key in ["enable_mtls", "close_link_on_expiration"] {
+        assert_eq!(silent.tls().verify_name_on_connect, None);
+        // A tail naming the name check alone is carried, as a flag-only tail is.
+        assert_eq!(
+            at("verify_name_on_connect=true")
+                .tls()
+                .verify_name_on_connect,
+            Some(true)
+        );
+        for key in [
+            "enable_mtls",
+            "close_link_on_expiration",
+            "verify_name_on_connect",
+        ] {
             assert_eq!(
                 parse_locator(&alloc::format!("quic/1.2.3.4:7447#{key}=yes")),
                 Err(LocatorParseError::BadConfigValue {

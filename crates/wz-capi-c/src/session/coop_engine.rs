@@ -1175,13 +1175,15 @@ fn open_planned(
     // session's clock is made, and the `quic/` links' TLS; the engine's factory has no use for it.
     // Under the `tls-material-at-link` policy the files the open could not read are kept unread,
     // for the link made of each to fail as zenoh-c's does where it reads the file.
+    // So is the material each `tls/` endpoint's own keys state, laid over the session's.
     #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
-    let (plan, tls, unread, at_link) = {
+    let (plan, tls, unread, own_tls, at_link) = {
         let mut plan = plan;
         let tls = core::mem::take(&mut plan.tls);
         let unread = core::mem::take(&mut plan.tls_unread);
+        let own_tls = core::mem::take(&mut plan.endpoint_tls);
         let at_link = plan.session_policy.tls_material_at_link();
-        (plan, tls, unread, at_link)
+        (plan, tls, unread, own_tls, at_link)
     };
     // A session the application drives binds the program's transport to the opening thread, its
     // drive thread, before anything is dialled; one the library drives is refused a transport an
@@ -1280,12 +1282,30 @@ fn open_planned(
     #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
     let material = if at_link {
         Some(
-            wz_capi_coop::secure_material::material_of(&tls, &unread, &plan.listen, CARRIED_SECURE)
-                .map_err(|_| NotOpened::SecureListener)?,
+            wz_capi_coop::secure_material::material_of(
+                &tls,
+                &unread,
+                &plan.listen,
+                &own_tls,
+                CARRIED_SECURE,
+            )
+            .map_err(|_| NotOpened::SecureListener)?,
         )
     } else {
         None
     };
+    // Each `tls/` endpoint that stated material of its own, by the text and the row the engine is
+    // handed it with, its listener judged as the session's is: zenoh-c makes each link of its
+    // endpoint's keys laid over the session's.
+    #[cfg(feature = "transport_tls")]
+    let own_tls = wz_capi_coop::secure_material::endpoint_tls(
+        &plan.connect,
+        &plan.listen,
+        &own_tls,
+        at_link,
+        CARRIED_SECURE,
+    )
+    .map_err(|_| NotOpened::SecureListener)?;
     // The socket buffers the document states for each stream kind, which the `tcp/` dial and the
     // dial under the `tls/` channel are made of below.
     let link_socket_buffers = plan.link_socket_buffers;
@@ -1352,16 +1372,22 @@ fn open_planned(
     #[cfg(feature = "transport_tls")]
     let links = links.with_tls(
         match &material {
-            Some(material) => wz_capi_coop::tls::HostTls::from_config_at_link(
+            Some(material) => wz_capi_coop::tls::HostTls::from_session_at_link(
                 host::tcp_dial(&policy, link_socket_buffers.tls()),
-                &material.tls,
+                &wz_platform::tls_material::SessionTls {
+                    session: material.tls.clone().into_owned(),
+                    endpoints: own_tls,
+                },
                 config.timeouts.accepting_inactivity_ms,
                 &clock,
                 material.dials,
             ),
-            None => wz_capi_coop::tls::HostTls::from_config(
+            None => wz_capi_coop::tls::HostTls::from_session(
                 host::tcp_dial(&policy, link_socket_buffers.tls()),
-                &tls,
+                &wz_platform::tls_material::SessionTls {
+                    session: tls.clone(),
+                    endpoints: own_tls,
+                },
                 config.timeouts.accepting_inactivity_ms,
                 &clock,
             ),

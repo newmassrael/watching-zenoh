@@ -24,7 +24,7 @@ use core::net::SocketAddr;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use wz_platform::tls_material::{CapiTlsConfig, SessionTls, TlsRole};
+use wz_platform::tls_material::{CapiTlsConfig, EndpointTls, SessionTls, TlsRole};
 use wz_runtime_coop::locator_text::parse_listen_locator;
 use wz_runtime_coop::session_drive::WaitOn;
 #[cfg(feature = "link-expiry")]
@@ -407,16 +407,51 @@ where
     /// The dial and the listen of a session's material: [`Self::from_config`] of the session's
     /// own, and, for each endpoint whose locator stated material of its own, the half of the
     /// channel its role uses, made of that material. An endpoint's material that cannot make its
-    /// half refuses the value, as the session's does; a listen whose text names no address this
-    /// engine listens on is never asked for, and makes nothing.
+    /// half refuses the value, as the session's does; a dial the edge read no file of leaves the
+    /// endpoint without one ([`EndpointTls::dials`]); a listener is given the handshake time its
+    /// endpoint states, or `accept_timeout_ms`; a listen whose text names no address this engine
+    /// listens on is never asked for, and makes nothing.
     pub fn from_session(
         inner: D,
         tls: &SessionTls,
         accept_timeout_ms: u64,
         clock: &C,
     ) -> Result<Self, ChannelError<H>> {
-        let mut made = Self::from_config(inner.clone(), &tls.session, accept_timeout_ms, clock)?;
-        for own in &tls.endpoints {
+        Self::from_config(inner.clone(), &tls.session, accept_timeout_ms, clock)?.with_endpoints(
+            inner,
+            &tls.endpoints,
+            accept_timeout_ms,
+            clock,
+            false,
+        )
+    }
+
+    /// [`Self::from_session`] for links that read their material where each is made: the
+    /// session's as [`Self::from_config_at_link`] makes it, told `dials`, and an endpoint's dial
+    /// whose half its material cannot make left unmade, refused as it is made, as zenoh's link
+    /// fails alone; a listener's half that cannot be made refuses the value.
+    pub fn from_session_at_link(
+        inner: D,
+        tls: &SessionTls,
+        accept_timeout_ms: u64,
+        clock: &C,
+        dials: bool,
+    ) -> Result<Self, ChannelError<H>> {
+        Self::from_config_at_link(inner.clone(), &tls.session, accept_timeout_ms, clock, dials)?
+            .with_endpoints(inner, &tls.endpoints, accept_timeout_ms, clock, true)
+    }
+
+    /// This value with the dial or the listener of each of `endpoints`, as
+    /// [`Self::from_session`] makes them, or [`Self::from_session_at_link`] where `at_link`.
+    fn with_endpoints(
+        mut self,
+        inner: D,
+        endpoints: &[EndpointTls],
+        accept_timeout_ms: u64,
+        clock: &C,
+        at_link: bool,
+    ) -> Result<Self, ChannelError<H>> {
+        for own in endpoints {
             // A `dtls/` endpoint's key is its own link's (`dtls::HostDtls`): no `tls/` dial or
             // listener takes it, as none of another scheme's address would.
             #[cfg(feature = "link-dtls")]
@@ -431,11 +466,18 @@ where
                     // An endpoint with no roots has no dial, as a session without them has none:
                     // its dial is refused, never made with another endpoint's roots. One of a
                     // pre-shared key has a dial and no roots.
-                    let dial = match Self::dial_of(inner.clone(), &own.tls)? {
+                    let made = if !own.dials {
+                        (None, None)
+                    } else if at_link {
+                        Self::dial_of(inner.clone(), &own.tls).unwrap_or_default()
+                    } else {
+                        Self::dial_of(inner.clone(), &own.tls)?
+                    };
+                    let dial = match made {
                         (Some(dial), roots) => Some((dial, roots)),
                         (None, _) => None,
                     };
-                    made.own_dials.push(EndpointDial {
+                    self.own_dials.push(EndpointDial {
                         row: own.row,
                         endpoint: own.endpoint.clone(),
                         dial,
@@ -445,13 +487,13 @@ where
                     let Some(at) = ListenedAt::of(&own.endpoint) else {
                         continue;
                     };
-                    let listen =
-                        Self::listen_of(inner.clone(), &own.tls, accept_timeout_ms, clock)?;
-                    made.own_listens.push((at, listen));
+                    let timeout_ms = own.handshake_timeout_ms.unwrap_or(accept_timeout_ms);
+                    let listen = Self::listen_of(inner.clone(), &own.tls, timeout_ms, clock)?;
+                    self.own_listens.push((at, listen));
                 }
             }
         }
-        Ok(made)
+        Ok(self)
     }
 
     /// The dial `config` states and the roots it verifies against; none without roots.
