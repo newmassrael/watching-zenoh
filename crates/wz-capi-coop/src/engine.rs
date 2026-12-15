@@ -13001,22 +13001,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         C: Clone,
     {
         let policy = &self.engine.policy;
-        let rules = wz_session_core::session_tables::own_key::DeclareRules {
-            filters_ask_none: policy.write_filter_scope() == WriteFilterScope::Off,
-            own_subscribers: delivers_own(Plane::Subscribers, policy),
-            own_queryables: delivers_own(
+        // A build without `link-sets` honours no set.
+        #[cfg(feature = "link-sets")]
+        let honours = policy.entity_link_restriction();
+        #[cfg(not(feature = "link-sets"))]
+        let honours = false;
+        let rules = wz_session_core::session_tables::own_key::DeclareRules::new(
+            policy.write_filter_scope(),
+            delivers_own(Plane::Subscribers, policy),
+            delivers_own(
                 Plane::Queryables {
                     complete_required: false,
                 },
                 policy,
             ),
-            // A build without `link-sets` honours no set.
-            #[cfg(feature = "link-sets")]
-            honours: policy.entity_link_restriction(),
-            #[cfg(not(feature = "link-sets"))]
-            honours: false,
-            outbound: self.engine.outbound_gate(),
-        };
+            honours,
+            self.engine.outbound_gate(),
+        );
         tables_mut(&mut self.app).rule_declarations(rules);
     }
 

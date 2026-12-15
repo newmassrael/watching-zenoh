@@ -78,6 +78,8 @@ use crate::keyexpr_match::{keyexpr_intersects, keyexpr_intersects_text_with, Key
 use crate::link_restriction::{FaceLink, RowLinks};
 use crate::locality::Locality;
 use crate::named_key::{NamedKey, Prefix};
+use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce};
+use crate::policy_binding::{Bound, PolicyValue};
 use crate::pubsub::{
     admit_from_peer, any_local_match, fire_into_planned, past_matcher_depth, row_hears, Admission,
     HeardFrom, RowRef, SubscriberRows, SubscriberRowsView,
@@ -1096,34 +1098,69 @@ pub enum KeyexprStage {
 }
 
 /// What the session's policies, and a close it began, say of its declarations' life on the wire
-/// ([`KeyexprStage`]): upstream's at all zero bytes, as tables told nothing are.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// ([`KeyexprStage`]): upstream's at all zero bytes, as tables told nothing are. Each policy is
+/// held as the build bounds it ([`Bound`]), so one the build fixes to a value is held in no byte
+/// and read as a constant, and the branches of its other values are not built.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct KeyexprRules {
-    /// `declared-key-announce` `at-first-entity`: a new declaration is made `Local`.
-    local_until_entity: bool,
-    /// `declared-key-retire` `at-close`: a told declaration's last holder retires it.
-    retire_at_close: bool,
+    /// `declared-key-announce`: `at-first-entity` makes a new declaration `Local`.
+    announce: Bound<DeclaredKeyAnnounce, { DeclaredKeyAnnounce::HELD }>,
+    /// `declared-key-retire`: `at-close` retires a told declaration at its last holder's going.
+    retire: Bound<DeclaredKeyRetire, { DeclaredKeyRetire::HELD }>,
     /// The program's close has begun undeclaring the session's entities
     /// ([`SessionTables::begin_close_undeclarations`]): a told declaration's last holder retires
     /// it whatever `declared-key-retire` says, for the close that follows takes it with the links.
     close_begun: bool,
-    /// `redeclared-key-announce` `again`: a told declaration held once more is told again.
-    again: bool,
+    /// `redeclared-key-announce`: `again` tells a told declaration held once more again.
+    redeclared: Bound<RedeclaredKeyAnnounce, { RedeclaredKeyAnnounce::HELD }>,
+}
+
+impl Default for KeyexprRules {
+    /// Upstream's rules, as the zero bytes are, where the build's domain holds them.
+    fn default() -> Self {
+        Self::of(
+            DeclaredKeyAnnounce::AtDeclare,
+            DeclaredKeyRetire::AtUndeclare,
+            RedeclaredKeyAnnounce::Once,
+            false,
+        )
+    }
 }
 
 impl KeyexprRules {
+    /// The rules of the policies' values, `begun` the close's mark. A value outside the build's
+    /// domain is none a session of the build holds: its policy's default stands.
+    fn of(
+        announce: DeclaredKeyAnnounce,
+        retire: DeclaredKeyRetire,
+        redeclared: RedeclaredKeyAnnounce,
+        begun: bool,
+    ) -> Self {
+        Self {
+            announce: Bound::select(announce).unwrap_or_default(),
+            retire: Bound::select(retire).unwrap_or_default(),
+            close_begun: begun,
+            redeclared: Bound::select(redeclared).unwrap_or_default(),
+        }
+    }
+
     /// The stage a new declaration is made in.
     fn made(self) -> KeyexprStage {
-        if self.local_until_entity {
+        if self.announce.get() == DeclaredKeyAnnounce::AtFirstEntity {
             KeyexprStage::Local
         } else {
             KeyexprStage::OnWire
         }
     }
 
-    /// Whether a told declaration whose last holder goes is kept, `Retired`.
+    /// Whether a told declaration's last holder retires it rather than retracting it.
     fn retires(self) -> bool {
-        self.retire_at_close || self.close_begun
+        self.retire.get() == DeclaredKeyRetire::AtClose || self.close_begun
+    }
+
+    /// Whether a told declaration held once more is told again.
+    fn again(self) -> bool {
+        self.redeclared.get() == RedeclaredKeyAnnounce::Again
     }
 }
 
@@ -5276,16 +5313,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// ([`KeyexprStage`]): at its open, before anything is declared.
     pub fn rule_keyexprs(
         &mut self,
-        announce: crate::policy::DeclaredKeyAnnounce,
-        retire: crate::policy::DeclaredKeyRetire,
-        redeclared: crate::policy::RedeclaredKeyAnnounce,
+        announce: DeclaredKeyAnnounce,
+        retire: DeclaredKeyRetire,
+        redeclared: RedeclaredKeyAnnounce,
     ) {
-        self.keyexpr_rules = KeyexprRules {
-            local_until_entity: announce == crate::policy::DeclaredKeyAnnounce::AtFirstEntity,
-            retire_at_close: retire == crate::policy::DeclaredKeyRetire::AtClose,
-            close_begun: self.keyexpr_rules.close_begun,
-            again: redeclared == crate::policy::RedeclaredKeyAnnounce::Again,
-        };
+        self.keyexpr_rules =
+            KeyexprRules::of(announce, retire, redeclared, self.keyexpr_rules.close_begun);
     }
 
     /// State whether the session's undeclarations from here on are its close's, `begun`, or,
@@ -8488,7 +8521,7 @@ impl<F: RowCallbacks> SessionTables<F, crate::bounded::OnUse> {
 // SAFETY: of a policy whose sequences are empty at all zero bytes (`ZeroSeqs`) and whose key handle
 // is `ZeroEmpty` (the region's `LentKeys`, whose zero is no arena; the on-use `BudgetKeys`, whose
 // zero is no budget): the ids are counts of ids handed out, a zero expression id is minted as 1,
-// the declarations' rules of zero are two `false`s, upstream's (`KeyexprRules`),
+// the declarations' rules of zero are each policy's first value, upstream's, or no byte where the build fixes it (`KeyexprRules`),
 // the request id, the epochs and the filters' moves are counts, the gets' due time of zero is none; the key gate of zero
 // is the open one; the handle the rows are published to tells no one at zero (`RowsPublished`); the match memory and the held replies are `ZeroEmpty` of such a policy; every
 // table is a `SlotMap` of it (`ZeroEmpty`) or, absent, no bytes (`Presence` is sealed to the two);

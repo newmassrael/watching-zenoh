@@ -30,6 +30,10 @@ use super::{
 };
 use crate::bounded::Storage;
 use crate::outbound_key_gate::OutboundKeyGate;
+use crate::policy::{
+    EntityLinkRestriction, LocalQueryable, LocalSubscriber, OutboundKeyCanon, WriteFilterScope,
+};
+use crate::policy_binding::{Bound, PolicyValue};
 
 /// How an order's key is named on the wire.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,28 +67,82 @@ pub enum RetractAs {
 
 /// What the session's policies rule of its own declarations, stated once at its open
 /// ([`SessionTables::rule_declarations`]); the default rules a session whose open stated none.
+/// Each policy is held as the build bounds it ([`Bound`]), so one the build fixes to a value is
+/// held in no byte and read as a constant, and the branches of its other values are not built.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DeclareRules {
-    /// `write-filter-scope = off`: a write filter asks no Interest of the peers.
-    pub filters_ask_none: bool,
+    /// `write-filter-scope`: `off` asks a write filter's Interest of no peer.
+    filter_scope: Bound<WriteFilterScope, { WriteFilterScope::HELD }>,
     /// Whether the session delivers to its own subscribers and to its own queryables, which a
     /// write filter counts only where its entity sends to its own session too.
-    pub own_subscribers: bool,
-    pub own_queryables: bool,
+    own_subscribers: Bound<LocalSubscriber, { LocalSubscriber::HELD }>,
+    own_queryables: Bound<LocalQueryable, { LocalQueryable::HELD }>,
     /// `entity-link-restriction`: whether a set of links an entity is limited to is honoured.
-    pub honours: bool,
-    /// The gate each new key of the session's own is judged by before any link is told it.
-    pub outbound: OutboundKeyGate,
+    honours: Bound<EntityLinkRestriction, { EntityLinkRestriction::HELD }>,
+    /// `outbound-key-canon`: the gate each new key of the session's own is judged by before any
+    /// link is told it.
+    outbound: Bound<OutboundKeyCanon, { OutboundKeyCanon::HELD }>,
 }
 
 impl Default for DeclareRules {
     fn default() -> Self {
+        Self::new(
+            WriteFilterScope::Session,
+            false,
+            false,
+            false,
+            OutboundKeyGate::AsHeld,
+        )
+    }
+}
+
+impl DeclareRules {
+    /// The rules of the policies' values: the write filters' scope, whether the session delivers
+    /// to its own subscribers and to its own queryables, whether it honours a set of links, and
+    /// its outbound key gate. A value outside the build's domain is none a session of the build
+    /// holds: its policy's default stands.
+    pub fn new(
+        filter_scope: WriteFilterScope,
+        own_subscribers: bool,
+        own_queryables: bool,
+        honours: bool,
+        outbound: OutboundKeyGate,
+    ) -> Self {
         Self {
-            filters_ask_none: false,
-            own_subscribers: false,
-            own_queryables: false,
-            honours: false,
-            outbound: OutboundKeyGate::AsHeld,
+            filter_scope: Bound::select(filter_scope).unwrap_or_default(),
+            own_subscribers: Bound::select(LocalSubscriber::from(own_subscribers))
+                .unwrap_or_default(),
+            own_queryables: Bound::select(LocalQueryable::from(own_queryables)).unwrap_or_default(),
+            honours: Bound::select(EntityLinkRestriction::from(honours)).unwrap_or_default(),
+            outbound: Bound::select(OutboundKeyCanon::from(outbound == OutboundKeyGate::Canon))
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Whether a write filter asks no Interest of the peers.
+    fn filters_ask_none(self) -> bool {
+        self.filter_scope.get() == WriteFilterScope::Off
+    }
+
+    /// Whether a write filter counts the session's own entities of `plane`.
+    fn counts_own(self, plane: Plane) -> bool {
+        match plane {
+            Plane::Subscribers => self.own_subscribers.get() == LocalSubscriber::On,
+            Plane::Queryables { .. } => self.own_queryables.get() == LocalQueryable::On,
+        }
+    }
+
+    /// Whether a set of links an entity is limited to is honoured.
+    fn honours(self) -> bool {
+        self.honours.get() == EntityLinkRestriction::On
+    }
+
+    /// The gate each new key of the session's own is judged by.
+    fn outbound(self) -> OutboundKeyGate {
+        if self.outbound.get() == OutboundKeyCanon::On {
+            OutboundKeyGate::Canon
+        } else {
+            OutboundKeyGate::AsHeld
         }
     }
 }
@@ -561,14 +619,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if declared.new
             && self
                 .keyexpr(declared.handle)
-                .is_some_and(|row| self.declare_rules.outbound.refuses(row.key()))
+                .is_some_and(|row| self.declare_rules.outbound().refuses(row.key()))
         {
             self.let_go_of_keyexpr(declared.handle, KeyGoes::WithRow);
             return Err(Unnamed::Outbound);
         }
         told.rows[0] = (declared.new && on_wire).then_some(declared.handle);
         told.again =
-            (!declared.new && on_wire && self.keyexpr_rules.again).then_some(declared.handle);
+            (!declared.new && on_wire && self.keyexpr_rules.again()).then_some(declared.handle);
         Ok(declared)
     }
 
@@ -590,7 +648,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             ..
         } = order.naming.own
         {
-            if order.restricted && !self.declare_rules.honours {
+            if order.restricted && !self.declare_rules.honours() {
                 return Err(match held {
                     None => RefusedAt::Key(Unnamed::SetNotHonoured),
                     Some(_) => RefusedAt::Entity(Unnamed::SetNotHonoured),
@@ -674,16 +732,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 let filter = FilterAsk {
                     plane,
                     key: order.key,
-                    count_local: count_local
-                        && match plane {
-                            Plane::Subscribers => rules.own_subscribers,
-                            Plane::Queryables { .. } => rules.own_queryables,
-                        },
+                    count_local: count_local && rules.counts_own(plane),
                     count_peers,
                     schema,
                 };
                 let name = name
-                    .filter(|_| !rules.filters_ask_none)
+                    .filter(|_| !rules.filters_ask_none())
                     .map(|name| order.interest_name(step.own, name));
                 self.put_entity_filter(filter, name, form, order.links)
                     .map_err(|why| (why, (None, None)))

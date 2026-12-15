@@ -14363,10 +14363,13 @@ fn a_key_step_refuses_a_gated_key_and_skips_the_shared_ids() {
     #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
     {
         use crate::session_tables::own_key::{DeclareRules, Unnamed};
-        tables.rule_declarations(DeclareRules {
-            outbound: crate::session_init_params::OutboundKeyGate::Canon,
-            ..DeclareRules::default()
-        });
+        tables.rule_declarations(DeclareRules::new(
+            crate::policy::WriteFilterScope::Session,
+            false,
+            false,
+            false,
+            crate::session_init_params::OutboundKeyGate::Canon,
+        ));
         let (refused, told) = own_declared(&mut tables, "**/c/*", |_| true);
         assert_eq!(
             (refused.map(|_| ()), told.evicted),
@@ -15126,11 +15129,13 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
     );
 
     use crate::session_tables::own_key::DeclareRules;
-    tables.rule_declarations(DeclareRules {
-        filters_ask_none: true,
-        own_subscribers: true,
-        ..DeclareRules::default()
-    });
+    tables.rule_declarations(DeclareRules::new(
+        crate::policy::WriteFilterScope::Off,
+        true,
+        false,
+        false,
+        crate::session_init_params::OutboundKeyGate::AsHeld,
+    ));
     let counting = |count_local| {
         Entity::Filter(own_key::RowAsk::WriteFilter {
             plane: Plane::Subscribers,
@@ -15177,4 +15182,36 @@ fn a_complete_queryable_held_as_given_answers_what_its_canon_form_includes() {
             "{held}: only a complete one counts"
         );
     }
+}
+
+/// The tables' rules of their keys read each policy as the session's open stated it, and a close
+/// begun retires a told declaration whatever `declared-key-retire` says. The CONTROL is upstream's
+/// rules, which hold back, retire and tell again nothing. Turned red by a rule read off another
+/// value than its policy's (`KeyexprRules::of`), or a close begun that retires nothing.
+#[test]
+fn the_keys_rules_read_each_policy_as_the_open_stated_it() {
+    use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce};
+    let upstream = KeyexprRules::default();
+    assert_eq!(
+        (upstream.made(), upstream.retires(), upstream.again()),
+        (KeyexprStage::OnWire, false, false),
+        "CONTROL"
+    );
+    let stated = KeyexprRules::of(
+        DeclaredKeyAnnounce::AtFirstEntity,
+        DeclaredKeyRetire::AtClose,
+        RedeclaredKeyAnnounce::Again,
+        false,
+    );
+    assert_eq!(
+        (stated.made(), stated.retires(), stated.again()),
+        (KeyexprStage::Local, true, true)
+    );
+    let closing = KeyexprRules::of(
+        DeclaredKeyAnnounce::AtDeclare,
+        DeclaredKeyRetire::AtUndeclare,
+        RedeclaredKeyAnnounce::Once,
+        true,
+    );
+    assert!(closing.retires(), "a close begun retires");
 }
