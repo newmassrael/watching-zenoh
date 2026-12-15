@@ -110,7 +110,7 @@ use wz_session_core::row_callback::{
 use wz_session_core::row_callback::ThreadForm;
 use wz_session_core::session_state::{MatchingRead, SessionParts};
 use wz_session_core::session_tables::own_key::{
-    KeyNamed, KeyNaming, KeyStated, KeyTold, NameAsk, RefusedAt, RetractAs, RowAsk, StatedNaming,
+    DeclareOrder, KeyNaming, KeyStated, KeyTold, Made, RefusedAt, RetractAs, RowAsk, StatedNaming,
     Unnamed,
 };
 #[cfg(feature = "open-plan")]
@@ -19511,7 +19511,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // What the key step is asked, made once, here: the take below adds to it the links as the
         // session's table of sets holds them, and the tables read it where it lies.
-        let mut ask = NameAsk {
+        let mut ask = DeclareOrder {
             key: keyexpr,
             naming,
             given: wire.declared(),
@@ -19519,7 +19519,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             given_hands: wire.hands_own(),
             links: RowLinks::ANY,
             restricted: links.is_restricted(),
-            numbered: matches!(order, RowOrder::WriteFilter { .. }),
             retract,
         };
         // A declaration a listener counts delivers after the lock.
@@ -19535,10 +19534,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut unkept: Option<WireKey> = None;
         // Whether the declaration moved a matching listener's verdict, told once the lock is let go.
         let mut matched = false;
-        // What the key step took: whether it declared the key, which a refusal at a plan's write
-        // met first, and the declaration of its own key and the id a write filter's entity took
-        // after it, the caller's to read once the entity stands.
-        let mut stepped = KeyNamed::default();
         // The id of the session's own token this declares, told to its own liveliness subscribers
         // once the declaration stands, where the ABI tells them (`Self::hand_own_token`).
         #[cfg(feature = "liveliness-to-self")]
@@ -19580,8 +19575,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let untold_holder = false;
         #[cfg(all(feature = "router", feature = "open-plan"))]
         let mut host_aggregate: Option<((DeclaredRow, EntityId), String)> = None;
-        let declared = self.planned_whole(
-            |core, legs| -> Result<((DeclaredRow, EntityId), KeyView), DeclareRefusal> {
+        let declared =
+            self.planned_whole(|core, legs| -> Result<(Made, KeyView), DeclareRefusal> {
                 // What the row's making reads of the session, read before the tables are taken.
                 let exposed = exposed_by(&core.engine.policy);
                 // Under `write-filter-scope = off` no group is asked, as no face is
@@ -19714,22 +19709,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // The key step and the row in one take of the tables, every kind written by the
                 // tables' one declaration. Refused at either, what the step took is given back
                 // there and what the order handed is let go of after the lock.
-                let declared = match key_step(core, |tables, usable| {
-                    tables.declare(&ask, entity, make, &mut stepped, usable)
+                let made = match key_step(core, |tables, usable| {
+                    tables.declare(&ask, entity, make, usable)
                 }) {
-                    Ok(declared) => declared,
-                    // A retired declaration a full table evicted on the way is retracted, and
-                    // each hold the give-back handed back let go of, as its holder's going does.
-                    Err(at) => {
-                        if let Some(evicted) = &stepped.told.evicted {
-                            core.tell_key_gone(evicted, legs);
+                    Ok(made) => made,
+                    // The declarations that went as the tables gave back what the step took are
+                    // retracted, the one a full table evicted on the way first.
+                    Err(refused) => {
+                        for gone in refused.gone.into_iter().flatten() {
+                            core.tell_key_gone(&gone, legs);
                         }
-                        for hold in stepped.holds.into_iter().flatten() {
-                            let _ = core.undo(DeclaredRow::of(hold), true, false, legs);
-                        }
-                        return Err(step_refusal(at));
+                        return Err(step_refusal(refused.at));
                     }
                 };
+                let declared = made.entity;
                 let row = declared.row;
                 // The key as the tables read it off the row they put it in: its text is the row's own,
                 // which does not move while the row stands.
@@ -19745,13 +19738,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // A write filter asks each group for its members' declarations by the id it spent,
                 // as the tokio engine's group is asked (`asks_for_filters`).
                 // Each names the key as the filter's Interest does, by its own declaration where
-                // the step made one ([`NameAsk::interest_name`]).
+                // the step made one ([`DeclareOrder::interest_name`]).
                 #[cfg(feature = "group")]
                 let ask = match &order {
                     RowOrder::WriteFilter { wire, plane, .. } if asks => {
                         let (mapping_id, suffix) = wire.names_in(keyexpr);
                         let name = ask.interest_name(
-                            &stepped,
+                            made.own,
                             InterestName {
                                 mapping_id,
                                 suffix: suffix.and_then(wz_session_core::wire_key::KeyText::new),
@@ -19774,8 +19767,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let ask = None;
                 // The key's declarations the step made or moved to the wire go first, in the order
                 // the step made them, then the entity.
-                let told = core.tell_keys(&stepped.told, legs);
-                let failed = if told < stepped.told.rows.len()
+                let told = core.tell_keys(&made.told, legs);
+                let failed = if told < made.told.rows.len()
                     || (!interest && core.announce_whole(row, ask, legs))
                 {
                     // A client's one link refused one: the declaration fails whole, as zenoh-pico's
@@ -19786,13 +19779,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     // takes them with nothing to retract; the row goes as an undeclaration's does,
                     // nothing of the entity told, and the program's callback is let go of after
                     // the lock. Refused at the key where the declaration it refused was made now.
-                    tables_mut(&mut core.app).untell_named(&stepped, told);
                     let why = Declined::ExceedsCapacity;
-                    Some(if told == 0 && stepped.told.rows[0].is_some() {
-                        DeclareRefusal::Key(why)
-                    } else {
-                        DeclareRefusal::Entity(why)
-                    })
+                    Some((
+                        told,
+                        if told == 0 && made.told.rows[0].is_some() {
+                            DeclareRefusal::Key(why)
+                        } else {
+                            DeclareRefusal::Entity(why)
+                        },
+                    ))
                 } else {
                     None
                 };
@@ -19810,12 +19805,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 None
                             }
                             Ok(_) => None,
-                            Err(why) => Some(DeclareRefusal::Entity(why)),
+                            Err(why) => Some((made.told.rows.len(), DeclareRefusal::Entity(why))),
                         }
                     }
                     (failed, _) => failed,
                 };
-                if let Some(why) = failed {
+                // Taken back as the declaration failed whole, the rows from the `told`th on held
+                // untold first, as no peer was told them.
+                if let Some((told, why)) = failed {
+                    tables_mut(&mut core.app).untell(&made, told);
                     refused = core
                         .undo(row, false, false, legs)
                         .and_then(Result::ok)
@@ -19843,11 +19841,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if self.counted_locally(row.table) {
                     matched = self.read_matching(core);
                 }
-                Ok(((row, declared.id), lent))
-            },
-        );
+                Ok((made, lent))
+            });
         // The row it was made in and its id, and its key as the program is lent it.
-        let ((made, lent), refused_at_write) = match declared {
+        let ((stepped, lent), refused_at_write) = match declared {
             Some((Ok(declared), refused_at_write)) => (declared, refused_at_write),
             Some((Err(why), _)) => return Err(why),
             None => return Err(closed),
@@ -19856,6 +19853,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // refused under the lock does, taken back as an undeclaration, which tells each destination
         // the decision told it, a group among them, its retraction, and lets its callback go. The
         // key the declaration declared went first, and goes with the row that holds it.
+        let made = (stepped.entity.row, stepped.entity.id);
         if refused_at_write {
             self.undeclare_row(made.0);
             return Err(if stepped.made {
@@ -19902,7 +19900,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 key: lent,
             },
             own: stepped.own.unwrap_or_default(),
-            entity: stepped.entity,
+            entity: stepped.id,
         })
     }
 
