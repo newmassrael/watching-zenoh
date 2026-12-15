@@ -163,6 +163,115 @@ pub struct PushDeadline {
     spent: bool,
 }
 
+/// How a message's deadline is made ([`PushDeadline`]): what its sender states of it before its
+/// conduit's lock is taken, made into the deadline ([`Self::made`]) only where a frame opens or
+/// a wait for the lock begins. A message that joins the frame its window holds open waits for
+/// nothing and makes none, so its send carries these few words and not the deadline's.
+#[derive(Debug, Clone, Copy)]
+pub struct DeadlineAsk<'c> {
+    droppable: bool,
+    way: DeadlineWay,
+    /// The sender that comes back for the message ([`PushDeadline::of_sender`]).
+    #[cfg(feature = "tx-kept-chain")]
+    sender: u64,
+    conf: &'c TxQueueConf,
+}
+
+/// Which of [`PushDeadline`]'s constructors a [`DeadlineAsk`] makes its deadline by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeadlineWay {
+    Waits,
+    Covered,
+    #[cfg(feature = "alloc")]
+    Probe,
+    #[cfg(feature = "alloc")]
+    Spent,
+    #[cfg(wz_chain_to_end)]
+    ToEnd {
+        covered: bool,
+    },
+}
+
+impl<'c> DeadlineAsk<'c> {
+    fn of(droppable: bool, conf: &'c TxQueueConf, way: DeadlineWay) -> Self {
+        Self {
+            droppable,
+            way,
+            #[cfg(feature = "tx-kept-chain")]
+            sender: 0,
+            conf,
+        }
+    }
+
+    /// [`PushDeadline::new`]'s.
+    pub fn new(droppable: bool, conf: &'c TxQueueConf) -> Self {
+        Self::of(droppable, conf, DeadlineWay::Waits)
+    }
+
+    /// [`PushDeadline::covered`]'s.
+    pub fn covered(droppable: bool, conf: &'c TxQueueConf) -> Self {
+        Self::of(droppable, conf, DeadlineWay::Covered)
+    }
+
+    /// [`PushDeadline::probe`]'s.
+    #[cfg(feature = "alloc")]
+    pub fn probe(droppable: bool, conf: &'c TxQueueConf) -> Self {
+        Self::of(droppable, conf, DeadlineWay::Probe)
+    }
+
+    /// [`PushDeadline::spent`]'s.
+    #[cfg(feature = "alloc")]
+    pub fn spent(droppable: bool, conf: &'c TxQueueConf) -> Self {
+        Self::of(droppable, conf, DeadlineWay::Spent)
+    }
+
+    /// [`PushDeadline::to_the_end`]'s.
+    #[cfg(wz_chain_to_end)]
+    pub fn to_the_end(droppable: bool, conf: &'c TxQueueConf, covered: bool) -> Self {
+        Self::of(droppable, conf, DeadlineWay::ToEnd { covered })
+    }
+
+    /// This ask, of a message whose sender `sender` names ([`PushDeadline::of_sender`]).
+    #[cfg(feature = "tx-kept-chain")]
+    pub fn of_sender(self, sender: u64) -> Self {
+        Self { sender, ..self }
+    }
+
+    /// Whether the message may be dropped when its link has no room.
+    pub fn droppable(&self) -> bool {
+        self.droppable
+    }
+
+    /// The deadline asked for.
+    pub fn made(&self) -> PushDeadline {
+        #[cfg(feature = "tx-kept-chain")]
+        {
+            self.of_way().of_sender(self.sender)
+        }
+        #[cfg(not(feature = "tx-kept-chain"))]
+        {
+            self.of_way()
+        }
+    }
+
+    /// The deadline the ask's way makes, of no sender.
+    fn of_way(&self) -> PushDeadline {
+        let Self {
+            droppable, conf, ..
+        } = *self;
+        match self.way {
+            DeadlineWay::Waits => PushDeadline::new(droppable, conf),
+            DeadlineWay::Covered => PushDeadline::covered(droppable, conf),
+            #[cfg(feature = "alloc")]
+            DeadlineWay::Probe => PushDeadline::probe(droppable, conf),
+            #[cfg(feature = "alloc")]
+            DeadlineWay::Spent => PushDeadline::spent(droppable, conf),
+            #[cfg(wz_chain_to_end)]
+            DeadlineWay::ToEnd { covered } => PushDeadline::to_the_end(droppable, conf, covered),
+        }
+    }
+}
+
 impl PushDeadline {
     /// The deadline a message starts with: `wait_before_drop` when it is
     /// droppable, `wait_before_close` when it blocks.
@@ -750,6 +859,56 @@ mod tests {
             },
             "a fragment must not stretch a pico drop past the close deadline"
         );
+    }
+
+    /// Each way of asking for a deadline makes the deadline of the constructor it names, with its
+    /// sender where one is named, and keeps whether the message may be dropped. Turned red by an
+    /// ask that makes another way's deadline, or forgets its sender.
+    #[test]
+    fn an_asked_deadline_is_the_one_its_way_makes() {
+        let conf = blocking_conf(Some(400));
+        for droppable in [false, true] {
+            let check = |way: &str, ask: DeadlineAsk<'_>, made: PushDeadline| {
+                assert_eq!(ask.made(), made, "{way} (droppable {droppable})");
+                assert_eq!(ask.droppable(), droppable, "{way}");
+                #[cfg(feature = "tx-kept-chain")]
+                assert_eq!(
+                    ask.of_sender(7).made(),
+                    made.of_sender(7),
+                    "{way} of a sender (droppable {droppable})"
+                );
+            };
+            check(
+                "waits",
+                DeadlineAsk::new(droppable, &conf),
+                PushDeadline::new(droppable, &conf),
+            );
+            check(
+                "covered",
+                DeadlineAsk::covered(droppable, &conf),
+                PushDeadline::covered(droppable, &conf),
+            );
+            #[cfg(feature = "alloc")]
+            check(
+                "probe",
+                DeadlineAsk::probe(droppable, &conf),
+                PushDeadline::probe(droppable, &conf),
+            );
+            #[cfg(feature = "alloc")]
+            check(
+                "spent",
+                DeadlineAsk::spent(droppable, &conf),
+                PushDeadline::spent(droppable, &conf),
+            );
+            #[cfg(wz_chain_to_end)]
+            for covered in [false, true] {
+                check(
+                    "to the end",
+                    DeadlineAsk::to_the_end(droppable, &conf, covered),
+                    PushDeadline::to_the_end(droppable, &conf, covered),
+                );
+            }
+        }
     }
 
     /// A blocking message's conf: a total wait of 1000 and, optionally, a no-progress window.
