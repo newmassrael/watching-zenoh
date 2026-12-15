@@ -124,6 +124,7 @@ fn msg_del_default_encode_decode_roundtrip() {
     assert!(decoded.extensions.is_none());
 }
 
+#[cfg(feature = "codec-response")]
 #[test]
 fn reply_default_encode_decode_roundtrip() {
     // R95 — Reply is an inner body codec for the Z_RESPONSE envelope
@@ -260,6 +261,7 @@ fn expected_wire_300() -> Vec<u8> {
     v
 }
 
+#[cfg(feature = "codec-response")]
 #[test]
 fn err_default_encode_decode_roundtrip() {
     // R96 — Err is the second inner-body codec consumed by the
