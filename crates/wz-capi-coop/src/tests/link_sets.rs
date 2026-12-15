@@ -1561,7 +1561,7 @@ fn a_stated_publish_is_refused_by_name_and_sends_nothing() {
 #[cfg(not(feature = "link-sets"))]
 #[test]
 fn a_build_without_sets_refuses_a_declared_set_whatever_the_policy() {
-    use wz_capi_port::{DeclareRefusal, DeclareRequest, EntityOrder, OwnPrefix, SessionApi};
+    use wz_capi_port::{DeclareRefusal, DeclareRequest, EntityOrder, OwnPrefix};
     use wz_session_core::link_restriction::EntityLinks;
     each_seed(|seed| {
         let sim = Sim::new(seed);
