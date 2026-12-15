@@ -244,6 +244,24 @@ pub struct MulticastConfig {
         crate::policy::LinkLease,
         { <crate::policy::LinkLease as crate::policy_binding::PolicyValue>::HELD },
     >,
+    /// Whether a member's message being rejoined on a channel ends where the SN gate drops a
+    /// `Frame` or a `Fragment` of it (`stale-sn-chain`, [`MulticastDispatcher::stale_ends_chain`]):
+    /// the group's session's where the config is a group session's ([`Self::of_group`]), the
+    /// build's for one built of the lease alone. Held in no byte where the build's domain is one
+    /// value.
+    pub stale_sn_chain: crate::policy_binding::Bound<
+        crate::policy::StaleSnChain,
+        { <crate::policy::StaleSnChain as crate::policy_binding::PolicyValue>::HELD },
+    >,
+    /// What a start marker on a member's fragment past a gap does to the message under way in the
+    /// member's own buffers (`fragment-first-after-gap`, [`MulticastDispatcher::first_after_gap`]):
+    /// the group's session's where the config is a group session's ([`Self::of_group`]), the
+    /// build's for one built of the lease alone. Held in no byte where the build's domain is one
+    /// value.
+    pub first_after_gap: crate::policy_binding::Bound<
+        crate::policy::FragmentFirstAfterGap,
+        { <crate::policy::FragmentFirstAfterGap as crate::policy_binding::PolicyValue>::HELD },
+    >,
 }
 
 impl MulticastConfig {
@@ -258,6 +276,8 @@ impl MulticastConfig {
             chain_rules: crate::ext_admit::ChainRules::BUILD,
             lease_expiry: crate::policy_binding::Bound::build_default(),
             link_lease: crate::policy_binding::Bound::build_default(),
+            stale_sn_chain: crate::policy_binding::Bound::build_default(),
+            first_after_gap: crate::policy_binding::Bound::build_default(),
         }
     }
 
@@ -324,6 +344,10 @@ impl MulticastConfig {
             chain_rules: params.link_rx.chain_rules,
             lease_expiry: crate::policy_binding::Bound::inside(params.policy.lease_expiry()),
             link_lease: crate::policy_binding::Bound::inside(params.policy.link_lease()),
+            stale_sn_chain: crate::policy_binding::Bound::inside(params.policy.stale_sn_chain()),
+            first_after_gap: crate::policy_binding::Bound::inside(
+                params.policy.fragment_first_after_gap(),
+            ),
         }
     }
 }
@@ -2689,6 +2713,40 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         }
     }
 
+    /// What a start marker on a member's fragment past a gap does to the message under way, as
+    /// the session's `fragment-first-after-gap` says.
+    #[cfg(all(
+        feature = "reassembly",
+        feature = "storage-profile",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close"
+    ))]
+    pub(crate) fn first_after_gap(&self) -> crate::reassembly_dispatch::FirstAfterGap {
+        crate::reassembly_dispatch::FirstAfterGap::of_policy(self.config.first_after_gap.get())
+    }
+
+    /// Whether a member's message being rejoined on a channel ends where the SN gate drops a
+    /// `Frame` or a `Fragment` of that channel, as the session's `stale-sn-chain` says: zenoh-pico
+    /// clears the member's buffer where its gate drops a `Frame` or a `Fragment`
+    /// (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
+    /// `static z_result_t _z_multicast_handle_frame(_z_transport_multicast_t *ztm, uint8_t header, _z_t_msg_frame_t *msg,`),
+    /// zenoh leaves it
+    /// (`io/zenoh-transport/src/multicast/rx.rs` @ `if !self.verify_sn("Fragment", sn, &mut guard)? {`).
+    #[cfg(all(
+        feature = "reassembly",
+        feature = "storage-profile",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close"
+    ))]
+    pub(crate) fn stale_ends_chain(&self) -> bool {
+        matches!(
+            self.config.stale_sn_chain.get(),
+            crate::policy::StaleSnChain::End
+        )
+    }
+
     /// The row of the member at `src`: by the index of a table that grows, and by a scan of the
     /// rows of one that does not.
     // One body: the scan compares an address of either family against every row, and each of the
@@ -2879,11 +2937,11 @@ pub(crate) fn ingest_multicast_fragment_in_place<
             verdict: crate::sn::RxAdmit::Stale,
             ..
         } => {
-            if let Some(chains) = dispatcher
-                .exclusive(on_event.hold())
-                .member_chains_mut(peer_idx)
-            {
-                reasm.clear_channel(peer_idx, chains, priority, reliable);
+            let table = dispatcher.exclusive(on_event.hold());
+            if table.stale_ends_chain() {
+                if let Some(chains) = table.member_chains_mut(peer_idx) {
+                    reasm.clear_channel(peer_idx, chains, priority, reliable);
+                }
             }
             return;
         }
@@ -2894,9 +2952,13 @@ pub(crate) fn ingest_multicast_fragment_in_place<
         } => (peer_idx, sn_mask, verdict == crate::sn::RxAdmit::Accept),
         HeadIngest::UnknownPeer | HeadIngest::SessionNotRunning => return,
     };
-    let honours_markers = dispatcher
-        .get(on_event.hold())
-        .peer_honours_fragment_markers(peer_idx);
+    let (honours_markers, first_after_gap) = {
+        let table = dispatcher.get(on_event.hold());
+        (
+            table.peer_honours_fragment_markers(peer_idx),
+            table.first_after_gap(),
+        )
+    };
     // Staged before what the walk of a completed chain keeps of the member's row is read: the
     // row's own buffers are written through the table held alone.
     let Some(chains) = dispatcher
@@ -2916,6 +2978,7 @@ pub(crate) fn ingest_multicast_fragment_in_place<
             more,
             priority,
             markers,
+            first_after_gap,
             payload,
             sn_mask,
         },
@@ -3049,6 +3112,7 @@ pub(crate) struct MemberFragment<'a> {
     pub(crate) more: bool,
     pub(crate) priority: crate::qos::Priority,
     pub(crate) markers: crate::extfragment::FragmentMarkers,
+    pub(crate) first_after_gap: crate::reassembly_dispatch::FirstAfterGap,
     pub(crate) payload: &'a [u8],
     pub(crate) sn_mask: sn::Sn,
 }
@@ -3167,7 +3231,8 @@ where
         sink: &mut F,
     ) {
         // The Router judges a continuation against its chain's last, as zenoh's defragmentation
-        // does.
+        // does, and a start marker past a gap as its own config says, which its host built of the
+        // same session's policy.
         let MemberFragment {
             member,
             honours_markers,
@@ -3177,6 +3242,7 @@ where
             more,
             priority,
             markers,
+            first_after_gap: _,
             payload,
             sn_mask,
         } = fragment;
@@ -3339,6 +3405,7 @@ where
             more,
             priority,
             markers,
+            first_after_gap,
             payload,
             ..
         } = fragment;
@@ -3350,6 +3417,7 @@ where
                 more,
                 priority,
                 markers: honours_markers.then_some(markers),
+                first_after_gap,
                 payload,
             },
         );
@@ -6527,6 +6595,69 @@ mod tests {
             }
             assert_eq!(r.active_chains(), 0, "channel reject clears the chain");
             assert!(cap.payloads.is_empty() && cap.drops.is_empty());
+        }
+
+        /// Under `stale-sn-chain` = `keep` a stale fragment is dropped and the chain it would
+        /// have ended stays open, so the fragment that follows it in order completes the message;
+        /// under `end` the chain ends with the stale fragment and the message is not delivered. Turned red by a stale fragment that
+        /// clears its chain whatever the policy (`ingest_multicast_fragment_in_place`).
+        #[test]
+        fn a_stale_fragment_ends_or_keeps_the_chain_as_the_policy_says() {
+            use crate::policy::StaleSnChain;
+            use crate::policy_binding::Bound;
+            let mut read = 0;
+            for (value, delivered) in [(StaleSnChain::End, 0usize), (StaleSnChain::Keep, 1)] {
+                let Ok(stale_sn_chain) = Bound::select(value) else {
+                    continue;
+                };
+                read += 1;
+                let mut d = running_with::<4>(MulticastConfig {
+                    stale_sn_chain,
+                    ..MulticastConfig::new(5_000)
+                });
+                d.ingest_join(ZID_A, SRC_A, sn0(), 0);
+                let mut r = reasm();
+                let mut cap = Captured::default();
+                let batch = push_batch_bytes("demo/mc", b"kept-or-not");
+                let (head, tail) = batch.split_at(batch.len() / 2);
+                {
+                    let on_event = &mut cap;
+                    ingest_multicast_fragment(
+                        &mut d,
+                        &mut r,
+                        frag(SRC_A, true, 0, true, head),
+                        0,
+                        &mut *on_event,
+                    );
+                    ingest_multicast_fragment(
+                        &mut d,
+                        &mut r,
+                        frag(SRC_A, true, 0, true, head),
+                        1,
+                        &mut *on_event,
+                    );
+                    assert_eq!(
+                        r.active_chains(),
+                        delivered,
+                        "{value:?}: the chain after the stale fragment"
+                    );
+                    ingest_multicast_fragment(
+                        &mut d,
+                        &mut r,
+                        frag(SRC_A, true, 1, false, tail),
+                        2,
+                        &mut *on_event,
+                    );
+                }
+                // The message whole is one record; under `end` its tail alone holds none whole.
+                let whole = cap.payloads.iter().filter(|p| p.2 == 1).count();
+                assert_eq!(whole, delivered, "{value:?}: {:?}", cap.payloads);
+                assert_eq!(r.active_chains(), 0, "{value:?}");
+            }
+            assert!(
+                read > 0,
+                "the build's domain holds a value of stale-sn-chain"
+            );
         }
 
         /// A fragment from an address that never JOINed opens no chain and

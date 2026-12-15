@@ -1084,6 +1084,18 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
     HeadAdmission::Ended
 }
 
+/// Whether the message being rejoined on a channel ends where the SN gate drops a `Frame` or a
+/// `Fragment` of that channel (`stale-sn-chain`). A build whose domain holds one value reads a
+/// constant, and the test folds away.
+#[cfg(feature = "codec-frame")]
+#[inline(always)]
+fn stale_ends_chain<R: SessionRuntime, T: TimeSource>(actions: &SessionLinkActions<R, T>) -> bool {
+    matches!(
+        actions.params.policy.stale_sn_chain(),
+        crate::policy::StaleSnChain::End
+    )
+}
+
 /// [`admit_head_in_place`] of a `Fragment`, one body for every stage that reads one.
 #[cfg(feature = "reassembly")]
 #[inline(never)]
@@ -1607,7 +1619,7 @@ fn dispatch_unit<
                 engine,
                 on_event,
             );
-            if dropped {
+            if dropped && stale_ends_chain(actions) {
                 stage.frame_dropped(actions, priority, reliable);
             }
             return (DatagramPath::InPlace, used, stopped);
@@ -1809,7 +1821,9 @@ where
     let follows = match admit_fragment(actions, engine, &head, step.received_ms, on_event) {
         HeadAdmission::Admitted { follows } => follows,
         HeadAdmission::Dropped => {
-            rejoin.clear_channel(reliable, priority);
+            if stale_ends_chain(actions) {
+                rejoin.clear_channel(reliable, priority);
+            }
             return (DatagramPath::FragmentInPlace, unit.len(), false);
         }
         HeadAdmission::Ended => return (DatagramPath::FragmentInPlace, unit.len(), false),
@@ -1825,6 +1839,9 @@ where
         more,
         priority,
         markers: actions.rx_fragment_markers().then_some(markers),
+        first_after_gap: crate::reassembly_dispatch::FirstAfterGap::of_policy(
+            actions.params.policy.fragment_first_after_gap(),
+        ),
         payload: unit.get(payload_at..).unwrap_or_default(),
     };
     let max_bytes = actions.params.link_rx.max_message_size;
@@ -2532,7 +2549,9 @@ where
     match admit_fragment(actions, engine, &head, now_ms, on_event) {
         HeadAdmission::Admitted { .. } => {}
         HeadAdmission::Dropped => {
-            abort_rejected_channel(reasm, actions, priority, reliable);
+            if stale_ends_chain(actions) {
+                abort_rejected_channel(reasm, actions, priority, reliable);
+            }
             return (DatagramPath::FragmentInPlace, unit.len(), false);
         }
         HeadAdmission::Ended => return (DatagramPath::FragmentInPlace, unit.len(), false),

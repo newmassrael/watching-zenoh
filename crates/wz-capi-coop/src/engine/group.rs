@@ -6318,6 +6318,7 @@ mod place_tests {
                 more: true,
                 priority: Priority::DEFAULT,
                 markers: None,
+                first_after_gap: wz_session_core::reassembly_dispatch::FirstAfterGap::Drop,
                 payload: b"part",
             };
             let staged = first_row(members, |row| chains.fragment(row, first, |_| {}));

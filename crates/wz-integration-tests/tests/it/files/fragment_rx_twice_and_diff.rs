@@ -16,6 +16,11 @@
 //!   `_Z_INFO("Defragmentation buffer dropped because non-consecutive fragments received");`);
 //!   zenoh reads the markers first and restarts on the First
 //!   (`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if ext_first.is_some() {`).
+//! - `stale-sn-chain`: zenoh-pico clears the buffer of a channel whose Frame or Fragment its
+//!   gate drops as stale (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+//!   `static z_result_t _z_unicast_handle_frame(_z_transport_unicast_t *ztu, uint8_t header, _z_t_msg_frame_t *msg,`);
+//!   zenoh drops the Frame and leaves its buffer
+//!   (`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if !self.verify_sn("Frame", frame.sn, &mut guard)? {`).
 //! - `PICO_FRAG_MAX_BYTES`: zenoh-pico drops a message its fragments take past FRAG_MAX_SIZE
 //!   (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
 //!   `if ((_z_wbuf_len(dbuf) + msg->_payload.len) > Z_FRAG_MAX_SIZE) {`), where zenoh's bound
@@ -511,5 +516,35 @@ fn a_message_at_and_past_the_rejoin_bound_is_kept_as_its_original_does_on_wz_and
     let (head_part, tail_part) = control.split_at(control.len() / 2);
     fragments.push(fragment(next, head_part, true, true));
     fragments.push(fragment(next + 1, tail_part, false, false));
+    grade(&listeners, &fragments, THIRD_LEN);
+}
+
+/// Each wz arm keeps or ends the message under way across a stale Frame as its original does: the
+/// first fragment of a message, then a reliable Frame numbered as that fragment, then the message's
+/// last fragment, then a short message. zenoh-pico clears its buffer on the stale Frame, so the
+/// first message is lost; zenoh drops the Frame alone and rejoins it. Turned red by a pico session
+/// whose `stale-sn-chain` keeps the chain, or a zenoh-c one that ends it.
+// wz-proves: none -- grades a stale Frame amid fragments on both wz interfaces against both originals
+#[test]
+#[ignore = "cc-compiles a listener against both pico and both zenoh-c libraries and sends each \
+            fragments from a bare initiator; run by run-ci Layer C1cc"]
+fn a_stale_frame_amid_fragments_ends_the_message_as_its_original_does_on_wz_and_on_the_original() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let listeners = build_listeners(dir.path());
+    let (first, control) = (push_of(SECOND_LEN), push_of(THIRD_LEN));
+    let (first_head, first_tail) = first.split_at(first.len() / 2);
+    let (control_head, control_tail) = control.split_at(control.len() / 2);
+    let stale = encode_frame_with_push(
+        0,
+        build_push_literal("demo/frag/m", &[0x5a; FIRST_LEN]).expect("a Push"),
+        true,
+    );
+    let fragments = [
+        fragment(0, first_head, true, true),
+        stale,
+        fragment(1, first_tail, false, false),
+        fragment(2, control_head, true, true),
+        fragment(3, control_tail, false, false),
+    ];
     grade(&listeners, &fragments, THIRD_LEN);
 }

@@ -412,6 +412,12 @@ async fn udp_duplicate_fragment_strands_then_channel_recovers() {
             .await
             .expect("peek initiator InitSyn datagram");
         let mut params = fixture_session_init_params();
+        // What this test reads is zenoh-pico's rule for a stale fragment, which the
+        // zenoh-shaped fixture does not open with.
+        params
+            .policy
+            .select_stale_sn_chain(wz_session_core::policy::StaleSnChain::End)
+            .expect("the default is inside the domain");
         params.zid = [0x02; 4].into();
         accept_and_open_session(
             DialedLink::Udp {
@@ -429,6 +435,12 @@ async fn udp_duplicate_fragment_strands_then_channel_recovers() {
     let init_open = async {
         let locator = parse_any_locator(&format!("udp/{addr}")).expect("parse loopback locator");
         let mut params = fixture_session_init_params();
+        // What this test reads is zenoh-pico's rule for a stale fragment, which the
+        // zenoh-shaped fixture does not open with.
+        params
+            .policy
+            .select_stale_sn_chain(wz_session_core::policy::StaleSnChain::End)
+            .expect("the default is inside the domain");
         params.zid = [0x01; 4].into();
         connect_and_open_session(
             locator,
@@ -635,6 +647,12 @@ async fn udp_reordered_fragment_aborts_then_channel_recovers() {
             .await
             .expect("peek initiator InitSyn datagram");
         let mut params = fixture_session_init_params();
+        // What this test reads is zenoh-pico's rule for a stale fragment, which the
+        // zenoh-shaped fixture does not open with.
+        params
+            .policy
+            .select_stale_sn_chain(wz_session_core::policy::StaleSnChain::End)
+            .expect("the default is inside the domain");
         params.zid = [0x02; 4].into();
         accept_and_open_session(
             DialedLink::Udp {
@@ -652,6 +670,12 @@ async fn udp_reordered_fragment_aborts_then_channel_recovers() {
     let init_open = async {
         let locator = parse_any_locator(&format!("udp/{addr}")).expect("parse loopback locator");
         let mut params = fixture_session_init_params();
+        // What this test reads is zenoh-pico's rule for a stale fragment, which the
+        // zenoh-shaped fixture does not open with.
+        params
+            .policy
+            .select_stale_sn_chain(wz_session_core::policy::StaleSnChain::End)
+            .expect("the default is inside the domain");
         params.zid = [0x01; 4].into();
         connect_and_open_session(
             locator,
