@@ -23846,10 +23846,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(on) = owing else {
                 return self.has_transport();
             };
-            if now_us >= until_us {
+            let left_us = until_us.saturating_sub(now_us);
+            if left_us == 0 {
                 return false;
             }
-            let _ = self.rooms.waits().wait_room(on, until_us - now_us);
+            let _ = self.rooms.waits().wait_room(on, left_us);
         }
     }
 
