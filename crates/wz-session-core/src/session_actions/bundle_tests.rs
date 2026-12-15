@@ -15021,12 +15021,12 @@ mod ring_lend {
     /// The Put of [`head`] carrying `value`, sent in one step on `reliable`'s channel.
     #[cfg(wz_rest_puts)]
     fn at_rest(group: &GroupTx<PlainRuntime>, reliable: bool, value: &[u8]) -> bool {
-        group.route().one_step(
+        group.route().put_at_rest(
             (Priority::DEFAULT, reliable),
-            Some((
+            (
                 (1024, crate::sn::mask_from_res(2)),
                 RoomWait::Drop { wait_us: 0 },
-            )),
+            ),
             (&head(), value),
         )
     }
@@ -15034,6 +15034,12 @@ mod ring_lend {
     /// The same Put, pushed as any message is.
     #[cfg(wz_rest_puts)]
     fn pushed(group: &GroupTx<PlainRuntime>, reliable: bool, value: &[u8]) -> bool {
+        pushed_by(group, reliable, value, 1024)
+    }
+
+    /// [`pushed`] in frames of `mtu` bytes.
+    #[cfg(wz_rest_puts)]
+    fn pushed_by(group: &GroupTx<PlainRuntime>, reliable: bool, value: &[u8], mtu: usize) -> bool {
         use crate::transport_tx::{ConduitTake, FrameEmit, PushOn, Pushed};
         let put = head();
         let write = |sink: &mut crate::tx_buf::TxSink<'_>| put.write(sink, value);
@@ -15048,7 +15054,7 @@ mod ring_lend {
             },
             FrameEmit {
                 reliable,
-                mtu: 1024,
+                mtu,
                 sn_mask: crate::sn::mask_from_res(2),
                 max_reassembly_bytes: usize::MAX,
                 deadline: PushDeadline::new(false, &tx_queue()),
@@ -15189,6 +15195,163 @@ mod ring_lend {
             first.committed(),
             "it is the channel's first frame"
         );
+    }
+
+    /// The bytes of a window's batch, which the ring's one record holds whole.
+    #[cfg(wz_rest_puts)]
+    const WINDOW_MTU: usize = 30;
+
+    /// The Put of [`head`] carrying `value`, sent in one step in the caller's window on the
+    /// reliable channel, the link asked for a next frame's room as `ask` says.
+    #[cfg(wz_rest_puts)]
+    fn in_window(group: &GroupTx<PlainRuntime>, value: &[u8], ask: Option<RoomWait>) -> bool {
+        group
+            .route()
+            .put_in_window((Priority::DEFAULT, true), (&head(), value), || ask)
+    }
+
+    /// A group whose caller's window is open, with the Put of `value` pushed into it, which holds
+    /// its frame open.
+    #[cfg(wz_rest_puts)]
+    fn window_holding(link: &Arc<Ring>, value: &[u8]) -> GroupTx<PlainRuntime> {
+        let group = group(link);
+        group.route().tx.conduits.set_active(true);
+        assert!(
+            pushed_by(&group, true, value, WINDOW_MTU),
+            "the window's first Put"
+        );
+        assert!(link.committed().is_empty(), "held open in the window");
+        group
+    }
+
+    /// What the conduit holds open sent, and every frame the link was handed.
+    #[cfg(wz_rest_puts)]
+    fn flushed(group: &GroupTx<PlainRuntime>, link: &Ring) -> Vec<Vec<u8>> {
+        let route = group.route();
+        route.tx.conduits.with_conduit(Priority::DEFAULT, |batch| {
+            route.flush_conduit(Priority::DEFAULT, batch);
+        });
+        link.committed()
+    }
+
+    /// The first Put of a window and the second, which the first's frame has no room for.
+    #[cfg(wz_rest_puts)]
+    const WINDOW_PUTS: [&[u8]; 2] = [&[1; 12], &[2; 12]];
+
+    /// A Put in one step in a window whose open frame has no room left for it sends that frame and
+    /// opens the next with the Put, in the same call: the frames are the ones a push of the same
+    /// Puts writes, byte for byte, the full one handed over before the next opens. Turned red by a
+    /// step that answers `false` there, leaving the Put to a push, by a next frame of another
+    /// number or header, or by one opened before the full frame left.
+    #[cfg(wz_rest_puts)]
+    #[test]
+    fn a_window_put_with_no_room_left_opens_the_next_frame_in_one_step() {
+        let [first, second] = WINDOW_PUTS;
+        let frames = |one_step: bool| {
+            let link = Ring::new(LinkRoom::Free);
+            let group = window_holding(&link, first);
+            let sent = if one_step {
+                in_window(&group, second, Some(RoomWait::Drop { wait_us: 0 }))
+            } else {
+                pushed_by(&group, true, second, WINDOW_MTU)
+            };
+            assert!(sent, "the second Put, in one step {one_step}");
+            assert_eq!(link.committed().len(), 1, "the full frame left first");
+            assert_eq!(link.aborted.load(Ordering::SeqCst), 0);
+            flushed(&group, &link)
+        };
+        let pushes = frames(false);
+        assert_eq!(pushes.len(), 2, "CONTROL: the second Put opened a frame");
+        assert_eq!(frames(true), pushes);
+    }
+
+    /// A window Put whose next frame is not opened in one step is not written and takes no
+    /// number, so the push after it writes the frames two pushes write: where the link has no
+    /// room for the next frame (the full one has left, as a push's leaves before its ask), where
+    /// the Put is past the next frame (its record given back), and where its sender asks for no
+    /// room (the full frame still open). With no window, or no frame of its lane open, nothing is
+    /// sent or claimed. Turned red by a step that waits, that takes a number before its frame is
+    /// written, that keeps a record it did not write, or that sends a frame its sender asked
+    /// nothing for.
+    #[cfg(wz_rest_puts)]
+    #[test]
+    fn a_window_put_whose_next_frame_is_not_opened_takes_no_number() {
+        let [first, second] = WINDOW_PUTS;
+        let wanted = {
+            let link = Ring::new(LinkRoom::Free);
+            let group = window_holding(&link, first);
+            assert!(pushed_by(&group, true, second, WINDOW_MTU));
+            flushed(&group, &link)
+        };
+        let ask = Some(RoomWait::Drop { wait_us: 0 });
+        /// A step refused: what the link answers, the Put and the ask, and what the refusal
+        /// leaves, the frames handed over and the records given back.
+        struct Refusal {
+            why: &'static str,
+            room: LinkRoom,
+            value: &'static [u8],
+            ask: Option<RoomWait>,
+            left: usize,
+            given_back: usize,
+        }
+        let refusals = [
+            Refusal {
+                why: "no room",
+                room: LinkRoom::Congested,
+                value: second,
+                ask,
+                left: 1,
+                given_back: 1,
+            },
+            Refusal {
+                why: "past the frame",
+                room: LinkRoom::Free,
+                value: &[3; 40],
+                ask,
+                left: 1,
+                given_back: 1,
+            },
+            Refusal {
+                why: "no ask",
+                room: LinkRoom::Free,
+                value: second,
+                ask: None,
+                left: 0,
+                given_back: 0,
+            },
+        ];
+        for Refusal {
+            why,
+            room,
+            value,
+            ask,
+            left,
+            given_back,
+        } in refusals
+        {
+            let link = Ring::new(LinkRoom::Free);
+            let group = window_holding(&link, first);
+            *link.room.lock().expect("the room") = room;
+            let aborted = link.aborted.load(Ordering::SeqCst);
+            assert!(!in_window(&group, value, ask), "{why}");
+            assert_eq!(link.committed().len(), left, "{why}: what left");
+            assert_eq!(
+                link.aborted.load(Ordering::SeqCst),
+                aborted + given_back,
+                "{why}: each record lent and not written is given back"
+            );
+            *link.room.lock().expect("the room") = LinkRoom::Free;
+            assert!(pushed_by(&group, true, second, WINDOW_MTU), "{why}");
+            assert_eq!(flushed(&group, &link), wanted, "{why}: no number was taken");
+        }
+
+        let link = Ring::new(LinkRoom::Free);
+        let group = group(&link);
+        assert!(!in_window(&group, second, ask), "no window");
+        group.route().tx.conduits.set_active(true);
+        assert!(!in_window(&group, second, ask), "no frame open");
+        assert!(link.committed().is_empty());
+        assert!(!group.route().own.batch_slots[0].holds(TxSlot(3)));
     }
 
     /// A batch whose record its link no longer holds is lost, counted once, and offers nothing;

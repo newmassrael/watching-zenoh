@@ -14533,10 +14533,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// The Put `parts` hold, on `key`, sent in one step: whether it was. Inside the window its
     /// caller opened (`windowed`) it is appended to the frame its conduit holds open, as
-    /// [`Self::join_push_qos`] appends it. Outside one it is sent as one frame on a conduit at rest:
-    /// no frame is open there, no window, and nothing is kept to go first, and the link has room
-    /// now, so the frame is written from its publisher's head into the bytes the link lends and
-    /// leaves in the same call, with none of what a send asks to learn that. `false`, with nothing
+    /// [`Self::join_push_qos`] appends it, or, where that frame has no room left for it, opens the
+    /// next one, its link asked for the room as a put at rest asks it. Outside one it is sent as
+    /// one frame on a conduit at rest: no frame is open there, no window, and nothing is kept to go
+    /// first, and the link has room now, so the frame is written from its publisher's head into
+    /// the bytes the link lends and leaves in the same call, with none of what a send asks to learn
+    /// that. `false`, with nothing
     /// written and no number taken, for every put that is more than that, which
     /// [`Self::send_push_qos`] or [`Self::probe_push_qos`] then sends as any: one that finds the
     /// conduit held or not at rest, or its link without room, one past the link's batch, one not
@@ -14570,21 +14572,27 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let Some(head) = self.one_step_head(key, &parts) else {
                 return false;
             };
-            let at_rest = if windowed {
-                if send.express {
-                    return false;
+            let priority = self.conduit_priority(send.priority);
+            let lane = (priority, send.reliable);
+            let put = (head, parts.value);
+            let sent = if windowed {
+                #[cfg(feature = "transport-batching")]
+                {
+                    !send.express
+                        && self.route().put_in_window(lane, put, || {
+                            self.rest_ask(head.qos(), send).map(|(_, ask)| ask)
+                        })
                 }
-                None
+                #[cfg(not(feature = "transport-batching"))]
+                {
+                    false
+                }
             } else {
-                let Some(ask) = self.rest_ask(head.qos(), send) else {
+                let Some(at_rest) = self.rest_ask(head.qos(), send) else {
                     return false;
                 };
-                Some(ask)
+                self.route().put_at_rest(lane, at_rest, put)
             };
-            let priority = self.conduit_priority(send.priority);
-            let sent =
-                self.route()
-                    .one_step((priority, send.reliable), at_rest, (head, parts.value));
             if sent {
                 self.pushed_in_one_step(key, parts.value, priority, send.reliable);
             }
