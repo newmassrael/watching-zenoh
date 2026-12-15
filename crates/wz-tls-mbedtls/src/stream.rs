@@ -544,6 +544,16 @@ where
         self.0.dial_for(to, peer)
     }
 
+    /// [`Self::dial_for`], the stream under the channel connected within `wait_ms`.
+    fn dial_within_for(
+        &self,
+        to: SocketAddr,
+        peer: DialPeer<'_>,
+        wait_ms: u64,
+    ) -> Result<Self::Stream, LinkOpenError> {
+        self.0.dial_within_for(to, peer, wait_ms)
+    }
+
     /// The session is made under the policy and the connection under it begun without waiting;
     /// the stream completes its handshake as it is asked. The [`HandshakeBudget`] bounds the
     /// waiting [`Self::dial`] only.

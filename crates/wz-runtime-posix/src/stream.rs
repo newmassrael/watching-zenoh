@@ -368,9 +368,9 @@ impl StreamDial for PosixTcpDial {
         peer: DialPeer<'_>,
         wait_ms: u64,
     ) -> Result<PosixTcpSocket, LinkOpenError> {
-        let _ = wait_ms;
         let buffers = self.buffers_for(peer)?;
-        PosixTcpSocket::connect_with(to, buffers, self.keepalive).map_err(open_refused)
+        PosixTcpSocket::connect_within(to, buffers, self.keepalive, wait_ms.saturating_mul(1_000))
+            .map_err(open_refused)
     }
 
     wz_runtime_coop::with_heap_link_seams! {

@@ -541,6 +541,17 @@ where
         dialer.dial_for(to, peer)
     }
 
+    fn dial_within_for(
+        &self,
+        to: SocketAddr,
+        peer: DialPeer<'_>,
+        wait_ms: u64,
+    ) -> Result<Self::Stream, LinkOpenError> {
+        let (dialer, roots) = self.material_of(peer)?;
+        state_the_time::<H>(roots);
+        dialer.dial_within_for(to, peer, wait_ms)
+    }
+
     fn dial_started(&self, to: SocketAddr) -> Result<Self::Stream, LinkOpenError> {
         self.dial_started_for(to, DialPeer::NONE)
     }

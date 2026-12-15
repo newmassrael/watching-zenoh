@@ -921,6 +921,17 @@ where
         self.dial_over(to, peer, |inner| inner.dial_for(to, peer))
     }
 
+    /// [`Self::dial_for`], the stream under the channel connected within `wait_ms` by the dial it
+    /// wraps; the handshake after it is held to the [`HandshakeBudget`] as before.
+    fn dial_within_for(
+        &self,
+        to: SocketAddr,
+        peer: DialPeer<'_>,
+        wait_ms: u64,
+    ) -> Result<Self::Stream, LinkOpenError> {
+        self.dial_over(to, peer, |inner| inner.dial_within_for(to, peer, wait_ms))
+    }
+
     /// The session is made under the policy and the connection under it begun without waiting
     /// (the wrapped dial's `dial_started`); the stream is returned at once and completes its
     /// handshake as it is asked ([`StreamSocket::connected`]). The [`HandshakeBudget`] bounds
