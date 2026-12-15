@@ -10999,8 +10999,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
-    /// Every send of a network message at `stage`, for the sender that names no way to ask for
-    /// room of its own: the one place the session's owner's way ([`RoomAsk`]) is read.
+    /// Every send of a network message at `stage` but a Push's, for the sender that names no way
+    /// to ask for room of its own; a Push's one body ([`Self::send_put`]) enters the chokepoint
+    /// itself, asking the same way ([`Self::asked_pass`]).
     ///
     /// A send of the caller's own on a session whose owner named another way than
     /// [`RoomAsk::Waits`] is made as that way asks. A typed sender answers `Ok` for a message
@@ -11016,30 +11017,45 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         stage: DispatchStage,
         message: &crate::transport_tx::OutboundMessage<'_>,
     ) -> Result<Dispatched, SendWireError> {
-        let own = stage == DispatchStage::Fresh;
-        let ask = if own { self.room_ask() } else { RoomAsk::Waits };
-        let asked = match ask {
-            RoomAsk::Waits => {
-                return self.dispatch_network_message_in(DispatchPass { stage, own }, message);
-            }
-            RoomAsk::Tries => DispatchStage::Probe,
-            RoomAsk::Spent => DispatchStage::Spent,
-        };
-        let pass = DispatchPass {
-            stage: asked,
-            own: false,
-        };
+        let (pass, asked) = self.asked_pass(stage, true);
         match self.dispatch_network_message_in(pass, message) {
-            Ok(Dispatched::NoRoom) => {
-                crate::runtime_cell::FlagCell::store(&self.room_refused, true, Ordering::Relaxed);
-                Err(SendWireError::NoRoom)
-            }
+            Ok(Dispatched::NoRoom) if asked != RoomAsk::Waits => Err(self.refused_for_room()),
             #[cfg(feature = "transport-fragmentation")]
-            Ok(Dispatched::Chain) => {
-                self.dispatch_network_message_in(DispatchPass { stage, own }, message)
+            Ok(Dispatched::Chain) if asked != RoomAsk::Waits => {
+                self.dispatch_network_message_in(self.asked_pass(stage, false).0, message)
             }
             sent => sent,
         }
+    }
+
+    /// The pass a send at `stage` is dispatched in, and the way it asked for room: a send of the
+    /// caller's own, where `owner_asks`, as the session's owner named ([`Self::room_ask`]), and
+    /// every other send as one that waits. A send asked another way than [`RoomAsk::Waits`] is a
+    /// probe or a send whose wait was spent, and is never deferred.
+    #[cfg(all(wz_data_send, feature = "alloc"))]
+    #[inline(always)]
+    fn asked_pass(&self, stage: DispatchStage, owner_asks: bool) -> (DispatchPass, RoomAsk) {
+        let own = stage == DispatchStage::Fresh;
+        let asked = if own && owner_asks {
+            self.room_ask()
+        } else {
+            RoomAsk::Waits
+        };
+        let stage = match asked {
+            RoomAsk::Waits => return (DispatchPass { stage, own }, asked),
+            RoomAsk::Tries => DispatchStage::Probe,
+            RoomAsk::Spent => DispatchStage::Spent,
+        };
+        (DispatchPass { stage, own: false }, asked)
+    }
+
+    /// A send asked another way than [`RoomAsk::Waits`] that found no room, still unsent: the
+    /// refusal its sender reads, noted for the owner that asked
+    /// (`SessionLinkActions::take_room_refused`).
+    #[cfg(all(wz_data_send, feature = "alloc"))]
+    fn refused_for_room(&self) -> SendWireError {
+        crate::runtime_cell::FlagCell::store(&self.room_refused, true, Ordering::Relaxed);
+        SendWireError::NoRoom
     }
 
     /// Transport-framing chokepoint for every outbound network message —
@@ -14342,13 +14358,24 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             PutAsk::Asked(PushAsk::Spent) => DispatchStage::Spent,
             PutAsk::Promised(stage) => stage,
         };
+        let message = crate::transport_tx::OutboundMessage::publication(
+            priority, reliable, qos, size, class, encode,
+        );
+        // The Push enters the chokepoint itself, asking for room as the session's owner named for
+        // a send of the caller's own (`Self::asked_pass`); a chain that a send asking once met
+        // goes round as one that waits.
+        let mut owner_asks = true;
         loop {
-            let sent = self.dispatch_network_message_at(
-                stage,
-                crate::transport_tx::OutboundMessage::publication(
-                    priority, reliable, qos, size, class, encode,
-                ),
-            );
+            let (pass, asked) = self.asked_pass(stage, owner_asks);
+            let sent = match self.dispatch_network_message_in(pass, &message) {
+                Ok(Dispatched::NoRoom) if asked != RoomAsk::Waits => Err(self.refused_for_room()),
+                #[cfg(feature = "transport-fragmentation")]
+                Ok(Dispatched::Chain) if asked != RoomAsk::Waits => {
+                    owner_asks = false;
+                    continue;
+                }
+                sent => sent,
+            };
             #[cfg(feature = "transport-batching")]
             let sent = match sent {
                 Ok(sent) if express => self.flush_express(priority).map(|()| sent),
@@ -14379,6 +14406,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 return Some(sent.map(Probed::of));
             }
             stage = DispatchStage::Fresh;
+            owner_asks = true;
         }
     }
 
