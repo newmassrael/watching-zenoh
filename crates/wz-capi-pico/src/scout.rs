@@ -1023,21 +1023,46 @@ mod tests {
     }
 
     /// A scout takes the locator keys zenoh-pico's link reads, `tout` and `join` beside `iface`,
-    /// and answers a key it does not read with `Z_EINVAL`, as it answers a group it cannot scout
-    /// on. Turned red by a scout that refuses one of zenoh-pico's keys or reads past another.
+    /// and refuses a key it does not read as it refuses a group it cannot scout on: with no group
+    /// to scout. Turned red by a scout that refuses one of zenoh-pico's keys or reads past another.
     #[test]
     fn a_scout_takes_picos_locator_keys_and_refuses_any_other() {
-        let iface = |locator| scouting_locator(locator).map(|read| read.iface);
+        let iface = |locator| {
+            scouting_locator(locator)
+                .into_iter()
+                .next()
+                .map(|read| read.iface)
+        };
         assert_eq!(
             iface("udp/224.0.0.224:7446#iface=lo;tout=100;join=224.0.0.225"),
-            Ok(Some("lo"))
+            Some(Some("lo"))
         );
-        assert_eq!(iface("udp/224.0.0.224:7446#tout=100"), Ok(None));
-        assert_eq!(
-            iface("udp/224.0.0.224:7446#iface=lo;ttl=1"),
-            Err(crate::result::Z_EINVAL)
+        assert_eq!(iface("udp/224.0.0.224:7446#tout=100"), Some(None));
+        assert_eq!(iface("udp/224.0.0.224:7446#iface=lo;ttl=1"), None);
+        assert_eq!(iface("tcp/224.0.0.224:7446"), None);
+    }
+
+    /// An open's lookup on a group it cannot scout on finds nobody, and the open answers
+    /// zenoh-pico's `_Z_ERR_SCOUT_NO_RESULTS`, which zenoh-pico's open answers when its scout
+    /// opened no link and returned no Hello (`vendor/zenoh-pico/src/net/session.c` @
+    /// `ret = _Z_ERR_SCOUT_NO_RESULTS;`), and which its reopen takes as one to try again. Turned
+    /// red by a lookup that answers a code zenoh-pico's open never does for it, as `Z_EINVAL`.
+    #[test]
+    fn a_lookup_on_a_group_it_cannot_scout_on_finds_nobody() {
+        for locator in ["tcp/224.0.0.224:7446", "udp/224.0.0.224:7446#ttl=1"] {
+            let mut cfg = ConfigState::default();
+            cfg.insert(Z_CONFIG_MULTICAST_LOCATOR_KEY, locator);
+            assert_eq!(
+                look_ask(&cfg, &SessionPolicy::defaults()).err(),
+                Some(crate::result::Z_ERR_SCOUT_NO_RESULTS),
+                "{locator}"
+            );
+        }
+        let cfg = ConfigState::default();
+        assert!(
+            look_ask(&cfg, &SessionPolicy::defaults()).is_ok(),
+            "the control: the default group is looked up on"
         );
-        assert_eq!(iface("tcp/224.0.0.224:7446"), Err(crate::result::Z_EINVAL));
     }
 
     /// The scout's default is written by its own row through the one writer: the configuration's
@@ -1350,11 +1375,13 @@ mod tests {
         assert!(config._this.handle.is_null(), "the config was consumed");
     }
 
-    /// `z_scout` with a group no UDP window can scout on answers `Z_EINVAL` before it scouts:
-    /// the closure is never called and its drop runs once. Turned red by a refusal that skips the
-    /// closure's drop, or that scouts the default group instead of refusing.
+    /// `z_scout` with a group no UDP window can scout on finds nobody and answers `Z_OK`, as
+    /// zenoh-pico's `z_scout` answers whatever its scout found, one whose locator opens no link
+    /// included (`vendor/zenoh-pico/src/api/api.c` @ `return _Z_RES_OK;`): the closure is never
+    /// called and its drop runs once. Turned red by a code zenoh-pico's `z_scout` never answers, a
+    /// refusal that skips the closure's drop, or one that scouts the default group instead.
     #[test]
-    fn a_scout_refuses_a_group_it_cannot_scout_on() {
+    fn a_scout_of_a_group_it_cannot_scout_on_finds_nobody() {
         use core::sync::atomic::{AtomicUsize, Ordering};
 
         struct Seen {
@@ -1395,7 +1422,7 @@ mod tests {
         };
         // SAFETY: both values are live locals, and `z_scout` consumes them.
         let rc = unsafe { z_scout(&mut config, &mut closure, core::ptr::null()) };
-        assert_eq!(rc, crate::result::Z_EINVAL);
+        assert_eq!(rc, crate::result::Z_OK);
         assert_eq!(
             seen.calls.load(Ordering::SeqCst),
             0,
