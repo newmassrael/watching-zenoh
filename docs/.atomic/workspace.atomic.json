@@ -12739,6 +12739,21 @@
       "carry_forward_bullets": [
         "A per-face lost count that lasts across link lives is a new ABI field in its own item; binding a listener again after its port breaks is not adopted (zenoh-pico does not)."
       ]
+    },
+    "Round 5975": {
+      "decision_summary": "A named session profile's limits reach the session that opens with it, on every open path, and a build reads the profiles file a build setting names; a profile's limit is no longer dropped without a word.",
+      "changes_bullets": [
+        "CONFIG_WZ_SESSION_PROFILES_FILE names the profiles file a build reads; the twin is built at 2048; policy_document resolves a named profile's limits into the session's; tests for the limits and for pace limits on a door-only open."
+      ],
+      "verification_bullets": [
+        "Named-profile limit test red (left 2048, right 65535) then green; pace-limit test red (burst 8 against 3) then green, ran=1; size at a01f17f403: nostd, pdef, api +0, ship +608 (profile resolution), RAM +0, accepted as the cost of the fix."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The package's comparison profile carries its declaration-sync limits again; the per-link batch lane (link-batch-1215) follows."
+      ]
     }
   },
   "inventory_entries": {
