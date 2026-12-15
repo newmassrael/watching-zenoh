@@ -92,7 +92,7 @@ mod host {
         policy: &wz_session_core::policy::SessionPolicy,
         layer: wz_session_core::locator_grammar::StreamBuffers,
     ) -> Joined {
-        let counted = Made::new(core::net::Ipv4Addr::UNSPECIFIED, tcp_dial(layer))
+        let counted = Made::new(core::net::Ipv4Addr::UNSPECIFIED, tcp_dial(policy, layer))
             .counted_by::<wz_capi_coop::LinkCount>();
         #[cfg(feature = "multicast-transport")]
         let counted = counted
@@ -102,9 +102,13 @@ mod host {
         counted
     }
 
-    /// The host's `tcp/` dial, each socket given `layer` where its endpoint states no buffer.
-    pub(super) fn tcp_dial(layer: wz_session_core::locator_grammar::StreamBuffers) -> TcpDial {
-        wz_runtime_posix::host::TcpDial::of_layer(layer)
+    /// The host's `tcp/` dial, each socket given `layer` where its endpoint states no buffer and
+    /// kept alive, with each port it listens on, as `policy`'s `tcp-keepalive` states.
+    pub(super) fn tcp_dial(
+        policy: &wz_session_core::policy::SessionPolicy,
+        layer: wz_session_core::locator_grammar::StreamBuffers,
+    ) -> TcpDial {
+        wz_runtime_posix::host::TcpDial::of_layer(layer).keeping_alive(policy.tcp_keepalive())
     }
 
     /// `links`, and links over the host's Unix-domain stream sockets beside them, each listener
@@ -1340,14 +1344,14 @@ fn open_planned(
     let links = links.with_tls(
         match &material {
             Some(material) => wz_capi_coop::tls::HostTls::from_config_at_link(
-                host::tcp_dial(link_socket_buffers.tls()),
+                host::tcp_dial(&policy, link_socket_buffers.tls()),
                 &material.tls,
                 config.timeouts.accepting_inactivity_ms,
                 &clock,
                 material.dials,
             ),
             None => wz_capi_coop::tls::HostTls::from_config(
-                host::tcp_dial(link_socket_buffers.tls()),
+                host::tcp_dial(&policy, link_socket_buffers.tls()),
                 &tls,
                 config.timeouts.accepting_inactivity_ms,
                 &clock,

@@ -250,7 +250,8 @@ fn host_made(plan: &OpenPlan, clock: &super::SessionClock) -> ZResult<HostLinks>
         let timeout_ms = plan.accept.timeout_ms;
         let made = if at_link {
             SecureChannel::from_config_at_link(
-                TcpDial::of_layer(plan.link_socket_buffers.tls()),
+                TcpDial::of_layer(plan.link_socket_buffers.tls())
+                    .keeping_alive(plan.session_policy.tcp_keepalive()),
                 &material.tls,
                 timeout_ms,
                 clock,
@@ -258,7 +259,8 @@ fn host_made(plan: &OpenPlan, clock: &super::SessionClock) -> ZResult<HostLinks>
             )
         } else {
             SecureChannel::from_config(
-                TcpDial::of_layer(plan.link_socket_buffers.tls()),
+                TcpDial::of_layer(plan.link_socket_buffers.tls())
+                    .keeping_alive(plan.session_policy.tcp_keepalive()),
                 &material.tls,
                 timeout_ms,
                 clock,

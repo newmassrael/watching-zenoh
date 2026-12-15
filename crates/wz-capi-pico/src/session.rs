@@ -5287,7 +5287,6 @@ unsafe fn place_session(
         tls: &request.tls,
         #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
         clock: &clock,
-        #[cfg(feature = "multicast-transport")]
         policy: &policy,
         #[cfg(feature = "transport-link-ws")]
         accept_pending,
@@ -5748,8 +5747,8 @@ struct LinkStage<'a> {
     /// The session's clock, which times an inbound `tls/` handshake.
     #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
     clock: &'a SessionClockOf,
-    /// The session's policies, under which its groups are joined.
-    #[cfg(feature = "multicast-transport")]
+    /// The session's policies, under which its `tcp/` sockets are kept alive and its groups are
+    /// joined.
     policy: &'a SessionPolicy,
     #[cfg(feature = "transport-link-ws")]
     accept_pending: usize,
@@ -5799,7 +5798,6 @@ fn session_links(stage: LinkStage<'_>) -> Result<PicoLinks, ZResult> {
         tls,
         #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
         clock,
-        #[cfg(feature = "multicast-transport")]
         policy,
         #[cfg(feature = "transport-link-ws")]
         accept_pending,
@@ -5810,7 +5808,7 @@ fn session_links(stage: LinkStage<'_>) -> Result<PicoLinks, ZResult> {
         #[cfg(all(feature = "app-transport", feature = "link-settings"))]
         both_stacks,
     } = stage;
-    let links = crate::coop_host::links().with_rx_capacity(limits.pico_unicast_batch_bytes());
+    let links = crate::coop_host::links(policy).with_rx_capacity(limits.pico_unicast_batch_bytes());
     // The `tls/` link: the secure channel over the host's streams, for the dial and the listen,
     // made from the material the config's keys named. A config whose material cannot make a
     // channel (half a listener, a key that is not its chain's) fails the open, as a malformed
@@ -5818,7 +5816,7 @@ fn session_links(stage: LinkStage<'_>) -> Result<PicoLinks, ZResult> {
     // An inbound handshake is timed on the session's clock, as the session's own handshake is.
     #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
     let links = match wz_capi_coop::tls::HostTls::from_session(
-        crate::coop_host::tcp_dial(),
+        crate::coop_host::tcp_dial(policy),
         tls,
         limits.pico_accept_timeout_ms() as u64,
         clock,
