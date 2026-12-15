@@ -213,16 +213,15 @@ or its time came):
    look, and no second body;
 3. under the lock, the life's step and each effect it names are carried at once on the row: give up,
    end a handshake, lose, let go, bring up, take out, begin a handshake, dial;
-4. what must run with nothing held, because it calls the program, is written into the pass's one
-   outbox (`Outbox`: tokens to retract, gets ended, matching moved, faces to tell, replays owed,
-   accepts, dials besides, periodic jobs due), one value for the whole pass, faces and session
-   alike;
-5. once the pass has turned its rows and served the session's dues under one take of the lock,
-   the outbox is carried by one body (`Outbox::carry`).
+4. what must run with nothing held, because it calls the program, is carried once the look lets
+   the lock go and before the row's step hands out what it reads after the change: a token the
+   loss retracts goes before what a link brings after the loss, and the faces are told before the
+   face's step hands out its records. So the carrying stays one for each look, not one for the
+   pass (section 8.2).
 
-`LinkTurn`, `SessionServed`, `Placed`, `carry_look`, `after_look`, `serve_session` and
-`session_turn` go, and the placing's owed bit stays; `SessionState::look` keeps the machine loop
-with its I/O as calls on the row under the locks the look holds.
+`Placed` and `after_look` go, and the placing's owed bit stays; `SessionState::look` keeps the
+machine loop with its I/O as calls on the row under the locks the look holds. `serve_session` and
+`session_turn` go with the session's own entry (section 8).
 
 ### 7.3 What it keeps
 
@@ -246,3 +245,59 @@ tests and the reference's API tests. Added with the step: a sender that waits in
 of a full socket while its link is lost by the read's look: the look ends without waiting for the
 sender's deadline, and the sender answers the loss; a pass's callbacks are handed after its last
 row's look, in the outbox's order.
+
+## 8. Every duty a row kind's own step
+
+### 8.1 The map
+
+Bytes of the API library of the reference's preset, read from the frames of its build (each
+function with what is inlined into it, the union of its ranges), the five families together 67,516
+against the reference's 18,068:
+
+| Duty today | Bytes | Where it goes | Reference, same duty |
+|---|---:|---|---:|
+| The read's turn: `Session::look` 7,987, `SessionState::look` 4,887, `pump` 4,209, `link_wait` 2,820, `row_turn`, the walk and the pass's end ~3,000, `tell_faces` 3,940 | ~26,800 | one step for each row kind (8.2) | read task 1,460, handling ~3,600 |
+| The session's own entry: `session_turn` 5,105, of it accepting 2,213 | 5,105 | the listener's row, the session's row (8.4 A) | accept task 810, accept 329 |
+| Periodic jobs: `take_next_due`, `rearm`, `jobs_due_at` 769 of `run_due_tickers` 1,452 | 1,452 | each row's due (8.4 B) | keep alive and lease tasks 885 |
+| A group's turn in the look: `group_first`, `group_locked`, `group_input`, `group_after`, `group_last`, `leave_group_row` | 3,714 | the group row's step (8.4 C) | multicast lease 561, open peer 438 |
+| A link's session up and down: `place_link_session` 2,785, `bring_up` 1,034, `lose_face_link` 647, `end_closed_facts`, `owe_placing` | 4,815 | one body of the link's life (8.4 D) | peer add 967, handshake open 873 |
+
+### 8.2 The structure
+
+One table of rows, each of a kind: a face, a group, a listener, the session's own. Each kind has one
+step, and the read's pass is: wait on the table's inputs until its earliest due; step each row its
+wait found ready or whose due came, in the order of the table. A row's step reads what its input
+holds and hands it out, looks at its life where its life's time came or what it read moved the
+life, and writes its next due and the input it waits on. A look carries what calls the program
+before the step hands out what it reads after the change (section 7.2, item 4), so the order the
+callbacks are made in is the step's, and no outbox outlives a look.
+
+### 8.3 Each pass of the read today
+
+- The quiet pass, a face stepped with no look at its life: the reference's read task reads its
+  peers with no look at their leases, which its lease task reads. It is the step of 8.2 and stays,
+  in every form: a form that looks at every face in each pass today looks at a row's life only at
+  its due or where its step moved it.
+- The kept set, a wait kept across steady passes and waited on with nothing of the session held:
+  the reference gathers its wait over its list of peers at each read
+  (`_z_unicast_wait_peer_event`), and a wait gathered under the session's lock at each pass is
+  correct. It leaves the default, as a capability that is off unless a profile asks for it
+  (`kept-waits`), and its tests run in that capability's leg.
+- The reads that lead and follow each other: the reference has one read task a session, and the
+  reference's preset builds none already (`concurrent-reads` off).
+- The session's own entry, its accepts, its ports, its wake and its ledger's and timers' dues: the
+  reference accepts in a task and reads its leases in another, so the duty stays, as the
+  listener's row and the session's row of the table (8.4 A, B).
+
+### 8.4 Steps, the largest first, each removing the path it replaces
+
+0. The kept set leaves the default (`kept-waits`): the pass of the default form gathers its wait.
+1. The read's turn is the row's step of 8.2: one look a row (`look`) at its due or where its step
+   moved its life, in every form; `first` and the whole turn's unconditional look go.
+2. C: the group's turn leaves the look for the group row's step.
+3. A: accepting is the listener row's step; `session_turn`'s accepting and the dials beside it go.
+4. D: a link's session up and down is one body of the link's life, writing the two tables once.
+5. B: periodic jobs are each row's due; the session's timer list goes.
+
+Each step is judged by the four images not growing and the five families' sum, and keeps the tests
+of section 7.4.
