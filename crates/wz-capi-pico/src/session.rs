@@ -8320,7 +8320,7 @@ mod link_timeout_key_tests {
     /// engine takes it. Turned red by an engine that refuses a config part naming the key.
     #[test]
     fn a_tcp_endpoint_that_states_a_link_timeout_opens() {
-        let world = World::streams_at(c"tcp/192.0.2.1:7447#tout=1000");
+        let world = World::streams_stating(c"tcp/192.0.2.1:7447#tout=1000");
         let listener = world.listening();
         let client = world.dialling();
         world.end([listener, client]);
