@@ -78,6 +78,9 @@ static void one_leg(const char *tag,
         z_timestamp_t ts;
         memset(&ts, 0, sizeof ts);
         ts.valid = true;
+        /* A source of its own: zenoh-pico cannot encode a timestamp whose id is zero and fails
+           the reply that carries one. */
+        ts.id.id[0] = 1;
         ts.time = REPLIES[i].time;
         z_owned_bytes_t body;
         z_bytes_copy_from_str(&body, REPLIES[i].body);
