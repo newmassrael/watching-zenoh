@@ -750,39 +750,35 @@ mod tests {
     }
 
     /// The wait of a connect begun without waiting is held to the time the dial was given, as the
-    /// stack reports its end: by room to write. A socket with no room within that time (here a
-    /// connection the peer reads nothing of, as a connect not made yet has none) is given up after
-    /// it, no sooner and no later, and one with room ends the wait at once, its `SO_ERROR` clear.
-    /// Turned red by a `connect_ended` that waits other than its `wait_ms` (not at all, or
-    /// without bound), or that takes no room for a connection made.
+    /// stack reports its end: by room to write. A socket with no room within that time (here one
+    /// end of a local stream pair whose queue is full, as a connect not made yet has none) is given
+    /// up after it, no sooner and no later, and one with room ends the wait at once, its
+    /// `SO_ERROR` clear. A local pair, not a TCP connection: its room comes back only when its peer
+    /// reads, so the wait has nothing to end it but its time. Turned red by a `connect_ended` that
+    /// waits other than its `wait_ms` (not at all, or without bound), or that takes no room for a
+    /// connection made.
     #[test]
     fn a_connect_begun_without_waiting_is_given_up_once_its_time_is_spent() {
-        let (socket, _peer) = pair();
+        use std::io::Write;
+        use std::os::fd::AsRawFd;
+
+        let (mut end, _peer) = std::os::unix::net::UnixStream::pair().expect("a local pair");
+        let fd = end.as_raw_fd();
         let (done, ended) = mpsc::channel();
         std::thread::spawn(move || {
             let started = std::time::Instant::now();
-            let made = connect_ended(socket.fd, 5_000);
+            let made = connect_ended(fd, 5_000);
             let at_once = started.elapsed();
-            let chunk = [0x5a_u8; 64 * 1024];
-            // Until no room comes for 100 ms: the bytes sent have filled the peer's queue as well
-            // as this end's, and with the peer reading nothing no room comes later either.
-            while poll_out(socket.fd, 100).expect("a poll") {
-                // SAFETY: `chunk` is live and readable for its length; the send does not wait.
-                unsafe {
-                    send(
-                        socket.fd,
-                        chunk.as_ptr() as *const c_void,
-                        chunk.len(),
-                        MSG_DONTWAIT,
-                    )
-                };
-            }
+            end.set_nonblocking(true)
+                .expect("a pair that waits in no call");
+            let chunk = [0x5a_u8; 4 * 1024];
+            while end.write(&chunk).is_ok() {}
             let started = std::time::Instant::now();
-            let given_up = connect_ended(socket.fd, 300);
-            done.send((made, at_once, given_up, started.elapsed(), socket))
+            let given_up = connect_ended(fd, 300);
+            done.send((made, at_once, given_up, started.elapsed(), end))
                 .expect("the test waits");
         });
-        let (made, at_once, given_up, waited, _socket) = ended
+        let (made, at_once, given_up, waited, _end) = ended
             .recv_timeout(Duration::from_secs(10))
             .expect("each wait ended within its time");
         assert_eq!(made, Ok(()), "a connection made");
