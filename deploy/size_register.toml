@@ -2897,34 +2897,27 @@ about = "what the Windows rows measured, x86 against x64, and the same-feature r
 
 [[reading]]
 case = "pico-api-coop-nostd"
-commit = "1d660da739"
+commit = "59a1f16e3d"
 date = "2026-12-15"
 pin = "6a881c21dad1"
 
 [[reading]]
 case = "pico-client-coop-nostd"
-commit = "1d660da739"
+commit = "59a1f16e3d"
 date = "2026-12-15"
 pin = "6a881c21dad1"
 
 [[reading]]
 case = "pico-client-coop-nostd-on-use"
-commit = "1d660da739"
+commit = "59a1f16e3d"
 date = "2026-12-15"
 pin = "6a881c21dad1"
 
 [[reading]]
 case = "pico-peer-coop"
-commit = "1d660da739"
+commit = "59a1f16e3d"
 date = "2026-12-15"
 pin = "6a881c21dad1"
-
-[[row]]
-case = "pico-api-coop-nostd"
-area = "(unclassified)"
-family = "rest"
-wz = 8
-pico = 0
 
 [[row]]
 case = "pico-api-coop-nostd"
@@ -4248,13 +4241,6 @@ area = "transport"
 family = "transport"
 wz = 6737
 pico = 6176
-
-[[row]]
-case = "pico-peer-coop"
-area = "(unclassified)"
-family = "rest"
-wz = 8
-pico = 0
 
 [[row]]
 case = "pico-peer-coop"
