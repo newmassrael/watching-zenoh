@@ -9511,15 +9511,20 @@
 # The group pump and its queue on the heap profile (`group_drive::`): a datagram the socket
 # has no room for kept for the next step with the beacon behind it, the queue bounded by its
 # lanes, and the most urgent lane written first. `transport-multicast` builds the module and
-# `codec-push` the items; the row above is the slot profile, where none of this is built.
+# `codec-push` the items; the row above is the slot profile, where none of this is built. A
+# group's fragments paced by its driver (`fragment-pacing`, `driver::tests::`) ride it, a refusal
+# waited out in the host's hold.
 "wz-session-mcu:group_drive:::d0e3933f" = "wz-session-mcu|hook|group_drive::|"
 "wz-session-mcu:group_drive:::d0e3933f codec-push" = ""
+"wz-session-mcu:group_drive:::d0e3933f fragment-pacing" = ""
 "wz-session-mcu:group_drive:::d0e3933f transport-multicast" = ""
 
 # And with `multicast-send-hold`: the datagram the socket has no room for is held for the
-# next step, where the row above drops it and says so (`group_drive::driver::tests::`).
+# next step, where the row above drops it and says so (`group_drive::driver::tests::`). A paced
+# fragment kept there for its gap, its due told to the holder, rides it (`fragment-pacing`).
 "wz-session-mcu:group_drive:::fd0b0502" = "wz-session-mcu|hook|group_drive::|"
 "wz-session-mcu:group_drive:::fd0b0502 codec-push" = ""
+"wz-session-mcu:group_drive:::fd0b0502 fragment-pacing" = ""
 "wz-session-mcu:group_drive:::fd0b0502 multicast-send-hold" = ""
 "wz-session-mcu:group_drive:::fd0b0502 transport-multicast" = ""
 
