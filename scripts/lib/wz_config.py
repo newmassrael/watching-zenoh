@@ -7408,7 +7408,7 @@ def emit_rust_policies(decl: dict) -> str:
             "        Self::from_build()", "    }", "}"]
     for pol in pols:
         out += [""] + policy_value_rust(pol)
-    out += [""] + policy_table_rust(pols) + profiles_rust(pols, profiles)
+    out += [""] + policy_table_rust(pols) + statable_names_rust(pols) + profiles_rust(pols, profiles)
     return "\n".join(out) + "\n"
 
 
@@ -7790,6 +7790,23 @@ def policy_table_rust(pols: list[dict]) -> list[str]:
         out += [f"    {line}" for line in carried_cfg(pol)]
         out.append(f"    PolicyEntry::of::<{camel(pol['id'])}>(),")
     return out + ["];"]
+
+
+def statable_names_rust(pols: list[dict]) -> list[str]:
+    """`STATABLE_POLICY_NAMES`, preceded by a blank line: the names of every policy a profile or a
+    document may state (all but those only the build decides), whether the build carries its
+    capability or not, as its value type keeps them. A profile the build declares states a policy
+    of another build against it (`[profile.when-built]`, `profile_table::check_when_built`): the
+    value type is declared in every build, so a name it holds is one some build has. A constant
+    the build reads as it compiles, so no image holds it."""
+    statable = [pol for pol in pols if pol["binding"] != BUILD_BINDING]
+    return ["",
+            "/// The names of every policy a profile or a document may state, whether or not the build",
+            "/// carries its capability: its id, then each of its values after a NUL, as its value type",
+            "/// keeps them (`NAMES`). What a profile the build declares may state for a build that has the",
+            "/// policy (`crate::profile_table::check_when_built`); read as the build compiles."
+            ] + rust_static_array(f"pub const STATABLE_POLICY_NAMES: [&str; {len(statable)}] =",
+                                  [f"{camel(pol['id'])}::NAMES" for pol in statable])
 
 
 def rust_statement(pid: str, value: str) -> list[str]:
@@ -12439,6 +12456,13 @@ Close early.
            and _profile_counts({"x": "on", "z": "off"}) == (
                "1 + count_set(&PROFILE_P_CARRIED)", 1,
                'const PROFILE_P_CARRIED: [bool; 1] = [cfg!(feature = "carries-a")];'))
+    expect("every policy a profile may state is named whether or not the build carries it, and "
+           "none only the build decides",
+           "pub const STATABLE_POLICY_NAMES: [&str; 2] = [WireMode::NAMES, EagerFlush::NAMES];\n"
+           in crust
+           and statable_names_rust([{"id": "wire-mode", "binding": BUILD_BINDING},
+                                    {"id": "eager-flush", "binding": "open"}])[-1]
+           == "pub const STATABLE_POLICY_NAMES: [&str; 1] = [EagerFlush::NAMES];")
     expect("a statement of a build without a policy's capability refuses its other value",
            _refuses_env_of(cpdecl, [], {"WZ_POLICY_EAGER_FLUSH": "on"})
            and not _refuses_env_of(cpdecl, [], {"WZ_POLICY_EAGER_FLUSH": "off"})
@@ -12959,6 +12983,7 @@ Close early.
            and "pub const POLICY_COUNT: usize = 0;\n" in nothing
            and "pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [];\n" in nothing
            and "pub const DECLARED_PROFILES: [Profile; 0] = [];\n" in nothing
+           and "pub const STATABLE_POLICY_NAMES: [&str; 0] = [];\n" in nothing
            and "const OWN_ZENOH_C: [OwnValue; 0] = [];\n" in nothing
            and '    id: "zenoh-c",\n    statements: PolicySet::new(),\n};\n' in nothing)
     expect("each policy is reached by its id through its field and has a row of the table",
