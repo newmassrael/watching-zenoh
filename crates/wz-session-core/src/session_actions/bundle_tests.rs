@@ -538,6 +538,25 @@ fn bundle_gapping(
     Some((actions, link))
 }
 
+/// [`bundle`] whose session states `value` for its Open's origin (`open-initial-sn`); `None`
+/// where the build's domain leaves it out.
+#[cfg(all(feature = "alloc", feature = "codec-open-body"))]
+fn bundle_with_open_initial_sn(
+    value: crate::policy::OpenInitialSn,
+) -> Option<(
+    Arc<SessionLinkActions<PlainRuntime, StillClock>>,
+    Arc<CountingLink>,
+)> {
+    let link = Arc::new(CountingLink::default());
+    let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+    let mut params = params();
+    params.policy.select_open_initial_sn(value).ok()?;
+    let actions =
+        SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
+            .expect("the heap has room");
+    Some((actions, link))
+}
+
 /// [`bundle`] whose session states `rule` for its lease (`lease-expiry`).
 fn bundle_with_lease_expiry(
     rule: crate::policy::LeaseExpiry,
@@ -7110,13 +7129,18 @@ mod facts_lock {
         }
     }
 
-    /// The Open's origin is derived from the ring and the peer's zid read in one hold of the facts,
-    /// and is none before the peer's zid is known. The conduits are then seeded at it under their
-    /// own locks, after the facts' hold is let go (`reseed_tx_sn`, measured alone here).
+    /// Under `open-initial-sn` = `zid-hash` the Open's origin is derived from the ring and the
+    /// peer's zid read in one hold of the facts, and is none before the peer's zid is known. The
+    /// conduits are then seeded at it under their own locks, after the facts' hold is let go
+    /// (`reseed_tx_sn`, measured alone here).
     #[cfg(all(feature = "alloc", feature = "codec-open-body"))]
     #[test]
     fn the_open_origin_reads_the_ring_and_the_zid_in_one_hold() {
-        let (actions, _link) = bundle();
+        let Some((actions, _link)) =
+            bundle_with_open_initial_sn(crate::policy::OpenInitialSn::ZidHash)
+        else {
+            return;
+        };
         assert_eq!(actions.open_initial_sn(), None, "no peer zid, no origin");
         let peer = [0x0C; 4];
         actions.fact_remote_peer_zid(|slot| *slot = Some(peer.into()));
@@ -7138,6 +7162,30 @@ mod facts_lock {
                 &peer,
                 mask
             ))
+        );
+    }
+
+    /// Under `open-initial-sn` = `zero` the Open announces 0 whatever the peer, before its zid is
+    /// known and after, and the conduits start there. Turned red by a `derive_open_initial_sn`
+    /// that hashes the zids under `zero`, or that waits for the peer's zid.
+    #[cfg(all(feature = "alloc", feature = "codec-open-body"))]
+    #[test]
+    fn under_zero_the_open_announces_zero_whatever_the_peer() {
+        let Some((actions, _link)) =
+            bundle_with_open_initial_sn(crate::policy::OpenInitialSn::Zero)
+        else {
+            return;
+        };
+        assert_eq!(
+            actions.open_initial_sn().map(crate::sn::to_wire),
+            Some(0),
+            "before the peer's zid is known"
+        );
+        actions.fact_remote_peer_zid(|slot| *slot = Some([0x0C; 4].into()));
+        assert_eq!(
+            actions.open_initial_sn().map(crate::sn::to_wire),
+            Some(0),
+            "after it"
         );
     }
 

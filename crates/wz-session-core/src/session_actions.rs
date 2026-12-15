@@ -7023,8 +7023,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.reseed_tx_sn(self.with_facts(|f| self.derive_open_initial_sn(f)))
     }
 
-    /// The Open's `initial_sn` derived from the ring and the peer's zid, both read off `facts`,
-    /// the hold its caller has: `None` when the peer zid is not yet known. An origin stated for
+    /// The Open's `initial_sn`: 0 under `open-initial-sn` = `zero`, and under `zid-hash` derived
+    /// from the ring and the peer's zid, both read off `facts`, the hold its caller has, `None`
+    /// while the peer zid is not yet known. An origin stated for
     /// the link is announced in its place, projected onto the same ring, as zenoh projects its
     /// derived value (`io/zenoh-transport/src/unicast/establishment/mod.rs` @
     /// `TransportSn::from_le_bytes(array) & seq_num::get_mask(resolution.get(Field::FrameSN))`):
@@ -7036,11 +7037,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if let Some(stated) = facts.handshake.stated_origin() {
             return Some(crate::sn::from_wire(stated & crate::sn::to_wire(mask)));
         }
-        facts
-            .handshake
-            .remote_peer_zid
-            .as_deref()
-            .map(|peer| crate::initial_sn::derive_initial_sn(&self.params.zid, peer, mask))
+        match self.params.policy.open_initial_sn() {
+            crate::policy::OpenInitialSn::Zero => Some(crate::sn::from_wire(0)),
+            crate::policy::OpenInitialSn::ZidHash => facts
+                .handshake
+                .remote_peer_zid
+                .as_deref()
+                .map(|peer| crate::initial_sn::derive_initial_sn(&self.params.zid, peer, mask)),
+        }
     }
 
     /// Re-seed the TX conduits to the Open's derived origin, when there is one, and hand it on.

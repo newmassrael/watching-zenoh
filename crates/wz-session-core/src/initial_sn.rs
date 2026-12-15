@@ -1,44 +1,29 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The OpenSyn / OpenAck `initial_sn` DERIVATION — zenoh's `compute_sn`.
+//! The OpenSyn / OpenAck `initial_sn` a session announces under `open-initial-sn` =
+//! `zid-hash`: zenoh's `compute_sn`.
 //!
-//! Every wz host built its `SessionInitParams` with a literal
-//! `initial_sn: 0` (`wz-ap-demo/src/args.rs`, `wz-capi-core/src/drive.rs`,
-//! `wz-replay/src/live.rs`, `wz-mcu-session-acceptor/src/lib.rs`), so every
-//! session wz has ever opened announced the SAME ring origin. Neither
-//! upstream ships a constant:
+//! The two originals announce different origins, and the session's policy names which one it
+//! announces (`open-initial-sn`):
 //!
-//! - **zenoh 1.5.0** derives it —
-//!   `compute_sn(mine_zid, other_zid, resolution)`, a `Shake128` XOF over the
-//!   two zids masked to the negotiated FrameSN ring
-//!   (`io/zenoh-transport/src/unicast/establishment/mod.rs:104-118`), called
-//!   at BOTH Open seams: `open.rs:440` builds the OpenSyn, `accept.rs:646`
-//!   the OpenAck.
-//! - **zenoh-pico** draws it from entropy —
-//!   `z_random_fill(&param->_initial_sn_tx, ..)` masked by
-//!   `_z_sn_modulo_mask` (`src/transport/unicast/transport.c:157-160`).
+//! - **zenoh** derives it: `compute_sn(mine_zid, other_zid, resolution)`, a `Shake128` XOF over
+//!   the two zids masked to the negotiated FrameSN ring
+//!   (`io/zenoh-transport/src/unicast/establishment/mod.rs` @ `pub(super) fn compute_sn(`),
+//!   called at both Open seams (`io/zenoh-transport/src/unicast/establishment/open.rs` @
+//!   `let msg: TransportMessage = OpenSyn {`, `io/zenoh-transport/src/unicast/establishment/accept.rs`
+//!   @ `let msg = OpenAck {`).
+//! - **zenoh-pico** announces 0: it masks the number it draws with a logical not of the ring's
+//!   mask, which is 0 (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+//!   `param->_initial_sn_tx = param->_initial_sn_tx & !_z_sn_modulo_mask(param->_seq_num_res);`),
+//!   on the link it opens and on the one it accepts.
 //!
-//! wz takes ZENOH's derivation rather than pico's draw, and the reason is a
-//! property wz needs and pico's random does not have. zenoh states it in the
-//! function's own comment: *"In case of multilink it's important that the
-//! same initial_sn is used for every connection attempt. Instead of storing
-//! the state everywhere, we make sure that we always compute the same
-//! initial_sn."* wz HAS multilink (`wz-runtime-tokio/src/multilink.rs`) and a
-//! redial supervisor (`reconnect.rs`), so a re-attempt of the same
-//! `(own zid, peer zid)` pair must land on the same origin without anybody
-//! persisting it — which is exactly what a pure function of the two zids
-//! gives and a fresh random draw destroys. It also makes the seam idempotent:
-//! re-encoding an OpenSyn cannot move the ring origin out from under a TX
-//! counter already seeded from it.
-//!
-//! The second reason is profile reach. `getrandom` is deliberately NOT a
-//! `wz-session-core` dependency (see the `hmac` / `sha2` block in
-//! `Cargo.toml`: the OS-entropy constructor stays AP-only), so a
-//! pico-shaped random draw would be an AP-only derivation with the MCU
-//! acceptor left on the literal `0` — a fallback indistinguishable from the
-//! defect it replaces. A hash of two values both roles already hold reaches
-//! every profile identically.
+//! zenoh states why it hashes rather than draws: *"In case of multilink it's important that the
+//! same initial_sn is used for every connection attempt."* A pure function of the two zids lands a
+//! re-attempt of one `(own zid, peer zid)` pair on the same origin with nothing persisted, which
+//! wz's multilink and redial need under `zid-hash`, and keeps the encode seam idempotent:
+//! re-encoding an OpenSyn cannot move the ring origin out from under a TX counter already seeded
+//! from it. `zero` keeps both properties with no hash at all.
 //!
 //! ## Why byte-identity with zenoh is worth having even though nothing checks it
 //!
@@ -237,12 +222,10 @@ mod tests {
     const A: &[u8] = &[0x01, 0x02, 0x03, 0x04];
     const B: &[u8] = &[0x0a, 0x0b, 0x0c, 0x0d];
 
-    /// The whole point of the round: the value is no longer the literal `0`
-    /// every wz host announced. Asserted on the SHIPPED demo zid against a
-    /// real peer zid, so a derivation that silently produced 0 for the
-    /// deployed inputs would still fail here.
+    /// The hash of a pair of zids is not zenoh-pico's 0: a derivation that collapsed to 0 would
+    /// announce zenoh-pico's origin under `zid-hash`, where zenoh announces its hash.
     #[test]
-    fn the_shipped_demo_zid_no_longer_announces_zero() {
+    fn the_hash_of_a_pair_of_zids_is_not_zero() {
         assert_ne!(derive_initial_sn(A, B, mask_from_res(2)), 0);
     }
 

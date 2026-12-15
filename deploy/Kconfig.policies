@@ -837,6 +837,47 @@ config WZ_POLICY_JOIN_SN_RESOLUTION_ALLOWS_DEFAULT
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+choice WZ_POLICY_OPEN_INITIAL_SN
+	prompt "open-initial-sn"
+	default WZ_POLICY_OPEN_INITIAL_SN_ZERO
+	help
+	  The first sequence number a unicast session announces in its Open, from which
+	  its peer reads the frames it sends. `zero`, as zenoh-pico does, announces 0 on
+	  every link. `zid-hash`, as zenoh does, announces a hash of the session's own
+	  zid and its peer's projected onto the negotiated ring, so the two ends of a
+	  session start apart and every attempt of one pair starts at the same number.
+	  A peer reads the number it is announced under either value. An origin stated
+	  for the link (`link-settings`) is announced in place of either, and a group
+	  announces 0 in its Join under both.
+	  Upstream: Announces in its OpenSyn and its OpenAck an origin hashed from its
+	  own zid and its peer's, the same for every attempt of one pair of nodes
+	  (`io/zenoh-transport/src/unicast/establishment/mod.rs` @
+	  `let mut hasher = Shake128::default();`).
+
+config WZ_POLICY_OPEN_INITIAL_SN_ZERO
+	bool "zero"
+
+config WZ_POLICY_OPEN_INITIAL_SN_ZID_HASH
+	bool "zid-hash"
+
+endchoice
+
+config WZ_POLICY_OPEN_INITIAL_SN_ALLOWS_ZERO
+	bool "open-initial-sn allows zero" if !WZ_POLICY_OPEN_INITIAL_SN_ZERO
+	default y
+	help
+	  Whether `zero` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_OPEN_INITIAL_SN_ALLOWS_ZID_HASH
+	bool "open-initial-sn allows zid-hash" if !WZ_POLICY_OPEN_INITIAL_SN_ZID_HASH
+	default y
+	help
+	  Whether `zid-hash` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 choice WZ_POLICY_SUPERVISION_AFTER_EXPIRY
 	prompt "supervision-after-expiry"
 	default WZ_POLICY_SUPERVISION_AFTER_EXPIRY_LATCH

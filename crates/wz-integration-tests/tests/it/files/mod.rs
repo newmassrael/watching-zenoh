@@ -25,6 +25,7 @@ mod join_sn_resolution_zenohd_differential;
 mod layer3_inbound_declare;
 mod link_emitter_b6;
 mod network_isolation_netns;
+mod open_initial_sn_twice_and_diff;
 mod pcap_dlt_header_adjudicator;
 mod pico_abi_symbol_census;
 mod pico_accept_replies_twice_and_diff;

@@ -807,7 +807,7 @@ mod tests {
     fn a_session_opens_at_zenoh_cs_own_values_not_the_declared_defaults() {
         use wz_session_core::policy::{original_default, POLICIES};
 
-        const MOVED: [(&str, &str); 20] = [
+        const MOVED: [(&str, &str); 21] = [
             ("tx-expiry-keeps-session", "off"),
             ("multicast-link-requires-iface", "off"),
             ("crossing-links", "tie-by-zid"),
@@ -823,6 +823,7 @@ mod tests {
             ("reply-err-key", "query-key"),
             ("reply-err-qos", "query"),
             ("join-sn-resolution", "default"),
+            ("open-initial-sn", "zid-hash"),
             ("retraction-naming", "none"),
             ("entity-key-declaration", "zenoh"),
             ("link-refusal", "close-with-reason"),

@@ -9717,6 +9717,38 @@ zenoh-c = "default"
 zenoh = "default"
 
 [[policy]]
+id = "open-initial-sn"
+kind = "choice"
+kconfig = "WZ_POLICY_OPEN_INITIAL_SN"
+choices = ["zero", "zid-hash"]
+default = "zero"
+upstream = "Announces in its OpenSyn and its OpenAck an origin hashed from its own zid and its peer's, the same for every attempt of one pair of nodes (`io/zenoh-transport/src/unicast/establishment/mod.rs` @ `let mut hasher = Shake128::default();`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: the Open announces 0 or the hash.
+wire = "visible"
+since = 2
+help = '''
+The first sequence number a unicast session announces in its Open, from which
+its peer reads the frames it sends. `zero`, as zenoh-pico does, announces 0 on
+every link. `zid-hash`, as zenoh does, announces a hash of the session's own
+zid and its peer's projected onto the negotiated ring, so the two ends of a
+session start apart and every attempt of one pair starts at the same number.
+A peer reads the number it is announced under either value. An origin stated
+for the link (`link-settings`) is announced in place of either, and a group
+announces 0 in its Join under both.
+'''
+
+[policy.original_default]
+# zenoh-pico masks the number it draws with a logical not, which leaves 0, on the link it opens
+# and on the link it accepts (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+# `param->_initial_sn_tx = param->_initial_sn_tx & !_z_sn_modulo_mask(param->_seq_num_res);`).
+zenoh-pico = "zero"
+zenoh-c = "zid-hash"
+zenoh = "zid-hash"
+
+[[policy]]
 id = "supervision-after-expiry"
 kind = "choice"
 kconfig = "WZ_POLICY_SUPERVISION_AFTER_EXPIRY"
@@ -12057,6 +12089,7 @@ subscriber-overload = "block"
 key-set = "open"
 sn-resolution = "bits-32"
 join-sn-resolution = "own"
+open-initial-sn = "zero"
 supervision-after-expiry = "latch"
 e2e-supervision-notify = "status-only"
 replay-reply-shape = "frame-per-sample"
@@ -12165,6 +12198,7 @@ subscriber-overload = "block"
 key-set = "open"
 sn-resolution = "bits-32"
 join-sn-resolution = "own"
+open-initial-sn = "zero"
 supervision-after-expiry = "latch"
 e2e-supervision-notify = "status-only"
 replay-reply-shape = "frame-per-sample"
@@ -12269,6 +12303,7 @@ subscriber-overload = "block"
 key-set = "open"
 sn-resolution = "bits-32"
 join-sn-resolution = "own"
+open-initial-sn = "zero"
 supervision-after-expiry = "latch"
 e2e-supervision-notify = "status-only"
 replay-reply-shape = "frame-per-sample"

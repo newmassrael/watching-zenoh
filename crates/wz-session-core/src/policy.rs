@@ -890,6 +890,19 @@ mod tests {
             original_default("join-sn-resolution", Original::ZenohC),
             Some("default")
         );
+        // zenoh-pico's Open announces 0; zenoh's a hash of the two zids, and zenoh-c opens zenoh's.
+        assert_eq!(
+            original_default("open-initial-sn", Original::ZenohPico),
+            None
+        );
+        assert_eq!(
+            original_default("open-initial-sn", Original::Zenoh),
+            Some("zid-hash")
+        );
+        assert_eq!(
+            original_default("open-initial-sn", Original::ZenohC),
+            Some("zid-hash")
+        );
         // zenoh-pico sends an Err at a QoS of its own; zenoh at the query's, and zenoh-c's Err is
         // zenoh's.
         assert_eq!(original_default("reply-err-qos", Original::ZenohPico), None);
@@ -1127,6 +1140,9 @@ mod tests {
             build
                 .select_join_sn_resolution(own_or_build(original, JoinSnResolution::STATED))
                 .expect("inside the domain");
+            build
+                .select_open_initial_sn(own_or_build(original, OpenInitialSn::STATED))
+                .expect("inside the domain");
             assert_eq!(
                 opened,
                 build,
@@ -1174,6 +1190,7 @@ mod tests {
                     "held-publish-drop",
                     "lease-expiry",
                     "join-sn-resolution",
+                    "open-initial-sn",
                 ]
                 .contains(policy),
                 "{policy} of {}: an original's value this test does not expect",
@@ -1267,6 +1284,13 @@ mod tests {
                 assert_eq!(
                     SessionPolicy::of_original(pico).link_refusal(),
                     LinkRefusal::Fin
+                );
+            }
+            if !OpenInitialSn::STATED && !OpenInitialSn::own_allowance_stated(pico) {
+                assert!(OpenInitialSn::DOMAIN.contains(OpenInitialSn::Zero));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).open_initial_sn(),
+                    OpenInitialSn::Zero
                 );
             }
             if !JoinSnResolution::STATED && !JoinSnResolution::own_allowance_stated(pico) {
@@ -1504,6 +1528,7 @@ mod tests {
         pico!(ReplyErrKey, ReplyErrKey::Empty);
         pico!(ReplyErrQos, ReplyErrQos::DataBlock);
         pico!(JoinSnResolution, JoinSnResolution::Own);
+        pico!(OpenInitialSn, OpenInitialSn::Zero);
         pico!(LinkRefusal, LinkRefusal::Fin);
         pico!(EstablishmentFailure, EstablishmentFailure::Fin);
         let tls = if cfg!(feature = "carries-tls-empty-roots-refused") {

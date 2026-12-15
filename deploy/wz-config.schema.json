@@ -274,6 +274,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
+            "open-initial-sn": {
+              "description": "The first sequence number a unicast session announces in its Open, from which its peer reads the frames it sends.",
+              "enum": [
+                "zero",
+                "zid-hash"
+              ],
+              "default": "zero",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
             "supervision-after-expiry": {
               "description": "What a checkpoint does when it is fed after its deadline was missed.",
               "enum": [
