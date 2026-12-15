@@ -93,9 +93,10 @@ beside their receive, send, JOIN and counters, which transport already counted. 
 that lies in the L3 crate; zenoh-pico counts the same work in `src/transport/multicast`. F6's
 remainder in sessions is read again on that boundary.
 
-F1 overlaps the unmerged branches `pico-declare-hold` and `pico-declare-send` (2026-12-13/14), of
-which no measurement or refusal is recorded; L3-1 takes their commits by cherry-pick and completes
-them.
+F1 overlaps the unmerged branches `pico-declare-hold` and `pico-declare-send` (2026-12-13/14). Their
+own size receipts read them growing: from main at `6e81be7263` to `10c3141d24` nostd +683, pdef
++2,471, api +2,092, then -187, -1,198 and -736 at `7b260fc2f1`. Taken by cherry-pick onto main they
+grew each image (section 4), so L3-1 is built from main and takes none of them.
 
 ## 4. Steps and their acceptance
 
@@ -105,9 +106,15 @@ the step's tip against its merge base: the size verdict's four images (nostd, pd
 or below the base, and the sessions area's explain as stated. A step whose reading does not fall is
 not landed; its bodies are read by line and fixed.
 
+L3-1's acceptance is set by the structure it builds, not by a margin over its base: the engine's half
+of F1 is the declaration's protocol run outside the tables, so the step that moves it holds no more
+of it in the engine than the door. A branch that carries the old split over in new places (the
+unmerged branches of section 3, taken by cherry-pick on 2026-12-15 at `ff1921d35f`, grew each
+image: nostd +640, pdef +100, api +216, ship +1,924) is not the step.
+
 | step | structure | deletes | accepted when |
 |---|---|---|---|
-| L3-1 | F1 in L3: `SessionTables::declare(order)` and `SessionTables::undeclare(row)` are the declaration's and the undeclaration's one body each (key step, admission, row, a refusal taken back inside, holds given back, the retraction owed in the told sets and answered by value); the engine keeps one door each: the closing check, the lock, the order handed over whole, the sends of what L3 answers, and what is let go of after the lock | engine: `declare_row`, `declare_on`, `declare_filter_on`, the per-kind `declare_entity`/`declare_filtered` bodies as separate builders of an order, `Declarations::{remove_row, take_back_row, take_entity, unwatch_filter, let_go_of_keyexpr, give_back_refused, retract_keyexpr}`, `RowOrder`, `FilterAsk`, `RowMade`; L3: `untell_named` and `give_back_named` as entries the engine calls, `undeclare_entity`/`undeclare_retracted` as separate entries | client sessions -1,500 B or more (55,594 to at most 54,094), api -2,500 or more (to at most 190,064), on-use and peer sessions -1,000 or more each; the engine-owned bytes of F1's bodies on the client at most 2,500 (5,983 now) |
+| L3-1 | F1 in L3: `SessionTables::declare(order)` and `SessionTables::undeclare(row)` are the declaration's and the undeclaration's one body each (key step, admission, row, a refusal taken back inside, holds given back, the retraction owed in the told sets and answered by value); the engine keeps one door each: the closing check, the lock, the order handed over whole, the sends of what L3 answers, and what is let go of after the lock | engine: `declare_row`, `declare_on`, `declare_filter_on`, the per-kind `declare_entity`/`declare_filtered` bodies as separate builders of an order, `Declarations::{remove_row, take_back_row, take_entity, unwatch_filter, let_go_of_keyexpr, give_back_refused, retract_keyexpr}`, `RowOrder`, `FilterAsk`, `RowMade`, `NameAsk`, `KeyNamed`, `StatedNaming`; L3: `untell_named` and `give_back_named` as entries the engine calls, `undeclare_entity`/`undeclare_retracted` as separate entries | the engine's F1 bytes one door each of a few hundred B (client 5,983 now, api 12,749): client sessions -5,000 B or more (49,582 to at most 44,582 on the rebased rows of section 3), api -10,000 or more (155,986 to at most 145,986), on-use and peer sessions -5,000 or more each; the four images each at or below the base |
 | L3-2 | F2's writer in L3: one `write_owed(at, sink)` over the told sets, the engine its caller where a take is let go and a face comes up | `replay::at_once::{tell_rows, send, declared, retracted}`, `send_change`, the api's `tell_faces`, `answer_owed`, `settle_groups`' telling | client sessions -800 or more, api -3,000 or more; set once L3-1 is read |
 | L3-3 | F3's judgement in L3: `judge_filters` and the put's plan in the tables; the engine sends each face's leg | `publish_verdicts_at`'s judgement, `decide_put`'s reading of the rows, the per-form `put_on_*` walks | set after L3-2 |
 | L3-4 | F4: one record hand from L3's dispatch to the rows' callbacks | `take_record_apart`, the engine's per-kind hands | set after L3-3 |
