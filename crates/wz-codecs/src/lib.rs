@@ -228,6 +228,25 @@ pub mod timestamp_ext {
     ));
 }
 
+// The wire expression an undeclaration carries in its chain, and the body its admission reads it
+// by. Ungated: the admission the undeclarations share reads it from `shared_bodies`, which every
+// build compiles, so a build without `codec-declare` names it too.
+pub mod wire_expr_ext {
+    codec_alloc_prelude!();
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../out/wz-codecs/wire_expr_ext.rs"
+    ));
+}
+
+pub mod wire_expr_ext_body {
+    codec_alloc_prelude!();
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../out/wz-codecs/wire_expr_ext_body.rs"
+    ));
+}
+
 pub mod entity_global_id {
     codec_alloc_prelude!();
     include!(concat!(
@@ -753,10 +772,6 @@ codec_group!(
 codec_group!(
     "codec-declare",
     [
-        // The wire expression an undeclaration carries in its chain, and the body its admission
-        // reads it by.
-        (wire_expr_ext, "wire_expr_ext.rs"),
-        (wire_expr_ext_body, "wire_expr_ext_body.rs"),
         (decl_final, "decl_final.rs"),
         (decl_kexpr, "decl_kexpr.rs"),
         (undecl_kexpr, "undecl_kexpr.rs"),
