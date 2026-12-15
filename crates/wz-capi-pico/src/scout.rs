@@ -726,16 +726,21 @@ pub(crate) static LOOKUP: wz_capi_coop::look_up::LookupPort =
 pub(crate) const LOOKUP_PLACE: core::alloc::Layout =
     wz_capi_coop::look_up::lookup_place(&wz_capi_coop::look_up::LookupPort::of::<LookupSockets>());
 
-/// The group and the interface a scout's `locator` names, or `Z_EINVAL` for one the scout refuses,
-/// the refusal named in the log (`wz_session_core::scouting_host::parse_multicast_locator`).
-fn scouting_locator(locator: &str) -> Result<ScoutingLocator<'_>, ZResult> {
-    parse_multicast_locator(locator).map_err(|refused| {
-        // Its cause in a word and the key it names, so the log takes no `Debug` form of it.
-        let (why, at) = refused.cause();
-        let gap = if at.is_empty() { "" } else { " " };
-        wz_session_core::diag_warn!("scout: the locator {locator} is refused: {why}{gap}{at}");
-        crate::result::Z_EINVAL
-    })
+/// The group and the interface a scout's `locator` names, or `None` for one the scout refuses, the
+/// refusal named in the log (`wz_session_core::scouting_host::parse_multicast_locator`). A refused
+/// locator is a scout that finds nobody, as zenoh-pico's scout that cannot open a link on its
+/// locator sends nothing and returns no Hello (`vendor/zenoh-pico/src/session/scout.c` @
+/// `if (_z_scout_init(&scout, locator) != _Z_RES_OK) {`): its callers answer what zenoh-pico's
+/// answer for no Hello, never a code of their own.
+fn scouting_locator(locator: &str) -> Option<ScoutingLocator<'_>> {
+    parse_multicast_locator(locator)
+        .map_err(|refused| {
+            // Its cause in a word and the key it names, so the log takes no `Debug` form of it.
+            let (why, at) = refused.cause();
+            let gap = if at.is_empty() { "" } else { " " };
+            wz_session_core::diag_warn!("scout: the locator {locator} is refused: {why}{gap}{at}");
+        })
+        .ok()
 }
 
 /// The lookup a `z_open` whose config names no locator runs as the first dial of its walk:
@@ -746,13 +751,15 @@ fn scouting_locator(locator: &str) -> Result<ScoutingLocator<'_>, ZResult> {
 /// zid and leaving by the interface the group's `#iface=` names, or by every interface. Under `policy`'s `lookup-after-loss` it looks again each time the walk starts again after
 /// a loss, as pico's reopen runs the whole open again (`vendor/zenoh-pico/src/net/session.c` @
 /// `z_result_t ret = _z_open(&zs, &s->_config, &s->_local_zid);`). A group this crate cannot
-/// scout on is `Z_EINVAL`, as `z_scout` answers it.
+/// scout on finds nobody, and the open answers `_Z_ERR_SCOUT_NO_RESULTS` at once, as zenoh-pico's
+/// open answers a lookup that returned no Hello (`vendor/zenoh-pico/src/net/session.c` @
+/// `ret = _Z_ERR_SCOUT_NO_RESULTS;`).
 pub(crate) fn look_ask(
     cfg: &ConfigState,
     policy: &SessionPolicy,
 ) -> Result<wz_capi_coop::look_up::LookAsk, ZResult> {
     let read = ScoutConfig::read(Some(cfg))?;
-    let locator = scouting_locator(read.locator)?;
+    let locator = scouting_locator(read.locator).ok_or(crate::result::Z_ERR_SCOUT_NO_RESULTS)?;
     Ok(wz_capi_coop::look_up::LookAsk {
         port: &LOOKUP,
         scout: ScoutAsk::under(locator.group, read.what, None, read.budget_ms, policy),
@@ -966,9 +973,11 @@ unsafe fn scout_for(
         None => (read.what, read.budget_ms),
     };
     let ScoutConfig { locator, zid, .. } = read;
-    let scouting = match scouting_locator(locator) {
-        Ok(scouting) => scouting,
-        Err(code) => return code,
+    // zenoh-pico's `z_scout` answers `Z_OK` whatever its scout found, a scout whose locator opens
+    // no link included (`vendor/zenoh-pico/src/api/api.c` @ `return _Z_RES_OK;`), and returns at
+    // once, its window never opened.
+    let Some(scouting) = scouting_locator(locator) else {
+        return crate::result::Z_OK;
     };
     let ask = ScoutAsk::under(scouting.group, what, zid, budget_ms, &policy);
     let leaving = window::leaving(scouting.iface, &policy);
