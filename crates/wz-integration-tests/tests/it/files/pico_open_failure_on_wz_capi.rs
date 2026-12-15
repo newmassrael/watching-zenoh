@@ -11,10 +11,11 @@
 //! program that branches on the code, retrying a busy port and giving up on a config error,
 //! needs the drop-in to name the same cause.
 //!
-//! One small C program opens a session with one endpoint and prints what `z_open` returned; it
-//! is compiled once against each library, and every case's code must be the real library's.
+//! One small C program opens a session with the endpoints a case names, or scouts on a locator,
+//! and prints what `z_open` or `z_scout` returned; it is compiled once against each library, and
+//! every case's code must be the real library's.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use wz_integration_tests::bounded::BoundedOutput as _;
@@ -22,20 +23,50 @@ use wz_integration_tests::common::{
     compile_pico_source, zenoh_pico_include_dirs, zenoh_pico_library_dir, PicoHeaderArm,
 };
 
-/// The probe: `mode`, `listen` or `connect`, and the endpoint, then the code `z_open` returned.
+/// The probe: `mode`, then `listen`, `connect` or `scout` (the scouting locator an open looks
+/// up its peers by) and the endpoints the key is given, each inserted in turn, then the code
+/// `z_open` returned; or `z_scout`, `locator` and the locator it scouts on, then the code
+/// `z_scout` returned.
 const PROBE: &str = r#"#include <stdio.h>
 #include <string.h>
 #include "zenoh-pico.h"
 
+static uint8_t key_of(const char *key) {
+    if (strcmp(key, "listen") == 0) {
+        return Z_CONFIG_LISTEN_KEY;
+    }
+    if (strcmp(key, "scout") == 0) {
+        return Z_CONFIG_MULTICAST_LOCATOR_KEY;
+    }
+    return Z_CONFIG_CONNECT_KEY;
+}
+
+static void no_hello(z_loaned_hello_t *hello, void *ctx) {
+    (void)hello;
+    (void)ctx;
+}
+
 int main(int argc, char **argv) {
-    if (argc != 4) {
+    if (argc < 4) {
         return 2;
     }
     z_owned_config_t config;
     z_config_default(&config);
+    if (strcmp(argv[1], "z_scout") == 0) {
+        zp_config_insert(z_loan_mut(config), Z_CONFIG_MULTICAST_LOCATOR_KEY, argv[3]);
+        z_owned_closure_hello_t callback;
+        z_closure_hello(&callback, no_hello, NULL, NULL);
+        z_scout_options_t options;
+        z_scout_options_default(&options);
+        options.timeout_ms = 100;
+        z_result_t rc = z_scout(z_move(config), z_move(callback), &options);
+        printf("rc=%d\n", (int)rc);
+        return 0;
+    }
     zp_config_insert(z_loan_mut(config), Z_CONFIG_MODE_KEY, argv[1]);
-    zp_config_insert(z_loan_mut(config),
-                     strcmp(argv[2], "listen") == 0 ? Z_CONFIG_LISTEN_KEY : Z_CONFIG_CONNECT_KEY, argv[3]);
+    for (int i = 3; i < argc; i++) {
+        zp_config_insert(z_loan_mut(config), key_of(argv[2]), argv[i]);
+    }
     z_owned_session_t session;
     z_result_t rc = z_open(&session, z_move(config), NULL);
     printf("rc=%d\n", (int)rc);
@@ -46,10 +77,11 @@ int main(int argc, char **argv) {
 }
 "#;
 
-/// What the probe built at `exe` prints for one case.
-fn open_code(exe: &Path, mode: &str, key: &str, endpoint: &str) -> String {
+/// What the probe built at `exe` prints for one case: `key` given each of `endpoints`.
+fn open_code(exe: &Path, mode: &str, key: &str, endpoints: &[String]) -> String {
     let out = Command::new(exe)
-        .args([mode, key, endpoint])
+        .args([mode, key])
+        .args(endpoints)
         .output_bounded()
         .unwrap_or_else(|e| panic!("cannot run {}: {e}", exe.display()));
     String::from_utf8_lossy(&out.stdout)
@@ -57,7 +89,7 @@ fn open_code(exe: &Path, mode: &str, key: &str, endpoint: &str) -> String {
         .find(|line| line.starts_with("rc="))
         .unwrap_or_else(|| {
             panic!(
-                "{} printed no code for {mode} {key} {endpoint}\n{}",
+                "{} printed no code for {mode} {key} {endpoints:?}\n{}",
                 exe.display(),
                 String::from_utf8_lossy(&out.stderr)
             )
@@ -65,21 +97,13 @@ fn open_code(exe: &Path, mode: &str, key: &str, endpoint: &str) -> String {
         .to_owned()
 }
 
-/// Each failing open returns on wz the code it returns on the real library.
-///
-/// # Control
-///
-/// Every case must fail on the real library; a case it opens is not a failure to compare.
-// wz-proves: api-compat-pico pico->wz partial
-#[test]
-#[ignore = "cc-compiles a probe against both libraries; run by run-ci Layer M"]
-fn a_failed_open_names_its_cause_as_the_real_library_does() {
-    let dir = tempfile::tempdir().expect("tempdir for the probe");
-    let src = dir.path().join("pico_open_code.c");
+/// The probe built against the real library and against wz's drop-in, in `dir`.
+fn probes(dir: &Path) -> (PathBuf, PathBuf) {
+    let src = dir.join("pico_open_code.c");
     std::fs::write(&src, PROBE).expect("write the probe");
     let real = compile_pico_source(
         &src,
-        dir.path(),
+        dir,
         &zenoh_pico_include_dirs(),
         &zenoh_pico_library_dir(),
         "zenohpico",
@@ -89,44 +113,119 @@ fn a_failed_open_names_its_cause_as_the_real_library_does() {
     let cdylib = arm.wz_cdylib();
     let wz = compile_pico_source(
         &src,
-        dir.path(),
+        dir,
         &arm.include_dirs(),
         cdylib.parent().expect("the cdylib has a directory"),
         "wz_capi_pico",
     )
     .unwrap_or_else(|diag| panic!("the probe does not build against wz's drop-in\n{diag}"));
+    (real, wz)
+}
 
-    // A port this test holds, so a listen on it cannot bind, and one held and refusing, so a
-    // connect to it fails while no other test can take the number.
+/// Each failing open returns on wz the code it returns on the real library: one endpoint that
+/// cannot be bound, reached or served; a client's connect list, where zenoh-pico tries every
+/// endpoint and answers the code of one it could not use for a reason a retry does not change
+/// (`vendor/zenoh-pico/src/net/session.c` @
+/// `if (last_non_retryable_ret != _Z_RES_OK) {`); a client's connect to a scouting group,
+/// whose multicast open zenoh-pico refuses a client
+/// (`vendor/zenoh-pico/src/transport/multicast/transport.c` @
+/// `z_result_t ret = _Z_ERR_CONFIG_UNSUPPORTED_CLIENT_MULTICAST;`); and a client that looks its router up
+/// by a scouting locator its scout cannot open a link on.
+///
+/// # Control
+///
+/// Every case must fail on the real library; a case it opens is not a failure to compare.
+// wz-proves: api-compat-pico pico->wz partial
+#[test]
+#[ignore = "cc-compiles a probe against both libraries; run by run-ci Layer M"]
+fn a_failed_open_names_its_cause_as_the_real_library_does() {
+    let dir = tempfile::tempdir().expect("tempdir for the probe");
+    let (real, wz) = probes(dir.path());
+
+    // A port this test holds, so a listen on it cannot bind, and two held and refusing, so a
+    // connect to either fails while no other test can take the numbers.
     let held = std::net::TcpListener::bind("127.0.0.1:0").expect("hold a port");
     let busy = held.local_addr().expect("its address").port();
     let refusing = wz_host_test_support::refusing_port();
-    let closed = refusing.addr().port();
+    let closed = format!("tcp/127.0.0.1:{}", refusing.addr().port());
+    let refusing_too = wz_host_test_support::refusing_port();
+    let closed_too = format!("tcp/127.0.0.1:{}", refusing_too.addr().port());
+    let one = |endpoint: &str| vec![endpoint.to_owned()];
     let cases = [
-        ("peer", "listen", format!("tcp/127.0.0.1:{busy}")),
-        ("client", "connect", format!("tcp/127.0.0.1:{closed}")),
-        ("peer", "listen", "nope/127.0.0.1:7447".to_owned()),
-        ("peer", "listen", "reth/02:00:00:00:00:01".to_owned()),
+        ("peer", "listen", one(&format!("tcp/127.0.0.1:{busy}"))),
+        ("client", "connect", one(&closed)),
+        ("peer", "listen", one("nope/127.0.0.1:7447")),
+        ("peer", "listen", one("reth/02:00:00:00:00:01")),
+        (
+            "client",
+            "connect",
+            vec![closed.clone(), closed_too.clone()],
+        ),
+        (
+            "client",
+            "connect",
+            vec!["nope/127.0.0.1:7447".to_owned(), closed.clone()],
+        ),
+        ("client", "connect", one("reth/02:00:00:00:00:01")),
+        ("client", "connect", one("udp/224.0.0.225:7448#iface=lo")),
+        ("client", "scout", one("tcp/127.0.0.1:7447")),
     ];
     let mut differ = Vec::new();
-    for (mode, key, endpoint) in &cases {
-        let expected = open_code(&real, mode, key, endpoint);
+    for (mode, key, endpoints) in &cases {
+        let expected = open_code(&real, mode, key, endpoints);
         assert_ne!(
             expected, "rc=0",
-            "the real library opened {mode} {key} {endpoint}: not a failure to compare"
+            "the real library opened {mode} {key} {endpoints:?}: not a failure to compare"
         );
-        let got = open_code(&wz, mode, key, endpoint);
+        let got = open_code(&wz, mode, key, endpoints);
         if got != expected {
             differ.push(format!(
-                "{mode} {key} {endpoint}: real {expected}, wz {got}"
+                "{mode} {key} {endpoints:?}: real {expected}, wz {got}"
             ));
         }
     }
     drop(held);
     drop(refusing);
+    drop(refusing_too);
     assert!(
         differ.is_empty(),
         "z_open names a failure otherwise on wz than on the real library:\n{}",
+        differ.join("\n")
+    );
+}
+
+/// `z_scout` on a locator its scout cannot open a link on answers on wz what it answers on the
+/// real library, which returns `Z_OK` whatever its scout found
+/// (`vendor/zenoh-pico/src/api/api.c` @
+/// `_z_scout(what, zid, &mcast_locator, timeout, __z_hello_handler, wrapped_ctx, callback->_this._val.drop, ctx);`):
+/// a locator of a unicast scheme, and one that does not read as a locator.
+///
+/// # Control
+///
+/// The real library answers each with `Z_OK`, so the comparison is with the code a caller
+/// branches on and not with a refusal of the probe's.
+// wz-proves: api-compat-pico pico->wz partial
+#[test]
+#[ignore = "cc-compiles a probe against both libraries; run by run-ci Layer M"]
+fn a_scout_on_a_locator_it_cannot_scout_on_answers_as_the_real_library_does() {
+    let dir = tempfile::tempdir().expect("tempdir for the probe");
+    let (real, wz) = probes(dir.path());
+    let mut differ = Vec::new();
+    for locator in ["tcp/127.0.0.1:7447", "not a locator"] {
+        let endpoints = [locator.to_owned()];
+        let expected = open_code(&real, "z_scout", "locator", &endpoints);
+        assert_eq!(
+            expected, "rc=0",
+            "CONTROL: the real library's z_scout answered {locator:?} with a code of its own"
+        );
+        let got = open_code(&wz, "z_scout", "locator", &endpoints);
+        if got != expected {
+            differ.push(format!("z_scout {locator:?}: real {expected}, wz {got}"));
+        }
+    }
+    assert!(
+        differ.is_empty(),
+        "z_scout answers otherwise on wz than on the real library:\n{}",
         differ.join("\n")
     );
 }
