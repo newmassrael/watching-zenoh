@@ -12409,6 +12409,21 @@
       "carry_forward_bullets": [
         "Both are paid as their own rounds after the release."
       ]
+    },
+    "Round 5953": {
+      "decision_summary": "A release DLL carries no string that tells its implementation: a panic in a release build aborts without formatting a location or a message, so no source path of the toolchain or of the library and no panic text reach the image. shipped_names reads the built release image and refuses such strings, and the packager's release check runs it.",
+      "changes_bullets": [
+        "Release panic handler aborts without a location; shipped_names --release-image reads the DLL's strings; pico_windows_package --dll-check-release runs it."
+      ],
+      "verification_bullets": [
+        "pico_windows_package.py --dll-check-release exit 0 at f33617e842 (pc2, 1532 s). Size against ffb7b291df: nostd -888, pdef -1428, api -1610, ship -7424."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Hosted CI judges the Windows release legs."
+      ]
     }
   },
   "inventory_entries": {
