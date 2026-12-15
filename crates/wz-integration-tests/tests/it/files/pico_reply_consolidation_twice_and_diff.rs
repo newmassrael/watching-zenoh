@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! How a get's replies of one key are consolidated, on wz's pico ABI and on the real
+//! `libzenohpico.so`.
+//!
+//! zenoh-pico keeps one reply per key and drops a later one whose timestamp is not newer, by
+//! the time alone (`vendor/zenoh-pico/src/session/query.c` @ `if (msg->_commons._timestamp.time <= pen_rep->_tstamp.time) {`),
+//! and it hands every reply of a MONOTONIC get to the program, the dropped ones too, since only
+//! LATEST waits for the final
+//! (`vendor/zenoh-pico/src/session/query.c` @ `if (pen_qry->_consolidation != Z_CONSOLIDATION_MODE_LATEST) {`).
+//! wz's core states that as the `reply-consolidation-order` policy, `time` by
+//! default, so a program on wz's pico ABI is answered as one on zenoh-pico is.
+//!
+//! The probe makes that observable by replying to one get several times on ONE key with
+//! timestamps it chooses (older, then equal, then newer), under each consolidation mode, and
+//! prints what the get delivers in the order it arrives. Nothing here states the answer: the
+//! same probe is linked against both libraries and the two stdouts are held equal line by line.
+
+use std::path::Path;
+use std::process::Command;
+
+use wz_integration_tests::bounded::BoundedOutput as _;
+use wz_integration_tests::common::{
+    compile_pico_source, wz_capi_pico_cdylib, zenoh_pico_include_dirs, zenoh_pico_library_dir,
+    zenoh_pico_shared_library, PortReservation,
+};
+
+/// One get per consolidation mode, each answered by the same timestamped replies on one key.
+const PROBE: &str = r#"#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "zenoh-pico.h"
+
+static int open_session(z_owned_session_t *out, uint8_t key, const char *endpoint) {
+    z_owned_config_t config;
+    z_config_default(&config);
+    if (zp_config_insert(z_loan_mut(config), Z_CONFIG_MODE_KEY, "peer") < 0) return -1;
+    if (zp_config_insert(z_loan_mut(config), key, endpoint) < 0) return -1;
+    if (z_open(out, z_move(config), NULL) < 0) return -1;
+    if (zp_start_read_task(z_loan_mut(*out), NULL) < 0) return -1;
+    if (zp_start_lease_task(z_loan_mut(*out), NULL) < 0) return -1;
+    return 0;
+}
+
+/* The replies, in the order the queryable sends them: a first one, an older one, one at the
+   same time as the first, and a newer one. */
+static const struct { uint64_t time; const char *body; } REPLIES[] = {
+    {200, "first"},
+    {100, "older"},
+    {200, "same-time"},
+    {300, "newer"},
+};
+
+static void one_leg(const char *tag,
+                    const z_loaned_session_t *cli,
+                    const z_loaned_fifo_handler_query_t *qhandler,
+                    const z_loaned_keyexpr_t *ke,
+                    z_query_consolidation_t consolidation) {
+    z_owned_closure_reply_t rclosure;
+    z_owned_fifo_handler_reply_t rhandler;
+    if (z_fifo_channel_reply_new(&rclosure, &rhandler, 16) < 0) {
+        printf("%s.reply_channel=FAILED\n", tag);
+        return;
+    }
+    z_get_options_t gopts;
+    z_get_options_default(&gopts);
+    gopts.consolidation = consolidation;
+    z_result_t get_rc = z_get(cli, ke, "", z_move(rclosure), &gopts);
+    printf("%s.get.rc=%d\n", tag, (int)get_rc);
+    if (get_rc < 0) { return; }
+
+    z_owned_query_t q;
+    z_result_t q_rc = z_recv(qhandler, &q);
+    printf("%s.query.recv.rc=%d\n", tag, (int)q_rc);
+    if (q_rc != Z_OK) { return; }
+    for (size_t i = 0; i < sizeof REPLIES / sizeof REPLIES[0]; i++) {
+        z_timestamp_t ts;
+        memset(&ts, 0, sizeof ts);
+        ts.valid = true;
+        ts.time = REPLIES[i].time;
+        z_owned_bytes_t body;
+        z_bytes_copy_from_str(&body, REPLIES[i].body);
+        z_query_reply_options_t ropts;
+        z_query_reply_options_default(&ropts);
+        ropts.timestamp = &ts;
+        printf("%s.reply[%s].rc=%d\n", tag, REPLIES[i].body,
+               (int)z_query_reply(z_loan(q), ke, z_move(body), &ropts));
+    }
+    /* Dropping the query sends its final, which ends the get and closes the channel. */
+    z_drop(z_move(q));
+
+    int delivered = 0;
+    z_owned_reply_t reply;
+    while (z_recv(z_loan(rhandler), &reply) == Z_OK) {
+        const z_loaned_reply_t *lr = z_loan(reply);
+        if (z_reply_is_ok(lr)) {
+            z_owned_string_t s;
+            z_bytes_to_string(z_sample_payload(z_reply_ok(lr)), &s);
+            printf("%s.delivered[%d]=%.*s\n", tag, delivered,
+                   (int)z_string_len(z_loan(s)), z_string_data(z_loan(s)));
+            z_drop(z_move(s));
+        } else {
+            printf("%s.delivered[%d]=<error reply>\n", tag, delivered);
+        }
+        delivered++;
+        z_drop(z_move(reply));
+    }
+    printf("%s.delivered=%d\n", tag, delivered);
+    z_drop(z_move(rhandler));
+}
+
+int main(int argc, char **argv) {
+    if (argc < 2) { fprintf(stderr, "usage: probe <endpoint>\n"); return 2; }
+
+    z_owned_session_t srv;
+    if (open_session(&srv, Z_CONFIG_LISTEN_KEY, argv[1]) < 0) { printf("open.srv=FAILED\n"); return 1; }
+    z_view_keyexpr_t ke;
+    if (z_view_keyexpr_from_str(&ke, "wz/pico/consolidate/one") < 0) { printf("keyexpr=FAILED\n"); return 1; }
+
+    z_owned_closure_query_t qclosure;
+    z_owned_fifo_handler_query_t qhandler;
+    if (z_fifo_channel_query_new(&qclosure, &qhandler, 4) < 0) { printf("query_channel=FAILED\n"); return 1; }
+    z_owned_queryable_t qable;
+    if (z_declare_queryable(z_loan(srv), &qable, z_loan(ke), z_move(qclosure), NULL) < 0) {
+        printf("declare_queryable=FAILED\n"); return 1;
+    }
+
+    z_owned_session_t cli;
+    if (open_session(&cli, Z_CONFIG_CONNECT_KEY, argv[1]) < 0) { printf("open.cli=FAILED\n"); return 1; }
+
+    one_leg("none", z_loan(cli), z_loan(qhandler), z_loan(ke), z_query_consolidation_none());
+    one_leg("monotonic", z_loan(cli), z_loan(qhandler), z_loan(ke), z_query_consolidation_monotonic());
+    one_leg("latest", z_loan(cli), z_loan(qhandler), z_loan(ke), z_query_consolidation_latest());
+
+    z_drop(z_move(qable));
+    z_drop(z_move(qhandler));
+    z_drop(z_move(cli));
+    z_drop(z_move(srv));
+    printf("done\n");
+    return 0;
+}
+"#;
+
+/// Compile once, link twice, run both, return the two stdouts.
+fn run_both_arms() -> (String, String) {
+    let dir = tempfile::tempdir().expect("tempdir for the compiled probes");
+    let src = dir.path().join("wz_pico_reply_consolidation.c");
+    std::fs::write(&src, PROBE).expect("write the probe source");
+    let includes = zenoh_pico_include_dirs();
+
+    let cdylib = wz_capi_pico_cdylib();
+    let wz_libdir = cdylib.parent().expect("cdylib has a parent").to_path_buf();
+    let on_wz = compile_pico_source(&src, dir.path(), &includes, &wz_libdir, "wz_capi_pico")
+        .unwrap_or_else(|diag| {
+            panic!("the reply consolidation probe does not link against wz's pico cdylib\n{diag}")
+        });
+
+    // Through the registered resolver, not a path join: Layer A4 reads a test's foreign class
+    // off the resolver functions its call graph names.
+    let reference = zenoh_pico_shared_library();
+    assert!(
+        reference.is_file(),
+        "the reference libzenohpico.so vanished between resolution and use"
+    );
+    let ref_libdir = zenoh_pico_library_dir();
+    let ref_dir = dir.path().join("reference");
+    std::fs::create_dir_all(&ref_dir).expect("reference build dir");
+    let on_ref = compile_pico_source(&src, &ref_dir, &includes, &ref_libdir, "zenohpico")
+        .unwrap_or_else(|diag| {
+            panic!(
+                "the reply consolidation probe does not link against the REAL \
+                 libzenohpico.so\n{diag}"
+            )
+        });
+
+    let run = |exe: &Path, libdir: &Path| -> (bool, String) {
+        let port = PortReservation::pick();
+        let out = Command::new(exe)
+            .arg(format!("tcp/127.0.0.1:{}", port.port()))
+            .env("LD_LIBRARY_PATH", libdir)
+            .output_bounded()
+            .unwrap_or_else(|why| panic!("spawn {}: {why}", exe.display()));
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    };
+    let (wz_ok, wz_stdout) = run(&on_wz, &wz_libdir);
+    let (ref_ok, ref_stdout) = run(&on_ref, &ref_libdir);
+    assert!(
+        ref_ok,
+        "the REFERENCE arm failed, so this machine's oracle cannot serve as one here.\n{ref_stdout}"
+    );
+    assert!(
+        wz_ok,
+        "the wz arm exited non-zero. Its stdout up to the failure:\n{wz_stdout}"
+    );
+    (wz_stdout, ref_stdout)
+}
+
+/// The lines either arm prints when it reached the consolidation at all. Two arms that both
+/// failed before the first get would otherwise diff clean. What each leg delivers is not
+/// anchored: that is what the diff measures.
+fn anchors() -> Vec<&'static str> {
+    vec![
+        "none.get.rc=0",
+        "none.query.recv.rc=0",
+        "monotonic.get.rc=0",
+        "monotonic.query.recv.rc=0",
+        "latest.get.rc=0",
+        "latest.query.recv.rc=0",
+        "done",
+    ]
+}
+
+fn assert_anchored(arm: &str, stdout: &str) {
+    let lines: Vec<&str> = stdout.lines().collect();
+    let missing: Vec<&str> = anchors()
+        .into_iter()
+        .filter(|want| !lines.contains(want))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "the {arm} arm is missing {} anchored line(s), so it never reached the state this \
+         probe measures.\nmissing: {missing:?}\n--- stdout ---\n{stdout}",
+        missing.len(),
+    );
+}
+
+/// THE ADJUDICATOR: the replies a NONE, a MONOTONIC and a LATEST get deliver, given an older,
+/// an equal and a newer timestamp on one key, are the same on wz's pico ABI and on the real
+/// `libzenohpico.so`.
+#[test]
+#[ignore = "links the CMake-built libzenohpico.so oracle; run by run-ci Layer E, \
+            whose ignored-test sweep carries no --skip token this file matches"]
+fn reply_consolidation_delivers_identically_on_wz_and_libzenohpico() {
+    zenoh_pico_shared_library();
+    let (wz_stdout, ref_stdout) = run_both_arms();
+
+    assert_anchored("REFERENCE", &ref_stdout);
+    assert_anchored("wz", &wz_stdout);
+
+    let wz: Vec<&str> = wz_stdout.lines().collect();
+    let reference: Vec<&str> = ref_stdout.lines().collect();
+    let mut differing: Vec<String> = Vec::new();
+    for (i, expected) in reference.iter().enumerate() {
+        match wz.get(i) {
+            Some(actual) if actual == expected => {}
+            Some(actual) => differing.push(format!("  wz: {actual}\n  ref: {expected}")),
+            None => differing.push(format!("  wz: <missing>\n  ref: {expected}")),
+        }
+    }
+    if wz.len() > reference.len() {
+        for extra in &wz[reference.len()..] {
+            differing.push(format!("  wz: {extra}\n  ref: <missing>"));
+        }
+    }
+    assert!(
+        differing.is_empty(),
+        "{} of {} probe line(s) differ between wz's pico ABI and the real libzenohpico:\n{}",
+        differing.len(),
+        reference.len(),
+        differing.join("\n")
+    );
+}
