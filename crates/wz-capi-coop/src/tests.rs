@@ -643,6 +643,10 @@ struct Seen {
     /// order they arrived: what the push to a new peer is read by (`tests::replay`).
     #[cfg(wz_initial_final)]
     subscriber_envelopes: Vec<Option<u64>>,
+    /// How each subscriber declaration names its key on the wire, in the order they arrived: the
+    /// id of the key expression declaration (`0` for none) and the suffix, `None` for none
+    /// (`tests::replay` reads it).
+    subscriber_names: Vec<(u16, Option<String>)>,
     /// Each subscriber declaration the router was told: the Interest it answers (`None` for none),
     /// its id and its key where the declaration names it whole, in the order they arrived
     /// (`tests::link_interest` reads it).
@@ -1231,6 +1235,11 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 subscriber,
                             ) => {
                                 seen.subscribers.push(subscriber.id);
+                                let (id, rest, _) =
+                                    wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
+                                        &subscriber.keyexpr.body,
+                                    );
+                                seen.subscriber_names.push((id, rest.map(str::to_owned)));
                                 seen.subscriber_changes.push((true, subscriber.id));
                                 seen.declared_kinds.push("subscriber");
                                 #[cfg(all(

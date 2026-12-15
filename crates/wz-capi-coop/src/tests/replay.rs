@@ -1615,6 +1615,84 @@ fn subscriber_envelopes(router: &Router) -> Vec<Option<u64>> {
     router.seen(|seen| seen.subscriber_envelopes.clone())
 }
 
+/// The id and suffix each subscriber declaration `router` was told names its key by.
+fn subscriber_names(router: &Router) -> Vec<(u16, Option<String>)> {
+    router.seen(|seen| seen.subscriber_names.clone())
+}
+
+/// A subscriber declared as zenoh-pico declares one (`entity-key-declaration` `zenoh-pico`,
+/// `wz_session_core::session_tables::own_key::EntityKeyDeclaration::rule`): its own declaration
+/// covers its key's non-wild prefix, and it is announced on the key the program handed, as
+/// zenoh-pico announces it (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `_z_wireexpr_t wire_expr = _z_declared_keyexpr_alias_to_wire(keyexpr, _Z_RC_IN_VAL(zn));`). Told
+/// again to a peer whose link came up, it is named by its own declaration, as zenoh-pico's push
+/// names a subscription (`vendor/zenoh-pico/src/session/interest.c` @
+/// `_z_declared_keyexpr_alias_to_wire(&_Z_RC_IN_VAL(sub)->_key, zn)`): the declaration's id, and
+/// the rest of the key past it, none where the declaration covers it whole. The CONTROL is the
+/// first link, told each as it was made, by the key whole. Turned red by a replay that names an
+/// entity as its declaration announced it (`EntityKey::told_by` reading the row's prefix when
+/// told again).
+#[test]
+fn a_replay_names_a_subscriber_by_its_own_declaration() {
+    use wz_capi_port::{DeclareRequest, OwnPrefix};
+    let first = Router::start(CatchAll::None);
+    let port = first.port;
+    let engine = open_with(CoopConfig {
+        redial_ms: core::num::NonZeroU64::new(50),
+        open_timeout_ms: 300,
+        ..config(&first)
+    });
+    let keys = ["m/1", "m/*/x"];
+    for key in keys {
+        engine
+            .declare_entity(DeclareRequest {
+                keyexpr: key,
+                own: OwnPrefix::NonWild,
+                held: None,
+                announced_on: Some(WireKey::literal()),
+                retracts_naming_key: true,
+                links: wz_session_core::link_restriction::EntityLinks::ANY,
+                order: wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                ),
+            })
+            .expect("a session with ids left declares");
+    }
+    until(&engine, "the first router to hear every subscriber", || {
+        told_subscribers(&first).len() == keys.len()
+    });
+    assert_eq!(
+        subscriber_names(&first),
+        [(0, Some("m/1".to_owned())), (0, Some("m/*/x".to_owned()))],
+        "CONTROL: announced on the key the program handed, whole"
+    );
+    let own = |text: &str| {
+        engine
+            .keyexpr_declarations()
+            .into_iter()
+            .find(|(_, declared)| declared == text)
+            .map(|(id, _)| id)
+            .expect("the subscriber's own declaration")
+    };
+    let (whole, prefix) = (own("m/1"), own("m"));
+    first.send(Command::Close);
+    drop(first);
+    until(&engine, "the link to be lost", || {
+        engine.peer_identities().is_empty()
+    });
+    let second = Router::start_on(port, CatchAll::None);
+    until(&engine, "the replay of every subscriber", || {
+        told_subscribers(&second).len() == keys.len()
+    });
+    assert_eq!(
+        subscriber_names(&second),
+        [(whole, None), (prefix, Some("/*/x".to_owned()))],
+        "told again by each one's own declaration"
+    );
+    SessionDrive::close(&*engine);
+}
+
 /// A session of role `role` under `initial-push-interest-id` `value`, whose rule ends every peer
 /// link's push with the Final, holding `keys` as subscribers, whose link to a stand-in of role
 /// `remote` is lost and dialled again: the new stand-in and the session, once the new link's
@@ -1666,8 +1744,8 @@ fn replayed_under(
 /// none. A peer or a client meeting a router names none under either value, as a router refuses a
 /// token with an interest id from a node south of it, and a subscriber declared after the push
 /// names none anywhere. The CONTROL is the Final, which ends the push to the peer alone. Turned
-/// red by a replay whose declarations are sent as they are made (`Replay::cause` answering
-/// `Spontaneous` while the link owes the Final), or an envelope rule that marks another face or
+/// red by a replay whose declarations are sent as they are made (`Replay::push_id` answering
+/// `None` while the link owes the Final), or an envelope rule that marks another face or
 /// value (`wz_session_core::extbound::declaration_interest`).
 #[cfg(wz_initial_final)]
 #[test]
