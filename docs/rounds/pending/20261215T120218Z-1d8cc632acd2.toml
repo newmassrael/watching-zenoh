@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A link's dial is held to the time its session gives it on every stack: a session-slot dial to its dialler's open time, a Zephyr dial by a non-blocking connect polled to that time; a ws/ head the link itself refuses ends the link as unreadable, not as closed by its peer.
+'''
+changes = '''
+Bind::hold_dials_to and IpStack dial_wait_ms, tcp/tls/ws slot dials through dial_within_for; Zephyr connect_within and connect_ended with the nonblocking board hook; ws Front::Refused to Unreadable; each stack's bounded connect out of line.
+'''
+verification = '''
+Red-first tests for the slot dial and the ws refusal; coop session-slot 30 and ws 78 tests, zephyr 3; clippy per crate and form; size at b3e77efc7c against 29a0997e78: nostd +708, pdef +616, api +696, ship -920, RAM +0, the bounded connect a dial needs, accepted as a correctness fix.
+'''
+carry = '''
+The Zephyr non-blocking connect is read from Zephyr's source and tested on a local pair only; a board run of the deploy build is owed.
+'''
