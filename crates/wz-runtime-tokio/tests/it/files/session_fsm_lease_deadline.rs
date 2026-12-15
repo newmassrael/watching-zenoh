@@ -604,13 +604,18 @@ fn a_clients_expired_lease_closes_where_its_policy_owes_the_close() {
         );
         (closing, actions.close_reason())
     };
-    let client = SessionInitParams {
+    // Stated: the fixture's policies are a preset's, whose loss-close may be `never`.
+    let mut client = SessionInitParams {
         whatami: wz_session_core::WhatAmI::Client,
         ..fixture_session_init_params()
     };
+    client
+        .policy
+        .select_loss_close(wz_session_core::policy::LossClose::ClientSessions)
+        .expect("a test build's domain holds client-sessions");
     assert!(
         client.loss_tells_peer(),
-        "CONTROL: a client's session owes the Close by default"
+        "CONTROL: a client's session under client-sessions owes the Close"
     );
     let told = if LEASE_EXPIRY_CLOSES {
         (true, Some(CloseReason::Expired))
@@ -647,10 +652,14 @@ fn a_clients_link_lost_in_its_handshake_ends_the_session_quiet() {
     let opened = || {
         let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> =
             Arc::new(NoopOutboundDriver::default());
-        let client = SessionInitParams {
+        let mut client = SessionInitParams {
             whatami: wz_session_core::WhatAmI::Client,
             ..fixture_session_init_params()
         };
+        client
+            .policy
+            .select_loss_close(wz_session_core::policy::LossClose::ClientSessions)
+            .expect("a test build's domain holds client-sessions");
         let actions =
             new_session_actions(outbound, client, TokioTime::new()).expect("the heap has room");
         let mut engine = new_session_engine(&actions);
