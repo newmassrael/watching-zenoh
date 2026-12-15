@@ -1,0 +1,123 @@
+# One session body: one read, one face table, one open
+
+Lane `l3-readturn-1215`. The skeleton of the body reconstruction the five-family reading asks
+for. It folds bodies; it is not a list of diets. Behaviour is held by the tests named in section 6,
+not by the bodies that hold it today.
+
+## 1. The reading it answers
+
+The api twin `pico-api-coop-nostd`, the families of `deploy/size_register.toml` counted by the
+register's own rule (`size_register_gate.family_of`: areas sessions, driver and transport; wz
+names keyed by `generic_key`), from the explain of 2026-12-15:
+
+| family | wz | reference | wz bodies above the whole reference family |
+|---|---:|---:|---|
+| read-turn | 29,353 | 3,576 | `Session::look` 7.8K, `session_turn` 4.8K, `SessionState::look` 4.8K, `pump` 4.2K, `link_wait` 2.8K |
+| peers | 19,595 | 7,674 | none alone; `place_link_session` 2.7K, `face_link_at` 1.7K, `listen_row` 1.5K, `walk` 1.3K, `dial_besides` 1.0K |
+| open-close | 13,146 | 3,652 | `assemble` 3.7K, `close` 2.3K; `lend_session` 2.4K, `open_links` 1.3K |
+| lease | 3,255 | 1,834 | `TransportTimers::read_due` 1.2K against the reference's lease task 0.55K |
+| tasks | 2,167 | 1,332 | none |
+| five | 67,516 | 18,068 | |
+
+Named by symbol, a wz body counts what is inlined into it. Re-read by the source line of each
+byte, about 5.5K of read-turn is other families' work inlined there (multicast 2.6K, transport
+1.2K, platform 0.5K, links 0.5K, query 0.3K), so the like-for-like gap is about 62K to 18K.
+Of the 31 read-turn and peers bodies read by line (33.0K), the bytes are: the duty the reference
+does too 61%, the lock and place machinery of the read (place waits, seats, slots, kept waits,
+room, cells) 14%, the same small accessor inlined into several bodies 9%, spill and frame of
+large bodies with no source line 13%, panics and bounds 2%. Monomorphization adds nothing: the
+image instantiates each engine body once.
+
+So removing the machinery alone stops near 2.5 times the reference. What makes the duty itself
+larger is structural: the read decides under the session's lock and writes what it decided into a
+record (`LinkTurn`, the duty outbox), which a second body carries out after the lock is let go;
+a face exists in five structures (`FaceTable`, `LinkSupervisor`, `DirectFace`, `FaceSite`,
+the pump's rows) that each body reconciles; the session's own work (accept, periodic jobs, dials
+owed) runs in an entry apart from the faces' turns; and the open lays out each table by a lend
+of its own.
+
+## 2. The reference's structure
+
+One transport holds its peers in one list. Each peer holds its socket, its receive buffer, its
+lease and its sends under a mutex of its own (`mutex_tx`); the read task owns the receive side
+and takes no session lock to read. A read is: wait on the sockets, read a batch, decode it,
+dispatch each message; the dispatch takes the session's mutex where it touches the session's
+tables and lets it go around a callback. The lease task walks the same list. The accept task adds
+a peer to the list after its handshake. The open makes the session and the transport and opens
+each locator by one call.
+
+## 3. The structure
+
+**One face table.** `FaceTable<Row>` is the only place a face exists. A row holds the link (its
+socket, its receive buffer and the receive cursor), the send part under the row's own lock (the
+one place a send waits), the life (one value of the link machine), the peer's zid, the row's
+lease and keep-alive dues, and the interest bits the read waits on. A listen endpoint is a row of
+kind listener whose readable event is an accept. Membership (add, remove) is the session lock's;
+nothing else of the read is.
+
+**One read function.** `read_once(until)`:
+1. wait on the table's one registered interest set (W: the readable rows, a row's room only while
+   a write of it was refused for room), bounded by the earliest due of the table;
+2. for each ready row: a listener accepts into a new row in `Handshaking`; a link reads into its
+   buffer, the transport step decodes and dispatches (a call to the existing dispatch, not an
+   inline), and the life takes what the link brought (`life.step(input)`) and its effect is done
+   on the row there, with no record carried to a second body;
+3. the dues of the table in one walk: lease, keep-alive, the open's handshake deadlines, the
+   periodic jobs, the dials owed.
+
+The life is the SCE link machine; with the switches that hold what the reference lacks off by
+default it is `Handshaking -> Up -> Closed` plus the reopen the reference makes. Its effects are
+calls on the row, not duties of an outbox.
+
+**One open, one close.** `open(config)` lays the session out as one region of one computed
+layout, then opens a row for each endpoint and runs `read_once` until the first face is up or
+the open's deadline passes (the non-blocking handshake as states of the life, driven by the read).
+`close()` walks the table once: each row sends its close and lets its link go; the region goes
+back whole.
+
+**The two drivers.** The threads driver runs `read_once` in the read task and the dues in it too
+(one task where the reference has a read and a lease task); the cooperative driver calls
+`read_once` from the program's spin. One implementation; the drivers differ by who calls it.
+
+## 4. What folds into what
+
+| today | becomes |
+|---|---|
+| `pump`, `pump_wait`, `pass_on_kept`, `turn_rows`, `walk_rows`, `end_pass`, `KeptWaits`, `PumpRows` and `LentOnceRows` holds | `read_once` steps 1 and 2 |
+| `link_wait`, `idle_wait`, `put_wait`, `dues` | `read_once` step 1 (W) |
+| `row_turn`, `kept_turn`, `walk`, `step_look`, `begin_look` | `read_once` step 2, one row |
+| `Session::look`, `carry_look`, `after_look`, `LinkTurn`, the duty outbox, `SessionState::look` and `DirectIo` | `life.step` and its effect on the row |
+| `session_turn`, `serve_session`, `accept_links`, `take_link`, `accept_at`, `listen_again` | a listener row's turn, and step 3 |
+| `TransportTimers::read_due`, `walk_dues`, `left_dues`, `next_due_ms`, `run_due_tickers`, `take_next_due` | step 3 |
+| `FaceTable`, `LinkSupervisor`, `DirectFace`, `FaceSite`, `EngineRows`, `face_link_at` rows | `FaceTable<Row>` |
+| `place_link_session`, `push_face`, `faces_full`, `remove_face`, `drain_closes`, `end_links`, `dial_besides`, `open_ports`, `port_refused`, `listen_row` | `FaceTable`'s add and remove, and `open_row(endpoint, role)` |
+| `assemble`, `lend_session`, `engine_of`, `open_links` | `open` |
+| `Session::close`, `let_go_state`, `CoreGuard` drops | `close` |
+
+Each family's new bodies are held at or under the reference's family: read-turn 3.6K, peers
+7.7K, open-close 3.65K, lease 1.8K, tasks 1.3K.
+
+## 5. What it costs and what it must keep
+
+- The reader never waits (owed.rs, room_wait.rs): kept by construction, since the read takes no
+  lock a send holds except a row's membership; a send waits only on its row's send part, as the
+  reference's `mutex_tx`. The Windows posted-completion layer is a driver of W.
+- What the reference lacks (second link to a node, standing by, departure watchers, replay pacing,
+  the immediate end of gets and tokens on a loss, the dial-row walk) stays behind its switch,
+  default off; switched on it is a state of the life and a field of the row, not a structure of
+  its own.
+- Concurrent reads (`concurrent-reads`, off in the api) lead and follow over the same table; it
+  is not in the reading above and is laid out after the one-reader form lands.
+
+## 6. Steps and tests
+
+| step | what lands | held by |
+|---|---|---|
+| S1 | `FaceTable<Row>` as the one face structure; the other four read through it | the listen, multilink and connectivity tests |
+| S2 | W: the one interest set, edges only | the §7 window stop and the 64KB buffer reproduction, the reader-never-waits tests |
+| S3 | `read_once` with the life's effects on the row; `look`/`carry_look`/`session_turn` deleted | the listen, kept and close tests; the reference's API tests |
+| S4 | `open` and `close` as one each | the open and close tests; the reference's open tests |
+| S5 | the dues in one walk | the lease and keep-alive tests |
+
+Each step deletes the bodies it replaces in its own commit and is read against the table of
+section 1.
