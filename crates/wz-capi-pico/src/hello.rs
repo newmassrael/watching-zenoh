@@ -103,6 +103,7 @@ unsafe fn copy_hello(dst: *mut z_owned_hello_t, src: *const z_loaned_hello_t) ->
 /// `hello` must point to writable storage.
 #[no_mangle]
 pub unsafe extern "C" fn z_internal_hello_null(hello: *mut z_owned_hello_t) {
+    crate::abi::owned_row!(null z_owned_hello_t, z_internal_hello_null);
     crate::abi::obj_null(hello.cast(), <z_owned_hello_t>::facts());
 }
 
@@ -112,6 +113,7 @@ pub unsafe extern "C" fn z_internal_hello_null(hello: *mut z_owned_hello_t) {
 /// `hello` must be a live owned hello.
 #[no_mangle]
 pub unsafe extern "C" fn z_internal_hello_check(hello: *const z_owned_hello_t) -> bool {
+    crate::abi::owned_row!(check z_owned_hello_t, z_internal_hello_check);
     crate::abi::obj_check(hello.cast())
 }
 
