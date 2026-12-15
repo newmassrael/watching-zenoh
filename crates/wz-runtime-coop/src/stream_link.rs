@@ -5596,7 +5596,7 @@ mod tests {
         link.lean_framing();
         queue(&link, &[0, 1, 0, 0, b'a']);
         assert_eq!(received(&link), None);
-        assert_eq!(link.lost(), Some(LostCause::PeerClosed));
+        assert_eq!(link.lost(), Some(LostCause::Unreadable));
     }
 
     /// The fields of an InitSyn of a client whose zid is four bytes, with its resolution and batch
@@ -5643,7 +5643,7 @@ mod tests {
         frame[1] = 0;
         queue(&link, &batch(&frame));
         assert_eq!(received(&link), None);
-        assert_eq!(link.lost(), Some(LostCause::PeerClosed));
+        assert_eq!(link.lost(), Some(LostCause::Unreadable));
     }
 
     /// A receive of a batch that fits the buffer, whole or in parts, reads nothing of the state of
@@ -5703,7 +5703,7 @@ mod tests {
         let link = link();
         queue(&link, &[batch(&wire), batch(b"next")].concat());
         assert_eq!(received(&link), None);
-        assert_eq!(link.lost(), Some(LostCause::PeerClosed));
+        assert_eq!(link.lost(), Some(LostCause::Unreadable));
         assert_eq!(
             received(&link),
             None,
@@ -7166,7 +7166,7 @@ mod tests {
             "not ended by the receive that lent a batch"
         );
         assert_eq!(received(&long), None);
-        assert_eq!(long.lost(), Some(LostCause::PeerClosed));
+        assert_eq!(long.lost(), Some(LostCause::Unreadable));
     }
 
     /// A receive reads the front of its buffer once for the batch it lends and once for what lies
@@ -7537,12 +7537,16 @@ mod tests {
         assert_eq!(link.lost(), Some(LostCause::OsError(BROKEN_NUMBER)));
     }
 
+    /// A length the buffer cannot hold ends the link by this end's refusal, not as the peer's end
+    /// of its stream: the cause a face's departure tells, and the one the session's `loss-close`
+    /// policy reads, is the link's own. Turned red by a receive that ends such a link as
+    /// `PeerClosed` (`StreamFraming::unreadable` answering `Front::Closed`).
     #[test]
     fn a_length_the_buffer_cannot_hold_ends_the_link() {
         let link = link();
         queue(&link, &batch(&[7u8; 33]));
         assert_eq!(received(&link), None);
-        assert_eq!(link.lost(), Some(LostCause::PeerClosed));
+        assert_eq!(link.lost(), Some(LostCause::Unreadable));
     }
 
     /// A failed read ends the link with the host's number its stream gave, which is what a face's
@@ -7588,6 +7592,7 @@ mod tests {
             LostCause::UnknownPriority,
             LostCause::ReliableGap,
             LostCause::CloseExpired,
+            LostCause::Unreadable,
             LostCause::Stated(wz_session_core::link::LinkCause::new(
                 wz_session_core::link::LinkCauseKind::Refused,
                 -3,
