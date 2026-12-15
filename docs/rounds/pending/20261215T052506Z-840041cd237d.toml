@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A peer that starts alone (listen-in-background on) dials its refused connect endpoints on until a link is up, as zenoh's peer does: an unstated connect timeout reads as zenoh's peer default, no end, and the dials keep zenoh-pico's connect pace (100 ms doubling to 1 s). Off, the open fails as zenoh-pico's does; a stated timeout is kept whatever the policy.
+'''
+changes = '''
+wz-capi-pico session.rs unstated_connect_timeout_ms and open_persistence; the simulated world counts refused dials; redial_world and drive_mode tests.
+'''
+verification = '''
+Red first: the lone-start peer stalled with no link after two refused dials; after, open rc 0 and the third dial links, the policy-off control fails the open; 21 named capi-pico tests, open_persistence 11 in the default form; clippy two forms; prose_feature, facade_forward, deterministic_test_layer gates rc 0. Size against 3dec70f6ae: nostd 0, pdef 0, api 0.
+'''
+carry = '''
+None for this item.
+'''
