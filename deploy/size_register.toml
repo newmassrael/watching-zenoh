@@ -1067,6 +1067,17 @@ owner = "s2decl"
 after = ["S2-1"]
 
 [[step]]
+id = "S2-R1"
+title = "the replay's declarations sent through the core's one send"
+design = "docs/size/steps/s2-one-declaration-writer.md"
+section = "8"
+status = "not-started"
+families = ["interest-replay"]
+cases = ["*"]
+owner = "size-request-sendchange-1215"
+estimate = [0, 450]
+
+[[step]]
 id = "S2-3a2"
 title = "a declaration's take-back in the core with the undeclaration, one body"
 design = "docs/size/steps/s2-one-declaration-writer.md"
@@ -2886,397 +2897,390 @@ about = "what the Windows rows measured, x86 against x64, and the same-feature r
 
 [[reading]]
 case = "pico-api-coop-nostd"
-commit = "f4a5cf0e13"
-date = "2026-12-10"
+commit = "1d660da739"
+date = "2026-12-15"
 pin = "6a881c21dad1"
 
 [[reading]]
 case = "pico-client-coop-nostd"
-commit = "f4a5cf0e13"
-date = "2026-12-10"
+commit = "1d660da739"
+date = "2026-12-15"
 pin = "6a881c21dad1"
 
 [[reading]]
 case = "pico-client-coop-nostd-on-use"
-commit = "f4a5cf0e13"
-date = "2026-12-10"
+commit = "1d660da739"
+date = "2026-12-15"
 pin = "6a881c21dad1"
 
 [[reading]]
 case = "pico-peer-coop"
-commit = "f4a5cf0e13"
-date = "2026-12-10"
+commit = "1d660da739"
+date = "2026-12-15"
 pin = "6a881c21dad1"
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "(unclassified)"
+family = "rest"
+wz = 8
+pico = 0
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "codec"
 family = "codec"
-wz = 58762
+wz = 60004
 pico = 36707
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "doors"
 family = "doors"
-wz = 120028
+wz = 106039
 pico = 74440
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "driver"
 family = "admin"
-wz = 134
+wz = 129
 pico = 0
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "driver"
 family = "advanced"
-wz = 902
+wz = 488
 pico = 124
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "driver"
 family = "declare"
-wz = 508
+wz = 356
 pico = 0
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "driver"
 family = "inbound"
-wz = 1236
+wz = 602
 pico = 0
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "driver"
 family = "interest-replay"
-wz = 623
+wz = 208
 pico = 0
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "driver"
 family = "interfaces"
-wz = 2084
+wz = 947
 pico = 388
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "driver"
 family = "lease"
-wz = 556
+wz = 226
 pico = 358
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "driver"
 family = "links"
-wz = 10311
+wz = 8930
 pico = 6409
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "driver"
 family = "liveliness"
-wz = 114
+wz = 33
 pico = 0
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "driver"
 family = "matching"
-wz = 113
+wz = 45
 pico = 0
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "driver"
 family = "multicast"
-wz = 13219
+wz = 8921
 pico = 4159
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "driver"
 family = "open-close"
-wz = 2304
-pico = 233
-
-[[row]]
-case = "pico-api-coop-nostd"
-area = "driver"
-family = "payload"
-wz = 21
-pico = 0
+wz = 1253
+pico = 235
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "driver"
 family = "peers"
-wz = 9325
+wz = 3271
 pico = 605
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "driver"
 family = "platform"
-wz = 2692
+wz = 1862
 pico = 4309
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "driver"
 family = "publish-tx"
-wz = 3583
+wz = 1409
 pico = 254
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "driver"
 family = "query"
-wz = 1482
+wz = 686
 pico = 457
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "driver"
 family = "read-turn"
-wz = 11794
+wz = 5691
 pico = 953
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "driver"
 family = "residue"
-wz = 1396
+wz = 478
 pico = 0
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "driver"
 family = "rest"
-wz = 2462
+wz = 4664
 pico = 4048
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "driver"
 family = "scouting"
-wz = 2393
+wz = 450
 pico = 4
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "driver"
 family = "tasks"
-wz = 1058
+wz = 863
 pico = 5
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "driver"
 family = "text"
-wz = 1555
+wz = 795
 pico = 3751
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "driver"
 family = "transport"
-wz = 1121
+wz = 950
 pico = 27
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "heap"
 family = "heap"
-wz = 4590
+wz = 5915
 pico = 1521
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "keyexpr"
 family = "keyexpr"
-wz = 9722
-pico = 14439
+wz = 8431
+pico = 14302
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "language"
 family = "language"
-wz = 23841
-pico = 64770
+wz = 32597
+pico = 64731
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "sessions"
 family = "admin"
-wz = 850
+wz = 844
 pico = 988
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "sessions"
 family = "advanced"
-wz = 7417
-pico = 942
+wz = 3296
+pico = 900
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "sessions"
 family = "declare"
-wz = 40196
+wz = 30712
 pico = 5544
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "sessions"
 family = "inbound"
-wz = 15739
-pico = 3143
+wz = 8915
+pico = 2759
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "sessions"
 family = "interest-replay"
-wz = 11319
+wz = 5455
 pico = 8092
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "sessions"
 family = "lease"
-wz = 2338
+wz = 1742
 pico = 79
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "sessions"
 family = "links"
-wz = 1352
+wz = 1080
 pico = 129
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "sessions"
 family = "liveliness"
-wz = 2142
+wz = 2399
 pico = 4400
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "sessions"
 family = "matching"
-wz = 5366
+wz = 4318
 pico = 3227
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "sessions"
 family = "multicast"
-wz = 30273
+wz = 21811
 pico = 83
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "sessions"
 family = "open-close"
-wz = 21312
-pico = 3266
+wz = 11507
+pico = 3143
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "sessions"
 family = "payload"
-wz = 961
+wz = 915
 pico = 1873
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "sessions"
 family = "peers"
-wz = 13034
+wz = 10325
 pico = 2924
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "sessions"
 family = "platform"
-wz = 1054
+wz = 323
 pico = 158
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "sessions"
 family = "publish-tx"
-wz = 29307
+wz = 18187
 pico = 534
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "sessions"
 family = "query"
-wz = 30933
-pico = 15871
+wz = 23676
+pico = 15454
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "sessions"
 family = "read-turn"
-wz = 21038
+wz = 18561
 pico = 3
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "sessions"
 family = "residue"
-wz = 1807
+wz = 687
 pico = 0
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "sessions"
 family = "rest"
-wz = 3612
+wz = 17288
 pico = 1080
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "sessions"
 family = "scouting"
-wz = 4607
+wz = 2044
 pico = 2597
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "sessions"
-family = "sieve"
-wz = 1127
-pico = 0
-
-[[row]]
-case = "pico-api-coop-nostd"
-area = "sessions"
 family = "tasks"
-wz = 1288
+wz = 1304
 pico = 1327
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "sessions"
 family = "text"
-wz = 6317
+wz = 4020
 pico = 0
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "sessions"
 family = "transport"
-wz = 2106
+wz = 2439
 pico = 157
 
 [[row]]
@@ -3290,161 +3294,161 @@ pico = 162
 case = "pico-api-coop-nostd"
 area = "transport"
 family = "advanced"
-wz = 373
+wz = 211
 pico = 0
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "transport"
 family = "declare"
-wz = 14
+wz = 465
 pico = 233
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "transport"
 family = "inbound"
-wz = 3720
+wz = 1844
 pico = 0
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "transport"
 family = "interest-replay"
-wz = 1741
+wz = 1268
 pico = 0
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "transport"
 family = "lease"
-wz = 852
+wz = 1287
 pico = 1397
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "transport"
 family = "links"
-wz = 323
+wz = 314
 pico = 10
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "transport"
+family = "liveliness"
+wz = 60
+pico = 0
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "transport"
 family = "multicast"
-wz = 5580
+wz = 4178
 pico = 7378
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "transport"
 family = "open-close"
-wz = 246
+wz = 386
 pico = 274
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "transport"
 family = "peers"
-wz = 3097
+wz = 5968
 pico = 4145
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "transport"
 family = "platform"
-wz = 699
+wz = 650
 pico = 0
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "transport"
 family = "publish-tx"
-wz = 6650
+wz = 3568
 pico = 3807
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "transport"
 family = "query"
-wz = 487
+wz = 1275
 pico = 124
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "transport"
 family = "read-turn"
-wz = 2056
+wz = 5078
 pico = 2620
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "transport"
 family = "residue"
-wz = 18
+wz = 16
 pico = 0
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "transport"
 family = "rest"
-wz = 755
+wz = 4291
 pico = 400
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "transport"
 family = "scouting"
-wz = 147
+wz = 137
 pico = 0
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "transport"
 family = "text"
-wz = 18
+wz = 421
 pico = 37
 
 [[row]]
 case = "pico-api-coop-nostd"
 area = "transport"
 family = "transport"
-wz = 8808
+wz = 9314
 pico = 7075
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "codec"
 family = "codec"
-wz = 31029
+wz = 33135
 pico = 35440
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "doors"
 family = "doors"
-wz = 32831
+wz = 30697
 pico = 19034
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "driver"
 family = "declare"
-wz = 81
+wz = 64
 pico = 0
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "driver"
 family = "inbound"
-wz = 479
-pico = 0
-
-[[row]]
-case = "pico-client-coop-nostd"
-area = "driver"
-family = "interest-replay"
-wz = 91
+wz = 225
 pico = 0
 
 [[row]]
@@ -3458,14 +3462,14 @@ pico = 388
 case = "pico-client-coop-nostd"
 area = "driver"
 family = "lease"
-wz = 234
+wz = 44
 pico = 232
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "driver"
 family = "links"
-wz = 8980
+wz = 7175
 pico = 6263
 
 [[row]]
@@ -3479,63 +3483,56 @@ pico = 0
 case = "pico-client-coop-nostd"
 area = "driver"
 family = "open-close"
-wz = 940
+wz = 726
 pico = 312
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "driver"
-family = "payload"
-wz = 21
-pico = 0
-
-[[row]]
-case = "pico-client-coop-nostd"
-area = "driver"
 family = "peers"
-wz = 4605
+wz = 1644
 pico = 257
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "driver"
 family = "platform"
-wz = 2048
+wz = 1184
 pico = 3530
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "driver"
 family = "publish-tx"
-wz = 1901
+wz = 976
 pico = 254
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "driver"
 family = "query"
-wz = 212
+wz = 38
 pico = 112
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "driver"
 family = "read-turn"
-wz = 5214
+wz = 2730
 pico = 887
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "driver"
 family = "residue"
-wz = 423
+wz = 285
 pico = 0
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "driver"
 family = "rest"
-wz = 1627
+wz = 1322
 pico = 48
 
 [[row]]
@@ -3549,77 +3546,77 @@ pico = 15
 case = "pico-client-coop-nostd"
 area = "driver"
 family = "text"
-wz = 1230
+wz = 643
 pico = 3751
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "driver"
 family = "transport"
-wz = 256
+wz = 554
 pico = 0
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "heap"
 family = "heap"
-wz = 2655
+wz = 2932
 pico = 1521
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "keyexpr"
 family = "keyexpr"
-wz = 9149
-pico = 13490
+wz = 7890
+pico = 13423
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "language"
 family = "language"
-wz = 8903
-pico = 45028
+wz = 15369
+pico = 45007
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "sessions"
 family = "advanced"
 wz = 0
-pico = 224
+pico = 182
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "sessions"
 family = "declare"
-wz = 22166
+wz = 15728
 pico = 4763
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "sessions"
 family = "inbound"
-wz = 3670
-pico = 2903
+wz = 3525
+pico = 2542
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "sessions"
 family = "interest-replay"
-wz = 2860
+wz = 2868
 pico = 5824
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "sessions"
 family = "lease"
-wz = 452
+wz = 765
 pico = 47
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "sessions"
 family = "links"
-wz = 461
+wz = 310
 pico = 0
 
 [[row]]
@@ -3633,77 +3630,77 @@ pico = 382
 case = "pico-client-coop-nostd"
 area = "sessions"
 family = "matching"
-wz = 4042
+wz = 2969
 pico = 2848
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "sessions"
 family = "multicast"
-wz = 164
+wz = 35
 pico = 0
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "sessions"
 family = "open-close"
-wz = 8704
-pico = 2374
+wz = 6782
+pico = 2273
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "sessions"
 family = "payload"
-wz = 592
+wz = 561
 pico = 1840
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "sessions"
 family = "peers"
-wz = 2910
+wz = 2298
 pico = 2633
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "sessions"
 family = "platform"
-wz = 74
+wz = 63
 pico = 92
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "sessions"
 family = "publish-tx"
-wz = 16331
+wz = 8348
 pico = 518
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "sessions"
 family = "query"
-wz = 334
+wz = 116
 pico = 1174
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "sessions"
 family = "read-turn"
-wz = 3551
+wz = 3122
 pico = 0
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "sessions"
 family = "residue"
-wz = 532
+wz = 259
 pico = 0
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "sessions"
 family = "rest"
-wz = 1464
+wz = 3550
 pico = 716
 
 [[row]]
@@ -3716,13 +3713,6 @@ pico = 104
 [[row]]
 case = "pico-client-coop-nostd"
 area = "sessions"
-family = "sieve"
-wz = 1127
-pico = 0
-
-[[row]]
-case = "pico-client-coop-nostd"
-area = "sessions"
 family = "tasks"
 wz = 0
 pico = 1038
@@ -3731,49 +3721,42 @@ pico = 1038
 case = "pico-client-coop-nostd"
 area = "sessions"
 family = "text"
-wz = 2628
+wz = 2722
 pico = 0
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "sessions"
 family = "transport"
-wz = 1152
+wz = 1471
 pico = 28
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "transport"
-family = "declare"
-wz = 7
-pico = 0
-
-[[row]]
-case = "pico-client-coop-nostd"
-area = "transport"
 family = "inbound"
-wz = 3220
+wz = 1172
 pico = 0
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "transport"
 family = "interest-replay"
-wz = 528
+wz = 574
 pico = 0
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "transport"
 family = "lease"
-wz = 916
+wz = 1183
 pico = 647
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "transport"
 family = "links"
-wz = 313
+wz = 301
 pico = 10
 
 [[row]]
@@ -3787,98 +3770,98 @@ pico = 220
 case = "pico-client-coop-nostd"
 area = "transport"
 family = "open-close"
-wz = 12
+wz = 217
 pico = 274
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "transport"
 family = "peers"
-wz = 2258
+wz = 2148
 pico = 1708
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "transport"
 family = "platform"
-wz = 641
+wz = 537
 pico = 0
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "transport"
 family = "publish-tx"
-wz = 4410
+wz = 2313
 pico = 3524
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "transport"
+family = "query"
+wz = 158
+pico = 0
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "transport"
 family = "read-turn"
-wz = 859
+wz = 1960
 pico = 1347
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "transport"
 family = "residue"
-wz = 21
+wz = 17
 pico = 0
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "transport"
 family = "rest"
-wz = 542
+wz = 1363
 pico = 8
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "transport"
 family = "text"
-wz = 0
+wz = 362
 pico = 37
 
 [[row]]
 case = "pico-client-coop-nostd"
 area = "transport"
 family = "transport"
-wz = 6753
+wz = 6977
 pico = 6176
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "codec"
 family = "codec"
-wz = 31025
+wz = 33130
 pico = 35440
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "doors"
 family = "doors"
-wz = 32857
+wz = 31001
 pico = 19034
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "driver"
 family = "declare"
-wz = 112
+wz = 96
 pico = 0
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "driver"
 family = "inbound"
-wz = 487
-pico = 0
-
-[[row]]
-case = "pico-client-coop-nostd-on-use"
-area = "driver"
-family = "interest-replay"
-wz = 95
+wz = 210
 pico = 0
 
 [[row]]
@@ -3892,14 +3875,14 @@ pico = 388
 case = "pico-client-coop-nostd-on-use"
 area = "driver"
 family = "lease"
-wz = 234
+wz = 44
 pico = 232
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "driver"
 family = "links"
-wz = 8945
+wz = 7018
 pico = 6263
 
 [[row]]
@@ -3913,63 +3896,56 @@ pico = 0
 case = "pico-client-coop-nostd-on-use"
 area = "driver"
 family = "open-close"
-wz = 887
+wz = 623
 pico = 312
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "driver"
-family = "payload"
-wz = 21
-pico = 0
-
-[[row]]
-case = "pico-client-coop-nostd-on-use"
-area = "driver"
 family = "peers"
-wz = 4587
+wz = 1613
 pico = 257
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "driver"
 family = "platform"
-wz = 2126
+wz = 1257
 pico = 3530
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "driver"
 family = "publish-tx"
-wz = 1901
+wz = 968
 pico = 254
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "driver"
 family = "query"
-wz = 212
+wz = 38
 pico = 112
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "driver"
 family = "read-turn"
-wz = 5302
+wz = 2725
 pico = 887
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "driver"
 family = "residue"
-wz = 371
+wz = 210
 pico = 0
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "driver"
 family = "rest"
-wz = 1663
+wz = 1362
 pico = 48
 
 [[row]]
@@ -3983,77 +3959,77 @@ pico = 15
 case = "pico-client-coop-nostd-on-use"
 area = "driver"
 family = "text"
-wz = 1222
+wz = 643
 pico = 3751
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "driver"
 family = "transport"
-wz = 370
+wz = 526
 pico = 0
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "heap"
 family = "heap"
-wz = 3635
+wz = 3765
 pico = 1521
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "keyexpr"
 family = "keyexpr"
-wz = 9139
-pico = 13490
+wz = 7879
+pico = 13423
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "language"
 family = "language"
-wz = 7156
-pico = 45028
+wz = 11819
+pico = 45007
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "sessions"
 family = "advanced"
 wz = 0
-pico = 224
+pico = 182
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "sessions"
 family = "declare"
-wz = 23068
+wz = 18920
 pico = 4763
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "sessions"
 family = "inbound"
-wz = 5296
-pico = 2903
+wz = 5783
+pico = 2542
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "sessions"
 family = "interest-replay"
-wz = 2629
+wz = 3147
 pico = 5824
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "sessions"
 family = "lease"
-wz = 452
+wz = 765
 pico = 47
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "sessions"
 family = "links"
-wz = 309
+wz = 297
 pico = 0
 
 [[row]]
@@ -4067,77 +4043,77 @@ pico = 382
 case = "pico-client-coop-nostd-on-use"
 area = "sessions"
 family = "matching"
-wz = 4163
+wz = 3040
 pico = 2848
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "sessions"
 family = "multicast"
-wz = 164
+wz = 35
 pico = 0
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "sessions"
 family = "open-close"
-wz = 8800
-pico = 2374
+wz = 8207
+pico = 2273
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "sessions"
 family = "payload"
-wz = 592
+wz = 561
 pico = 1840
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "sessions"
 family = "peers"
-wz = 4463
+wz = 3359
 pico = 2633
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "sessions"
 family = "platform"
-wz = 74
+wz = 63
 pico = 92
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "sessions"
 family = "publish-tx"
-wz = 15839
+wz = 7924
 pico = 518
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "sessions"
 family = "query"
-wz = 437
+wz = 199
 pico = 1174
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "sessions"
 family = "read-turn"
-wz = 3576
+wz = 3131
 pico = 0
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "sessions"
 family = "residue"
-wz = 374
+wz = 304
 pico = 0
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "sessions"
 family = "rest"
-wz = 3566
+wz = 5283
 pico = 716
 
 [[row]]
@@ -4150,13 +4126,6 @@ pico = 104
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "sessions"
-family = "sieve"
-wz = 1127
-pico = 0
-
-[[row]]
-case = "pico-client-coop-nostd-on-use"
-area = "sessions"
 family = "tasks"
 wz = 0
 pico = 1038
@@ -4165,49 +4134,42 @@ pico = 1038
 case = "pico-client-coop-nostd-on-use"
 area = "sessions"
 family = "text"
-wz = 2761
+wz = 2935
 pico = 0
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "sessions"
 family = "transport"
-wz = 1152
+wz = 1295
 pico = 28
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "transport"
-family = "declare"
-wz = 7
-pico = 0
-
-[[row]]
-case = "pico-client-coop-nostd-on-use"
-area = "transport"
 family = "inbound"
-wz = 3154
+wz = 1172
 pico = 0
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "transport"
 family = "interest-replay"
-wz = 528
+wz = 574
 pico = 0
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "transport"
 family = "lease"
-wz = 916
+wz = 1183
 pico = 647
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "transport"
 family = "links"
-wz = 315
+wz = 301
 pico = 10
 
 [[row]]
@@ -4221,119 +4183,126 @@ pico = 220
 case = "pico-client-coop-nostd-on-use"
 area = "transport"
 family = "open-close"
-wz = 12
+wz = 191
 pico = 274
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "transport"
 family = "peers"
-wz = 2249
+wz = 2130
 pico = 1708
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "transport"
 family = "platform"
-wz = 641
+wz = 537
 pico = 0
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "transport"
 family = "publish-tx"
-wz = 4410
+wz = 2316
 pico = 3524
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "transport"
+family = "query"
+wz = 175
+pico = 0
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "transport"
 family = "read-turn"
-wz = 862
+wz = 1951
 pico = 1347
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "transport"
 family = "residue"
-wz = 21
+wz = 17
 pico = 0
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "transport"
 family = "rest"
-wz = 536
+wz = 1340
 pico = 8
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "transport"
 family = "text"
-wz = 0
+wz = 371
 pico = 37
 
 [[row]]
 case = "pico-client-coop-nostd-on-use"
 area = "transport"
 family = "transport"
-wz = 6475
+wz = 6737
 pico = 6176
+
+[[row]]
+case = "pico-peer-coop"
+area = "(unclassified)"
+family = "rest"
+wz = 8
+pico = 0
 
 [[row]]
 case = "pico-peer-coop"
 area = "codec"
 family = "codec"
-wz = 33174
+wz = 37248
 pico = 35547
 
 [[row]]
 case = "pico-peer-coop"
 area = "doors"
 family = "doors"
-wz = 36684
+wz = 33942
 pico = 19616
 
 [[row]]
 case = "pico-peer-coop"
 area = "driver"
 family = "declare"
-wz = 79
+wz = 64
 pico = 0
 
 [[row]]
 case = "pico-peer-coop"
 area = "driver"
 family = "inbound"
-wz = 470
-pico = 0
-
-[[row]]
-case = "pico-peer-coop"
-area = "driver"
-family = "interest-replay"
-wz = 174
+wz = 205
 pico = 0
 
 [[row]]
 case = "pico-peer-coop"
 area = "driver"
 family = "interfaces"
-wz = 1761
+wz = 947
 pico = 388
 
 [[row]]
 case = "pico-peer-coop"
 area = "driver"
 family = "lease"
-wz = 343
+wz = 157
 pico = 347
 
 [[row]]
 case = "pico-peer-coop"
 area = "driver"
 family = "links"
-wz = 9481
+wz = 8042
 pico = 6263
 
 [[row]]
@@ -4346,71 +4315,71 @@ pico = 0
 [[row]]
 case = "pico-peer-coop"
 area = "driver"
-family = "open-close"
-wz = 1345
-pico = 312
-
-[[row]]
-case = "pico-peer-coop"
-area = "driver"
-family = "payload"
-wz = 21
+family = "multicast"
+wz = 283
 pico = 0
 
 [[row]]
 case = "pico-peer-coop"
 area = "driver"
+family = "open-close"
+wz = 973
+pico = 312
+
+[[row]]
+case = "pico-peer-coop"
+area = "driver"
 family = "peers"
-wz = 8610
+wz = 2716
 pico = 561
 
 [[row]]
 case = "pico-peer-coop"
 area = "driver"
 family = "platform"
-wz = 2370
+wz = 1536
 pico = 3530
 
 [[row]]
 case = "pico-peer-coop"
 area = "driver"
 family = "publish-tx"
-wz = 1821
+wz = 979
 pico = 254
 
 [[row]]
 case = "pico-peer-coop"
 area = "driver"
 family = "query"
-wz = 543
+wz = 63
 pico = 112
 
 [[row]]
 case = "pico-peer-coop"
 area = "driver"
 family = "read-turn"
-wz = 10066
+wz = 5342
 pico = 953
 
 [[row]]
 case = "pico-peer-coop"
 area = "driver"
 family = "residue"
-wz = 781
+wz = 409
 pico = 0
 
 [[row]]
 case = "pico-peer-coop"
 area = "driver"
 family = "rest"
-wz = 1409
+wz = 2766
 pico = 48
 
 [[row]]
 case = "pico-peer-coop"
 area = "driver"
 family = "scouting"
-wz = 2783
+wz = 445
 pico = 4
 
 [[row]]
@@ -4424,77 +4393,77 @@ pico = 15
 case = "pico-peer-coop"
 area = "driver"
 family = "text"
-wz = 1434
+wz = 782
 pico = 3751
 
 [[row]]
 case = "pico-peer-coop"
 area = "driver"
 family = "transport"
-wz = 414
+wz = 578
 pico = 22
 
 [[row]]
 case = "pico-peer-coop"
 area = "heap"
 family = "heap"
-wz = 2886
+wz = 3117
 pico = 1521
 
 [[row]]
 case = "pico-peer-coop"
 area = "keyexpr"
 family = "keyexpr"
-wz = 9149
-pico = 13490
+wz = 7937
+pico = 13423
 
 [[row]]
 case = "pico-peer-coop"
 area = "language"
 family = "language"
-wz = 11797
-pico = 46674
+wz = 20219
+pico = 46653
 
 [[row]]
 case = "pico-peer-coop"
 area = "sessions"
 family = "advanced"
 wz = 0
-pico = 224
+pico = 182
 
 [[row]]
 case = "pico-peer-coop"
 area = "sessions"
 family = "declare"
-wz = 24737
+wz = 16160
 pico = 4763
 
 [[row]]
 case = "pico-peer-coop"
 area = "sessions"
 family = "inbound"
-wz = 4764
-pico = 2903
+wz = 3241
+pico = 2542
 
 [[row]]
 case = "pico-peer-coop"
 area = "sessions"
 family = "interest-replay"
-wz = 3004
+wz = 3163
 pico = 5824
 
 [[row]]
 case = "pico-peer-coop"
 area = "sessions"
 family = "lease"
-wz = 852
+wz = 1079
 pico = 57
 
 [[row]]
 case = "pico-peer-coop"
 area = "sessions"
 family = "links"
-wz = 468
+wz = 349
 pico = 0
 
 [[row]]
@@ -4508,92 +4477,85 @@ pico = 382
 case = "pico-peer-coop"
 area = "sessions"
 family = "matching"
-wz = 3999
+wz = 2934
 pico = 2848
 
 [[row]]
 case = "pico-peer-coop"
 area = "sessions"
 family = "multicast"
-wz = 164
+wz = 35
 pico = 0
 
 [[row]]
 case = "pico-peer-coop"
 area = "sessions"
 family = "open-close"
-wz = 14027
-pico = 2688
+wz = 8722
+pico = 2587
 
 [[row]]
 case = "pico-peer-coop"
 area = "sessions"
 family = "payload"
-wz = 592
+wz = 561
 pico = 1840
 
 [[row]]
 case = "pico-peer-coop"
 area = "sessions"
 family = "peers"
-wz = 6572
+wz = 5192
 pico = 2700
 
 [[row]]
 case = "pico-peer-coop"
 area = "sessions"
 family = "platform"
-wz = 74
+wz = 131
 pico = 92
 
 [[row]]
 case = "pico-peer-coop"
 area = "sessions"
 family = "publish-tx"
-wz = 16656
+wz = 9957
 pico = 518
 
 [[row]]
 case = "pico-peer-coop"
 area = "sessions"
 family = "query"
-wz = 514
+wz = 223
 pico = 1174
 
 [[row]]
 case = "pico-peer-coop"
 area = "sessions"
 family = "read-turn"
-wz = 10021
+wz = 6503
 pico = 0
 
 [[row]]
 case = "pico-peer-coop"
 area = "sessions"
 family = "residue"
-wz = 751
+wz = 264
 pico = 0
 
 [[row]]
 case = "pico-peer-coop"
 area = "sessions"
 family = "rest"
-wz = 1379
+wz = 7998
 pico = 716
 
 [[row]]
 case = "pico-peer-coop"
 area = "sessions"
 family = "scouting"
-wz = 4613
+wz = 2044
 pico = 2597
-
-[[row]]
-case = "pico-peer-coop"
-area = "sessions"
-family = "sieve"
-wz = 1127
-pico = 0
 
 [[row]]
 case = "pico-peer-coop"
@@ -4606,49 +4568,42 @@ pico = 1038
 case = "pico-peer-coop"
 area = "sessions"
 family = "text"
-wz = 3839
+wz = 3452
 pico = 0
 
 [[row]]
 case = "pico-peer-coop"
 area = "sessions"
 family = "transport"
-wz = 1356
+wz = 1497
 pico = 28
 
 [[row]]
 case = "pico-peer-coop"
 area = "transport"
-family = "declare"
-wz = 7
-pico = 0
-
-[[row]]
-case = "pico-peer-coop"
-area = "transport"
 family = "inbound"
-wz = 3752
+wz = 1680
 pico = 0
 
 [[row]]
 case = "pico-peer-coop"
 area = "transport"
 family = "interest-replay"
-wz = 531
+wz = 708
 pico = 0
 
 [[row]]
 case = "pico-peer-coop"
 area = "transport"
 family = "lease"
-wz = 856
+wz = 1244
 pico = 948
 
 [[row]]
 case = "pico-peer-coop"
 area = "transport"
 family = "links"
-wz = 316
+wz = 307
 pico = 10
 
 [[row]]
@@ -4662,68 +4617,75 @@ pico = 220
 case = "pico-peer-coop"
 area = "transport"
 family = "open-close"
-wz = 139
+wz = 577
 pico = 274
 
 [[row]]
 case = "pico-peer-coop"
 area = "transport"
 family = "peers"
-wz = 2845
+wz = 5086
 pico = 2892
 
 [[row]]
 case = "pico-peer-coop"
 area = "transport"
 family = "platform"
-wz = 707
+wz = 647
 pico = 0
 
 [[row]]
 case = "pico-peer-coop"
 area = "transport"
 family = "publish-tx"
-wz = 4403
+wz = 3644
 pico = 3524
 
 [[row]]
 case = "pico-peer-coop"
 area = "transport"
+family = "query"
+wz = 396
+pico = 0
+
+[[row]]
+case = "pico-peer-coop"
+area = "transport"
 family = "read-turn"
-wz = 1392
+wz = 3769
 pico = 2390
 
 [[row]]
 case = "pico-peer-coop"
 area = "transport"
 family = "residue"
-wz = 21
+wz = 17
 pico = 0
 
 [[row]]
 case = "pico-peer-coop"
 area = "transport"
 family = "rest"
-wz = 568
+wz = 2521
 pico = 20
 
 [[row]]
 case = "pico-peer-coop"
 area = "transport"
 family = "scouting"
-wz = 147
+wz = 137
 pico = 0
 
 [[row]]
 case = "pico-peer-coop"
 area = "transport"
 family = "text"
-wz = 0
+wz = 358
 pico = 37
 
 [[row]]
 case = "pico-peer-coop"
 area = "transport"
 family = "transport"
-wz = 7568
+wz = 7946
 pico = 6548
