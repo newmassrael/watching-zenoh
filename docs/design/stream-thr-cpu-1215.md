@@ -135,13 +135,26 @@ such a Push, the read's end). **Cells.** the subscriber's side of `tcp/off/thr/*
 message. **Estimate (E).** the call's begin and end a message, two read-modify-writes and their loads, 20 to
 40 ns.
 
-### What none of these moves
+### T0. A frame the link keeps open without a window (a policy)
 
 At batching off a frame is one put and one `send`, and a subscriber faster than its publisher wakes once a
-frame. Fewer system calls a message there need a frame of more than one put that the program did not ask
-for, so a put held back, which changes when a message leaves (a policy, off by default by the rule that a
-session behaves as zenoh-pico's until the program states otherwise), or a writer apart from the putting
-thread, whose wake a round trip pays. Neither is proposed here; T3 is the form that holds nothing back.
+frame: none of T1 to T5 moves that. Fewer system calls a message there need a frame of more than one put
+the program did not open a window for. The form that adds no wait to any put is T3, which joins only while
+the stream is backed up. The form that does is a session policy (`tx-link-batch`, a name to fix with the
+policy's row): outside a window a put joins the frame its conduit keeps open, and the frame leaves when the
+next message does not fit, at a flush or a window's stop, for an express message, before a Control frame,
+and when the session's timer for it comes, a bound the policy states (at most a millisecond), whichever is
+first. The timer is a row of the session's timers (`TransportTimers`), read by the read task as the lease
+is. zenoh-pico sends each put outside a window at once, so the policy's default is off by the rule that a
+session behaves as zenoh-pico's until the program states otherwise; whether a profile the release ships
+states it is the owner's.
+
+**Cells.** `tcp/off/thr/{8,64}`: one `send` a put to one a frame (about 140 eight-byte puts at 2,048 bytes),
+and with T1 one a ring's span; the subscriber's wakes with them. **Estimate (E).** the publisher's 2.6 us of
+kernel time a put to about 20 ns, so `tcp/off/thr/8` reads as `tcp/on/thr/8` does (about 3 million
+messages a second on the last reading of that cell, **L** 1209). The round trip cells are not moved where the
+policy is off; where it is on, a put that waits for an answer leaves at the timer at the latest, so a
+round trip of a program that opens no window pays up to the bound on each leg.
 
 ## 5. Measurements that decide each
 
@@ -171,6 +184,9 @@ alternated.
 - T4: a put to one face in the form of each face's place takes one hold (the engine's take counters).
 - T5: two frames of one read, each one repeated Push, are handed in one run (one call begun); CONTROL a
   record between them that is no Push ends it.
+- T0: with the policy on, puts outside a window leave as one frame when it fills, and one lone put leaves at
+  the timer and not before; CONTROL with it off each put is a frame; an express put leaves at once; a build
+  without the policy's code refuses it by name.
 
 ## 7. What this note does not claim
 
