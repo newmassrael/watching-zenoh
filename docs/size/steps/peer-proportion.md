@@ -537,3 +537,19 @@ waits on (`poll_on`) beside the one face's wait. `session_turn` and `pump` are t
 `rem-P7` makes one, and the look is called from that turn, so F5 is designed after `rem-P7`
 lands, on the turn it leaves; `StreamFlow::receive` is `edge-LK3`'s. Its bound stays at most
 -3,000 B until that reading.
+
+
+### 9.9 F5 folded into the read's standing wait set
+
+F5's five bodies are the ones the read lane takes out as it makes the read one pass over one face
+table (`l3-W1`, carried through its following steps): the wait gathered under the session's lock
+(`link_wait`, `LinkSupervisor::idle_wait`, `LinkSupervisor::seen`, `tell_found`, the
+`WaitRoom` handed back and forth) gives way to a standing wait set, each row writing its own entry
+as its input changes and the read waiting on the set with nothing of the session held, in one wait
+call a pass however many faces the session holds; and the look split into a decision under the
+lock and a record carried out after it (`Session::look`, `SessionState::look`, `carry_look`)
+gives way to the life's step carrying each effect on the row where it stands. `poll_on`, the host's form of the
+wait, goes with the host's own set (`WP-7`, `docs/size/win-design/win-peer.md` section 6). A second lane writing the same bodies would delete them twice, so F5 is no
+step of its own: `pp-F5` is folded into `l3-W1`, whose row states the bodies it deletes and the
+bound F5 held (at most 5,297 B over the client on `pico-peer-coop`, the five rows of section 9.8).
+The count of wait calls a pass makes over several faces is measured with that step.
