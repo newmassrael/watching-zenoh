@@ -58,6 +58,14 @@ const WARM_UP: Duration = Duration::from_secs(10);
 /// How long a node may go without a payload from another before it is read as cut off.
 const STALL: Duration = Duration::from_secs(5);
 
+// The other threads' stacks on a host whose symbols the test reads in place of a debugger.
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod thread_stacks;
+
+/// How long a stack dump may take before the report goes on without it: a thread suspended while
+/// it held what the walk needs would hold the walk.
+const STACKS_WITHIN: Duration = Duration::from_secs(30);
+
 /// How long the load runs on once a link ended or a node was cut off, before the test fails: past
 /// a lease, so the records of what the sessions did about the loss are read too.
 const WATCH_AFTER_LOSS: Duration = Duration::from_secs(15);
@@ -596,11 +604,33 @@ impl Counts {
     }
 }
 
+/// The stacks of the other threads where the host can name them, headed by when they were taken
+/// (`why`) and the time since the test began; a dump that takes longer than `STACKS_WITHIN` is
+/// left to finish on its own.
+fn stacks(why: &str) -> String {
+    let at = since_start().as_secs_f64();
+    let why = format!("{why} at {at:.3}s");
+    let (tell, told) = std::sync::mpsc::channel();
+    let asked = why.clone();
+    std::thread::spawn(move || {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        let dump = thread_stacks::every_other(&asked);
+        #[cfg(not(all(windows, target_arch = "x86_64")))]
+        let dump = format!("no stacks of the other threads on this host, {asked}\n");
+        let _ = tell.send(dump);
+    });
+    told.recv_timeout(STACKS_WITHIN).unwrap_or_else(|_| {
+        format!("the stacks taken {why} did not come within {STACKS_WITHIN:?}\n")
+    })
+}
+
 /// The listener holds its two clients and the peer that dials it for the whole run while every
 /// node writes large payloads under both congestion controls and gets are asked both ways: no
 /// record of the link target at warning level is written and no node stops hearing the others.
-/// A node that stopped hearing is watched past a lease with the load still running, so the
-/// records of what the sessions did about it are read before the test fails. Turned red by a link
+/// A node that stopped hearing, or a warning of the link target, is watched past a lease with the
+/// load still running, so the records of what the sessions did about it are read before the test
+/// fails, and the stacks of every other thread are printed when it is first seen, at the stall and
+/// at the end of the watch, where the host can name them. Turned red by a link
 /// of the listener's that ends under the load, or a session that stops moving (a socket closed or
 /// failed while its session still holds it, a send that never completes, a lease that expires
 /// behind a full send), which the records of the stream's closes and failures name by handle and
@@ -753,23 +783,25 @@ fn a_listener_holds_its_clients_and_its_dialling_peer_under_load() {
     counts.look();
     let run_began = Instant::now();
     let mut lost: Option<(String, Instant)> = None;
+    let mut stalled = false;
     while run_began.elapsed() < RUN || lost.is_some() {
         std::thread::sleep(LOOK);
         let (quiet, node) = counts.look();
         if lost.is_none() && LOGGER.sink().link_lost.load(Ordering::SeqCst) {
-            lost = Some((
-                "a warning of the link target was written while the load ran".into(),
-                Instant::now(),
-            ));
+            let why = "a warning of the link target was written while the load ran";
+            std::println!("{}", stacks(&format!("as {why}")));
+            lost = Some((why.into(), Instant::now()));
         }
-        if lost.is_none() && quiet > STALL {
-            lost = Some((
-                format!("{} heard nothing for {STALL:?}", NAMES[node]),
-                Instant::now(),
-            ));
+        // A stall restarts the watch: the stacks and the records past a lease are what is read.
+        if !stalled && quiet > STALL {
+            stalled = true;
+            let why = format!("{} heard nothing for {STALL:?}", NAMES[node]);
+            std::println!("{}", stacks(&format!("as {why}")));
+            lost = Some((why, Instant::now()));
         }
         if let Some((why, since)) = &lost {
             if since.elapsed() > WATCH_AFTER_LOSS {
+                std::println!("{}", stacks("at the end of the watch"));
                 counts.fail(
                     &format!("{why}, then watched for {WATCH_AFTER_LOSS:?} more"),
                     &load,
