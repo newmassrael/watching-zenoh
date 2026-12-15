@@ -385,6 +385,12 @@ impl OpenClosures {
     }
 }
 
+#[cfg(test)]
+std::thread_local! {
+    /// The marks [`InCallback::run`] made on this thread.
+    static MARKS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
 wz_session_core::thin_fn_mut! {
     /// One of the program's callbacks as [`InCallback::run`] hands it to the mark of the thread.
     struct CallbackBody: FnMut();
@@ -410,7 +416,16 @@ impl InCallback {
     // Out of line: every site that calls the program would otherwise hold its own copy of the mark.
     #[inline(never)]
     fn run_thin(call: CallbackBody<'_>) {
+        #[cfg(test)]
+        MARKS.with(|marks| marks.set(marks.get().wrapping_add(1)));
         callback_depth::within(call);
+    }
+
+    /// How often the calling thread was marked inside one of the program's callbacks: what a test
+    /// of a stretch marked once counts.
+    #[cfg(test)]
+    pub(crate) fn marks() -> usize {
+        MARKS.with(core::cell::Cell::get)
     }
 
     /// Call the program's C function `call` with `argument`, the plane's lent value, and
@@ -426,10 +441,23 @@ impl InCallback {
         argument: *const core::ffi::c_void,
         context: *mut core::ffi::c_void,
     ) {
-        Self::run(|| {
-            // SAFETY: the caller's.
-            let _ = catch(|| unsafe { call(argument, context) });
-        });
+        // SAFETY: the caller's, inside the mark `run` holds.
+        Self::run(|| unsafe { Self::call_marked(call, argument, context) });
+    }
+
+    /// [`Self::call`] inside a mark the calling thread holds already ([`Self::run`]): what a
+    /// stretch of calls marked once makes each of its calls by.
+    ///
+    /// # Safety
+    /// [`Self::call`]'s, made inside [`Self::run`].
+    #[inline(always)]
+    pub(crate) unsafe fn call_marked(
+        call: wz_capi_port::CCall,
+        argument: *const core::ffi::c_void,
+        context: *mut core::ffi::c_void,
+    ) {
+        // SAFETY: the caller's.
+        let _ = catch(|| unsafe { call(argument, context) });
     }
 
     /// Whether the calling thread is inside one of the program's callbacks.

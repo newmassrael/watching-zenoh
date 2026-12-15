@@ -9122,6 +9122,20 @@ impl<S: PortSample> RowRecord<S, SubscriberShown> {
         }
         self.sink.hand(sample, self.exposes());
     }
+
+    /// Hand the callback a stretch of samples that differ in their payload and the buffer it lies
+    /// in alone, `sample` first and then each `next` writes over it
+    /// ([`wz_session_core::callbacks::SampleCallback::hand_each`]): [`Self::hand`] made once for
+    /// the stretch. The caller hands a row whose samples its machine's walk hands (`column`) each
+    /// by itself.
+    #[cfg(wz_push_runs)]
+    pub(crate) fn hand_each<'s>(
+        &self,
+        sample: &mut SampleRef<'s>,
+        next: impl FnMut(&mut SampleRef<'s>) -> bool,
+    ) {
+        self.sink.hand_each(sample, self.exposes(), next);
+    }
 }
 
 // A call reads its row where it lies, so the rows lie apart from the tables, where no table moves

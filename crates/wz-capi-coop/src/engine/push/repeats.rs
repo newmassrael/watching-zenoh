@@ -51,6 +51,12 @@ pub(in crate::engine) const KEPT_A_FRAME: usize = KEPT;
 /// A call begun on a subscriber's row.
 type SubscriberCall<Abi> = RowCall<EntityLatched<Abi>>;
 
+/// `step`, as the step a stretch's samples are written by: the sample it writes over is the
+/// stretch's own, of the one lifetime its payloads share.
+fn stretch_step<'s, F: FnMut(&mut SampleRef<'s>) -> bool>(step: F) -> F {
+    step
+}
+
 /// The Pushes a link's read keeps, each with the one subscriber's row it reached.
 pub(crate) struct PushRepeats<Abi: EngineCallbacks> {
     kept: [Kept<Abi>; KEPT],
@@ -342,16 +348,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .as_ref()
             .and_then(|pool| super::payload_cell_in(pool, front));
         let mut sample = kept.push.sample(payload);
+        #[cfg(wz_links_lent)]
+        {
+            sample.payload_cell = cell.filter(|_| !payload.is_empty());
+        }
+        // A side subscription, and a row whose callbacks share a machine, are handed each sample
+        // by its own walk; any other row's callback is handed the stretch in one call of its own.
+        #[cfg(feature = "advanced")]
+        let each_alone = row.sink.column_route().is_some() || row.column().is_some();
         // A read a callback makes reads nothing, as in the hand-out of every other record.
         self.deliveries.hand(|| {
             #[cfg(test)]
             self.takes.repeat_deliveries.fetch_add(1, Ordering::Relaxed);
-            loop {
-                sample.payload = payload;
-                #[cfg(wz_links_lent)]
-                {
-                    sample.payload_cell = cell.filter(|_| !payload.is_empty());
-                }
+            // Whether the read asks for another stretch past the last Push handed.
+            let mut goes_on = None;
+            let next = stretch_step(|sample| {
                 #[cfg(test)]
                 {
                     let takes = &self.takes;
@@ -365,26 +376,52 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         count.fetch_add(1, Ordering::Relaxed);
                     }
                 }
-                self.hand_subscriber(entity, row, &sample);
                 *read = read.saturating_add(len);
                 if stops() {
-                    return None;
+                    return false;
                 }
                 // A let-go owed waits for this delivery's end, which the next Push would put off.
                 if self.closed.load(Ordering::Acquire)
                     || self.rows_moves() != reached_at
                     || self.deliveries.owes()
                 {
-                    return Some(());
+                    goes_on = Some(());
+                    return false;
                 }
-                let Some(next) = rest
+                // A machine taken up by the row since hands the rest by its walk.
+                #[cfg(feature = "advanced")]
+                if !each_alone && row.column().is_some() {
+                    goes_on = Some(());
+                    return false;
+                }
+                let Some(at) = rest
                     .get(*read..)
                     .and_then(|front| kept.push.read(front, reliable, priority))
                 else {
-                    return Some(());
+                    goes_on = Some(());
+                    return false;
                 };
-                (payload, len) = next;
+                (payload, len) = at;
+                sample.payload = payload;
+                #[cfg(wz_links_lent)]
+                {
+                    sample.payload_cell = cell.filter(|_| !payload.is_empty());
+                }
+                true
+            });
+            #[cfg(feature = "advanced")]
+            if each_alone {
+                let mut next = next;
+                loop {
+                    self.hand_subscriber(entity, row, &sample);
+                    if !next(&mut sample) {
+                        break;
+                    }
+                }
+                return goes_on;
             }
+            row.hand_each(&mut sample, next);
+            goes_on
         })
     }
 
