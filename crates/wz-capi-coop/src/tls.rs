@@ -26,7 +26,7 @@ use alloc::vec::Vec;
 
 use wz_platform::tls_material::{CapiTlsConfig, SessionTls, TlsRole};
 use wz_runtime_coop::locator_text::parse_listen_locator;
-use wz_runtime_coop::session_drive::{Locator, WaitOn};
+use wz_runtime_coop::session_drive::WaitOn;
 #[cfg(feature = "link-expiry")]
 use wz_runtime_coop::stream_link::WallClock;
 use wz_runtime_coop::stream_link::{DialPeer, StreamDial, StreamListen};
@@ -270,11 +270,12 @@ impl ListenedAt {
     /// What the text `endpoint` names, `None` for one no listener reads.
     fn of(endpoint: &str) -> Option<Self> {
         match parse_listen_locator(endpoint) {
-            Ok(Locator::Ip(at)) => Some(Self::Address(at.at)),
+            Ok(locator) => locator.as_ip().map(|ip| Self::Address(ip.at)),
             #[cfg(feature = "listen-host-names")]
             Err(_) => wz_runtime_coop::locator_text::read_listen_host(endpoint)
                 .map(|_| Self::Host(String::from(endpoint))),
-            _ => None,
+            #[cfg(not(feature = "listen-host-names"))]
+            Err(_) => None,
         }
     }
 
@@ -686,6 +687,25 @@ mod tests {
             "another text in the row"
         );
         assert!(!own.is_of(DialPeer::NONE));
+    }
+
+    /// An endpoint that names an address is listened on at that address in every build, whichever
+    /// kinds of link the build's locators carry; a text that names no link is no listener's, and
+    /// one that names a host is a listener's only where the build listens on names. Turned red by
+    /// an IP endpoint read as no listener's (`ListenedAt::of`).
+    #[test]
+    fn an_endpoint_that_names_an_address_is_listened_on_at_it() {
+        const AT: &str = "tls/127.0.0.1:7447";
+        let bound = SocketAddr::from(([127, 0, 0, 1], 7447));
+        let other = SocketAddr::from(([127, 0, 0, 1], 7448));
+        let at = ListenedAt::of(AT).expect("an address to listen on");
+        assert!(at.names(bound, AT) && !at.names(other, AT));
+        assert!(ListenedAt::of("localhost").is_none(), "no endpoint");
+        assert_eq!(
+            ListenedAt::of("tls/localhost:0").is_some(),
+            cfg!(feature = "listen-host-names"),
+            "a host's name"
+        );
     }
 
     /// The listener of an endpoint that names its host is found by the endpoint's text, at whatever
