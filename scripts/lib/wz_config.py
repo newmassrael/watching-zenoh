@@ -13373,6 +13373,30 @@ def cmd_selftest() -> int:
     expect("a `since` past the catalogue is refused",
            policy_refused('since = 3\nhelp = \'\'\'\nFlush early.', 'since = 9\nhelp = \'\'\'\nFlush early.',
                           "`since`"))
+    def with_basis(kind: str, row_id: str, said: object) -> dict:
+        raw = read_decl_toml(with_policy)
+        next(r for r in raw[kind] if r["id"] == row_id)["basis"] = said
+        return raw
+
+    expect("a policy's basis of each of its values validates, read from its subtable",
+           validate_decl(read_decl_toml(
+               with_policy.replace("since = 3\nhelp = '''\nFlush early.\n'''\n",
+                                   "since = 3\nhelp = '''\nFlush early.\n'''\n"
+                                   '\n[policy.basis]\non = "use: flush at once."\n'))) == []
+           and validate_decl(with_basis("policy", "wire-mode", {"os-default": "use: x."})) == [])
+    expect("a policy's basis that names no value of it is refused",
+           any("`basis` names 'loud'" in p
+               for p in validate_decl(with_basis("policy", "wire-mode", {"loud": "use: x."}))))
+    expect("a policy's basis that is not a table of its values is refused",
+           any("`basis` is a table" in p
+               for p in validate_decl(with_basis("policy", "wire-mode", "use: x.")))
+           and any("the basis of 'off' is a sentence" in p
+                   for p in validate_decl(with_basis("policy", "wire-mode", {"off": " "}))))
+    cap_id = read_decl_toml(with_policy)["capability"][0]["id"]
+    expect("a row's basis is a sentence",
+           validate_decl(with_basis("capability", cap_id, "use: x.")) == []
+           and any(f"capability `{cap_id}`: `basis` is a sentence" in p
+                   for p in validate_decl(with_basis("capability", cap_id, ["use: x."]))))
     expect("a choice listing a value twice is refused",
            policy_refused('["os-default", "on", "off"]', '["os-default", "on", "on"]', "listed twice"))
     expect("a policy declared twice is refused",
