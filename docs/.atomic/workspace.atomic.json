@@ -12694,6 +12694,21 @@
       "carry_forward_bullets": [
         "Peer codec +4,074 B is carried by codec-C6 and codec-C8 (now naming pico-peer-coop); step S2-R1 not started."
       ]
+    },
+    "Round 5972": {
+      "decision_summary": "The size ledger counts the coop engine's driver and transport modules in those areas, as zenoh-pico counts its read and lease tasks under transport, so the sessions area holds only the session layer's facts. The area rows are restated on the moved boundary from one reading, each case's area sum unchanged.",
+      "changes_bullets": [
+        "deploy/size_ledger.json: rules.wz.owners (27 wz_capi_coop modules to driver/transport), transition rebased, sessions/transport/driver rows restated per case; docs/design/l3-sessions-1215.md map and step acceptance."
+      ],
+      "verification_bullets": [
+        "size_ledger_gate --check and --explain on bx at 0a76673413: the four size-ledger-rebase lines restated as rows; per case the area sums before and after the move are equal (client 182,550, on-use 189,227, peer 231,252, api 489,206). New sessions baseline: client 49,582, on-use 59,365, peer 61,451, api 155,986."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "L3-1 (one declare/undeclare body in the session tables) follows on this ruler; job ceilings over on main (api codec +1,539 and four doors jobs) are main's, not this move's."
+      ]
     }
   },
   "inventory_entries": {
