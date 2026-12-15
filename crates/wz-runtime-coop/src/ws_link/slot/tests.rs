@@ -288,6 +288,32 @@ fn a_ws_dial_is_held_to_the_time_its_dialler_gives() {
 static REFUSED_RX: ByteCells<512, 1> = ByteCells::new();
 static REFUSED_TX: ByteCells<64, 1> = ByteCells::new();
 
+static LONG_RX: ByteCells<512, 1> = ByteCells::new();
+static LONG_TX: ByteCells<64, 1> = ByteCells::new();
+
+/// An answer longer than the receive buffer ends the link by this end's refusal
+/// (`LostCause::Unreadable`), which its session may tell the server, and not as the server's end;
+/// its buffers go back with it. Turned red by `StreamFlow::open` ending such a link as
+/// `LostCause::PeerClosed`.
+#[test]
+fn an_answer_longer_than_the_buffer_ends_the_link_as_this_ends_refusal() {
+    let clock = Clock::default();
+    let net = Net::new(&clock);
+    net.send(b"HTTP/1.1 101 Switching Protocols\r\nX-Pad: ");
+    net.send(&[b'a'; 600]);
+    let mut stack =
+        IpStack::<NoDatagram, Dial>::new(NODE, &LONG_RX, &LONG_TX, Dial(Rc::clone(&net)))
+            .with_ws(Source(Rc::clone(&clock)));
+    let link: Link = stack
+        .bind(Locator::ws(ROUTER))
+        .expect("the connection was taken");
+    assert_eq!(received(&link), None);
+    assert_eq!(link.lost(), Some(LostCause::Unreadable));
+    drop(link);
+    assert_eq!(LONG_RX.in_use(), 0);
+    assert_eq!(LONG_TX.in_use(), 0);
+}
+
 /// A server that answers with anything but the upgrade ends the link at its first read: nothing
 /// is handed over, nothing it was handed is written, and its buffers go back with it. Turned red by
 /// a link that takes any answer as an upgrade.
