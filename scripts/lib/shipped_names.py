@@ -7,6 +7,7 @@ path of its build and no internal name (docs/design/capi-library-shipping.md sec
 
     shipped_names.py --check PATH... [--own NAME]... [--internal NAME]... [--names-file FILE]
     shipped_names.py --uninhabited PATH...
+    shipped_names.py --release-image PATH...
     shipped_names.py --imports PATH...
     shipped_names.py --selftest
 
@@ -75,6 +76,14 @@ checked file by file.
   type by its crate's path, and no type that has no value may reach such code in any image (owner,
   2026-12-02). A debug image, which keeps its paths and symbols, is held to this rule alone
   (`--uninhabited`).
+* In the release image of a library without `std` (`release_image_findings`, `--release-image`),
+  besides the rules above: what tells a reader the toolchain it was built with and how it is made
+  (owner, 2026-12-15), which the rules above leave to the toolchain as its public names: the
+  toolchain's virtual root (`/rustc/<commit>`), a source path of the toolchain's library under any
+  root, and the start of a panic's report (`panicked at`). Each is the place of a panic or its
+  report, which such a library's panic handler does not read in a release build, so none is linked.
+  A build that asks for the report (`panic-report-formatted`) keeps them by design and is not held
+  to this rule.
 
 Exit 0 when nothing is found, 1 on a finding, 2 on a refusal.
 """
@@ -195,6 +204,17 @@ def pinned_toolchain_library() -> re.Pattern[str]:
 #: its code declares one made (`MaybeUninit::assume_init` of such a type), the type named after it.
 UNINHABITED = re.compile(r"attempted to instantiate uninhabited type")
 UNINHABITED_KIND = "the compiler's message for a value of a type that has none"
+#: (rule, pattern) of what the release image of a library without `std` holds none of
+#: (`release_image_findings`): the toolchain's virtual root, under which its prebuilt library names
+#: its sources; a source path of the toolchain's library under any root, the ship rule's neutral
+#: name included, since the path itself names the language; and the start of the line a panic
+#: handler writes, its own and `core`'s.
+RELEASE_IMAGE_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("the toolchain's virtual root", re.compile(r"/rustc/[0-9a-f]{7,40}(?![0-9a-f])")),
+    ("a source path of the toolchain's library",
+     re.compile(r"(?<![A-Za-z0-9_])library[\\/](?:core|alloc|std|compiler_builtins)[\\/]src[\\/]")),
+    ("the start of a panic's report", re.compile(r"panicked at")),
+)
 #: The names of the engine's machines, `wz-<word>` standing alone (not inside a longer word), and a
 #: vendor keyword in the core's name (`x-<core>-<word>`), whose public namespace is the extension's.
 INTERNAL_PATTERNS: tuple[str, ...] = (
@@ -395,6 +415,21 @@ def uninhabited_findings(data: bytes, what: str) -> list[str]:
     out = [f"{what}: {UNINHABITED_KIND}: {message!r}" for message in found[:SHOWN]]
     if len(found) > SHOWN:
         out.append(f"{what}: {UNINHABITED_KIND}: {len(found) - SHOWN} more")
+    return out
+
+
+def release_image_findings(data: bytes, what: str) -> list[str]:
+    """What the bytes of the release image named `what` hold of `RELEASE_IMAGE_RULES`, each run
+    once a rule and past `SHOWN` a rule counted."""
+    counted: dict[str, int] = {}
+    out: list[str] = []
+    for run in runs(data):
+        for kind, pattern in RELEASE_IMAGE_RULES:
+            if pattern.search(run):
+                counted[kind] = counted.get(kind, 0) + 1
+                if counted[kind] <= SHOWN:
+                    out.append(f"{what}: {kind}: {run!r}")
+    out += [f"{what}: {kind}: {count - SHOWN} more" for kind, count in counted.items() if count > SHOWN]
     return out
 
 
@@ -1112,6 +1147,23 @@ def selftest() -> int:
     expect("past the shown messages, the rest are counted",
            uninhabited_findings(b"\x00".join([message] * (SHOWN + 2)), "d")[-1]
            == f"d: {UNINHABITED_KIND}: 2 more")
+    commit = "0123456789abcdef0123456789abcdef01234567"
+    release_image = (b"\x00/rustc/" + commit.encode() + b"/library/core\\src\\slice\\iter.rs\x00"
+                     + b"_/library/alloc/src/raw_vec/mod.rs\x00panicked at :...\x00")
+    expect("a release image's toolchain root, its library's source paths under any root and a panic's "
+           "report are findings there, each by its rule",
+           [f.split(": ")[1] for f in release_image_findings(release_image, "r")]
+           == ["the toolchain's virtual root", "a source path of the toolchain's library",
+               "a source path of the toolchain's library", "the start of a panic's report"])
+    expect("a release image is read as UTF-16LE too",
+           [f.split(": ")[1] for f in release_image_findings("x panicked at y".encode("utf-16-le"), "r")]
+           == ["the start of a panic's report"])
+    expect("a word that only spells one of them, a library's own word and a short hex run are no finding",
+           release_image_findings(b"\x00the task panicked\x00library/corex/src/\x00/rustc/abc\x00"
+                                  b"mylibrary/core/src/\x00", "r") == [])
+    expect("past the shown runs of a rule, the rest are counted",
+           release_image_findings(b"\x00".join([b"panicked at x%d" % i for i in range(SHOWN + 3)]), "r")[-1]
+           == "r: the start of a panic's report: 3 more")
     with tempfile.TemporaryDirectory() as tmp:
         top = pathlib.Path(tmp)
         (top / "lib").mkdir()
@@ -1333,6 +1385,7 @@ def main(argv: list[str]) -> int:
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", nargs="+", metavar="PATH")
     mode.add_argument("--uninhabited", nargs="+", metavar="PATH")
+    mode.add_argument("--release-image", nargs="+", metavar="PATH")
     mode.add_argument("--imports", nargs="+", metavar="PATH")
     mode.add_argument("--selftest", action="store_true")
     ap.add_argument("--own", action="append", default=[], metavar="NAME")
@@ -1349,6 +1402,17 @@ def main(argv: list[str]) -> int:
                 print(f"shipped-names: {path} does not exist", file=sys.stderr)
                 return 2
             for finding in uninhabited_path_findings(path):
+                print(f"  shipped-names FAIL: {finding}", file=sys.stderr)
+                rc = 1
+        return rc
+    if args.release_image:
+        rc = 0
+        for name in args.release_image:
+            path = pathlib.Path(name)
+            if not path.is_file():
+                print(f"shipped-names: {path} is not a file", file=sys.stderr)
+                return 2
+            for finding in release_image_findings(path.read_bytes(), str(path)):
                 print(f"  shipped-names FAIL: {finding}", file=sys.stderr)
                 rc = 1
         return rc
