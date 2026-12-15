@@ -11864,6 +11864,136 @@ fn an_undeclared_write_filter_hands_back_the_id_it_spent() {
     assert_eq!(gone.spent, None, "quiet");
 }
 
+/// The one undeclaration of every table (`SessionTables::undeclare`): a key's row is given back
+/// one hold, the last answering the declaration gone; a write filter a listener stands on answers
+/// that listener and stays; once the listener went, the filter goes with its Interest's end; and a
+/// row that went is no row.
+///
+/// # Control
+///
+/// The key standing after its first hold went is the CONTROL. An undeclaration that let go of
+/// every hold at once reds `one hold stays`; one that took a filter with a listener on it reds
+/// `the listener goes first`; one that dropped the filter's Interest reds `its Interest ends`.
+#[test]
+fn one_undeclaration_takes_a_row_of_every_table() {
+    let mut tables = of_build::<Calls>();
+    let key = tables.declare_keyexpr("demo/k").unwrap();
+    assert_eq!(tables.declare_keyexpr("demo/k").unwrap().handle, key.handle);
+    let row = DeclaredRow::of(key.handle);
+    let Some(Undone::Gone(first)) = tables.undeclare(row, true) else {
+        panic!("a key's row is given back a hold");
+    };
+    assert_eq!(first.keys, [None, None], "one hold stays");
+    assert!(tables.keyexpr(key.handle).is_some(), "CONTROL: it stands");
+    let Some(Undone::Gone(last)) = tables.undeclare(row, true) else {
+        panic!("a key's row is given back a hold");
+    };
+    assert_eq!(
+        last.keys[0].map(|gone| gone.id),
+        Some(key.id),
+        "the last hold"
+    );
+    assert!(tables.keyexpr(key.handle).is_none());
+
+    let filter = tables
+        .declare_write_filter(Plane::Subscribers, "w", false)
+        .unwrap();
+    let asked = filter.interest.expect("a new Interest").id;
+    let listener = tables.declare_matching_listener(filter.handle, 7).unwrap();
+    let row = DeclaredRow::of(filter.handle);
+    assert!(
+        matches!(tables.undeclare(row, true), Some(Undone::Watched(first)) if first == listener),
+        "the listener goes first"
+    );
+    assert!(tables.write_filters().get(filter.handle).is_some());
+    let Some(Undone::Gone(gone)) = tables.undeclare(DeclaredRow::of(listener), true) else {
+        panic!("the listener goes");
+    };
+    assert!(matches!(gone.taken, Some(TakenRow::Matching(7))));
+    assert_eq!(gone.interest, None, "an entity's filter stays");
+    let Some(Undone::Gone(gone)) = tables.undeclare(row, true) else {
+        panic!("the filter goes");
+    };
+    assert_eq!(
+        gone.interest.map(|ended| (ended.filter, ended.interest)),
+        Some((filter.handle, Some(asked))),
+        "its Interest ends"
+    );
+    assert!(gone.taken.is_none() && !gone.tells);
+    assert!(tables.write_filters().get(filter.handle).is_none());
+    assert!(
+        tables.undeclare(row, true).is_none(),
+        "a row that went is no row"
+    );
+}
+
+/// An entity's retraction is told where its undeclaration asks it and the entity took more than
+/// the session's own traffic: one that heard its own session alone, and a declaration taken back
+/// whole, are told to no destination.
+///
+/// # Control
+///
+/// The subscriber of any origin told is the CONTROL. An undeclaration that read no origin reds
+/// `own traffic alone`; one that told a declaration taken back reds `taken back`.
+#[test]
+fn an_undeclaration_tells_a_retraction_only_of_what_was_told() {
+    let mut tables = of_build::<Calls>();
+    let any = subscribe(&mut tables, "demo/any", Locality::Any, 1);
+    let own = subscribe(&mut tables, "demo/own", Locality::SessionLocal, 2);
+    let back = subscribe(&mut tables, "demo/back", Locality::Any, 3);
+    let tells = |tables: &mut Tables, row, tell| match tables.undeclare(row, tell) {
+        Some(Undone::Gone(gone)) => gone.tells,
+        _ => panic!("the row goes"),
+    };
+    assert!(
+        tells(&mut tables, DeclaredRow::of(any.handle), true),
+        "CONTROL: told"
+    );
+    assert!(
+        !tells(&mut tables, DeclaredRow::of(own.handle), true),
+        "own traffic alone"
+    );
+    assert!(
+        !tells(&mut tables, DeclaredRow::of(back.handle), false),
+        "taken back"
+    );
+}
+
+/// A matching listener declared on a key takes the filter it owns with it, whose Interest ends
+/// in the same answer; that filter asked no group of its own.
+///
+/// # Control
+///
+/// The listener's callback handed back is the CONTROL. An undeclaration that left the owned filter
+/// standing reds `its filter went`; one that answered no Interest reds `ends with it`.
+#[cfg(feature = "key-matching-listener")]
+#[test]
+fn a_key_listeners_undeclaration_ends_the_filter_it_owns() {
+    let mut tables = of_build::<Calls>();
+    let listener = tables
+        .declare_matching_listener_on(Plane::Subscribers, "m", true, 6)
+        .unwrap();
+    let asked = listener.interest.expect("it spent an id for its links").id;
+    let own = tables
+        .matching_listeners()
+        .get(listener.handle)
+        .unwrap()
+        .filter();
+    let Some(Undone::Gone(gone)) = tables.undeclare(DeclaredRow::of(listener.handle), true) else {
+        panic!("the listener goes");
+    };
+    assert!(
+        matches!(gone.taken, Some(TakenRow::Matching(6))),
+        "CONTROL: its callback"
+    );
+    let ended = gone.interest.expect("its filter's Interest ends with it");
+    assert_eq!(
+        (ended.filter, ended.interest, ended.asked_groups),
+        (own, Some(asked), None)
+    );
+    assert!(tables.write_filters().get(own).is_none(), "its filter went");
+}
+
 /// A row of any kind undeclared while a call of it runs keeps its slot, and `holds_row` says so
 /// until the last call ended and the row was let go: the one wait every kind's undeclaration
 /// reads.

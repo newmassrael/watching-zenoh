@@ -3457,6 +3457,69 @@ pub struct Undeclared<T, R = ()> {
 /// names its key or its id alone; `None` only where the place its slot names held no row.
 pub type RetractedUndeclared<T, K> = Undeclared<T, Option<Retracting<K>>>;
 
+/// A row of the session's declarations gone ([`SessionTables::undeclare`]), answered by value:
+/// what the caller lets go of after the lock, and what is told of the going to the destinations
+/// whose telling the told sets keep no mark of (the groups, and every face of a build that tells
+/// each change as it is made). The retraction owed to each face the told sets mark is written as
+/// the caller settles it ([`SessionTables::settle`]), after it told the others.
+pub struct RowGone<T, K> {
+    /// What the caller drops where it holds no lock: an entity's callback, or its row; `None` for
+    /// a write filter, and while a call of the row runs, whose last unpin hands the row back.
+    pub taken: Option<T>,
+    /// The id the entity's retraction names; `0` for a write filter, which is no entity.
+    pub id: EntityId,
+    /// The links the entity was told to, which its retraction is told to.
+    pub links: RowLinks,
+    /// The facts the entity's retraction is told by, read off its row as it went.
+    pub facts: Option<Retracting<K>>,
+    /// Whether the entity's retraction is told: not for a declaration taken back whole, which no
+    /// destination was told, nor for one that took the session's own traffic alone.
+    pub tells: bool,
+    /// The Interest of the write filter that went with the row, the row's own or the one a
+    /// matching listener declared on a key owned.
+    pub interest: Option<InterestEnded>,
+    /// The key expression declarations the row held last, in the order their retractions go.
+    pub keys: [Option<KeyexprGone>; 2],
+}
+
+/// The Interest of a write filter that went ([`RowGone::interest`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InterestEnded {
+    /// The filter's row, which is gone.
+    pub filter: WriteFilterHandle,
+    /// The id of the Interest it held last, whose Final goes to the links.
+    pub interest: Option<EntityId>,
+    /// The id the groups were asked by: what an entity's filter spent; none for a filter a
+    /// matching listener owns or an aggregate's, which asked no group of its own.
+    pub asked_groups: Option<EntityId>,
+    /// The links its Interest was told through.
+    pub links: RowLinks,
+}
+
+impl<T, K> RowGone<T, K> {
+    /// The going of a key expression declaration alone: `gone` when its last hold went.
+    pub fn of_key(gone: Option<KeyexprGone>) -> Self {
+        Self {
+            taken: None,
+            id: 0,
+            links: RowLinks::ANY,
+            facts: None,
+            tells: false,
+            interest: None,
+            keys: [gone, None],
+        }
+    }
+}
+
+/// What [`SessionTables::undeclare`] made of a row that stood.
+pub enum Undone<T, K> {
+    /// The row went.
+    Gone(RowGone<T, K>),
+    /// The row is a write filter a matching listener is declared on, which goes first, as an
+    /// entity's undeclaration: nothing was undeclared.
+    Watched(MatchingListenerHandle),
+}
+
 /// What the caller drops, where it holds no lock, of a row of any table of entities undeclared
 /// through [`SessionTables::undeclare_row`]: the callback of a kind that has one; a token has
 /// none. The kind is the variant, so one undeclaration serves every kind.
@@ -6342,15 +6405,106 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.undeclare_listener(handle, |callback| Some(TakenRow::of_listener(callback)))
     }
 
-    /// Undeclare the entity `row` names, as [`Self::undeclare_row`] does, where its row is of the
-    /// kind its table's name says: `None`, nothing undeclared, for a row of another kind, whose
-    /// retraction would be told as the wrong kind's.
-    pub fn undeclare_entity(
+    /// Undeclare the row `row` names, of any table of the session's declarations: the one body of
+    /// a row's going, an undeclaration's and a declaration's taken back whole (`tell` false)
+    /// alike. A key expression declaration's row is given back one hold. An entity's row goes as its kind's undeclaration takes it, a matching listener
+    /// declared on a key taking the filter it owns with it; a write filter's row goes once no
+    /// matching listener is declared on it, and its hold of the declaration its key is named by is
+    /// let go of. Each key expression declaration let go of last owes its retraction to the faces
+    /// it was told to, and so does each Interest that ended; the entity's is owed as the caller
+    /// settles what is answered ([`Self::settle`]). `None` for a row that stands in no slot, and
+    /// for a row of another kind than its table's name says, whose retraction would be told as
+    /// the wrong kind's.
+    // Out of line: the engine's one undeclaration and its take-back of a declaration share it.
+    #[inline(never)]
+    pub fn undeclare(
         &mut self,
         row: DeclaredRow,
-    ) -> Option<RetractedUndeclared<TakenRow<F>, P::Key>> {
+        tell: bool,
+    ) -> Option<Undone<TakenRow<F>, P::Key>> {
+        // A key expression declaration's row is given back one hold, as its holder's going does.
+        if row.table == DeclaredTable::Keyexprs {
+            let gone = self.let_go_of_keyexpr(KeyexprHandle::from_bits(row.row)?);
+            return Some(Undone::Gone(RowGone::of_key(gone)));
+        }
+        if row.table == DeclaredTable::Interests {
+            let filter = WriteFilterHandle::from_bits(row.row)?;
+            if let Some(listener) = self.listener_on(filter) {
+                return Some(Undone::Watched(listener));
+            }
+            let (interest, held) = self.end_filter(filter)?;
+            let held = held.and_then(|held| self.let_go_of_keyexpr(held));
+            let mut gone = RowGone::of_key(held);
+            gone.interest = Some(interest);
+            return Some(Undone::Gone(gone));
+        }
+        #[cfg(feature = "key-matching-listener")]
+        let owned = row
+            .handle()
+            .and_then(|handle| self.kept_matching_listener(handle))
+            .filter(|listener| listener.owns_filter())
+            .map(|listener| listener.filter);
         self.entity_row(row)?;
-        self.undeclare_row(row)
+        let undeclared = self.undeclare_row(row)?;
+        // One that took the session's own traffic alone was told to no peer.
+        let own = undeclared
+            .retraction
+            .as_ref()
+            .is_some_and(|facts| !facts.origin().allows_remote());
+        #[cfg_attr(not(feature = "key-matching-listener"), allow(unused_mut))]
+        let mut gone = RowGone {
+            taken: undeclared.taken,
+            id: undeclared.id,
+            links: undeclared.links,
+            facts: undeclared.retraction,
+            tells: tell && !own,
+            interest: None,
+            keys: [undeclared.keyexpr, undeclared.named],
+        };
+        // The filter it owns counts no other listener, and holds no declaration of its key.
+        #[cfg(feature = "key-matching-listener")]
+        if let Some(filter) = owned {
+            gone.interest = self.end_filter(filter).map(|(ended, _)| ended);
+        }
+        Some(Undone::Gone(gone))
+    }
+
+    /// Settle what [`Self::undeclare`] answered of the row `row` named, once the caller told the
+    /// destinations the told sets keep no mark of: the entity's retraction owed to the faces it
+    /// was told to, named by the facts its row handed as it went, and what the caller lets go of
+    /// after the lock handed back. The facts hold one of the session's keys, let go of here,
+    /// under the lock the tables are held by.
+    pub fn settle(
+        &mut self,
+        row: DeclaredRow,
+        gone: RowGone<TakenRow<F>, P::Key>,
+    ) -> Option<TakenRow<F>> {
+        // A write filter's retraction, its Interest's Final, was owed as its row went.
+        if Self::TOLD_KEPT && row.table != DeclaredTable::Interests {
+            self.name_retraction(row, gone.facts);
+        }
+        gone.taken
+    }
+
+    /// End the write filter `filter`, of which no matching listener is left: its row discarded
+    /// where it lies, the retraction of its Interest owed, and its hold of the declaration its key
+    /// is named by handed to the caller.
+    fn end_filter(
+        &mut self,
+        filter: WriteFilterHandle,
+    ) -> Option<(InterestEnded, Option<KeyexprHandle>)> {
+        let (links, asked_groups) = {
+            let row = self.kept_write_filter(filter)?;
+            (row.links(), row.group_ask_id())
+        };
+        let unwatched = self.discard_write_filter(filter)?;
+        let ended = InterestEnded {
+            filter,
+            interest: unwatched.interest_final,
+            asked_groups,
+            links,
+        };
+        Some((ended, unwatched.held))
     }
 
     /// What a peer is told of the entity `row` names, read off its row: a subscriber's, a

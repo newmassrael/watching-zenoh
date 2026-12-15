@@ -97,6 +97,48 @@ fn a_subscribers_callback_is_dropped_once_on_undeclare() {
     });
 }
 
+/// The port's undeclaration of an entity lets a row of no entity be: a write filter's row, named by
+/// its word, is answered unknown and stands, as the one undeclaration of every table would
+/// otherwise take it. Turned red by `Session::undeclare_entity_as` handing a row of a table that
+/// keeps no entity to `undeclare_row_as`.
+#[test]
+fn an_entitys_undeclaration_lets_a_write_filters_row_be() {
+    use core::num::NonZeroU32;
+    use wz_session_core::session_tables::{kind, DeclaredRow};
+    use wz_session_core::slot_map::Handle;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let filter = engine
+            .declare_write_filter(
+                wz_capi_port::FilterPlane::Subscribers,
+                "demo/be/filter",
+                &WireKey::literal(),
+                None,
+                Locality::Any,
+                None,
+            )
+            .expect("a row is free")
+            .id;
+        let handle =
+            Handle::<kind::WriteFilter>::from_bits(NonZeroU32::new(filter).expect("a row"))
+                .expect("a filter's handle");
+        let word = wz_capi_port::EntityRow::from_bits(DeclaredRow::of(handle).to_bits());
+        assert_eq!(
+            engine.undeclare_entity(word),
+            wz_capi_port::Retraction::Unknown
+        );
+        assert!(engine.filter_facts(filter).is_some(), "the filter stands");
+        engine.undeclare_write_filter(filter);
+        assert!(
+            engine.filter_facts(filter).is_none(),
+            "CONTROL: its own undeclaration takes it"
+        );
+    });
+}
+
 /// The close lets go of every callback the session held, once; an undeclaration after it lets go
 /// of nothing more.
 #[test]
