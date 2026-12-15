@@ -1169,12 +1169,14 @@ pub unsafe extern "C" fn zc_config_from_file_substr(
     })
 }
 
-/// The DEFAULT configuration read from the environment (zenoh-c
-/// `zc_config_from_env`).
+/// The configuration the environment names (zenoh-c `zc_config_from_env`).
 ///
-/// Upstream reads `ZENOH_CONFIG`, and falls back to the default configuration
-/// when it is unset. Both halves are reproduced: an unset variable is not an
-/// error, and a path that does not read IS.
+/// Upstream reads the file `ZENOH_CONFIG` names and answers `Z_EIO` for every
+/// error of that read (zenoh-c `src/config.rs` @ `match Config::from_env() {`):
+/// a variable that is unset or not text
+/// (`zenoh/src/api/config.rs` @ `let path = env::var(Self::DEFAULT_CONFIG_PATH_ENV)?;`),
+/// and a path, the empty one among them, whose file reads no document. Each
+/// leaves the config a gravestone.
 ///
 /// # Safety
 /// `this_` must be valid and writable.
@@ -1184,27 +1186,25 @@ pub unsafe extern "C" fn zc_config_from_env(this_: *mut z_owned_config_t) -> ZRe
         if this_.is_null() {
             return Z_ENULL;
         }
+        // SAFETY: the caller's contract.
+        unsafe { *this_ = z_owned_config_t::null_value() };
         // The host's own copy of the environment, read in place: a value that is not text is
-        // unset, as upstream's `std::env::var` reads it.
-        // The path is copied out so the file is read with the environment let go.
+        // unset, as upstream's `std::env::var` reads it. The path is copied out so the file is
+        // read with the environment let go.
         let path = wz_host_sync::env_var(c"ZENOH_CONFIG", |value| {
             value
                 .and_then(|value| core::str::from_utf8(value).ok())
-                .filter(|value| !value.is_empty())
-                .map(|value| heap_text_copy(value).ok_or(()))
+                .map(heap_text_copy)
         });
-        match path {
-            Some(Ok(path)) => {
-                // SAFETY: `this_` is valid, as checked above and by the caller's contract.
-                unsafe { install_file(this_, &path) }
-            }
-            Some(Err(())) => {
-                // SAFETY: the caller's contract.
-                unsafe { *this_ = z_owned_config_t::null_value() };
-                Z_EINVAL
-            }
-            // SAFETY: the caller's contract.
-            None => unsafe { z_config_default(this_) },
+        let Some(Some(path)) = path else {
+            // Unset, not text, or no room for the path's copy: no file to read.
+            return Z_EIO;
+        };
+        // SAFETY: `this_` is valid, as checked above and by the caller's contract.
+        match unsafe { install_file(this_, &path) } {
+            Z_OK => Z_OK,
+            // Whatever kept the file from reading as a config, the config stays a gravestone.
+            _ => Z_EIO,
         }
     })
 }
