@@ -771,7 +771,7 @@ mod tests {
     #[test]
     fn a_matching_scout_is_answered_with_this_nodes_hello() {
         let id = peer_identity();
-        // ROUTER|PEER, the mask zenoh's peer mode scouts with.
+        // ROUTER|PEER, the mask of a peer whose autoconnect names routers and peers.
         let reply = answered(answer_scout(&id, &scout_wire(0b011, None)));
         match parse_scouting(&reply).expect("our own Hello must decode") {
             ScoutingFrame::Hello { body, .. } => {
