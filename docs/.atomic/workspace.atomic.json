@@ -12544,6 +12544,21 @@
       "carry_forward_bullets": [
         "None for this item."
       ]
+    },
+    "Round 5962": {
+      "decision_summary": "The kit's no-heap client builds again: declaration_sync's pure reads (finals_in_event, the watch's expiry) compile without the heap, only its heap-held table under alloc, as the no-heap engine reads a peer's final through them. Layer G checks wz-session-core in the kit image's own no-heap form, its features held to what the image's cargo tree resolves, so such a build break is seen at the change.",
+      "changes_bullets": [
+        "wz-session-core lib.rs, declaration_sync.rs, caps.rs; scripts/lib/lane_forms.toml kit-image-session-core; scripts/run-ci.sh Layer G G.19."
+      ],
+      "verification_bullets": [
+        "Red first: the image-form check fails E0433 at 0dfa7ba54a and passes at the tip; kit-lane build zephyr-client-fixed links (text 141128, data 1524, bss 97955); declaration_sync tests heap 13, no-heap 3; clippy four forms; bash -n, lane_digest selftest, form_coverage (no new finding), row_table, wz_config gates rc 0. Size against 3dec70f6ae: 0 on all four images."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The kit image's stack bound (3200 over 2712, 7 indirect calls without a contract) and text gate refuse it; repaid as the next item."
+      ]
     }
   },
   "inventory_entries": {
