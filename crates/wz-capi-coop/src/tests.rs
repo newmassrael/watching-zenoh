@@ -2312,8 +2312,7 @@ fn client_config() -> CoopConfig {
         timeouts: SessionTimeouts::spec_defaults(),
         open_timeout_ms: 5_000,
         redial_ms: None,
-        reconnect: crate::Reconnect::IMMEDIATE_BACKOFF,
-        group_reopen_ms: None,
+        reconnect: crate::Reconnect::AT_ONCE,
         dial_from: crate::DialFrom::Listed,
         idle_wait_ms: 100,
         listen: Vec::new(),
@@ -2327,7 +2326,7 @@ fn client_config() -> CoopConfig {
         groups: Vec::new(),
         clock_moves: None,
         node_clock: None,
-        limits: wz_session_core::limits::SessionLimits::defaults(),
+        limits: rejoined_after(u32::MAX as usize),
         process_rows: wz_session_core::process_limits::ProcessRows::BUILD,
         initial_final: crate::InitialFinal::NO_LINK,
         reply_keys: Default::default(),
@@ -2351,6 +2350,17 @@ fn client_config() -> CoopConfig {
         sample_judge: None,
         stats: None,
     }
+}
+
+/// The build's limits with a group lost once joined joined again `ms` after the loss, and
+/// between the joins after (`MULTICAST_REOPEN_INTERVAL_MS`). A test's sessions are given the
+/// longest wait unless the test states one, so a group a test cuts stays lost for the test.
+pub(crate) fn rejoined_after(ms: usize) -> wz_session_core::limits::SessionLimits {
+    let mut limits = wz_session_core::limits::SessionLimits::defaults();
+    limits
+        .select_multicast_reopen_interval_ms(ms)
+        .expect("a test build's domain holds every interval");
+    limits
 }
 
 fn open(router: &Router) -> EngineHold<Engine> {

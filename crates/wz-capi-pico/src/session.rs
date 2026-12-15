@@ -5401,13 +5401,7 @@ unsafe fn place_session(
                 timeouts: pico_session_timeouts(limits),
                 open_timeout_ms: limits.pico_connect_timeout_ms() as u64,
                 redial_ms: reconnect.map(|(wait, _)| wait),
-                reconnect: reconnect
-                    .map_or(wz_capi_coop::Reconnect::IMMEDIATE_BACKOFF, |(_, pace)| pace),
-                // A group lost once joined is joined again at its own pace, whatever the
-                // reconnect policy, as zenoh-pico reopens a failed multicast transport.
-                group_reopen_ms: core::num::NonZeroU64::new(
-                    limits.multicast_reopen_interval_ms() as u64
-                ),
+                reconnect: reconnect.map_or(wz_capi_coop::Reconnect::AT_ONCE, |(_, pace)| pace),
                 dial_from: core::mem::take(&mut request.dial_from),
                 // A read waits on the link as long as pico's socket receive times out, its
                 // `Z_CONFIG_SOCKET_TIMEOUT` as the open's snapshot holds it.
@@ -7811,21 +7805,19 @@ mod build_numbers {
         let (policy, limits) = (SessionPolicy::defaults(), SessionLimits::defaults());
         let (wait, pace) =
             pico_reconnect(&policy, &limits, WhatAmI::Client).expect("a client dials again");
-        assert_eq!((wait.get(), pace.first_ms), (1000, 0));
-        assert!(
-            pace.after_peer_close,
-            "a Close from the peer is a loss like any other"
-        );
         assert_eq!(
-            pace.attempt_timeout_ms, 0,
-            "each dial is given the open's timeout"
+            (wait.get(), pace),
+            (1000, wz_capi_coop::Reconnect::AT_ONCE),
+            "at once, then every second; a Close a loss like any other; the open's timeout"
         );
+        assert_eq!(limits.reconnect_attempt_timeout_ms(), 0);
         assert_eq!(pico_reconnect(&policy, &limits, WhatAmI::Peer), None);
     }
 
     /// Under after-peer-lease a session waits the lease this ABI states before its first dial
     /// after a loss, a stated lease included. Turned red by `pico_reconnect` waiting another
     /// lease than the one an open advertises.
+    #[cfg(feature = "reconnect-pace")]
     #[test]
     fn after_peer_lease_waits_the_lease_this_abi_states() {
         let mut policy = SessionPolicy::defaults();

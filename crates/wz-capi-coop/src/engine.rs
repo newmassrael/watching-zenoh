@@ -828,12 +828,8 @@ pub struct CoopConfig<E = Vec<String>> {
     pub redial_ms: Option<NonZeroU64>,
     /// How a session that dials its endpoints again after a loss paces those dials: the wait
     /// before the first, whether the rounds' waits grow, whether a peer's Close is final, and
-    /// what each dial is given.
+    /// what each dial is given; in no byte where the build carries only its mode's pace.
     pub reconnect: Reconnect,
-    /// How long a group lost once joined waits to be joined again, and between the joins after,
-    /// in milliseconds, apart from the unicast redial; `None` for a group that is not joined
-    /// again.
-    pub group_reopen_ms: Option<NonZeroU64>,
     /// Where the dial role's walk takes the endpoints it dials ([`DialFrom`]): those `endpoints`
     /// lists, or those of the node a lookup finds.
     pub dial_from: DialFrom,
@@ -1185,7 +1181,6 @@ impl CoopConfig {
             open_timeout_ms,
             redial_ms,
             reconnect,
-            group_reopen_ms,
             dial_from,
             idle_wait_ms,
             listen,
@@ -1235,7 +1230,6 @@ impl CoopConfig {
             open_timeout_ms,
             redial_ms,
             reconnect,
-            group_reopen_ms,
             dial_from,
             idle_wait_ms,
             listen: Counted::of(listen.iter().map(String::as_str)),
@@ -8660,15 +8654,17 @@ fn link_times<E>(config: &CoopConfig<E>) -> LinkTimes {
 }
 
 /// The times the life of a group's row is counted in: a join and its first step by the open's
-/// timeout, a group lost once joined joined again at its own wait (`CoopConfig::group_reopen_ms`),
-/// apart from the unicast redial, and a join refused before any
+/// timeout, a group lost once joined joined again at its own wait, the session's
+/// `multicast-reopen-interval-ms`, apart from the unicast redial, and a join refused before any
 /// was joined tried again at the pace of the open's listen persistence, as a port is
 /// (`OpenPersistence::listen`). A group's stack tells its answer to a join, so a join under way
 /// is looked at at its deadline alone, not at the pace a dial under way is asked at.
 #[cfg(feature = "group")]
 fn group_link_times<E>(config: &CoopConfig<E>) -> LinkTimes {
     LinkTimes {
-        redial_ms: config.group_reopen_ms,
+        redial_ms: NonZeroU64::new(config.limits.multicast_reopen_interval_ms() as u64),
+        // Every join again waits the same interval, whatever the session's own reconnect.
+        reconnect: Reconnect::AT_ONCE,
         dial_look_ms: u64::MAX,
         open_retry: config.persistence.listen,
         pace: config.persistence.listen_pace,

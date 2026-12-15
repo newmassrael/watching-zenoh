@@ -171,29 +171,56 @@ pub struct LinkTimes {
 /// dials: its `reconnect` and `peer-close-is-final` policies and its
 /// `reconnect-attempt-timeout-ms`, as its open resolves them ([`Self::of`]). The wait between
 /// the rounds of dials is [`LinkTimes::redial_ms`].
+///
+/// What only another value than as-mode or a peer's Close taken as final reads is held only in a
+/// build that carries that code (`carries-reconnect-pace`, `carries-peer-close-final`): a build
+/// without it, whose domains hold as-mode and `off` alone, holds none of it, and its link lives
+/// lay out and step as they did before the policies were read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Reconnect {
     /// How long after the loss the first dial goes out, in milliseconds; `0` dials at once.
+    #[cfg(feature = "carries-reconnect-pace")]
     pub first_ms: u64,
     /// Whether the waits between the rounds grow from `redial_ms` by the pace rule, as zenoh's
     /// connect schedule grows them; read in a build with `retry-schedule`, the only one that
     /// holds a schedule to grow by.
+    #[cfg(feature = "carries-reconnect-pace")]
     pub grows: bool,
     /// Whether an endpoint whose peer ended the link with a Close is dialled again.
+    #[cfg(feature = "carries-peer-close-final")]
     pub after_peer_close: bool,
     /// How long each dial after a loss, and its handshake, may take, in milliseconds; `0`
-    /// gives it the open's timeout.
-    pub attempt_timeout_ms: u64,
+    /// gives it the open's timeout. In no byte where the build fixes the limit.
+    pub attempt_timeout: crate::limits::ReconnectAttemptTimeoutMsHeld,
 }
 
+/// Whether a peer's Close may end the dials of its endpoint in this build: `peer-close-is-final`
+/// holds `on` in its domain. Where it does not, an owner tells a life no peer's Close
+/// ([`UnicastLink::closed_by_peer`]) and reads none off its links.
+pub const PEER_CLOSE_MAY_BE_FINAL: bool =
+    <crate::policy::PeerCloseIsFinal as crate::policy_binding::PolicyValue>::DOMAIN
+        .contains_index(crate::policy::PeerCloseIsFinal::On as usize);
+
 impl Reconnect {
+    /// The first dial at once and each round after it at one wait, an endpoint dialled again
+    /// after any end, each dial given the build's attempt timeout: as-mode's client, and the pace
+    /// of every build that carries no other.
+    pub const AT_ONCE: Self = Self {
+        #[cfg(feature = "carries-reconnect-pace")]
+        first_ms: 0,
+        #[cfg(feature = "carries-reconnect-pace")]
+        grows: false,
+        #[cfg(feature = "carries-peer-close-final")]
+        after_peer_close: true,
+        attempt_timeout: crate::limits::ReconnectAttemptTimeoutMsHeld::build_default(),
+    };
+
     /// zenoh's: the first dial at once, the rounds after it grown by the connect schedule, an
     /// endpoint dialled again after any end, each dial given the open's timeout.
+    #[cfg(feature = "carries-reconnect-pace")]
     pub const IMMEDIATE_BACKOFF: Self = Self {
-        first_ms: 0,
         grows: true,
-        after_peer_close: true,
-        attempt_timeout_ms: 0,
+        ..Self::AT_ONCE
     };
 
     /// The wait between the rounds and the pace of the dials of a session under `policy` and
@@ -217,15 +244,18 @@ impl Reconnect {
         let interval =
             NonZeroU64::new(limits.reconnect_interval_ms() as u64).unwrap_or(NonZeroU64::MIN);
         let at_once = Self {
-            first_ms: 0,
-            grows: false,
+            #[cfg(feature = "carries-peer-close-final")]
             after_peer_close: !policy.peer_close_is_final(),
-            attempt_timeout_ms: limits.reconnect_attempt_timeout_ms() as u64,
+            attempt_timeout: limits.reconnect_attempt_timeout_ms_held(),
+            ..Self::AT_ONCE
         };
+        // A build without the pacing past a mode's reads neither: its domain holds as-mode alone.
+        #[cfg(not(feature = "carries-reconnect-pace"))]
+        let _ = (lease_ms, schedule_ms);
         match policy.reconnect() {
             Policy::None => None,
             Policy::AsMode if !client => None,
-            Policy::AsMode | Policy::AtOnceThenInterval => Some((interval, at_once)),
+            #[cfg(feature = "carries-reconnect-pace")]
             Policy::FixedInterval => Some((
                 interval,
                 Self {
@@ -233,6 +263,7 @@ impl Reconnect {
                     ..at_once
                 },
             )),
+            #[cfg(feature = "carries-reconnect-pace")]
             Policy::AfterPeerLease => Some((
                 interval,
                 Self {
@@ -240,6 +271,7 @@ impl Reconnect {
                     ..at_once
                 },
             )),
+            #[cfg(feature = "carries-reconnect-pace")]
             Policy::ImmediateBackoff => Some(match schedule_ms {
                 Some(first) => (
                     first,
@@ -250,6 +282,9 @@ impl Reconnect {
                 ),
                 None => (interval, at_once),
             }),
+            // As-mode's client and at-once-then-interval; where the build carries no other pace,
+            // every value its domain could hold, which is as-mode alone.
+            _ => Some((interval, at_once)),
         }
     }
 }
@@ -829,11 +864,14 @@ struct TimesUs {
     retry: OpenRetry,
     pace: PaceRule,
     /// The wait before the first dial after a loss (`Reconnect::first_ms`).
+    #[cfg(feature = "carries-reconnect-pace")]
     first_us: u64,
-    /// What a dial after a loss and its handshake are given; `0` for `open_us`.
-    attempt_us: u64,
-    #[cfg(feature = "retry-schedule")]
+    /// What a dial after a loss and its handshake are given, in milliseconds as the limit holds
+    /// it; `0` for `open_us`.
+    attempt: crate::limits::ReconnectAttemptTimeoutMsHeld,
+    #[cfg(all(feature = "retry-schedule", feature = "carries-reconnect-pace"))]
     grows: bool,
+    #[cfg(feature = "carries-peer-close-final")]
     after_peer_close: bool,
 }
 
@@ -850,12 +888,25 @@ impl TimesUs {
             accept_us: us(times.accept_timeout_ms),
             retry: times.open_retry,
             pace: times.pace,
+            #[cfg(feature = "carries-reconnect-pace")]
             first_us: us(times.reconnect.first_ms),
-            attempt_us: us(times.reconnect.attempt_timeout_ms),
-            #[cfg(feature = "retry-schedule")]
+            attempt: times.reconnect.attempt_timeout,
+            #[cfg(all(feature = "retry-schedule", feature = "carries-reconnect-pace"))]
             grows: times.reconnect.grows,
+            #[cfg(feature = "carries-peer-close-final")]
             after_peer_close: times.reconnect.after_peer_close,
         }
+    }
+
+    /// Whether the waits between a session's rounds grow ([`Reconnect::grows`]): never where the
+    /// build carries no pace past a mode's, whose as-mode waits the same each round.
+    #[cfg(feature = "retry-schedule")]
+    fn grows(&self) -> bool {
+        #[cfg(feature = "carries-reconnect-pace")]
+        let grows = self.grows;
+        #[cfg(not(feature = "carries-reconnect-pace"))]
+        let grows = false;
+        grows
     }
 }
 
@@ -912,9 +963,10 @@ struct LinkData {
     held_after_departure: bool,
     /// Whether the departure the life waits for is of a link whose first dial waits
     /// (`UnicastLink::lost`), which backs off once it is told for the wait `until_us` holds.
-    #[cfg(feature = "face-departures")]
+    #[cfg(all(feature = "face-departures", feature = "carries-reconnect-pace"))]
     waits_after_departure: bool,
     /// Whether the peer ended the link that is up with a Close ([`UnicastLink::closed_by_peer`]).
+    #[cfg(feature = "carries-peer-close-final")]
     peer_closed: bool,
 }
 
@@ -1003,8 +1055,9 @@ impl LinkData {
     fn deadline_from(&self, now_us: u64) -> u64 {
         // A dial after a loss is given the session's attempt timeout where it states one; an
         // endpoint that states its own keeps it.
-        let session_us = if self.has_been_up && self.times.attempt_us != 0 {
-            self.times.attempt_us
+        let attempt_ms = self.times.attempt.get() as u64;
+        let session_us = if self.has_been_up && attempt_ms != 0 {
+            attempt_ms.saturating_mul(1000)
         } else {
             self.times.open_us
         };
@@ -1019,7 +1072,7 @@ impl LinkData {
     /// round after it to wait that one grown by the rule.
     #[cfg(feature = "retry-schedule")]
     fn redial_wait_us(&mut self, first_us: u64) -> u64 {
-        if !self.times.grows {
+        if !self.times.grows() {
             return first_us;
         }
         let wait_us = self
@@ -1123,8 +1176,9 @@ impl UnicastLink {
                     feature = "session-unicast-accept"
                 ))]
                 held_after_departure: false,
-                #[cfg(feature = "face-departures")]
+                #[cfg(all(feature = "face-departures", feature = "carries-reconnect-pace"))]
                 waits_after_departure: false,
+                #[cfg(feature = "carries-peer-close-final")]
                 peer_closed: false,
             });
             let engine = &mut *addr_of_mut!((*at).engine)
@@ -1203,7 +1257,10 @@ impl UnicastLink {
     /// holds, its endpoint is dialled no more once the end is told ([`Reconnect::after_peer_close`]).
     /// Told by the owner before the end, as it reads both off the link.
     pub fn closed_by_peer(&mut self) {
-        self.data.peer_closed = true;
+        #[cfg(feature = "carries-peer-close-final")]
+        {
+            self.data.peer_closed = true;
+        }
     }
 
     /// Have the walk go over the first `rows` of the session's endpoints from its next step on:
@@ -1437,7 +1494,10 @@ impl UnicastLink {
                 UnicastLinkState::Handshaking => match input {
                     LinkInput::Established => {
                         self.data.has_been_up = true;
-                        self.data.peer_closed = false;
+                        #[cfg(feature = "carries-peer-close-final")]
+                        {
+                            self.data.peer_closed = false;
+                        }
                         // An outage's waits grow from the first again once a link is up.
                         #[cfg(feature = "retry-schedule")]
                         {
@@ -1459,11 +1519,29 @@ impl UnicastLink {
                     _ => None,
                 },
                 UnicastLinkState::Up => match input {
-                    LinkInput::Ended => Some(self.lost(now_us)),
+                    LinkInput::Ended => Some(self.lost(
+                        #[cfg(any(
+                            feature = "group-role",
+                            all(
+                                feature = "carries-reconnect-pace",
+                                not(feature = "face-departures")
+                            )
+                        ))]
+                        now_us,
+                    )),
                     // Only a session that takes faces beside the dial role's has another face
                     // to hold the dial role's node.
                     #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept"))]
-                    LinkInput::HeldElsewhere => Some(self.held_up(now_us)),
+                    LinkInput::HeldElsewhere => Some(self.held_up(
+                        #[cfg(any(
+                            feature = "group-role",
+                            all(
+                                feature = "carries-reconnect-pace",
+                                not(feature = "face-departures")
+                            )
+                        ))]
+                        now_us,
+                    )),
                     _ => None,
                 },
                 UnicastLinkState::Backoff if now_us >= self.data.until_us => {
@@ -1490,6 +1568,7 @@ impl UnicastLink {
                     }
                     // The wait of a session that waits before its first dial after a loss is
                     // counted from the departure, so the next arrival still comes after it.
+                    #[cfg(feature = "carries-reconnect-pace")]
                     LinkInput::DepartureTold
                         if core::mem::take(&mut self.data.waits_after_departure) =>
                     {
@@ -1638,7 +1717,14 @@ impl UnicastLink {
     /// the departure where one is held; the session's end where it dials none again, or none
     /// again after its peer's Close; for a taken face, the face gone; for a group, joined again
     /// past the redial (`Self::dropped`).
-    fn lost(&mut self, now_us: u64) -> UnicastLinkEvent {
+    fn lost(
+        &mut self,
+        #[cfg(any(
+            feature = "group-role",
+            all(feature = "carries-reconnect-pace", not(feature = "face-departures"))
+        ))]
+        now_us: u64,
+    ) -> UnicastLinkEvent {
         if self.data.role.goes_with_link() {
             return UnicastLinkEvent::LinkGone;
         }
@@ -1646,7 +1732,10 @@ impl UnicastLink {
         if self.data.role == LinkRole::Group {
             return self.dropped(now_us);
         }
+        #[cfg(feature = "carries-peer-close-final")]
         let final_close = self.data.peer_closed && !self.data.times.after_peer_close;
+        #[cfg(not(feature = "carries-peer-close-final"))]
+        let final_close = false;
         if final_close || !(self.data.redials() && self.data.endpoints > 0) {
             // The rest of a face that stays: its link let go of, no session ended.
             if self.data.rests_lost {
@@ -1654,13 +1743,12 @@ impl UnicastLink {
             }
             return UnicastLinkEvent::LinkEnded;
         }
-        let first_us = self.data.times.first_us;
-        if first_us != 0 {
+        #[cfg(feature = "carries-reconnect-pace")]
+        if self.data.times.first_us != 0 {
+            let first_us = self.data.times.first_us;
             // Held as a wait until the departure is told, then counted from there.
             #[cfg(feature = "face-departures")]
             {
-                // Counted from the departure's telling, not from the loss.
-                let _ = now_us;
                 self.data.waits_after_departure = true;
                 self.data.until_us = first_us;
             }
@@ -1687,7 +1775,14 @@ impl UnicastLink {
     /// (`session-unicast-accept` off) is never told it: no other face holds a node there, and
     /// the machine has no `link.held`.
     #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept"))]
-    fn held_up(&mut self, now_us: u64) -> UnicastLinkEvent {
+    fn held_up(
+        &mut self,
+        #[cfg(any(
+            feature = "group-role",
+            all(feature = "carries-reconnect-pace", not(feature = "face-departures"))
+        ))]
+        now_us: u64,
+    ) -> UnicastLinkEvent {
         if self.data.role == LinkRole::Dial && self.data.redials() && self.data.endpoints > 0 {
             #[cfg(feature = "face-departures")]
             {
@@ -1695,7 +1790,13 @@ impl UnicastLink {
             }
             return UnicastLinkEvent::LinkHeld;
         }
-        self.lost(now_us)
+        self.lost(
+            #[cfg(any(
+                feature = "group-role",
+                all(feature = "carries-reconnect-pace", not(feature = "face-departures"))
+            ))]
+            now_us,
+        )
     }
 
     /// The event a group lost once joined at `now_us` comes to: a wait of the redial, past which
@@ -1757,6 +1858,11 @@ impl UnicastLink {
             not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))
         ))]
         let held = false;
+        // A link lost under a wait before its first redial departs first too.
+        #[cfg(all(feature = "face-departures", feature = "carries-reconnect-pace"))]
+        let waits = event == UnicastLinkEvent::LinkWaits;
+        #[cfg(all(feature = "face-departures", not(feature = "carries-reconnect-pace")))]
+        let waits = false;
         Effects {
             wake_us: None,
             duties: self.engine.policy().actions().duties.take(),
@@ -1766,10 +1872,7 @@ impl UnicastLink {
             gone: gone && goes,
             rests: gone && !goes,
             #[cfg(feature = "face-departures")]
-            departs: matches!(
-                event,
-                UnicastLinkEvent::LinkLost | UnicastLinkEvent::LinkWaits
-            ) || held,
+            departs: event == UnicastLinkEvent::LinkLost || held || waits,
         }
     }
 }
@@ -2143,7 +2246,7 @@ mod state_look_tests {
         accept_timeout_ms: 2000,
         open_retry: OpenRetry::Once,
         pace: PaceRule::PICO,
-        reconnect: Reconnect::IMMEDIATE_BACKOFF,
+        reconnect: Reconnect::AT_ONCE,
     };
 
     /// Rows that hold no callback, of no optional kind.
@@ -3006,7 +3109,7 @@ mod tests {
         accept_timeout_ms: 2000,
         open_retry: OpenRetry::Once,
         pace: PaceRule::PICO,
-        reconnect: Reconnect::IMMEDIATE_BACKOFF,
+        reconnect: Reconnect::AT_ONCE,
     };
 
     fn made(
@@ -3104,7 +3207,7 @@ mod tests {
             accept_timeout_ms: u64::MAX,
             open_retry: OpenRetry::Endless,
             pace: PaceRule::PICO,
-            reconnect: Reconnect::IMMEDIATE_BACKOFF,
+            reconnect: Reconnect::AT_ONCE,
         };
         let us = TimesUs::of(endless);
         assert_eq!(
@@ -3710,13 +3813,14 @@ mod tests {
     /// `redial_ms` again once a link was up, as zenoh's re-dial of a lost peer builds its period
     /// on each outage. Turned red by a round that does not grow, grows past the ceiling, or keeps
     /// its growth past a link that came up.
-    #[cfg(feature = "retry-schedule")]
+    #[cfg(all(feature = "retry-schedule", feature = "carries-reconnect-pace"))]
     #[test]
     fn a_session_that_dials_again_waits_longer_each_round_until_a_link_is_up() {
         let mut slot = MaybeUninit::uninit();
         let times = LinkTimes {
             redial_ms: NonZeroU64::new(1000),
             pace: PaceRule::of(crate::retry_period::RetryPolicy::ZENOH_DEFAULT),
+            reconnect: Reconnect::IMMEDIATE_BACKOFF,
             ..TIMES
         };
         let link = made(&mut slot, times, 1);
@@ -3746,8 +3850,9 @@ mod tests {
         );
     }
 
-    /// Without a stated schedule a session that dials again waits `redial_ms` each round.
-    #[cfg(not(feature = "retry-schedule"))]
+    /// Without a stated schedule, or a pace that grows it, a session that dials again waits
+    /// `redial_ms` each round.
+    #[cfg(not(all(feature = "retry-schedule", feature = "carries-reconnect-pace")))]
     #[test]
     fn a_session_that_dials_again_waits_the_same_each_round() {
         let mut slot = MaybeUninit::uninit();
@@ -3772,14 +3877,14 @@ mod tests {
     /// after waits `redial_ms`. CONTROL: at a first wait of 0 the same loss dials at once. Turned
     /// red by a wait not armed (`UnicastLink::lost` raising `link.lost`), armed from another
     /// time, or a dial before it is over.
+    #[cfg(feature = "carries-reconnect-pace")]
     #[test]
     fn a_session_that_waits_before_its_first_redial_dials_once_the_wait_is_over() {
         const FIRST_MS: u64 = 300;
         let waiting = LinkTimes {
             reconnect: Reconnect {
                 first_ms: FIRST_MS,
-                grows: false,
-                ..Reconnect::IMMEDIATE_BACKOFF
+                ..Reconnect::AT_ONCE
             },
             ..TIMES
         };
@@ -3830,12 +3935,13 @@ mod tests {
     /// Close as final, where the session ends as one that dials nothing again does; a link that
     /// ended otherwise is dialled again either way. Turned red by `peer-close-is-final` left
     /// unread (`UnicastLink::lost`), or read for an end the peer's Close did not make.
+    #[cfg(feature = "carries-peer-close-final")]
     #[test]
     fn a_peers_close_ends_the_redial_only_where_the_session_takes_it_as_final() {
         let final_close = LinkTimes {
             reconnect: Reconnect {
                 after_peer_close: false,
-                ..Reconnect::IMMEDIATE_BACKOFF
+                ..Reconnect::AT_ONCE
             },
             ..TIMES
         };
@@ -3869,12 +3975,13 @@ mod tests {
 
     /// The mark of a peer's Close is the link's that was up: a link up again after it is dialled
     /// again at its own end. Turned red by a mark kept past `LinkInput::Established`.
+    #[cfg(feature = "carries-peer-close-final")]
     #[test]
     fn a_peers_close_is_forgotten_once_a_link_is_up_again() {
         let final_close = LinkTimes {
             reconnect: Reconnect {
                 after_peer_close: false,
-                ..Reconnect::IMMEDIATE_BACKOFF
+                ..Reconnect::AT_ONCE
             },
             ..TIMES
         };
@@ -3894,6 +4001,29 @@ mod tests {
         );
     }
 
+    /// In a build that carries no peer's Close as final, a Close the owner tells changes nothing:
+    /// the endpoint is dialled again as after any end, and the build holds no `on` to select.
+    /// Turned red by `UnicastLink::closed_by_peer` read where the domain cannot hold `on`.
+    #[cfg(not(feature = "carries-peer-close-final"))]
+    #[test]
+    fn a_build_without_the_final_close_dials_again_after_a_peers_close() {
+        assert!(!PEER_CLOSE_MAY_BE_FINAL);
+        let mut policy = crate::policy::SessionPolicy::defaults();
+        assert!(
+            policy
+                .select_peer_close_is_final(crate::policy::PeerCloseIsFinal::On)
+                .is_err(),
+            "on is outside the domain"
+        );
+        let mut slot = MaybeUninit::uninit();
+        let link = made(&mut slot, TIMES, 1);
+        bring_up(link, 0);
+        link.closed_by_peer();
+        let lost = link.input(LinkInput::Ended, 10);
+        assert!(!lost.ends_session(), "the Close is a loss like any other");
+        assert_eq!(redial_of(link, lost, 10).dial(), Some(0));
+    }
+
     /// A dial after a loss is given the session's attempt timeout where it states one, its
     /// handshake too, where the open's dials are given the open's timeout. Turned red by
     /// `LinkData::deadline_from` leaving the attempt timeout unread, or reading it for the open.
@@ -3901,8 +4031,9 @@ mod tests {
     fn a_dial_after_a_loss_is_given_the_attempt_timeout() {
         let times = LinkTimes {
             reconnect: Reconnect {
-                attempt_timeout_ms: 200,
-                ..Reconnect::IMMEDIATE_BACKOFF
+                attempt_timeout: crate::limits::ReconnectAttemptTimeoutMsHeld::select(200)
+                    .expect("a test build's domain holds it"),
+                ..Reconnect::AT_ONCE
             },
             ..TIMES
         };
@@ -3930,7 +4061,8 @@ mod tests {
 
     /// Under a stated schedule a session whose reconnect does not grow its waits waits
     /// `redial_ms` each round, as zenoh-pico's reopen does, where one that grows them grows them
-    /// (`a_session_that_dials_again_waits_longer_each_round_until_a_link_is_up`). Turned red by
+    /// (`a_session_that_dials_again_waits_longer_each_round_until_a_link_is_up`); a build that
+    /// carries no other pace than a mode's never grows them. Turned red by
     /// `LinkData::redial_wait_us` leaving `Reconnect::grows` unread.
     #[cfg(feature = "retry-schedule")]
     #[test]
@@ -3939,10 +4071,7 @@ mod tests {
         let times = LinkTimes {
             redial_ms: NonZeroU64::new(1000),
             pace: PaceRule::of(crate::retry_period::RetryPolicy::ZENOH_DEFAULT),
-            reconnect: Reconnect {
-                grows: false,
-                ..Reconnect::IMMEDIATE_BACKOFF
-            },
+            reconnect: Reconnect::AT_ONCE,
             ..TIMES
         };
         let link = made(&mut slot, times, 1);
@@ -3964,6 +4093,10 @@ mod tests {
     /// immediate-backoff from the schedule's first wait where the open holds one; the Close
     /// policy and the attempt timeout read off the session's. Turned red by a value read as
     /// another, the mode read past as-mode, or a limit left unread (`Reconnect::of`).
+    #[cfg(all(
+        feature = "carries-reconnect-pace",
+        feature = "carries-peer-close-final"
+    ))]
     #[test]
     fn reconnect_of_reads_each_value_and_limit() {
         use crate::policy::Reconnect as Value;
@@ -3977,12 +4110,7 @@ mod tests {
                 .expect("a test build's domain holds every value");
             Reconnect::of(&policy, &limits, client, 4000, schedule)
         };
-        let at_once = Reconnect {
-            first_ms: 0,
-            grows: false,
-            after_peer_close: true,
-            attempt_timeout_ms: 0,
-        };
+        let at_once = Reconnect::AT_ONCE;
         assert_eq!(of(Value::AsMode, true, schedule), Some((interval, at_once)));
         assert_eq!(of(Value::AsMode, false, schedule), None);
         for client in [true, false] {
@@ -4015,10 +4143,7 @@ mod tests {
                 of(Value::ImmediateBackoff, client, schedule),
                 Some((
                     NonZeroU64::new(250).expect("not zero"),
-                    Reconnect {
-                        grows: true,
-                        ..at_once
-                    }
+                    Reconnect::IMMEDIATE_BACKOFF
                 ))
             );
             assert_eq!(
@@ -4044,10 +4169,45 @@ mod tests {
                 NonZeroU64::new(1500).expect("not zero"),
                 Reconnect {
                     after_peer_close: false,
-                    attempt_timeout_ms: 700,
+                    attempt_timeout: stated.reconnect_attempt_timeout_ms_held(),
                     ..at_once
                 }
             ))
+        );
+        assert_eq!(stated.reconnect_attempt_timeout_ms(), 700);
+    }
+
+    /// A build that carries no pace past a mode's holds as-mode alone and none of the other
+    /// values' numbers: a client dials again at once and every interval, a peer not at all, and
+    /// no other value is selected. Turned red by a value other than as-mode let into the domain
+    /// (`Domain::from_stated_carried`), or by a field of another value laid out in `Reconnect`.
+    #[cfg(not(feature = "carries-reconnect-pace"))]
+    #[test]
+    fn a_build_without_the_pace_holds_as_mode_alone() {
+        use crate::policy::Reconnect as Value;
+        let limits = crate::limits::SessionLimits::defaults();
+        let mut policy = crate::policy::SessionPolicy::defaults();
+        for value in [
+            Value::None,
+            Value::AtOnceThenInterval,
+            Value::FixedInterval,
+            Value::AfterPeerLease,
+            Value::ImmediateBackoff,
+        ] {
+            assert!(
+                policy.select_reconnect(value).is_err(),
+                "{value:?} is outside the domain"
+            );
+        }
+        let interval = NonZeroU64::new(limits.reconnect_interval_ms() as u64).expect("not zero");
+        let of = |client| Reconnect::of(&policy, &limits, client, 4000, NonZeroU64::new(250));
+        assert_eq!(of(true), Some((interval, Reconnect::AT_ONCE)));
+        assert_eq!(of(false), None);
+        #[cfg(not(feature = "carries-peer-close-final"))]
+        assert_eq!(
+            core::mem::size_of::<Reconnect>(),
+            core::mem::size_of::<crate::limits::ReconnectAttemptTimeoutMsHeld>(),
+            "nothing but the attempt timeout is held"
         );
     }
 

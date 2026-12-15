@@ -108,8 +108,9 @@ fn step_answer(node: &Node) -> ZResult {
 }
 
 /// The modes a dialler of these tests is opened in: a client, whose mode dials a lost endpoint
-/// again, and, where the build reads a stated policy, a peer that states it does.
-const DIALLERS: &[bool] = if cfg!(feature = "config-policy") {
+/// again, and, where the build reads a stated policy and carries a pace past a mode's, a peer that
+/// states it does.
+const DIALLERS: &[bool] = if cfg!(all(feature = "config-policy", feature = "reconnect-pace")) {
     &[false, true]
 } else {
     &[false]
@@ -137,7 +138,7 @@ fn policies_next_open(world: &World, stated: &'static [(&'static CStr, &'static 
 fn dialler_next_open(world: &World, peer: bool) {
     if peer {
         world.peer_next_open();
-        #[cfg(feature = "config-policy")]
+        #[cfg(all(feature = "config-policy", feature = "reconnect-pace"))]
         policies_next_open(world, &[(c"reconnect", c"at-once-then-interval")]);
     }
 }
@@ -267,7 +268,7 @@ fn a_client_dials_a_lost_stream_in_the_turn_of_the_loss_and_each_interval_after(
 /// which this build has no connect schedule to grow; one interval after it under fixed-interval;
 /// the lease the session states after it under after-peer-lease) and then every reconnect
 /// interval. Turned red by a value read as another, or by the mode read past as-mode.
-#[cfg(feature = "config-policy")]
+#[cfg(all(feature = "config-policy", feature = "reconnect-pace"))]
 #[test]
 fn each_reconnect_value_dials_a_lost_stream_at_its_own_waits() {
     let interval = reconnect_interval_ms();
@@ -307,13 +308,13 @@ fn each_reconnect_value_dials_a_lost_stream_at_its_own_waits() {
 /// to dial reporting itself due at once.
 #[test]
 fn a_session_that_does_not_redial_dials_a_lost_stream_no_more_and_is_not_due_at_once() {
-    #[cfg(feature = "config-policy")]
+    #[cfg(all(feature = "config-policy", feature = "reconnect-pace"))]
     const NONE: &[(&CStr, &CStr)] = &[(c"reconnect", c"none")];
     // Each a peer where it holds, and the policies its open states.
-    #[cfg(feature = "config-policy")]
+    #[cfg(all(feature = "config-policy", feature = "reconnect-pace"))]
     let cases: &[(bool, &'static [(&'static CStr, &'static CStr)])] =
         &[(true, &[]), (true, NONE), (false, NONE)];
-    #[cfg(not(feature = "config-policy"))]
+    #[cfg(not(all(feature = "config-policy", feature = "reconnect-pace")))]
     let cases: &[(bool, &'static [(&'static CStr, &'static CStr)])] = &[(true, &[])];
     for fault in FAULTS {
         for driven in [true, false] {
@@ -600,7 +601,11 @@ fn a_dialler_ending_links_at_a_gap_keeps_the_link_a_renumbering_listener_answers
 }
 
 /// The payloads, each of one byte, the subscriber of the test below heard, in order.
-#[cfg(all(feature = "link-history-gate", feature = "config-policy"))]
+#[cfg(all(
+    feature = "link-history-gate",
+    feature = "config-policy",
+    feature = "reconnect-pace"
+))]
 unsafe extern "C" fn keep_byte(
     sample: *const crate::pubsub::z_loaned_sample_t,
     context: *mut core::ffi::c_void,
@@ -623,7 +628,11 @@ unsafe extern "C" fn keep_byte(
 /// opened its gate. The link that stood at the declarations is gated by neither. Turned red by a
 /// build whose engine refuses the history get of one node alone (`wz-capi-coop/get-to-peer` not
 /// selected by `link-history-gate`): no history comes, and the put after it is sent nowhere.
-#[cfg(all(feature = "link-history-gate", feature = "config-policy"))]
+#[cfg(all(
+    feature = "link-history-gate",
+    feature = "config-policy",
+    feature = "reconnect-pace"
+))]
 #[test]
 fn a_link_dialled_again_brings_its_history_and_then_the_puts_made_after_it() {
     use crate::advanced::{

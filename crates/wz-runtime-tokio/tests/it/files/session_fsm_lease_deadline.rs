@@ -625,3 +625,48 @@ fn a_clients_expired_lease_closes_where_its_policy_owes_the_close() {
         "a client's under never writes nothing"
     );
 }
+
+/// A client's link lost while its handshake runs ends the session at once, with no Close: a Close
+/// goes only over a session that is up, and the handshake's states take the quiet loss alone.
+/// The CONTROL is the same loss once established, which a build that writes the Close closes
+/// with EXPIRED. Turned red by `dispatch_link_lost` raising `link.failing` before the session is
+/// established, which the handshake's states do not take, leaving the session open on no link.
+#[test]
+fn a_clients_link_lost_in_its_handshake_ends_the_session_quiet() {
+    use wz_session_core::link::LostCause;
+    use wz_session_core::session_init_params::SessionInitParams;
+    let opened = || {
+        let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> =
+            Arc::new(NoopOutboundDriver::default());
+        let client = SessionInitParams {
+            whatami: wz_session_core::WhatAmI::Client,
+            ..fixture_session_init_params()
+        };
+        let actions =
+            new_session_actions(outbound, client, TokioTime::new()).expect("the heap has room");
+        let mut engine = new_session_engine(&actions);
+        engine.initialize().unwrap_or_else(|never| match never {});
+        (actions, engine)
+    };
+    let (actions, mut engine) = opened();
+    engine.process_event(E::OutboundStart);
+    engine.process_event(E::LinkOpened);
+    wz_session_core::drive::dispatch_link_lost(&mut engine, LostCause::Timeout);
+    assert!(
+        engine.is_in_final_state(),
+        "a loss in the handshake ends the session"
+    );
+    assert_eq!(actions.close_reason(), None, "with no Close");
+    let (actions, mut engine) = opened();
+    drive_to_established(&mut engine);
+    wz_session_core::drive::dispatch_link_lost(&mut engine, LostCause::Timeout);
+    if LEASE_EXPIRY_CLOSES {
+        assert_eq!(
+            (engine.get_current_state(), actions.close_reason()),
+            (S::Closing, Some(CloseReason::Expired)),
+            "CONTROL: an established client's loss writes the Close"
+        );
+    } else {
+        assert!(engine.is_in_final_state(), "CONTROL: ended with no Close");
+    }
+}

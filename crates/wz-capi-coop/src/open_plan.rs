@@ -429,10 +429,7 @@ impl PlannedOpen {
             },
             open_timeout_ms,
             redial_ms: reconnect.map(|(wait, _)| wait),
-            reconnect: reconnect.map_or(Reconnect::IMMEDIATE_BACKOFF, |(_, pace)| pace),
-            group_reopen_ms: NonZeroU64::new(
-                plan.session_limits.multicast_reopen_interval_ms() as u64
-            ),
+            reconnect: reconnect.map_or(Reconnect::AT_ONCE, |(_, pace)| pace),
             dial_from,
             idle_wait_ms: choices.idle_wait_ms,
             listen: engine_texts(plan.listen),
@@ -1496,7 +1493,11 @@ mod tests {
     /// from the re-dial schedule's first period, grown. Under peer-close-is-final a peer's Close
     /// is final. Turned red by any value read as another, by the mode read past as-mode, or by
     /// the Close policy left unread.
-    #[cfg(feature = "listen")]
+    #[cfg(all(
+        feature = "listen",
+        feature = "reconnect-pace",
+        feature = "peer-close-final"
+    ))]
     #[test]
     fn a_sessions_reconnect_policies_pace_its_redials() {
         let pace = |mode: &str, policies: &str| {
@@ -1570,6 +1571,46 @@ mod tests {
             assert!(
                 !closed.after_peer_close,
                 "{mode}: the peer's Close is final"
+            );
+        }
+    }
+
+    /// A build without the pace past a mode's holds as-mode alone, zenoh-c's own value
+    /// included: with nothing stated a client dials again at once and then every
+    /// reconnect-interval-ms and a peer not at all, and a document that states another value is
+    /// refused before any session opens. Turned red by a value other than as-mode let into the
+    /// domain, or by the original's immediate-backoff kept without its code.
+    #[cfg(all(feature = "listen", not(feature = "reconnect-pace")))]
+    #[test]
+    fn a_build_without_the_pace_redials_as_its_mode_does() {
+        let opened_with = |mode: &str, policies: &str| {
+            let document =
+                format!(r#"{{ mode: "{mode}", zext: {{ policies: {{ {policies} }} }} }}"#);
+            plan(&document, Some(mode), ROUTER)
+                .ok()
+                .and_then(|plan| PlannedOpen::of(plan, choices()).ok())
+                .map(|open| {
+                    (
+                        open.config.redial_ms.map(NonZeroU64::get),
+                        open.config.reconnect,
+                    )
+                })
+        };
+        assert_eq!(
+            opened_with("client", ""),
+            Some((Some(1000), Reconnect::AT_ONCE)),
+            "a client at once, then every interval"
+        );
+        assert_eq!(
+            opened_with("peer", "").map(|(wait, _)| wait),
+            Some(None),
+            "a peer dials a lost endpoint no more"
+        );
+        for mode in ["peer", "client"] {
+            assert_eq!(
+                opened_with(mode, r#""reconnect": "fixed-interval""#),
+                None,
+                "{mode}: another value is refused"
             );
         }
     }
@@ -1676,6 +1717,7 @@ mod tests {
     /// above 0, the first wait as stated, grown by the schedule. Turned red by a first period of
     /// 0 read as no re-dial (`redial_wait`), or by rounds that grow from the raised wait
     /// (`redial_pace` answering the schedule's rule).
+    #[cfg(feature = "reconnect-pace")]
     #[test]
     fn a_redial_schedule_with_no_first_wait_waits_the_smallest_one_each_round() {
         let stated =

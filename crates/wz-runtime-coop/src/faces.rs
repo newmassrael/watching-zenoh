@@ -4382,7 +4382,10 @@ impl<
         let mut closed_by_peer = false;
         let read = face.link().wire().map(|wire| {
             let read = life.read_link(now_us, || wire.established(), || wire.over());
-            closed_by_peer = read.input == LinkInput::Ended && wire.closed_by_peer();
+            // Asked only where the build may take a peer's Close as final.
+            closed_by_peer = wz_session_core::link_life::PEER_CLOSE_MAY_BE_FINAL
+                && read.input == LinkInput::Ended
+                && wire.closed_by_peer();
             read
         });
         // A place's row holds a dial only while its face's link is that dial, which has no wire
@@ -5788,7 +5791,7 @@ mod tests {
             accept_timeout_ms: 1,
             open_retry,
             pace: wz_session_core::link_life::PaceRule::PICO,
-            reconnect: wz_session_core::link_life::Reconnect::IMMEDIATE_BACKOFF,
+            reconnect: wz_session_core::link_life::Reconnect::AT_ONCE,
         };
         let mut life = UnicastLink::new(times, role, 2);
         for input in inputs {

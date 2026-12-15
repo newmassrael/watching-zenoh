@@ -89,11 +89,14 @@ pub fn dispatch_link_lost<R: SessionRuntime, T: TimeSource>(
     engine: &mut SessionEngine<R, T>,
     cause: crate::link::LostCause,
 ) -> DriverLoopOutcome {
+    // A Close goes only over a session that is up: a handshake or a close under way ends quiet.
+    let up = engine.get_current_state()
+        == crate::session_fsm_unicast::SessionFsmUnicastState::Established;
     let actions = engine.policy().actions();
     actions.note_end_cause(cause.link_cause());
     let event = failing_event(
         actions.params(),
-        cause.may_tell_peer(),
+        up && cause.may_tell_peer(),
         crate::session_fsm_unicast::SessionFsmUnicastEvent::LinkLost,
     );
     step_session(engine, event);
@@ -110,13 +113,13 @@ pub fn dispatch_link_lost<R: SessionRuntime, T: TimeSource>(
 /// `_z_unicast_transport_close(ztu, _Z_CLOSE_EXPIRED);`) and its peer lets an expired peer go
 /// with nothing sent; `quiet` otherwise, as zenoh ends a failed link
 /// (`io/zenoh-transport/src/unicast/universal/link.rs` @ `self.link.close(None).await`). A build
-/// without `lease-expiry-close` writes no Close on `link.failing` either.
+/// without `lease-expiry-close` has no Close to write and raises `quiet` always.
 fn failing_event(
     params: &crate::session_init_params::SessionInitParams,
     writable: bool,
     quiet: crate::session_fsm_unicast::SessionFsmUnicastEvent,
 ) -> crate::session_fsm_unicast::SessionFsmUnicastEvent {
-    if writable && params.loss_tells_peer() {
+    if crate::close_reason::LEASE_EXPIRY_CLOSES && writable && params.loss_tells_peer() {
         crate::session_fsm_unicast::SessionFsmUnicastEvent::LinkFailing
     } else {
         quiet

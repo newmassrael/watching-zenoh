@@ -262,6 +262,7 @@ mod restart {
     /// redials it. Both ends dial, so the pair admits its links (`link-admission` on, as
     /// zenoh's sessions do), and keeps one transport on each side that carries what each puts.
     ///
+    #[cfg(feature = "reconnect-pace")]
     #[test]
     fn a_restarted_peer_that_dials_back_while_its_old_dialler_redials_keeps_one_transport() {
         let _program = crate::programs::admit();
@@ -282,6 +283,7 @@ mod restart {
     fn a_restarted_peer_that_dials_back_opens_the_one_transport_its_old_dialler_dials_no_more() {
         let _program = crate::programs::admit();
         restart_rounds(&[], false);
+        #[cfg(feature = "reconnect-pace")]
         restart_rounds(&[(c"reconnect", c"none")], false);
     }
 
