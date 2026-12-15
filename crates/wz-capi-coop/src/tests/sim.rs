@@ -461,6 +461,10 @@ struct NetState {
     /// The listeners whose descriptor broke for good (`Sim::break_port_at`): each wait finds one
     /// ready, as a host's poll finds a bad descriptor, and each accept fails.
     broken_ports: BTreeSet<usize>,
+    /// The host whose stream ends' writes are kept (`Sim::record_writes_from`), and what each of
+    /// its streams carried away from it, by the stream end's handle.
+    recorded_from: Option<IpAddr>,
+    recorded: BTreeMap<usize, Vec<u8>>,
     next_id: usize,
     next_port: u16,
     /// The draws of a network that disorders ([`Sim::disorder`]); `None`: every datagram arrives,
@@ -850,6 +854,14 @@ impl NetState {
             self.torn_writes.push((take, went));
         }
         let bytes = &bytes[..went];
+        if let Some(end) = self.streams.get(&id) {
+            if self.recorded_from == Some(end.local.ip()) {
+                self.recorded
+                    .entry(id)
+                    .or_default()
+                    .extend_from_slice(bytes);
+            }
+        }
         let other = self.streams.get_mut(&other).ok_or(StreamReset)?;
         other.inbox.extend(bytes);
         #[cfg(all(
@@ -3636,6 +3648,31 @@ impl Sim {
             net.broken_ports.insert(id);
             net.moves += 1;
         }
+    }
+
+    /// Hand the stream end bound at `at` `bytes` behind what its peer wrote, as if the peer
+    /// had written them: what a test that sends a peer bytes no session writes uses.
+    #[cfg(all(feature = "listen", feature = "push"))]
+    pub(super) fn write_into(&self, at: SocketAddr, bytes: &[u8]) {
+        let mut net = self.net.state();
+        if let Some(end) = net.streams.values_mut().find(|end| end.local == at) {
+            end.inbox.extend(bytes);
+            net.moves += 1;
+        }
+    }
+
+    /// From now on keep what each stream end of `host` writes, stream by stream
+    /// ([`Self::recorded_writes`]).
+    #[cfg(all(feature = "listen", feature = "push"))]
+    pub(super) fn record_writes_from(&self, host: IpAddr) {
+        self.net.state().recorded_from = Some(host);
+    }
+
+    /// What each stream of the host [`Self::record_writes_from`] names carried away from it since,
+    /// in the order the streams were made.
+    #[cfg(all(feature = "listen", feature = "push"))]
+    pub(super) fn recorded_writes(&self) -> Vec<Vec<u8>> {
+        self.net.state().recorded.values().cloned().collect()
     }
 
     /// From now on hold in flight what the peer sends to the stream end bound at `at`, as a

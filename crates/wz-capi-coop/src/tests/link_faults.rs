@@ -106,6 +106,7 @@ fn linked(
     SocketAddr,
 ) {
     let sim = Sim::new(seed);
+    sim.record_writes_from(DIALLER_HOST);
     let listener = listening(&sim);
     let listener_heard = hearing(&listener);
     let client = dialling(&sim);
@@ -136,6 +137,24 @@ fn three_leases(sim: &Sim) {
     sim.turns_with_time(100, "three of the client's leases to pass", || {
         now_ms(sim) >= until
     });
+}
+
+/// The Closes the batches of one stream `stream` carried, each batch behind its little-endian
+/// length: how many batches opened with a Close, and whether the stream's last batch is one. A
+/// Close is written in a batch of its own, as a transport message that is no network message's.
+fn closes_in(stream: &[u8]) -> (usize, bool) {
+    let (mut closes, mut last) = (0, false);
+    let mut at = 0;
+    while let Some(head) = stream.get(at..at + 2) {
+        let len = usize::from(u16::from_le_bytes([head[0], head[1]]));
+        let batch = stream.get(at + 2..).unwrap_or_default();
+        last = batch
+            .first()
+            .is_some_and(|&id| id & 0x1f == wz_codecs::wire_const::T_MID_CLOSE);
+        closes += usize::from(last);
+        at += 2 + len;
+    }
+    (closes, last)
 }
 
 /// A listener whose port breaks for good once it took a client keeps the client's face: the
@@ -186,5 +205,55 @@ fn an_accepted_face_outlives_the_port_it_came_in_on() {
             vec![b"before".to_vec(), b"after".to_vec()],
             "seed {seed:#x}"
         );
+    });
+}
+
+/// A client whose established link reads a batch that does not decode (a `Frame` with no head)
+/// writes one Close on it, as the last batch of that link, lets the link go and dials it again at
+/// once, as its reconnect says; the link dialled again writes no Close, and over three leases on
+/// the moving clock nothing is dialled again. A put after it is heard. The CONTROL is the put
+/// before the bad batch. Turned red by a framing error that ends the link with no Close or with
+/// two, by a link that stays up past it, or by a dial that is made again and again.
+#[test]
+fn a_dialled_link_that_reads_a_framing_error_closes_once_and_is_dialled_again() {
+    each_seed(|seed| {
+        let (sim, (listener, _), (client, heard), at) = linked(seed);
+        assert_eq!(put(&listener, b"before"), Ok(()));
+        sim.turns_until(
+            "CONTROL: the client to hear the put before the bad batch",
+            || heard_of(&heard).len() == 1,
+        );
+        sim.write_into(at, &[1, 0, wz_codecs::wire_const::T_MID_FRAME]);
+        sim.turns_until("the client to dial its link again", || {
+            sim.dialled(DIALLER_HOST, LISTENER_AT).made == 2 && both_up(&listener, &client)
+        });
+        sim.turns_to_rest();
+        let streams = sim.recorded_writes();
+        assert_eq!(streams.len(), 2, "seed {seed:#x}: two links dialled");
+        assert_eq!(
+            closes_in(&streams[0]),
+            (1, true),
+            "seed {seed:#x}: the link that read the bad batch ends with its one Close"
+        );
+        assert_eq!(
+            closes_in(&streams[1]),
+            (0, false),
+            "seed {seed:#x}: the link dialled again wrote no Close"
+        );
+        three_leases(&sim);
+        assert_eq!(
+            sim.dialled(DIALLER_HOST, LISTENER_AT),
+            DialCount {
+                begun: 2,
+                made: 2,
+                after_made: 1
+            },
+            "seed {seed:#x}: dialled again once and no more"
+        );
+        assert!(both_up(&listener, &client), "seed {seed:#x}");
+        assert_eq!(put(&listener, b"after"), Ok(()));
+        sim.turns_until("the client to hear the put after the bad batch", || {
+            heard_of(&heard).len() == 2
+        });
     });
 }
