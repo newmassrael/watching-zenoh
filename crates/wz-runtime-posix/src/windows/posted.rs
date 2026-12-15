@@ -2926,4 +2926,95 @@ mod host_completion_tests {
         assert!(posted.end(), "nothing is left standing");
         close(socket);
     }
+
+    /// The system refuses to move a stream to another port while a send of it stands, and moves
+    /// it once that send completed: so an owner lets a stream go back to its session only after
+    /// its send ended, never by moving it with the send standing. The refusal is printed.
+    /// CONTROL: the send stands before the move. Turned red by a system that moves a socket whose
+    /// operation stands, or one that refuses the move once nothing stands.
+    #[cfg(feature = "owner-ports")]
+    #[test]
+    fn a_stream_moves_to_another_port_only_once_its_send_completed() {
+        use std::io::{Read, Write};
+        use std::os::windows::io::AsRawSocket;
+        // Declared before the socket, so the send reads it for as long as the socket lives.
+        let bytes = std::vec![0x5au8; 1 << 20];
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a listener");
+        let near = std::net::TcpStream::connect(listener.local_addr().expect("its address"))
+            .expect("a connection");
+        let (mut far, _) = listener.accept().expect("the connection accepted");
+        let socket = near.as_raw_socket() as ws::SOCKET;
+        let posted = Posted::stream(socket);
+        let home = port_keeping(4);
+        assert!(home.hold(socket), "the port holds the socket");
+        let slot = posted.slot().expect("held");
+        // The far end reads nothing yet: the stacks are filled until they take no more, so the
+        // send after stands, as a stream's write stands once Winsock has no room.
+        near.set_nonblocking(true)
+            .expect("a socket that does not wait");
+        let mut filled = 0usize;
+        loop {
+            match (&near).write(&bytes) {
+                Ok(n) => filled += n,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(error) => panic!("the fill failed: {error}"),
+            }
+            assert!(
+                filled < 256 << 20,
+                "the stream took {filled} bytes and never filled"
+            );
+        }
+        // SAFETY: `bytes` outlive the socket, whose close ends the send at the latest.
+        assert_eq!(
+            unsafe { posted.post_write(&bytes) },
+            Some(Ok(None)),
+            "CONTROL: the send stands"
+        );
+        let other = port_keeping(4);
+        let was = if slot.skips.load(Ordering::Relaxed) {
+            InPlace::Skipped
+        } else {
+            InPlace::Queued
+        };
+        let key = slot.key.load(Ordering::Relaxed);
+        let refused = other.port.take_over(socket, key, was);
+        std::println!("the move with a send standing: {refused:?}");
+        assert!(refused.is_err(), "refused while the send stands");
+        let total = filled + bytes.len();
+        let reader = std::thread::spawn(move || {
+            let mut got = std::vec![0u8; total];
+            far.read_exact(&mut got).map(|()| far)
+        });
+        let sent = slot.tx_op.get();
+        // The packets of the send a dequeue of the session's port took; each packet of the slot
+        // is paid.
+        let took = |timeout_ms: u32| {
+            let mut entries = [MaybeUninit::uninit(); DEQUEUED];
+            let mut found = 0usize;
+            for entry in home.port.dequeue(&mut entries, timeout_ms) {
+                if entry.lpCompletionKey == key {
+                    found += usize::from(ptr::eq(entry.lpOverlapped, sent));
+                    slot.paid();
+                }
+            }
+            found
+        };
+        let mut on_home = 0usize;
+        let started = std::time::Instant::now();
+        while on_home == 0 && started.elapsed() < std::time::Duration::from_secs(10) {
+            on_home += took(100);
+        }
+        let far = reader.join().expect("the reader");
+        assert!(far.is_ok(), "every byte arrived");
+        assert_eq!(
+            on_home, 1,
+            "the send completed to the port it was posted on"
+        );
+        // Taken here, as its write would take it.
+        slot.sending.store(IDLE, Ordering::Release);
+        let moved = other.port.take_over(socket, key, was);
+        assert!(moved.is_ok(), "moved once the send completed: {moved:?}");
+        assert!(posted.end(), "nothing is left standing");
+        drop(near);
+    }
 }
