@@ -20,6 +20,8 @@ use core::ffi::c_void;
 use wz_capi_port::{Declared, EntityRow, LetGo, WireKey};
 use wz_session_core::link_restriction::{EntityLinks, RowLinks};
 use wz_session_core::policy::EntityKeyDeclaration;
+
+use crate::session_ext::EntityKeys;
 pub(crate) use wz_session_core::session_tables::own_key::KeyedKind;
 use wz_session_core::session_tables::own_key::OwnKeyRule;
 use wz_session_core::WhatAmI;
@@ -88,10 +90,16 @@ pub(crate) struct EntityFacts {
 
 impl EntityFacts {
     /// The rule an entity of the kind declares its key by on a session whose
-    /// `entity-key-declaration` is `keys`, the value the session opened at
-    /// (`crate::session_ext::PicoSessionExt::entity_key_declaration`). The one reading of the
-    /// policy at a door; every declaration of a kind reads its rule here.
-    pub(crate) const fn key_rule(&self, keys: EntityKeyDeclaration) -> OwnKeyRule {
+    /// `entity-key-declaration` is `keys`, as the session carries it
+    /// (`crate::session_ext::PicoSessionExt::entity_keys`): the build's rule for the kind, with no
+    /// reading of the session, where the build's domain of the policy is one value. The one reading
+    /// of the policy at a door; every declaration of a kind reads its rule here.
+    pub(crate) const fn key_rule(&self, keys: EntityKeys) -> OwnKeyRule {
+        self.rule_under(keys.get())
+    }
+
+    /// The rule an entity of the kind declares its key by under the value `keys`.
+    const fn rule_under(&self, keys: EntityKeyDeclaration) -> OwnKeyRule {
         keys.rule(self.keyed)
     }
 
@@ -100,10 +108,19 @@ impl EntityFacts {
     /// on its own declaration.
     pub(crate) fn announced_on(
         &self,
+        keys: EntityKeys,
+        callers: impl FnOnce() -> WireKey,
+    ) -> Option<WireKey> {
+        self.announced_under(keys.get(), callers)
+    }
+
+    /// The key the kind is announced on under the value `keys`.
+    fn announced_under(
+        &self,
         keys: EntityKeyDeclaration,
         callers: impl FnOnce() -> WireKey,
     ) -> Option<WireKey> {
-        self.key_rule(keys).on_callers_key.then(callers)
+        self.rule_under(keys).on_callers_key.then(callers)
     }
 }
 
@@ -391,7 +408,7 @@ unsafe fn declare_entity(
     let then = background.then(|| unsafe { crate::session::session_let_go(zs) });
     // SAFETY: the caller's, for the facts' kind: the closure is adopted here, once.
     let order = unsafe { (facts.order)(callback, options, engine, then) };
-    let keys = handle.ext.entity_key_declaration();
+    let keys = handle.ext.entity_keys();
     // The caller's key names the entity by its declaration only where that was told every link
     // the entity is told to.
     let announced_on = facts.announced_on(keys, || {
@@ -440,7 +457,7 @@ unsafe fn declare_entity(
 pub(crate) fn declare_by(
     facts: &EntityFacts,
     engine: &EngineHold,
-    keys: EntityKeyDeclaration,
+    keys: EntityKeys,
     role: Option<WhatAmI>,
     keyexpr: &str,
     existing: Option<&DeclaredKeyexpr>,
@@ -1059,12 +1076,12 @@ mod tests {
             for keys in [EntityKeyDeclaration::Zenoh, EntityKeyDeclaration::ZenohPico] {
                 let rule = keys.rule(keyed);
                 assert_eq!(
-                    facts.key_rule(keys),
+                    facts.rule_under(keys),
                     rule,
                     "{door}: its kind's key rule under {keys:?}"
                 );
                 assert_eq!(
-                    facts.announced_on(keys, WireKey::literal).is_some(),
+                    facts.announced_under(keys, WireKey::literal).is_some(),
                     rule.on_callers_key,
                     "{door} is announced on the caller's key by its own facts under {keys:?}"
                 );

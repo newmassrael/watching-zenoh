@@ -34,6 +34,12 @@ use wz_session_core::face::{FaceEventKind, FaceRowSink, NumberedRow};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::policy::{EntityKeyDeclaration, SessionPolicy};
 use wz_session_core::policy_binding::{Bound, PolicyValue};
+
+/// A session's `entity-key-declaration` as its doors carry it: no byte, and the build's one value
+/// at each reading, where the build's domain of the policy is one value, so a door's rule folds to
+/// that value's.
+pub(crate) type EntityKeys =
+    Bound<EntityKeyDeclaration, { <EntityKeyDeclaration as PolicyValue>::HELD }>;
 use wz_session_core::session_init_params::OutboundKeyGate;
 use wz_session_core::WhatAmI;
 
@@ -131,7 +137,7 @@ pub(crate) struct PicoSessionExt {
     /// The session's `entity-key-declaration`, which every door that declares an entity reads
     /// (`crate::door::EntityFacts::key_rule`): held in no byte where the build's domain of the
     /// policy is one value.
-    entity_keys: Bound<EntityKeyDeclaration, { <EntityKeyDeclaration as PolicyValue>::HELD }>,
+    entity_keys: EntityKeys,
 }
 
 /// Whether a session under `policy` holds a node clock. A registrable clock (`clock-source`) is
@@ -417,8 +423,8 @@ impl PicoSessionExt {
 
     /// The session's `entity-key-declaration`, as its open resolved it: what its doors declare an
     /// entity's key by.
-    pub(crate) const fn entity_key_declaration(&self) -> EntityKeyDeclaration {
-        self.entity_keys.get()
+    pub(crate) const fn entity_keys(&self) -> EntityKeys {
+        self.entity_keys
     }
 
     /// The gate the session holds a key a door declares, asks or sends to: its policy's where the

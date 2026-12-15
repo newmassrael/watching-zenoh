@@ -598,11 +598,11 @@ const PICO_WIRE_DIALECT: wz_session_core::wire_dialect::WireDialect =
 /// (`io/zenoh-transport/src/unicast/universal/transport.rs` @
 /// `let msg: TransportMessage = Close {`); the rest of its wire stays zenoh-pico's.
 fn pico_link_policy(policy: &SessionPolicy, limits: &SessionLimits) -> (TxQueueConf, SnResolution) {
-    let queue = TxQueueConf::pico_of_snapshot_in(policy, limits, PICO_WIRE_DIALECT);
-    let queue = TxQueueConf {
-        tells_its_end: queue.tells_its_end || policy.close_tells_peers(),
-        ..queue
-    };
+    let mut queue = TxQueueConf::pico_of_snapshot_in(policy, limits, PICO_WIRE_DIALECT);
+    // A build whose domain of the policy is off alone reads a constant here and writes nothing.
+    if policy.close_tells_peers() {
+        queue.tells_its_end = true;
+    }
     (queue, policy.sn_resolution())
 }
 

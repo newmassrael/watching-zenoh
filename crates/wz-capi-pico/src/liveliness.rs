@@ -378,7 +378,7 @@ pub(crate) static LIVELINESS_SUBSCRIBER_FACTS: crate::door::EntityFacts =
 #[cfg(feature = "advanced")]
 pub(crate) unsafe fn declare_liveliness_subscriber_in(
     engine: &EngineHold,
-    keys: wz_session_core::policy::EntityKeyDeclaration,
+    keys: crate::session_ext::EntityKeys,
     keyexpr: &str,
     existing: Option<&crate::keyexpr::DeclaredKeyexpr>,
     closure: crate::pubsub::CClosure,

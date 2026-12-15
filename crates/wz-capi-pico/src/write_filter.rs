@@ -96,7 +96,7 @@ pub(crate) struct PicoSession<'a> {
             any(feature = "advanced", feature = "admin-space")
         )
     ))]
-    pub(crate) entity_keys: wz_session_core::policy::EntityKeyDeclaration,
+    pub(crate) entity_keys: crate::session_ext::EntityKeys,
 }
 
 impl<'a> PicoSession<'a> {
@@ -119,7 +119,7 @@ impl<'a> PicoSession<'a> {
                     any(feature = "advanced", feature = "admin-space")
                 )
             ))]
-            entity_keys: handle.ext.entity_key_declaration(),
+            entity_keys: handle.ext.entity_keys(),
         }
     }
 }
