@@ -27,8 +27,8 @@
 //!
 //! The multi-threaded driver is a client of a listening `wz-ap-demo`: a put, a delete and a
 //! publisher before the close, the declarations and the publisher's writes after it, the session's
-//! put and delete once the link is gone, and a close and an undeclaration through a dropped
-//! session. The program-driven reads (`zp_read`, `zp_send_keep_alive`, `zp_send_join`) are built only in
+//! put and delete once the link is gone, and a close and the undeclaration of a plain key and of
+//! a declared one through a dropped session. The program-driven reads (`zp_read`, `zp_send_keep_alive`, `zp_send_join`) are built only in
 //! zenoh-pico's single-threaded configuration, and the reference library is the multi-threaded
 //! one: there the driver opens the session with no task and calls the library's own bodies of
 //! those three (`vendor/zenoh-pico/src/net/session.c` @ `z_result_t _zp_read(_z_session_t *zn, bool single_read) {`),
@@ -106,6 +106,8 @@ int main(int argc, char **argv) {
     z_view_keyexpr_from_str(&ke, "demo/rc/put");
     z_owned_keyexpr_t declared;
     row("declare-keyexpr", z_declare_keyexpr(z_loan(s), &declared, z_loan(ke)));
+    z_owned_keyexpr_t kept;
+    row("declare-kept", z_declare_keyexpr(z_loan(s), &kept, z_loan(ke)));
     row("put-open", put_on(z_loan(s), z_loan(ke)));
     row("delete-open", z_delete(z_loan(s), z_loan(ke), NULL));
     z_owned_publisher_t publisher;
@@ -136,6 +138,7 @@ int main(int argc, char **argv) {
     z_owned_keyexpr_t plain;
     z_keyexpr_from_str(&plain, "demo/rc/plain");
     row("undeclare-plain-on-dropped", z_undeclare_keyexpr(z_loan(s), z_move(plain)));
+    row("undeclare-declared-on-dropped", z_undeclare_keyexpr(z_loan(s), z_move(kept)));
     printf("DONE\n");
     return 0;
 }
