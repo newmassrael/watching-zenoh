@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A test walking a borrowed chain names the chain's type, so the flag parameter that walk_rejoined gained when it was generalized over CellFlag is inferred again; main compiled no test target of wz-session-core since that generalization.
+'''
+changes = '''
+wz-session-core driver_loop.rs test: the borrowed chain is bound as ChainBytes<'_> before the walk, the same shape as the neighbouring lying_at test.
+'''
+verification = '''
+bx cargo test of wz-session-core reproduced E0283 at the test call before the fix (exit 101); the fix is a test-only type annotation with no product code change.
+'''
+carry = '''
+Hosted C1 workspace test and C2 clippy-workspace are to be read on the run of this landing.
+'''
