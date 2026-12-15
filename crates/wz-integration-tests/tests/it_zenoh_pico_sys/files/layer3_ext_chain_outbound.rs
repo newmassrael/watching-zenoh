@@ -305,10 +305,13 @@ fn reencoded_by_pico(wire: &[u8]) -> Reencoded {
         !extensions.is_empty(),
         "Z says whether a chain follows"
     );
-    let s = body
-        .s
-        .expect("the session's Init states its resolutions and batch");
-    let flags = FLAG_T_INIT_S | if is_ack { FLAG_T_INIT_A } else { 0 };
+    // S is re-encoded as the session wrote it, set only for sizes past the defaults; with S clear
+    // zenoh-pico's encoder writes no size, so the sizes it is handed are not read.
+    let (seq_num_res, req_id_res, batch_size) = body.s.map_or((0, 0, 0), |s| {
+        (s.sn_res & 0x03, (s.sn_res >> 2) & 0x03, s.batch_size)
+    });
+    let flags =
+        if body.s.is_some() { FLAG_T_INIT_S } else { 0 } | if is_ack { FLAG_T_INIT_A } else { 0 };
     let cookie = body
         .cookie
         .as_option()
@@ -317,9 +320,9 @@ fn reencoded_by_pico(wire: &[u8]) -> Reencoded {
     let fields = InitFields {
         whatami_api: 1 << (body.cbyte & 0x03),
         zid: body.zid.as_slice(),
-        seq_num_res: s.sn_res & 0x03,
-        req_id_res: (s.sn_res >> 2) & 0x03,
-        batch_size: s.batch_size,
+        seq_num_res,
+        req_id_res,
+        batch_size,
         cookie,
     };
     let chain: Vec<PicoExt<'_>> = extensions
