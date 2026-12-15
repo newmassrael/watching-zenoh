@@ -1240,7 +1240,8 @@ impl Default for AggregateFilterMatch {
 /// waits reconnect-interval-ms each round. as-mode: a client as at-once-then-interval and a
 /// peer or a router as none, as zenoh-pico's client and peer behave. Values other than
 /// as-mode apply to a session of any mode. The cooperative engine reads it; the tokio
-/// engine dials again as zenoh does.
+/// engine dials again as zenoh does. A build without the reconnect-pace capability has only
+/// as-mode.
 /// Upstream: zenoh's sessions dial a lost session's endpoints again at once and then at the
 /// connect/retry periods, the first doubled up to the longest
 /// (`commons/zenoh-config/src/connection_retry.rs` @
@@ -9603,7 +9604,7 @@ impl PolicyValue for Reconnect {
     ];
     const NAMES: &'static str =
         "reconnect\0as-mode\0none\0at-once-then-interval\0fixed-interval\0after-peer-lease\0immediate-backoff";
-    const DOMAIN: Domain<Self> = Domain::from_stated(
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_RECONNECT_ALLOWS_AS_MODE"),
             option_env!("WZ_POLICY_RECONNECT_ALLOWS_NONE"),
@@ -9614,16 +9615,21 @@ impl PolicyValue for Reconnect {
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
+        cfg!(feature = "carries-reconnect-pace"),
     )
     .keeping(
         option_env!("WZ_POLICY_RECONNECT_ALLOWS_IMMEDIATE_BACKOFF"),
         Self::ImmediateBackoff as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+        !Self::STATED
+            && cfg!(feature = "original-zenoh-c")
+            && cfg!(feature = "carries-reconnect-pace"),
     )
     .keeping(
         option_env!("WZ_POLICY_RECONNECT_ALLOWS_IMMEDIATE_BACKOFF"),
         Self::ImmediateBackoff as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh"),
+        !Self::STATED
+            && cfg!(feature = "original-zenoh")
+            && cfg!(feature = "carries-reconnect-pace"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
@@ -9638,6 +9644,24 @@ impl PolicyValue for Reconnect {
     fn index(self) -> usize {
         self as usize
     }
+}
+
+impl Reconnect {
+    /// The domain the build states of `reconnect`, read as though it carried
+    /// `carries-reconnect-pace`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_RECONNECT_ALLOWS_AS_MODE"),
+            option_env!("WZ_POLICY_RECONNECT_ALLOWS_NONE"),
+            option_env!("WZ_POLICY_RECONNECT_ALLOWS_AT_ONCE_THEN_INTERVAL"),
+            option_env!("WZ_POLICY_RECONNECT_ALLOWS_FIXED_INTERVAL"),
+            option_env!("WZ_POLICY_RECONNECT_ALLOWS_AFTER_PEER_LEASE"),
+            option_env!("WZ_POLICY_RECONNECT_ALLOWS_IMMEDIATE_BACKOFF"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
 }
 
 impl Reconnect {
@@ -9683,6 +9707,7 @@ const _: () = assert!(
     "the default of reconnect is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-reconnect-pace")]
 impl PolicyField for Reconnect {
     const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::Reconnect);
 
@@ -9759,13 +9784,14 @@ impl PolicyValue for PeerCloseIsFinal {
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
     const NAMES: &'static str = "peer-close-is-final\0off\0on";
-    const DOMAIN: Domain<Self> = Domain::from_stated(
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_PEER_CLOSE_IS_FINAL_ALLOWS_OFF"),
             option_env!("WZ_POLICY_PEER_CLOSE_IS_FINAL_ALLOWS_ON"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
+        cfg!(feature = "carries-peer-close-final"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(on) => Self::from_bool(on),
@@ -9782,6 +9808,20 @@ impl PolicyValue for PeerCloseIsFinal {
     }
 }
 
+impl PeerCloseIsFinal {
+    /// The domain the build states of `peer-close-is-final`, read as though it carried
+    /// `carries-peer-close-final`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_PEER_CLOSE_IS_FINAL_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_PEER_CLOSE_IS_FINAL_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
 const _: () = assert!(
     PeerCloseIsFinal::stated().is_some(),
     "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
@@ -9792,6 +9832,7 @@ const _: () = assert!(
     "the default of peer-close-is-final is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-peer-close-final")]
 impl PolicyField for PeerCloseIsFinal {
     const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::PeerCloseIsFinal);
 
@@ -13060,7 +13101,7 @@ impl PolicyField for LeaseExpiry {
 
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
-const CARRIED: [bool; 31] = [
+const CARRIED: [bool; 33] = [
     cfg!(feature = "carries-multicast-declarations"),
     cfg!(feature = "carries-local-subscriber"),
     cfg!(feature = "carries-local-queryable"),
@@ -13078,6 +13119,8 @@ const CARRIED: [bool; 31] = [
     cfg!(feature = "carries-handshake-sieve"),
     cfg!(feature = "carries-interest-future"),
     cfg!(feature = "carries-interest-answer"),
+    cfg!(feature = "carries-reconnect-pace"),
+    cfg!(feature = "carries-peer-close-final"),
     cfg!(feature = "carries-listen-in-background"),
     cfg!(feature = "carries-accept-pending-close"),
     cfg!(feature = "carries-concurrent-reads"),
@@ -13186,7 +13229,9 @@ pub enum SnapshotField {
     #[cfg(feature = "carries-interest-answer")]
     InterestAnswer,
     LookupAfterLoss,
+    #[cfg(feature = "carries-reconnect-pace")]
     Reconnect,
+    #[cfg(feature = "carries-peer-close-final")]
     PeerCloseIsFinal,
     LossClose,
     #[cfg(feature = "carries-listen-in-background")]
@@ -13310,7 +13355,9 @@ impl SnapshotField {
             #[cfg(feature = "carries-interest-answer")]
             Self::InterestAnswer => InterestAnswer::NAMES,
             Self::LookupAfterLoss => LookupAfterLoss::NAMES,
+            #[cfg(feature = "carries-reconnect-pace")]
             Self::Reconnect => Reconnect::NAMES,
+            #[cfg(feature = "carries-peer-close-final")]
             Self::PeerCloseIsFinal => PeerCloseIsFinal::NAMES,
             Self::LossClose => LossClose::NAMES,
             #[cfg(feature = "carries-listen-in-background")]
@@ -13439,7 +13486,9 @@ impl SnapshotField {
             #[cfg(feature = "carries-interest-answer")]
             Self::InterestAnswer => select_at::<InterestAnswer>(policy, index),
             Self::LookupAfterLoss => select_at::<LookupAfterLoss>(policy, index),
+            #[cfg(feature = "carries-reconnect-pace")]
             Self::Reconnect => select_at::<Reconnect>(policy, index),
+            #[cfg(feature = "carries-peer-close-final")]
             Self::PeerCloseIsFinal => select_at::<PeerCloseIsFinal>(policy, index),
             Self::LossClose => select_at::<LossClose>(policy, index),
             #[cfg(feature = "carries-listen-in-background")]
@@ -13565,7 +13614,9 @@ impl SnapshotField {
             #[cfg(feature = "carries-interest-answer")]
             Self::InterestAnswer => held_at::<InterestAnswer>(policy),
             Self::LookupAfterLoss => held_at::<LookupAfterLoss>(policy),
+            #[cfg(feature = "carries-reconnect-pace")]
             Self::Reconnect => held_at::<Reconnect>(policy),
+            #[cfg(feature = "carries-peer-close-final")]
             Self::PeerCloseIsFinal => held_at::<PeerCloseIsFinal>(policy),
             Self::LossClose => held_at::<LossClose>(policy),
             #[cfg(feature = "carries-listen-in-background")]
@@ -13615,7 +13666,7 @@ impl SnapshotField {
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 56 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 54 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -13694,7 +13745,9 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     #[cfg(feature = "carries-interest-answer")]
     PolicyEntry::of::<InterestAnswer>(),
     PolicyEntry::of::<LookupAfterLoss>(),
+    #[cfg(feature = "carries-reconnect-pace")]
     PolicyEntry::of::<Reconnect>(),
+    #[cfg(feature = "carries-peer-close-final")]
     PolicyEntry::of::<PeerCloseIsFinal>(),
     PolicyEntry::of::<LossClose>(),
     #[cfg(feature = "carries-listen-in-background")]
@@ -13821,7 +13874,9 @@ const PROFILE_STANDARD: Profile = Profile {
         #[cfg(feature = "carries-interest-answer")]
         Statement::new("interest-answer", "off"),
         Statement::new("lookup-after-loss", "off"),
+        #[cfg(feature = "carries-reconnect-pace")]
         Statement::new("reconnect", "as-mode"),
+        #[cfg(feature = "carries-peer-close-final")]
         Statement::new("peer-close-is-final", "off"),
         Statement::new("loss-close", "client-sessions"),
         #[cfg(feature = "carries-listen-in-background")]
@@ -13865,7 +13920,7 @@ const PROFILE_STANDARD: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 52 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 50 + count_set(&CARRIED));
 
 /// The profile `fixed-keys`: For a deployment whose nodes share one dictionary of key ids
 /// and send no declarations: keys go on the wire by their id, a peer that echoes no
@@ -13951,7 +14006,9 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         #[cfg(feature = "carries-interest-answer")]
         Statement::new("interest-answer", "off"),
         Statement::new("lookup-after-loss", "off"),
+        #[cfg(feature = "carries-reconnect-pace")]
         Statement::new("reconnect", "as-mode"),
+        #[cfg(feature = "carries-peer-close-final")]
         Statement::new("peer-close-is-final", "off"),
         Statement::new("loss-close", "client-sessions"),
         #[cfg(feature = "carries-listen-in-background")]
@@ -13995,7 +14052,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 52 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 50 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at upstream's behaviour, as in
@@ -14077,7 +14134,9 @@ const PROFILE_EXTENDED: Profile = Profile {
         #[cfg(feature = "carries-interest-answer")]
         Statement::new("interest-answer", "on"),
         Statement::new("lookup-after-loss", "on"),
+        #[cfg(feature = "carries-reconnect-pace")]
         Statement::new("reconnect", "as-mode"),
+        #[cfg(feature = "carries-peer-close-final")]
         Statement::new("peer-close-is-final", "off"),
         Statement::new("loss-close", "client-sessions"),
         #[cfg(feature = "carries-listen-in-background")]
@@ -14121,7 +14180,7 @@ const PROFILE_EXTENDED: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 52 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 50 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub static PROFILES: [Profile; 3] = [PROFILE_STANDARD, PROFILE_FIXED_KEYS, PROFILE_EXTENDED];

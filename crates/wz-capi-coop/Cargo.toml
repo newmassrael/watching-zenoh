@@ -194,6 +194,8 @@ default = [
     "group-rx-burst",
     "accept-cookie",
     "handshake-sieve",
+    "reconnect-pace",
+    "peer-close-final",
     "face-send-places",
     "reader-never-waits",
     "window-joins",
@@ -959,6 +961,14 @@ handshake-sieve = [
     "wz-runtime-coop/handshake-sieve",
     "wz-session-core/carries-handshake-sieve",
 ]
+# `reconnect-pace`: a lost link's dials paced past its mode's, the session's `reconnect` policy
+# beyond as-mode (a wait before the first dial, rounds grown by the connect schedule, an attempt
+# timeout of their own), and `peer-close-final`: a peer's Close ending the dials of its endpoint
+# (`peer-close-is-final`). On in this crate's own build, as zenoh's sessions pace by their connect
+# schedule; off, a lost link is dialled again as zenoh-pico's mode does, and the library links
+# none of the other values' code.
+reconnect-pace = ["wz-session-core/carries-reconnect-pace"]
+peer-close-final = ["wz-session-core/carries-peer-close-final"]
 # `face-send-places`: each face its own send place, in a build whose read takes faces past the
 # dial role's (`listen`, `group`): an operation holds the place of every face before the session's
 # lock and sends to each through the wire its hold holds (`Session::live_on_link`), and a

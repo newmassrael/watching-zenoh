@@ -1700,6 +1700,36 @@ default_off_abis = ["pico"]
 implies = []
 help = "Session-local queryables: a session's own get reaches its own queryables, as zenoh's does and zenoh-pico's with its local queryable switch."
 
+# The pacing of a session's dials after a lost link beyond its mode's (the `reconnect` policy):
+# `none` and `at-once-then-interval` for a session of either mode, a wait before the first dial
+# (`fixed-interval`, `after-peer-lease`) and a connect schedule grown round by round
+# (`immediate-backoff`, zenoh's). zenoh-pico's client dials again at once and every second and its
+# peer never (`as-mode`), which a build without it keeps; zenoh and zenoh-c pace by their connect
+# schedule, so their ABIs carry it.
+[[capability]]
+id = "reconnect-pace"
+kconfig = "WZ_CAP_RECONNECT_PACE"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+upstream_on = ["zenoh", "zenoh-c"]
+abis = ["core", "pico", "c"]
+default_off_abis = ["pico"]
+implies = []
+help = "The reconnect policy's values past as-mode. Off, a session dials a lost endpoint again as zenoh-pico's mode does: a client at once and every reconnect-interval-ms, a peer never."
+
+# A peer's Close taken as the end of the dials of its endpoint (the `peer-close-is-final` policy):
+# no upstream ends them there, and a build without it dials again after a Close as after any loss.
+[[capability]]
+id = "peer-close-final"
+kconfig = "WZ_CAP_PEER_CLOSE_FINAL"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+upstream_on = ["zenoh", "zenoh-c"]
+abis = ["core", "pico", "c"]
+default_off_abis = ["pico"]
+implies = []
+help = "A peer's Close taken as final for the link it ended (peer-close-is-final). Off, the endpoint is dialled again after a Close as after any loss."
+
 # The option fields zenoh-pico's local subscriber switch adds (`Z_FEATURE_LOCAL_SUBSCRIBER`):
 # `allowed_origin` on a subscriber's options and `allowed_destination` on a publisher's, a put's
 # and a delete's (`vendor/zenoh-pico/include/zenoh-pico/api/types.h` @
@@ -10719,6 +10749,7 @@ kind = "choice"
 kconfig = "WZ_POLICY_RECONNECT"
 choices = ["as-mode", "none", "at-once-then-interval", "fixed-interval", "after-peer-lease", "immediate-backoff"]
 default = "as-mode"
+capability = "reconnect-pace"
 upstream = "zenoh's sessions dial a lost session's endpoints again at once and then at the connect/retry periods, the first doubled up to the longest (`commons/zenoh-config/src/connection_retry.rs` @ `self.delay = (self.delay as f64 * self.conf.period_increase_factor) as i64;`), whatever their mode. zenoh-pico's peer adds a connect locator once and dials a lost peer no more (`vendor/zenoh-pico/src/transport/manager.c` @ `peer->_state = _Z_PENDING_PEER_STATE_DONE;`), and its client reopens at once when its lease task reads the loss (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `f._fut_fn = _z_client_reopen_task_fn;`) and every second after while the reopen fails (`vendor/zenoh-pico/src/net/session.c` @ `return _z_fut_fn_result_wake_up_after(1000);`)."
 scope = "session"
 binding = "open"
@@ -10751,7 +10782,8 @@ has no schedule and waits reconnect-interval-ms each round.
 as-mode: a client as at-once-then-interval and a peer or a router as none, as
 zenoh-pico's client and peer behave.
 Values other than as-mode apply to a session of any mode. The cooperative engine
-reads it; the tokio engine dials again as zenoh does.
+reads it; the tokio engine dials again as zenoh does. A build without the
+reconnect-pace capability has only as-mode.
 '''
 
 [policy.original_default]
@@ -10767,6 +10799,7 @@ id = "peer-close-is-final"
 kind = "bool"
 kconfig = "WZ_POLICY_PEER_CLOSE_IS_FINAL"
 default = "off"
+capability = "peer-close-final"
 upstream = "zenoh-pico's client reads its peer's Close as a failure of its read (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `// Peer will be dropped thanks to the error`), which reopens the session as every failure does (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `f._fut_fn = _z_client_reopen_task_fn;`), and zenoh's runtime dials a closed session's endpoints again whatever closed it (`zenoh/src/net/runtime/orchestrator.rs` @ `pub(super) fn closed_session(session: &RuntimeSession) {`)."
 scope = "session"
 binding = "open"
@@ -10780,7 +10813,8 @@ and the endpoint is dialled again as the reconnect policy says. On, the session
 takes the peer's Close as final for that link: it dials the endpoint no more,
 as under reconnect none, and a client left with no link ends. A link the peer
 ended without a Close (its stream's end, a reset, a lease that ran out) is
-dialled again either way.
+dialled again either way. A build without the peer-close-final capability has
+only off.
 '''
 
 [policy.original_default]

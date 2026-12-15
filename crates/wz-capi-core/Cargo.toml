@@ -111,6 +111,10 @@ default = [
     # A handshake message longer than a link's buffer read through, as zenoh's reader passes over
     # every extension it does not know (deploy/wz-config.toml, `handshake-sieve`).
     "handshake-sieve",
+    # A lost link's dials paced past zenoh-pico's mode, as zenoh's sessions redial by their
+    # connect schedule (deploy/wz-config.toml, `reconnect-pace`, `peer-close-final`).
+    "reconnect-pace",
+    "peer-close-final",
     # Each link's auth identifier and priorities, as zenoh's link reports them
     # (deploy/wz-config.toml, `link-accessors`).
     "link-accessors",
@@ -587,6 +591,11 @@ accept-cookie = []
 # link, its own reading its handshakes into buffers of its own, so the policy's domain holds
 # zenoh's `on`, which a build of zenoh's preset states.
 handshake-sieve = ["wz-session-core/carries-handshake-sieve"]
+# A lost link's dials paced past its mode's and a peer's Close taken as final (`reconnect-pace`,
+# `peer-close-final`): the cooperative engine's link lives, which this engine's runtime does not
+# run; the carriers put the policies' other values in the domain its plan reads.
+reconnect-pace = ["wz-session-core/carries-reconnect-pace"]
+peer-close-final = ["wz-session-core/carries-peer-close-final"]
 # The host's interface list read without the heap (`wz-capi-pico/interface-list-no-heap`): the
 # host runtime's walk, which this engine's runtime does not link, so the feature only carries the
 # capability's name.

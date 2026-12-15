@@ -950,8 +950,8 @@ def validate_policy_capabilities(data: dict) -> list[str]:
     """A policy that turns on the behaviour a capability's code carries (`capability`), and a
     policy whose value in an original's own build is not its `default` (`original_default`).
 
-    A carried policy is a bool, so its `off` is the value of a build without the code, and one
-    policy turns on one capability. It is read from the host tree, where its Kconfig depends on the
+    A carried policy, a bool or a choice, has its first value (`off`, or a choice's first) as the
+    value of a build without the code, and one policy turns on one capability. It is read from the host tree, where its Kconfig depends on the
     capability's symbol; an image's own `Kconfig.policies` has no capability symbol, so an image
     does not name one (`[[policy_image]]`). An original's own value is one of the policy's values
     and not its `default`, which would state it twice; a carried policy is `on` in an original's
@@ -968,9 +968,6 @@ def validate_policy_capabilities(data: dict) -> list[str]:
             if cid not in caps:
                 out.append(f"policy `{pid}`: `capability` is {cid!r}, which names no declared "
                            "capability")
-            if pol.get("kind") != "bool":
-                out.append(f"policy `{pid}`: only a bool policy names the capability whose code it "
-                           "turns on")
             if cid in carried:
                 out.append(f"policy `{pid}`: capability {cid!r} is turned on by policy "
                            f"`{carried[cid]}` already")
@@ -9210,12 +9207,17 @@ def resolved_limit_env(decl: dict, kconf) -> list[str]:
 
 def resolved_policy(kconf, pol: dict) -> str:
     """The value a configuration gives a policy: `on` or `off` for a bool, the chosen value's id
-    for a choice."""
+    for a choice. A policy whose `depends on` does not hold (a capability it turns on that the
+    configuration lacks) has no value set and is its first, upstream's: a bool's `off`, a
+    choice's first, as a build without the code has it alone."""
     if pol["kind"] == "bool":
         return "on" if kconf.syms[pol["kconfig"]].tri_value == 2 else "off"
     for value in pol["choices"]:
         if kconf.syms[f"{pol['kconfig']}_{snake(value).upper()}"].tri_value == 2:
             return value
+    choice = kconf.named_choices.get(pol["kconfig"])
+    if choice is not None and choice.visibility == 0:
+        return policy_values(pol)[0]
     raise PresetError(f"policy {pol['id']} has no value chosen")
 
 
@@ -11448,11 +11450,11 @@ def cmd_selftest() -> int:
     vector_cases = {v["case"]: v for v in vectors}
     expect("a carried policy's other value is a build with its capability, and the same value "
            "without it a refused vector",
-           all("digest" in vector_cases[f"{pol['id']} on with {pol['capability']}"]
-               and vector_cases[f"{pol['id']} on with {pol['capability']}"]["features"]
+           all("digest" in vector_cases[f"{pol['id']} {value} with {pol['capability']}"]
+               and vector_cases[f"{pol['id']} {value} with {pol['capability']}"]["features"]
                == [pol["capability"]]
-               and vector_cases[f"{pol['id']} on without {pol['capability']}"].get("refused")
-               for pol in carried_pols))
+               and vector_cases[f"{pol['id']} {value} without {pol['capability']}"].get("refused")
+               for pol in carried_pols for value in policy_values(pol) if value != pol["default"]))
     expect("no stated vector turns a carried policy on without its capability",
            not any(v["env"].get(pol["kconfig"], pol["default"]) != policy_values(pol)[0]
                    and pol["capability"] not in v["features"]
@@ -12032,9 +12034,33 @@ def cmd_selftest() -> int:
            any("`capability` is 'zz', which names no declared capability" in p
                for p in validate_decl(read_decl_toml(carried_text.replace('capability = "a"',
                                                                           'capability = "zz"')))))
-    expect("a choice policy that names a capability is refused",
-           policy_refused('kconfig = "WZ_POLICY_WIRE_MODE"\n',
-                          'kconfig = "WZ_POLICY_WIRE_MODE"\ncapability = "a"\n', "only a bool policy"))
+    # A choice carried by a capability folds as a bool does: a build without the code has its
+    # first value alone, one with it the values its environment allows.
+    choice_text = with_policy.replace('kconfig = "WZ_POLICY_WIRE_MODE"\n',
+                                      'kconfig = "WZ_POLICY_WIRE_MODE"\ncapability = "a"\n')
+    expect("a choice policy that turns on a declared capability's code validates",
+           validate_decl(read_decl_toml(choice_text)) == [])
+    chdecl = decl_of(read_decl_toml(choice_text))
+    chpol = next(p for p in chdecl["policies"] if p["id"] == "wire-mode")
+    expect("a carried choice allows its first value alone in a build without the code, and every "
+           "value in one with it",
+           policy_domain(chpol, {}, carried=False) == ["os-default"]
+           and policy_domain(chpol, {}, carried=True) == ["os-default", "on", "off"])
+    expect("a carried choice's domain reads the carrier feature of the session core",
+           '        cfg!(feature = "carries-a"),\n' in emit_rust_policies(chdecl)
+           and "Domain::from_stated_carried(" in emit_rust_policies(chdecl))
+    expect("a carried choice depends on its capability, and so does each allowance but its first",
+           "\tdefault WZ_POLICY_WIRE_MODE_OS_DEFAULT\n\tdepends on WZ_CAP_A\n\thelp\n"
+           in emit_kconfig_policies(chdecl)
+           and "config WZ_POLICY_WIRE_MODE_ALLOWS_ON\n\tbool \"wire-mode allows on\" if "
+               "!WZ_POLICY_WIRE_MODE_ON\n\tdefault y\n\tdepends on WZ_CAP_A\n\thelp\n"
+               in emit_kconfig_policies(chdecl)
+           and "config WZ_POLICY_WIRE_MODE_ALLOWS_OS_DEFAULT\n\tbool \"wire-mode allows os-default\" "
+               "if !WZ_POLICY_WIRE_MODE_OS_DEFAULT\n\tdefault y\n\thelp\n" in emit_kconfig_policies(chdecl))
+    expect("a statement of a build without a choice's capability refuses every value but its first",
+           _refuses_env_of(chdecl, [], {"WZ_POLICY_WIRE_MODE": "on"})
+           and not _refuses_env_of(chdecl, [], {"WZ_POLICY_WIRE_MODE": "os-default"})
+           and not _refuses_env_of(chdecl, ["a"], {"WZ_POLICY_WIRE_MODE": "on"}))
     second_carried = carried_text + """
 [[policy]]
 id = "eager-close"
@@ -15070,6 +15096,33 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                    resolved_policy(chosen, cweager) == "on"
                    and resolved_policy_domain(chosen, cweager) == ["off", "on"]
                    and resolved_policy_env(cwdecl, chosen, "pico", ["b"]) == ["WZ_POLICY_EAGER_FLUSH=on"])
+            ccdecl = decl_of(read_decl_toml((with_global + POLICY_SAMPLE).replace(
+                'kconfig = "WZ_POLICY_WIRE_MODE"\n',
+                'kconfig = "WZ_POLICY_WIRE_MODE"\ncapability = "b"\n')))
+            cctree = d / "cctree"
+            cctree.mkdir()
+            for name, emit in (("Kconfig", emit_kconfig_root), ("Kconfig.axes", emit_kconfig_axes),
+                               ("Kconfig.capabilities", emit_kconfig_capabilities),
+                               ("Kconfig.limits", emit_kconfig_limits),
+                               ("Kconfig.policies", emit_kconfig_policies)):
+                (cctree / name).write_text(emit(ccdecl), encoding="utf-8")
+            ccwire = next(p for p in ccdecl["policies"] if p["id"] == "wire-mode")
+
+            def choice_tree(*assigned: str):
+                frag = d / "choice.conf"
+                frag.write_text("".join(f"{a}\n" for a in assigned), encoding="utf-8")
+                tree_conf = kconfiglib_module().Kconfig(str(cctree / "Kconfig"), warn_to_stderr=False)
+                tree_conf.load_config(str(frag), replace=False)
+                return tree_conf
+
+            cchoice_off = choice_tree()
+            expect("a carried choice is its first value and allows it alone while its capability is off",
+                   resolved_policy(cchoice_off, ccwire) == "os-default"
+                   and resolved_policy_domain(cchoice_off, ccwire) == ["os-default"])
+            cchoice_on = choice_tree("CONFIG_WZ_MODE_P=y", "CONFIG_WZ_POLICY_WIRE_MODE_ON=y")
+            expect("a carried choice takes another value once its capability is selected",
+                   resolved_policy(cchoice_on, ccwire) == "on"
+                   and resolved_policy_domain(cchoice_on, ccwire) == ["os-default", "on", "off"])
             declined = carried_tree("CONFIG_WZ_MODE_P=y", "CONFIG_WZ_POLICY_EAGER_FLUSH=n")
             expect("a fragment turns a carried policy off over the capability it carries",
                    resolved_policy(declined, cweager) == "off"

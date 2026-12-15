@@ -2305,6 +2305,7 @@ config WZ_POLICY_LOOKUP_AFTER_LOSS_ALLOWS_ON
 choice WZ_POLICY_RECONNECT
 	prompt "reconnect"
 	default WZ_POLICY_RECONNECT_AS_MODE
+	depends on WZ_CAP_RECONNECT_PACE
 	help
 	  When a session dials again an endpoint its config connects to once the link
 	  it had established there is lost. A link the session accepted is never dialled;
@@ -2331,7 +2332,8 @@ choice WZ_POLICY_RECONNECT
 	  as-mode: a client as at-once-then-interval and a peer or a router as none, as
 	  zenoh-pico's client and peer behave.
 	  Values other than as-mode apply to a session of any mode. The cooperative engine
-	  reads it; the tokio engine dials again as zenoh does.
+	  reads it; the tokio engine dials again as zenoh does. A build without the
+	  reconnect-pace capability has only as-mode.
 	  Upstream: zenoh's sessions dial a lost session's endpoints again at once and
 	  then at the connect/retry periods, the first doubled up to the longest
 	  (`commons/zenoh-config/src/connection_retry.rs` @
@@ -2376,6 +2378,7 @@ config WZ_POLICY_RECONNECT_ALLOWS_AS_MODE
 config WZ_POLICY_RECONNECT_ALLOWS_NONE
 	bool "reconnect allows none" if !WZ_POLICY_RECONNECT_NONE
 	default y
+	depends on WZ_CAP_RECONNECT_PACE
 	help
 	  Whether `none` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
@@ -2384,6 +2387,7 @@ config WZ_POLICY_RECONNECT_ALLOWS_NONE
 config WZ_POLICY_RECONNECT_ALLOWS_AT_ONCE_THEN_INTERVAL
 	bool "reconnect allows at-once-then-interval" if !WZ_POLICY_RECONNECT_AT_ONCE_THEN_INTERVAL
 	default y
+	depends on WZ_CAP_RECONNECT_PACE
 	help
 	  Whether `at-once-then-interval` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
@@ -2392,6 +2396,7 @@ config WZ_POLICY_RECONNECT_ALLOWS_AT_ONCE_THEN_INTERVAL
 config WZ_POLICY_RECONNECT_ALLOWS_FIXED_INTERVAL
 	bool "reconnect allows fixed-interval" if !WZ_POLICY_RECONNECT_FIXED_INTERVAL
 	default y
+	depends on WZ_CAP_RECONNECT_PACE
 	help
 	  Whether `fixed-interval` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
@@ -2400,6 +2405,7 @@ config WZ_POLICY_RECONNECT_ALLOWS_FIXED_INTERVAL
 config WZ_POLICY_RECONNECT_ALLOWS_AFTER_PEER_LEASE
 	bool "reconnect allows after-peer-lease" if !WZ_POLICY_RECONNECT_AFTER_PEER_LEASE
 	default y
+	depends on WZ_CAP_RECONNECT_PACE
 	help
 	  Whether `after-peer-lease` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
@@ -2408,6 +2414,7 @@ config WZ_POLICY_RECONNECT_ALLOWS_AFTER_PEER_LEASE
 config WZ_POLICY_RECONNECT_ALLOWS_IMMEDIATE_BACKOFF
 	bool "reconnect allows immediate-backoff" if !WZ_POLICY_RECONNECT_IMMEDIATE_BACKOFF
 	default y
+	depends on WZ_CAP_RECONNECT_PACE
 	help
 	  Whether `immediate-backoff` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
@@ -2415,7 +2422,8 @@ config WZ_POLICY_RECONNECT_ALLOWS_IMMEDIATE_BACKOFF
 
 config WZ_POLICY_PEER_CLOSE_IS_FINAL
 	bool "peer-close-is-final"
-	default n
+	default y if !WZ_POLICY_RUN_TIME_SELECTION
+	depends on WZ_CAP_PEER_CLOSE_FINAL
 	help
 	  Whether a Close from the peer ends the session's dials of its endpoint. Off, as
 	  zenoh and zenoh-pico's client, a Close from the peer is a loss like any other,
@@ -2423,7 +2431,8 @@ config WZ_POLICY_PEER_CLOSE_IS_FINAL
 	  takes the peer's Close as final for that link: it dials the endpoint no more,
 	  as under reconnect none, and a client left with no link ends. A link the peer
 	  ended without a Close (its stream's end, a reset, a lease that ran out) is
-	  dialled again either way.
+	  dialled again either way. A build without the peer-close-final capability has
+	  only off.
 	  Upstream: zenoh-pico's client reads its peer's Close as a failure of its read
 	  (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
 	  `// Peer will be dropped thanks to the error`), which reopens the session as
@@ -2444,6 +2453,7 @@ config WZ_POLICY_PEER_CLOSE_IS_FINAL_ALLOWS_OFF
 config WZ_POLICY_PEER_CLOSE_IS_FINAL_ALLOWS_ON
 	bool "peer-close-is-final allows on" if !WZ_POLICY_PEER_CLOSE_IS_FINAL
 	default y
+	depends on WZ_CAP_PEER_CLOSE_FINAL
 	help
 	  Whether `on` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,

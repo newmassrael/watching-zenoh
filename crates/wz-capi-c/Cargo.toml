@@ -141,6 +141,11 @@ default = [
     # A handshake message longer than a link's buffer read through, as zenoh-c's links read it
     # (`deploy/wz-config.toml`, `handshake-sieve`).
     "handshake-sieve",
+    # A lost link's dials paced by the session's reconnect policies past zenoh-pico's mode, as
+    # zenoh-c's sessions redial by their connect schedule (`deploy/wz-config.toml`,
+    # `reconnect-pace`, `peer-close-final`).
+    "reconnect-pace",
+    "peer-close-final",
     # Each link's auth identifier and priorities, which zenoh-c's link doors answer
     # (`deploy/wz-config.toml`, `link-accessors`).
     "link-accessors",
@@ -383,6 +388,18 @@ link-admission = [
 handshake-sieve = [
     "wz-capi-coop?/handshake-sieve",
     "wz-session-core/carries-handshake-sieve",
+]
+# `reconnect-pace`: a lost link's dials paced past its mode's, the session's `reconnect` policy
+# beyond as-mode (`wz-capi-coop`'s feature of the same name), and `peer-close-final`: a peer's
+# Close ending the dials of its endpoint (`peer-close-is-final`). On by default, as zenoh-c's
+# sessions redial by their connect schedule.
+reconnect-pace = [
+    "wz-capi-coop?/reconnect-pace",
+    "wz-session-core/carries-reconnect-pace",
+]
+peer-close-final = [
+    "wz-capi-coop?/peer-close-final",
+    "wz-session-core/carries-peer-close-final",
 ]
 # The answering end of a peer's Interest on a unicast face, the session's declarations it reaches
 # and its `DeclareFinal`, and the row a peer's subscriber Interest keeps, through which a later

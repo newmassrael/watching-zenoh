@@ -188,6 +188,11 @@ carries-tx-held-wait = []
 carries-dial-in-flight = []
 carries-dial-address-reader = []
 carries-handshake-sieve = []
+# The pacing of a lost link's dials past its mode's (`link_life::Reconnect`): the wait before the
+# first dial and the unicast link chart's `link.waits`, the grown rounds and the attempt timeout.
+carries-reconnect-pace = []
+# A peer's Close taken as the end of the dials of its endpoint (`link_life::Reconnect`).
+carries-peer-close-final = []
 carries-listen-in-background = []
 carries-accept-pending-close = []
 carries-concurrent-reads = []
