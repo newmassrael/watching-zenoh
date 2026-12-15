@@ -1,0 +1,90 @@
+# L3 sessions: one owner per session fact, mapped by body
+
+Lane `l3-sessions-1215`. Owner ruling of 2026-12-15: the session layer's structural replacement goes
+before every other lane, judged by "cost ignored, the longest-term correct, textbook final
+structure". The structure is not designed again here: it is `docs/c-abi-architecture.md` (P1 one
+fact one owner, P3 the session region and its slot maps, L3 one table set, L4 a thin facade),
+`docs/design/d4-declarations-once.md`, `d3-one-call-path.md`, `d9-entity-relation.md` and the
+`docs/c-abi-migration` notes it names, and, for the declarations,
+`docs/size/steps/s2-one-declaration-writer.md`. This note maps where the sessions area's excess
+lies today by the fact each body works on and the layer whose code holds it, and fixes each
+step's acceptance before its code.
+
+## 1. The reading
+
+`size_ledger_gate.py --explain --bodies 'wz_capi_coop::engine|wz_session_core::session_tables'
+--lines 'wz_capi_coop::engine::Session<|SessionTables<|SlotObserverOf<|CoreGuard<|SessionState<'
+pico-client-coop-nostd pico-api-coop-nostd`, run by the coordinator on `1df3cdd872` (origin/main,
+2026-12-15). Sessions area: client 55,594 B against zenoh-pico 27,004 (2.06), api 192,564 against
+55,451 (3.47). The same day's run of all four cases read on-use 65,248 against 27,004 (2.42) and
+peer 73,505 against 29,888 (2.46).
+
+Method. Each listed body counts its sessions-area bytes (the owners of its lines that the ledger's
+rules place in `sessions`), parted by the crate of the line: `wz_session_core` is L3, `wz_capi_coop`
+is the cooperative engine (`deploy/fact_owners.json` places the crate in L0; the ledger's rules
+place all of it in `sessions`). A body is given to the fact its function works on (its name, and
+for the large ones its lines). The listed bodies hold 45,370 B of the client's 55,594 and 159,557 B
+of the api's 192,564; the rest are bodies outside the two modules the filter names (the put's send
+place 1,458, endpoint text, the runtime cells), which no step below claims.
+
+## 2. The map
+
+Bytes are sessions-area bytes, L3 / engine. "zenoh-pico" is the size register's family of the same
+job in the sessions area (`docs/size/README.md`, read 2026-12-10), client / api, a reference for
+scale and not a cut of the same bodies.
+
+| fact | owner | held now | client L3 / engine | api L3 / engine | zenoh-pico family | folded by |
+|---|---|---|---:|---:|---|---|
+| F1 the session's own declarations: the row, the key step, the admission, the refusal taken back, the undeclaration and the holds it gives back | L3 | L3: `SessionTables::declare` 3,116, `undeclare_row` 1,272, `declare_keyexpr_on` 701, `admit_listener` 654, `admit_key` 604, `declare_own` 462, `write_listener` 325, `number_and_hold` 306; engine: `Session::declare_row` 2,075 (1,460 its own lines), `declare_filtered` 468, `declare_entity` + `declare_on` 378, `remove_row` 466, `declare_filter_matching_listener` 714, `unwatch_filter` 322, `acquire_keyexpr_on_links` 302, `undeclare_row_as` 276, `key` 237, `unwatch` 177, `release_keyexpr` 136, `give_back_refused` 98, `let_go_of_keyexpr` 87, `retract_keyexpr` 86, `take_entity` 73 | 11,368 / 5,983 | 16,723 / 12,749 | declare 4,763 / 5,544 | L3-1 |
+| F2 what each face's peer holds of them, and the writer that tells it the difference (the replay, the transfer, the groups' tell) | L3 | L3: the told sets (`session_tables::told`); engine: `replay::at_once::tell_rows` 1,209, `send_change` 323, `transfer` 316, `at_once::send` 269, `tell_keys` 262, `declared` 239, `retracted` 195; api adds `tell_faces` 3,650, `settle_groups` 2,233, `answer_owed` 1,357, `group::tell_group` 889 | 1,222 / 1,751 | 3,602 / 8,802 | interest-replay 5,824 / 8,092 | L3-2 |
+| F3 which faces a put goes to: the write filters' verdicts and the plan of a put | L3 (the verdicts and the plan), L2 (each face's send) | L3: `planned_put`, `keep_plan`, `judge_filter`, `filter_verdicts` (in the bodies below); engine: `put_on_dial` 1,423, `decide_put` 1,403, `let_go_moved` 994 (`publish_verdicts_at`), `put_on_links` 644, `next_peer` 388, `pin_walk` 325, `keep_write_filter_plain` 295, `read_matching` 264, `write_filter_active` 213; api `put_on_faces` 2,961 | 2,147 / 4,509 | 3,987 / 8,644 | publish-tx 518 / 534, matching 2,848 / 3,227 | L3-3 |
+| F4 what a peer declared, and the delivery of what it sends to the session's rows | L3 | L3: `dispatch_declare_record` 1,083, `RemoteDeclTable::apply_declared` 357 and `apply_undeclared` 281, `PinReach::reaches` 393; engine: `hand_lent_push_held` 1,287, `deliveries::hand` 571, `take_record_apart` 343, `call_pinned` 154 | 3,043 / 1,643 | 5,213 / 3,329 | inbound 2,903 / 3,143 | L3-4 |
+| F5 a get, its legs, its replies; a query and its answers | L3 | api only: L3 9,749, engine `get_on` 6,379, `retire_gets_by` 2,838, `hand_reply` 1,698, `pin_request` 1,691, `run_peer_queryable` 1,226 | - | 9,749 / 10,933 | query 1,174 / 15,871 | L3-5 |
+| F6 a group's members and its step | L2 (the group a face of the one transport) | api only: `group_step` 3,542, `join_group` 1,937, `build_answered_join` 1,248, `note_member` 1,029, `retract_member` 929 | - | 4,230 / 6,502 | multicast 0 / 83 | twin-sessions' lane |
+| F7 the open and the close, the region | L0 (the region's reservation), L3 (its rows' plan) | engine: `assemble` 2,047, `open::region::lend_session` 815, `open_links` 592, `close` 494 | 315 / 5,019 | 1,545 / 10,318 | open-close 2,374 / 3,266 | not L3 (section 3) |
+| F8 a face's read and its link's life | L0 / L2 | engine: `direct::look` 909 and 870, `place_link_session` 781, `row_turn` 631, `link_wait` 387, `engine_of` 378; L3 crate: `drive::fragment_in_face` 729; api `look` 5,872, `pump` 3,748, `session_turn` 3,147 | 2,181 / 5,128 | 5,828 / 23,964 | read-turn 0 / 3, peers 2,633 / 2,924 | not L3 (section 3) |
+
+What the rows say:
+
+- F1 is the largest fact held by both layers: the client's 17,351 B against zenoh-pico's 4,763 for the
+  family. The engine's half is not a second table: it is the declaration's protocol run outside the
+  tables, which carries the declaration across the boundary in values of its own (`NameAsk` built in
+  `declare_row`, 220 B on that one line; `KeyNamed`, `RowMade`, `RowOrder`, `FilterAsk`,
+  `StatedNaming`), asks the tables to take back what it then refuses (`untell_named`,
+  `take_back_row`, `give_back_refused`) and removes a row by its own bodies over the tables'
+  (`remove_row`, `take_entity`, `unwatch_filter`, `let_go_of_keyexpr`, `retract_keyexpr`).
+- F2's state is L3's already (the told sets); its writer is the engine's. F3's verdicts are judged by
+  the engine over L3's rows (`publish_verdicts_at`).
+- F7 and F8 are not L3 facts. They are in the sessions area because the ledger's rules place the whole
+  of `wz_capi_coop` there, while the fact register places the crate in L0. Moving them to the crate
+  of their layer changes the area of their bytes and not the image; it is section 3's question, not a
+  step of this lane.
+
+## 3. Asked of the coordinator
+
+- F7 and F8: whether the sessions row is to be judged with `wz_capi_coop`'s L0 and L2 code in it, or
+  the ledger's owner rule for the crate's driver modules (`engine::direct`, `engine::open`,
+  `engine::seat`, `engine::room_wait`) is to follow `deploy/fact_owners.json`.
+- F1 overlaps the unmerged branches `pico-declare-hold` (14 commits: "undeclare every kind by the
+  tables' one body", "make every declaration by one door", "keep what stands on an aggregate in the
+  tables", "answer every undeclaration in one place") and `pico-declare-send` (29, A6 of
+  `docs/design/api-one-body-per-job.md`), both 2026-12-13/14. Whether they were read and why they did
+  not land decides whether L3-1 takes them by cherry-pick or is written against main.
+
+## 4. Steps and their acceptance
+
+Each step builds the new body and deletes the old path on the same branch, keeps every existing test
+green, and writes a red-first test for each moved behaviour. Acceptance is read by the coordinator on
+the step's tip against its merge base: the size verdict's four images (nostd, pdef, api, ship) each at
+or below the base, and the sessions area's explain as stated. A step whose reading does not fall is
+not landed; its bodies are read by line and fixed.
+
+| step | structure | deletes | accepted when |
+|---|---|---|---|
+| L3-1 | F1 in L3: `SessionTables::declare(order)` and `SessionTables::undeclare(row)` are the declaration's and the undeclaration's one body each (key step, admission, row, a refusal taken back inside, holds given back, the retraction owed in the told sets and answered by value); the engine keeps one door each: the closing check, the lock, the order handed over whole, the sends of what L3 answers, and what is let go of after the lock | engine: `declare_row`, `declare_on`, `declare_filter_on`, the per-kind `declare_entity`/`declare_filtered` bodies as separate builders of an order, `Declarations::{remove_row, take_back_row, take_entity, unwatch_filter, let_go_of_keyexpr, give_back_refused, retract_keyexpr}`, `RowOrder`, `FilterAsk`, `RowMade`; L3: `untell_named` and `give_back_named` as entries the engine calls, `undeclare_entity`/`undeclare_retracted` as separate entries | client sessions -1,500 B or more (55,594 to at most 54,094), api -2,500 or more (to at most 190,064), on-use and peer sessions -1,000 or more each; the engine-owned bytes of F1's bodies on the client at most 2,500 (5,983 now) |
+| L3-2 | F2's writer in L3: one `write_owed(at, sink)` over the told sets, the engine its caller where a take is let go and a face comes up | `replay::at_once::{tell_rows, send, declared, retracted}`, `send_change`, the api's `tell_faces`, `answer_owed`, `settle_groups`' telling | client sessions -800 or more, api -3,000 or more; set once L3-1 is read |
+| L3-3 | F3's judgement in L3: `judge_filters` and the put's plan in the tables; the engine sends each face's leg | `publish_verdicts_at`'s judgement, `decide_put`'s reading of the rows, the per-form `put_on_*` walks | set after L3-2 |
+| L3-4 | F4: one record hand from L3's dispatch to the rows' callbacks | `take_record_apart`, the engine's per-kind hands | set after L3-3 |
+| L3-5 | F5 (api): the get one row with its legs in L3 | the engine's holders of a get | set after L3-4 |
+
+The figures of L3-2 onward are fixed again on the tip that L3-1 leaves, before their code.
