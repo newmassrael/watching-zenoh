@@ -457,3 +457,165 @@ fn a_session_opens_on_the_zid_its_config_names_and_refuses_text_that_is_not_one(
         }
     }
 }
+
+/// A peer whose dialled link ends with no Close, its stream cut under it as a node that goes
+/// without a word cuts it, dials the node no more with nothing stated of its redial, as
+/// zenoh-pico's peer: its read task ends on the error and drops the peer
+/// (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `_z_unicast_transport_drop_peer(ztu, peer);`)
+/// and only a client reopens (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+/// `f._fut_fn = _z_client_reopen_task_fn;`). Under zenoh's own value, `immediate-backoff`, the
+/// same peer dials the node again at once. A relay between the two counts the dials and cuts.
+mod cut_without_close {
+    use super::*;
+
+    use std::io::ErrorKind;
+    use std::net::{Shutdown, TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::thread::JoinHandle;
+    use std::time::Duration;
+
+    const A: &CStr = c"80000000-0000-0000-0000-000000000011";
+    const B: &CStr = c"40000000-0000-0000-0000-000000000012";
+
+    /// A relay on a port of its own to the node listening on `to`: each connection made to it
+    /// is counted and joined to one of its own to the node, until `cut` ends them both ways.
+    struct Relay {
+        port: u16,
+        dials: Arc<AtomicUsize>,
+        held: Arc<Mutex<Vec<TcpStream>>>,
+        stop: Arc<AtomicBool>,
+        accepts: Option<JoinHandle<()>>,
+    }
+
+    impl Relay {
+        fn to(to: u16) -> Self {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).expect("a port for the relay");
+            listener
+                .set_nonblocking(true)
+                .expect("the relay's accepts poll");
+            let port = listener.local_addr().expect("the relay's port").port();
+            let dials = Arc::new(AtomicUsize::new(0));
+            let held = Arc::new(Mutex::new(Vec::new()));
+            let stop = Arc::new(AtomicBool::new(false));
+            let accepts = std::thread::spawn({
+                let (dials, held, stop) =
+                    (Arc::clone(&dials), Arc::clone(&held), Arc::clone(&stop));
+                move || {
+                    while !stop.load(Ordering::SeqCst) {
+                        let inbound = match listener.accept() {
+                            Ok((inbound, _)) => inbound,
+                            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                                std::thread::sleep(Duration::from_millis(2));
+                                continue;
+                            }
+                            Err(_) => continue,
+                        };
+                        dials.fetch_add(1, Ordering::SeqCst);
+                        let _ = inbound.set_nonblocking(false);
+                        let Ok(outbound) = TcpStream::connect(("127.0.0.1", to)) else {
+                            continue;
+                        };
+                        for (mut from, mut into) in [
+                            (inbound.try_clone(), outbound.try_clone()),
+                            (outbound.try_clone(), inbound.try_clone()),
+                        ]
+                        .into_iter()
+                        .filter_map(|(from, into)| Some((from.ok()?, into.ok()?)))
+                        {
+                            std::thread::spawn(move || {
+                                let _ = std::io::copy(&mut from, &mut into);
+                                let _ = into.shutdown(Shutdown::Write);
+                            });
+                        }
+                        held.lock().unwrap().extend([inbound, outbound]);
+                    }
+                }
+            });
+            Self {
+                port,
+                dials,
+                held,
+                stop,
+                accepts: Some(accepts),
+            }
+        }
+
+        /// End every stream the relay holds, both ways, with nothing written first.
+        fn cut(&self) {
+            for stream in self.held.lock().unwrap().drain(..) {
+                let _ = stream.shutdown(Shutdown::Both);
+            }
+        }
+
+        fn dials(&self) -> usize {
+            self.dials.load(Ordering::SeqCst)
+        }
+    }
+
+    impl Drop for Relay {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            self.cut();
+            if let Some(accepts) = self.accepts.take() {
+                let _ = accepts.join();
+            }
+        }
+    }
+
+    /// How many times a peer opened under `stated` dials a node through a relay, the link it
+    /// opened once cut with no Close and the relay left listening longer than the redial period
+    /// (a second) and the first wait of the connect schedule.
+    unsafe fn dials_after_a_cut(stated: &[(&CStr, &CStr)]) -> usize {
+        let b_port = free_port();
+        let mut b = open(b_port, None, B);
+        let relay = Relay::to(b_port);
+        let mut a = open_stating(free_port(), Some(relay.port), A, |config| {
+            #[cfg(feature = "config-policy")]
+            for (policy, value) in stated {
+                let set = wz_capi_pico::config_policy::zext_config_set_policy(
+                    config,
+                    policy.as_ptr(),
+                    value.as_ptr(),
+                );
+                assert_eq!(
+                    set, Z_OK,
+                    "a test build's domain holds {policy:?} {value:?}"
+                );
+            }
+            #[cfg(not(feature = "config-policy"))]
+            let _ = (config, stated);
+        });
+        assert_eq!(relay.dials(), 1, "CONTROL: the open dialled the node once");
+        relay.cut();
+        std::thread::sleep(Duration::from_millis(2500));
+        let dials = relay.dials();
+        close_session(&mut a);
+        close_session(&mut b);
+        dials
+    }
+
+    /// Turned red by a peer given a redial with nothing stated (`Reconnect::of` reading
+    /// `as-mode` past the mode), or by an end with no Close taken as a reason to dial again.
+    #[test]
+    fn a_peer_whose_link_is_cut_with_no_close_dials_the_node_no_more() {
+        let _program = crate::programs::admit();
+        // SAFETY: fresh configs and sessions, each closed before the test ends.
+        let dials = unsafe { dials_after_a_cut(&[]) };
+        assert_eq!(dials, 1, "a peer dialled the node it lost again");
+    }
+
+    /// The CONTROL of the test above: under zenoh's value the same peer dials the node again.
+    /// Turned red by `immediate-backoff` left unread for a peer.
+    #[cfg(all(feature = "config-policy", feature = "reconnect-pace"))]
+    #[test]
+    fn a_peer_under_zenohs_reconnect_dials_a_node_cut_with_no_close_again() {
+        let _program = crate::programs::admit();
+        // SAFETY: fresh configs and sessions, each closed before the test ends.
+        let dials = unsafe { dials_after_a_cut(&[(c"reconnect", c"immediate-backoff")]) };
+        assert!(
+            dials >= 2,
+            "the peer dialled the node {dials} time(s), no more after the cut"
+        );
+    }
+}
