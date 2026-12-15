@@ -498,9 +498,10 @@ fn a_diallers_reads_answer_whether_they_took_anything() {
 /// ([`a_diallers_reads_answer_whether_they_took_anything`]); a whole read still answers
 /// `_Z_NO_DATA_PROCESSED`. Turned red by a single read that answers by the stream's code on
 /// every link.
+// The listener is the library's own, which listens on a `udp/` endpoint with `udp-listen`.
 #[cfg(not(feature = "multi-thread"))]
 #[test]
-#[cfg(all(feature = "link-tcp", feature = "link-udp"))]
+#[cfg(all(feature = "link-tcp", feature = "link-udp", feature = "udp-listen"))]
 fn a_datagram_diallers_single_read_answers_a_failed_receive() {
     let _program = crate::programs::admit();
     unsafe {
