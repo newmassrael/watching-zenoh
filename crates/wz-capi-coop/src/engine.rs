@@ -3152,6 +3152,10 @@ pub struct Session<
     /// The puts a write filter held back because no peer declared what it counts, which the
     /// caller is answered `Z_OK` for and which reach no link (`Self::count_held_back`).
     held_back_puts: core::sync::atomic::AtomicUsize,
+    /// The units of input the session's reads took since the open, each a batch a face's walk
+    /// took or a datagram a group's step read: what tells a read that took something from one
+    /// that found nothing ([`Self::read_took`]).
+    units_read: core::sync::atomic::AtomicUsize,
     /// Whether a publisher of the session was gated by its history once (`link-history-gate`):
     /// a queryable's callback is matched against the gated publishers, under the session's lock,
     /// only from then on.
@@ -16051,6 +16055,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "transport-stats")]
             addr_of_mut!((*at).reassembly_drops).write(AtomicU64::new(0));
             addr_of_mut!((*at).held_back_puts).write(core::sync::atomic::AtomicUsize::new(0));
+            addr_of_mut!((*at).units_read).write(core::sync::atomic::AtomicUsize::new(0));
             #[cfg(feature = "link-history-gate")]
             addr_of_mut!((*at).gated_once).write(core::sync::atomic::AtomicBool::new(false));
             addr_of_mut!((*at).releases).write(RowReleases::new());
@@ -16224,6 +16229,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "transport-stats")]
                     reassembly_drops: _,
                 held_back_puts: _,
+                units_read: _,
                 #[cfg(feature = "link-history-gate")]
                     gated_once: _,
                 releases: _,
@@ -24376,6 +24382,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
         }
         self.read_direct(NO_STEP_BOUND_US)
+    }
+
+    /// The session's [`Self::read`], answering whether it took any input: a batch a face's walk
+    /// took or a datagram a group's step read. A read beside a driven read, or one that found the
+    /// reader's seat taken, took none. What a program's read is told apart by, as zenoh-pico's read
+    /// answers one that found nothing apart from one that processed what it read.
+    pub fn read_took(&self, single: bool) -> Result<bool, SessionClosed> {
+        let before = self.units_read.load(Ordering::Relaxed);
+        self.read(single)?;
+        Ok(self.units_read.load(Ordering::Relaxed) != before)
+    }
+
+    /// Count `units` of input a read took, for [`Self::read_took`].
+    #[inline(always)]
+    pub(crate) fn count_units_read(&self, units: usize) {
+        if units != 0 {
+            self.units_read.fetch_add(units, Ordering::Relaxed);
+        }
     }
 
     /// The session's [`SessionDrive::send_keep_alive`].

@@ -2390,8 +2390,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             .fetch_add(1, Ordering::Relaxed);
     }
 
-    #[cfg(test)]
     fn walked(&mut self, units: usize) {
+        self.sink.engine.count_units_read(units);
+        #[cfg(test)]
         self.sink
             .engine
             .takes
@@ -12792,6 +12793,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 (records.owed_answer.owes(), records.owed_answer.stops())
             });
         let taken = read.taken().wrapping_sub(before);
+        self.count_units_read(taken);
         #[cfg(test)]
         self.takes.pump_reads.fetch_add(taken, Ordering::Relaxed);
         let chains_ms = read.rx().chains_due_ms();
