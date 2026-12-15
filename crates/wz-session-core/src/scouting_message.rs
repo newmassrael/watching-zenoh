@@ -43,6 +43,10 @@ use sce_forge_runtime::codec::SceCursor;
 use wz_codecs::ext_entry::ExtEntryOwned;
 #[cfg(any(feature = "codec-scout", feature = "codec-hello"))]
 use wz_codecs::wire_const;
+// The decode keeps whatever the peer sent: its chain is judged where a participant asks it
+// ([`ScoutingFrame::ext_admission`]).
+#[cfg(any(feature = "codec-scout", feature = "codec-hello"))]
+use wz_codecs::Observer;
 
 #[cfg(feature = "codec-hello")]
 use crate::transport_profile::owned::HelloOwned;
@@ -139,7 +143,8 @@ pub fn parse_scouting_consuming(bytes: &[u8]) -> Result<(ScoutingFrame, usize), 
             // The whole message is read by its document
             // (`sources/codecs/scouting_scout.scxml`).
             let mut cursor = SceCursor::new(bytes);
-            let view = ScoutingScoutView::decode(&mut cursor)?;
+            let view =
+                cursor.read_frame(|reader| ScoutingScoutView::read_with(reader, &mut Observer))?;
             let has_ext = view.z();
             let extensions =
                 collect_ext_chain(crate::ext_view::walked(view.extensions.as_option()))?;
@@ -159,7 +164,8 @@ pub fn parse_scouting_consuming(bytes: &[u8]) -> Result<(ScoutingFrame, usize), 
             // (`sources/codecs/scouting_hello.scxml`), which binds the header's
             // L bit to the body's locator list.
             let mut cursor = SceCursor::new(bytes);
-            let view = ScoutingHelloView::decode(&mut cursor)?;
+            let view =
+                cursor.read_frame(|reader| ScoutingHelloView::read_with(reader, &mut Observer))?;
             let has_ext = view.z();
             let extensions =
                 collect_ext_chain(crate::ext_view::walked(view.extensions.as_option()))?;

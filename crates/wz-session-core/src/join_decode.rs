@@ -24,7 +24,7 @@
 //! the second, so neither is read twice, and where the body ends and the chain
 //! starts is never computed outside the document.
 
-use crate::ext_admit::TransportReadHook;
+use crate::ext_admit::ChainAdmission;
 use sce_forge_runtime::codec::{CodecError, SceCursor};
 use wz_codecs::join::Join;
 use wz_codecs::transport_join::TransportJoinView;
@@ -34,7 +34,8 @@ use wz_codecs::wire_const;
 /// body (with the lease as the wire carries it) and the extension chain, and how
 /// many of `bytes` they occupy.
 ///
-/// `None` for another message id or a JOIN that does not decode. The document
+/// `None` for another message id, a JOIN that does not decode, or one whose chain carries an
+/// entry a participant refuses, which no reader of a group takes. The document
 /// reads the chain to the entry whose `Z` flag is clear, whatever its length,
 /// as the Join arm of `crate::inbound::parse_inbound` does.
 pub fn read_join(bytes: &[u8]) -> Option<(TransportJoinView<'_>, usize)> {
@@ -57,18 +58,14 @@ pub fn read_join(bytes: &[u8]) -> Option<(TransportJoinView<'_>, usize)> {
 #[inline(never)]
 pub(crate) fn join_at<'a>(
     cursor: &mut SceCursor<'a>,
-    hook: Option<&mut TransportReadHook<'a>>,
+    hook: Option<&mut ChainAdmission<'_, 'a>>,
 ) -> Result<TransportJoinView<'a>, CodecError> {
-    let mut made;
-    let hook = match hook {
-        Some(hook) => hook,
-        None => {
-            made = crate::ext_admit::transport_read_hook(
-                crate::ext_admit::ChainRules::BUILD,
-                wire_const::T_MID_JOIN,
-            );
-            &mut made
-        }
+    let Some(hook) = hook else {
+        let mut made = crate::ext_admit::transport_read_hook(
+            crate::ext_admit::ChainRules::BUILD,
+            wire_const::T_MID_JOIN,
+        );
+        return cursor.read_frame(|reader| TransportJoinView::read_with(reader, &mut made));
     };
     cursor.read_frame(|reader| TransportJoinView::read_with(reader, hook))
 }

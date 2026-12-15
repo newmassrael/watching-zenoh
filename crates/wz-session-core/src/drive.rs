@@ -2005,7 +2005,7 @@ fn read_control_in_place<R: SessionRuntime, T: TimeSource>(
         return (DriverLoopOutcome::SideEffectOnly, None, used);
     }
     let mut decided = None;
-    let outcome = match crate::inbound::control_event(message.ext_admission(), facts) {
+    let outcome = match crate::inbound::control_event(facts) {
         Some(event) => {
             decide_admitted(event, facts, message.chain(), &mut decided, actions, engine)
         }

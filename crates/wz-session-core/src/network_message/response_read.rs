@@ -11,14 +11,12 @@
 //! the one the rule gives the view it reads. The tests hold it to both over every shape a Response
 //! takes and over damaged and cut bytes.
 
-use sce_forge_runtime::codec::{CodecError, SceCursor};
+use sce_forge_runtime::codec::SceCursor;
 use wz_codecs::response::ResponseView;
 
-use crate::ext_admit::{ChainAdmission, ExtAdmission};
-#[cfg(not(feature = "storage-profile"))]
-use crate::ext_admit::{ExtCarrier, NetworkEnvelope};
+use crate::ext_admit::ChainAdmission;
+use crate::parse_error::InboundParseError;
 
-#[cfg(feature = "storage-profile")]
 use super::ResponseExts;
 use super::ResponseRead;
 
@@ -96,40 +94,33 @@ impl<'f> ResponseExts<'f> {
     }
 }
 
-/// The Response at the cursor, read into `out`, and the verdict on its chains: its own, then its
-/// body's. Where the session tier is compiled, the entries its delivery reads are kept in `out`
+/// The Response at the cursor, read into `out`, or its refusal: the codec's, or an entry a
+/// chain of it refuses, its own or its body's. The entries its delivery reads are kept in `out`
 /// from the read's one decode of each. The cursor is past the record on success; on an error
 /// `out` is not to be read.
 pub(super) fn read_response_view<'f>(
     rules: crate::ext_admit::ChainRules,
     cursor: &mut SceCursor<'f>,
     out: &mut ResponseRead<'f>,
-) -> Result<ExtAdmission, CodecError> {
-    #[cfg(feature = "storage-profile")]
-    {
-        let mut hook = ChainAdmission::response(rules, &mut out.exts);
-        ResponseView::decode_with(cursor, &mut out.view, &mut hook)?;
-        Ok(hook.verdict())
-    }
-    #[cfg(not(feature = "storage-profile"))]
-    {
-        let mut hook = ChainAdmission::new(rules, ExtCarrier::Network(NetworkEnvelope::Response));
-        ResponseView::decode_with(cursor, &mut out.view, &mut hook)?;
-        Ok(hook.verdict())
-    }
+) -> Result<(), InboundParseError> {
+    let mut hook = ChainAdmission::response(rules, &mut out.exts);
+    let read = ResponseView::decode_with(cursor, &mut out.view, &mut hook);
+    hook.admitted(read)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ext_admit::test_entries::assert_reads_as_ruled;
+    use crate::ext_admit::ExtAdmission;
+    use sce_forge_runtime::codec::CodecError;
 
-    /// What the reader reads from `bytes`: the view, how far it read and the verdict.
-    fn reading(bytes: &[u8]) -> Result<(ResponseView<'_>, usize, ExtAdmission), CodecError> {
+    /// What the reader reads from `bytes`: the view and how far it read, or its refusal.
+    fn reading(bytes: &[u8]) -> Result<(ResponseView<'_>, usize), InboundParseError> {
         let mut cursor = SceCursor::new(bytes);
         let mut read = ResponseRead::default();
-        let admission =
-            read_response_view(crate::ext_admit::ChainRules::BUILD, &mut cursor, &mut read)?;
-        Ok((read.view, bytes.len() - cursor.remaining(), admission))
+        read_response_view(crate::ext_admit::ChainRules::BUILD, &mut cursor, &mut read)?;
+        Ok((read.view, bytes.len() - cursor.remaining()))
     }
 
     /// What the generated codec reads from `bytes` and the verdict the rule gives the view it
@@ -138,17 +129,28 @@ mod tests {
         bytes: &[u8],
     ) -> Result<(ResponseView<'_>, usize, ExtAdmission), CodecError> {
         let mut cursor = SceCursor::new(bytes);
-        let mut view = ResponseView::default();
-        ResponseView::decode_into(&mut cursor, &mut view)?;
+        let view = cursor
+            .read_frame(|reader| ResponseView::read_with(reader, &mut wz_codecs::Observer))?;
         let admission =
             super::super::response_view_admission(crate::ext_admit::ChainRules::BUILD, &view);
         Ok((view, bytes.len() - cursor.remaining(), admission))
     }
 
-    /// The reader against the codec over `bytes`: the same view, the same end, the same verdict,
-    /// or the same error.
+    /// What the generated codec reads from `bytes` as the rule takes it: the reading
+    /// [`through_the_codec`] gives, or the refusal of its verdict.
+    fn ruled(bytes: &[u8]) -> Result<(ResponseView<'_>, usize), InboundParseError> {
+        let (view, consumed, admission) =
+            through_the_codec(bytes).map_err(InboundParseError::Codec)?;
+        match admission.refusal() {
+            Some(refusal) => Err(refusal),
+            None => Ok((view, consumed)),
+        }
+    }
+
+    /// The reader against the codec over `bytes`: the same view and the same end, or the same
+    /// refusal.
     fn agree(bytes: &[u8], case: &dyn core::fmt::Debug) {
-        assert_eq!(reading(bytes), through_the_codec(bytes), "{case:?}");
+        assert_reads_as_ruled(reading(bytes), ruled(bytes), case);
     }
 
     /// A Response: the envelope `envelope` (its header, request id, key and chain), then `body`.
@@ -252,19 +254,24 @@ mod tests {
     /// Over every shape, the reader reads what the codec reads and judges it as the rule judges the
     /// codec's view: the same view, the same end, the same verdict; and with another record behind
     /// it, as a frame holds them, the same. Turned red by a reader that reads a field the codec
-    /// does not, or judges a chain by another carrier's rule (`REPLY_SITE` in
-    /// `ChainAdmission::carrier_at`).
+    /// does not, or by a document that states another message's admission.
     #[test]
     fn every_shape_reads_as_the_codec_reads_it() {
         let behind = [0x1bu8, 3, 1, 0x04, 0x01, 1, b'n'];
         let mut refused = 0usize;
         for shape in shapes() {
-            let read = reading(&shape);
-            assert!(read.is_ok(), "{shape:02x?}: {read:?}");
+            let (_, length, verdict) = through_the_codec(&shape).expect("the codec reads it");
+            assert_eq!(length, shape.len(), "{shape:02x?}");
             agree(&shape, &shape);
-            assert_eq!(read.as_ref().map(|r| r.1), Ok(shape.len()), "{shape:02x?}");
-            if read.is_ok_and(|r| r.2.refusal().is_some()) {
-                refused += 1;
+            match verdict.refusal() {
+                Some(refusal) => {
+                    assert_eq!(reading(&shape).err(), Some(refusal), "{shape:02x?}");
+                    refused += 1;
+                }
+                None => assert!(
+                    verdict == ExtAdmission::Unjudged || reading(&shape).is_ok(),
+                    "{shape:02x?}"
+                ),
             }
             let frame = [&shape[..], &behind[..]].concat();
             agree(&frame, &frame);
@@ -284,19 +291,18 @@ mod tests {
         for first in &all {
             for second in &all {
                 let mut read = ResponseRead::default();
-                let first_read = read_response_view(
+                let _ = read_response_view(
                     crate::ext_admit::ChainRules::BUILD,
                     &mut SceCursor::new(first),
                     &mut read,
                 );
-                assert!(first_read.is_ok(), "{first:02x?}: {first_read:?}");
                 let again = read_response_view(
                     crate::ext_admit::ChainRules::BUILD,
                     &mut SceCursor::new(second),
                     &mut read,
                 )
-                .map(|verdict| (read.view.clone(), verdict));
-                let fresh = reading(second).map(|(view, _, verdict)| (view, verdict));
+                .map(|()| read.view.clone());
+                let fresh = reading(second).map(|(view, _)| view);
                 assert_eq!(again, fresh, "{first:02x?} then {second:02x?}");
             }
         }
@@ -304,7 +310,7 @@ mod tests {
 
     /// Over every shape, the entries the reader keeps for the delivery are those walks of the
     /// view's chains find after the reading, each the last of its identity, whichever order the
-    /// chain holds them in, and a chain the rule refuses included; a binding that held another
+    /// chain holds them in; a binding that held another
     /// Response's entries keeps this one's alone. Turned red by an entry kept from another chain
     /// (the Reply's own, an Err's), kept first rather than last (`ResponseExts::keep_own_entry`),
     /// or kept into a record not emptied first (`ChainAdmission::response`).
@@ -315,12 +321,15 @@ mod tests {
         let mut kept_any = 0usize;
         for shape in &all {
             let mut read = ResponseRead::default();
-            let verdict = read_response_view(
+            if read_response_view(
                 crate::ext_admit::ChainRules::BUILD,
                 &mut SceCursor::new(shape),
                 &mut read,
-            );
-            assert!(verdict.is_ok(), "{shape:02x?}: {verdict:?}");
+            )
+            .is_err()
+            {
+                continue;
+            }
             assert_eq!(read.exts, ResponseExts::walked(&read.view), "{shape:02x?}");
             if read.exts != ResponseExts::default() {
                 kept_any += 1;
@@ -332,12 +341,12 @@ mod tests {
                     &mut SceCursor::new(first),
                     &mut held,
                 );
-                let verdict = read_response_view(
+                let again = read_response_view(
                     crate::ext_admit::ChainRules::BUILD,
                     &mut SceCursor::new(shape),
                     &mut held,
                 );
-                assert!(verdict.is_ok(), "{first:02x?} then {shape:02x?}");
+                assert!(again.is_ok(), "{first:02x?} then {shape:02x?}");
                 assert_eq!(held.exts, read.exts, "{first:02x?} then {shape:02x?}");
             }
         }
@@ -384,7 +393,9 @@ mod tests {
             }
             let reply = response(&envelopes()[0], &[&[0x04u8][..], &body[..]].concat());
             let push = [&[0x1du8, 3][..], &body[..]].concat();
-            let (read, _, _) = reading(&reply).expect("the Reply reads");
+            let Ok((read, _)) = reading(&reply) else {
+                continue;
+            };
             let ResponseViewVariant::CodecZenohReply(ReplyView { body: replied, .. }) = &read.body
             else {
                 panic!("a Reply: {reply:02x?}");

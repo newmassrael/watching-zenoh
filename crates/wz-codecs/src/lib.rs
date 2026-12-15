@@ -76,6 +76,29 @@ extern crate std;
 // crate-level allow still covers it; rustc `warnings = "deny"` keeps it honest.
 pub mod whatami;
 
+/// The chain hook of a reader that observes the traffic and takes no part in it: a capture, an
+/// analyzer, a test that reads a frame to compare it.
+///
+/// A chain whose document states its admission refuses, in a participant's read, the entries a
+/// participant must refuse, and `()` is a participant's hook. An observer reports what the peer
+/// sent, so it reads every entry (`ChainHook::ADMITS`) and leaves the verdict to whoever asks it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Observer;
+
+impl<'f, E: ?Sized> sce_forge_runtime::codec::ChainHook<'f, E> for Observer {
+    const ADMITS: bool = false;
+
+    #[inline(always)]
+    fn entry(
+        &mut self,
+        _site: sce_forge_runtime::codec::ChainSite,
+        _entry: &E,
+        _bytes: &'f [u8],
+    ) -> Result<(), sce_forge_runtime::codec::EntryRefused> {
+        Ok(())
+    }
+}
+
 /// R311y640 (§1.1w) — the runtime primitives a consumer needs to DRIVE the
 /// codecs this crate exposes, re-exported so driving one does not require a
 /// second dependency edge on the SCE runtime.
@@ -191,6 +214,41 @@ pub mod timestamp {
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../out/wz-codecs/timestamp.rs"
+    ));
+}
+
+// The bodies of the extensions a chain that states its admission reads by a codec of their own:
+// the timestamp of a network message, and the source info of a message body with the entity it
+// names.
+pub mod timestamp_ext {
+    codec_alloc_prelude!();
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../out/wz-codecs/timestamp_ext.rs"
+    ));
+}
+
+pub mod entity_global_id {
+    codec_alloc_prelude!();
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../out/wz-codecs/entity_global_id.rs"
+    ));
+}
+
+pub mod source_info {
+    codec_alloc_prelude!();
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../out/wz-codecs/source_info.rs"
+    ));
+}
+
+pub mod source_info_ext {
+    codec_alloc_prelude!();
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../out/wz-codecs/source_info_ext.rs"
     ));
 }
 
@@ -679,6 +737,8 @@ pub mod interest {
 codec_group!(
     "codec-response",
     [
+        // The responder a Response's chain names, as its admission reads it.
+        (responder_ext, "responder_ext.rs"),
         (reply, "reply.rs"),
         (err, "err.rs"),
         (response, "response.rs"),
@@ -688,6 +748,10 @@ codec_group!(
 codec_group!(
     "codec-declare",
     [
+        // The wire expression an undeclaration carries in its chain, and the body its admission
+        // reads it by.
+        (wire_expr_ext, "wire_expr_ext.rs"),
+        (wire_expr_ext_body, "wire_expr_ext_body.rs"),
         (decl_final, "decl_final.rs"),
         (decl_kexpr, "decl_kexpr.rs"),
         (undecl_kexpr, "undecl_kexpr.rs"),

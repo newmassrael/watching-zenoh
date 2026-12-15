@@ -3,8 +3,8 @@
 
 //! The one reader of a Push: the record as the codec's view (`wz_codecs::push::PushView`), read
 //! by the generated read with the crate's one chain hook (`ChainAdmission`), which judges each of
-//! its chains against its own space as the read shows it, the Push's own and then its body's, and
-//! keeps the entries the delivery reads from the one decode of each. Every walk that reads a Push
+//! its chains as it reads it, the Push's own and then its body's, and keeps the entries the
+//! delivery reads from the one decode of each. Every walk that reads a Push
 //! reads it here: the walks that lend a record where its frame lies (the parent's `read_push`),
 //! and the owned parse (`decode_one_record`), which a build with an allocator has and which
 //! projects the view into its owned message.
@@ -23,9 +23,14 @@ use wz_codecs::push::PushView;
     all(feature = "rx-push", any(feature = "session-unicast", wz_group_frames))
 ))]
 use super::PushExts;
-use crate::ext_admit::{ChainAdmission, ExtAdmission};
+use crate::ext_admit::ChainAdmission;
 #[cfg(feature = "alloc")]
-use crate::ext_admit::{ExtCarrier, NetworkEnvelope};
+use crate::ext_admit::{ExtAdmission, ExtCarrier, NetworkEnvelope};
+#[cfg(any(
+    test,
+    all(feature = "rx-push", any(feature = "session-unicast", wz_group_frames))
+))]
+use crate::parse_error::InboundParseError;
 #[cfg(feature = "alloc")]
 use wz_codecs::push::PushIn;
 
@@ -72,8 +77,8 @@ impl<'f> PushExts<'f> {
     }
 }
 
-/// The Push at the cursor, read into `out`, and the verdict on its chains: its own, then its
-/// body's. The entries the delivery reads are kept in `exts` from the read's one decode of each.
+/// The Push at the cursor, read into `out`, or its refusal: the codec's, or an entry a chain of
+/// it refuses, its own or its body's. The entries the delivery reads are kept in `exts` from the read's one decode of each.
 /// The cursor is past the record on success; on an error neither `out` nor `exts` is to be read.
 // Read by the record walk's Push (`super::read_push`, a receive that reads Pushes) and by the
 // tests of every reader of a lent Push.
@@ -86,10 +91,10 @@ pub(crate) fn read_push<'f>(
     cursor: &mut SceCursor<'f>,
     out: &mut PushView<'f>,
     exts: &mut PushExts<'f>,
-) -> Result<ExtAdmission, CodecError> {
+) -> Result<(), InboundParseError> {
     let mut hook = ChainAdmission::push(rules, exts);
-    PushView::decode_with(cursor, out, &mut hook)?;
-    Ok(hook.verdict())
+    let read = PushView::decode_with(cursor, out, &mut hook);
+    hook.admitted(read)
 }
 
 /// The lent record at the heap's capacity, which the owned parse projects its owned message from.
@@ -97,8 +102,9 @@ pub(crate) fn read_push<'f>(
 type Kept<'f> = super::LentHeap<'f>;
 
 /// The Push at the cursor, read into `out`, the record the owned parse projects its owned
-/// message from, and the verdict on its chains, as [`read_push`] judges them: the view the one
-/// read made, built into the record.
+/// message from, and the verdict on its chains, as `read_push` judges them: the view the one
+/// read made, built into the record. A Push a participant refuses is read again for an observer,
+/// since the owned message is what the peer sent whatever the verdict.
 #[cfg(feature = "alloc")]
 pub(super) fn read_push_owned<'f>(
     rules: crate::ext_admit::ChainRules,
@@ -107,32 +113,58 @@ pub(super) fn read_push_owned<'f>(
 ) -> Result<ExtAdmission, CodecError> {
     let mut view = PushView::default();
     let mut hook = ChainAdmission::new(rules, ExtCarrier::Network(NetworkEnvelope::Push));
-    PushView::decode_with(cursor, &mut view, &mut hook)?;
+    let mut ahead = *cursor;
+    let verdict = match (
+        PushView::decode_with(&mut ahead, &mut view, &mut hook),
+        hook.refusal(),
+    ) {
+        (Ok(()), _) => {
+            *cursor = ahead;
+            ExtAdmission::Admissible
+        }
+        (Err(_), Some(refusal)) => {
+            PushView::decode_with(cursor, &mut view, &mut wz_codecs::Observer)?;
+            refusal
+        }
+        (Err(error), None) => return Err(error),
+    };
     view.into_builder(out)?;
-    Ok(hook.verdict())
+    Ok(verdict)
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::judge_put_view;
     use super::*;
-    use crate::ext_admit::{ExtCarrier, NetworkEnvelope, ZenohBody};
+    use crate::ext_admit::test_entries::assert_reads_as_ruled;
+    use crate::ext_admit::{ExtAdmission, ExtCarrier, NetworkEnvelope, ZenohBody};
     use sce_forge_runtime::codec::{ListView, Without};
     use wz_codecs::ext_entry::ExtEntryWalk;
     use wz_codecs::msg_put::MsgPutExtensionsHas0x12;
     use wz_codecs::push::PushViewVariant;
 
-    /// What the reader reads from `bytes`: the view, how far it read and the verdict.
-    fn reading(bytes: &[u8]) -> Result<(PushView<'_>, usize, ExtAdmission), CodecError> {
+    /// What the reader reads from `bytes`: the view and how far it read, or its refusal.
+    fn reading(bytes: &[u8]) -> Result<(PushView<'_>, usize), InboundParseError> {
         let mut cursor = SceCursor::new(bytes);
         let mut view = PushView::default();
-        let admission = read_push(
+        read_push(
             crate::ext_admit::ChainRules::BUILD,
             &mut cursor,
             &mut view,
             &mut PushExts::default(),
         )?;
-        Ok((view, bytes.len() - cursor.remaining(), admission))
+        Ok((view, bytes.len() - cursor.remaining()))
+    }
+
+    /// What the generated codec reads from `bytes` as the rule takes it: the reading
+    /// [`through_the_codec`] gives, or the refusal of its verdict.
+    fn ruled(bytes: &[u8]) -> Result<(PushView<'_>, usize), InboundParseError> {
+        let (view, consumed, admission) =
+            through_the_codec(bytes).map_err(InboundParseError::Codec)?;
+        match admission.refusal() {
+            Some(refusal) => Err(refusal),
+            None => Ok((view, consumed)),
+        }
     }
 
     /// What the owned read makes of `bytes`: the record at the heap's capacity the one read's view
@@ -164,7 +196,8 @@ mod tests {
     /// reads, walking each chain where it lies: the reading the reader is held to.
     fn through_the_codec(bytes: &[u8]) -> Result<(PushView<'_>, usize, ExtAdmission), CodecError> {
         let mut cursor = SceCursor::new(bytes);
-        let view = PushView::decode(&mut cursor)?;
+        let view =
+            cursor.read_frame(|reader| PushView::read_with(reader, &mut wz_codecs::Observer))?;
         let consumed = bytes.len() - cursor.remaining();
         let admission = crate::ext_admit::then_judge(
             crate::ext_admit::judge_entries(
@@ -350,8 +383,7 @@ mod tests {
     }
 
     /// The extensions a delivery reads of the Push `bytes` begin with, as the hook kept them and as
-    /// walks of its view's chains find them; `None` for bytes the reader refuses. The hook is shown
-    /// every entry, a chain the rule refuses included, so the two agree on every record read.
+    /// walks of its view's chains find them; `None` for bytes the reader refuses.
     fn delivery_exts(bytes: &[u8]) -> Option<(DeliveryExts<'_>, DeliveryExts<'_>)> {
         let mut view = PushView::default();
         let mut exts = PushExts::default();
@@ -371,7 +403,7 @@ mod tests {
     /// decode where the first record is a Push (the verdict it judged as it read against the owned
     /// message's own): what each case below is held to.
     fn agree(bytes: &[u8], case: &dyn core::fmt::Debug) {
-        assert_eq!(reading(bytes), through_the_codec(bytes), "{case:?}");
+        assert_reads_as_ruled(reading(bytes), ruled(bytes), case);
         if let Some((kept, walked)) = delivery_exts(bytes) {
             assert_eq!(kept, walked, "{case:?}");
         }
@@ -515,12 +547,15 @@ mod tests {
         let behind = [0x9du8, 3, 0x21, 0x1a, 0x01, 1, b'n'];
         let mut refused = 0usize;
         for shape in shapes() {
-            let read = reading(&shape);
-            assert!(read.is_ok(), "{shape:02x?}: {read:?}");
+            let (_, length, verdict) = through_the_codec(&shape).expect("the codec reads it");
+            assert_eq!(length, shape.len(), "{shape:02x?}");
             agree(&shape, &shape);
-            assert_eq!(read.as_ref().map(|r| r.1), Ok(shape.len()), "{shape:02x?}");
-            if read.is_ok_and(|r| r.2.refusal().is_some()) {
-                refused += 1;
+            match verdict.refusal() {
+                Some(refusal) => {
+                    assert_eq!(reading(&shape).err(), Some(refusal), "{shape:02x?}");
+                    refused += 1;
+                }
+                None => assert!(reading(&shape).is_ok(), "{shape:02x?}"),
             }
             let frame = [&shape[..], &behind[..]].concat();
             agree(&frame, &frame);
@@ -544,21 +579,20 @@ mod tests {
         for first in &all {
             for second in &all {
                 let mut view = PushView::default();
-                let read = read_push(
+                let _ = read_push(
                     crate::ext_admit::ChainRules::BUILD,
                     &mut SceCursor::new(first),
                     &mut view,
                     &mut PushExts::default(),
                 );
-                assert!(read.is_ok(), "{first:02x?}: {read:?}");
                 let again = read_push(
                     crate::ext_admit::ChainRules::BUILD,
                     &mut SceCursor::new(second),
                     &mut view,
                     &mut PushExts::default(),
                 )
-                .map(|verdict| (view.clone(), verdict));
-                let fresh = reading(second).map(|(view, _, verdict)| (view, verdict));
+                .map(|()| view.clone());
+                let fresh = reading(second).map(|(view, _)| view);
                 assert_eq!(again, fresh, "{first:02x?} then {second:02x?}");
             }
         }
@@ -575,26 +609,21 @@ mod tests {
             for second in &all {
                 let mut view = PushView::default();
                 let mut exts = PushExts::default();
-                let held = read_push(
+                let _ = read_push(
                     crate::ext_admit::ChainRules::BUILD,
                     &mut SceCursor::new(first),
                     &mut view,
                     &mut exts,
                 );
-                assert!(held.is_ok(), "{first:02x?}: {held:?}");
                 let read = read_push(
                     crate::ext_admit::ChainRules::BUILD,
                     &mut SceCursor::new(second),
                     &mut view,
                     &mut exts,
                 );
-                assert!(read.is_ok(), "{first:02x?} then {second:02x?}: {read:?}");
+                let kept = read.ok().map(|()| DeliveryExts::kept(&exts));
                 let fresh = delivery_exts(second).map(|(kept, _)| kept);
-                assert_eq!(
-                    Some(DeliveryExts::kept(&exts)),
-                    fresh,
-                    "{first:02x?} then {second:02x?}"
-                );
+                assert_eq!(kept, fresh, "{first:02x?} then {second:02x?}");
                 compared += 1;
             }
         }
@@ -647,26 +676,28 @@ mod tests {
         let answers: alloc::vec::Vec<_> =
             cases.iter().map(|case| reading(case.as_slice())).collect();
         for (case, answer) in cases.iter().zip(&answers) {
-            assert_eq!(*answer, through_the_codec(case));
+            assert_eq!(*answer, ruled(case));
             agree(case, &case.len());
         }
         assert!(answers[0].is_ok() && answers[2].is_ok() && answers[3].is_ok());
         assert_eq!(
             answers[1].as_ref().err(),
-            Some(&CodecError::VleWidthOverflow)
+            Some(&InboundParseError::Codec(CodecError::VleWidthOverflow))
         );
         assert_eq!(
             answers[4].as_ref().err(),
-            Some(&CodecError::LengthOutOfRange)
+            Some(&InboundParseError::Codec(CodecError::LengthOutOfRange))
         );
-        assert_eq!(answers[5].as_ref().err(), Some(&CodecError::InvalidUtf8));
+        assert_eq!(
+            answers[5].as_ref().err(),
+            Some(&InboundParseError::Codec(CodecError::InvalidUtf8))
+        );
     }
 
     /// Each chain of a Push is judged against its own space: every identity, in each encoding and
     /// with and without the mandatory bit, on the Push's own chain, on a Put's and on a Del's, read
-    /// as the rule judges that chain over the codec's view. Turned red by a hook that judges a
-    /// body's chain against the Push's space (`ChainAdmission::carrier_at` naming no body site), or
-    /// lets a body's verdict replace the Push's own.
+    /// as the rule judges that chain over the codec's view. Turned red by a document whose
+    /// chain knows an identity its message does not declare, or the other mark of one it does.
     #[test]
     fn every_identity_on_each_chain_is_judged_against_that_chains_space() {
         let mut compared = 0usize;
@@ -692,24 +723,27 @@ mod tests {
     }
 
     /// The reader reports the first offence of a chain, as the rule over the codec's view does, a
-    /// body its reader refuses included. Turned red by a judge that lets a later entry's verdict
-    /// replace an earlier refusal, or that hands the rule an entry's header without its body.
+    /// body its reader refuses included. Turned red by a hook that lets a later entry's refusal
+    /// replace an earlier one, or a document that reads a timestamp by no codec of its own.
     #[test]
     fn the_first_offence_of_a_chain_and_a_refused_body_are_reported() {
-        let verdict = |bytes: &[u8]| reading(bytes).map(|(_, _, admission)| admission);
+        let refusal = |bytes: &[u8]| reading(bytes).err();
         // A mandatory unit no Push declares, then the reserved encoding, on the Push's own chain.
         let first = [0x9du8, 1, 0x9f, 0x61, 0x01, 0];
         assert_eq!(
-            verdict(&first),
-            Ok(ExtAdmission::UnknownMandatory { eid: 0x1f })
+            refusal(&first),
+            Some(InboundParseError::UnknownMandatoryExt { eid: 0x1f })
         );
         // A timestamp whose id is cut short, which its reader refuses, and one whose id is whole.
         let cut = [0x9du8, 1, 0x42, 3, 0x05, 0x02, 0x01, 0x01, 0];
-        assert_eq!(verdict(&cut), Ok(ExtAdmission::MalformedExt { eid: 0x42 }));
+        assert_eq!(
+            refusal(&cut),
+            Some(InboundParseError::MalformedExt { eid: 0x42 })
+        );
         let good = [0x9du8, 1, 0x42, 3, 0x05, 0x01, 0x01, 0x01, 0];
-        assert_eq!(verdict(&good), Ok(ExtAdmission::Admissible));
+        assert_eq!(refusal(&good), None);
         for case in [&first[..], &cut[..], &good[..]] {
-            assert_eq!(reading(case), through_the_codec(case), "{case:?}");
+            assert_eq!(reading(case), ruled(case), "{case:?}");
         }
     }
 }

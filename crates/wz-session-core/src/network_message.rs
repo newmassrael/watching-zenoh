@@ -2716,38 +2716,6 @@ where
 ))]
 mod pull;
 
-/// The refusal a lent record's admission makes, as the owned walk makes it.
-#[cfg(all(
-    feature = "codec-frame",
-    any(
-        all(
-            test,
-            feature = "alloc",
-            any(
-                all(feature = "codec-push", feature = "rx-push"),
-                feature = "rx-control"
-            )
-        ),
-        feature = "session-unicast",
-        wz_group_frames
-    ),
-    any(
-        all(feature = "codec-push", feature = "rx-push"),
-        all(feature = "codec-request", feature = "rx-request"),
-        all(feature = "codec-response", feature = "rx-response"),
-        all(feature = "codec-response-final", feature = "rx-response"),
-        feature = "rx-control"
-    )
-))]
-fn admit_lent(
-    admission: crate::ext_admit::ExtAdmission,
-) -> Result<(), crate::parse_error::InboundParseError> {
-    match admission.refusal() {
-        Some(refusal) => Err(refusal),
-        None => Ok(()),
-    }
-}
-
 #[cfg(all(
     feature = "codec-frame",
     feature = "codec-push",
@@ -2831,8 +2799,7 @@ fn read_push<'f>(
         tail,
     } = push;
     *exts = PushExts::default();
-    let admission = push_read::read_push(rules, cursor, view, exts)
-        .map_err(crate::parse_error::InboundParseError::Codec)?;
+    push_read::read_push(rules, cursor, view, exts)?;
     #[cfg(wz_relay_wire)]
     {
         let read = record.len().saturating_sub(cursor.remaining());
@@ -2841,7 +2808,7 @@ fn read_push<'f>(
             .and_then(|record| crate::routed_push::tail_of(record, view))
             .unwrap_or_default();
     }
-    admit_lent(admission)
+    Ok(())
 }
 
 #[cfg(all(
@@ -2870,11 +2837,10 @@ fn read_request<'f>(
     // inline, sized for their declared maximum), each chain judged as the read shows it and the
     // entries its dispatch reads kept from that one decode.
     let record = cursor.peek_slice(cursor.remaining()).unwrap_or_default();
-    let admission = request_read::read_request_view(rules, cursor, request)
-        .map_err(crate::parse_error::InboundParseError::Codec)?;
+    request_read::read_request_view(rules, cursor, request)?;
     let read = record.len().saturating_sub(cursor.remaining());
     request.wire = record.get(..read).unwrap_or_default();
-    admit_lent(admission)
+    Ok(())
 }
 
 /// Lend `lend` the Request whose bytes are `wire`, as the walk of its frame lent it
@@ -2882,7 +2848,9 @@ fn read_request<'f>(
 /// literal `key`, on the `reliable` channel at `priority`: a Request its reader kept to dispatch
 /// later, read again where its bytes are kept now. The key was resolved as the Request was first
 /// read, so no declaration its peer made or let go of since names it another way; its chains were
-/// judged then too, and are not judged again. `None` for bytes that read as no Request and for a
+/// judged then too, by its session's rules, and are read here by the rules every session's hold
+/// ([`ChainRules::Pico`](crate::ext_admit::ChainRules)), which refuse nothing that one admitted.
+/// `None` for bytes that read as no Request and for a
 /// key past the protocol's bound.
 #[cfg(all(
     feature = "codec-frame",
@@ -2901,7 +2869,7 @@ pub fn lend_kept_request<'f, R>(
     let mut request = RequestRead::default();
     let mut cursor = SceCursor::new(wire);
     request_read::read_request_view(
-        crate::ext_admit::ChainRules::BUILD,
+        crate::ext_admit::ChainRules::Pico,
         &mut cursor,
         &mut request,
     )
@@ -2955,9 +2923,7 @@ fn read_response<'f>(
 ) -> Result<(), crate::parse_error::InboundParseError> {
     // Read as its view, each chain judged as the read shows it and the entries its delivery reads
     // kept from that one decode.
-    let admission = response_read::read_response_view(rules, cursor, response)
-        .map_err(crate::parse_error::InboundParseError::Codec)?;
-    admit_lent(admission)
+    response_read::read_response_view(rules, cursor, response)
 }
 
 /// R311y578 — why a batch parse stopped short of the payload's end.
@@ -3210,8 +3176,8 @@ fn parse_payload_best_effort(bytes: &[u8], max_records: usize, end: RecordsEnd) 
         // than by assuming one. A step that pushed two would otherwise leave the
         // vectors one apart for the rest of the walk.
         let before = messages.len();
-        // A capture judges nothing; the read's hook refuses no entry, so the rules shown it
-        // change only the verdict this walk does not read.
+        // A capture judges nothing: a Push a chain of it refuses is decoded whole, so the rules
+        // shown its read change only the verdict this walk does not read.
         match decode_one_record(
             crate::ext_admit::ChainRules::BUILD,
             &mut cursor,
@@ -3377,9 +3343,9 @@ fn decode_one_record(
             out.put(NetworkMessage::Request(Box::new(own_wire!(req, origin))))?;
         }
         // A Push is read by the one reader every walk reads it with (`push_read`), which judges
-        // its chains as it reads them and builds each entry into the record at the heap's capacity
-        // as it decodes it; the owned message is projected from that record. The verdict goes back
-        // with it.
+        // its chains as it reads them and builds the view it read into the record at the heap's
+        // capacity; the owned message is projected from that record. The verdict goes back with
+        // it.
         #[cfg(feature = "codec-push")]
         wire_const::N_MID_PUSH => {
             let mut push = wz_codecs::push::PushIn::<LentHeap<'_>>::default();
