@@ -197,6 +197,72 @@ fn a_put_that_waits_for_room_holds_no_reader_from_the_session() {
     });
 }
 
+/// A blocking put that waits in its call for the room of a full stream while the session's read
+/// finds the link's stream ended by its peer: the read's look takes nothing the put holds, and
+/// ends the link's own stream through the read's handle, so the put's wait ends at once and the
+/// put answers the link's end rather than spending its bound. CONTROL: the put waited, and the read
+/// lost the link inside that wait. Turned red by a loss that leaves the sender holding the face's
+/// place to wait out its bound (`DirectFace::drop_link`).
+#[cfg(feature = "threads")]
+#[test]
+fn a_put_waiting_for_room_answers_the_loss_its_read_finds_inside_the_wait() {
+    use super::sim::end_stream_beside;
+    use wz_capi_port::WireKey;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    /// The most blocking puts made before one waits, as in the test of a put's wait above.
+    const FILL_AT_MOST: usize = 8;
+    /// The most steps of the read made inside the wait before the link is lost.
+    const READS: usize = 64;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, client) = opened(&sim, false);
+        sim.withhold_room(STAND_IN_AT);
+        let lost_at = Rc::new(Cell::new(None));
+        let set = Rc::clone(&lost_at);
+        let session = EngineHold::clone(&client);
+        let clock = sim.clock();
+        sim.beside_withheld_room(move || {
+            // The peer's end of the stream goes, which wakes no writer waiting for its room.
+            end_stream_beside(STAND_IN_AT);
+            for _ in 0..READS {
+                if session.faces_up() == 0 {
+                    break;
+                }
+                let _ = SessionDrive::step_once(&*session, 0);
+            }
+            if session.faces_up() == 0 {
+                set.set(Some(clock.now_us()));
+            }
+        });
+        for _ in 0..FILL_AT_MOST {
+            let answer = client.publish_on_wire_all(
+                "demo/stall",
+                &WireKey::literal(),
+                b"blocking",
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(CongestionControl::Block),
+            );
+            let Some(at) = lost_at.get() else {
+                continue;
+            };
+            let spent = sim.clock().now_us() - at;
+            assert!(
+                spent < WAIT_US,
+                "the put ended {spent} us after its read lost the link, not within its bound \
+                 {WAIT_US} us (seed {seed:#x})"
+            );
+            assert!(
+                answer.is_err(),
+                "the put answers the link's end: {answer:?} (seed {seed:#x})"
+            );
+            return;
+        }
+        panic!("CONTROL: a blocking put waited, and its read lost the link inside the wait");
+    });
+}
+
 /// Two sessions that each ask the other gets whose replies fill the stream between them, each
 /// stream end holding a few kilobytes unread: each read waits for room only the other's read
 /// makes, and the cycle ends once a wait is spent, by the expiry policy that closes the link. No

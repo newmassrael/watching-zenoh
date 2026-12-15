@@ -354,6 +354,9 @@ struct StreamEnd {
     inbox: VecDeque<u8>,
     ended: bool,
     end_read: bool,
+    /// Whether this end's own sending half was ended (`StreamSocket::shutdown`), which wakes a
+    /// wait for its room as a host's stack does: the wait then finds the end, not room.
+    shut: bool,
 }
 
 impl StreamEnd {
@@ -365,6 +368,7 @@ impl StreamEnd {
             inbox: VecDeque::new(),
             ended: false,
             end_read: false,
+            shut: false,
         }
     }
 
@@ -981,6 +985,20 @@ impl NetState {
         }
     }
 
+    /// End the stream at its end `id`'s own shutdown (`StreamSocket::shutdown`): ended as
+    /// [`Self::end_stream`] ends it, the end marked shut.
+    fn shut_stream(&mut self, id: usize) {
+        if let Some(end) = self.streams.get_mut(&id) {
+            end.shut = true;
+        }
+        self.end_stream(id);
+    }
+
+    /// Whether the end `id` was shut by its own side ([`Self::shut_stream`]).
+    fn shut(&self, id: usize) -> bool {
+        self.streams.get(&id).is_some_and(|end| end.shut)
+    }
+
     /// Let go of the stream end `id`: its stream is ended, and the address it held is free.
     fn release_stream(&mut self, id: usize) {
         self.end_stream(id);
@@ -1556,12 +1574,20 @@ pub(super) fn room_again(peer: SocketAddr) {
 /// [`Sim::end_stream_at`] ends it, where no borrow of the simulation reaches: inside what a test set
 /// beside a wait (`Sim::beside_withheld_room`), as a network that drops one connection while a
 /// sender waits for room on another.
-#[cfg(all(
-    feature = "publish-targets",
-    feature = "listen",
-    feature = "query",
-    feature = "queryable",
-    feature = "threads"
+#[cfg(any(
+    all(
+        feature = "publish-targets",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ),
+    all(
+        feature = "push",
+        feature = "queryable",
+        feature = "threads",
+        wz_in_place
+    )
 ))]
 pub(super) fn end_stream_beside(at: SocketAddr) {
     let net = WORLD.with(World::net);
@@ -2434,12 +2460,21 @@ impl StreamSocket for SimStream {
         self.net.state().stream_waits += 1;
     }
 
+    // A wait on an end its own side shut ends at once, as a host's stack wakes it, whether the
+    // shutdown came before the wait or inside it.
     fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
-        if self.net.state().has_room(WaitOn::Socket(self.id)) {
+        let (room, shut) = {
+            let state = self.net.state();
+            (state.has_room(WaitOn::Socket(self.id)), state.shut(self.id))
+        };
+        if room || shut {
             return (true, 0);
         }
         if timeout_us > 0 {
             run_beside_withheld_room();
+            if self.net.state().shut(self.id) {
+                return (true, 0);
+            }
         }
         let clock = self.net.state().clock.clone();
         let from = clock.now_us();
@@ -2458,7 +2493,7 @@ impl StreamSocket for SimStream {
     }
 
     fn shutdown(&self) {
-        self.net.state().end_stream(self.id);
+        self.net.state().shut_stream(self.id);
     }
 
     wz_runtime_coop::with_heap_link_seams! {
