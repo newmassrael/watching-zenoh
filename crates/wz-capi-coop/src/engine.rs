@@ -9483,6 +9483,16 @@ fn delivers_own(plane: Plane, policy: &SessionPolicy) -> bool {
     }
 }
 
+/// What a step of a session's batch windows came to (`Session::batch_step`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BatchStepped {
+    /// How many links and groups took the step.
+    pub took: usize,
+    /// Whether a client's link wrote what the step handed it within the wait of a message that
+    /// may not be dropped: `true` for a start, which hands nothing, and for a peer.
+    pub written: bool,
+}
+
 /// Whether the batch window of the link of `actions` took `step`. Out of line, so the walk over
 /// the links that asks each is one loop: with the step's match inlined in it, the compiler writes
 /// the walk out once per step.
@@ -23789,6 +23799,68 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// hold of that face's place alone, as a put's leg is sent, so a step waits behind no send on
     /// another face.
     pub fn batch_all(&self, step: BatchStep) -> usize {
+        self.batch_step(step).took
+    }
+
+    /// [`Self::batch_all`], and whether a client's link wrote what the step handed it: a flush
+    /// and a stop return once it did, or once a message that may not be dropped would have
+    /// given up its wait for room (`Self::batch_written`), as zenoh-pico's client writes its
+    /// batch to its blocking socket before the step returns
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_flush_buffer(ztc, peers);`).
+    pub fn batch_step(&self, step: BatchStep) -> BatchStepped {
+        let took = self.batch_links(step);
+        let written = step == BatchStep::Start || self.batch_written();
+        BatchStepped { took, written }
+    }
+
+    /// Wait, with nothing of the session held, until a client's link owes its stack nothing,
+    /// within the wait of a message that may not be dropped (`blocking_wait_us`): whether it
+    /// wrote all while the session held its transport. A peer's links are not waited on, as
+    /// zenoh-pico's peer writes to sockets that do not block
+    /// (`vendor/zenoh-pico/src/transport/manager.c` @ `_z_socket_set_blocking(_z_link_get_socket(zl), false)`)
+    /// and its step drops what they did not take, which wz writes later whole
+    /// (`docs/upstream-parity.md` section 7).
+    #[cfg(wz_blocking_waits)]
+    fn batch_written(&self) -> bool {
+        let mut left_us = None;
+        loop {
+            let Some(core) = self.live() else {
+                return false;
+            };
+            let config = &core.0.engine.config;
+            if config.whatami != WhatAmI::Client {
+                return true;
+            }
+            let now_us = core.0.now_us();
+            let until_us = *left_us.get_or_insert_with(|| {
+                now_us.saturating_add(blocking_wait_us(
+                    config.tx_queue.wait_before_close_us,
+                    config.lease_ms,
+                ))
+            });
+            // A client holds one face, so the first link that owes is the one.
+            let links = &core.0.engine.transport.links;
+            links.write_owed_now(&core.0.faces);
+            let owing = links.first_owing(&core.0.faces);
+            drop(core);
+            let Some(on) = owing else {
+                return self.has_transport();
+            };
+            if now_us >= until_us {
+                return false;
+            }
+            let _ = self.rooms.waits().wait_room(on, until_us - now_us);
+        }
+    }
+
+    /// A build in which no message waits for room waits for no write either.
+    #[cfg(not(wz_blocking_waits))]
+    fn batch_written(&self) -> bool {
+        true
+    }
+
+    /// The step of [`Self::batch_all`] on the links and the groups: how many took it.
+    fn batch_links(&self, step: BatchStep) -> usize {
         // Before the faces that are up are read, so that a link brought up after takes the
         // window (`direct`'s `DirectIo::bring_up`).
         if let Some(open) = window_open(step) {

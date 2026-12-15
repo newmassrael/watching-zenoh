@@ -532,6 +532,96 @@ fn a_clients_flush_returns_once_its_link_wrote_the_batch_whole() {
     });
 }
 
+/// A client's flush whose peer reads nothing within the wait of a message that may not be dropped
+/// answers that its link did not write the batch, once that wait is spent, and the rest is
+/// written whole once the peer reads again: the router hears every put of the window and keeps
+/// the session. CONTROL: one write was cut. Turned red by a flush that answers written before its
+/// link wrote all (`Session::batch_written`), or waits past the bound.
+#[test]
+fn a_clients_flush_whose_peer_reads_nothing_answers_unwritten_after_the_blocking_wait() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        let client = sim.open_ip(CoopConfig {
+            whatami: WhatAmI::Client,
+            ..publisher_config(&sim)
+        });
+        sim.rest(&client);
+        assert_eq!(client.batch_all(BatchStep::Start), 1);
+        let expected: Vec<_> = (0..3)
+            .map(|n| {
+                let payload = payload(9, n, PAYLOAD);
+                client
+                    .publish_on_wire_all(
+                        KEY,
+                        &WireKey::literal(),
+                        &payload,
+                        &put(CongestionControl::Block),
+                    )
+                    .expect("a put into the window is taken");
+                payload
+            })
+            .collect();
+        sim.cut_the_next_write(STAND_IN_AT, 2);
+        let clock = sim.clock();
+        let started = clock.now_us();
+        let stepped = client.batch_step(BatchStep::Flush);
+        let took_us = clock.now_us() - started;
+        assert_one_write_cut(&sim, 2);
+        assert!(
+            !stepped.written && client.owes_write(),
+            "the flush answered {stepped:?} though its link owes the rest of the batch"
+        );
+        assert!(
+            (CLOSE_WAIT_US..2 * CLOSE_WAIT_US).contains(&took_us),
+            "the flush gave up after {took_us} us, not at the blocking wait of {CLOSE_WAIT_US} us"
+        );
+        room_again(STAND_IN_AT);
+        sim.rest(&client);
+        assert_heard(
+            &heard(&router),
+            &expected,
+            "the router hears every put of the window, each whole",
+        );
+        assert!(!router.ended(), "the router's session ended");
+    });
+}
+
+/// A peer's flush returns at once with the rest of a cut batch owed, as zenoh-pico's peer writes
+/// to sockets that do not block: it spends none of the session's clock and answers written. The
+/// rest is written whole later (`a_windows_batch_the_stream_takes_in_part_is_finished_before_the_next_batch`).
+/// CONTROL: one write was cut. Turned red by a flush that waits for a peer's link.
+#[test]
+fn a_peers_flush_returns_at_once_with_the_rest_of_a_cut_batch_owed() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _peer = stand_in(&sim, STAND_IN_AT, ROUTER_ZID);
+        let publisher = publisher(&sim);
+        sim.rest(&publisher);
+        assert_eq!(publisher.batch_all(BatchStep::Start), 1);
+        publisher
+            .publish_on_wire_all(
+                KEY,
+                &WireKey::literal(),
+                &payload(10, 0, PAYLOAD),
+                &put(CongestionControl::Block),
+            )
+            .expect("a put into the window is taken");
+        sim.cut_the_next_write(STAND_IN_AT, 2);
+        let clock = sim.clock();
+        let started = clock.now_us();
+        let stepped = publisher.batch_step(BatchStep::Flush);
+        let took_us = clock.now_us() - started;
+        assert_one_write_cut(&sim, 2);
+        assert!(
+            stepped.written && took_us == 0 && publisher.owes_write(),
+            "the peer's flush answered {stepped:?} after {took_us} us"
+        );
+        room_again(STAND_IN_AT);
+        sim.rest(&publisher);
+    });
+}
+
 /// A KeepAlive the stream takes in part, inside its length or behind it, is finished before the
 /// put behind it: the peer hears that put whole and its session stands. CONTROL: the write cut is
 /// the KeepAlive's, a length of two bytes and the message's one. Turned red by a control write
