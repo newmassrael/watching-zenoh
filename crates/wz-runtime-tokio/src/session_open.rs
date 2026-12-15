@@ -6059,8 +6059,8 @@ pub async fn initiate_and_open_session_with_offer(
 /// [`wz_session_core::session_actions::SessionLinkActions`]' own public surface,
 /// which is where the negotiable state lives: `set_ext_chain` (the InitSyn ext
 /// chain, e.g. announcing a protocol patch level other than
-/// [`wz_session_core::extpatch::CURRENT_PATCH`]), `install_auth_dispatch`,
-/// `set_max_reassembly_bytes`. Nothing here widens that surface; it makes the
+/// [`wz_session_core::extpatch::CURRENT_PATCH`]), `install_auth_dispatch`.
+/// Nothing here widens that surface; it makes the
 /// EXISTING surface reachable at the one instant when installing on it still
 /// changes the wire.
 ///

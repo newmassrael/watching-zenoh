@@ -312,8 +312,7 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
     /// The state of the group `params` describes, sending through `driver`, its batch written
     /// into `batch`: its conduits numbered from 0, its frames cut by the frame budget of `framing`
     /// (the group's parameters cut to the transport's datagram, `params` itself where the
-    /// datagram carries the group's batch) and numbered on its ring, no chain refused for its
-    /// length (a member's reassembly cap is its own), its replies held to the
+    /// datagram carries the group's batch) and numbered on its ring, its replies held to the
     /// `MAX_MULTICAST_REPLIES` of `limits`, and its JOIN stating `params`. A datagram the
     /// socket refuses is kept for the next write where `holds` and the build keeps one
     /// (`multicast-send-hold`), and waited on otherwise.

@@ -405,11 +405,6 @@ pub(crate) fn established_actions(
 ) -> Arc<SessionLinkActions> {
     let actions = SessionLinkActions::new_generic(driver, params, TestClock::new())
         .expect("the heap has room");
-    // The engine's bound of what its receivers stage, which its sessions refuse to send past.
-    #[cfg(feature = "transport-fragmentation")]
-    actions.set_max_reassembly_bytes(
-        <TestLocks as crate::router_engine::RouterEngine>::REASSEMBLY_CHAIN_CAP,
-    );
     actions.enter_established();
     actions
 }

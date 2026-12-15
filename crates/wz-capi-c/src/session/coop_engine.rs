@@ -582,9 +582,8 @@ impl SessionHandle {
         self.drive.zid()
     }
 
-    /// The most bytes of one message the session sends: none is refused for its size. The engine
-    /// declares no bound to its links' senders (`SessionLinkActions::set_max_reassembly_bytes`),
-    /// whose bound is then none, as upstream's sender refuses none.
+    /// The most bytes of one message the session sends: none is refused for its size, as
+    /// upstream's sender refuses none.
     pub(crate) fn max_message_bytes(&self) -> usize {
         usize::MAX
     }

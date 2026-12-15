@@ -599,14 +599,11 @@ pub(super) fn token_declare_error(e: SendDeclareError) -> LivelinessAliasError {
         SendDeclareError::Keyexpr(inner) => LivelinessAliasError::InvalidKeyexpr(inner),
         // W3 — reconstructed keyexpr over MAX_KEYEXPR_BYTES is a
         // reachable caller-data condition projecting to the
-        // typed public reject. The reassembly-cap refusal joins
-        // it: both mean "too large to send; no wire bytes
+        // typed public reject: "too large to send; no wire bytes
         // emitted, and nothing cached".
-        SendDeclareError::Codec(_) | SendDeclareError::ExceedsReassemblyCap => {
-            LivelinessAliasError::ExceedsCapacity
-        }
-        // R2238 — NOT folded in above: that group's shared claim
-        // includes "no wire bytes emitted", which this one breaks.
+        SendDeclareError::Codec(_) => LivelinessAliasError::ExceedsCapacity,
+        // R2238 — NOT folded in above: its claim includes "no wire
+        // bytes emitted", which this one breaks.
         SendDeclareError::FragmentTxBudgetExhausted => LivelinessAliasError::FragmentChainAbandoned,
         // F2 — reconnect-window reject, typed through.
         SendDeclareError::TransportUnavailable => LivelinessAliasError::TransportUnavailable,
@@ -1795,10 +1792,7 @@ impl From<SendWireError> for LivelinessSubscriberAliasError {
             // session; the existing variant names the same contract.
             SendWireError::TransportUnavailable => LivelinessSubscriberAliasError::NotEstablished,
             SendWireError::UnsupportedVariant => LivelinessSubscriberAliasError::RequiresUnicast,
-            // Both mean "too large to send; no wire bytes emitted" — one
-            // bound is the codec's, the other the reassembly slot's.
-            SendWireError::ExceedsReassemblyCap => LivelinessSubscriberAliasError::ExceedsCapacity,
-            // R2238 — NOT folded in above: that pair's shared claim includes
+            // R2238 — NOT folded into the codec's refusal: its claim includes
             // "no wire bytes emitted", which this one breaks.
             SendWireError::FragmentTxBudgetExhausted => {
                 LivelinessSubscriberAliasError::FragmentChainAbandoned

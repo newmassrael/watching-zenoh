@@ -242,7 +242,7 @@ pub(super) fn of_leg(took: bool, sent: &Result<usize, wz_capi_port::FanoutError>
 
 /// What a send its link refused for `why` came to: a link already gone is no route, a send the
 /// link had no room for or gave up waiting on is dropped, and every other refusal is the link's,
-/// by its cause: a message past the codec's bound or the reassembly cap too large, one the build
+/// by its cause: a message past the codec's bound too large, one the build
 /// writes no codec for or the link cannot carry unsupported, its egress gate's, and any other with
 /// no cause kept.
 pub(super) fn refused(why: Option<SendWireError>) -> LinkOutcome {
@@ -254,9 +254,7 @@ pub(super) fn refused(why: Option<SendWireError>) -> LinkOutcome {
             | SendWireError::Expired
             | SendWireError::FragmentTxBudgetExhausted,
         ) => LinkOutcome::Dropped,
-        Some(SendWireError::Codec(_) | SendWireError::ExceedsReassemblyCap) => {
-            LinkOutcome::Refused(LinkRefusal::TooLarge)
-        }
+        Some(SendWireError::Codec(_)) => LinkOutcome::Refused(LinkRefusal::TooLarge),
         Some(SendWireError::FeatureDisabled | SendWireError::UnsupportedVariant) => {
             LinkOutcome::Refused(LinkRefusal::Unsupported)
         }
@@ -563,13 +561,15 @@ mod tests {
         );
     }
 
-    /// A refusal is told by its cause: a message past the reassembly cap is too large, one the
+    /// A refusal is told by its cause: a message its codec cannot write is too large, one the
     /// build writes no codec for is unsupported, and the gate's is the gate's. Turned red by a
     /// cause read as another, or every refusal folded into one with no cause.
     #[test]
     fn a_refusal_is_noted_by_its_cause() {
         assert_eq!(
-            refused(Some(SendWireError::ExceedsReassemblyCap)),
+            refused(Some(SendWireError::Codec(
+                sce_forge_runtime::codec::CodecError::LengthOutOfRange
+            ))),
             LinkOutcome::Refused(LinkRefusal::TooLarge)
         );
         assert_eq!(

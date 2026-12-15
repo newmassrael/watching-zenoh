@@ -1223,13 +1223,11 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
         &mut self.lend
     }
 
-    /// Frame by `frame_budget`, cut chains on the ring of `sn_mask` and refuse one past
-    /// `max_reassembly_bytes`: the limits of a transport whose sender states them with each
-    /// message, as a link's are its channel's.
-    pub fn frame_by(&mut self, frame_budget: usize, sn_mask: Sn, max_reassembly_bytes: usize) {
+    /// Frame by `frame_budget` and cut chains on the ring of `sn_mask`: the limits of a
+    /// transport whose sender states them with each message, as a link's are its channel's.
+    pub fn frame_by(&mut self, frame_budget: usize, sn_mask: Sn) {
         self.state.limits.frame_budget = frame_budget;
         self.state.limits.sn_mask = sn_mask;
-        self.state.limits.max_reassembly_bytes = max_reassembly_bytes;
     }
 
     /// The channel and number of the frame open at the end of the batch, which a message of its
@@ -2244,8 +2242,8 @@ impl PlaceState {
     /// carries it (`tx-fragment-credit`), whatever the queue's policy, so its peer lets go of
     /// what it staged then and not at the next chain. A sender that may not wait and comes back
     /// for its message (`PushDeadline::keeps_chain`) has the chain kept there instead
-    /// (`Self::resume_chain`). The chain is measured by its first fragment and refused past the
-    /// group's reassembly bound before that fragment leaves.
+    /// (`Self::resume_chain`). The chain is measured by its first fragment, and admitted by the
+    /// link before that fragment leaves.
     #[cfg(all(
         feature = "transport-fragmentation",
         any(feature = "transport-tx-lend", feature = "alloc")
@@ -2442,10 +2440,6 @@ impl PlaceState {
             // fragment is written while the plan waits on one. Asked of the span, the test the
             // steps before the write already made would have the write compiled once for each.
             if plan.awaits_measure() {
-                if len > self.limits.max_reassembly_bytes {
-                    self.release(io);
-                    return Err(SendWireError::ExceedsReassemblyCap);
-                }
                 let before_last = span.fragments_after(len).saturating_mul(self.batch(io));
                 if let Some(answer) = io.admit_chain(lane.priority, before_last, &deadline) {
                     self.release(io);
@@ -2846,7 +2840,6 @@ mod tests {
         GroupTxLimits {
             frame_budget: batch,
             sn_mask: mask_from_res(0x02),
-            max_reassembly_bytes: usize::MAX,
             qos: false,
             compresses: false,
         }

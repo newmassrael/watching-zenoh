@@ -1920,7 +1920,9 @@ fn a_get_whose_request_went_out_on_no_link_is_refused_with_why() {
         "a place that held no link"
     );
     assert_eq!(
-        unsent_refusal(Some(SendWireError::ExceedsReassemblyCap)),
+        unsent_refusal(Some(SendWireError::Codec(
+            sce_forge_runtime::codec::CodecError::LengthOutOfRange
+        ))),
         Refusal::ExceedsCapacity
     );
     assert_eq!(get_outcome(0, Some(unavailable)), Err(Refusal::Unavailable));

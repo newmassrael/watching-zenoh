@@ -79,33 +79,19 @@ pub enum SendDeclareError {
     /// from `FeatureDisabled` (a declare-* feature may well be ON) and
     /// `TransportUnavailable` (a unicast link mid-reconnect).
     RequiresUnicast,
-    /// Declare-plane projection of
-    /// [`SendWireError::ExceedsReassemblyCap`](crate::send_wire_error::SendWireError::ExceedsReassemblyCap):
-    /// the DECLARE was larger than this profile's own reassembly cap, so its
-    /// fragment chain could not have been rejoined by a peer running this
-    /// profile. A no-emit reject — nothing is cached and nothing reaches the
-    /// wire, so the caller may re-declare with a smaller keyexpr set.
-    ///
-    /// Reachable in practice on the flooding declare/OAM paths, where the
-    /// message grows with the mesh rather than with one caller's argument.
-    ///
-    /// Variant ordering: appended at end, per the note on
-    /// [`Self::FeatureDisabled`].
-    ExceedsReassemblyCap,
     /// R2238 (open-debt item 580) — declare-plane projection of
     /// [`SendWireError::FragmentTxBudgetExhausted`](crate::send_wire_error::SendWireError::FragmentTxBudgetExhausted):
     /// the session's fragment TX budget ran out while the DECLARE's chain was
     /// being emitted, so the message was abandoned mid-flight.
     ///
-    /// ⚠ Unlike [`Self::ExceedsReassemblyCap`] this is NOT always a no-emit
-    /// reject — when the budget ran out part-way, fragments are on the wire
-    /// and a `0x3 Drop` stop fragment follows them. The declare cache is
+    /// ⚠ This is NOT always a no-emit reject — when the budget ran out
+    /// part-way, fragments are on the wire and a `0x3 Drop` stop fragment
+    /// follows them. The declare cache is
     /// still not updated, so the caller may re-declare once the budget is
     /// refilled; the peer has been told to discard what it staged.
     ///
-    /// Reachable on the same flooding declare/OAM paths
-    /// [`Self::ExceedsReassemblyCap`] names, and for the same reason: those
-    /// messages grow with the mesh rather than with one caller's argument.
+    /// Reachable on the flooding declare/OAM paths, where the message grows
+    /// with the mesh rather than with one caller's argument.
     ///
     /// Variant ordering: appended at end, per the note on
     /// [`Self::FeatureDisabled`].
@@ -156,11 +142,6 @@ impl fmt::Display for SendDeclareError {
             Self::MissingKeyexpr => f.write_str(
                 "send_declare: mapping_id 0 requires a literal keyexpr \
                  suffix (received None)",
-            ),
-            Self::ExceedsReassemblyCap => f.write_str(
-                "send_declare: DECLARE exceeds this profile's reassembly cap \
-                 — its fragment chain could not be rejoined by a peer running \
-                 this profile, so no bytes were emitted and nothing was cached",
             ),
             Self::FragmentTxBudgetExhausted => f.write_str(
                 "send_declare: the session's fragment TX budget ran out while \
@@ -244,7 +225,6 @@ impl From<crate::send_wire_error::SendWireError> for SendDeclareError {
             W::FeatureDisabled => Self::FeatureDisabled,
             W::TransportUnavailable => Self::TransportUnavailable,
             W::UnsupportedVariant => Self::RequiresUnicast,
-            W::ExceedsReassemblyCap => Self::ExceedsReassemblyCap,
             W::FragmentTxBudgetExhausted => Self::FragmentTxBudgetExhausted,
             #[cfg(all(feature = "tx-lend-only", feature = "storage-profile"))]
             W::LinkRefused(cause) => Self::LinkRefused(cause),

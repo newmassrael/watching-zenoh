@@ -8774,15 +8774,12 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             fn map_queryable_err(e: SendDeclareError) -> QueryableAliasError {
                 match e {
                     SendDeclareError::Keyexpr(inner) => QueryableAliasError::InvalidKeyexpr(inner),
-                    // W3 — literal keyexpr over MAX_KEYEXPR_BYTES, typed through.
-                    // Both mean "too large to send; no wire bytes emitted, and
-                    // nothing cached" — one bound is the codec's, the other the
-                    // reassembly slot's.
-                    SendDeclareError::Codec(_) | SendDeclareError::ExceedsReassemblyCap => {
-                        QueryableAliasError::ExceedsCapacity
-                    }
-                    // R2238 — NOT folded in above: that group's shared claim
-                    // includes "no wire bytes emitted", which this one breaks.
+                    // W3 — literal keyexpr over MAX_KEYEXPR_BYTES, typed through:
+                    // "too large to send; no wire bytes emitted, and nothing
+                    // cached".
+                    SendDeclareError::Codec(_) => QueryableAliasError::ExceedsCapacity,
+                    // R2238 — NOT folded in above: its claim includes "no wire
+                    // bytes emitted", which this one breaks.
                     SendDeclareError::FragmentTxBudgetExhausted => {
                         QueryableAliasError::FragmentChainAbandoned
                     }
@@ -9366,15 +9363,12 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             fn map_subscribe_err(e: SendDeclareError) -> SubscribeAliasError {
                 match e {
                     SendDeclareError::Keyexpr(inner) => SubscribeAliasError::InvalidKeyexpr(inner),
-                    // W3 — literal keyexpr over MAX_KEYEXPR_BYTES, typed through.
-                    // Both mean "too large to send; no wire bytes emitted, and
-                    // nothing cached" — one bound is the codec's, the other the
-                    // reassembly slot's.
-                    SendDeclareError::Codec(_) | SendDeclareError::ExceedsReassemblyCap => {
-                        SubscribeAliasError::ExceedsCapacity
-                    }
-                    // R2238 — NOT folded in above: that group's shared claim
-                    // includes "no wire bytes emitted", which this one breaks.
+                    // W3 — literal keyexpr over MAX_KEYEXPR_BYTES, typed through:
+                    // "too large to send; no wire bytes emitted, and nothing
+                    // cached".
+                    SendDeclareError::Codec(_) => SubscribeAliasError::ExceedsCapacity,
+                    // R2238 — NOT folded in above: its claim includes "no wire
+                    // bytes emitted", which this one breaks.
                     SendDeclareError::FragmentTxBudgetExhausted => {
                         SubscribeAliasError::FragmentChainAbandoned
                     }
@@ -9544,17 +9538,9 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                     // is a reachable caller-data condition (not a
                     // protocol invariant), so it projects to the typed
                     // public reject rather than the unreachable guard.
-                    // The reassembly-cap refusal is named here rather than
-                    // left to the `other` arm below: a DECLARE is bounded by
-                    // MAX_KEYEXPR_BYTES, far under any configured cap, so it
-                    // should not arise — but "should not" is the wrong thing
-                    // to back with a panic when the honest projection costs
-                    // one arm.
-                    SendDeclareError::Codec(_) | SendDeclareError::ExceedsReassemblyCap => {
-                        LivelinessAliasError::ExceedsCapacity
-                    }
-                    // R2238 — NOT folded in above: that group's shared claim
-                    // includes "no wire bytes emitted", which this one breaks.
+                    SendDeclareError::Codec(_) => LivelinessAliasError::ExceedsCapacity,
+                    // R2238 — NOT folded in above: its claim includes "no wire
+                    // bytes emitted", which this one breaks.
                     SendDeclareError::FragmentTxBudgetExhausted => {
                         LivelinessAliasError::FragmentChainAbandoned
                     }

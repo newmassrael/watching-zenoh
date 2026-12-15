@@ -64,19 +64,12 @@ const REASSEMBLY_SLOTS: usize = crate::reassembly_pool_ap::SLOT_COUNT;
 /// (`crate::zero_copy::PooledStaging`). Neither has a reason to refuse a
 /// chain the configuration admits.
 ///
-/// Public, and read by the TX side, because the sender's bound is the SAME constant: the sender
-/// refuses a chain this profile could not rejoin
-/// (`SessionLinkActions::set_max_reassembly_bytes`, wired in
-/// [`crate::session_glue::new_session_actions`], and the node's own publish,
-/// `RouterForwarder::publish_with`), and that refusal is only exact while the
-/// bound it tests and the bound [`TokioReassembly`] enforces are one value
-/// rather than two that agree today. With no bound of the build's, neither
-/// refuses, as upstream's sender does not.
-///
-/// The sender's bound is the BUILD's, not a session's configured
-/// `transport/link/rx/max_message_size`: the configured value says what this
-/// node accepts, and a sender refusing by it would refuse a message to a peer
-/// configured to take more. Upstream's key is receive-only.
+/// Public, and read by the node's own publish (`RouterForwarder::publish_with`), which refuses a
+/// message this profile could not rejoin: that refusal is only exact while the bound it tests and
+/// the bound [`TokioReassembly`] enforces are one value rather than two that agree today. With no
+/// bound of the build's, it refuses nothing, as upstream's sender does not. A session's sender
+/// refuses no message for its size: upstream's key is receive-only, and a sender refusing by it
+/// would refuse a message to a peer configured to take more.
 pub const REASSEMBLY_CHAIN_CAP: usize = usize::MAX;
 
 /// The AP tokio host's reassembly Router type. The std `alloc` backing

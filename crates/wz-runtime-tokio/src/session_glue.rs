@@ -454,15 +454,6 @@ pub fn new_session_actions<T: TimeSource>(
     // so neither the `Arc<dyn _>` driver arg nor the declared return type can
     // back-infer `R` the way the former `Arc<Self>` return did.
     let actions = SessionLinkActions::<TokioRuntime, T>::new_generic(driver, params, clock)?;
-    // Declare this profile's reassembly budget to the TX side, so an
-    // oversize send is refused where the caller can see it instead of being
-    // fragmented into a chain this host's own dispatcher would drop
-    // mid-stage. The value is the SAME constant `TokioReassembly` stages
-    // against — a TX bound that merely agreed with the RX bound would drift
-    // the first time one of them moved. The AP build has no bound of its own
-    // (`crate::reassembly::REASSEMBLY_CHAIN_CAP`), so nothing is refused here.
-    #[cfg(feature = "transport-fragmentation")]
-    actions.set_max_reassembly_bytes(crate::reassembly::REASSEMBLY_CHAIN_CAP);
     if let Some(link) = actions.link.tx.hold() {
         offer_idle_flush(&actions, &*link);
     }

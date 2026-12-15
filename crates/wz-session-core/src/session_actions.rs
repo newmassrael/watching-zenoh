@@ -924,25 +924,6 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// them, a publish's leg names its key by them, and the session's calls write them, each
     /// under the locks of its own path alone.
     facts: R::OwnLock<SessionFacts>,
-    /// The largest message this profile can REASSEMBLE, in bytes — the TX
-    /// twin of the RX reassembly slot `CAP`. A fragment chain longer than
-    /// this is refused by the conduit's send place
-    /// with [`SendWireError::ExceedsReassemblyCap`] instead of being emitted
-    /// into a receiver that will drop it mid-stage.
-    ///
-    /// `usize::MAX` (the default) means "no cap", so a host that never calls
-    /// [`set_max_reassembly_bytes`](SessionLinkActions::set_max_reassembly_bytes)
-    /// keeps the pre-existing behavior byte for byte. The AP host sets it to
-    /// its reassembly pool's slot size; the MCU hosts set theirs.
-    ///
-    /// An `AtomicU64`, read by every send and written once: it is the host's own
-    /// bound, so no peer's handshake moves it. This file's `AtomicU64` is the
-    /// native one on the host profiles and `atomic64`'s on `no_std`, one critical
-    /// section an access where the core has no 64-bit atomic (which is why this
-    /// slot was a mutex before: on such a core the two cost the same).
-    /// `usize::MAX` is stored as `u64::MAX`.
-    #[cfg(feature = "transport-fragmentation")]
-    pub max_reassembly_bytes: AtomicU64,
     /// Whether a send of the caller's own asks its link for room once, with no wait
     /// ([`RoomAsk::Tries`] or [`RoomAsk::Spent`]): written by the session's owner
     /// ([`SessionLinkActions::set_room_ask`]) under the lock it makes every send of the session
@@ -4574,10 +4555,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     #[cfg(feature = "transport-multilink")]
                     multilink_pubkey: None,
                 }),
-                // "No cap" until a host declares one — a profile that never
-                // configures its reassembly bound keeps the prior behavior.
-                #[cfg(feature = "transport-fragmentation")]
-                max_reassembly_bytes: AtomicU64::new(u64::MAX),
                 #[cfg(feature = "alloc")]
                 room_once: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
                 #[cfg(feature = "alloc")]
@@ -5704,8 +5681,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// face down, or under `tx-expiry-keeps-session` the run of such drops that ends in one),
     /// and a session whose link is gone or whose close is ordered refuses it
     /// ([`SendWireError::TransportUnavailable`]), as it refuses every send until a link is up
-    /// again. What is left is the message's own (past the reassembly cap, past the fragment
-    /// budget), and the caller it would have reached, a thread that sends under its owner's
+    /// again. What is left is the message's own (past the fragment budget), and the caller it would have reached, a thread that sends under its owner's
     /// lock, belongs to an owner whose sends there are best effort per sender: a node's registry
     /// discards a face's refused declaration and keeps the entity for every later face
     /// (`wz-capi-core`'s `SharedSession::declare_subscriber`). The one error known without
@@ -6669,32 +6645,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.params
             .effective_batch_size()
             .min(u16::try_from(link).unwrap_or(u16::MAX))
-    }
-
-    /// Declare the largest message this profile can reassemble, in bytes —
-    /// see [`SessionCore::max_reassembly_bytes`]. The host passes the bound its
-    /// own reassembly Router is built with (the AP tokio host:
-    /// `wz_runtime_tokio::reassembly`'s chain bound, which is none, so it passes
-    /// `usize::MAX` and refuses nothing, as upstream's sender does not); nothing
-    /// negotiates it, because it describes THIS side's staging budget, not the
-    /// peer's.
-    ///
-    /// Configured once, before data flows. Sends above the cap are refused
-    /// with [`SendWireError::ExceedsReassemblyCap`] rather than emitted into
-    /// a chain the receiver drops mid-stage.
-    #[cfg(feature = "transport-fragmentation")]
-    pub fn set_max_reassembly_bytes(&self, bytes: usize) {
-        self.max_reassembly_bytes
-            .store(u64::try_from(bytes).unwrap_or(u64::MAX), Ordering::Release);
-    }
-
-    /// The configured reassembly cap, or `usize::MAX` when the host declared
-    /// none. Resolved BEFORE the conduit lock is taken by
-    /// `Self::dispatch_network_message_at`, for the same disjoint-mutex
-    /// discipline `negotiated_batch_mtu` / `negotiated_sn_mask` follow.
-    #[cfg(feature = "transport-fragmentation")]
-    pub fn max_reassembly_bytes(&self) -> usize {
-        usize::try_from(self.max_reassembly_bytes.load(Ordering::Acquire)).unwrap_or(usize::MAX)
     }
 
     /// Name how each send of the caller's own on this session asks its link for room from now on,
@@ -11505,15 +11455,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // message batches and fragments to what the link's best-effort carriage
         // takes, which a datagram companion bounds below its streams.
 
-        // This profile's own reassembly budget, resolved HERE, before the
-        // batch lock: the accessor takes a mutex,
-        // and session mutex scopes stay disjoint by discipline. Without
-        // `transport-fragmentation` nothing fragments, so no cap applies.
-        #[cfg(feature = "transport-fragmentation")]
-        let max_reassembly_bytes = self.max_reassembly_bytes();
-        #[cfg(not(feature = "transport-fragmentation"))]
-        let max_reassembly_bytes = usize::MAX;
-
         // R311jq / R311kf — ONE `tx_mutex` hold covers the WHOLE TX
         // decision: the batching absorb / overflow-reopen / oversize arms
         // AND the immediate frame-per-message path, mint through emit.
@@ -11702,7 +11643,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 reliable,
                 mtu,
                 sn_mask,
-                max_reassembly_bytes,
                 deadline,
                 #[cfg(not(feature = "tx-lend-only"))]
                 worst_case_payload,
@@ -11810,8 +11750,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // and the refusal was counted where it was raised (`TransportTx::refuse`).
             #[cfg(feature = "tx-lend-only")]
             Pushed::Written(Err(refused @ SendWireError::LinkRefused(_))) => Err(refused),
-            // A typed refusal past the room check (the reassembly cap, or the message's body)
-            // keeps the count it had before R2923: only a congestion drop leaves it.
+            // A typed refusal past the room check (the message's body) keeps the count it had before R2923: only a congestion drop leaves it.
             Pushed::Written(Ok(PushOutcome::Refused(refused))) => {
                 count_pushed();
                 Err(SendWireError::Codec(refused))

@@ -2218,7 +2218,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             false
         };
         let place = &mut batch.place;
-        place.frame_by(emit.mtu, emit.sn_mask, emit.max_reassembly_bytes);
+        place.frame_by(emit.mtu, emit.sn_mask);
         place.numbers_mut().on_ring(emit.sn_mask);
         #[cfg(not(feature = "tx-lend-only"))]
         place.lend_mut().size_next_frame(emit.worst_case_payload);
@@ -2257,8 +2257,6 @@ pub struct GroupTxLimits {
     pub frame_budget: usize,
     /// The sequence number ring every frame of the group is numbered in.
     pub sn_mask: crate::sn::Sn,
-    /// The longest chain a member of this profile can rejoin; a longer message is refused.
-    pub max_reassembly_bytes: usize,
     /// Whether the group runs a conduit per priority and its frames carry their priority. Read
     /// only where the build has the per-priority conduits (`transport-qos`): without them the
     /// group has one conduit, as zenoh-pico's multicast transport does.
@@ -2271,13 +2269,11 @@ pub struct GroupTxLimits {
 impl GroupTxLimits {
     /// The limits of the group `params` describes, which its JOIN states and every member frames
     /// by: its frames cut to the group's frame budget and numbered on its ring, its conduits and
-    /// compression as it runs them, and no bound on a chain, since a member's reassembly cap is
-    /// its own. The waits of its queue are its sender's (`MulticastParams::tx_queue`).
+    /// compression as it runs them. The waits of its queue are its sender's (`MulticastParams::tx_queue`).
     pub fn of_group(params: &crate::multicast_params::MulticastParams) -> Self {
         Self {
             frame_budget: params.frame_budget(),
             sn_mask: crate::sn::mask_from_res(params.seq_num_res),
-            max_reassembly_bytes: usize::MAX,
             qos: params.is_qos,
             compresses: params.compression,
         }
@@ -2972,7 +2968,6 @@ impl<R: SessionRuntime> GroupTx<R> {
                 reliable: message.conduit.reliable,
                 mtu: self.limits.frame_budget,
                 sn_mask: self.limits.sn_mask,
-                max_reassembly_bytes: self.limits.max_reassembly_bytes,
                 deadline,
                 #[cfg(not(feature = "tx-lend-only"))]
                 worst_case_payload: message.size,
@@ -3102,7 +3097,6 @@ impl BatchTx {
                 GroupTxLimits {
                     frame_budget: 0,
                     sn_mask: crate::sn::Sn::MAX,
-                    max_reassembly_bytes: usize::MAX,
                     qos: true,
                     compresses: false,
                 },
@@ -4540,9 +4534,6 @@ pub(crate) struct FrameEmit<'c> {
     pub(crate) mtu: usize,
     /// The negotiated SN ring the conduit's frames are numbered on.
     pub(crate) sn_mask: crate::sn::Sn,
-    /// This profile's reassembly cap — a chain longer than this is refused,
-    /// because no same-profile peer could rejoin it. `usize::MAX` = no cap.
-    pub(crate) max_reassembly_bytes: usize,
     /// R2926 — how the message's congestion deadline is made: what is left of it after the ask
     /// for the first frame's room, which a fragment chain asks again against before each further
     /// fragment. Made where a frame opens or a wait for the conduit begins, not for a message that
@@ -4775,7 +4766,6 @@ mod group_conduit_tests {
         GroupTxLimits {
             frame_budget: 1024,
             sn_mask: crate::sn::mask_from_res(2),
-            max_reassembly_bytes: usize::MAX,
             qos,
             compresses: false,
         }

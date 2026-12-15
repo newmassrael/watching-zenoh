@@ -5369,31 +5369,6 @@ mod chain_cut_without_a_stop_fragment {
         assert!(handed.is_empty(), "nothing is read with no stage lent");
         assert!(paths.iter().all(|path| *path == DatagramPath::RouterHeld));
     }
-
-    /// A chain past the reassembly cap leaves nothing, and the number the message's frame took
-    /// is given back: the cap is asked once the first fragment's write has measured the message,
-    /// before that fragment leaves. Turned red by the cap taken out of the chain (the chain
-    /// leaves), or by a number minted for the first fragment before the cap is asked (the next
-    /// frame on SN 1).
-    #[test]
-    fn a_chain_past_the_reassembly_cap_leaves_nothing_and_gives_its_number_back() {
-        let link = CuttingLink::new(usize::MAX, usize::MAX);
-        let actions = session(&link);
-        let long = chain_len(&actions);
-        actions.set_max_reassembly_bytes(long / 2);
-        assert_eq!(
-            put(&actions, long),
-            Some(Err(SendWireError::ExceedsReassemblyCap))
-        );
-        assert_eq!(link.held(), 0, "nothing of the chain left");
-        assert_eq!(put(&actions, 1), Some(Ok(())));
-        let sent = link.sent.lock().expect("the sends");
-        assert_eq!(sent.len(), 1, "only the next put reached the link");
-        assert_eq!(
-            sent[0][1], 0,
-            "the next frame carries the number the chain gave back"
-        );
-    }
 }
 
 /// A session the `tx-expiry-keeps-session` policy keeps through an expiry, in a build without
@@ -10554,7 +10529,6 @@ mod group_tx_tests {
         GroupTxLimits {
             frame_budget: 1024,
             sn_mask: crate::sn::mask_from_res(2),
-            max_reassembly_bytes: usize::MAX,
             qos: false,
             compresses: false,
         }
@@ -10597,7 +10571,6 @@ mod group_tx_tests {
             "the batch less the compression header"
         );
         assert_eq!(limits.sn_mask, crate::sn::mask_from_res(0x01));
-        assert_eq!(limits.max_reassembly_bytes, usize::MAX);
         assert!(limits.qos, "the group runs a conduit per priority");
         assert!(limits.compresses, "the group compresses its batches");
     }
@@ -11207,7 +11180,6 @@ mod group_tx_tests {
                     reliable: true,
                     mtu: limits().frame_budget,
                     sn_mask: limits().sn_mask,
-                    max_reassembly_bytes: usize::MAX,
                     deadline: DeadlineAsk::new(true, &waits()),
                     worst_case_payload: 2,
                 },
@@ -13135,7 +13107,6 @@ mod link_place {
         let limits = GroupTxLimits {
             frame_budget: 1024,
             sn_mask: crate::sn::mask_from_res(2),
-            max_reassembly_bytes: usize::MAX,
             qos: false,
             compresses: false,
         };
@@ -14661,7 +14632,6 @@ mod sent_whole_lend {
         let limits = GroupTxLimits {
             frame_budget: 1024,
             sn_mask: crate::sn::mask_from_res(2),
-            max_reassembly_bytes: usize::MAX,
             qos: false,
             compresses: false,
         };
@@ -14877,7 +14847,6 @@ mod ring_lend {
         let limits = GroupTxLimits {
             frame_budget: 1024,
             sn_mask: crate::sn::mask_from_res(2),
-            max_reassembly_bytes: usize::MAX,
             qos: false,
             compresses: false,
         };
@@ -15054,7 +15023,6 @@ mod ring_lend {
                 reliable,
                 mtu: 1024,
                 sn_mask: crate::sn::mask_from_res(2),
-                max_reassembly_bytes: usize::MAX,
                 deadline: crate::tx_deadline::DeadlineAsk::new(false, &tx_queue()),
             },
             &Put { value, from_head },

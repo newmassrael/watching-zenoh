@@ -1181,10 +1181,7 @@ impl From<SendWireError> for PublishError {
             SendWireError::FeatureDisabled => PublishError::FeatureDisabled,
             SendWireError::TransportUnavailable => PublishError::TransportUnavailable,
             SendWireError::UnsupportedVariant => PublishError::RequiresUnicast,
-            // Both mean "too large to send; no wire bytes emitted" — one bound is the codec's,
-            // the other the reassembly slot's.
-            SendWireError::ExceedsReassemblyCap => PublishError::ExceedsCapacity,
-            // R2238 — kept SEPARATE from the two above precisely because the "no wire bytes
+            // R2238 — kept SEPARATE from the codec's precisely because the "no wire bytes
             // emitted" half does not hold; see `PublishError::FragmentChainAbandoned`.
             SendWireError::FragmentTxBudgetExhausted => PublishError::FragmentChainAbandoned,
             // The lend-only profile's refusal: the link refused the frame before it was built,

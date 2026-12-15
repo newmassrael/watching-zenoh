@@ -38,8 +38,8 @@ pub enum LinkOutcome {
 /// code the operation answers for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkRefusal {
-    /// The message is larger than the bounded codec of the build or the reassembly cap of the
-    /// profile: no link of the session could carry it.
+    /// The message is larger than the bounded codec of the build: no link of the session could
+    /// carry it.
     TooLarge,
     /// The link's egress gate refused it.
     Gate,
