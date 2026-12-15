@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The kit image sizes what it holds from what its program declares: one session, since the program opens one, and each held pool from what the program holds, unused kinds at zero. The kernel heap is sized for what is left on it, and no host layer symbol, socket or hook is kept at link without a user.
+'''
+changes = '''
+deploy/zephyr-capi-pico/prj.conf (held sessions 1, held pools per kind, kernel heap), Zephyr link roots of the kit image.
+'''
+verification = '''
+bx kit-lane build st and mt rc 0: st text 243,864 -> 228,676, bss 383,367 -> 133,171; mt bss 151,827. Static gates rc 0. Kit boot and compare not run: no lab host this round.
+'''
+carry = '''
+Kit compare (boot with zero pools and 4 KB heap, main stack measurement) once a lab host is declared to bx; main stack row follows the measurement.
+'''
