@@ -6,26 +6,30 @@ as one. The owner's charge: the area is won by structure, not by diets, in size 
 a step counts only where it deletes an old path whole, and each of the four images (nostd, pdef, api,
 ship) stays at or under its base at every landing.
 
-Area, `pico-api-coop-nostd`: now 155,270 B / target at most 50,269 B / zenoh-pico 55,451 B.
+Area, `pico-api-coop-nostd`: now 155,291 B / target at most 50,269 B / zenoh-pico 55,451 B.
 
 ## 1. The reading
 
 The explain reports of `pico-api-coop-nostd` and `pico-client-coop-nostd` (size ledger
 `--explain`, zenoh-pico pin `6a881c21dad1`), read 2026-12-15 from main between `0a76673413` and
 `c37e188d8b`, on the boundary `0a76673413` set: the cooperative engine's driver (L0) and transport
-(L2) modules are counted in driver and transport, its session work in sessions. The coordinator's
-reading of main `2046ddc676` (all four cases) replaces these figures when it lands; the jobs and the
-structures below do not depend on its last hundred bytes.
+(L2) modules are counted in driver and transport, its session work in sessions. These reports keep
+every body, and sections 3 and 6 split the api and the client by job from them.
 
-| case | sessions, wz | zenoh-pico | over | the register's rows (old boundary, `59a1f16e3d`) |
-|---|---:|---:|---:|---|
-| `pico-api-coop-nostd` | 155,270 | 55,451 | +99,819 | 191,848 against 55,451 (+136,397) |
-| `pico-client-coop-nostd` | 49,480 | 27,004 | +22,476 | 55,492 against 27,004 (+28,488) |
-| `pico-peer-coop` | 61,451 | 29,888 | +31,563 | 73,505 against 29,888 (+43,617) |
+The coordinator's reading of main `2046ddc676` (all four cases; its log keeps each area's largest 30
+modules and 40 bodies, not every body) gives the figures below. Against the body-level reports it
+moves the api by +21 B and the client by +4 B (`wz_capi_coop::engine` +24 and +12,
+`wz_session_core::runtime_cell` -4 and -5, every other module of the largest 30 equal), so the job
+tables of sections 3 and 6 stand; the peer and the on-use client are split from its module lists.
 
-The peer's figure is the ledger's `rebased` record of `0a76673413` (no explain report of the peer
-on the new boundary was at hand); its job split waits on the coordinator's reading (section 6). The
-register's `[[row]]` entries still hold the old boundary and are refreshed by the coordinator.
+| case | sessions, wz, `2046ddc676` | zenoh-pico | over | body-level, `0a76673413` | the register's rows (old boundary, `59a1f16e3d`) |
+|---|---:|---:|---:|---:|---|
+| `pico-api-coop-nostd` | 155,291 | 55,451 | +99,840 | 155,270 | 191,848 against 55,451 (+136,397) |
+| `pico-client-coop-nostd` | 49,484 | 27,004 | +22,480 | 49,480 | 55,492 against 27,004 (+28,488) |
+| `pico-client-coop-nostd-on-use` | 59,350 | 27,004 | +32,346 | - | - |
+| `pico-peer-coop` | 61,314 | 29,888 | +31,426 | - | 73,505 against 29,888 (+43,617) |
+
+The register's `[[row]]` entries still hold the old boundary and are refreshed by the coordinator.
 
 Two facts of the reading shape every structure below:
 
@@ -292,9 +296,32 @@ bounds; the reading on L3-1's tip decides WS-R's estimate before its code.
 | QUERY, REPLAY, TASKS, DELIVER, LIVE, ADV, SCOUT | 7,088 | 11,942 | -4,854 | (under) |
 | area | 49,480 | 27,004 | +22,476 | |
 
-The peer's jobs wait on the coordinator's reading of `2046ddc676`; its area is 61,451 against
-29,888 on `0a76673413`'s rebased rows. Each step's `cases` in the register names the cases its
-bodies are in.
+`pico-client-coop-nostd-on-use` is the client with the on-use storage policy: +9,866 B over the
+client, of them `wz_session_core::on_use` 8,925, `engine::open::on_use` 410 and `row_callback`
+351 (the policy's column, paged rows and keys, `docs/size/steps/heap-native.md` N2). Its bound here
+is 0 (zenoh-pico's allocator is in the heap area, 1,521 B); `docs/size/steps/size-steps.md` OU-1
+(built) to OU-3 own it, and the client's rows above hold for the rest.
+
+`pico-peer-coop`, read from the module lists of `2046ddc676` (the largest 30 of 218 wz modules,
+49,636 B, and the largest 20 of 36 zenoh-pico files, 29,088 B). A module does several jobs where
+its name does not say one, so a row here is a module's job, not a body's:
+
+| job | wz modules | wz | zenoh-pico files | zenoh-pico | over | owner, steps |
+|---|---|---:|---|---:|---:|---|
+| the engine and its link-layer core | `engine` 12,522, `face_table` 1,217, `runtime_cell` 1,157, `face_rejoin` 649, `due_word` 523, `push::receive` 403 | 16,471 | `rx.c` 1,040, `weak_session.h` 1,569, `sample.c` 1,432, `cancellation.c` 935 | 4,976 | +11,495 | WS-F; readturn, perf-rx; `face_table`, `face_rejoin`, `due_word` places (4.7) |
+| DECL, with the tables' other jobs | `session_tables` 10,333, `own_key` 1,888, `registry` 1,373, `declare::remote` 1,167, `wireexpr_resolve` 824 | 15,585 | `primitives.c` 3,250 (its put too), `session.h` 1,927, `subscription.c` 1,586, `resource.c` 1,323, `subscription.h` 587 | 8,673 | +6,912 | L3-1, WS-R; perf-rx (the remote rows) |
+| PUT | `push::put` 2,409, `send_place` 2,186, `push::deciding` 574, `pubsub::in_place` 441, `publish_options` 411 | 6,021 | (in `primitives.c`, the row above) | 0 | +6,021 | perf-tx; `send_place` a place (4.7) |
+| TEXT | `endpoint` 1,624, `address_text` 967, `locator_grammar` 750 | 3,341 | `config.c` 310 | 310 | +3,031 | WS-2 |
+| SCOUT | `scout_port` 1,306, `hello_table` 948, `scout` 758, `scouting_host` 459 | 3,471 | `scout.c` 2,361 | 2,361 | +1,110 | WS-3, WS-2 (`parse_multicast_locator`) |
+| OPEN | `open::region` 890, `open_source` 814 | 1,704 | `session.c` 4,446, `utils.c` 544 | 4,990 | -3,286 | (the engine's open is in its first row) |
+| REPLAY | `replay` 849, `replay::at_once` 771, `session_tables::told` 468 | 2,088 | `interest.c` 4,077 | 4,077 | -1,989 | (under) |
+| FILTER | `filter_verdicts` 555 | 555 | `filtering.c` 1,532, `filtering.h` 677, `matching.c` 403 | 2,612 | -2,057 | (under) |
+| the rest | `encoding_hint` 400 and 188 modules | 12,078 | 16 files and `encoding.h`, `encoding.c`, `query.c` | 1,889 | +10,189 | split by body when a peer report keeps every body |
+| area | | 61,314 | | 29,888 | +31,426 | |
+
+The peer's over lies where the api's does: the engine, a layer zenoh-pico does not have (WS-F), and
+the declarations' two halves (L3-1). It has no get, group or advanced module, so QUERY, GROUP and ADV
+and their steps are not in it. Each step's `cases` in the register names the cases its bodies are in.
 
 ## 7. Performance
 
@@ -317,5 +344,6 @@ until the coordinator gives each a lane; WS-R's owner is `l3-decl-1216`, set on 
 this note registers none of them. Overlaps told before any code: WS-1 with readturn (its S3 carries
 the change), WS-2 with open-links (the session's config reading) and l3-group (the group's locator),
 WS-F with every lane of section 3 (it takes only what they leave), 4.6 with L3-1's owner
-(`l3-decl-1216`, which registers L3-1). Waiting: the coordinator's reading of the four cases at
-`2046ddc676`, and the register's rows refreshed on the new boundary.
+(`l3-decl-1216`, which registers L3-1). Waiting: the register's rows refreshed on the new boundary
+(the coordinator's), and a peer report that keeps every body, to split the peer's engine, tables
+and rest by job.
