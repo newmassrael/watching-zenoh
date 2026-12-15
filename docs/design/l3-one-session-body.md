@@ -279,10 +279,13 @@ callbacks are made in is the step's, and no outbox outlives a look.
   in every form: a form that looks at every face in each pass today looks at a row's life only at
   its due or where its step moved it.
 - The kept set, a wait kept across steady passes and waited on with nothing of the session held:
-  the reference gathers its wait over its list of peers at each read
-  (`_z_unicast_wait_peer_event`), and a wait gathered under the session's lock at each pass is
-  correct. It leaves the default, as a capability that is off unless a profile asks for it
-  (`kept-waits`), and its tests run in that capability's leg.
+  it stays in every form. The reference gathers its wait over its list of peers with no lock held
+  and then takes the peer's lock and the session's, two takes a message; a pass that gathered
+  under the session's lock would take it a third time, which the test of one round trip's cost
+  holds at two. What goes is gathering the wait under the session's lock when the kept set is
+  stale: each row writes its entry of a standing wait set as its input changes, as a reactor's
+  registered interest, and the read waits on that set with nothing held. A row's room entry is
+  changed by a sender, so the set's contract with the send path is designed first (section 9).
 - The reads that lead and follow each other: the reference has one read task a session, and the
   reference's preset builds none already (`concurrent-reads` off).
 - The session's own entry, its accepts, its ports, its wake and its ledger's and timers' dues: the
@@ -291,13 +294,32 @@ callbacks are made in is the step's, and no outbox outlives a look.
 
 ### 8.4 Steps, the largest first, each removing the path it replaces
 
-0. The kept set leaves the default (`kept-waits`): the pass of the default form gathers its wait.
+0. The standing wait set of 8.3 (section 9): the bodies that go are the gathering under the lock
+   (`link_wait`, `LinkSupervisor::idle_wait`), the kept set's checks (`pass_on_kept`, the
+   kept set's settle, keep and whole) and the two ways of `pump_wait`. Designed before it is
+   made, as the send path writes the set too.
 1. The read's turn is the row's step of 8.2: one look a row (`look`) at its due or where its step
    moved its life, in every form; `first` and the whole turn's unconditional look go.
-2. C: the group's turn leaves the look for the group row's step.
+2. C: the group's turn leaves the look for the group row's own turn (`group_turn`), its look a
+   body of its own (`group_life`); the look and the row's step hold no group branch.
 3. A: accepting is the listener row's step; `session_turn`'s accepting and the dials beside it go.
 4. D: a link's session up and down is one body of the link's life, writing the two tables once.
 5. B: periodic jobs are each row's due; the session's timer list goes.
 
 Each step is judged by the four images not growing and the five families' sum, and keeps the tests
 of section 7.4.
+
+## 9. The standing wait set (to design)
+
+What the gathering reads today (`LinkSupervisor::idle_wait`), and who would write it:
+
+- A face's input or room, by what its link's facts say (`WireLook`): the face's row, at its step,
+  for input; a sender, for room it waits on and a write it owes, which is why the set needs a
+  contract with the send path (its locks and its wake) before it is made.
+- A dial's answer: the face's row, as the dial starts and ends.
+- The ports, held while a handshake is under way: the listener's row (8.4 A).
+- The groups' inputs and the scouting answer: the group's row.
+- The session's wake: the session's row.
+
+The read waits on the set with nothing held, and the kept set is that set's last reading. The
+contract with the send path is settled with the lane that owns the send path before any code.
