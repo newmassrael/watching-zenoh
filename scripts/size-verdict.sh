@@ -146,9 +146,22 @@ fi
 # compared only when their fingerprints agree (scripts/lib/size_verdict.py). It is the measured
 # tree's, so it reads nothing of the tree's but the build: size_verdict.py, the caller's, reads the
 # lines.
+#
+# Both sides are built with the C compiler THIS tree pins (scripts/lib/pinned_cc.py, given first on
+# PATH before anything is built), whatever the measured tree's own scripts say: its text and this
+# tree's pin are the program's first two arguments, since a base older than the pin has neither. A
+# machine without that compiler is refused by name, never measured with its own cc. Receipts made
+# before the pin carry the machine's cc in their fingerprint and pair with none made after it, so
+# the first verdict on either side of it builds both sides again.
 image_program() {
     cat <<EOF
-import subprocess, sys
+import subprocess, sys, types
+pinned = types.ModuleType('pinned_cc')
+exec(compile(sys.argv[1], 'pinned_cc.py', 'exec'), pinned.__dict__)
+try:
+    pinned.use(sys.argv[2])
+except pinned.Refused as e:
+    sys.exit('size-verdict: ' + str(e))
 sys.path.insert(0, 'scripts/lib')
 import capability_cost_gate as g
 env, prefixes = g.build_env()
@@ -216,7 +229,8 @@ exec(compile(sys.argv.pop(1), "ship_image.py", "exec"), tool.__dict__)
 sys.exit(tool.main(sys.argv[1:]))' "$(cat "$ROOT/scripts/lib/ship_image.py")" build --profile "$SHIP_PROFILE")
             [ "$c" = ship ] || program+=(--only "$ship_common")
             ;;
-        *) program=("$(image_program "${IMAGE[$c]}")") ;;
+        *) program=("$(image_program "${IMAGE[$c]}")" "$(cat "$ROOT/scripts/lib/pinned_cc.py")"
+                    "$(cat "$ROOT/scripts/toolchain/cc/pin.json")") ;;
     esac
     log="$(mktemp)"
     # shellcheck disable=SC2016  # $@ is the inner shell's, given after it

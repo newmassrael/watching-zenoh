@@ -237,6 +237,11 @@ The rows of the cells whose harness arrived last (`router/flows/*`, `*/query/*`,
 
 ## 9. Running it
 
+`build` and `run` build every program with the pinned host C compiler
+(docs/design/pinned-host-cc.md, `scripts/lib/pinned_cc.py`); a host without it is NOT-MEASURED.
+Readings made before the pin were made with the host's own `cc`, and the table is read again under
+the pinned one before a new reading is judged against it.
+
 On a quiet host chosen at that moment by `bx --explain-choice` (the owner's rule: no host is pinned to a
 lane), both pairs in one run, the three sides pinned on whole cores the host has idle:
 
