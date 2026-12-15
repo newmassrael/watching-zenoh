@@ -16610,6 +16610,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
+    /// Whether a port of the session listens: a peer of zenoh-pico's whose listen came up holds
+    /// the listener as its transport. False once the session is closed, and in a build without
+    /// `listen`.
+    pub fn listens(&self) -> bool {
+        self.live()
+            .is_some_and(|core| core.0.engine.transport.links.ports_listening())
+    }
+
     /// The endpoints the session listens on, as bound: a port the config named as 0 is the one
     /// the stack chose. Empty once the session is closed (`listen`).
     #[cfg(feature = "listen")]

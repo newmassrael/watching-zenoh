@@ -7022,10 +7022,13 @@ pub unsafe extern "C" fn zp_send_keep_alive_options_default(
 /// transport, one closed (its close let its links go) or a client's whose link is gone, answers
 /// `_Z_ERR_TRANSPORT_NOT_AVAILABLE`, as zenoh-pico's does on a transport cleared
 /// (`vendor/zenoh-pico/src/transport/common/lease.c` @
-/// `z_result_t _z_send_keep_alive(_z_transport_t *zt) {`). A peer that listens sends its KeepAlive
-/// to the peers that dialled it, to none where none did, and answers `Z_OK`, where zenoh-pico's writes it on its listening socket alone and
-/// answers that send's failure (`vendor/zenoh-pico/src/transport/common/tx.c` @
-/// `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`). A null session answers
+/// `z_result_t _z_send_keep_alive(_z_transport_t *zt) {`). A peer whose listen came up holds the
+/// listener as its transport, as zenoh-pico's peer does, and sends nothing: zenoh-pico's writes the
+/// KeepAlive on its listening socket alone, which takes no write, and answers that send's failure,
+/// `_Z_ERR_TRANSPORT_TX_FAILED`, whether or not a peer dialled it
+/// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+/// `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`). The leases of the peers
+/// that dialled it are the engine's step's to keep. A null session answers
 /// `_Z_ERR_SESSION_CLOSED`, where zenoh-pico reads through the pointer.
 #[cfg(not(feature = "multi-thread"))]
 #[no_mangle]
@@ -7039,6 +7042,9 @@ pub unsafe extern "C" fn zp_send_keep_alive(
         };
         if !engine_ref(handle).has_transport() {
             return Z_ERR_TRANSPORT_NOT_AVAILABLE;
+        }
+        if engine_ref(handle).listens() {
+            return crate::result::Z_ERR_TRANSPORT_TX_FAILED;
         }
         match handle.drive.send_keep_alive() {
             Ok(()) => Z_OK,

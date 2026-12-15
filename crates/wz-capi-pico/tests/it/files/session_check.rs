@@ -335,13 +335,13 @@ fn the_batch_calls_answer_a_null_session_as_a_closed_one() {
     }
 }
 
-/// A listener that no peer dialled reads nothing: zenoh-pico's read finds no peer on its unicast
-/// transport and answers `_Z_ERR_TRANSPORT_RX_FAILED`, a single read too
+/// A listener that no peer dialled reads nothing and answers `_Z_ERR_TRANSPORT_RX_FAILED`, a single
+/// read too, the code of zenoh-pico's guard against no peer
 /// (`vendor/zenoh-pico/src/transport/unicast/read.c` @
-/// `_Z_ERROR_RETURN(_Z_ERR_TRANSPORT_RX_FAILED);`). Its KeepAlive goes to no peer and answers
-/// `Z_OK`; zenoh-pico's writes it on its listening socket and answers that send's failure, a
-/// difference `zp_send_keep_alive`'s own doc states. Turned red by a read that answers `Z_OK`
-/// for a transport with no peer.
+/// `_Z_ERROR_RETURN(_Z_ERR_TRANSPORT_RX_FAILED);`), which upstream never reaches
+/// (`zp_read`'s own doc). Its KeepAlive answers `_Z_ERR_TRANSPORT_TX_FAILED`, as zenoh-pico's
+/// written on its listening socket does. Turned red by a read that answers `Z_OK` for a transport
+/// with no peer, or by a listener's KeepAlive that answers `Z_OK`.
 #[cfg(not(feature = "multi-thread"))]
 #[test]
 #[cfg(feature = "link-tcp")]
@@ -366,7 +366,11 @@ fn the_single_threaded_entry_points_answer_an_open_session() {
         let mut keep_alive = zp_send_keep_alive_options_t { __dummy: 7 };
         zp_send_keep_alive_options_default(&mut keep_alive);
         assert_eq!(keep_alive.__dummy, 0);
-        assert_eq!(zp_send_keep_alive(session, &keep_alive), Z_OK);
+        assert_eq!(
+            zp_send_keep_alive(session, &keep_alive),
+            TRANSPORT_TX_FAILED,
+            "a listener's KeepAlive"
+        );
 
         let mut join = zp_send_join_options_t { __dummy: 7 };
         zp_send_join_options_default(&mut join);

@@ -245,6 +245,7 @@ int main(int argc, char **argv) {
         first_not_ok("read-single-drained", z_loan(s), true);
     } else {
         row("join", drv_join(z_loan(s)));
+        row("keep-alive-listener", drv_keep_alive(z_loan(s)));
     }
 
     rc = z_close(z_loan_mut(s), NULL);
@@ -389,9 +390,10 @@ fn a_closed_or_unlinked_sessions_doors_answer_as_zenoh_pico_does() {
     assert_arms_agree(&wz, &reference, "a closed or unlinked session's doors");
 }
 
-/// zenoh-pico's program-driven reads answer for a peer that nobody dialled (all but its read, which
-/// upstream does not define: [`ST_DRIVER_SRC`]), for a client whose link holds nothing more, and
-/// for a closed session without its link, what zenoh-pico answers.
+/// zenoh-pico's program-driven reads answer for a peer that nobody dialled (its join and its
+/// KeepAlive, which it writes on its listening socket; not its read, which upstream does not
+/// define: [`ST_DRIVER_SRC`]), for a client whose link holds nothing more, and for a closed
+/// session without its link, what zenoh-pico answers.
 // wz-proves: api-compat-pico wz->pico partial
 #[test]
 #[ignore = "cc-compiles a driver against both libraries (wz's single-threaded build) and runs \
