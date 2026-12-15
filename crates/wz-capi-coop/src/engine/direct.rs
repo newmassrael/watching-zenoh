@@ -12896,7 +12896,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// names it: a message that may not be dropped waits for it as for room, and one that may is
     /// not taken on that link. Every form's leg asks this one body.
     #[cfg(any(
-        all(feature = "push", not(wz_told_at_once)),
+        all(feature = "push", not(wz_told_at_once), not(wz_one_link)),
         all(wz_send_lock, wz_send_legs, not(wz_in_place))
     ))]
     fn declare_first_on(
