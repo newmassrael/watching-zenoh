@@ -90,9 +90,10 @@
                           departure is told with `face-departures`, at once without it.
     link.waits          - the established link ended, and the session dials again once the
                           wait the host arms is over, the wait its reconnect policy states:
-                          past the departure with `face-departures`.
+                          past the departure with `face-departures`. Present only with
+                          `carries-reconnect-pace`, the only build whose policy waits.
     departure.waits     - the departure of a link that ended so is told: wait. Present only
-                          with `face-departures`.
+                          with `face-departures` and `carries-reconnect-pace`.
     link.dropped        - a group's established link ended, and the group is joined again
                           once the wait the host arms is over: `link.lost` would join it at
                           once. Present only with `group-role`.
@@ -212,10 +213,11 @@
     <!-- A dial role whose reconnect policy waits before the first dial after a loss: the wait
          is armed once the lost link's departure is told where departures are held, so the
          next arrival still comes after it. -->
-    <transition event="link.waits" target="Departing" sce:requires="face-departures">
+    <transition event="link.waits" target="Departing"
+                sce:requires="all(face-departures, carries-reconnect-pace)">
       <sce:action name="lose_link" effect="duty"/>
     </transition>
-    <transition event="link.waits" target="Backoff">
+    <transition event="link.waits" target="Backoff" sce:requires="carries-reconnect-pace">
       <sce:action name="lose_link" effect="duty"/>
     </transition>
     <!-- A group lost once joined waits out the redial before it is joined again, where a dial
@@ -286,7 +288,7 @@
     <transition event="departure.told" target="Idle"/>
     <transition event="departure.held" target="Held"
                 sce:requires="all(link-dial-walk, session-unicast-accept)"/>
-    <transition event="departure.waits" target="Backoff"/>
+    <transition event="departure.waits" target="Backoff" sce:requires="carries-reconnect-pace"/>
     <transition event="link.close" target="Closed"/>
   </state>
 
