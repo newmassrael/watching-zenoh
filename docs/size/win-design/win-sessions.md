@@ -75,7 +75,7 @@ Estimates are bytes removed from the area, low to high.
 | PUT a put decided and written | `put_on_faces` 2,589, `decide_put` 1,797, `push_within` 1,576, `chain_from` 1,144, `publish_verdicts_at` 987, `send_as` 639, `put_on_links` 568, `send_by_passes` 563 (engine 7,496, core 6,193) | 15,276 | 593 | transport 3,723, driver 254 | 593 | perf-tx (`s3-6-put-lane.md`, L3-3), thr-cpu, RTC | S3-6 1b, 1c, 2, 2b; S3-5b | 3,500 to 6,000 | 5,500 (4.7) | 3,183 to 5,683 |
 | QUERY a get, its legs, a query, its replies | `get_on` 6,072, `retire_gets_by` 2,838, `registry::admit_to` (a reply's admission) 2,151, `hand_reply` 1,698, `pin_request` 1,401, `run_peer_queryable` 1,226, `Replying::stage` 1,012 (engine 20,075) | 27,162 | 13,467 | doors | 13,467 | sz-get (L3-5), edge-doors (GF-1 to GF-3) | L3-5: the get one row of L3; GF-1 to GF-3 | 5,000 to 8,000 | - | 5,695 to 8,695 |
 | OPEN the open and the close | `assemble` 2,902, `lend_session` 1,773, `Session::close` 1,757, `OpenEndpoints::write_into` 452, `place_session` 422 | 9,522 | 4,718 | driver | 4,718 | session-open (`open-close-one-body.md`), readturn S4 | OC1 to OC4; S4 | 3,000 to 5,100 | - | 0 to 1,804 |
-| CONN the watchers of the faces and the links | `tell_faces` 3,529, `Connectivity::declare` 914, `link_of_row` 537, `FaceTable` reads | 5,535 | 848 | transport 613 | 848 | none | **WS-1** (4.1) | 2,500 to 4,000 | - | 687 to 2,187 |
+| CONN the watchers of the faces and the links | `tell_faces` 3,529, `Connectivity::declare` 914, `link_of_row` 537, `FaceTable` reads | 5,535 | 848 | transport 613 | 848 | ws-conn-1216 | **WS-1** (4.1) | 1,500 to 2,200 | - | 2,487 to 3,187 |
 | TEXT an endpoint's text read and written | `read_endpoint` 662, `read_socket_addr` 551, `EndpointView::link_config` 502, `EndpointText::write` 418, `dialled_text` 224 | 3,991 | 0 | driver 4,736 | 0 | none (beside open-links' accessor) | **WS-2** (4.2): the session's readers and copies | 800 to 1,400 | 2,591 to 3,191 | 0 |
 | REMOTE what a peer declares | `dispatch_declare_record` 2,212, `DirectSink::declare` 1,481, `resolve_rows` 501 | 5,264 | 1,650 | - | 1,650 | perf-rx (L3-4) | L3-4 one record hand | 1,500 to 2,500 | - | 1,114 to 2,114 |
 | DELIVER a received sample to the rows | `hand_lent_push_held` 2,243, `call_pinned` 1,491, `pin_walk` 1,230 | 7,232 | 3,696 | - | 3,696 | perf-rx (`rx-route-table-1215.md`, L3-4) | L3-4; the route table S1 to S2 | 1,000 to 2,500 | - | 1,036 to 2,536 |
@@ -96,35 +96,52 @@ estimate of their deletions in this area, not theirs.
 
 ## 4. The structures this lane adds
 
-### 4.1 WS-1: a face's change told where it is made, its watchers rows of the declarations
+### 4.1 WS-1: the faces' watchers one table, a listener a row of the session's plane
 
-**Deletes.** `Session::tell_faces` and `next_face_change` (the plane's queue of untold changes
-taken out one at a time, each under a take of the session's lock), `Connectivity::declare` and its
-`declare_link_listener_row` / `declare_transport_listener_row` (a watcher declared by a door of its
-own, with its history walked by a second callback through `begin_face_history`).
+**Deletes.** The hub of `wz-capi-pico` (`connectivity.rs`): `Connectivity` with its `Table`,
+`ListenerRow`, `Standing`, `PlaneShares` / `HubShares`, `KeptListener`, `Call`, `LetGo`,
+`admit`, `next_listener`, `take`, `let_go`, `fan` and `on_face_row`, and the session's one
+watch that fed it (`session_ext.rs` `hub_watch`, `tell_hub`). The plane's list of sinks beside it
+(`face_plane::Watchers`, its `last` id walk and the copy of each sink taken out per row). The
+trait's history trio (`SessionApi::begin_face_history`, `announced_face_link_at`,
+`end_face_history`) and the record's history behind it on the engines that implement it.
 
-**Replaces with.** A watcher of the links or of the transports is a row of the session's declarations,
-declared and undeclared by the one declaration body L3-1 leaves, its kind a fact of the row. A change
-of a face (up, lost, a link added or gone) is an effect of the face's life, and the look that makes it
-carries it once the session's lock is let go (`l3-one-session-body.md` 7.2 item 4): one call per
-watcher row, the event's view written by one body (`link_of_row` folded into it). The group's members
-keep their own told column (`face_plane::MemberChanges`, the group lane's F6); only the unicast faces'
-queue goes.
+**Replaces with.** One table of watchers, the session's face plane (`face_plane::FacePlane`), whose
+row type is one type the engine's callbacks name (`EngineCallbacks::FaceWatcher`): a pico listener
+is written in its row where it stays, a Rust part's sink (the advanced subscriber's, the Rust
+session's snapshots) is the sink form of the same type. Each row carries its rank (the faces, the
+rows, the links), the number of the first change it is owed (`since`, read where the row is
+written) and the calls of its watcher under way, so an undeclare still waits for a call on another
+thread and a call of its own thread ends the watcher as it returns. The rank orders a change's
+calls: an arrival is told the faces' watchers first and the links' after, a departure the reverse,
+which is zenoh-pico's order of a transport and its links. The most watchers of each rank is the
+plane's own mechanism, its values the session's limits (`MAX_TRANSPORT_EVENTS_LISTENERS`,
+`MAX_LINK_EVENTS_LISTENERS`); a sink is bound by the plane's rows alone. A watcher declared with a
+history is written and walked by the engine (`Session::watch_faces_with`) in one span that holds
+the hand-out, so no change falls between the history and the watcher's first change.
+
+**What stays, read.** The history is read with no lock held, so each announced row is still copied
+out under the session's lock one at a time (`Session::announced_face_link_at`); moving the walk
+into the engine moves that round trip, it deletes nothing. The queue of untold changes (each
+place's `Untold`) stays too: a change made while a history is read must be held for after it
+(the held test `a_history_is_one_state_whatever_changes_while_it_is_read`).
+
+**Not done: a ring of the changes in place of the places' columns.** Read against the code
+(the session's `Mutex` holds the places, so a take of the lock per change stays), an epoch ring
+read estimated at about 200 B either way: no structural win, so it is not a step.
 
 **Why at most zenoh-pico's.** zenoh-pico's watchers are a list the transport calls at the change
-(`_z_connectivity_dispatch_link_event`, `_transport_event`, 16 B each) plus a door each to declare,
-undeclare and drop them (848 B). WS-1 has no queue, no second walk and no door of its own: the
-declaration is the shared body, the call is one loop over the watcher rows at the place the change is
-made. What is left is the loop and the event's view, the same two things zenoh-pico writes.
+plus a door each to declare, undeclare and drop them. After WS-1 wz has one list too, the plane's,
+and the doors write into it; the hub that kept a second list and fanned each row out again is gone.
 
-**Performance.** The read's pass no longer tests the plane's word after each look, and a change costs
-no second take of the session's lock (two lock pairs a face up or down become one). No message's path
-changes. Stack: the event is written in the watcher's call, no queued copy.
+**RAM.** A plane row holds the watcher in place: the plane's rows grow by the listener's bytes,
+the hub's array of kept listeners and its table go; the unit test `a_plane_row_against_the_hub`
+in `connectivity.rs` states both.
 
-**Held by.** The connectivity tests of `wz-capi-pico` (`connectivity.rs` tests: link and
-transport events in order, history on declare, a watcher undeclared during a change). Added, red
-first: a watcher declared while a face comes up is told the face once, by its history or by the
-change, never twice and never not at all. Follows readturn's S3 (the look's after-lock carry).
+**Held by.** `history_tests` of `wz-capi-pico` (six, and the two red-first guards: a change
+another thread makes while a history is read is told after it; a listener declared inside a call
+is told each face once), the plane's tests (rank order, the quota per rank, a row ended as its
+last call returns) and the coop engine's face tests.
 
 ### 4.2 WS-2: one locator reader, in the driver
 
@@ -327,7 +344,7 @@ and their steps are not in it. Each step's `cases` in the register names the cas
 
 | structure | per message | per call or event | syscalls | stack |
 |---|---|---|---|---|
-| WS-1 | none on put or receive; the pass drops one test of the plane's word | a face's change: one lock pair less | none | no queued event copy |
+| WS-1 | none on put or receive | a face's change: each watcher called once from the plane, no second fan-out and no sink copy per row | none | none |
 | WS-2 | none | the open: one read of each endpoint, not three | none | no reader's view per reader |
 | WS-3 | none | a scout's datagram: one indirect call less | none | none |
 | WS-4 | an advanced subscriber's sample: no second walk | none | none | none |
@@ -339,11 +356,13 @@ lanes' (perf-tx, perf-rx, readturn), whose own designs state their instruction t
 
 ## 8. The register, the overlaps, and what waits
 
-The register holds WS-1, WS-2, WS-3, WS-4, WS-F and WS-R as steps not started, owner `unowned`
-until the coordinator gives each a lane; WS-R's owner is `l3-decl-1216`, set on that lane's branch. The steps of other lanes in section 3 are theirs to register;
-this note registers none of them. Overlaps told before any code: WS-1 with readturn (its S3 carries
-the change), WS-2 with open-links (the session's config reading) and l3-group (the group's locator),
-WS-F with every lane of section 3 (it takes only what they leave), 4.6 with L3-1's owner
-(`l3-decl-1216`, which registers L3-1). Waiting: the register's rows refreshed on the new boundary
-(the coordinator's), and a peer report that keeps every body, to split the peer's engine, tables
-and rest by job.
+The register holds WS-1, WS-2, WS-3, WS-4, WS-F and WS-R as steps not started. Their owners: WS-1
+`ws-conn-1216`, WS-2 and WS-3 `ws-text-scout-1216`, WS-4 `ws-adv-1216`, WS-F this lane
+(`win-sessions-1216`; it is read after the other lanes' steps land and stays a design until then),
+WS-R `l3-decl-1216` (set on that lane's branch). The steps of other lanes in section 3 are theirs to
+register; this note registers none of them. Overlaps told before any code: WS-1 with readturn (it no
+longer touches the change's carry), WS-2 with open-links (the session's config reading) and l3-group
+(the group's locator), WS-F with every lane of section 3 (it takes only what they leave), 4.6 with
+L3-1's owner (`l3-decl-1216`, which registers L3-1). Waiting: the register's rows refreshed on the
+new boundary (the coordinator's), and a peer report that keeps every body, to split the peer's
+engine, tables and rest by job.
