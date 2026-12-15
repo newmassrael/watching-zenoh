@@ -37,29 +37,46 @@
 #[cfg(all(feature = "alloc", not(feature = "rx-lent-only")))]
 use alloc::boxed::Box;
 
+#[cfg(feature = "request-query")]
 use wz_codecs::query::QueryView;
+#[cfg(feature = "request-query")]
 use wz_codecs::query_ext_entry::QueryExtEntryViewVariant;
 use wz_codecs::request::RequestViewVariant;
 
+#[cfg(feature = "request-query")]
 use super::pinned::PinnedQuery;
-use super::{
-    DispatchOutcome, LocalQueryables, QueryDelivered, QueryEnvelope, QueryPeer, QueryProjection,
-};
-use crate::driver_loop::{InPlaceRecord, OwedToProjection};
+#[cfg(feature = "request-query")]
+use super::QueryProjection;
+use super::{DispatchOutcome, LocalQueryables, QueryDelivered, QueryEnvelope, QueryPeer};
+use crate::driver_loop::InPlaceRecord;
+#[cfg(feature = "request-query")]
+use crate::driver_loop::OwedToProjection;
 use crate::network_message::{RequestExts, RequestRead};
 use crate::reply_stage::{Arrival, RequestFinals, StagesReplies};
-use crate::wireexpr_resolve::{
-    resolve_wireexpr_viewed, KeyexprBuf, KeyexprPastBound, MappingSpaces,
-};
+#[cfg(feature = "request-query")]
+use crate::wireexpr_resolve::KeyexprPastBound;
+use crate::wireexpr_resolve::MappingSpaces;
+#[cfg(any(feature = "request-query", feature = "request-put-del"))]
+use crate::wireexpr_resolve::{resolve_wireexpr_viewed, KeyexprBuf};
 
 /// Why a Request read in place is dispatched through its owned projection
 /// instead.
+// Only a Query takes the fallback; a build that reads none constructs neither variant, and keeps
+// the type for the one dispatch both builds share.
+#[cfg_attr(not(feature = "request-query"), allow(dead_code))]
 enum Fallback {
     /// Its Query's value is a list of slices.
     SlicedValue,
     /// Its keyexpr does not fit the bounded buffer.
     KeyexprPastBound,
 }
+
+/// The Query a Request read in place carries, as its lent dispatch holds it. A build that reads no
+/// Query holds none: its dispatch names only publications, so no value of this type is made.
+#[cfg(feature = "request-query")]
+type LentQuery<'r, 'f> = &'r QueryView<'f>;
+#[cfg(all(not(feature = "request-query"), feature = "request-put-del"))]
+type LentQuery<'r, 'f> = core::convert::Infallible;
 
 /// The target and the QoS a Request's extension chain carries, each by the rule the owned path
 /// reads it by (`read_target_of`, `read_qos_of`), off the entries its reader kept as it decoded
@@ -93,6 +110,7 @@ pub fn request_final(
 /// Whether the Query of the Request whose kept entries are `exts` carries its value as a list of
 /// slices: the shape the owned path un-swaps before routing (`QueryPeer::unswap_query_value`
 /// reads the value, the last entry of its identity, when it has slices).
+#[cfg(feature = "request-query")]
 fn has_sliced_value(exts: &RequestExts<'_>) -> bool {
     exts.value.as_ref().is_some_and(|ext| {
         matches!(
@@ -113,7 +131,13 @@ fn arrives_owing(body: &RequestViewVariant<'_>) -> bool {
     ) {
         return true;
     }
-    matches!(body, RequestViewVariant::CodecZenohQuery(_))
+    // As on the owned path: a body read past by its framing owes nothing.
+    #[cfg(feature = "request-query")]
+    if matches!(body, RequestViewVariant::CodecZenohQuery(_)) {
+        return true;
+    }
+    let _ = body;
+    false
 }
 
 /// What a queryable is shown of `query` read in place, each field under the
@@ -127,6 +151,7 @@ fn arrives_owing(body: &RequestViewVariant<'_>) -> bool {
 ///
 /// The timestamp stack is the Request's, read off its chain by the caller as the owned path reads
 /// it, so an instrumented query is dispatched where it lies in every build.
+#[cfg(feature = "request-query")]
 fn lent_projection<'q, 'f: 'q>(
     query: &'q QueryView<'f>,
     exts: &'q RequestExts<'f>,
@@ -184,7 +209,7 @@ fn lent_projection<'q, 'f: 'q>(
 }
 
 /// `projection` as it is: a build that shares no frame hands nothing on as a range of one.
-#[cfg(not(feature = "rx-shared-bytes"))]
+#[cfg(all(feature = "request-query", not(feature = "rx-shared-bytes")))]
 #[inline(always)]
 fn in_frame(projection: QueryProjection<'_>) -> QueryProjection<'_> {
     projection
@@ -192,7 +217,7 @@ fn in_frame(projection: QueryProjection<'_>) -> QueryProjection<'_> {
 
 /// `projection`'s value and attachment, read where `frame` holds them, held as the ranges of the
 /// frame they are, beside their borrowed readings; as it is where the Request lies in no frame.
-#[cfg(feature = "rx-shared-bytes")]
+#[cfg(all(feature = "request-query", feature = "rx-shared-bytes"))]
 fn in_frame<'q>(
     mut projection: QueryProjection<'q>,
     frame: Option<&crate::link::RxBytes>,
@@ -219,7 +244,7 @@ fn in_frame<'q>(
 
 /// `bytes` as the range of `frame` they are: a second reference to the frame's storage, not a
 /// copy. `None` where the frame is not shareable storage or `bytes` do not lie in it.
-#[cfg(feature = "rx-shared-bytes")]
+#[cfg(all(feature = "request-query", feature = "rx-shared-bytes"))]
 fn range_of_frame(frame: &crate::link::RxBytes, bytes: &[u8]) -> Option<crate::link::RxBytes> {
     if !frame.is_shared() {
         return None;
@@ -334,6 +359,7 @@ impl QueryPeer {
     /// query handed back owes its Final once the walk is over, which stages nothing here. Refused
     /// with [`OwedToProjection`] for a Request the lent form does not represent where the build
     /// dispatches its owned projection instead, which the caller then does.
+    #[cfg(feature = "request-query")]
     pub fn pin_request_in_place<'q, 'r: 'q, 'f: 'r, PS, OS, S>(
         &mut self,
         record: &InPlaceRecord<'r, 'f>,
@@ -469,34 +495,70 @@ impl QueryPeer {
     where
         L::Sink: QueryDelivered<X, L::RowId>,
     {
-        let (request, exts) = (&lent.read.view, &lent.read.exts);
-        // Only the Query body arm reaches the table; a publication's key is read as a query's is,
-        // in the same room, and it is owed its Final as its key reads, as on the owned path.
-        let query = match &request.body {
-            RequestViewVariant::CodecZenohQuery(query) => {
-                if has_sliced_value(exts) {
-                    return Err(Fallback::SlicedValue);
+        #[cfg(not(feature = "request-query"))]
+        let _ = (queryables, cx, envelope, replies);
+        #[cfg(not(any(feature = "request-query", feature = "request-put-del")))]
+        {
+            let _ = (lent, spaces);
+            Ok(DispatchOutcome::NOT_DISPATCHED)
+        }
+        #[cfg(any(feature = "request-query", feature = "request-put-del"))]
+        {
+            let request = &lent.read.view;
+            // Only the Query body arm reaches the table; a publication's key is read as a query's
+            // is, in the same room, and it is owed its Final as its key reads, as on the owned path.
+            // Any other body, one read past by its framing included, owes nothing.
+            let query: Option<LentQuery<'_, '_>> = match &request.body {
+                #[cfg(feature = "request-query")]
+                RequestViewVariant::CodecZenohQuery(query) => {
+                    if has_sliced_value(&lent.read.exts) {
+                        return Err(Fallback::SlicedValue);
+                    }
+                    Some(query)
                 }
-                Some(query)
+                #[cfg(feature = "request-put-del")]
+                RequestViewVariant::CodecZenohMsgPut(_)
+                | RequestViewVariant::CodecZenohMsgDel(_) => None,
+                _ => return Ok(DispatchOutcome::NOT_DISPATCHED),
+            };
+            let mut composed = KeyexprBuf::new();
+            let resolved = resolve_wireexpr_viewed(&request.keyexpr.body, spaces, &mut composed);
+            match (query, resolved) {
+                // The empty keyexpr, or an id the space does not hold: the query
+                // never reaches the table, as on the owned path.
+                (_, Ok(None)) => Ok(DispatchOutcome::UNRESOLVED),
+                #[cfg(feature = "request-query")]
+                (Some(query), Ok(Some(keyexpr))) => Ok(DispatchOutcome::routed(
+                    self.fire_lent_query(queryables, cx, lent, query, keyexpr, envelope, replies),
+                )),
+                #[cfg(feature = "request-query")]
+                (Some(_), Err(KeyexprPastBound)) => Err(Fallback::KeyexprPastBound),
+                // A publication whose key reads, one past the bounded buffer too, is routed to no
+                // queryable (`super::publication_outcome`).
+                (None, _) => Ok(DispatchOutcome::routed(0)),
             }
-            #[cfg(feature = "request-put-del")]
-            RequestViewVariant::CodecZenohMsgPut(_) | RequestViewVariant::CodecZenohMsgDel(_) => {
-                None
-            }
-            _ => return Ok(DispatchOutcome::NOT_DISPATCHED),
-        };
-        let mut composed = KeyexprBuf::new();
-        let resolved = resolve_wireexpr_viewed(&request.keyexpr.body, spaces, &mut composed);
-        let (query, keyexpr) = match (query, resolved) {
-            // The empty keyexpr, or an id the space does not hold: the query
-            // never reaches the table, as on the owned path.
-            (_, Ok(None)) => return Ok(DispatchOutcome::UNRESOLVED),
-            (Some(query), Ok(Some(keyexpr))) => (query, keyexpr),
-            (Some(_), Err(KeyexprPastBound)) => return Err(Fallback::KeyexprPastBound),
-            // A publication whose key reads, one past the bounded buffer too, is routed to no
-            // queryable (`super::publication_outcome`).
-            (None, _) => return Ok(DispatchOutcome::routed(0)),
-        };
+        }
+    }
+
+    /// The Query `query` of the Request `lent` lends, its key read as `keyexpr`, shown to the
+    /// queryables where it lies: the rest of `Self::dispatch_lent` for that body. Answers how many
+    /// queryables it matched.
+    #[cfg(feature = "request-query")]
+    #[allow(clippy::too_many_arguments)]
+    fn fire_lent_query<'r, 'f, L: LocalQueryables, X>(
+        &mut self,
+        queryables: &mut L,
+        cx: &mut X,
+        lent: LentRequest<'r, 'f>,
+        query: &'r QueryView<'f>,
+        keyexpr: &str,
+        envelope: QueryEnvelope,
+        replies: &mut dyn StagesReplies,
+    ) -> usize
+    where
+        L::Sink: QueryDelivered<X, L::RowId>,
+    {
+        let exts = &lent.read.exts;
         // The stack the nodes recorded on the Request, decoded off the entry its reader kept into a
         // value of its own, as the owned path decodes it (`dispatch_request`): a queryable is shown
         // it and its replies carry it back, and nothing else of the Request leaves the frame.
@@ -510,8 +572,7 @@ impl QueryPeer {
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack.as_ref(),
         );
-        let matched = self.fire_projection(queryables, cx, envelope, keyexpr, projection, replies);
-        Ok(DispatchOutcome::routed(matched))
+        self.fire_projection(queryables, cx, envelope, keyexpr, projection, replies)
     }
 
     /// The fallback: the owned projection of `request`, dispatched by the path
@@ -581,6 +642,7 @@ pub(super) fn project_request(
 /// A Request the lent form does not represent, read for a walk of the queryables: refused, for the
 /// caller to dispatch its owned projection, where the build has one; otherwise owed its Final as a
 /// query that matched nobody is, as [`QueryPeer::dispatch_request_in_place`] owes it.
+#[cfg(feature = "request-query")]
 fn lent_form_refused<'q, S: RequestFinals>(
     qos: crate::sample::QosLevel,
     arrival: Arrival<'_, S>,
@@ -1736,7 +1798,24 @@ mod tests {
     }
 }
 
-#[cfg(all(test, feature = "rx-shared-bytes"))]
+/// A Request whose body a build without `request-query` reads past owes no Final as it arrives.
+#[cfg(all(test, not(feature = "request-query")))]
+mod crossed_body {
+    use super::arrives_owing;
+    use sce_forge_runtime::codec::SceCursor;
+    use wz_codecs::request::{RequestView, RequestViewVariant};
+
+    /// Turned red by a crossed body counted among the Requests that owe a Final.
+    #[test]
+    fn a_crossed_body_owes_no_final_where_it_lies() {
+        let bytes = [0x5C, 0x07, 0x05, 0x03];
+        let view = RequestView::decode(&mut SceCursor::new(&bytes)).expect("the Request reads");
+        assert!(matches!(view.body, RequestViewVariant::Crossed(_)));
+        assert!(!arrives_owing(&view.body));
+    }
+}
+
+#[cfg(all(test, feature = "request-query", feature = "rx-shared-bytes"))]
 mod frame_ranges {
     use super::range_of_frame;
     use crate::link::RxBytes;

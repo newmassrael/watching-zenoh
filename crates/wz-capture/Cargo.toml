@@ -208,7 +208,7 @@ filter-regex = ["dep:regex-automata"]
 # what `wz-runtime-tokio` now does.
 network-codecs = [
     "wz-session-core/codec-push",
-    "wz-session-core/codec-request",
+    "wz-session-core/request-query",
     # It reads the Requests it is shown, as a node that answers them does.
     "wz-session-core/rx-request",
     # A capture reads what is on the wire, and a Request with a Put or Del body is on the wire of a
@@ -439,6 +439,7 @@ features = [
     "codec-push",
     "codec-request",
     "request-put-del",
+    "request-query",
     "codec-response",
     "codec-response-final",
     "codec-declare",

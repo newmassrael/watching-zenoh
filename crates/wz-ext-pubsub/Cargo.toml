@@ -244,6 +244,7 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
     "alloc",
     "codec-request",
     "request-put-del",
+    "request-query",
     "rx-shared-bytes",
 ] }
 # A node clock that holds a clock, so the publisher's tests can take one under the `trusted-only`

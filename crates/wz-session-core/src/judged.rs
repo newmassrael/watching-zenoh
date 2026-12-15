@@ -386,9 +386,11 @@ impl<'a> JudgedFacts<'a> {
 
     #[cfg(feature = "codec-request")]
     fn of_request(request: &'a crate::wire::RequestOwned, reliable: bool) -> Self {
+        #[cfg(feature = "request-query")]
         use crate::held_list::HeldList;
         use wz_codecs::request::RequestOwnedVariant as B;
         let (arm, payload_len, attachment_len) = match &request.body {
+            #[cfg(feature = "request-query")]
             B::CodecZenohQuery(query) => (
                 RequestArm::Query,
                 query
@@ -424,6 +426,7 @@ impl<'a> JudgedFacts<'a> {
     fn of_request_view(request: &wz_codecs::request::RequestView<'a>, reliable: bool) -> Self {
         use wz_codecs::request::RequestViewVariant as B;
         let (arm, payload_len, attachment_len) = match &request.body {
+            #[cfg(feature = "request-query")]
             B::CodecZenohQuery(query) => (
                 RequestArm::Query,
                 crate::ext_view::query_view_value_len(query),

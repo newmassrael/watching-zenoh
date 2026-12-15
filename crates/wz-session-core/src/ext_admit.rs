@@ -1967,7 +1967,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
     /// what a Request's dispatch reads (`Self::request`). Out of line, as [`Self::show`] is.
     #[cfg(all(
         feature = "codec-frame",
-        feature = "codec-request",
+        feature = "request-query",
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
@@ -1989,7 +1989,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
         );
         #[cfg(all(
             feature = "codec-frame",
-            feature = "codec-request",
+            feature = "request-query",
             feature = "rx-request",
             feature = "storage-profile",
             any(
@@ -2384,7 +2384,7 @@ impl<'a> sce_forge_runtime::codec::ChainHook<'a, wz_codecs::ext_entry::ExtEntryV
 #[cfg(all(
     feature = "codec-frame",
     feature = "storage-profile",
-    feature = "codec-request",
+    feature = "request-query",
     any(
         all(test, feature = "alloc"),
         feature = "session-unicast",
