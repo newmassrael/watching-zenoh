@@ -34,6 +34,15 @@
 #define MBEDTLS_KEY_EXCHANGE_PSK_ENABLED
 /* The master secret bound to the whole handshake (RFC 7627), as the library's default does. */
 #define MBEDTLS_SSL_EXTENDED_MASTER_SECRET
+/* No session offers this key exchange's suites (the list below has none), but a TLS 1.2 client
+ * hello of a build that verifies certificates always carries signature_algorithms
+ * (`library/ssl_client.c` @ `write_sig_alg_ext = write_sig_alg_ext || propose_tls12;`), and
+ * the library counts a TLS 1.2 scheme in it only where a TLS 1.2 key exchange of certificates is
+ * built (`library/ssl_misc.h` @ `static inline int mbedtls_ssl_tls12_sig_alg_is_supported(`):
+ * without one the hello holds none and the dial fails with MBEDTLS_ERR_SSL_INTERNAL_ERROR. The
+ * ECDSA one is the build's own signature (the TLS 1.3 sessions' P-256), so it brings no algorithm
+ * of its own. */
+#define MBEDTLS_KEY_EXCHANGE_ECDHE_ECDSA_ENABLED
 #define MBEDTLS_SSL_CIPHERSUITES MBEDTLS_TLS1_3_AES_128_GCM_SHA256, \
 	MBEDTLS_TLS_PSK_WITH_AES_128_GCM_SHA256
 #endif
