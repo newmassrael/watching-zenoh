@@ -13633,14 +13633,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// caller: a caller that held it would carry its size in its own frame. Out of line for the
     /// same reason: each caller is a call to the one dispatch, not a copy of it.
     #[inline]
-    #[cfg(all(
-        any(not(feature = "alloc"), feature = "tx-lend-only"),
-        any(
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "liveliness-token"
+    // Compiled where a caller is: a token's or a subscriber's reply to an Interest (the reply
+    // writers with no allocator or lend-only), or a lend-only retraction. A declaration a link
+    // sends of its own is written with its interest id and goes to `dispatch_written`.
+    #[cfg(any(
+        all(
+            any(feature = "liveliness-token", feature = "declare-subscriber"),
+            any(not(feature = "alloc"), feature = "tx-lend-only")
+        ),
+        all(
+            feature = "tx-lend-only",
+            feature = "declare-undeclare",
+            any(
+                feature = "declare-keyexpr",
+                feature = "declare-subscriber",
+                feature = "declare-queryable",
+                feature = "declare-token"
+            )
         )
     ))]
     fn dispatch_declare_lent(&self, what: &LentDeclaration<'_>) -> Result<(), SendWireError> {
