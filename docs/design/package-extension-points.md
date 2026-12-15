@@ -3,175 +3,265 @@
 wz holds general mechanisms. A value or a behaviour whose only basis is one comparison target is
 made in the package that needs it, not in wz (owner, 2026-12-16; the basis rule is
 `docs/design/neutral-basis.md`). This note fixes how a package hands such a value or behaviour to
-a wz build: the crate it implements, how the build takes that crate from outside this tree, why the
-default build carries nothing for it, and the rules by which the face the package implements may
-change. The first extension point is the number a C ABI answers each result kind with.
+a wz build:
+
+- the one face a package implements;
+- how the build takes the package's crate from outside this tree;
+- how a session chooses it;
+- why a build without it carries nothing for it;
+- the rules by which the face may change;
+- where each item the neutral-basis audit classes `target` goes.
+
+The first point is the number a C ABI answers each result kind with.
 
 ## 1. Two crates: the face and the slot
 
-**The face** (`crates/wz-package-face`) is the one surface a package sees. It holds the types and
-the one trait an extension point is stated in, and nothing of wz's structure:
+**The face** (`crates/wz-package-face`) is the one surface a package sees, with one pair of numbers
+and one compatibility rule for every point. It holds the types and the one trait the points are
+stated in, and nothing of wz's structure:
 
-- `#![no_std]`, `#![forbid(unsafe_code)]`, no dependency of any kind. With no dependency, no public
-  item of the face can name a type outside it: a signature can only spell `core` and the face.
-- `MAJOR` and `REVISION`, the face's numbers (section 5), generated, never written by a lane.
-- The vocabulary the points are stated in. For the first point that is `ResultKind`, the kinds of
-  answer a call gives when it does not simply succeed. It moves here from the port
-  (`wz-capi-port`'s `result_kind.rs`, on the preset API lane), and the port names it from here,
-  so the kinds are one type for wz and for every package.
-- One trait, `Package`, with an item per extension point. Every item has a default, and the
-  default is "the preset's own": an empty table of differences, a hook that answers `None`.
-  Only the stamp, `FACE_MAJOR` and `FACE_REVISION`, the numbers of the face the package was
-  written against, has none.
+- `#![no_std]`, `#![forbid(unsafe_code)]`, no allocation, no dependency of any kind. With no
+  dependency, no public item can name a type outside the face: a signature spells `core` and the
+  face only.
+- `MAJOR` and `REVISION` (section 6), generated, never written by a lane.
+- The vocabulary the points are stated in (section 4): `ResultKind`, which moves here from the port
+  (`wz-capi-port`'s `result_kind.rs`, on the preset API lane) and which the port names from here,
+  and the small views and answers of the hooks.
+- One trait, `Package`, with an item per point. Every item has a default, so a package states only
+  the points it fills. Only the stamp, `FACE_MAJOR` and `FACE_REVISION`, has none: the numbers of
+  the face the package was written against.
 
 **The slot** (`crates/wz-package-slot`) is the crate whose place a package's crate takes. In this
-tree it is the default: one type, `Selected`, implementing `Package` with the stamp alone, so
-every point is the preset's. Its only dependency is the face. The crates that have a point name the
-slot's `Selected` and nothing of a package; they never learn whether a package was linked.
+tree it is the default: one type, `Selected`, implementing `Package` with the stamp alone. Its
+only dependency is the face. A crate that has a point names `wz_package_slot::Selected` and nothing
+of any package.
 
-A package's crate, kept in the package's repository, has the slot's name and version and the face
-as its only dependency, and implements `Package` for its own `Selected`, stating only the points
-it changes. It is a crate of its own there: its tests run against the face with no wz checkout but
-the face.
+A package's crate, kept in the package's repository, has the slot's name and version, has the face
+as its only dependency, and implements `Package` for its own `Selected`. It is a crate there: its
+tests run against the face with no wz checkout but the face.
 
 ## 2. How a build takes the package's crate
 
-The crates that have a point declare the slot as a crates.io dependency at the workspace's version,
-and the workspace root patches that source with the tree's default:
+The crates that have a point declare the slot as a crates.io dependency at the workspace's version.
+The workspace root patches that source with the tree's default:
 
     [patch.crates-io]
     wz-package-slot = { path = "crates/wz-package-slot" }
 
 A build that links a package's crate states one more patch on its command line, which cargo takes
-over the manifest's (the cargo book, "Configuration", `[patch]`: "If a given dependency is patched
-both in a cargo configuration file and a Cargo.toml file, the patch in the configuration file is
-used"; "Sources can be patched with versions of crates that do not exist"):
+over the manifest's. The cargo book, "Configuration", `[patch]`, says: "If a given dependency is
+patched both in a cargo configuration file and a Cargo.toml file, the patch in the configuration
+file is used". "Overriding Dependencies" says: "Sources can be patched with versions of crates that
+do not exist". The command is:
 
     cargo build ... --config 'patch.crates-io.wz-package-slot.path="<the package crate>"'
 
 The path comes from the configuration, as the session profiles a build declares do
-(`docs/design/limit-layers.md`, `CONFIG_WZ_SESSION_PROFILES_FILE`): a Kconfig string
-`CONFIG_WZ_PACKAGE_SLOT`, empty by default, which the package's own profile file
-(`--profile-file`, `scripts/lib/profile_input.py`) sets. `wz_config.resolved_build`, the one place
-a configuration becomes a build, turns it into the `--config` argument, so `wz_package.py`,
-`pico_windows_package.py` and `ship_image.py` take it with no reader of their own. A run on
-another machine carries the crate as it carries the profile file: a declared `[[untracked_input]]`
-of `bx.toml` under the git-ignored `profile-input/`, sent by its content, so a run's digest names
-the package crate's bytes.
+(`docs/design/limit-layers.md`, `CONFIG_WZ_SESSION_PROFILES_FILE`):
 
-**The lock holds the package to the face.** The workspace's `Cargo.lock` records the slot with its
-dependencies: the face, and nothing else. A build with `--locked` (every release build is) refuses
-a package crate whose dependencies differ, because its lock would have to change. A package crate
-can therefore reach no wz crate, and no wz type, by construction.
+- A Kconfig string, `CONFIG_WZ_PACKAGE_SLOT`, empty by default, which the package's profile file
+  (`--profile-file`, `scripts/lib/profile_input.py`) sets.
+- `wz_config.resolved_build`, the one place a configuration becomes a build, turns it into the
+  `--config` argument. So `wz_package.py`, `pico_windows_package.py` and `ship_image.py` take it
+  with no reader of their own.
+- A run on another machine carries the crate as it carries the profile file: a declared
+  `[[untracked_input]]` of `bx.toml` under the git-ignored `profile-input/`, sent by its
+  content. The run's digest names the package crate's bytes.
+
+**The lock holds the package to the face.** `Cargo.lock` records the slot with its dependencies:
+the face, and nothing else. A build with `--locked` (every release build is one) refuses a package
+crate whose name, version or dependencies differ, because the lock would have to change. A package
+crate can therefore reach no wz crate and no wz type.
 
 ### What was weighed and not taken
 
 | Way | Why not |
 |---|---|
-| A Cargo feature selecting an optional path dependency on the package's crate | wz's manifest would name the package's crate and its place, and the lock records optional dependencies too, so every wz build would resolve the package's checkout |
-| A table file the build script reads (the session-profile way) | carries values and no behaviour, so the next points (behaviour on the link side) would need a second mechanism; the package's values would be checked by a parser instead of the type system. The session-profile file stays what it is: rows of wz's own policies and limits chosen when a session opens, not an extension point |
-| The package's source compiled into the slot by `#[path]` or `include!` | the package's code would stop being a crate: its module paths would resolve against the slot, and its own tests and the DLL build would compile two different things |
-| A symbol the package defines and wz declares (`extern "Rust"`, the `critical-section` way) | a value behind a symbol is not a constant, so a code could no longer be a `const` and every use would read memory; it also needs the package crate linked into the final library, which is the injection problem again |
+| A Cargo feature selecting an optional path dependency on the package's crate | wz's manifest would name the package's crate and its place; the lock records optional dependencies too, so every wz build would resolve the package's checkout |
+| A table file the build script reads, as the session-profile file is read | it carries values and no behaviour, so the hooks of section 4 would need a second mechanism, and the package's values would be checked by a parser and not by the type system. The session-profile file stays what it is: the rows that choose among wz's own policies and limits when a session opens |
+| The package's source compiled into the slot by `#[path]` or `include!` | the package's code would stop being a crate: its paths would resolve against the slot, and its own tests and the library would compile two different things |
+| A symbol the package defines and wz declares (`extern "Rust"`) | a value behind a symbol is not a constant, so no code could stay a `const`; and the package crate would still have to be linked into the final library, which is the same problem |
 
-## 3. The kinds of extension point
+## 3. A session chooses the package by its profile
 
-- **A table of differences.** The preset's table stays in wz, where its basis is (the pico result
-  numbers are zenoh-pico's, `vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @ `} _z_res_t;`).
-  The package states only the rows where it answers otherwise:
-  `const RESULT_CODES: &'static [(ResultKind, i8)] = &[];`. wz merges the two in a `const`
-  evaluation, so the build's table is a constant of the build. A difference is a row a reader can
-  audit against the comparison target, and a kind added to the face later takes the preset's number
-  in a package that does not mention it.
-- **A hook.** A function of `Package` with a default body, taking and returning face types only,
-  and answering `None` for "the preset's own" (`fn link_x(..) -> Option<Decision> { None }`). The
-  caller is wz's, which keeps the preset's behaviour on `None`. With the default the call is a
-  constant `None` after inlining and its branch is gone.
+A library's default behaviour is the preset's, and a comparison target's behaviour is a named
+profile chosen when a session opens (owner, 2026-12-15). A point therefore never replaces the
+preset in the whole build. It is selected per session, through the mechanism that already does
+this: a policy value.
 
-Both are static: there is one `Selected` per build, named by type, never a pointer or a table read
-at run time.
+- Each point has a policy in `deploy/wz-config.toml`. That policy gains one value, `package`:
+  "the package's `Package` item decides". The preset's values stay as they are.
+- `package` is in a build's domain of the policy only where the build allows it
+  (`CONFIG_WZ_POLICY_<NAME>_ALLOWS_PACKAGE`, off by default). The package's profile file turns it
+  on.
+- The package's named profile (a `[[profile]]` row of its session-profiles file) states
+  `<policy> = package`. A session opened under that profile takes it; a session opened under no
+  profile keeps the preset's value. That is the 2026-12-15 rule, with nothing new to enforce it.
+- A build whose domain of a policy holds `package` while its slot gives that item no value fails to
+  compile, by a `const` assertion naming the policy and the item.
 
-## 4. What the default build carries for it
+A point that is a value of the whole library and not of a session (none yet) would be a constant of
+the build. A door that has no session to read (a code returned before any session exists, for
+example) answers the preset's.
 
-Nothing. Each code of the C ABI is a `const`, `code(ResultKind::X)`, and `code` is a `const fn`
-over the merged table, so every use is an immediate in the code it is compiled into, as the literal
-it replaces was. On the preset API lane (branch `preset-api-b-1215` at 3674599b38) every `code(..)` call is
-inside a `const` item of `crates/wz-capi-pico/src/result.rs`; none takes a kind at run time, so no
-table reaches `.rodata`. The lane's final tip is read again before the code lands. A difference table that is empty adds no item to any image. The proof is the
-size verdict: the four images (nostd, pdef, api, ship) are measured on the step that lands the
-mechanism and must not grow.
+## 4. The points
 
-A build that links a package's crate changes immediates only: still no table at run time, unless a
-later point is a hook whose package body has code, which is then that package's.
+Each point is an item of `Package` with a default, a policy value `package` that selects it, and a
+wz caller that keeps the preset's behaviour where the session's value is not `package`. The items
+for points after the first are placed here so that the first major of the face holds them; their
+exact signatures are fixed by the step that moves each, before the face's first release (section 6).
 
-## 5. The face's numbers and how they move
+| Point | Policy, and the value that goes | `Package` item (default) | Face types it uses |
+|---|---|---|---|
+| Result numbers | `result-codes` (new): `preset` or `package` | `const RESULT_CODES: &[(ResultKind, i8)] = &[]`, the rows that differ from the preset's table | `ResultKind` |
+| Key names by a dictionary | `key-wire-form`: `shared` goes, `package` comes; `declared`, `literal` and `on-use` stay | `fn key_name(key: &str, ids: KeyIds<'_>) -> Option<KeyName>` (`None`), `const MAX_KEY_IDS: usize = 0` | `KeyIds` (a view of the dictionary the session was given, `zext/key-ids`), `KeyName` (an id, or the whole key) |
+| Liveliness interest without keys | `liveliness-interest-keyexprs`: `omit` goes, `package` comes | `fn liveliness_interest_asks_keys() -> bool` (`true`) | none |
+| Link tie order | `link-tie-order`: `zid-bytes` goes, `package` comes; `zid-number` stays | `fn zid_order(own: Zid<'_>, other: Zid<'_>) -> Option<core::cmp::Ordering>` (`None`) | `Zid` (the id's wire bytes) |
+| Retraction names | `retraction-naming`: `whole` goes, `package` comes; `none` and `declared` stay | `fn retraction_name(key: RetractedKey<'_>, out: &mut KeyText<'_>) -> Option<RetractionName>` (`None`) | `RetractedKey` (the declared prefix and the rest), `KeyText` (a bounded buffer the caller owns), `RetractionName` |
+| Turn accounting of a paced sync | `declaration-sync-final-in-burst` (a bool, `on`) becomes a choice `off` or `package` | `fn final_counts_in_burst() -> bool` (`false`) | none |
+| Gap verdict and the state of a declaration sync | `reliable-gap-reconnect`: `until-declarations-synced` and `until-declarations-synced-when-begun` go, `package` comes; `off` and `always` stay; the three `DECLARATION_SYNC_*_NO_PROGRESS_MS` / `_RETRY_INTERVAL_MS` limits go with them | `fn gap_verdict(sync: DeclarationSync) -> GapVerdict` (`GapVerdict::Preset`), `const SYNC_WATCH: Option<SyncWatch> = None` | `DeclarationSync` (read-only: the link accepted or dialled, the peer's sync begun, settled, the time since its last progress), `GapVerdict`, `SyncWatch` (the three times) |
+
+Every hook is an associated function with no receiver: one `Selected` per build, named by type, so
+every call is static. A hook takes and returns face types only. A buffer it writes is the caller's,
+bounded, and nothing allocates. A size a package states (`MAX_KEY_IDS`) is a `const` that sizes a
+wz array at compile time.
+
+The profile `fixed-keys` needs no point: it is a profile, and it moves whole to the package's
+session-profiles file.
+
+## 5. What a build without a package carries for it
+
+Nothing, by two facts that already hold in this tree:
+
+- A policy whose domain is one value holds no byte in a session, and its read is a constant
+  (`policy_binding::Bound`, as `replay_pacing.rs` holds `declaration-sync-final-in-burst`).
+  Without `package` in the domain, every `if value == package` is a constant `false` and its
+  branch, with the hook call, is gone.
+- The preset's result numbers stay `const` items, `code(ResultKind::X)`, an immediate wherever
+  one is used. On the preset API lane (branch `preset-api-b-1215` at 3674599b38) every `code(..)`
+  call is inside a `const` item of `crates/wz-capi-pico/src/result.rs`; none takes a kind at run
+  time. The final tip of that lane is read again before the code lands.
+
+A build that allows `package` for a policy pays for the session's choice of it (a byte at most) and
+for the package's code. For result numbers it pays a translation at each door that has a session:
+the preset's number becomes the package's for the session's kind, which is one table of 66 bytes
+plus a lookup. That is the package build's cost, never the default build's.
+
+The size verdict is the proof. The four images (nostd, pdef, api, ship) are measured on the step
+that lands the mechanism and on each step that moves a point, and none may grow.
+
+## 6. The face's numbers and how they move
 
 The face has a `MAJOR` and a `REVISION`, numbered at landing as the C ABI families are
-(`docs/design/abi-revision-at-landing.md`): a lane writes a pending record, the landing files it
-into a register `docs/abi/package-face/register.toml`, and the numbers are generated into the face.
+(`docs/design/abi-revision-at-landing.md`). A lane writes a pending record; the landing files it
+into a register, `docs/abi/package-face/register.toml`; the numbers are generated into the face.
 
 | Change to the face | Numbers |
 |---|---|
-| a new item of `Package` with a default; a new kind; a new face type | `REVISION` + 1 |
-| an item removed or renamed, its type or meaning changed, a default changed, a kind removed or its meaning changed, a new item without a default | `MAJOR` + 1 (and `REVISION` + 1) |
+| a new item of `Package` with a default; a new kind; a new face type; a new variant of a `#[non_exhaustive]` answer | `REVISION` + 1 |
+| an item removed or renamed; its signature, type, meaning or default changed; a kind removed or its meaning changed; a new item without a default | `MAJOR` + 1 (and `REVISION` + 1) |
 | a documentation change that changes no meaning | none |
 
-`ResultKind` is `#[non_exhaustive]`, so a package's `match` over it already has a wildcard and a
-new kind breaks no package. Every item but the stamp has a default, so a new point breaks no package.
+Until a release has shipped a library linked against a major (the register's `released_majors`),
+that major's items may still change with a revision alone. That is how the points of section 4 get
+their exact signatures without spending majors.
+
+The face's enums and answer types are `#[non_exhaustive]`, so a package's `match` already has a
+wildcard and a new variant breaks no package. Every item but the stamp has a default, so a new point
+breaks no package.
 
 **The build checks the stamp.** The crates that read the slot evaluate, in a `const`, the face's
-acceptance of `Selected`: the package's `FACE_MAJOR` equals the face's `MAJOR`, and its
-`FACE_REVISION` is at most the face's `REVISION` (a package written against a later face may rely
-on a meaning this one lacks). A refusal stops the build with a sentence naming both numbers. This is
-the rule `wz-plugin-abi` holds a plugin to, at compile time instead of at `dlopen`.
+acceptance of `Selected`:
 
-## 6. The gate
+- the package's `FACE_MAJOR` must equal the face's `MAJOR`;
+- its `FACE_REVISION` must be at most the face's `REVISION`, because a package written against a
+  later face may rely on a meaning this one lacks.
 
-`scripts/lib/package_face_gate.py` (`--check`, `--selftest`), reading no compiler:
+A refusal stops the build with a sentence naming both numbers. `wz-plugin-abi` holds a plugin to
+the same rule at `dlopen`.
+
+## 7. The gate
+
+`scripts/lib/package_face_gate.py` (`--check`, `--selftest`) reads no compiler. It checks:
 
 1. The face has no `[dependencies]`, `[build-dependencies]` or `[target.*.dependencies]`, and is
    `no_std`.
-2. The face's public surface (each `pub` item, each trait item with whether it has a default, each
-   kind) is the register's catalog: a change to it without its pending record is refused, and the
-   record's class (revision or major) must be the one the table of section 5 gives the change.
+2. The face's public surface is the register's catalog: each `pub` item, each trait item and
+   whether it has a default, each variant. A change to it without its pending record is refused, and
+   the record's class (revision or major) must be the one section 6 gives the change.
 3. Every item of `Package` but the stamp has a default.
-4. The slot in this tree implements the stamp and nothing else, and `Cargo.lock` lists the face as
-   the slot's only dependency.
-5. Each `[[untracked_input]]` that carries a package crate, and the Kconfig symbol, exist together.
+4. The slot of this tree states the stamp and nothing else, and `Cargo.lock` lists the face as the
+   slot's only dependency.
+5. Each policy value `package` names the `Package` item it selects, and each item is named by one.
+6. The Kconfig string and the `[[untracked_input]]` that carry a package crate exist together.
 
-## 7. The first point: result codes
+## 8. Headers state the numbers through one generator
 
-- The face: `ResultKind` (moved from the port), and `Package::RESULT_CODES`.
-- `wz-capi-pico`'s `result.rs`: the pico table stays as the preset's (`code_table!`); `code` reads
-  the merged table. The additional library (`wz-capi-pico-ext`), which compiles the same file, names
-  the slot as the core does.
-- A merge refuses, at compile time and by kind, a difference that changes the class of an answer: a
-  kind the preset answers with a positive number (an end or an empty channel, which a C loop tests
-  as "not a failure") stays positive, and a failure stays negative. Two kinds may share a number (a
-  target that has no number of its own for a kind answers its generic failure).
-- **The headers.** `zext/errors.h` and the pico-compatible header state numbers; a program
-  compiled against them compares what the library answers. A package that changes a number ships
-  headers that state its numbers. Open: whether `wz_package.py`'s header check reads the merged
-  table (a build fact written by the slot's merge) or the package owns its headers whole.
-- **Per build, not per session.** A build linking a package's table answers its numbers in every
-  session, including one opened under no named profile. A per-session table would make every code a
-  read through the session, which a door without a session cannot do. Open for the owner: whether
-  that is acceptable for the release, whose default sessions are the preset's (2026-12-15).
+A header that states a result number (`zext/errors.h`, and every shipped header that defines a
+code) is never written by hand. Its numbers are rendered from the table:
 
-## 8. The next points
+- **The preset's headers** are rendered from wz's pico table. The prose of each code stays in the
+  header's template; the generator writes the value.
+- **A package profile's numbers** are rendered by the same generator from the merged table (the
+  preset's table with the package's `RESULT_CODES`), in a header the package ships for programs
+  that open sessions under its profile. The package's build calls the generator; it is a host
+  program of wz, built with the same `--config` patch, so it reads the same `Selected`.
+- **`wz_package.py`'s header check** holds one thing: each generated header equals the rendering
+  of the table the library was built with. It does not judge the numbers.
+- **In this tree**, the generated preset headers are checked current with the other generated
+  files. A number in a header that does not come from the generator is a finding.
 
-The items the neutral-basis audit classes `target` (a value or behaviour serving one comparison
-target, `deploy/neutral-basis-owed.toml`) each become an item of `Package`: a table of differences
-where the item is a value, a hook where it is a behaviour, with the preset's own as the default and
-the wz code that reads it keeping the preset's behaviour on the default. Each such step deletes the
-switch, policy value or table that carried the item in wz in the same commit, and its owed row.
+## 9. The first point: result codes
 
-## 9. Tests
+- **The face:** `ResultKind` (moved from the port), `Package::RESULT_CODES`.
+- **The policy:** `result-codes`, values `preset` (the default) and `package`.
+- **`wz-capi-pico`'s `result.rs`:** the pico table stays the preset's (`code_table!`), and every
+  code stays a `const`. A door that has a session passes its answer through the session's
+  translation, which is the identity unless the session's value is `package`. The additional
+  library (`wz-capi-pico-ext`), which compiles the same file, names the slot as the core does.
+- **The merge**, evaluated in a `const`, refuses by kind a difference that changes the class of an
+  answer. A kind the preset answers with a positive number (an end or an empty channel, which a C
+  loop tests as "not a failure") stays positive, and a failure stays negative.
+- **Shared numbers:** two kinds may share a number. A target that has no number of its own for a
+  kind answers its generic failure.
+- **The translation from a preset number back to its kind** relies on the preset's numbers being
+  distinct, which a test holds.
+- **The held branch** `preset-api-fixedbanks-1215` (a second set of numbers behind a build axis) is
+  not taken. Its four differing rows are the package crate's `RESULT_CODES`.
 
-- The face: the stamp acceptance (`accepts(major, revision)`) for an equal major and an earlier,
-  equal and later revision, and for another major; `ResultKind::ALL` lists each kind once.
-- The merge: with the default slot every kind's code is the preset's; a difference changes its own
-  kind only; a difference that changes an answer's class is refused.
-- The mechanism, end to end, as a lane: a sample slot under `crates/wz-package-slot/sample/`
-  (excluded from the workspace, as a package's crate is outside it), linked by the `--config` patch,
-  with the result-code test of `wz-capi-pico` reading its numbers. A build of it that changes
-  `Cargo.lock` fails the lane.
+## 10. Who moves what
+
+- **This lane:**
+  - the face and the slot;
+  - the build's patch, the Kconfig string and the carried input;
+  - the stamp check and the gate;
+  - the register family;
+  - the header generator;
+  - the first point;
+  - a sample slot under `crates/wz-package-slot/sample/`, excluded from the workspace as a
+    package's crate is outside it, which a lane links by the `--config` patch to run the
+    result-code tests on its numbers. A build of it that changes `Cargo.lock` fails the lane.
+- **The neutral move lane:** each other point of section 4. In one step it:
+  - fixes the item's signature;
+  - adds `package` to the policy;
+  - deletes the value that goes, with its code, its limits and its owed row;
+  - reads the item where that code was.
+
+## 11. Tests
+
+- **The face:**
+  - the stamp acceptance for an equal major and an earlier, equal and later revision, and for
+    another major;
+  - `ResultKind::ALL` lists each kind once.
+- **The merge:**
+  - with the default slot, every kind's code is the preset's;
+  - a difference changes its own kind only;
+  - a difference that changes an answer's class is refused;
+  - the preset's numbers are distinct.
+- **The selection:**
+  - a session under no profile answers the preset's numbers;
+  - a session whose `result-codes` is `package` answers the package's, on the sample slot;
+  - a build whose domain allows `package` with a slot that gives no value is refused by its
+    `const` check (a compile-fail case of the lane).
+- **The generator:** the preset's rendered headers equal the committed ones, and the sample slot's
+  rendering states its numbers.
