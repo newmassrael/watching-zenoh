@@ -85,6 +85,10 @@ impl<'p, F: RowCallbacks, P: Storage> GetEndWalk<'p, F, P> {
 }
 
 /// What one step of a walk did ([`SessionTables::get_end_step`]).
+// Not stored: returned once per step and matched at once by the walker, on its stack. The retired
+// variant carries the row the retirement took out of the table, which its caller drops with no
+// lock held; boxing it would take the heap once per get, which the engine's tables never do.
+#[allow(clippy::large_enum_variant)]
 pub enum GetEndStep<F: RowCallbacks, P: Storage> {
     /// The get's next held reply is lent out in the walk ([`GetEndWalk::lent`]), with a call
     /// begun on the get's row to hand it, none where a call of it runs. The get is ended by a later
