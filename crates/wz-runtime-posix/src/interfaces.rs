@@ -262,6 +262,9 @@ enum Asked<'n> {
     Routable,
     /// The one of this name, refused where it is absent, down or without a carrier.
     Named(&'n [u8]),
+    /// The one of this name, refused where it is absent or down, a carrier or not.
+    #[cfg(feature = "udp-iface")]
+    NamedUp(&'n [u8]),
 }
 
 /// The first address of the family `v6` names of every interface `source` lists that `asked`
@@ -280,14 +283,25 @@ fn interfaces_in(
 ) -> Result<Kept, IfaceResolveError> {
     let mut fold = Fold::new(out);
     // What a name asks the walk to show; a question that names none has nothing to show.
-    let unnamed = !matches!(asked, Asked::Named(_));
+    let named = match asked {
+        Asked::Named(name) => Some(name),
+        #[cfg(feature = "udp-iface")]
+        Asked::NamedUp(name) => Some(name),
+        Asked::Multicast | Asked::Routable => None,
+    };
+    let unnamed = named.is_none();
     let mut seen = Seen {
         found: unnamed,
         up: unnamed,
         running: unnamed,
     };
+    // A question that asks no carrier is answered as though the interface had one.
+    #[cfg(feature = "udp-iface")]
+    if matches!(asked, Asked::NamedUp(_)) {
+        seen.running = true;
+    }
     let read = source(&mut |entry: Entry<'_>| {
-        if let Asked::Named(name) = asked {
+        if let Some(name) = named {
             if entry.name != name {
                 return;
             }
@@ -810,6 +824,19 @@ pub fn interface_named(
     v6: bool,
 ) -> Result<Option<MulticastInterface>, IfaceResolveError> {
     first_interface_in(&each_interface, Asked::Named(name.as_bytes()), v6)
+}
+
+/// The interface named `name` that is up, a carrier or not, by its first unicast address of the
+/// family `v6` names and with its index, read from the host's list now: the interface a dial's
+/// `iface=` places its socket on, as zenoh-pico's POSIX link takes the one of that name that is up
+/// (`vendor/zenoh-pico/src/link/transport/udp/udp_posix.c` @ `((it->ifa_flags & IFF_UP) == 0U)`).
+/// `Ok(None)` when it holds no such address.
+#[cfg(all(unix, feature = "udp-iface"))]
+pub fn interface_up_named(
+    name: &str,
+    v6: bool,
+) -> Result<Option<MulticastInterface>, IfaceResolveError> {
+    first_interface_in(&each_interface, Asked::NamedUp(name.as_bytes()), v6)
 }
 
 /// The index of every interface that holds `address`, read from the host's list now where the
@@ -1791,6 +1818,51 @@ mod tests {
             let mut asked = [MulticastInterface::EMPTY; 1];
             assert_eq!(twice.multicast_interface_addresses(false, &mut asked), one);
             assert_eq!(asked[0].address, ip("10.0.0.5"));
+        }
+
+        /// A dial's interface is the one of its name that is up, with or without a carrier, by its
+        /// first address of the peer's family; one that is down or absent is refused, and one with
+        /// no address of the family is none. The CONTROL is a group's question of the same name,
+        /// which asks a carrier too. Turned red by a dial's question that asks a carrier
+        /// (`Asked::NamedUp` read as `Asked::Named`), or takes an interface that is down.
+        #[cfg(feature = "udp-iface")]
+        #[test]
+        fn a_dial_takes_the_interface_of_its_name_that_is_up_a_carrier_or_not() {
+            fn entry(name: &'static [u8], up: bool, address: &str) -> Entry<'static> {
+                Entry {
+                    name,
+                    index: Some(4),
+                    up,
+                    running: false,
+                    multicast: false,
+                    address: Some(ip(address)),
+                }
+            }
+            let source = |visit: &mut dyn FnMut(Entry<'_>)| {
+                visit(entry(b"eth0", true, "10.0.0.5"));
+                visit(entry(b"down0", false, "10.0.0.6"));
+                true
+            };
+            let up = |name: &'static [u8]| first_interface_in(&source, Asked::NamedUp(name), false);
+            assert_eq!(
+                up(b"eth0"),
+                Ok(Some(MulticastInterface {
+                    index: 4,
+                    address: ip("10.0.0.5")
+                }))
+            );
+            assert_eq!(
+                first_interface_in(&source, Asked::Named(b"eth0"), false),
+                Err(IfaceResolveError::NotRunning),
+                "CONTROL: a group's interface needs a carrier"
+            );
+            assert_eq!(up(b"down0"), Err(IfaceResolveError::NotUp));
+            assert_eq!(up(b"eth9"), Err(IfaceResolveError::NotFound));
+            assert_eq!(
+                first_interface_in(&source, Asked::NamedUp(b"eth0"), true),
+                Ok(None),
+                "no address of the family"
+            );
         }
 
         /// A walk that could not read its entries answers that, never an empty answer: each

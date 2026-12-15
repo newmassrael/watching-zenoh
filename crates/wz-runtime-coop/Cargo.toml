@@ -380,7 +380,7 @@ close-tells-peers = ["session-unicast"]
 # names those keys alone, and a dial or a listener that sizes no socket refuses an endpoint that
 # states one (`stream_link::refuse_stated_buffers`), so no stack opens a link and leaves a key
 # unapplied. Without it the reader refuses the part as every `#config` of an IP endpoint.
-stream-socket-buffers = ["session-unicast"]
+stream-socket-buffers = ["session-unicast", "wz-session-core/stream-socket-buffers"]
 
 # DTLS links (`dtls/` locators): the locator of one, read at the socket address a UDP link is
 # reached at and written under its own scheme, and a datagram link whose socket seals each datagram

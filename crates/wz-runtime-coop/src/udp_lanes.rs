@@ -241,6 +241,16 @@ impl<S: DatagramSocket + 'static> DatagramSocket for LaneSocket<S> {
         S::bind(net, at).map(Self::Own)
     }
 
+    // A dial's socket is one of its own, placed as the socket under it places one.
+    #[cfg(feature = "udp-iface")]
+    fn bind_on_interface(
+        net: &S::Net,
+        name: &str,
+        toward: SocketAddr,
+    ) -> Result<Self, wz_session_core::transport_refusal::LinkOpenError> {
+        S::bind_on_interface(net, name, toward).map(Self::Own)
+    }
+
     // A lane's end is the address the node answers its peer from, on the port's port.
     fn local(&self) -> SocketAddr {
         match self {

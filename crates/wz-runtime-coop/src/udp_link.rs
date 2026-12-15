@@ -408,6 +408,25 @@ pub trait DatagramSocket: Sized {
         false
     }
 
+    /// Open a socket of `toward`'s family bound to port 0 of the first address of that family of
+    /// the interface named `name`, the interface up, and sending its multicast out of it: the
+    /// socket of a dial whose endpoint names an interface (`iface=`), as zenoh-pico's POSIX link
+    /// opens one (`vendor/zenoh-pico/src/link/transport/udp/udp_posix.c` @
+    /// `_z_udp_posix_configure_interface`). A stack that places sockets so refuses an interface
+    /// it has none of, or one with no address of the family, as
+    /// `LinkOpenError::Unsupported`, and one that is down as `LinkOpenError::Refused`, tried
+    /// again as a peer that did not answer is. The provided answer is `Unsupported`: a stack that
+    /// places no socket on an interface opens no link its endpoint asked to be placed so.
+    #[cfg(feature = "udp-iface")]
+    fn bind_on_interface(
+        net: &Self::Net,
+        name: &str,
+        toward: SocketAddr,
+    ) -> Result<Self, wz_session_core::transport_refusal::LinkOpenError> {
+        let _ = (net, name, toward);
+        Err(wz_session_core::transport_refusal::LinkOpenError::Unsupported)
+    }
+
     /// Whether the platform answers a host name with the addresses it stands for
     /// ([`Self::resolve`]). A constant, so that the dial of a name over a platform without a
     /// resolver is refused where the endpoint is read, and an image over one carries no resolver.
@@ -592,6 +611,25 @@ pub const fn dial_bind(local: IpAddr, peer: SocketAddr) -> SocketAddr {
         (_, other) => unspecified_like(other),
     };
     SocketAddr::new(ip, 0)
+}
+
+/// The socket a dial of `to` sends from, on a node whose own address is `local`, its endpoint
+/// written `endpoint` (empty for a dial of an address alone): bound where [`dial_bind`] says,
+/// or, with `udp-iface`, on the interface the endpoint names
+/// ([`DatagramSocket::bind_on_interface`]). The one body of every `udp/` dial of a stack.
+pub fn dial_socket<U: DatagramSocket>(
+    net: &U::Net,
+    local: IpAddr,
+    to: SocketAddr,
+    endpoint: &str,
+) -> Result<U, wz_session_core::transport_refusal::LinkOpenError> {
+    #[cfg(feature = "udp-iface")]
+    if let Some(name) = crate::locator_text::endpoint_iface(endpoint) {
+        return U::bind_on_interface(net, name, to);
+    }
+    #[cfg(not(feature = "udp-iface"))]
+    let _ = endpoint;
+    U::bind(net, dial_bind(local, to)).map_err(bind_refused::<U>)
 }
 
 /// Whether a link of `proto` from `local` to `peer` names both its ends in the pair of locators a
@@ -1747,6 +1785,16 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket
         S::bind(net, at)
             .map(Self::Own)
             .map_err(PortPeerError::Socket)
+    }
+
+    // A dial's socket is one of its own, placed as the socket under it places one.
+    #[cfg(feature = "udp-iface")]
+    fn bind_on_interface(
+        net: &S::Net,
+        name: &str,
+        toward: SocketAddr,
+    ) -> Result<Self, wz_session_core::transport_refusal::LinkOpenError> {
+        S::bind_on_interface(net, name, toward).map(Self::Own)
     }
 
     fn refuses_address(error: &Self::Error) -> bool {
@@ -3183,6 +3231,81 @@ mod tests {
             self.holds.borrow_mut().push(timeout_us);
             (true, timeout_us)
         }
+    }
+
+    /// A dial's socket is bound on the interface its endpoint names where it names one, and where
+    /// [`dial_bind`] says where it names none or the name is in its `?metadata` part; a stack
+    /// that places no socket on an interface refuses the dial, and one that does refuses a name it
+    /// has no interface of. Turned red by a dial that binds where `dial_bind` says whatever its
+    /// endpoint names (`dial_socket`), or binds on an interface its endpoint does not name.
+    #[cfg(feature = "udp-iface")]
+    #[test]
+    fn a_dial_whose_endpoint_names_an_interface_binds_on_it() {
+        use wz_session_core::transport_refusal::LinkOpenError;
+
+        /// A socket of a stack with one interface, `eth9` at 10.9.0.9.
+        struct OnIface(SocketAddr);
+
+        impl DatagramSocket for OnIface {
+            type Error = ();
+            #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+            type Waits = crate::session_drive::NoWaits;
+            type Net = ();
+
+            fn bind(_net: &(), at: SocketAddr) -> Result<Self, ()> {
+                Ok(Self(at))
+            }
+            fn bind_on_interface(
+                _net: &(),
+                name: &str,
+                toward: SocketAddr,
+            ) -> Result<Self, LinkOpenError> {
+                if name != "eth9" || toward.is_ipv6() {
+                    return Err(LinkOpenError::Unsupported);
+                }
+                Ok(Self(SocketAddr::from(([10, 9, 0, 9], 40_001))))
+            }
+            fn local(&self) -> SocketAddr {
+                self.0
+            }
+            fn send_to(&self, _to: SocketAddr, _bytes: &[u8]) -> Result<(), ()> {
+                Ok(())
+            }
+            fn wait_readable(&self, _timeout_ms: c_int) {}
+            fn times_out(&self) -> bool {
+                false
+            }
+            fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+                Ok(None)
+            }
+            fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+                Ok(None)
+            }
+        }
+
+        let local = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2));
+        let to = SocketAddr::from(([10, 0, 0, 1], 7447));
+        let bound = |endpoint| dial_socket::<OnIface>(&(), local, to, endpoint).map(|s| s.local());
+        let unplaced = Ok(SocketAddr::new(local, 0));
+        let placed = Ok(SocketAddr::from(([10, 9, 0, 9], 40_001)));
+        assert_eq!(bound(""), unplaced, "CONTROL: a dial of an address alone");
+        assert_eq!(bound("udp/10.0.0.1:7447#tout=5"), unplaced, "CONTROL");
+        assert_eq!(
+            bound("udp/10.0.0.1:7447?iface=eth9"),
+            unplaced,
+            "a metadata key"
+        );
+        assert_eq!(bound("udp/10.0.0.1:7447#iface=eth9"), placed);
+        assert_eq!(bound("udp/10.0.0.1:7447#tout=5;iface=eth9"), placed);
+        assert_eq!(
+            bound("udp/10.0.0.1:7447#iface=eth0"),
+            Err(LinkOpenError::Unsupported)
+        );
+        assert_eq!(
+            dial_socket::<Loop>(&(), local, to, "udp/10.0.0.1:7447#iface=eth9").map(|_| ()),
+            Err(LinkOpenError::Unsupported),
+            "a stack that places no socket on an interface"
+        );
     }
 
     /// A socket whose receives are posted into the buffer they are given and complete there

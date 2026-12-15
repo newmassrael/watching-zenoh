@@ -175,6 +175,52 @@ fn zone_of(address: Ipv6Addr) -> Option<u32> {
     found
 }
 
+#[cfg(feature = "udp-iface")]
+impl PosixUdpSocket {
+    /// The socket of a dial whose endpoint names the interface `name`, toward `toward`: bound to
+    /// port 0 of that interface's first address of `toward`'s family, a link-local one in its
+    /// interface's zone, and sending its multicast out of it, as zenoh-pico's POSIX link places
+    /// one (`vendor/zenoh-pico/src/link/transport/udp/udp_posix.c` @
+    /// `_z_udp_posix_configure_interface`): the interface up, a carrier or not. An interface
+    /// the host has none of, or one with no address of the family, is `LinkOpenError::Unsupported`;
+    /// one that is down is `LinkOpenError::Refused`, tried again as a peer that did not answer
+    /// is; a list that could not be read is `LinkOpenError::Exhausted`.
+    pub(super) fn bind_on_named_interface(
+        name: &str,
+        toward: SocketAddr,
+    ) -> Result<Self, wz_session_core::transport_refusal::LinkOpenError> {
+        use crate::interfaces::{interface_up_named, IfaceResolveError};
+        use wz_session_core::transport_refusal::LinkOpenError;
+        let on = match interface_up_named(name, toward.is_ipv6()) {
+            Ok(Some(on)) => on,
+            Ok(None) | Err(IfaceResolveError::NotFound) => return Err(LinkOpenError::Unsupported),
+            Err(IfaceResolveError::NotUp | IfaceResolveError::NotRunning) => {
+                return Err(LinkOpenError::Refused)
+            }
+            Err(IfaceResolveError::Undetermined) => return Err(LinkOpenError::Exhausted),
+        };
+        let (at, interface) = match on.address {
+            IpAddr::V4(address) => (SocketAddr::from((address, 0)), GroupInterface::V4(address)),
+            IpAddr::V6(address) => {
+                let zone = if unicast_link_local(&address) {
+                    on.index
+                } else {
+                    0
+                };
+                (
+                    SocketAddr::V6(core::net::SocketAddrV6::new(address, 0, 0, zone)),
+                    GroupInterface::Index(on.index),
+                )
+            }
+        };
+        let socket = Self::bind(at).map_err(wz_runtime_coop::udp_link::bind_refused::<Self>)?;
+        socket
+            .set_multicast_interface(interface)
+            .map_err(|_| LinkOpenError::Unsupported)?;
+        Ok(socket)
+    }
+}
+
 impl PosixUdpSocket {
     /// A socket bound to `at` that other sockets of this host may bind too, as every member of a
     /// multicast group does (zenoh-pico sets both options on its group listener
