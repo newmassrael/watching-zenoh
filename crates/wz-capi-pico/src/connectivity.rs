@@ -4559,6 +4559,181 @@ mod history_tests {
         end(&world, counting, listener, [first, second, session]);
     }
 
+    /// A history link listener whose first call has another thread end the face it was told and
+    /// turn the world until the listening session's faces show it gone, and waits for that
+    /// thread's answer before it returns: the change is made while the history is read, by a
+    /// thread that is not the declaring one.
+    struct EndedElsewhere {
+        heard: Heard,
+        world: *const World,
+        listening: *const z_owned_session_t,
+        dialler: *mut Node,
+        /// The face was gone from the faces that stand before the history went on; `false` when
+        /// the other thread's turns ran out first.
+        gone: AtomicBool,
+    }
+
+    /// The test's context, as the thread that ends the face reaches it.
+    struct Elsewhere(*const EndedElsewhere);
+
+    // SAFETY: the context and what it names stand until that thread has answered, which the call
+    // that spawned it waits for, and each is reached through its own locks.
+    unsafe impl Send for Elsewhere {}
+
+    unsafe extern "C" fn ended_elsewhere(event: *mut z_loaned_link_event_t, context: *mut c_void) {
+        // SAFETY: the context is the test's leaked `EndedElsewhere`, whose world and sessions
+        // stand while its listener is declared; the event stands for the call.
+        let (ending, event) = unsafe { (&*context.cast::<EndedElsewhere>(), &*event) };
+        let first = ending.heard.events().is_empty();
+        ending.heard.push(event.kind, event.link.zid.id);
+        if !first {
+            return;
+        }
+        let across = Elsewhere(core::ptr::from_ref(ending));
+        let (answered, answer) = std::sync::mpsc::channel();
+        let other = std::thread::spawn(move || {
+            let across = across;
+            // SAFETY: the context stands until this thread answered.
+            let ending = unsafe { &*across.0 };
+            // SAFETY: the world and the sessions stand while the listener is declared, and the
+            // dialler is reached by this thread alone until it answered.
+            let (world, dialler, listening) =
+                unsafe { (&*ending.world, &mut *ending.dialler, &*ending.listening) };
+            let _ = world.close(dialler);
+            answered
+                .send(world.turn_until(|| standing(listening) == 0))
+                .ok();
+        });
+        // No deadline: a change that waits for the history hangs here, which the lane's progress
+        // limit ends, where a bound of the wall clock would fail a run whose host was only slow.
+        let gone = answer.recv().unwrap_or(false);
+        let _ = other.join();
+        ending.gone.store(gone, Ordering::SeqCst);
+    }
+
+    /// A change another thread makes while a history is read is told after the history, the maker
+    /// waiting for nothing: the listener hears the face come by its history, then go. Read once
+    /// the transport listener declared first heard the departure, which it is told after the link
+    /// listener. Turned red by a maker that waits for the history (the declare never returns), and
+    /// by a hand-out that tells the change while the history is read, the departure before the
+    /// arrival.
+    #[test]
+    fn a_change_another_thread_makes_while_a_history_is_read_is_told_after_it() {
+        let counted: &'static Counted = leaked(Counted::default());
+        let world = World::new();
+        let session = world.listening();
+        let counting = count_transports(&session, counted);
+        let mut dialler = world.dialling();
+        let zid = zid_of(&dialler);
+        world.turns_until("the dialler's arrival to be handed out", || {
+            counted.came() == 1
+        });
+        let ending = leaked(EndedElsewhere {
+            heard: Heard::default(),
+            world: core::ptr::from_ref(&*world),
+            listening: session.place(),
+            dialler: addr_of_mut!(dialler),
+            gone: AtomicBool::new(false),
+        });
+        let listener = link_listener(&session, ended_elsewhere, context_of(ending), true);
+        assert!(
+            ending.gone.load(Ordering::SeqCst),
+            "CONTROL: the face went on the other thread while the history was read"
+        );
+        world.turns_until("the departure to be handed out", || counted.went() == 1);
+        assert_eq!(
+            ending.heard.events(),
+            [(Z_SAMPLE_KIND_PUT, zid), (Z_SAMPLE_KIND_DELETE, zid)],
+            "the face's history, then its departure"
+        );
+        end(&world, counting, listener, [dialler, session]);
+    }
+
+    /// A link listener that, at the first arrival it is told, declares from inside that call a
+    /// transport listener with a history on the same session.
+    struct DeclaringInside {
+        listening: *const z_owned_session_t,
+        /// What the listener declared inside heard.
+        heard: &'static Heard,
+        declared: StdMutex<Option<z_owned_transport_events_listener_t>>,
+    }
+
+    unsafe extern "C" fn declaring_inside(event: *mut z_loaned_link_event_t, context: *mut c_void) {
+        // SAFETY: the context is the test's leaked `DeclaringInside`, whose session stands while
+        // its listener is declared; the event stands for the call.
+        let (declaring, event) = unsafe { (&*context.cast::<DeclaringInside>(), &*event) };
+        if event.kind != Z_SAMPLE_KIND_PUT {
+            return;
+        }
+        let mut declared = declaring.declared.lock().expect("an unpoisoned lock");
+        if declared.is_none() {
+            *declared = Some(transport_listener(
+                declaring.listening,
+                heard_transport,
+                context_of(declaring.heard),
+                true,
+            ));
+        }
+    }
+
+    /// A listener declared from inside the call that tells a change is told the face of that
+    /// change once, by its history, and then its departure: the change was taken out before the
+    /// listener started, so its history holds it, and the hand-out under way does not tell it
+    /// again. Read once the transport listener declared first heard the departure, which the one
+    /// declared inside is told after, in the same hand-out. Turned red by a declare that waits on
+    /// the hand-out it is called from (the call never returns), by a history that leaves out a
+    /// change taken whose hand-out is still under way, and by a hand-out that tells that change
+    /// to the new listener too.
+    #[test]
+    fn a_listener_declared_inside_a_call_is_told_each_face_once() {
+        let heard: &'static Heard = leaked(Heard::default());
+        let counted: &'static Counted = leaked(Counted::default());
+        let world = World::new();
+        let session = world.listening();
+        let mut counting = count_transports(&session, counted);
+        let declaring = leaked(DeclaringInside {
+            listening: session.place(),
+            heard,
+            declared: StdMutex::new(None),
+        });
+        let outer = link_listener(&session, declaring_inside, context_of(declaring), false);
+        let mut dialler = world.dialling();
+        let zid = zid_of(&dialler);
+        world.turns_until("the dialler's arrival to be handed out", || {
+            counted.came() == 1
+        });
+        world.turns_until("the listener inside to be declared", || {
+            declaring
+                .declared
+                .lock()
+                .expect("an unpoisoned lock")
+                .is_some()
+        });
+        assert_eq!(world.close(&mut dialler), Z_OK);
+        world.turns_until("the departure to be handed out", || counted.went() == 1);
+        assert_eq!(
+            heard.events(),
+            [(Z_SAMPLE_KIND_PUT, zid), (Z_SAMPLE_KIND_DELETE, zid)],
+            "the face by the history alone, then its departure"
+        );
+        let inner = declaring
+            .declared
+            .lock()
+            .expect("an unpoisoned lock")
+            .take()
+            .expect("the listener declared inside");
+        // SAFETY: the handle the declare wrote, let go of once, here.
+        unsafe {
+            assert_eq!(
+                z_undeclare_transport_events_listener(z_transport_events_listener_move(
+                    &mut counting
+                )),
+                Z_OK
+            );
+        }
+        end(&world, inner, outer, [dialler, session]);
+    }
+
     /// A history callback that reads the session's list of transports, and where it was called.
     struct ReadingTheList {
         listening: *const z_owned_session_t,
