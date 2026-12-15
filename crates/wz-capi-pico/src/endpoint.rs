@@ -194,6 +194,18 @@ fn kept_text<'a>(
     let Some(keys) = link_keys(view.scheme) else {
         return Ok(endpoint);
     };
+    keep(endpoint, view, keys, kept)
+}
+
+/// What a link of `keys` keeps of `endpoint`, read as `view`, made in `kept`: refused as
+/// [`checked_endpoint`] says. The reading of a unicast endpoint ([`kept_text`]) and of a group's
+/// ([`group_text`]) alike.
+fn keep<'a>(
+    endpoint: &'a str,
+    view: wz_session_core::endpoint::EndpointView<'a>,
+    keys: &'static [&'static str],
+    kept: &'a mut wz_session_core::locator_directory::LocatorText,
+) -> Result<&'a str, crate::result::ZResult> {
     let read = view.link_config(keys);
     if read.is_malformed() {
         return Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE);
@@ -277,6 +289,64 @@ const _: () = assert!(
     TCP_KEYS.len() <= wz_session_core::endpoint::LINK_CONFIG_KEYS
         && UDP_KEYS.len() <= wz_session_core::endpoint::LINK_CONFIG_KEYS
 );
+const _: () = assert!(UDP_GROUP_KEYS.len() <= wz_session_core::endpoint::LINK_CONFIG_KEYS);
+
+/// A `udp/` link's keys ([`link_keys`]), as a constant.
+#[cfg(feature = "link-settings")]
+const UDP_LINK_KEYS: &[&str] = &UDP_KEYS;
+#[cfg(not(feature = "link-settings"))]
+const UDP_LINK_KEYS: &[&str] = match Scheme::Udp.pico_config_keys() {
+    Some(keys) => keys,
+    None => &[],
+};
+
+/// The keys a `udp/` endpoint's interface is read by
+/// (`wz_session_core::group_locator::udp_link`) and a group's endpoint is kept with
+/// ([`group_text`]): its link's, then with `multicast-locator-keys` the socket keys of a group
+/// that zenoh's multicast link reads and zenoh-pico's does not, so a reading that stops at the
+/// first key it does not know reads past them where the build reads them.
+#[cfg(not(feature = "multicast-locator-keys"))]
+pub(crate) const UDP_GROUP_KEYS: &[&str] = UDP_LINK_KEYS;
+#[cfg(feature = "multicast-locator-keys")]
+pub(crate) const UDP_GROUP_KEYS: &[&str] = &UDP_GROUP_SOCKET_KEYS;
+
+/// [`UDP_GROUP_KEYS`] with `multicast-locator-keys`.
+#[cfg(feature = "multicast-locator-keys")]
+const UDP_GROUP_SOCKET_KEYS: [&str; UDP_LINK_KEYS.len() + 3] = {
+    use wz_session_core::group_locator::{BIND_KEY, DSCP_KEY, TTL_KEY};
+    let mut keys = [""; UDP_LINK_KEYS.len() + 3];
+    let mut at = 0;
+    while at < UDP_LINK_KEYS.len() {
+        keys[at] = UDP_LINK_KEYS[at];
+        at += 1;
+    }
+    keys[UDP_LINK_KEYS.len()] = TTL_KEY;
+    keys[UDP_LINK_KEYS.len() + 1] = BIND_KEY;
+    keys[UDP_LINK_KEYS.len() + 2] = DSCP_KEY;
+    keys
+};
+
+/// The text the session joins the group `endpoint` names by: what zenoh-pico's listen keeps of
+/// it, the keys its link reads up to the first it does not know, in the link's order
+/// ([`UDP_GROUP_KEYS`] for a `udp/` group, pico's raweth link's for a `reth/` one), so the
+/// group's reader reads no key pico's link would not
+/// (`vendor/zenoh-pico/src/link/multicast/udp.c` @ `const char *iface = _z_str_intmap_get(`).
+/// The endpoint as written where its scheme's keys are none or what is kept does not fit, for
+/// the group's reader to refuse by name.
+#[cfg(feature = "multicast-transport")]
+pub(crate) fn group_text(endpoint: &str) -> alloc::string::String {
+    let view = read_endpoint(endpoint);
+    let keys = match view.scheme {
+        Scheme::Udp => Some(UDP_GROUP_KEYS),
+        scheme => scheme.pico_config_keys(),
+    };
+    let mut kept = wz_session_core::locator_directory::LocatorText::new();
+    let text = match keys {
+        Some(keys) => keep(endpoint, view, keys, &mut kept).unwrap_or(endpoint),
+        None => endpoint,
+    };
+    alloc::string::String::from(text)
+}
 
 /// `piece` appended to `kept` with one copy; `false`, and `kept` as it was, when it has no room
 /// for it. Out of line: the text is written a piece at a time, and each piece of each pair would

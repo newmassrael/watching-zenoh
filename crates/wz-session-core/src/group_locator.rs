@@ -33,9 +33,7 @@ use crate::caps::MAX_GROUP_ENDPOINT_LEN;
 use crate::endpoint::{read_endpoint, Scheme};
 #[cfg(feature = "multicast-locator-keys")]
 use crate::locator_grammar::parse_dscp_value;
-use crate::locator_grammar::{
-    config_value, config_values, endpoint_config, pairs, span_in, span_text,
-};
+use crate::locator_grammar::{config_value, config_values, pairs, span_in, span_text};
 /// `iface=<name-or-address>` (zenoh `BIND_INTERFACE`): the interface a `udp/` endpoint's link is
 /// placed on. An endpoint to listen on that names one is the group pico's listen opens there, and
 /// one to dial is dialled from it ([`udp_link`]).
@@ -43,11 +41,11 @@ pub const IFACE_KEY: &str = "iface";
 /// `join=<group>` (zenoh `UDP_MULTICAST_JOIN`), read as often as it is written.
 const JOIN_KEY: &str = "join";
 /// `ttl=<n>` (zenoh `UDP_MULTICAST_TTL`).
-const TTL_KEY: &str = "ttl";
+pub const TTL_KEY: &str = "ttl";
 /// `bind=<address:port>` (zenoh `BIND_SOCKET`).
-const BIND_KEY: &str = "bind";
+pub const BIND_KEY: &str = "bind";
 /// `dscp=<value>` (zenoh `DSCP`).
-const DSCP_KEY: &str = "dscp";
+pub const DSCP_KEY: &str = "dscp";
 /// `rel=<0|1>` of the metadata span: the reliability the link offers. A group's link offers none.
 const RELIABILITY_KEY: &str = "rel";
 /// The one value of [`RELIABILITY_KEY`] a group's link keeps: best effort.
@@ -414,12 +412,26 @@ pub enum UdpLink {
 /// (`vendor/zenoh-pico/src/link/unicast/udp.c` @ `return _z_udp_unicast_open(`). Where the
 /// session joins a dialled group (`connect_joins`, the policy `connect-multicast-joins`), a
 /// group's address that names its interface is the group instead.
-pub fn udp_link(endpoint: &str, side: OpenSide, connect_joins: bool) -> Option<UdpLink> {
+///
+/// The config is read with `keys`, those the open's `udp/` link reads (zenoh-pico's are
+/// [`Scheme::pico_config_keys`]), as pico reads them ([`crate::endpoint::LinkConfig`]): an
+/// interface named after a key the link does not know is none. A config pico refuses is read as
+/// unicast, so the open's reading of a unicast endpoint refuses it as pico's parser does.
+pub fn udp_link(
+    endpoint: &str,
+    side: OpenSide,
+    connect_joins: bool,
+    keys: &'static [&'static str],
+) -> Option<UdpLink> {
     let parts = read_endpoint(endpoint);
     if parts.scheme != Scheme::Udp {
         return None;
     }
-    let names_iface = config_value(endpoint_config(endpoint), IFACE_KEY).is_some();
+    let read = parts.link_config(keys);
+    if read.is_malformed() {
+        return Some(UdpLink::Unicast);
+    }
+    let names_iface = read.value(IFACE_KEY).is_some();
     let group_address = || {
         read_socket_addr(parts.address.as_bytes())
             .is_some_and(|address| address.ip().is_multicast())
@@ -834,7 +846,7 @@ mod tests {
     fn a_udp_endpoint_opens_the_link_its_side_and_its_text_select() {
         use OpenSide::{Connect, Listen};
         use UdpLink::{Group, Unicast, UnpinnedGroup};
-        let cases: [(&str, OpenSide, bool, Option<UdpLink>); 18] = [
+        let cases: [(&str, OpenSide, bool, Option<UdpLink>); 22] = [
             ("udp/224.0.0.224:7447#iface=lo", Listen, false, Some(Group)),
             ("udp/127.0.0.1:7447#iface=lo", Listen, false, Some(Group)),
             (
@@ -878,13 +890,47 @@ mod tests {
             ("tcp/224.0.0.224:7447#iface=lo", Listen, false, None),
             ("tcp/224.0.0.224:7447#iface=lo", Connect, true, None),
             ("udp#iface=lo", Listen, false, None),
+            // pico's reading stops at the first key its link does not know, and refuses a rest
+            // with no `=`, which the unicast reading then refuses.
+            (
+                "udp/224.0.0.224:7447#ttl=1;iface=lo",
+                Listen,
+                false,
+                Some(UnpinnedGroup),
+            ),
+            (
+                "udp/127.0.0.1:7447#n=x;iface=lo",
+                Listen,
+                false,
+                Some(Unicast),
+            ),
+            ("udp/127.0.0.1:7447#;iface=lo", Listen, false, Some(Unicast)),
+            (
+                "udp/224.0.0.224:7447#iface=lo;bad",
+                Listen,
+                false,
+                Some(Unicast),
+            ),
         ];
+        let pico = Scheme::Udp
+            .pico_config_keys()
+            .expect("pico's udp link reads keys");
         for (endpoint, side, joins, link) in cases {
             assert_eq!(
-                udp_link(endpoint, side, joins),
+                udp_link(endpoint, side, joins, pico),
                 link,
                 "{endpoint} {side:?} {joins}"
             );
         }
+        // A link that reads a key pico's does not reads the interface named after it.
+        assert_eq!(
+            udp_link(
+                "udp/224.0.0.224:7447#ttl=1;iface=lo",
+                Listen,
+                false,
+                &["iface", "tout", "join", "ttl"]
+            ),
+            Some(Group)
+        );
     }
 }

@@ -13,7 +13,7 @@
 use core::net::SocketAddr;
 
 use crate::address_text::read_port;
-use crate::locator_grammar::{pairs, split_once_byte, split_tail};
+use crate::locator_grammar::{split_once_byte, split_tail};
 use crate::text_out::{socket_addr_text, PieceOut, SOCKET_ADDR_TEXT_LEN};
 
 /// The scheme an endpoint's text opens with, as a tag: the name is compared once, by
@@ -235,12 +235,21 @@ pub fn read_endpoint(endpoint: &str) -> EndpointView<'_> {
 }
 
 /// The most config keys a link reads: the raweth link's four of zenoh-pico
-/// ([`Scheme::pico_config_keys`]), and with `link-settings` the five a `tcp/` or a `udp/` link
-/// reads with the keys of the endpoint's links (`link_settings`).
-pub const LINK_CONFIG_KEYS: usize = if cfg!(feature = "link-settings") {
-    5
-} else {
-    4
+/// ([`Scheme::pico_config_keys`]), with `link-settings` the five a `tcp/` or a `udp/` link
+/// reads with the keys of the endpoint's links (`link_settings`), and with
+/// `multicast-locator-keys` the three a group's endpoint reads past those (`ttl`, `bind`,
+/// `dscp`).
+pub const LINK_CONFIG_KEYS: usize = {
+    let unicast = if cfg!(feature = "link-settings") {
+        5
+    } else {
+        4
+    };
+    if cfg!(feature = "multicast-locator-keys") {
+        unicast + 3
+    } else {
+        unicast
+    }
 };
 
 /// An endpoint's config as zenoh-pico's link reads it with the keys the link declares
@@ -248,8 +257,11 @@ pub const LINK_CONFIG_KEYS: usize = if cfg!(feature = "link-settings") {
 /// the first `#` (`vendor/zenoh-pico/src/link/endpoint.c` @
 /// `char *p_start = (char *)memchr(_z_string_data(str), ENDPOINT_CONFIG_SEPARATOR, _z_string_len(str));`)
 /// and reads it up to the first key its link does not know, the last value of a key given twice
-/// standing, and refuses a pair that has no `=` (`vendor/zenoh-pico/src/protocol/config.c` @
-/// `z_result_t _z_str_intmap_from_strn(`). It declares no metadata key, so the metadata is read
+/// standing (`vendor/zenoh-pico/src/protocol/config.c` @
+/// `z_result_t _z_str_intmap_from_strn(`). Its key runs to the next `=` of the rest of the
+/// config, past a `;` (`p_key_end = memchr(p_key_start, INT_STR_MAP_KEYVALUE_SEPARATOR, curr_len)`),
+/// so an empty pair or a pair with no `=` before a later pair reads as a key no link knows, and
+/// a rest with no `=` at all is refused. It declares no metadata key, so the metadata is read
 /// and kept by no link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LinkConfig<'a> {
@@ -259,8 +271,8 @@ pub struct LinkConfig<'a> {
     /// The value kept of each of `keys`, in their order.
     values: [Option<&'a str>; LINK_CONFIG_KEYS],
     /// What the reading stopped at before the config's end, `None` where it read all of it:
-    /// `Ok` the first key the link does not know, `Err` a pair with no `=`, for which pico
-    /// refuses the endpoint.
+    /// `Ok` the first key the link does not know, `Err` the rest of the config, or the
+    /// metadata, which holds no `=`, for which pico refuses the endpoint.
     stopped: Option<Result<&'a str, &'a str>>,
 }
 
@@ -274,13 +286,20 @@ impl<'a> EndpointView<'a> {
             values: [None; LINK_CONFIG_KEYS],
             stopped: None,
         };
-        for pair in pairs(self.config) {
-            let (key, value) = match pair {
-                Ok(read) => read,
-                Err(pair) => {
-                    read.stopped = Some(Err(pair));
-                    break;
-                }
+        // Not the pairs of the span (`crate::locator_grammar::pairs`): pico cuts a key at the next
+        // `=`, not at the pair's `;`, so the two read `;iface=lo` and `x;iface=lo` apart.
+        // pico reads the metadata with no key before the config, so one with no `=` fails its
+        // parse of the endpoint (`vendor/zenoh-pico/src/link/endpoint.c` @
+        // `z_result_t _z_locator_metadata_from_string(`).
+        if !self.metadata.is_empty() && !self.metadata.bytes().any(|byte| byte == b'=') {
+            read.stopped = Some(Err(self.metadata));
+            return read;
+        }
+        let mut rest = self.config;
+        while !rest.is_empty() {
+            let Some((key, after)) = split_once_byte(rest, b'=') else {
+                read.stopped = Some(Err(rest));
+                break;
             };
             // A key past the room the values have is read as one the link does not know.
             let Some(slot) = keys
@@ -291,7 +310,9 @@ impl<'a> EndpointView<'a> {
                 read.stopped = Some(Ok(key));
                 break;
             };
+            let (value, next) = split_once_byte(after, b';').unwrap_or((after, ""));
             *slot = Some(value);
+            rest = next;
         }
         read
     }
@@ -301,6 +322,13 @@ impl<'a> LinkConfig<'a> {
     /// Whether pico refuses the endpoint for a malformed config.
     pub fn is_malformed(&self) -> bool {
         matches!(self.stopped, Some(Err(_)))
+    }
+
+    /// The value kept of `key`, `None` where the reading kept none: a key the link does not
+    /// read, or one the config gives no value before the reading stopped.
+    pub fn value(&self, key: &str) -> Option<&'a str> {
+        let slot = self.keys.iter().position(|known| *known == key)?;
+        self.values.get(slot).copied().flatten()
     }
 
     /// The value kept of the first of the link's keys.
@@ -462,15 +490,19 @@ mod tests {
     }
 
     /// A link reads its keys up to the first it does not know, the last value of a key given twice
-    /// standing and an empty pair passed over, and writes what it kept in its own order of the
-    /// keys; a pair with no `=` before the first unknown key is malformed, one after it is not
-    /// read. Turned red by a read that goes on past an unknown key, keeps a key's first value,
-    /// writes the pairs in the order they came, or reads a pair past the first unknown key.
+    /// standing, and writes what it kept in its own order of the keys; an empty pair makes the key
+    /// after it one no link knows, as pico's key runs to the next `=`; a rest with no `=` before
+    /// the first unknown key is malformed, one after it is not read. zenoh-pico's own parser
+    /// answers the same rows (`it_zenoh_pico_sys`'s `endpoint_link_table`). Turned red by a read
+    /// that goes on past an unknown key, keeps a key's first value, writes the pairs in the order
+    /// they came, passes over an empty pair, or reads a pair past the first unknown key.
     #[test]
     fn a_link_reads_its_keys_up_to_the_first_it_does_not_know() {
         for (written, expected) in [
             ("udp/a:1#tout=5;iface=lo", "udp/a:1#iface=lo;tout=5"),
-            ("udp/a:1#tout=5;;tout=6", "udp/a:1#tout=6"),
+            ("udp/a:1#tout=5;tout=6", "udp/a:1#tout=6"),
+            ("udp/a:1#tout=5;;tout=6", "udp/a:1#tout=5"),
+            ("udp/a:1#x;iface=lo", "udp/a:1"),
             ("udp/a:1#tout=5;rel=1;iface=lo", "udp/a:1#tout=5"),
             ("udp/a:1?rel=1#join=x", "udp/a:1#join=x"),
             ("tcp/a:1#iface=lo;tout=5", "tcp/a:1"),
@@ -490,6 +522,18 @@ mod tests {
             .link_config(keys)
             .is_malformed());
         assert!(!read_endpoint("udp/a:1").link_config(keys).is_malformed());
+        assert!(read_endpoint("udp/a:1#;").link_config(keys).is_malformed());
+        assert!(read_endpoint("udp/a:1?rel#iface=lo")
+            .link_config(keys)
+            .is_malformed());
+        assert!(!read_endpoint("udp/a:1?rel=1#iface=lo")
+            .link_config(keys)
+            .is_malformed());
+        let read = read_endpoint("udp/a:1#tout=5;iface=lo;join=g").link_config(keys);
+        assert_eq!(
+            (read.value("iface"), read.value("join"), read.value("ttl")),
+            (Some("lo"), Some("g"), None)
+        );
     }
 
     /// Every link's keys have room among the values a reading keeps.

@@ -114,7 +114,12 @@ pub(crate) fn is_group_endpoint(endpoint: &str) -> bool {
         return true;
     }
     // The session core's one reader of the link a `udp/` endpoint opens reads it.
-    udp_link(endpoint, OpenSide::Listen, false) == Some(UdpLink::Group)
+    udp_link(
+        endpoint,
+        OpenSide::Listen,
+        false,
+        crate::endpoint::UDP_GROUP_KEYS,
+    ) == Some(UdpLink::Group)
 }
 
 /// Whether `endpoint` is a `udp/` locator of a multicast group that names no interface: one
@@ -130,7 +135,12 @@ pub(crate) fn is_group_endpoint(endpoint: &str) -> bool {
 // asks it.
 #[cfg_attr(feature = "config-policy", inline(never))]
 pub(crate) fn is_unpinned_group_endpoint(endpoint: &str) -> bool {
-    udp_link(endpoint, OpenSide::Listen, false) == Some(UdpLink::UnpinnedGroup)
+    udp_link(
+        endpoint,
+        OpenSide::Listen,
+        false,
+        crate::endpoint::UDP_GROUP_KEYS,
+    ) == Some(UdpLink::UnpinnedGroup)
 }
 
 /// Whether an open of this build may join a group that names no interface: the build listens
@@ -166,22 +176,38 @@ fn is_dialled_group(endpoint: &str, joins: bool) -> bool {
     if endpoint.starts_with("reth/") {
         return true;
     }
-    udp_link(endpoint, OpenSide::Connect, joins) == Some(UdpLink::Group)
+    udp_link(
+        endpoint,
+        OpenSide::Connect,
+        joins,
+        crate::endpoint::UDP_GROUP_KEYS,
+    ) == Some(UdpLink::Group)
 }
 
 #[cfg(test)]
 mod group_endpoint_tests {
     use super::{is_dialled_group, is_group_endpoint};
 
-    /// A group to listen on is a `udp/` locator one of whose config pairs names an interface, an empty one
-    /// too: the pairs are split at `;` after the first `#`, and a pair that only contains the
-    /// name is none, as is one in the `?` span. What a group is does not depend on its address or
-    /// the values of its other keys: those are the open's to refuse. Turned red by a reading that
-    /// splits at a later `#`, finds the name inside another pair, or asks more than the key.
+    /// A group to listen on is a `udp/` locator whose config names an interface before the first
+    /// key its link does not know, an empty name too, as zenoh-pico's parser reads the config
+    /// (`vendor/zenoh-pico/src/protocol/config.c` @ `if (found == false) {`) and its multicast
+    /// link asks for the key alone (`vendor/zenoh-pico/src/link/multicast/udp.c` @
+    /// `if (iface == NULL) {`): a pair that only contains the name is none, as is one in the `?`
+    /// span, and `ttl` is a key the link knows only in a build with `multicast-locator-keys`.
+    /// zenoh-pico's own code answers the same rows (`it_zenoh_pico_sys`'s `endpoint_link_table`).
+    /// Turned red by a reading that splits at a later `#`, finds the name inside another pair or
+    /// after a key the link does not know, or asks more than the key.
     #[test]
     fn a_group_is_a_udp_locator_whose_config_names_an_interface() {
+        let reads_ttl = cfg!(feature = "multicast-locator-keys");
         assert!(is_group_endpoint("udp/224.0.0.224:7447#iface=lo"));
-        assert!(is_group_endpoint("udp/224.0.0.224:7447#ttl=1;iface=lo"));
+        assert_eq!(
+            is_group_endpoint("udp/224.0.0.224:7447#ttl=1;iface=lo"),
+            reads_ttl
+        );
+        assert!(is_group_endpoint("udp/224.0.0.224:7447#iface=lo;ttl=1"));
+        assert!(!is_group_endpoint("udp/224.0.0.224:7447#n=x;iface=lo"));
+        assert!(!is_group_endpoint("udp/224.0.0.224:7447#;iface=lo"));
         assert!(!is_group_endpoint("udp/224.0.0.224:7447"));
         assert!(!is_group_endpoint("udp/224.0.0.224:7447#"));
         assert!(!is_group_endpoint("udp/224.0.0.224:7447#ttl=1;xiface=lo"));
@@ -191,9 +217,11 @@ mod group_endpoint_tests {
         assert!(!is_group_endpoint("udp/224.0.0.224:7447?iface=lo"));
         assert!(is_group_endpoint("udp/224.0.0.224:7447#iface="));
         assert!(is_group_endpoint("udp/127.0.0.1:7447#iface=lo"));
-        assert!(is_group_endpoint(
-            "udp/224.0.0.224:7447?rel=1#ttl=x;iface=lo"
-        ));
+        assert_eq!(
+            is_group_endpoint("udp/224.0.0.224:7447?rel=1#ttl=x;iface=lo"),
+            reads_ttl
+        );
+        assert!(is_group_endpoint("udp/224.0.0.224:7447?rel=1#iface=lo"));
         assert!(!is_group_endpoint("tcp/127.0.0.1:7447#iface=lo"));
         assert!(!is_group_endpoint("udp#iface=lo"));
         assert!(!is_group_endpoint(""));
@@ -5439,7 +5467,7 @@ unsafe fn place_session(
     #[cfg(feature = "multicast-transport")]
     let groups: Vec<_> = match group {
         Some(endpoint) => vec![wz_capi_port::group::GroupJoin {
-            endpoint: String::from(endpoint),
+            endpoint: crate::endpoint::group_text(endpoint),
             profile: pico_group(sn_resolution, limits),
             is_shm: false,
             declarations: group_declarations(&policy),

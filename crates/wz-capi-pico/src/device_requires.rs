@@ -323,7 +323,9 @@ fn refused_reading(why: wz_session_core::transport_refusal::DialRefused) -> Refu
 fn read_group(endpoint: &str) -> Result<EndpointReading, Refused> {
     use wz_session_core::facilities::Endpoint;
     use wz_session_core::locator::Proto;
-    match wz_session_core::group_locator::parse_group_locator(endpoint) {
+    match wz_session_core::group_locator::parse_group_locator(&crate::endpoint::group_text(
+        endpoint,
+    )) {
         Ok(group) if group.udp().is_some() => Ok(Ok(Endpoint::Ip {
             proto: Proto::Udp,
             named: false,
@@ -483,19 +485,33 @@ mod tests {
         );
     }
 
-    /// A group endpoint is read off its bytes: the config span is all after the first `#`, the
-    /// interface may be any of its `;` pairs, a character of several bytes before or among them
-    /// moves nothing, and an `iface=` that is not a pair of the config span names no group.
-    /// Turned red by a config span cut at a later `#`, or by a pair read off the locator.
+    /// A group endpoint is read off its bytes as zenoh-pico's parser reads it: the config span is
+    /// all after the first `#`, the interface is read in any pair before the first key the link
+    /// does not know (`vendor/zenoh-pico/src/protocol/config.c` @ `if (found == false) {`), a
+    /// character of several bytes in a value moves nothing, and an `iface=` that is not a pair
+    /// of the config span names no group. `ttl` is a key the link knows only with
+    /// `multicast-locator-keys`. Turned red by a config span cut at a later `#`, by a pair read
+    /// off the locator, or by a pair read past a key the link does not know.
     #[test]
     fn a_group_endpoint_is_read_off_its_bytes() {
         use crate::session::is_group_endpoint;
+        let reads_ttl = cfg!(feature = "multicast-locator-keys");
         assert!(is_group_endpoint("udp/224.0.0.224:7447#iface=lo"));
-        assert!(is_group_endpoint("udp/224.0.0.224:7447#ttl=4;iface=lo"));
+        assert!(is_group_endpoint("udp/224.0.0.224:7447#tout=4;iface=lo"));
+        assert_eq!(
+            is_group_endpoint("udp/224.0.0.224:7447#ttl=4;iface=lo"),
+            reads_ttl
+        );
         assert!(is_group_endpoint(
+            "udp/224.0.0.224:7447#tout=\u{e9};iface=lo"
+        ));
+        assert!(!is_group_endpoint(
             "udp/224.0.0.224:7447#n\u{e9}=\u{e9};iface=lo"
         ));
-        assert!(is_group_endpoint("udp/224.0.0.224:7447#ttl=4#x;iface=lo"));
+        assert_eq!(
+            is_group_endpoint("udp/224.0.0.224:7447#ttl=4#x;iface=lo"),
+            reads_ttl
+        );
         assert!(!is_group_endpoint("udp/224.0.0.224:7447#ifacex=lo"));
         assert!(!is_group_endpoint("udp/224.0.0.224:7447#"));
         assert!(!is_group_endpoint("udp/iface=lo"));

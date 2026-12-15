@@ -1,28 +1,33 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The link an endpoint's text selects, judged by zenoh-pico's own code.
+//! The link an endpoint's text selects, and the text its link keeps, judged by zenoh-pico's own
+//! code.
 //!
 //! Every endpoint of a table (to listen on and to dial; a unicast and a group's address of either
-//! family; an `iface` key in the config span, after another key of the link, in the metadata span
-//! or nowhere; `udp/` and `tcp/`) is read by pico's endpoint parser and judged by the validators
+//! family; an `iface` key in the config span, after another key of the link, after a key the link
+//! does not know, after an empty pair, in the metadata span or nowhere, and spans pico's parser
+//! refuses; `udp/` and `tcp/`) is read by pico's endpoint parser and judged by the validators
 //! its open and its listen select a link with, in their order
 //! (`vendor/zenoh-pico/src/link/link.c` @ `z_result_t _z_open_link(` and
 //! @ `z_result_t _z_listen_link(`), and by wz's reader of the link a `udp/` endpoint opens
-//! (`wz_session_core::group_locator::udp_link`). The answers agree row by row, but where wz goes
-//! past pico by a name: a unicast `udp/` endpoint to listen on, which pico's listen has no link for
-//! and a build with `udp-listen` opens, and a group's address to dial under the policy
-//! `connect-multicast-joins` on.
+//! (`wz_session_core::group_locator::udp_link`) beside the reading that refuses a config pico's
+//! parser refuses (`wz_session_core::endpoint::LinkConfig`). The answers agree row by row, but
+//! where wz goes past pico by a name: a unicast `udp/` endpoint to listen on, which pico's listen
+//! has no link for and a build with `udp-listen` opens, and a group's address to dial under the
+//! policy `connect-multicast-joins` on. What each link keeps of the text, pico's
+//! `_z_endpoint_to_string`, is the text wz's reading keeps.
 //!
 //! No row's answer is written here: pico's is its code at the pin, so a pin that moves moves it.
 //!
-//! Not judged here: what a key the link does not know does to the keys after it, and the code an
-//! open answers a refusal with; those are the reading's (`crates/wz-capi-pico/src/endpoint.rs`).
+//! Not judged here: the code an open answers a refusal with; that is the open's
+//! (`crates/wz-capi-pico/src/endpoint.rs`).
 
 use std::ffi::CString;
 
 use wz_session_core::endpoint::{read_endpoint, Scheme};
 use wz_session_core::group_locator::{udp_link, OpenSide, UdpLink};
+use wz_session_core::text_out::FixedText;
 use zenoh_pico_sys as pico;
 
 /// The link an open or a listen takes for an endpoint, in words both sides answer in.
@@ -34,9 +39,9 @@ enum Link {
     Refused,
 }
 
-/// zenoh-pico's answer: its parser reads the text, and the validators of the side are asked in the
-/// order its open, or its listen, asks them. A text the parser refuses is refused.
-fn pico_link(endpoint: &str, side: OpenSide) -> Link {
+/// `endpoint` as zenoh-pico's parser reads it, handed to `judge`; `None` where the parser refuses
+/// it.
+fn pico_read<T>(endpoint: &str, judge: impl FnOnce(&mut pico::_z_endpoint_t) -> T) -> Option<T> {
     let text = CString::new(endpoint).expect("a row holds no NUL");
     // SAFETY: `_z_string_t` and `_z_endpoint_t` are plain C structs whose all-zero value is
     // their empty one. The string aliases `text`, which outlives every call, and the parser copies
@@ -47,31 +52,68 @@ fn pico_link(endpoint: &str, side: OpenSide) -> Link {
         locator._slice.len = endpoint.len();
         locator._slice.start = text.as_ptr().cast();
         let mut ep: pico::_z_endpoint_t = core::mem::zeroed();
-        let link = if pico::_z_endpoint_from_string(&mut ep, &locator) != 0 {
-            Link::Refused
-        } else if pico::_z_endpoint_tcp_valid(&mut ep) == 0 {
-            Link::Tcp
-        } else {
-            match side {
-                OpenSide::Connect if pico::_z_endpoint_udp_unicast_valid(&mut ep) == 0 => {
-                    Link::UdpUnicast
-                }
-                OpenSide::Listen if pico::_z_endpoint_udp_multicast_valid(&mut ep) == 0 => {
-                    Link::UdpGroup
-                }
-                OpenSide::Connect | OpenSide::Listen => Link::Refused,
-            }
-        };
+        let judged =
+            (pico::_z_endpoint_from_string(&mut ep, &locator) == 0).then(|| judge(&mut ep));
         pico::_z_endpoint_clear(&mut ep);
-        link
+        judged
     }
 }
 
-/// wz's answer, under `connect-multicast-joins` at `joins`: a `tcp/` endpoint is its stream
-/// link, and a `udp/` one the link `udp_link` reads, a group's address to listen on that names no
+/// zenoh-pico's answer: its parser reads the text, and the validators of the side are asked in the
+/// order its open, or its listen, asks them. A text the parser refuses is refused.
+fn pico_link(endpoint: &str, side: OpenSide) -> Link {
+    // SAFETY: the validators read the endpoint the parser made, which `pico_read` holds.
+    pico_read(endpoint, |ep| unsafe {
+        if pico::_z_endpoint_tcp_valid(ep) == 0 {
+            return Link::Tcp;
+        }
+        match side {
+            OpenSide::Connect if pico::_z_endpoint_udp_unicast_valid(ep) == 0 => Link::UdpUnicast,
+            OpenSide::Listen if pico::_z_endpoint_udp_multicast_valid(ep) == 0 => Link::UdpGroup,
+            OpenSide::Connect | OpenSide::Listen => Link::Refused,
+        }
+    })
+    .unwrap_or(Link::Refused)
+}
+
+/// The text zenoh-pico keeps of `endpoint` (`_z_endpoint_to_string`): its locator and the config
+/// its link read, in the link's order of its keys, joined to the locator with no separator;
+/// `None` where the parser refuses it.
+fn pico_kept(endpoint: &str) -> Option<String> {
+    // SAFETY: the string is pico's, allocated by `z_malloc` as `_z_string_preallocate` does, and
+    // read for its length before it is freed once.
+    pico_read(endpoint, |ep| unsafe {
+        let kept = pico::_z_endpoint_to_string(ep);
+        let bytes = std::slice::from_raw_parts(kept._slice.start, kept._slice.len);
+        let text = String::from_utf8(bytes.to_vec()).expect("pico keeps the text it was given");
+        pico::z_free(kept._slice.start.cast_mut().cast());
+        text
+    })
+}
+
+/// The text wz's reading keeps of `endpoint`, with pico's link's keys and no separator before
+/// the config, as pico writes it; `None` where that reading refuses it.
+fn wz_kept(endpoint: &str) -> Option<String> {
+    let view = read_endpoint(endpoint);
+    let read = view.link_config(view.scheme.pico_config_keys().unwrap_or_default());
+    if read.is_malformed() {
+        return None;
+    }
+    let mut out: FixedText<128> = FixedText::new();
+    read.text("").write(&mut out);
+    Some(String::from(out.finish().expect("128 bytes hold a row")))
+}
+
+/// wz's answer, under `connect-multicast-joins` at `joins`: an endpoint whose text the reading
+/// refuses is refused, a `tcp/` endpoint is its stream link, and a `udp/` one the link
+/// `udp_link` reads with pico's keys, a group's address to listen on that names no
 /// interface refused as `multicast-link-requires-iface` refuses it at zenoh-pico's own value.
 fn wz_link(endpoint: &str, side: OpenSide, joins: bool) -> Link {
-    match udp_link(endpoint, side, joins) {
+    if wz_kept(endpoint).is_none() {
+        return Link::Refused;
+    }
+    let keys = Scheme::Udp.pico_config_keys().unwrap_or_default();
+    match udp_link(endpoint, side, joins, keys) {
         Some(UdpLink::Unicast) => Link::UdpUnicast,
         Some(UdpLink::Group) => Link::UdpGroup,
         Some(UdpLink::UnpinnedGroup) => Link::Refused,
@@ -90,7 +132,26 @@ fn endpoints() -> Vec<String> {
             "[::1]:7447",
             "[ff02::1]:7447",
         ] {
-            for tail in ["", "#iface=lo", "#tout=5;iface=lo", "?iface=lo"] {
+            for tail in [
+                "",
+                "#iface=lo",
+                "#tout=5;iface=lo",
+                "?iface=lo",
+                "#iface=",
+                "#iface",
+                "#ttl=1;iface=lo",
+                "#iface=lo;ttl=1",
+                "#n=x;iface=lo",
+                "#x;iface=lo",
+                "#;iface=lo",
+                "#iface=lo;;tout=5",
+                "#iface=lo;bad",
+                "#tout=5;;tout=6",
+                "#tout=5;tout=6;iface=lo",
+                "?rel=1#iface=lo",
+                "?rel=1#ttl=x;iface=lo",
+                "?rel#iface=lo",
+            ] {
                 rows.push(format!("{scheme}/{address}{tail}"));
             }
         }
@@ -98,18 +159,27 @@ fn endpoints() -> Vec<String> {
     rows
 }
 
-/// Whether wz goes past zenoh-pico at a row by a name: a unicast `udp/` endpoint to listen on,
-/// which pico's listen refuses and `udp-listen` opens.
+/// Whether wz goes past zenoh-pico at a row by a name: a `udp/` endpoint to listen on that names
+/// no interface pico's link reads, which pico's listen refuses and `udp-listen` opens as a unicast
+/// listener.
 fn listens_past_pico(side: OpenSide, pico: Link, wz: Link) -> bool {
     side == OpenSide::Listen && pico == Link::Refused && wz == Link::UdpUnicast
 }
 
+/// Whether a row's address is a group's.
+fn group_address(endpoint: &str) -> bool {
+    endpoint.contains("224.0.0.224") || endpoint.contains("ff02::1")
+}
+
 /// Every row opens the link zenoh-pico's open or listen selects for it, at zenoh-pico's own value
 /// of `connect-multicast-joins`: a dialled group's address is dialled over the unicast link, from
-/// the interface it names, and an endpoint to listen on that names an interface is a group whatever
-/// its address. The CONTROLS count the rows pico itself answers with each link, so a pico build
+/// the interface it names, an endpoint to listen on that names an interface before the first key
+/// its link does not know is a group whatever its address, and a text pico's parser refuses is
+/// refused. wz goes past pico only where it listens on a unicast address whose text pico reads,
+/// and so dials. The CONTROLS count the rows pico itself answers with each link, so a pico build
 /// that refuses every row cannot agree with wz by refusing. Turned red by a dialled endpoint read
-/// as a group, by an interface read off the metadata span, and by a listened unicast address
+/// as a group, by an interface read off the metadata span or past a key the link does not know, by
+/// a config or a metadata span pico refuses read as one it takes, and by a listened unicast address
 /// naming an interface read as a unicast listener.
 #[test]
 fn every_endpoint_opens_the_link_zenoh_pico_selects_for_it() {
@@ -136,26 +206,37 @@ fn every_endpoint_opens_the_link_zenoh_pico_selects_for_it() {
             "CONTROL: zenoh-pico answers {link:?} at some row"
         );
     }
+    let unicast_listens: Vec<String> = endpoints()
+        .into_iter()
+        .filter(|endpoint| {
+            endpoint.starts_with("udp/")
+                && !group_address(endpoint)
+                && pico_link(endpoint, OpenSide::Connect) == Link::UdpUnicast
+                && pico_link(endpoint, OpenSide::Listen) == Link::Refused
+        })
+        .collect();
     assert_eq!(
-        past,
-        [
-            "udp/127.0.0.1:7447",
-            "udp/127.0.0.1:7447?iface=lo",
-            "udp/[::1]:7447",
-            "udp/[::1]:7447?iface=lo",
-        ],
+        past, unicast_listens,
         "wz goes past zenoh-pico only where it listens on a unicast address"
+    );
+    assert!(
+        past.iter().any(|endpoint| endpoint == "udp/127.0.0.1:7447"),
+        "CONTROL: a bare unicast address is listened on"
     );
 }
 
 /// A session that joins dialled groups parts from zenoh-pico at the rows the policy names and
-/// nowhere else: a group's address to dial that names its interface in the config span, which pico
-/// dials over its unicast link and the session joins. Turned red by a policy that reaches a
-/// unicast address, a group naming no interface, or the listen side.
+/// nowhere else: a group's address to dial that names its interface as pico's listen reads it,
+/// which pico dials over its unicast link and the session joins. Turned red by a policy that
+/// reaches a unicast address, a group naming no interface pico's link reads, or the listen side.
 #[test]
 fn joining_dialled_groups_parts_from_zenoh_pico_only_at_a_dialled_group_naming_its_interface() {
     let mut parted = Vec::new();
+    let mut named = Vec::new();
     for endpoint in endpoints() {
+        if group_address(&endpoint) && pico_link(&endpoint, OpenSide::Listen) == Link::UdpGroup {
+            named.push(endpoint.clone());
+        }
         for side in [OpenSide::Connect, OpenSide::Listen] {
             let pico = pico_link(&endpoint, side);
             let wz = wz_link(&endpoint, side, true);
@@ -168,13 +249,28 @@ fn joining_dialled_groups_parts_from_zenoh_pico_only_at_a_dialled_group_naming_i
             }
         }
     }
+    assert_eq!(parted, named);
+    assert!(
+        parted
+            .iter()
+            .any(|endpoint| endpoint == "udp/224.0.0.224:7447#iface=lo"),
+        "CONTROL: a dialled group naming its interface is joined"
+    );
+}
+
+/// The text each row's link keeps is the text zenoh-pico keeps: the locator and the keys its link
+/// read up to the first it does not know, in the link's order, the metadata left out, and none
+/// where pico's parser refuses the row. The CONTROL is a row whose kept text is not its written
+/// one. Turned red by a reading that keeps a key past one the link does not know, a key's first
+/// value, the pairs in the order written, or the metadata.
+#[test]
+fn every_endpoint_keeps_the_text_zenoh_pico_keeps() {
+    for endpoint in endpoints() {
+        assert_eq!(wz_kept(&endpoint), pico_kept(&endpoint), "{endpoint}");
+    }
     assert_eq!(
-        parted,
-        [
-            "udp/224.0.0.224:7447#iface=lo",
-            "udp/224.0.0.224:7447#tout=5;iface=lo",
-            "udp/[ff02::1]:7447#iface=lo",
-            "udp/[ff02::1]:7447#tout=5;iface=lo",
-        ]
+        pico_kept("udp/127.0.0.1:7447?rel=1#tout=5;iface=lo;ttl=1").as_deref(),
+        Some("udp/127.0.0.1:7447iface=lo;tout=5"),
+        "CONTROL: pico keeps its own order and drops what it does not read"
     );
 }
