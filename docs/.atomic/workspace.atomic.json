@@ -12364,6 +12364,21 @@
       "carry_forward_bullets": [
         "The package merges its default switch on top of this and re-judges with its named comparison profile chosen at session open."
       ]
+    },
+    "Round 5950": {
+      "decision_summary": "What a package ships states the contract by behaviour, not by its implementation (owner requirement, 2026-12-15: a reader of the package does not learn the implementation, and another implementation could stand in for it). Headers, examples, schema, README and release notes name no engine, language or component; the version info drops its engine enum for a reserved member of the same size that reads 0; the state machines' log records arrive under module \"machine\", and a C filter naming the old target still admits them. capi_manual and the packager refuse those words in every shipped text.",
+      "changes_bullets": [
+        "zext headers, zext_spi.h and wz_capi_c.h comments; version.h engine enum removed (reserved member); session-core diag told_target; capi-c log filter; examples and the package README and notes; deploy help and the schema; the single-thread example renamed; shipped_names IMPLEMENTATION_WORDS, capi_manual and the packager read every shipped text; zext-conventions H8; three ABI pending records."
+      ],
+      "verification_bullets": [
+        "Red first: the rule against main's headers found 133 words; after, 0. Named tests: capi-pico version_info 9, log_sink 1, session-core 1, capi-c 1 passed; clippy per crate; shipped_names selftest 86/86, capi_manual 103/103, packager selftest and check OK. Size against c0f1a02408: nostd -16, pdef -16, api -16, ship +40 (stated residual: the log target fold)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The ABI baseline gate judges the version-info break against its record; the renamed single-thread example runs on Windows in hosted CI. Build-record keys and the toolchain notice stay as data for reproduction."
+      ]
     }
   },
   "inventory_entries": {

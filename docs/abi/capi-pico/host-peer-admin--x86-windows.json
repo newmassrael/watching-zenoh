@@ -2,7 +2,7 @@
  "format": "wz-capi-abi-baseline",
  "version": 2,
  "major": 1,
- "revision": 104,
+ "revision": 105,
  "open_enums": [
   "_z_reply_tag_t",
   "z_congestion_control_t",
@@ -320,6 +320,17 @@
     "function zext_declare_advanced_publisher removed",
     "function zext_declare_advanced_subscriber removed",
     "function zext_history_storage_size removed"
+   ]
+  },
+  {
+   "major": 1,
+   "revision": 105,
+   "reason": "version-info-names-no-engine: A break, approved by the owner, 2026-12-15: A header describes what a program can rely on, not how a library is built: another library may\nimplement the same header, and a program that branched on which engine ran its sessions held to a\nfact no function of the contract stated. Every library of this family ran one value of it, so the\nmember told a program nothing it could act on.",
+   "breaks": [
+    "type struct <zext_version_info_t>: struct <zext_version_info_t> size=20 {struct_size@0:size_t; abi_major@4:uint32_t; revision@8:uint32_t; layout@12:zext_layout_t; engine@16:zext_engine_t} -> struct <zext_version_info_t> size=20 {struct_size@0:size_t; abi_major@4:uint32_t; revision@8:uint32_t; layout@12:zext_layout_t; reserved@16:uint32_t}",
+    "type zext_engine_t removed",
+    "macro ZEXT_ENGINE_COOPERATIVE removed",
+    "macro ZEXT_ENGINE_TOKIO removed"
    ]
   }
  ],
@@ -1650,7 +1661,7 @@
   "struct <zext_transfer_sender_options_t>": "struct <zext_transfer_sender_options_t> size=24 {struct_size@0:size_t; reserved_size@4:uint32_t; first_transfer@8:uint64_t; stream@16:size_t; rollover@20:zext_transfer_rollover_t; reserved@21:uint8_t[3]}",
   "struct <zext_transfer_shape_t>": "struct <zext_transfer_shape_t> size=16 {struct_size@0:size_t; total_max@4:size_t; segment_bytes@8:size_t; streams@12:size_t}",
   "struct <zext_transport_t>": "struct <zext_transport_t> size=36 {struct_size@0:size_t; context@4:void *; open@8:zext_link_result_t (*)(void *, zext_link_t, zext_link_kind_t, const char *); send@12:zext_link_result_t (*)(void *, zext_link_t, const uint8_t *, size_t, size_t *); close@16:void (*)(void *, zext_link_t); drained@20:void (*)(void *, zext_link_t); drop@24:void (*)(void *); datagram_facts@28:zext_datagram_facts_t; reserved@32:uint32_t}",
-  "struct <zext_version_info_t>": "struct <zext_version_info_t> size=20 {struct_size@0:size_t; abi_major@4:uint32_t; revision@8:uint32_t; layout@12:zext_layout_t; engine@16:zext_engine_t}",
+  "struct <zext_version_info_t>": "struct <zext_version_info_t> size=20 {struct_size@0:size_t; abi_major@4:uint32_t; revision@8:uint32_t; layout@12:zext_layout_t; reserved@16:uint32_t}",
   "struct <zp_task_lease_options_t>": "struct <zp_task_lease_options_t> size=4 {task_attributes@0:z_task_attr_t *}",
   "struct <zp_task_read_options_t>": "struct <zp_task_read_options_t> size=4 {task_attributes@0:z_task_attr_t *}",
   "struct _RTL_CONDITION_VARIABLE": "struct _RTL_CONDITION_VARIABLE size=4 {Ptr@0:PVOID}",
@@ -1922,7 +1933,6 @@
   "zext_e2e_unslotted_t": "typedef zext_e2e_unslotted_t = uint8_t",
   "zext_e2e_verdict_t": "typedef zext_e2e_verdict_t = struct <zext_e2e_verdict_t>",
   "zext_encoding_parts_t": "typedef zext_encoding_parts_t = struct <zext_encoding_parts_t>",
-  "zext_engine_t": "typedef zext_engine_t = uint32_t",
   "zext_entity_kind_t": "typedef zext_entity_kind_t = uint8_t",
   "zext_entity_links_row_t": "typedef zext_entity_links_row_t = struct <zext_entity_links_row_t>",
   "zext_entity_links_t": "typedef zext_entity_links_t = struct <zext_entity_links_t>",
@@ -2631,7 +2641,7 @@
  },
  "macros": {
   "ZEXT_ABI_MAJOR": "= 1",
-  "ZEXT_ABI_REVISION": "= 104",
+  "ZEXT_ABI_REVISION": "= 105",
   "ZEXT_API": "text __declspec(dllimport)",
   "ZEXT_CALL": "text __cdecl",
   "ZEXT_CAP_ACCEPT_COOKIE": "= 94",
@@ -2861,8 +2871,6 @@
   "ZEXT_E2E_SLOTS_FULL": "= 2",
   "ZEXT_E2E_SLOTTED": "= 0",
   "ZEXT_E2E_UNSLOTTED": "= 6",
-  "ZEXT_ENGINE_COOPERATIVE": "= 1",
-  "ZEXT_ENGINE_TOKIO": "= 2",
   "ZEXT_ENTITY_LIVELINESS_TOKEN": "= 4",
   "ZEXT_ENTITY_PUBLISHER": "= 0",
   "ZEXT_ENTITY_QUERIER": "= 3",
