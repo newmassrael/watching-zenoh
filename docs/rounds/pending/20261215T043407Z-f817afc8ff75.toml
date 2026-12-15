@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A Request whose body is a Put or a Del reaches this node's subscribers as zenoh-pico delivers it: the decoder keeps the body's entries in its one read, and the delivery path takes one borrowed publication, a Push or such a Request, with no copy. A build that reads no Request (rx-request off, a node that only asks) refuses one by name. The Final stays the queryable's; a build without queryables delivers and sends none (registered debt).
+'''
+changes = '''
+session-core: rx-request feature, request reading and the Request hook under it, network_message Publication, pubsub in_place and repeated_push take it, driver_loop RecordView::Publication; coop follows what the decoder read; router-core and capture name rx-request; the feature model regenerated.
+'''
+verification = '''
+Red first: coop request-put-del delivery tests red before; session-core request 99 passed, coop two forms 1 each, the rx-off refusal 1; clippy session-core and coop; nostd capi-pico-lib check; prose_feature, facade_forward, deterministic_test_layer, sce_feature_model gates rc 0. Size against ffb7b291df: nostd +5299 (Query reading of request.scxml's default arm, SCE), pdef +1668, api +1924, ship +1088, the stated residual of a package-requested feature.
+'''
+carry = '''
+The nostd Query reading leaves with SCE's crossed arm; the rx-off refusal test has no leg yet; the pdef/api residual is a debt after the release.
+'''
