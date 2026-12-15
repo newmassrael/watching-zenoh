@@ -76,17 +76,17 @@ Estimates are bytes removed from the area, low to high.
 | QUERY a get, its legs, a query, its replies | `get_on` 6,072, `retire_gets_by` 2,838, `registry::admit_to` (a reply's admission) 2,151, `hand_reply` 1,698, `pin_request` 1,401, `run_peer_queryable` 1,226, `Replying::stage` 1,012 (engine 20,075) | 27,162 | 13,467 | doors | 13,467 | sz-get (L3-5), edge-doors (GF-1 to GF-3) | L3-5: the get one row of L3; GF-1 to GF-3 | 5,000 to 8,000 | - | 5,695 to 8,695 |
 | OPEN the open and the close | `assemble` 2,902, `lend_session` 1,773, `Session::close` 1,757, `OpenEndpoints::write_into` 452, `place_session` 422 | 9,522 | 4,718 | driver | 4,718 | session-open (`open-close-one-body.md`), readturn S4 | OC1 to OC4; S4 | 3,000 to 5,100 | - | 0 to 1,804 |
 | CONN the watchers of the faces and the links | `tell_faces` 3,529, `Connectivity::declare` 914, `link_of_row` 537, `FaceTable` reads | 5,535 | 848 | transport 613 | 848 | ws-conn-1216 | **WS-1** (4.1) | 1,500 to 2,200 | - | 2,487 to 3,187 |
-| TEXT an endpoint's text read and written | `read_endpoint` 662, `read_socket_addr` 551, `EndpointView::link_config` 502, `EndpointText::write` 418, `dialled_text` 224 | 3,991 | 0 | driver 4,736 | 0 | none (beside open-links' accessor) | **WS-2** (4.2): the session's readers and copies | 800 to 1,400 | 2,591 to 3,191 | 0 |
+| TEXT an endpoint's text read and written | `read_endpoint` 662, `read_socket_addr` 551, `EndpointView::link_config` 502, `EndpointText::write` 418, `dialled_text` 224 | 3,991 | 0 | driver 4,736 | 0 | ws-text-scout-1216 (beside open-links' accessor) | **WS-2** (4.2): the session's readers and copies | 800 to 1,400 | 2,591 to 3,191 | 0 |
 | REMOTE what a peer declares | `dispatch_declare_record` 2,212, `DirectSink::declare` 1,481, `resolve_rows` 501 | 5,264 | 1,650 | - | 1,650 | perf-rx (L3-4) | L3-4 one record hand | 1,500 to 2,500 | - | 1,114 to 2,114 |
 | DELIVER a received sample to the rows | `hand_lent_push_held` 2,243, `call_pinned` 1,491, `pin_walk` 1,230 | 7,232 | 3,696 | - | 3,696 | perf-rx (`rx-route-table-1215.md`, L3-4) | L3-4; the route table S1 to S2 | 1,000 to 2,500 | - | 1,036 to 2,536 |
-| ADV the advanced publisher and subscriber | `declare_subscriber_state` 614, `stamp_and_send` 369, `Rows::retract` 250, `AdvSubState::keyexpr` 192, `detect_publishers_on` 178 | 4,076 | 1,947 | doors, driver 271 | 1,947 | none (`left-advanced`) | **WS-4** (4.4) | 1,000 to 2,100 | - | 29 to 1,129 |
-| SCOUT a scout and the open's lookup | `scout_port::open` 840, `z_scout` 496, `Scouting::step` 487, `Scouting::begin` 302, the hello table 541 | 4,212 | 2,597 | - | 2,597 | none | **WS-3** (4.3); WS-2's scout reader (300 to 412) | 1,500 to 2,212 | - | 0 to 115 |
+| ADV the advanced publisher and subscriber | `declare_subscriber_state` 614, `stamp_and_send` 369, `Rows::retract` 250, `AdvSubState::keyexpr` 192, `detect_publishers_on` 178 | 4,076 | 1,947 | doors, driver 271 | 1,947 | ws-adv-1216 (`left-advanced`) | **WS-4** (4.4) | 1,000 to 2,100 | - | 29 to 1,129 |
+| SCOUT a scout and the open's lookup | `scout_port::open` 840, `z_scout` 496, `Scouting::step` 487, `Scouting::begin` 302, the hello table 541 | 4,212 | 2,597 | - | 2,597 | ws-text-scout-1216 | **WS-3** (4.3); WS-2's scout reader (300 to 412) | 1,500 to 2,212 | - | 0 to 115 |
 | REST drop glue and small bodies of no job | `drop_in_place` 297, `ResponseWriter::write_layout` 105, `end_held`, `end_with_links` | 1,912 | 136 | - | 136 | session-open (OC1), WS-F | OC1's one undo; WS-F | 600 to 1,200 | - | 576 to 1,176 |
 | FILTER write filters and matching listeners | `declare_filter_matching_listener` 734, `declare_filtered` 488, `unwatch_filter` 423 | 3,414 | 3,227 | doors 608 | 3,227 | L3-1, perf-tx (L3-3) | in L3-1 and L3-3 | 0 to 500 | - | 0 to 187 |
 | REPLAY the replay and the Interests | `tell_rows` 1,027, `declared_value` 611, `send_change` 514 | 6,021 | 6,709 | - | 6,709 | (under) | L3-2 (held) | 0 | - | -688 |
 | LIVE liveliness | `read_token_view` 839, `hand_lost_tokens` 507 | 2,345 | 6,154 | - | 6,154 | (under) | none | 0 | - | -3,809 |
 | TASKS the tasks, the admin space, encodings | `json::escape_pieces` 586, `z_encoding_from_substr` 264 | 1,876 | 2,561 | - | 2,561 | (under) | none | 0 | - | -685 |
-| area | | 155,270 | 55,451 | | 55,451 | | | 51,900 to 77,047 | 18,946 to 20,346 | |
+| area | | 155,270 | 55,451 | | 55,451 | | | 50,900 to 75,247 | 18,946 to 20,346 | |
 
 The DECL row's estimate holds L3-1's acceptance (api -10,000 or more on the rebased rows, the engine's
 bytes of the declarations one door each) and the core's half (section 4.6). The READ, PUT and GROUP
@@ -273,13 +273,13 @@ send and its leases are in its transport). The READ and PUT rows count it in the
 | | low | high |
 |---|---:|---:|
 | over-bound jobs, sum of (wz - bound) | 105,001 | 105,001 |
-| the lanes' and this lane's steps (section 3) | 51,900 | 77,047 |
+| the lanes' and this lane's steps (section 3) | 50,900 | 75,247 |
 | places (4.7, `a73668e755`, WS-2's move) | 18,946 | 20,346 |
-| left over the bounds | 34,155 | 7,608 |
-| the area at the end of the table | 84,424 | 57,877 |
+| left over the bounds | 35,155 | 9,408 |
+| the area at the end of the table | 85,424 | 59,677 |
 
 The table does not reach the target at either end. What is left lies where the jobs are written
-twice, once in each layer: DECL (up to 1,908), QUERY (up to 8,695), PUT (up to 5,683), GROUP (up to
+twice, once in each layer: DECL (up to 1,908), CONN (up to 3,187), QUERY (up to 8,695), PUT (up to 5,683), GROUP (up to
 3,035), READ (up to 3,600), DELIVER and REMOTE (up to 4,650). The larger structures that cover it:
 
 - **WS-F** (4.5), the engine no layer: 4,000 to 9,000, read after the lanes.

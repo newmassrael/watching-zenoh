@@ -2686,7 +2686,7 @@ section = "4.2"
 status = "not-started"
 families = ["text", "multicast", "scouting"]
 cases = ["*"]
-owner = "unowned"
+owner = "ws-text-scout-1216"
 estimate = [2100, 3200]
 deletes = ["read_endpoint", "EndpointView::link_config", "EndpointView::host_port", "parse_group_locator", "parse_multicast_locator", "LinkTexts::copied", "Session::dialled_text"]
 
@@ -2698,7 +2698,7 @@ section = "4.3"
 status = "not-started"
 families = ["scouting", "rest"]
 cases = ["pico-api-coop-nostd", "pico-peer-coop"]
-owner = "unowned"
+owner = "ws-text-scout-1216"
 estimate = [1200, 1800]
 deletes = ["LookupPort", "PortPlace", "Taker::take", "HelloRecord::stage", "HelloRecord::commit"]
 
@@ -2710,7 +2710,7 @@ section = "4.4"
 status = "not-started"
 families = ["advanced"]
 cases = ["pico-api-coop-nostd"]
-owner = "unowned"
+owner = "ws-adv-1216"
 estimate = [1000, 2100]
 deletes = ["declare_subscriber_state", "AdvSubState::keyexpr", "detect_publishers_on", "Rows::retract"]
 
@@ -2722,7 +2722,7 @@ section = "4.5"
 status = "not-started"
 families = ["declare", "peers", "interest-replay", "lease", "rest"]
 cases = ["*"]
-owner = "unowned"
+owner = "win-sessions-1216"
 estimate = [4000, 9000]
 deletes = ["EngineHalf", "StateHolds", "CoopSession", "FaceSets"]
 
