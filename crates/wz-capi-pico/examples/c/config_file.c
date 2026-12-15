@@ -3,8 +3,8 @@
  * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
  *
  * A session configured from one file: zext_config_apply_file reads the zenoh document whose path
- * is the first argument (config_file.json5 beside this source, which the runs of the examples
- * hand it as an absolute path), whose mode, listen endpoint and scouting go to the config's
+ * is the first argument (config_file.json5 beside this source, given as an absolute path so the
+ * program runs from any directory), whose mode, listen endpoint and scouting go to the config's
  * numbered keys and whose zext member names the profile the session opens under.
  *
  * The program then states its own port with zp_config_insert: a key written after the file holds

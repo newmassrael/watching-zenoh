@@ -1,9 +1,9 @@
-// A synthetic message catalog for the tests of the catalog reader and generator: two nodes, one
-// periodic message protected and supervised, one event message with a replay depth and a segment
-// profile. Every width, constant and name is made up for the tests and unlike any deployment's.
+// A sample message catalog: two nodes, one periodic message protected and supervised, one event
+// message with a replay depth and a segment profile. Every width, constant and name is made up
+// and unlike any deployment's.
 //
-// The catalog generator turns it into the tables the reader's tests compare with what the reader
-// makes of this text.
+// A program reads it with the library's catalog reader (zext_message_catalog_new), and the
+// catalog's schema states the shape it follows.
 {
   nodes: [
     {name: 'north', address: '0x0007A100'},

@@ -24,11 +24,11 @@ SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 ## How it was checked
 
-Before this package was published, the workflow that built it extracted the zip, held every file
-to `manifest.json`, then, with MSVC's `cl` of the package's width, compiled the static assertions
-that each type a program allocates holds what the library writes into it, and compiled every
-example and a package check program against the package's own headers and import library, in
-Visual Studio's Release and Debug configurations, and ran each.
+Before this package was published, its zip was extracted and every file held to `manifest.json`.
+With MSVC's `cl` of the package's width, the static assertions that each type a program allocates
+holds what the library writes into it were compiled, and every example and a package check program
+were compiled against the package's own headers and import library, in Visual Studio's Release and
+Debug configurations, and each was run.
 <!-- build: checked -->
 
 ## Known limits

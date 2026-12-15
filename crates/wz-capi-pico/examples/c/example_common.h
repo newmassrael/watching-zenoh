@@ -12,10 +12,10 @@
  * status is 0 when every check held; the last line printed is the count either way.
  *
  * An example may state, in its leading comment, lines its run prints, one
- * " * expect-line: <line>" each; the library's own test of its examples fails a run that
- * exits 0 without printing each as a whole line of its output. An example that reads a file
- * states it, one " * program-arg: <path>" each, relative to the example's directory: the test
- * hands it the file's absolute path as an argument, so it runs from any working directory.
+ * " * expect-line: <line>" each: a run that exits 0 without printing each as a whole line of
+ * its output has not shown what the example shows. An example that reads a file states it,
+ * one " * program-arg: <path>" each, relative to the example's directory, and takes the file's
+ * path as an argument: given an absolute path, it runs from any working directory.
  * An example states each capability whose functions it calls, one " * requires: <id>" each, as
  * build-statement.json names it: a package whose build has not every one does not carry the
  * example, and its release notes name it with the capabilities the build lacks.

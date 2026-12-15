@@ -20,9 +20,9 @@
  *
  * In the single-threaded arm (a library built without multi-thread) there is no read task
  * and the program's cycle also steps the session: zp_spin_once on each session, which reads,
- * keeps the lease and serves what is due. That arm is the
- * `#if Z_FEATURE_MULTI_THREAD == 0` branch below; the hosted runs build the default library,
- * which is the multi-threaded arm.
+ * keeps the lease and serves what is due. That arm is the `#if Z_FEATURE_MULTI_THREAD == 0`
+ * branch below; a library built with multi-thread support, whose config.h defines
+ * Z_FEATURE_MULTI_THREAD 1, takes the other.
  */
 
 #define EXAMPLE_NAME "example-periodic"
