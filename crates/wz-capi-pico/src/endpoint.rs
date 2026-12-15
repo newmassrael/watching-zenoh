@@ -793,7 +793,8 @@ mod tests {
     }
 
     /// An endpoint's text is cut at the first of each separator: the metadata goes, an empty pair
-    /// is skipped, a value keeps an `=` of its own, and a text with no scheme names none.
+    /// before a key makes the key one no link knows, as pico's key runs to the next `=`, a value
+    /// keeps an `=` of its own, and a text with no scheme names none.
     #[test]
     fn an_endpoint_is_cut_at_its_first_separators() {
         assert_eq!(cut("a#b#c", b'#'), Some(("a", "b#c")));
@@ -807,6 +808,10 @@ mod tests {
         assert_eq!(read_endpoint("no-scheme").scheme, Scheme::Unnamed);
         assert_eq!(
             dialled("udp/127.0.0.1:9000?rel=1#;;iface=lo;").as_deref(),
+            Ok("udp/127.0.0.1:9000")
+        );
+        assert_eq!(
+            dialled("udp/127.0.0.1:9000?rel=1#iface=lo;").as_deref(),
             Ok("udp/127.0.0.1:9000#iface=lo")
         );
         assert_eq!(
