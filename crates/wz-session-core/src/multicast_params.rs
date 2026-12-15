@@ -321,13 +321,22 @@ impl MulticastParams {
             })
     }
 
+    /// The sequence-number resolution this node's Join states: the group's own, or the protocol
+    /// default under `join-sn-resolution` = `default`, whatever the group runs at.
+    pub const fn join_seq_num_res(&self) -> u8 {
+        match self.policy.join_sn_resolution() {
+            crate::policy::JoinSnResolution::Own => self.seq_num_res,
+            crate::policy::JoinSnResolution::Default => PROTOCOL_DEFAULT_RESOLUTION,
+        }
+    }
+
     /// R311kq — whether this node's JOIN must carry the S-flag optionals
     /// (`sn_res` cbyte + `batch_size`): exactly when any of them departs
     /// from the protocol defaults, so an omitted optional stays an honest
     /// "I run the protocol defaults" statement (zenoh-pico
     /// `_z_t_msg_make_join`, protocol/definitions/transport.c:117-120).
     pub fn join_advertises_caps(&self) -> bool {
-        self.seq_num_res != PROTOCOL_DEFAULT_RESOLUTION
+        self.join_seq_num_res() != PROTOCOL_DEFAULT_RESOLUTION
             || self.req_id_res != PROTOCOL_DEFAULT_RESOLUTION
             || self.batch_size != PROTOCOL_DEFAULT_BATCH_SIZE
     }

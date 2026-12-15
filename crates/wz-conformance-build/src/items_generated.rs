@@ -809,6 +809,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "bits-32",
     ),
     (
+        "join-sn-resolution",
+        "WZ_POLICY_JOIN_SN_RESOLUTION",
+        &["own", "default"],
+        "own",
+    ),
+    (
         "supervision-after-expiry",
         "WZ_POLICY_SUPERVISION_AFTER_EXPIRY",
         &["latch", "rearm"],
@@ -1328,6 +1334,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_TX_EXPIRY_KEEPS_SESSION", "zenoh", "off"),
     ("WZ_POLICY_MULTICAST_LINK_REQUIRES_IFACE", "zenoh-c", "off"),
     ("WZ_POLICY_MULTICAST_LINK_REQUIRES_IFACE", "zenoh", "off"),
+    ("WZ_POLICY_JOIN_SN_RESOLUTION", "zenoh-c", "default"),
+    ("WZ_POLICY_JOIN_SN_RESOLUTION", "zenoh", "default"),
     ("WZ_POLICY_CROSSING_LINKS", "zenoh-c", "tie-by-zid"),
     ("WZ_POLICY_CROSSING_LINKS", "zenoh", "tie-by-zid"),
     ("WZ_POLICY_HANDSHAKE_COOKIE", "zenoh-c", "stateless"),

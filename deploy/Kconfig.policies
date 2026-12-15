@@ -795,6 +795,48 @@ config WZ_POLICY_SN_RESOLUTION_ALLOWS_BITS_64
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+choice WZ_POLICY_JOIN_SN_RESOLUTION
+	prompt "join-sn-resolution"
+	default WZ_POLICY_JOIN_SN_RESOLUTION_OWN
+	help
+	  Which sequence-number width the Join of a multicast group states. `own`, as
+	  zenoh-pico does, states the width the group's session runs at, the one
+	  `sn-resolution` or the configuration names. `default`, as zenoh does, states
+	  the 32-bit default whatever width the session runs at. A member compares the
+	  width a Join states with its own under either value, so under `default` a
+	  group whose width is not 32 bits refuses every Join, its own members' as
+	  zenoh's. The two values write the same Join for a group of 32 bits.
+	  Upstream: States the 32-bit default in every Join whatever width the group's
+	  sequence numbers run at (`io/zenoh-transport/src/multicast/link.rs` @
+	  `resolution: Resolution::default(),`), while a member refuses a Join that
+	  states another width than the one its configuration names
+	  (`io/zenoh-transport/src/multicast/rx.rs` @
+	  `if join.resolution != self.manager.config.resolution {`).
+
+config WZ_POLICY_JOIN_SN_RESOLUTION_OWN
+	bool "own"
+
+config WZ_POLICY_JOIN_SN_RESOLUTION_DEFAULT
+	bool "default"
+
+endchoice
+
+config WZ_POLICY_JOIN_SN_RESOLUTION_ALLOWS_OWN
+	bool "join-sn-resolution allows own" if !WZ_POLICY_JOIN_SN_RESOLUTION_OWN
+	default y
+	help
+	  Whether `own` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_JOIN_SN_RESOLUTION_ALLOWS_DEFAULT
+	bool "join-sn-resolution allows default" if !WZ_POLICY_JOIN_SN_RESOLUTION_DEFAULT
+	default y
+	help
+	  Whether `default` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 choice WZ_POLICY_SUPERVISION_AFTER_EXPIRY
 	prompt "supervision-after-expiry"
 	default WZ_POLICY_SUPERVISION_AFTER_EXPIRY_LATCH

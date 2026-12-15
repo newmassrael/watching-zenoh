@@ -9686,6 +9686,37 @@ to know its traffic. The request-id resolution is not part of this policy.
 zenoh-pico = "bits-32"
 
 [[policy]]
+id = "join-sn-resolution"
+kind = "choice"
+kconfig = "WZ_POLICY_JOIN_SN_RESOLUTION"
+choices = ["own", "default"]
+default = "own"
+upstream = "States the 32-bit default in every Join whatever width the group's sequence numbers run at (`io/zenoh-transport/src/multicast/link.rs` @ `resolution: Resolution::default(),`), while a member refuses a Join that states another width than the one its configuration names (`io/zenoh-transport/src/multicast/rx.rs` @ `if join.resolution != self.manager.config.resolution {`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: the Join states one width or the other.
+wire = "visible"
+since = 2
+help = '''
+Which sequence-number width the Join of a multicast group states. `own`, as
+zenoh-pico does, states the width the group's session runs at, the one
+`sn-resolution` or the configuration names. `default`, as zenoh does, states
+the 32-bit default whatever width the session runs at. A member compares the
+width a Join states with its own under either value, so under `default` a
+group whose width is not 32 bits refuses every Join, its own members' as
+zenoh's. The two values write the same Join for a group of 32 bits.
+'''
+
+[policy.original_default]
+# zenoh-pico states the width it runs at, which it builds in
+# (`vendor/zenoh-pico/src/protocol/definitions/transport.c` @
+# `msg._body._join._seq_num_res = Z_SN_RESOLUTION;`).
+zenoh-pico = "own"
+zenoh-c = "default"
+zenoh = "default"
+
+[[policy]]
 id = "supervision-after-expiry"
 kind = "choice"
 kconfig = "WZ_POLICY_SUPERVISION_AFTER_EXPIRY"
@@ -12025,6 +12056,7 @@ reply-auto-timestamp = "off"
 subscriber-overload = "block"
 key-set = "open"
 sn-resolution = "bits-32"
+join-sn-resolution = "own"
 supervision-after-expiry = "latch"
 e2e-supervision-notify = "status-only"
 replay-reply-shape = "frame-per-sample"
@@ -12132,6 +12164,7 @@ reply-auto-timestamp = "off"
 subscriber-overload = "block"
 key-set = "open"
 sn-resolution = "bits-32"
+join-sn-resolution = "own"
 supervision-after-expiry = "latch"
 e2e-supervision-notify = "status-only"
 replay-reply-shape = "frame-per-sample"
@@ -12235,6 +12268,7 @@ reply-auto-timestamp = "off"
 subscriber-overload = "block"
 key-set = "open"
 sn-resolution = "bits-32"
+join-sn-resolution = "own"
 supervision-after-expiry = "latch"
 e2e-supervision-notify = "status-only"
 replay-reply-shape = "frame-per-sample"

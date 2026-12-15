@@ -372,6 +372,51 @@ impl Default for SnResolution {
     }
 }
 
+/// `join-sn-resolution`: Which sequence-number width the Join of a multicast group states.
+/// `own`, as zenoh-pico does, states the width the group's session runs at, the one
+/// `sn-resolution` or the configuration names. `default`, as zenoh does, states the 32-bit
+/// default whatever width the session runs at. A member compares the width a Join states
+/// with its own under either value, so under `default` a group whose width is not 32 bits
+/// refuses every Join, its own members' as zenoh's. The two values write the same Join for
+/// a group of 32 bits.
+/// Upstream: States the 32-bit default in every Join whatever width the group's sequence
+/// numbers run at (`io/zenoh-transport/src/multicast/link.rs` @
+/// `resolution: Resolution::default(),`), while a member refuses a Join that states another
+/// width than the one its configuration names (`io/zenoh-transport/src/multicast/rx.rs` @
+/// `if join.resolution != self.manager.config.resolution {`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JoinSnResolution {
+    /// `own`.
+    Own,
+    /// `default`.
+    Default,
+}
+
+impl JoinSnResolution {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Own => "own",
+            Self::Default => "default",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["own", "default"];
+    const ALL: [Self; 2] = [Self::Own, Self::Default];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_JOIN_SN_RESOLUTION");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Own)
+    }
+}
+
+impl Default for JoinSnResolution {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// `supervision-after-expiry`: What a checkpoint does when it is fed after its deadline was
 /// missed. `latch` leaves it expired: the missed deadline stays visible, the node stays
 /// unhealthy, and the checkpoint is supervised again only when it is stopped and started,
@@ -2193,6 +2238,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("tx-expiry-keeps-session", Original::Zenoh, "off"),
     ("multicast-link-requires-iface", Original::ZenohC, "off"),
     ("multicast-link-requires-iface", Original::Zenoh, "off"),
+    ("join-sn-resolution", Original::ZenohC, "default"),
+    ("join-sn-resolution", Original::Zenoh, "default"),
     ("crossing-links", Original::ZenohC, "tie-by-zid"),
     ("crossing-links", Original::Zenoh, "tie-by-zid"),
     ("handshake-cookie", Original::ZenohC, "stateless"),
@@ -2357,6 +2404,13 @@ pub struct SessionPolicy {
     /// reads `transport/link/tx/sequence_number_resolution`, whose default is 32 bits, and
     /// zenoh-pico builds in `Z_SN_RESOLUTION 0x02` with no setting for another.
     sn_resolution: SnResolutionBound,
+    /// `join-sn-resolution`. Upstream: States the 32-bit default in every Join whatever
+    /// width the group's sequence numbers run at
+    /// (`io/zenoh-transport/src/multicast/link.rs` @ `resolution: Resolution::default(),`),
+    /// while a member refuses a Join that states another width than the one its
+    /// configuration names (`io/zenoh-transport/src/multicast/rx.rs` @
+    /// `if join.resolution != self.manager.config.resolution {`).
+    join_sn_resolution: JoinSnResolutionBound,
     /// `supervision-after-expiry`. Upstream: Supervises nothing: an application that stops
     /// making progress is not noticed by the library, so there is no expiry and nothing for
     /// a later feed to do.
@@ -2755,6 +2809,7 @@ impl SessionPolicy {
             subscriber_overload: Bound::build_default(),
             key_set: Bound::build_default(),
             sn_resolution: Bound::build_default(),
+            join_sn_resolution: Bound::build_default(),
             supervision_after_expiry: Bound::build_default(),
             e2e_supervision_notify: Bound::build_default(),
             replay_reply_shape: Bound::build_default(),
@@ -2848,6 +2903,7 @@ impl SessionPolicy {
             multicast_link_requires_iface: Bound::inside(MulticastLinkRequiresIface::of_original(
                 original,
             )),
+            join_sn_resolution: Bound::inside(JoinSnResolution::of_original(original)),
             crossing_links: Bound::inside(CrossingLinks::of_original(original)),
             handshake_cookie: Bound::inside(HandshakeCookie::of_original(original)),
             held_publish_drop: Bound::inside(HeldPublishDrop::of_original(original)),
@@ -3146,6 +3202,20 @@ impl SessionPolicy {
         value: SnResolution,
     ) -> Result<(), OutsideDomain<SnResolution>> {
         self.sn_resolution = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `join-sn-resolution` as this snapshot holds it.
+    pub const fn join_sn_resolution(&self) -> JoinSnResolution {
+        self.join_sn_resolution.get()
+    }
+
+    /// Selects `join-sn-resolution`, when the build's domain holds `value`.
+    pub fn select_join_sn_resolution(
+        &mut self,
+        value: JoinSnResolution,
+    ) -> Result<(), OutsideDomain<JoinSnResolution>> {
+        self.join_sn_resolution = Bound::select(value)?;
         Ok(())
     }
 
@@ -6071,6 +6141,102 @@ impl PolicyField for SnResolution {
 
     fn held_in(policy: &SessionPolicy) -> Self {
         policy.sn_resolution.get()
+    }
+}
+
+/// How `join-sn-resolution` is held: in no byte when its domain is one value.
+type JoinSnResolutionBound = Bound<JoinSnResolution, { JoinSnResolution::HELD }>;
+
+impl PolicyValue for JoinSnResolution {
+    const POLICY: &'static str = "join-sn-resolution";
+    const ALL: &'static [Self] = &[Self::Own, Self::Default];
+    const IDS: &'static [&'static str] = &["own", "default"];
+    const NAMES: &'static str = "join-sn-resolution\0own\0default";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_JOIN_SN_RESOLUTION_ALLOWS_OWN"),
+            option_env!("WZ_POLICY_JOIN_SN_RESOLUTION_ALLOWS_DEFAULT"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_JOIN_SN_RESOLUTION_ALLOWS_DEFAULT"),
+        Self::Default as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_JOIN_SN_RESOLUTION_ALLOWS_DEFAULT"),
+        Self::Default as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::Own,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl JoinSnResolution {
+    /// Whether the build's environment states `join-sn-resolution` (`WZ_POLICY_JOIN_SN_RESOLUTION`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_JOIN_SN_RESOLUTION").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::Default,
+            Original::Zenoh => Self::Default,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_JOIN_SN_RESOLUTION_ALLOWS_DEFAULT"),
+            Original::Zenoh => option_env!("WZ_POLICY_JOIN_SN_RESOLUTION_ALLOWS_DEFAULT"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+}
+
+const _: () = assert!(
+    JoinSnResolution::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<JoinSnResolution>(JoinSnResolution::DEFAULT as usize),
+    "the default of join-sn-resolution is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for JoinSnResolution {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::JoinSnResolution);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_join_sn_resolution(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.join_sn_resolution.get()
     }
 }
 
@@ -14224,6 +14390,7 @@ pub enum SnapshotField {
     SubscriberOverload,
     KeySet,
     SnResolution,
+    JoinSnResolution,
     SupervisionAfterExpiry,
     E2eSupervisionNotify,
     ReplayReplyShape,
@@ -14359,6 +14526,7 @@ impl SnapshotField {
             Self::SubscriberOverload => SubscriberOverload::NAMES,
             Self::KeySet => KeySet::NAMES,
             Self::SnResolution => SnResolution::NAMES,
+            Self::JoinSnResolution => JoinSnResolution::NAMES,
             Self::SupervisionAfterExpiry => SupervisionAfterExpiry::NAMES,
             Self::E2eSupervisionNotify => E2eSupervisionNotify::NAMES,
             Self::ReplayReplyShape => ReplayReplyShape::NAMES,
@@ -14499,6 +14667,7 @@ impl SnapshotField {
             Self::SubscriberOverload => select_at::<SubscriberOverload>(policy, index),
             Self::KeySet => select_at::<KeySet>(policy, index),
             Self::SnResolution => select_at::<SnResolution>(policy, index),
+            Self::JoinSnResolution => select_at::<JoinSnResolution>(policy, index),
             Self::SupervisionAfterExpiry => select_at::<SupervisionAfterExpiry>(policy, index),
             Self::E2eSupervisionNotify => select_at::<E2eSupervisionNotify>(policy, index),
             Self::ReplayReplyShape => select_at::<ReplayReplyShape>(policy, index),
@@ -14638,6 +14807,7 @@ impl SnapshotField {
             Self::SubscriberOverload => held_at::<SubscriberOverload>(policy),
             Self::KeySet => held_at::<KeySet>(policy),
             Self::SnResolution => held_at::<SnResolution>(policy),
+            Self::JoinSnResolution => held_at::<JoinSnResolution>(policy),
             Self::SupervisionAfterExpiry => held_at::<SupervisionAfterExpiry>(policy),
             Self::E2eSupervisionNotify => held_at::<E2eSupervisionNotify>(policy),
             Self::ReplayReplyShape => held_at::<ReplayReplyShape>(policy),
@@ -14754,7 +14924,7 @@ impl SnapshotField {
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 57 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 58 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -14778,6 +14948,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<SubscriberOverload>(),
     PolicyEntry::of::<KeySet>(),
     PolicyEntry::of::<SnResolution>(),
+    PolicyEntry::of::<JoinSnResolution>(),
     PolicyEntry::of::<SupervisionAfterExpiry>(),
     PolicyEntry::of::<E2eSupervisionNotify>(),
     PolicyEntry::of::<ReplayReplyShape>(),
@@ -14894,7 +15065,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
 /// carries its capability: its id, then each of its values after a NUL, as its value type
 /// keeps them (`NAMES`). What a profile the build declares may state for a build that has the
 /// policy (`crate::profile_table::check_when_built`); read as the build compiles.
-pub const STATABLE_POLICY_NAMES: [&str; 91] = [
+pub const STATABLE_POLICY_NAMES: [&str; 92] = [
     MulticastLoopback::NAMES,
     TcpKeepalive::NAMES,
     TxNoProgressDeadline::NAMES,
@@ -14914,6 +15085,7 @@ pub const STATABLE_POLICY_NAMES: [&str; 91] = [
     SubscriberOverload::NAMES,
     KeySet::NAMES,
     SnResolution::NAMES,
+    JoinSnResolution::NAMES,
     SupervisionAfterExpiry::NAMES,
     E2eSupervisionNotify::NAMES,
     ReplayReplyShape::NAMES,
@@ -15014,6 +15186,7 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("subscriber-overload", "block"),
         Statement::new("key-set", "open"),
         Statement::new("sn-resolution", "bits-32"),
+        Statement::new("join-sn-resolution", "own"),
         Statement::new("supervision-after-expiry", "latch"),
         Statement::new("e2e-supervision-notify", "status-only"),
         Statement::new("replay-reply-shape", "frame-per-sample"),
@@ -15126,7 +15299,7 @@ const PROFILE_STANDARD: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 55 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 56 + count_set(&CARRIED));
 
 /// The profile `fixed-keys`: For a deployment whose nodes share one dictionary of key ids
 /// and send no declarations: keys go on the wire by their id, a peer that echoes no
@@ -15157,6 +15330,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("subscriber-overload", "block"),
         Statement::new("key-set", "open"),
         Statement::new("sn-resolution", "bits-32"),
+        Statement::new("join-sn-resolution", "own"),
         Statement::new("supervision-after-expiry", "latch"),
         Statement::new("e2e-supervision-notify", "status-only"),
         Statement::new("replay-reply-shape", "frame-per-sample"),
@@ -15269,7 +15443,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 55 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 56 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at its default, as in standard. A
@@ -15296,6 +15470,7 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("subscriber-overload", "block"),
         Statement::new("key-set", "open"),
         Statement::new("sn-resolution", "bits-32"),
+        Statement::new("join-sn-resolution", "own"),
         Statement::new("supervision-after-expiry", "latch"),
         Statement::new("e2e-supervision-notify", "status-only"),
         Statement::new("replay-reply-shape", "frame-per-sample"),
@@ -15408,7 +15583,7 @@ const PROFILE_EXTENDED: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 55 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 56 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub const DECLARED_PROFILES: [Profile; 3] =
@@ -15416,7 +15591,7 @@ pub const DECLARED_PROFILES: [Profile; 3] =
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 93] = [
+const OWN_ZENOH_PICO: [OwnValue; 94] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -15507,6 +15682,11 @@ const OWN_ZENOH_PICO: [OwnValue; 93] = [
         "sn-resolution",
         "bits-32",
         <SnResolution as PolicyValue>::DEFAULT.position(),
+    ),
+    OwnValue::new(
+        "join-sn-resolution",
+        "own",
+        <JoinSnResolution as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "supervision-after-expiry",
@@ -15904,6 +16084,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
         Statement::new("subscriber-overload", "block"),
         Statement::new("key-set", "open"),
         Statement::new("sn-resolution", "bits-32"),
+        Statement::new("join-sn-resolution", "own"),
         Statement::new("supervision-after-expiry", "latch"),
         Statement::new("e2e-supervision-notify", "status-only"),
         Statement::new("replay-reply-shape", "frame-per-sample"),
@@ -15981,7 +16162,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 93] = [
+const OWN_ZENOH_C: [OwnValue; 94] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -16072,6 +16253,11 @@ const OWN_ZENOH_C: [OwnValue; 93] = [
         "sn-resolution",
         "bits-32",
         <SnResolution as PolicyValue>::DEFAULT.position(),
+    ),
+    OwnValue::new(
+        "join-sn-resolution",
+        "default",
+        <JoinSnResolution as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "supervision-after-expiry",
@@ -16469,6 +16655,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
         Statement::new("subscriber-overload", "block"),
         Statement::new("key-set", "open"),
         Statement::new("sn-resolution", "bits-32"),
+        Statement::new("join-sn-resolution", "default"),
         Statement::new("supervision-after-expiry", "latch"),
         Statement::new("e2e-supervision-notify", "status-only"),
         Statement::new("replay-reply-shape", "frame-per-sample"),
@@ -16546,7 +16733,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 93] = [
+const OWN_ZENOH: [OwnValue; 94] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -16637,6 +16824,11 @@ const OWN_ZENOH: [OwnValue; 93] = [
         "sn-resolution",
         "bits-32",
         <SnResolution as PolicyValue>::DEFAULT.position(),
+    ),
+    OwnValue::new(
+        "join-sn-resolution",
+        "default",
+        <JoinSnResolution as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "supervision-after-expiry",
@@ -17034,6 +17226,7 @@ const PROFILE_OF_ZENOH: Profile = Profile {
         Statement::new("subscriber-overload", "block"),
         Statement::new("key-set", "open"),
         Statement::new("sn-resolution", "bits-32"),
+        Statement::new("join-sn-resolution", "default"),
         Statement::new("supervision-after-expiry", "latch"),
         Statement::new("e2e-supervision-notify", "status-only"),
         Statement::new("replay-reply-shape", "frame-per-sample"),

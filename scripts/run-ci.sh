@@ -20560,6 +20560,15 @@ layer_ewirez_zenohd_wire_dissection() {
                 timeout "$EWIREZ_WITNESS_BUDGET" cargo test -p wz-integration-tests \
                 "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
 
+            # `join-sn-resolution` -- the width a Join states, a stock zenohd's group of a width
+            # that is not the default against the Join wz writes under each original's policy.
+            wz_test_args wz-integration-tests join_sn_resolution_zenohd_differential
+            _runci_leg stock-zenoh-join-width -- _ewirez_then_say \
+                "  Ewirez: a Join states the width a stock zenohd's states under zenoh's policy" \
+                _runci_guarded_test "Ewirez stock-zenoh join width" \
+                timeout "$EWIREZ_WITNESS_BUDGET" cargo test -p wz-integration-tests \
+                "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
+
             # Open-debt item 175 -- the CLOSE SCOPE of an established session. Layer Z's
             # close scope witness reads the establishment reject; this reads the Close a
             # stock zenoh client writes when it drops a session it established with

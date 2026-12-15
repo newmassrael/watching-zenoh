@@ -21,6 +21,7 @@ mod coop_sample_reliability;
 mod coop_storage_pico_put_then_get;
 mod hal_timer_routing;
 mod ip_protocol_opinion_split;
+mod join_sn_resolution_zenohd_differential;
 mod layer3_inbound_declare;
 mod link_emitter_b6;
 mod network_isolation_netns;

@@ -262,6 +262,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "negotiated"
             },
+            "join-sn-resolution": {
+              "description": "Which sequence-number width the Join of a multicast group states.",
+              "enum": [
+                "own",
+                "default"
+              ],
+              "default": "own",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
             "supervision-after-expiry": {
               "description": "What a checkpoint does when it is fed after its deadline was missed.",
               "enum": [

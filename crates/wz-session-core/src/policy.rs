@@ -876,6 +876,20 @@ mod tests {
             original_default("reply-err-key", Original::ZenohC),
             Some("query-key")
         );
+        // zenoh-pico's Join states the width it runs at; zenoh's the default whatever its width,
+        // and zenoh-c's group is zenoh's.
+        assert_eq!(
+            original_default("join-sn-resolution", Original::ZenohPico),
+            None
+        );
+        assert_eq!(
+            original_default("join-sn-resolution", Original::Zenoh),
+            Some("default")
+        );
+        assert_eq!(
+            original_default("join-sn-resolution", Original::ZenohC),
+            Some("default")
+        );
         // zenoh-pico sends an Err at a QoS of its own; zenoh at the query's, and zenoh-c's Err is
         // zenoh's.
         assert_eq!(original_default("reply-err-qos", Original::ZenohPico), None);
@@ -1110,6 +1124,9 @@ mod tests {
             build
                 .select_lease_expiry(own_or_build(original, LeaseExpiry::STATED))
                 .expect("inside the domain");
+            build
+                .select_join_sn_resolution(own_or_build(original, JoinSnResolution::STATED))
+                .expect("inside the domain");
             assert_eq!(
                 opened,
                 build,
@@ -1156,6 +1173,7 @@ mod tests {
                     "group-tx-coalesce",
                     "held-publish-drop",
                     "lease-expiry",
+                    "join-sn-resolution",
                 ]
                 .contains(policy),
                 "{policy} of {}: an original's value this test does not expect",
@@ -1249,6 +1267,13 @@ mod tests {
                 assert_eq!(
                     SessionPolicy::of_original(pico).link_refusal(),
                     LinkRefusal::Fin
+                );
+            }
+            if !JoinSnResolution::STATED && !JoinSnResolution::own_allowance_stated(pico) {
+                assert!(JoinSnResolution::DOMAIN.contains(JoinSnResolution::Own));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).join_sn_resolution(),
+                    JoinSnResolution::Own
                 );
             }
             if !LeaseExpiry::STATED && !LeaseExpiry::own_allowance_stated(pico) {
@@ -1478,6 +1503,7 @@ mod tests {
         pico!(InitialPushInterestId, InitialPushInterestId::Zero);
         pico!(ReplyErrKey, ReplyErrKey::Empty);
         pico!(ReplyErrQos, ReplyErrQos::DataBlock);
+        pico!(JoinSnResolution, JoinSnResolution::Own);
         pico!(LinkRefusal, LinkRefusal::Fin);
         pico!(EstablishmentFailure, EstablishmentFailure::Fin);
         let tls = if cfg!(feature = "carries-tls-empty-roots-refused") {
