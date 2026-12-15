@@ -4282,16 +4282,17 @@ mod tests {
     /// fragments. Turned red by a frame of either channel cut by the other's budget.
     #[test]
     fn a_place_cuts_each_channel_by_its_own_budget() {
-        let socket = Socket::with_room(16);
+        let socket = Socket::with_room(64);
         let mut place = place(64, false);
+        // Past a fragment's header budget, so each fragment carries a chunk of the message.
         let frame = PlaceFrame {
             reliable: 64,
-            best_effort: 10,
+            best_effort: 24,
             sn_mask: mask_from_res(0x02),
         };
         place.frame(frame);
         assert_eq!(place.framed(), frame);
-        let bytes = b"0123456789abcdef";
+        let bytes = b"0123456789abcdefghijklmnopqrstuv";
         assert_eq!(
             push(&mut place, &socket, message(true, false), bytes),
             PushOutcome::Pushed
@@ -4312,6 +4313,12 @@ mod tests {
                 .iter()
                 .all(|datagram| datagram.len() <= frame.best_effort),
             "the best-effort frames are cut by their own budget: {:?}",
+            socket.seen()
+        );
+        #[cfg(feature = "transport-fragmentation")]
+        assert!(
+            socket.seen().len() > 2,
+            "cut into a chain: {:?}",
             socket.seen()
         );
     }
