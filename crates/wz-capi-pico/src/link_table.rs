@@ -201,6 +201,9 @@ impl EntitySets {
     /// door that stated none the set its row of the closed key set names, or none. An entity of no
     /// kind the key set declares (`None`, a liveliness subscriber's), and one the key set does
     /// not declare, keeps what its door stated.
+    // One body for the four doors: the two advanced doors name a constant kind, and an inlined
+    // copy of both key set searches in each of them outweighs the call.
+    #[inline(never)]
     pub(crate) fn entity_set(
         &self,
         kind: Option<EntityKind>,
