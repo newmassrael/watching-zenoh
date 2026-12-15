@@ -55,6 +55,27 @@ lease and keep-alive dues, and the interest bits the read waits on. A listen end
 kind listener whose readable event is an accept. Membership (add, remove) is the session lock's;
 nothing else of the read is.
 
+The row's fields and the lanes whose parts they are:
+
+| field | today | lifetime and lock |
+|---|---|---|
+| link | the link body (`StreamFlow`, `DatagramFlow`) in the link driver: socket, receive buffer | the link's; the read alone receives |
+| tx ring | `TxRegion` (`link/records.rs`): `TxRing` + record length + bytes + parked, inside the link body behind its send half's lock (`TxHold`) | kept whole; the read's `try_hold` never waits; the send half's lock stays a layer below the send place's |
+| send place | `SendPlace<RingLend>` (`transport_tx/ring_lend.rs`) and `LinkTx.batch_slots` | the row's send place lock, the one place a send waits |
+| routes | `PushRepeats` / `PushApart` today, one `LinkRoutes` (`push/routes.rs`) in the rx lane | the link's: empty for a new link, emptied on any event of the link, a record not a push, a move of the session's rows or of the face's joins; written and read by the link's read alone, lent to its walk, no lock |
+| life | the link machine's value | the read's |
+| dues | lease, keep-alive, the open's handshake deadline | the read's; the table's due is their least |
+| interest | the bits W waits on: readable, and room only while a write was refused for room | the read's, changed at edges |
+| zid | the peer's | set once by the handshake |
+
+A group is a row of kind group: its socket, interest, receive and send parts and one due. Its
+members are not rows of the table: they are the rows of the group's receive machine
+(`MulticastDispatcher`), each holding its own sequence numbers, chains, lease and what is told of
+it; the group's step judges their leases and departures and answers the least lease as the group
+row's due. Readers walk members through the group face (`members`, `announced_members`,
+`first_untold_member`, `take_member_untold`). A member made a row would carry a socket, a
+buffer, a ring and a lock it never uses, once for each member.
+
 **One read function.** `read_once(until)`:
 1. wait on the table's one registered interest set (W: the readable rows, a row's room only while
    a write of it was refused for room), bounded by the earliest due of the table;
