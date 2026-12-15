@@ -388,6 +388,7 @@ impl<'a> JudgedFacts<'a> {
     fn of_request(request: &'a crate::wire::RequestOwned, reliable: bool) -> Self {
         #[cfg(feature = "request-query")]
         use crate::held_list::HeldList;
+        #[cfg(any(feature = "request-query", feature = "request-put-del"))]
         use wz_codecs::request::RequestOwnedVariant as B;
         let (arm, payload_len, attachment_len) = match &request.body {
             #[cfg(feature = "request-query")]
@@ -424,6 +425,7 @@ impl<'a> JudgedFacts<'a> {
 
     #[cfg(feature = "codec-request")]
     fn of_request_view(request: &wz_codecs::request::RequestView<'a>, reliable: bool) -> Self {
+        #[cfg(any(feature = "request-query", feature = "request-put-del"))]
         use wz_codecs::request::RequestViewVariant as B;
         let (arm, payload_len, attachment_len) = match &request.body {
             #[cfg(feature = "request-query")]
@@ -770,7 +772,8 @@ fn put_view_attachment(put: &wz_codecs::msg_put::MsgPutView<'_>) -> usize {
 /// as every reader of an attachment takes it; 0 in a build that reads no attachment.
 #[cfg(any(
     feature = "codec-push",
-    feature = "codec-request",
+    feature = "request-query",
+    feature = "request-put-del",
     feature = "codec-response"
 ))]
 fn attachment_len<'c, T: crate::ext_view::ExtEntryBytes<'c>>(

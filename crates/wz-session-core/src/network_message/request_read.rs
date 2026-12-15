@@ -90,6 +90,8 @@ mod tests {
                 assert_eq!(crossed.tag(), 0x03);
                 assert_eq!(crossed.body().as_slice(), &bytes[3..]);
             }
+            // A build that reads neither a Query nor a publication has no other arm.
+            #[allow(unreachable_patterns)]
             other => panic!("the Query is crossed; got {other:?}"),
         }
     }

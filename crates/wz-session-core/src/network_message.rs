@@ -694,7 +694,9 @@ fn request_view_admission(
     rules: crate::ext_admit::ChainRules,
     request: &wz_codecs::request::RequestView<'_>,
 ) -> crate::ext_admit::ExtAdmission {
-    use crate::ext_admit::{ExtCarrier as C, NetworkEnvelope as N, ZenohBody as Z};
+    #[cfg(any(feature = "request-query", feature = "request-put-del"))]
+    use crate::ext_admit::ZenohBody as Z;
+    use crate::ext_admit::{ExtCarrier as C, NetworkEnvelope as N};
     use crate::ext_view::walked;
     use wz_codecs::request::RequestViewVariant as B;
     // The rule of [`judge_request_chains`] -- the envelope's chain, then the body's -- over chains
@@ -1054,7 +1056,9 @@ pub fn as_routed(message: &NetworkMessage) -> Option<NetworkMessage> {
 /// which is handed a Request and not a [`NetworkMessage`].
 #[cfg(all(feature = "alloc", feature = "codec-request"))]
 pub fn request_as_routed(request: &RequestOwned<WireStorage>) -> Option<RequestOwned<WireStorage>> {
-    use crate::ext_admit::{ExtCarrier as C, NetworkEnvelope as N, ZenohBody as Z};
+    #[cfg(any(feature = "request-query", feature = "request-put-del"))]
+    use crate::ext_admit::ZenohBody as Z;
+    use crate::ext_admit::{ExtCarrier as C, NetworkEnvelope as N};
     use crate::held_list::HeldList;
     use wz_codecs::request::RequestOwnedVariant as B;
     let body = match &request.body {

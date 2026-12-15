@@ -170,7 +170,10 @@ use crate::wire::{RequestOwned, RequestOwnedVariant};
 use crate::wire::ResponseOwned;
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
 use crate::wireexpr_resolve::MappingSpaces;
-#[cfg(all(feature = "codec-request", feature = "alloc"))]
+#[cfg(all(
+    feature = "alloc",
+    any(feature = "request-query", feature = "request-put-del")
+))]
 use crate::wireexpr_resolve::{
     resolve_wireexpr_in, resolve_wireexpr_into, KeyexprBuf, KeyexprPastBound,
 };
