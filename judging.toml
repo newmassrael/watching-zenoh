@@ -1,7 +1,0 @@
-value = "bbcdb6c91a966a9e24c8441d874de6ef03deb67d"
-at = 1797332865
-
-[[prefixes]]
-items = [2416]
-verdict = "derive-failed"
-said = "an action of abi-file file-round regen-codegen crossimpl-links failed (status 1); the account says which"
