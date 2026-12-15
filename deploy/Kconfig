@@ -19,3 +19,11 @@ config WZ_SESSION_PROFILES_FILE
 	  limits from (zext_config_set_profile, a document's zext/profile): a path from the
 	  repository's root, or an absolute one. Empty, the build declares none. A row that states
 	  a value the build's domain leaves out fails the build by name.
+
+config WZ_PACKAGE_SLOT
+	string "The crate a package hands the build in the place of the slot"
+	default ""
+	help
+	  The directory of a package's crate that implements the face of wz-package-face and takes
+	  the place of wz-package-slot: a path from the repository's root, or an absolute one. Empty,
+	  the build links no package and every point is the preset's.
