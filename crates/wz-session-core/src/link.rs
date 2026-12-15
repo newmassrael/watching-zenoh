@@ -209,6 +209,24 @@ pub enum LinkKind {
     Ws,
 }
 
+/// One row of [`LinkKind::facts`]: what a kind of link is to its locators, to a rule and to a
+/// reader of the link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct KindFacts {
+    /// The scheme a locator of the kind opens with, before its `/`.
+    scheme: &'static str,
+    /// The metadata a locator of the kind carries after its address's `?`, empty for none.
+    metadata: &'static str,
+    /// The protocol a rule sees the link as.
+    protocol: InterceptorLink,
+    /// Whether the link carries a byte stream rather than framed datagrams.
+    streamed: bool,
+    /// Whether the link delivers reliably.
+    reliable: bool,
+    /// Whether the link names its peer by the certificate the peer proved.
+    certified: bool,
+}
+
 impl LinkKind {
     /// Every kind. Its completeness is held by
     /// `every_link_kind_is_listed_in_all`, whose exhaustive `match` stops
@@ -228,26 +246,125 @@ impl LinkKind {
         LinkKind::Ws,
     ];
 
+    /// What the kind is, one row per kind: the scheme its locators open with, the metadata after
+    /// their address, the protocol a rule sees it as, whether it carries a byte stream and delivers
+    /// reliably, and whether it names its peer by the certificate the peer proved. Every answer a
+    /// kind gives of itself is read here, and the match is wildcard-free, so a new kind is one row
+    /// that states each of them.
+    const fn facts(self) -> KindFacts {
+        match self {
+            LinkKind::Tcp => KindFacts {
+                scheme: "tcp",
+                metadata: "",
+                protocol: InterceptorLink::Tcp,
+                streamed: true,
+                reliable: true,
+                certified: false,
+            },
+            LinkKind::Udp => KindFacts {
+                scheme: "udp",
+                metadata: "",
+                protocol: InterceptorLink::Udp,
+                streamed: false,
+                reliable: false,
+                certified: false,
+            },
+            // `udp` to a rule, as upstream files every variant of its udp link; `rel=1` makes it
+            // dialable as itself, since a peer reading `udp/{address}` alone dials the datagram
+            // link, which cannot talk to a reliable listener. Upstream gives it the UDP auth id
+            // although it runs over QUIC, so it names no certificate.
+            LinkKind::UdpReliable => KindFacts {
+                scheme: "udp",
+                metadata: "rel=1",
+                protocol: InterceptorLink::Udp,
+                streamed: true,
+                reliable: true,
+                certified: false,
+            },
+            LinkKind::Tls => KindFacts {
+                scheme: "tls",
+                metadata: "",
+                protocol: InterceptorLink::Tls,
+                streamed: true,
+                reliable: true,
+                certified: true,
+            },
+            LinkKind::Quic => KindFacts {
+                scheme: "quic",
+                metadata: "",
+                protocol: InterceptorLink::Quic,
+                streamed: true,
+                reliable: true,
+                certified: true,
+            },
+            // `quic` to a rule, as upstream files both its QUIC links, and told apart from the
+            // stream link by `rel=0`.
+            LinkKind::QuicDatagram => KindFacts {
+                scheme: "quic",
+                metadata: "rel=0",
+                protocol: InterceptorLink::Quic,
+                streamed: false,
+                reliable: false,
+                certified: true,
+            },
+            LinkKind::Serial => KindFacts {
+                scheme: "serial",
+                metadata: "",
+                protocol: InterceptorLink::Serial,
+                streamed: false,
+                reliable: false,
+                certified: false,
+            },
+            LinkKind::Unixpipe => KindFacts {
+                scheme: "unixpipe",
+                metadata: "",
+                protocol: InterceptorLink::Unixpipe,
+                streamed: true,
+                reliable: true,
+                certified: false,
+            },
+            LinkKind::UnixsockStream => KindFacts {
+                scheme: "unixsock-stream",
+                metadata: "",
+                protocol: InterceptorLink::UnixsockStream,
+                streamed: true,
+                reliable: true,
+                certified: false,
+            },
+            LinkKind::Vsock => KindFacts {
+                scheme: "vsock",
+                metadata: "",
+                protocol: InterceptorLink::Vsock,
+                streamed: true,
+                reliable: true,
+                certified: false,
+            },
+            // Unstreamed and reliable: discrete binary messages over a TCP connection.
+            LinkKind::Ws => KindFacts {
+                scheme: "ws",
+                metadata: "",
+                protocol: InterceptorLink::Ws,
+                streamed: false,
+                reliable: true,
+                certified: false,
+            },
+        }
+    }
+
     /// The protocol a RULE sees this link as -- upstream's reading of the axis,
     /// which it takes from the link's auth id
     /// (`zenoh/src/net/routing/interceptor/mod.rs` @ `LinkAuthId::Quic(_) => Self(InterceptorLink::Quic),`).
     ///
-    /// Wildcard-free: a new kind must state which protocol it is to a rule, which
-    /// is exactly the decision the old single enum let a new link skip.
-    pub fn interceptor_protocol(self) -> InterceptorLink {
-        match self {
-            LinkKind::Tcp => InterceptorLink::Tcp,
-            // Both UDP kinds are `udp` to a rule, as upstream files them.
-            LinkKind::Udp | LinkKind::UdpReliable => InterceptorLink::Udp,
-            LinkKind::Tls => InterceptorLink::Tls,
-            // Both QUIC kinds are `quic` to a rule, as upstream files them.
-            LinkKind::Quic | LinkKind::QuicDatagram => InterceptorLink::Quic,
-            LinkKind::Serial => InterceptorLink::Serial,
-            LinkKind::Unixpipe => InterceptorLink::Unixpipe,
-            LinkKind::UnixsockStream => InterceptorLink::UnixsockStream,
-            LinkKind::Vsock => InterceptorLink::Vsock,
-            LinkKind::Ws => InterceptorLink::Ws,
-        }
+    /// Every kind states it in its row of [`Self::facts`], which is exactly the decision the old
+    /// single enum let a new link skip.
+    pub const fn interceptor_protocol(self) -> InterceptorLink {
+        self.facts().protocol
+    }
+
+    /// Whether the link names its peer by the common name of the leaf certificate the peer
+    /// proved: a TLS or a QUIC link, upstream's `LinkAuthId::Tls` and `LinkAuthId::Quic`.
+    pub const fn names_peer_by_certificate(self) -> bool {
+        self.facts().certified
     }
 
     /// R2259 (open-debt item 593) — whether this protocol carries a BYTE STREAM
@@ -264,7 +381,7 @@ impl LinkKind {
     ///
     /// The table below is TRANSCRIBED from each link's own `LinkUnicastTrait`
     /// impl at the pin and is held to it by `scripts/lib/upstream_link_axis_gate.py`,
-    /// which reads these two `matches!` bodies and this table and grades both
+    /// which reads the rows of [`Self::facts`] and this table and grades both
     /// against the pinned upstream links, so it cannot drift back into prose.
     /// (R2794: this line used to name a test,
     /// `crates/wz-integration-tests/tests/upstream_link_axis_oracle.rs`, that does
@@ -290,11 +407,8 @@ impl LinkKind {
     /// [`LinkKind::UdpReliable`] (row `udp-reliable`), so the conditional is two
     /// rows here and the gate grades each against the upstream ARM it stands
     /// for rather than skipping the link.
-    pub fn is_streamed(&self) -> bool {
-        !matches!(
-            self,
-            LinkKind::Udp | LinkKind::QuicDatagram | LinkKind::Serial | LinkKind::Ws
-        )
+    pub const fn is_streamed(&self) -> bool {
+        self.facts().streamed
     }
 
     /// R2259 (open-debt item 593) — whether this protocol delivers RELIABLY,
@@ -313,11 +427,8 @@ impl LinkKind {
     /// method body (except `udp`, which matches on its variant like its
     /// streamed twin) — `io/zenoh-links/zenoh-link-ws/src/lib.rs`
     /// @ `IS_RELIABLE`. The table on `is_streamed` carries both columns.
-    pub fn is_reliable(&self) -> bool {
-        !matches!(
-            self,
-            LinkKind::Udp | LinkKind::QuicDatagram | LinkKind::Serial
-        )
+    pub const fn is_reliable(&self) -> bool {
+        self.facts().reliable
     }
 
     /// R311y473 — the DIALABLE LOCATOR for this protocol at `address`: the string
@@ -335,7 +446,7 @@ impl LinkKind {
     /// This is the ONE table. `BoundListener::advertised_locator` (the R311y470
     /// site) delegates here rather than carrying a second copy, so a new
     /// transport's scheme is stated once and every emitter inherits it. The match
-    /// is wildcard-free for the same reason it is there: a new variant must state
+    /// is the kind's row of [`Self::facts`] for the same reason: a new variant must state
     /// its scheme rather than inherit a plausible-looking neighbour's.
     ///
     /// Heap profile only: the locator is built as a `String`.
@@ -347,20 +458,10 @@ impl LinkKind {
     }
 
     /// The scheme a locator of this kind opens with, before its `/`: the table
-    /// `Self::locator_for` and [`LinkEnds`] write every locator with. Wildcard-free, so a
-    /// new kind states its scheme.
+    /// `Self::locator_for` and [`LinkEnds`] write every locator with, from the kind's row of
+    /// [`Self::facts`].
     pub const fn scheme(self) -> &'static str {
-        match self {
-            LinkKind::Tcp => "tcp",
-            LinkKind::Udp | LinkKind::UdpReliable => "udp",
-            LinkKind::Tls => "tls",
-            LinkKind::Quic | LinkKind::QuicDatagram => "quic",
-            LinkKind::Serial => "serial",
-            LinkKind::Unixpipe => "unixpipe",
-            LinkKind::UnixsockStream => "unixsock-stream",
-            LinkKind::Vsock => "vsock",
-            LinkKind::Ws => "ws",
-        }
+        self.facts().scheme
     }
 
     /// The metadata a locator of this kind carries after its address's `?`, empty for none. The
@@ -370,19 +471,7 @@ impl LinkKind {
     /// (`io/zenoh-link-commons/src/quic/unicast.rs` @ `endpoint.metadata(),`); the QUIC
     /// datagram link is told apart from the stream one by `rel=0` likewise.
     pub const fn locator_metadata(self) -> &'static str {
-        match self {
-            LinkKind::UdpReliable => "rel=1",
-            LinkKind::QuicDatagram => "rel=0",
-            LinkKind::Tcp
-            | LinkKind::Udp
-            | LinkKind::Tls
-            | LinkKind::Quic
-            | LinkKind::Serial
-            | LinkKind::Unixpipe
-            | LinkKind::UnixsockStream
-            | LinkKind::Vsock
-            | LinkKind::Ws => "",
-        }
+        self.facts().metadata
     }
 
     /// The locator of a link of this kind whose end is `end`, `<scheme>/<address>[?<metadata>]`,
