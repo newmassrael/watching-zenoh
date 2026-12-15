@@ -2541,7 +2541,7 @@
               "x-zext-wire": "none"
             },
             "PICO_UNICAST_BATCH_BYTES": {
-              "description": "The batch size, in bytes, a session of the zenoh-pico interface advertises when it opens a unicast session, as zenoh-pico's BATCH_UNICAST_SIZE.",
+              "description": "The most batch size, in bytes, a session of the zenoh-pico interface may advertise when it opens a unicast session, as zenoh-pico's BATCH_UNICAST_SIZE, and what the build holds each link's buffers for.",
               "type": "integer",
               "minimum": 1,
               "maximum": 65535,

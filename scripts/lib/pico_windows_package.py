@@ -11371,11 +11371,17 @@ def selftest() -> int:
            features_arm_refusal({"arch": "x64", "case": "pico-release-windows-x64"}) is None
            and "--size-judge alone" in (features_arm_refusal({"arch": "x64", "case": single_facts["case"]}) or "")
            and features_arm_refusal({"arch": "arm", "case": "pico-release-windows-arm"}) is not None)
+    lowered = built_statement(shipped["features"], {"PICO_UNICAST_BATCH_BYTES": 1024})
+    expect("a package whose statement states a value switch's limit under the number its sessions "
+           "open at asks zenoh-pico for that number beside its on/off switches",
+           size_facts(shipped, lowered, feature_table, switch_rows)["reference_switches"]
+           == {**asked, "BATCH_UNICAST_SIZE": 1024})
+    # A bound past the opening is memory the build holds for a session that states more: its
+    # sessions still open at zenoh-pico's default, so zenoh-pico is asked for that default.
     raised = built_statement(shipped["features"], {"PICO_UNICAST_BATCH_BYTES": 65535})
-    expect("a package whose statement states a value switch's limit otherwise than its default asks "
-           "zenoh-pico for that number beside its on/off switches",
-           size_facts(shipped, raised, feature_table, switch_rows)["reference_switches"]
-           == {**asked, "BATCH_UNICAST_SIZE": 65535})
+    expect("a package whose statement raises a value switch's bound past the number its sessions "
+           "open at asks zenoh-pico for the number they open at, its default",
+           size_facts(shipped, raised, feature_table, switch_rows)["reference_switches"] == asked)
     expect("the x86 package's reference is built for Win32 with the x86 compiler",
            size_facts({**shipped, "target": "i686-pc-windows-msvc"}, at_defaults, feature_table, switch_rows)
            ["cmake_platform"] == "Win32")

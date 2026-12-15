@@ -54,6 +54,16 @@ const fn lent_capacity(value: usize) -> Option<usize> {
     }
 }
 
+/// The default of a limit in a zenoh preset's build (`zenoh_build`, `zenoh_preset`):
+/// `zenoh` in a session core built with `limits-zenoh`, else the declared `own`.
+const fn zenoh_or(zenoh: usize, own: usize) -> usize {
+    if cfg!(feature = "limits-zenoh") {
+        zenoh
+    } else {
+        own
+    }
+}
+
 /// `MAX_KEYEXPR_BYTES`: The longest key expression, in bytes, a session stores: a
 /// subscription's pattern, or a key a peer declared.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1846,9 +1856,9 @@ const _: LimitDomain = UdpPortSlots::DOMAIN;
 /// How `UDP_PORT_SLOTS` is held: in no byte when its domain is one value.
 pub type UdpPortSlotsHeld = Limited<UdpPortSlots, { UdpPortSlots::HELD }>;
 
-/// `PICO_UNICAST_BATCH_BYTES`: The batch size, in bytes, a session of the zenoh-pico
-/// interface advertises when it opens a unicast session, as zenoh-pico's
-/// BATCH_UNICAST_SIZE.
+/// `PICO_UNICAST_BATCH_BYTES`: The most batch size, in bytes, a session of the zenoh-pico
+/// interface may advertise when it opens a unicast session, as zenoh-pico's
+/// BATCH_UNICAST_SIZE, and what the build holds each link's buffers for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PicoUnicastBatchBytes;
 
@@ -1860,7 +1870,8 @@ impl LimitSpec for PicoUnicastBatchBytes {
     const CAPACITY: Option<usize> = lent_capacity(caps::PICO_UNICAST_BATCH_BYTES);
     const DOMAIN: LimitDomain =
         LimitDomain::of_parameter(1, 65535, Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
-    const DEFAULT: usize = caps::PICO_UNICAST_BATCH_BYTES;
+    const DEFAULT: usize =
+        crate::limit_binding::opening_value(zenoh_or(65535, 2048), caps::PICO_UNICAST_BATCH_BYTES);
 }
 
 const _: LimitDomain = PicoUnicastBatchBytes::DOMAIN;

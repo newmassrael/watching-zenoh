@@ -164,6 +164,19 @@
 # lowers them. `ZEXT_CONFIG_LIMITS_KEY` only lowers what a session opens with, and a
 # declaration past it is refused as zenoh-pico refuses one its heap has no room for.
 #
+# A limit a peer sees (`wire` other than `none`) is held in two layers: the build's value is the
+# most the build holds memory for, and a session's value is chosen when it opens, under it, at
+# zenoh-pico's number where nothing states another. `[limit.opening]` gives a parameter the second
+# layer: `value`, the number a session opens at, under the build's value where that is more, and
+# `reason`. A configuration, a document or a profile a session opens with states another up to the
+# build's value, and one past it is refused by name. A parameter whose upstream key gives a zenoh
+# preset's build its default (`zenoh_build`) opens at that default in such a build. A limit that
+# sizes nothing (`quota`) and is read from the snapshot is a session's value already, its build
+# value only the default a session starts at. Every other limit a peer sees states
+# `[limit.layers_owed]` with its `reason`: what of it a peer sees while the build's value is every
+# session's, and what its second layer is to be. `wz_config.py --check` holds the register both
+# ways (`validate_limit_layers`), and docs/design/limit-layers.md is the census it was taken from.
+#
 # `open_count = true` marks a bound that counts what a session's open reserves memory for: an entity
 # table, the faces, the pending gets and what a peer declares. Its domain is every count up to the
 # build's value, in an MCU build that keeps only its defaults (`WZ_LIMIT_DOMAINS`) as in a host's,
@@ -7558,6 +7571,9 @@ end of its peer: the thread that closes it reads the session's other links.
 Upstream's TCP link lingers 10 seconds at its close (TCP_LINGER_TIMEOUT).
 '''
 
+[limit.layers_owed]
+reason = "A constant of the build that no session reads apart: how long a stream link's close waits for its peer's end is one number for every link of every session, as upstream's TCP link lingers a constant of its build. The second layer owed is a value a session states at its open, at zenoh-pico's own ten seconds where nothing states another; it sizes no storage, so its bound is its range."
+
 [limit.pico]
 bound = "same"
 reason = "zenoh-pico's TCP socket lingers its transport lease, ten seconds (`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @ `ling.l_linger = Z_TRANSPORT_LEASE / 1000;`)."
@@ -7764,6 +7780,9 @@ snapshot longer; the snapshot states its count in its header. At least 1 and at
 most 32; a run-time document may only lower the build's value.
 '''
 
+[limit.layers_owed]
+reason = "The build's value is both the buckets the counters count in and the count every snapshot record states in its header, so a build that counts finer writes finer records in every session unless a document lowers it. The second layer owed is an opening under the build's buckets at the declared 24; zenoh-pico has no snapshot to take a number from."
+
 [limit.pico]
 bound = "none"
 reason = "zenoh-pico has no snapshot of a node."
@@ -7861,6 +7880,9 @@ session has read the queue down to half. The link takes storage of the bound
 when it opens, and a call that hands in more than the bound at once is refused.
 Read only by a build with the app-transport capability.
 '''
+
+[limit.layers_owed]
+reason = "A bound, which the declaration has no form of an opening for (an opening is a parameter's): the build's value is both what each link of a transport the program supplies is lent and what it queues before it refuses the program's bytes, so a build that lends more for a session that states it queues more, and hands its peer bytes at other moments, in every session. The second layer owed is an opening of a bound at the preset's floor, one batch of each kind and a stream's length."
 
 [limit.upstream]
 zenoh = "none"
@@ -8563,28 +8585,34 @@ binding_fixed = "open"
 read = "snapshot"
 wire = "negotiated"
 help = '''
-The batch size, in bytes, a session of the zenoh-pico interface advertises when
-it opens a unicast session, as zenoh-pico's BATCH_UNICAST_SIZE. The two sides
-send frames no larger than the smaller of the two sizes. At least 1 and at most
+The most batch size, in bytes, a session of the zenoh-pico interface may
+advertise when it opens a unicast session, as zenoh-pico's BATCH_UNICAST_SIZE,
+and what the build holds each link's buffers for. The two sides send frames no
+larger than the smaller of the two sizes. A session advertises 2048, zenoh-pico's
+CMake default, or this value where it is less, unless its configuration states
+another up to this value; one past it is refused by name. At least 1 and at most
 65535: a batch of no byte carries no frame. A build's value is bounded by its
 delivery lane: DELIVERY_LANE_BYTES holds the larger of this and
 PICO_FRAG_MAX_BYTES, with MAX_KEYEXPR_BYTES, 16 bytes of a timestamp's clock id
 and 4 bytes for each of the larger of MAX_SUBSCRIPTIONS and
 MAX_LIVELINESS_SUBSCRIPTIONS, as the cooperative engine's build asserts; a build
 that raises this raises DELIVERY_LANE_BYTES with it. A build whose engine lends
-each link's buffers from the session's memory when it opens holds a stated value
-to the build's own: a session may lower it, never raise it. Such an engine holds
-each link's receive buffer and transmit slot at the larger of this and the room
-of the widest handshake message the build sends or reads, a few hundred bytes
-that grow with HANDSHAKE_COOKIE_BYTES, as the handshake is sent before any batch
-is negotiated: a value under that room costs the room's memory and still frames
-the link's batches at this value.
+each link's buffers from the session's memory when it opens lends them at the
+session's batch: each link's receive buffer and transmit slot are the larger of
+that batch and the room of the widest handshake message the build sends or
+reads, a few hundred bytes that grow with HANDSHAKE_COOKIE_BYTES, as the
+handshake is sent before any batch is negotiated: a batch under that room costs
+the room's memory and still frames the link's batches at that batch.
 '''
 
 [limit.upstream]
 zenoh = "transport/link/tx/batch_size"
 zenoh_build = "default"
 cite = ["`commons/zenoh-config/src/lib.rs` @ `/// Zenoh's MTU equivalent (default: 2^16-1) (max: 2^16-1)`", "`io/zenoh-transport/src/manager.rs` @ `self = self.batch_size(*link.tx().batch_size());`", "`io/zenoh-transport/src/unicast/establishment/open.rs` @ `state.transport.batch_size = state.transport.batch_size.min(init_ack.batch_size);`"]
+
+[limit.opening]
+value = 2048
+reason = "The batch is a term of the session, which each side advertises and both take the smaller of, not a bound of what the build holds: the build's value is the most a session may state and the memory its links are lent, so a build that holds more for the sessions that state it, as zenoh-pico's make builds a host's at 65535 (`vendor/zenoh-pico/GNUmakefile` @ `BATCH_UNICAST_SIZE?=65535`), still opens at zenoh-pico's CMake default (`vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(BATCH_UNICAST_SIZE 2048 CACHE STRING`). A zenoh preset's build opens at upstream's own batch_size, the default its upstream key gives it."
 
 [[limit]]
 id = "PICO_MULTICAST_BATCH_BYTES"
@@ -8865,6 +8893,9 @@ this many packets. When every row is held the connection sends nothing more a
 peer must acknowledge until one is acknowledged or declared lost. At least 1.
 '''
 
+[limit.layers_owed]
+reason = "A capacity of the fixed-memory quic/ link that the build alone decides: no connection is told a value of it apart from the build's, so the rows the build holds are also the packets every connection has in flight before it waits. The second layer owed is a value a connection is told at its open under the build's; zenoh-pico has no quic/ link to take a number from."
+
 [limit.pico]
 bound = "none"
 reason = "zenoh-pico has no quic/ link."
@@ -8894,6 +8925,9 @@ rows of each table of received ranges, 8 bytes each. A packet whose bytes would
 need one more row is dropped whole and not acknowledged, which a receiver may
 always do; the peer sends it again. At least 1.
 '''
+
+[limit.layers_owed]
+reason = "A capacity of the fixed-memory quic/ link that the build alone decides: no connection is told a value of it apart from the build's, so the gaps the build holds are also when every connection drops a packet unacknowledged for its peer to send again. The second layer owed is a value a connection is told at its open under the build's; zenoh-pico has no quic/ link to take a number from."
 
 [limit.pico]
 bound = "none"
@@ -8926,6 +8960,9 @@ owed. The default is the send buffer of the slot profile's tcp/ link over lwIP
 and a packet. At least one packet of 1,200 bytes.
 '''
 
+[limit.layers_owed]
+reason = "A capacity of the fixed-memory quic/ link that the build alone decides: no connection is told a value of it apart from the build's, so the bytes the build holds are also what every connection has written and not yet acknowledged before a write is owed. The second layer owed is a value a connection is told at its open under the build's; zenoh-pico has no quic/ link to take a number from."
+
 [limit.pico]
 bound = "none"
 reason = "zenoh-pico has no quic/ link."
@@ -8956,6 +8993,9 @@ profile's tcp/ link over lwIP (3,072 bytes, at least lwIP's window of two
 segments of 1,460 bytes). At least one packet of 1,200 bytes, so a packet is
 never dropped for want of room the window allowed.
 '''
+
+[limit.layers_owed]
+reason = "A capacity of the fixed-memory quic/ link that the build alone decides: no connection is told a value of it apart from the build's, so the bytes the build holds are also the flow-control window every connection states to its peer. The second layer owed is a value a connection is told at its open under the build's; zenoh-pico has no quic/ link to take a number from."
 
 [limit.pico]
 bound = "none"

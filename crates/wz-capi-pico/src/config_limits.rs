@@ -10,8 +10,9 @@
 //! only lowers: a count above what a session opens with is refused, as is one past the build's
 //! value, the most the build reserves memory for. A program that holds more needs a build whose
 //! Kconfig states more, as a zenoh-pico program needs one whose heap holds it. A limit whose
-//! session opens under the build's value (`[limit.opening]` of `deploy/wz-config.toml`, such as
-//! the batch a group's members state alike) is stated up to that value, its capacity.
+//! session opens under the build's value (`[limit.opening]` of `deploy/wz-config.toml`, the batch a
+//! unicast session advertises and the one a group's members state alike) is stated up to that
+//! value, its capacity.
 //!
 //! The key is read only by a build with the `config-limits` capability, which the zenoh-pico
 //! preset leaves out: zenoh-pico's config holds a key it does not know and its open reads none, and
@@ -591,6 +592,26 @@ mod tests {
         let stated = state(Some(up.as_str())).expect("the capacity is stated");
         assert_eq!(stated.limits.pico_multicast_batch_bytes(), capacity);
         let past = alloc::format!("PICO_MULTICAST_BATCH_BYTES={}", capacity + 1);
+        assert_eq!(state(Some(past.as_str())), Err(Z_ERR_CONFIG_INVALID_VALUE));
+    }
+
+    /// The unicast batch, whose session opens at zenoh-pico's CMake default under the build's
+    /// bound, is stated up to that bound and refused one past it; a session that states none opens
+    /// at the opening. Turned red by a ceiling of what a session opens with, which refuses the bound
+    /// in a build whose bound is past the opening (a host's 65535), or by a session that opens at
+    /// the bound.
+    #[test]
+    fn the_unicast_batch_is_stated_up_to_the_builds_bound_and_no_further() {
+        use wz_session_core::caps;
+        let bound = caps::PICO_UNICAST_BATCH_BYTES;
+        assert_eq!(
+            opening().limits.pico_unicast_batch_bytes(),
+            wz_session_core::limit_binding::opening_value(2048, bound)
+        );
+        let up = alloc::format!("PICO_UNICAST_BATCH_BYTES={bound}");
+        let stated = state(Some(up.as_str())).expect("the bound is stated");
+        assert_eq!(stated.limits.pico_unicast_batch_bytes(), bound);
+        let past = alloc::format!("PICO_UNICAST_BATCH_BYTES={}", bound + 1);
         assert_eq!(state(Some(past.as_str())), Err(Z_ERR_CONFIG_INVALID_VALUE));
     }
 
