@@ -225,11 +225,10 @@ impl PolicyStatements {
             };
             return self.document.resolve_into(overrides, policy, limits);
         }
-        // Only a document states a limit, so without one the policies alone are written, and a
-        // build with no document door links none of the limits' resolution.
-        #[cfg(not(feature = "config-document"))]
-        let _ = limits;
-        policy_document::resolve_policy_into(self.profile, Stated::Set(&self.api), policy)
+        // Without a document only the profile a door names states limits, and only where the build
+        // declares a profile with limits: elsewhere the policies alone are written, and the build
+        // links none of the limits' resolution.
+        policy_document::resolve_profile_into(self.profile, Stated::Set(&self.api), policy, limits)
             .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)
     }
 
