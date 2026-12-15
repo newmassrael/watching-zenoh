@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+pico-compare builds a lane's tree as it will land: before any build it numbers the tree's pending ABI records with abi_register.py generate, as a verification tree does, without committing; and a build that fails prints its log's first error lines, not only the remote log path.
+'''
+changes = '''
+scripts/pico-compare.sh: abi_derive (no-op without pending records or without a register), called before every measuring mode and on the perf arms' copied tree; bench_log_errors for the package, perf and parity failure lines; eight selftest arms.
+'''
+verification = '''
+bash scripts/pico-compare.sh selftest: passed, the eight new arms ok (the committed table lists live the capability a pending record retires; after derivation it is retired). Static gates 16 rc 0; shellcheck adds no finding. No Rust or image change.
+'''
+carry = '''
+Size and opprofile measurements of lane tips that carry pending ABI records (the put lane's S0 line) can now build their profile packages.
+'''
