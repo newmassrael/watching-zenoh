@@ -65,11 +65,11 @@ Estimates are bytes removed from the area, low to high.
 
 | job | wz bodies (largest) | wz | zenoh-pico | elsewhere (zenoh-pico) | bound | owner | steps | estimate | place | left |
 |---|---|---:|---:|---|---:|---|---|---:|---:|---:|
-| DECL own declarations: the row, the key, the admission, the undeclaration | `SessionTables::declare` 3,467, `Session::declare_row` 2,974, `registry::admit_to` 2,151, `undeclare_row` 1,789, `declare_entity` 1,452, `Declarations::remove_row` 1,144, `admit_listener` 954, `declare_keyexpr_on` 710 (core 13,399, engine 10,345) | 24,342 | 5,283 | - | 5,283 | l3-decl-1216 (L3-1, branch `l3-decl-a`) | L3-1 (a) to (c): the engine's half one door each, the core's half in (c) (section 4.6) | 15,000 to 19,000 | - | 59 to 4,059 |
+| DECL own declarations: the row, the key, the admission, the undeclaration | `SessionTables::declare` 3,467, `Session::declare_row` 2,974, `undeclare_row` 1,789, `declare_entity` 1,452, `Declarations::remove_row` 1,144, `admit_listener` 954, `declare_keyexpr_on` 710 (core 13,399, engine 8,194) | 22,191 | 5,283 | - | 5,283 | l3-decl-1216 (L3-1, branch `l3-decl-a`) | L3-1 (a) to (c): the engine's half one door each, the core's half in (c) (section 4.6) | 15,000 to 19,000 | - | 0 to 1,908 |
 | READ the read's turn, a face's link life, the faces, the dues | `face_link_at` 1,617, `SessionState::look` 1,516, `session_turn` 1,482, `Session::look` 1,247, `link_wait` 792, `open_ports` 635, `place_link_session` 591, `engine_of` 569 (engine 10,441, core 7,549) | 19,368 | 1,782 | transport 13,545, driver 2,579 | 1,782 | readturn (`l3-one-session-body.md`) | S1 to S5 and the standing wait set (its sections 6, 8.4, 9.5) | 9,000 to 12,000 | 5,000 to 7,000 (4.7) | 0 to 3,600 |
 | GROUP a group, its members, its step and join | `StepReads::take` 1,957, `Session::group_step` 1,587, `parse_group_locator` 1,359, `settle_groups` 1,208, `GroupNotes::answer_owed` 1,187, `note_member` 1,029 | 15,873; about 10,618 once `a73668e755` lands | 83 | transport 7,378, driver 4,159 | 83 | l3-group (`f6-group-face.md`) | G1 to G6; the group's tell in L3-2 (held); WS-2's group reader (1,000 to 1,359) | 7,500 to 10,535 | 5,255 (`a73668e755`) | 0 to 3,035 |
 | PUT a put decided and written | `put_on_faces` 2,589, `decide_put` 1,797, `push_within` 1,576, `chain_from` 1,144, `publish_verdicts_at` 987, `send_as` 639, `put_on_links` 568, `send_by_passes` 563 (engine 7,496, core 6,193) | 15,276 | 593 | transport 3,723, driver 254 | 593 | perf-tx (`s3-6-put-lane.md`, L3-3), thr-cpu, RTC | S3-6 1b, 1c, 2, 2b; S3-5b | 3,500 to 6,000 | 5,500 (4.7) | 3,183 to 5,683 |
-| QUERY a get, its legs, a query, its replies | `get_on` 6,072, `retire_gets_by` 2,838, `hand_reply` 1,698, `pin_request` 1,401, `run_peer_queryable` 1,226, `Replying::stage` 1,012 (engine 17,924) | 25,011 | 13,467 | doors | 13,467 | sz-get (L3-5), edge-doors (GF-1 to GF-3) | L3-5: the get one row of L3; GF-1 to GF-3 | 5,000 to 8,000 | - | 3,544 to 6,544 |
+| QUERY a get, its legs, a query, its replies | `get_on` 6,072, `retire_gets_by` 2,838, `registry::admit_to` (a reply's admission) 2,151, `hand_reply` 1,698, `pin_request` 1,401, `run_peer_queryable` 1,226, `Replying::stage` 1,012 (engine 20,075) | 27,162 | 13,467 | doors | 13,467 | sz-get (L3-5), edge-doors (GF-1 to GF-3) | L3-5: the get one row of L3; GF-1 to GF-3 | 5,000 to 8,000 | - | 5,695 to 8,695 |
 | OPEN the open and the close | `assemble` 2,902, `lend_session` 1,773, `Session::close` 1,757, `OpenEndpoints::write_into` 452, `place_session` 422 | 9,522 | 4,718 | driver | 4,718 | session-open (`open-close-one-body.md`), readturn S4 | OC1 to OC4; S4 | 3,000 to 5,100 | - | 0 to 1,804 |
 | CONN the watchers of the faces and the links | `tell_faces` 3,529, `Connectivity::declare` 914, `link_of_row` 537, `FaceTable` reads | 5,535 | 848 | transport 613 | 848 | none | **WS-1** (4.1) | 2,500 to 4,000 | - | 687 to 2,187 |
 | TEXT an endpoint's text read and written | `read_endpoint` 662, `read_socket_addr` 551, `EndpointView::link_config` 502, `EndpointText::write` 418, `dialled_text` 224 | 3,991 | 0 | driver 4,736 | 0 | none (beside open-links' accessor) | **WS-2** (4.2): the session's readers and copies | 800 to 1,400 | 2,591 to 3,191 | 0 |
@@ -232,8 +232,8 @@ row written by one body over static facts of its kind (the callback's kind, the 
 whether an Interest asks for it, the key's policy), so neither the kind nor the storage form makes a
 copy of `SessionTables::declare`, `undeclare_row`, `admit_listener` or `declare_keyexpr_on`
 (`docs/size/steps/size-steps.md` SS-3, read again on the code L3-1 leaves). L3-1's owner takes it as
-its step (c): the engine's `registry::admit_to`, `SessionTables::admit_listener` and
-`declare_keyexpr_on` made one body of the tables that reads the kind's facts, after (b) makes
+its step (c): `SessionTables::admit_listener`, `declare_keyexpr_on`, `declare_own` and `name_key`
+made one body of the tables that reads the kind's facts, after (b) makes
 `Session::declare_row` one door and moves its judgement into `SessionTables::declare`. It is
 registered with L3-1 by that lane, not as a step of this note, and the DECL row's estimate (15,000 to
 19,000) is L3-1's range whole.
@@ -258,7 +258,7 @@ send and its leases are in its transport). The READ and PUT rows count it in the
 | the area at the end of the table | 84,424 | 57,877 |
 
 The table does not reach the target at either end. What is left lies where the jobs are written
-twice, once in each layer: DECL (up to 4,059), QUERY (up to 6,544), PUT (up to 5,683), GROUP (up to
+twice, once in each layer: DECL (up to 1,908), QUERY (up to 8,695), PUT (up to 5,683), GROUP (up to
 3,035), READ (up to 3,600), DELIVER and REMOTE (up to 4,650). The larger structures that cover it:
 
 - **WS-F** (4.5), the engine no layer: 4,000 to 9,000, read after the lanes.
