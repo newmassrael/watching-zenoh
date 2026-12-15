@@ -373,19 +373,19 @@ status = "not-started"
 families = ["query"]
 cases = ["pico-api-coop-nostd"]
 owner = "sz-get"
-estimate = [1500, 2200]
+estimate = [700, 1500]
 after = ["get-G3"]
 
 [[step]]
 id = "F5-2"
-title = "the issue of a get one call of L3 over columns, written through the put's fan-out"
+title = "the issue of a get one call of L3 over columns, its Request sent once to every leg"
 design = "docs/design/f5-get-one-row.md"
 section = "4"
 status = "not-started"
 families = ["query"]
 cases = ["pico-api-coop-nostd"]
 owner = "sz-get"
-estimate = [3500, 4800]
+estimate = [3300, 4400]
 after = ["F5-1"]
 
 [[step]]
@@ -397,7 +397,7 @@ status = "not-started"
 families = ["query"]
 cases = ["pico-api-coop-nostd"]
 owner = "sz-get"
-estimate = [600, 1500]
+estimate = [300, 800]
 after = ["F5-2"]
 
 [[step]]
@@ -409,8 +409,32 @@ status = "not-started"
 families = ["query"]
 cases = ["pico-api-coop-nostd"]
 owner = "sz-get"
-estimate = [600, 1200]
+estimate = [400, 700]
 after = ["F5-3"]
+
+[[step]]
+id = "F5-5"
+title = "the selector's parameters read once, into one value every reader takes"
+design = "docs/design/f5-get-one-row.md"
+section = "4"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get"
+estimate = [500, 700]
+after = ["F5-4"]
+
+[[step]]
+id = "F5-6"
+title = "one answer turn: a reply staged, written and its Final owed by one writer"
+design = "docs/design/f5-get-one-row.md"
+section = "4"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get"
+estimate = [1500, 2300]
+after = ["F5-5"]
 
 [[step]]
 id = "rem-P3"
