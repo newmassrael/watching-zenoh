@@ -197,19 +197,15 @@ pub const fn joined<const N: usize>(
     table
 }
 
-/// `from` written into the first slots of `free`, as many as it has: the slots left.
-const fn place_each<'t>(mut free: &'t mut [Profile], from: &[Profile]) -> &'t mut [Profile] {
-    let mut rest = from;
-    while let [one, tail @ ..] = rest {
-        let whole = core::mem::replace(&mut free, &mut []);
-        let Some((slot, after)) = whole.split_first_mut() else {
-            return &mut [];
-        };
-        *slot = *one;
-        free = after;
-        rest = tail;
+/// `from` written into the first slots of `free`, as many as it has room for: the slots left.
+const fn place_each<'t>(free: &'t mut [Profile], from: &[Profile]) -> &'t mut [Profile] {
+    match (from, free) {
+        ([one, tail @ ..], [slot, after @ ..]) => {
+            *slot = *one;
+            place_each(after, tail)
+        }
+        (_, free) => free,
     }
-    free
 }
 
 /// Whether `a` and `b` are the same text, in a constant.
