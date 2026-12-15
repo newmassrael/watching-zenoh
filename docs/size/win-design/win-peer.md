@@ -1,7 +1,8 @@
 # The peer image against zenoh-pico's: every job at its bound, the peer step the accept alone (win-peer)
 
 Status: design, 2026-12-16, lane win-peer. Nothing was built, run or measured by this lane. Every
-byte figure is a reading named beside it or an estimate marked so. It applies
+byte figure is a reading named beside it (the explain of main `2046ddc676` unless another is named)
+or an estimate marked so. It applies
 `docs/size/steps/size-steps.md` section 2 (each job bounded at zenoh-pico's same job) to the peer
 image `pico-peer-coop` and takes `docs/size/steps/peer-proportion.md` and
 `docs/size/steps/peer-rows.md` up to today's main; it changes neither. It writes no code: its
@@ -9,62 +10,100 @@ steps are owned by the lanes named in their rows, or listed in section 8 as havi
 
 ## 1. The reading
 
-The size register's rows of `pico-peer-coop` (`deploy/size_register.toml`, reading of
-`59a1f16e3d`, zenoh-pico `6a881c21dad1`), by area. Since that reading the ledger counts the
-engine's driver and transport modules in the area of their layer (`0a76673413`, the `rebased`
-record of `deploy/size_ledger.json`), which moves bytes between three areas and not the image:
+The explain of `pico-peer-coop`, `pico-client-coop-nostd` and their siblings on main `2046ddc676`
+(`scripts/lib/size_ledger_gate.py --explain`, zenoh-pico `6a881c21dad1` as the same build), by
+area. It already counts the engine's driver and transport modules in the area of their layer
+(`0a76673413`); the register's rows of `59a1f16e3d` (the image 231,300 B, sessions +43,617,
+transport +12,174, driver +9,735) were read before that move and are not used below.
 
-| area | wz | zenoh-pico | over | wz on the moved boundary | over there |
+| area | wz | zenoh-pico | over | step wz | step zenoh-pico |
 |---|---:|---:|---:|---:|---:|
-| sessions | 73,505 | 29,888 | +43,617 | 61,451 | +31,563 |
-| doors | 33,942 | 19,616 | +14,326 | 33,942 | +14,326 |
-| transport | 29,037 | 16,863 | +12,174 | 38,610 | +21,747 |
-| driver | 26,295 | 16,560 | +9,735 | 28,742 | +12,182 |
-| codec | 37,248 | 35,547 | +1,701 | 37,248 | +1,701 |
-| heap | 3,117 | 1,521 | +1,596 | 3,117 | +1,596 |
-| keyexpr | 7,937 | 13,423 | -5,486 | 7,937 | -5,486 |
-| language | 20,219 | 46,653 | -26,434 | 20,219 | -26,434 |
-| **image** | **231,300** | **180,071** | **+51,229** | | |
+| sessions | 61,314 | 29,888 | +31,426 | +11,830 | +2,884 |
+| doors | 33,954 | 19,616 | +14,338 | +3,245 | +582 |
+| transport | 38,729 | 16,863 | +21,866 | +14,702 | +2,912 |
+| driver | 29,470 | 16,560 | +12,910 | +9,802 | +511 |
+| codec | 37,248 | 35,547 | +1,701 | +4,113 | +107 |
+| heap | 3,117 | 1,521 | +1,596 | +180 | 0 |
+| keyexpr | 7,937 | 13,423 | -5,486 | +47 | 0 |
+| language | 20,218 | 46,653 | -26,435 | +4,846 | +1,646 |
+| (unclassified) | 8 | 0 | +8 | +8 | 0 |
+| **image** | **231,995** | **180,071** | **+51,924** | **+48,773** | **+8,642** |
 
-The image is the client's plus what the `peer` step adds, on each side (the register's rows of
-`pico-client-coop-nostd` at the same reading):
+The step is what the `peer` build adds over the client's (`pico-client-coop-nostd`, read in the
+same run), on each side:
 
 | | wz | zenoh-pico | over |
 |---|---:|---:|---:|
-| `pico-client-coop-nostd` | 182,415 | 171,429 | +10,986 |
-| the `peer` step (peer less client) | 48,885 | 8,642 | +40,243 |
-| `pico-peer-coop` | 231,300 | 180,071 | +51,229 |
+| `pico-client-coop-nostd` | 183,222 | 171,429 | +11,793 |
+| the `peer` step (peer less client) | 48,773 | 8,642 | +40,131 |
+| `pico-peer-coop` | 231,995 | 180,071 | +51,924 |
 
-So 79 percent of the peer image's excess is the step: the body that a build of many faces adds
+So 77 percent of the peer image's excess is the step: the body that a build of many faces adds
 over a build of one. The client's own excess is the other lanes' (section 3); the step is what this
 note is about.
 
 ## 2. Method
 
-- **A job is a family of the register** (`[[family]]`: the bodies that do one unit of work, named
-  by pattern on both sides) **summed over the areas sessions, driver and transport.** The moved
-  boundary of section 1 moves whole modules between these three areas, so a family's sum over them
-  does not move with it, and a body is judged by its work wherever the ledger places it. Doors,
-  codec, heap, key expressions and language are jobs of their own.
-- **A job's bound is zenoh-pico's same job** (`docs/size/steps/size-steps.md` section 2). The bounds
-  sum to zenoh-pico's image by construction; an image whose every job is at or under its bound is at
-  or under zenoh-pico's.
+- **A job is a job of the ledger** (`jobs` of `deploy/size_ledger.json`: a unit of work both
+  libraries do, each byte placed on each side by its owner module and the name of its body), as
+  the explain reads it for this case. Its bound is zenoh-pico's same job
+  (`docs/size/steps/size-steps.md` section 2). The bounds sum to zenoh-pico's image by
+  construction; an image whose every job is at or under its bound is at or under zenoh-pico's.
+- **The register's families split the large jobs finer** (`[[family]]` of
+  `deploy/size_register.toml`: bodies named by pattern on both sides, summed over the areas
+  sessions, driver and transport, so the area boundary of section 1 does not move them). The steps
+  of section 8 name families, since a family names the bodies a step deletes.
 - **Each job is read twice**: in the whole image (what the landing is judged by) and in the step
   (peer less client on each side), which is the part that grows with the number of faces.
 - **A step counts only when it deletes an old path whole** and names what replaces it. A diet of a
   body that stays is not a step here.
-- The doors are counted by area here. `docs/c-abi-migration/doors-l4.md` section 11 showed the api
-  image's doors 41,352 B over by area and 7,877 B over by work, the rest being zenoh-pico's door
-  work done in its language and session areas; the peer image's doors want the same count (section
-  5.6).
+- **The doors are counted by the work.** By area the peer image's doors are 14,338 B over; the
+  ledger's `doors` job, which places zenoh-pico's door work done in its language and session
+  files with the doors (as `docs/c-abi-migration/doors-l4.md` section 11 did for the api image),
+  reads 7,626 B over (section 5.6).
 
 ## 3. The jobs
 
-Whole image and step, by job, the largest excess first. "Owner" is the lane whose design holds the
-structure that takes the job to its bound; section 5 says what that structure deletes in this
-image.
+### 3.1 By the ledger's jobs
+
+The explain of section 1 by job (`size-ledger: pico-peer-coop: function bytes by job` and the same
+line of the client), the largest excess first. "Owner" is the lane whose design holds the structure
+that takes the job to its bound; section 5 says what that structure deletes in this image.
 
 | job | wz | zenoh-pico | over | step wz | step zenoh-pico | owner |
+|---|---:|---:|---:|---:|---:|---|
+| session | 66,115 | 25,936 | +40,179 | +13,056 | +216 | l3-sessions-1215, l3-readturn-1215, perf-tx-struct-1215, session-open-1215, pp-wait (by family, 3.2) |
+| unicast | 24,843 | 13,697 | +11,146 | +9,527 | +1,615 | perf-rx-struct-1215, l3-readturn-1215; the handshake's binding none (5.9) |
+| links | 16,598 | 6,559 | +10,039 | +3,388 | 0 | link-widths-1215, perf-rx-struct-1215; the listeners' ports session-open-1215 (WP-2) |
+| doors | 28,136 | 20,510 | +7,626 | +1,219 | +381 | edge-doors |
+| scouting | 7,264 | 3,197 | +4,067 | +7,259 | +2,869 | none (5.8) |
+| tasks | 7,808 | 5,926 | +1,882 | +1,454 | +1,822 | l3-readturn-1215, drv-wait-1216 |
+| multicast | 1,313 | 85 | +1,228 | +765 | 0 | l3-group-1215 |
+| heap | 2,745 | 1,521 | +1,224 | +217 | 0 | ww-heap (`left-heap`) |
+| codec | 36,843 | 35,703 | +1,140 | +3,572 | +134 | sz-codec-1215 |
+| machines | 1,007 | 0 | +1,007 | +401 | 0 | none (5.9) |
+| text | 10,224 | 9,384 | +840 | +2,708 | +4 | link-words (WP-6), ws-text-scout (`left-text`) |
+| system | 3,696 | 3,070 | +626 | +658 | +121 | none |
+| other | 8 | 0 | +8 | +8 | 0 | none |
+| advanced | 63 | 2,369 | -2,306 | 0 | 0 | (under) |
+| connectivity | 0 | 205 | -205 | 0 | 0 | (under) |
+| keyexpr | 8,082 | 13,423 | -5,341 | +47 | 0 | (under) |
+| collections | 17,250 | 38,486 | -21,236 | +4,494 | +1,480 | (under; falls with the bodies it is inlined in) |
+| **image** | **231,995** | **180,071** | **+51,924** | **+48,773** | **+8,642** | |
+
+The jobs over their bound hold 81,012 B above it. With each at its bound the image is 150,983 B
+against zenoh-pico's 180,071 (0.838): that is the target, every job at or under zenoh-pico's. The
+step, paired job by job, is over by 40,131 B: session +12,840, unicast +7,912, scouting +4,390,
+codec +3,438, links +3,388, collections +3,014, text +2,704, doors +838, multicast +765, system
++537, machines +401, heap +217, and the small rest; tasks is under (-368).
+
+### 3.2 By the register's families
+
+The finer split the steps name, from the register's rows of `59a1f16e3d` summed over the three
+areas (so the boundary move does not touch them; the whole image then read 231,300 B). The
+register's next refresh, on the reading of section 1, replaces these rows.
+
+| family | wz | zenoh-pico | over | step wz | step zenoh-pico | owner |
 |---|---:|---:|---:|---:|---:|---|
 | doors | 33,942 | 19,616 | +14,326 | +3,245 | +582 | edge-doors (`left-doors-small`) |
 | rest | 13,285 | 784 | +12,501 | +7,050 | +12 | none (`S4-rest` reads it) |
@@ -84,26 +123,60 @@ image.
 | interfaces | 947 | 388 | +559 | +947 | 0 | none (`left-scouting`) |
 | multicast | 318 | 220 | +98 | +283 | 0 | l3-group-1215 |
 | matching | 2,942 | 2,848 | +94 | -35 | 0 | perf-tx-struct-1215 |
-| scouting | 2,626 | 2,601 | +25 | +2,626 | +2,497 | none |
+| scouting | 2,626 | 2,601 | +25 | +2,626 | +2,497 | none (5.8) |
 | advanced, liveliness, query, tasks, payload, platform, interest-replay | 7,428 | 14,189 | -6,761 | +1,329 | 0 | (under) |
 | keyexpr | 7,937 | 13,423 | -5,486 | +47 | 0 | (under) |
 | language | 20,219 | 46,653 | -26,434 | +4,850 | +1,646 | (under; falls with the bodies it is inlined in) |
 
-The jobs over their bound hold 89,910 B above it. With each at its bound the image is 141,390 B
-against zenoh-pico's 180,071 (0.785): that is the target, every job at or under zenoh-pico's.
+The families over their bound hold 89,910 B above it (the families cancel less within a job than the
+jobs do, hence more than 3.1's 81,012).
 
-Two readings the register's families give wrongly, said here so no step is designed on them:
+### 3.3 The step by module
 
-- `wz_capi_coop::scout_port` (`open`, `Scouting::step`, `Scouting::begin`: 2,371 B in the api
-  image) is the stepped scout `z_scout` and the open's lookup use: scouting work. The family
-  `scouting` names `scout::` and not `scout_port::`, so the register files it under `rest`.
-  Counted with it, scouting is over its bound in the peer image by about the port's bytes, not by
-  +25 (the api image moves 3,286 B from `rest` and 46 from `open-close`). The family names `scout_port::` from this lane's
-  next commit on; the rows follow at the register's next refresh.
-- The step's `codec` (+4,113 against +107) is the accepting handshake's readers and writers
-  (`InitSyn` and `OpenSyn` read, `InitAck` and `OpenAck` written). zenoh-pico's client build
-  compiles its acceptor (`_z_unicast_handshake_listen`), so its step counts none of them; in the
-  whole image the codec job is 1,701 over, the codec lane's.
+The step of the three areas sessions, driver and transport (+36,334 B against +6,307) by the
+modules that grew, grouped by the structure that takes them, read from each area's list of its 30
+largest modules (a module under that cut on one side reads as absent, so the groups hold 32,921 of
+the 36,334):
+
+| group | wz modules | step wz | zenoh-pico's same work in its step |
+|---|---|---:|---|
+| read and faces | `wz_runtime_coop::faces` +4,428, `engine::direct` +3,254, `faces_added` +1,265, `once_rows` +946, `faces::wait` +640, `face_table` +598, `registry` +379, `drive` +347, and smaller | +12,360 | `read.c` +1,089, `lease.c` +226, `executor.h` +494, `transport.h` +177 |
+| scouting and interfaces | `scout_port` 1,306, `interfaces` 1,201, `hello_table` 948, `look_up` 820, `scout` 758, posix `multicast` 461 and `scouting` 410, `scouting_host` 459 | +6,363 | `scout.c` 2,361, and `api.c`'s `z_scout` |
+| links and listen | `ip_stack` +1,251, posix `stream` +758, `link::records` +690, `faces::ports` 399, posix `net` +359, and smaller | +3,987 | `manager.c` +1,081, `session.c` +322 |
+| handshake, both arms | `session_actions` +1,922, `link_life` +952, `transport::state` +212, the machines +384 | +3,470 | `accept.c` 339 (its codecs in its client) |
+| the session engine, mixed | `engine` +1,992, `open::region` +317, `arena` +269, `runtime_cell` +228, `replay` +159, `due_word` +101 | +3,066 | `api.c` +582 |
+| put | `push::put` +703, `send_place` +563, `transport_tx` +232 | +1,498 | 0 |
+| text | `address_text` 967, `locator_text` +277, `locator_grammar` +95, `endpoint` +36 | +1,375 | `endpoint.h` +4 |
+| system | `wz_host_sync` and its unix half, `wz_cdylib_runtime` | +802 | |
+
+zenoh-pico's list and buffers of section 4 land in its language area (`string.h` +359,
+`iobuf.h` +135, `intmap.h` +126) and in its `collections` job (+1,480).
+
+### 3.4 `rest` by the work
+
+The family `rest` (+12,501 in 3.2, step +7,050 against +12) is what no family's pattern names. Read
+by the modules of 3.3 and the patterns of the register (an estimate: the log names a generic body
+only by its type, not its method, so the split by body waits for the refresh):
+
+| part | step wz, estimate | goes to |
+|---|---:|---|
+| the stepped scout's port (`Scouting::step`, `Scouting::begin`, `scout_port::open`, `drain`) | 2,000 to 2,400 | the family `scouting` (`edb5c40270`); section 5.8 |
+| the open's look and the direct face's second bodies (`DirectFace::step_look`, `begin_look`), the once rows | 2,000 to 3,000 | WP-1 |
+| the put's waits over faces (`wait_links_room`, `send_by_passes`) | 300 to 600 | WP-4 |
+| the engine's other `Session` methods the patterns do not name | 1,500 to 2,500 | read by body at the refresh |
+| the client's share (whole 6,235 against 772) | | `S4-rest`'s reading |
+
+The two readings the families gave wrongly, said here so no step is designed on them:
+
+- `wz_capi_coop::scout_port` (`open`, `Scouting::step`, `Scouting::begin`) is the stepped scout
+  `z_scout` and the open's lookup use: scouting work. The family `scouting` named `scout::` and
+  not `scout_port::`, so the register filed it under `rest`; the ledger's `scouting` job (owner
+  `scout|hello`) already counts it, which is why that job reads 7,264 B and the family 2,626. The
+  family names `scout_port::` from `edb5c40270` on; the rows follow at the register's next refresh.
+- The step's `codec` (+4,113 by area, +3,572 by job, against about +120) is the accepting
+  handshake's readers and writers (`InitSyn` and `OpenSyn` read, `InitAck` and `OpenAck`
+  written). zenoh-pico's client build compiles its acceptor (`_z_unicast_handshake_listen`), so
+  its step counts none of them; in the whole image the codec job is 1,140 over, the codec lane's.
 
 ## 4. zenoh-pico's peer step, and why wz's can be smaller by construction
 
@@ -123,9 +196,10 @@ zenoh-pico's `Z_FEATURE_UNICAST_PEER` adds, to a client that reads one peer:
 - **the accept**: a future on the executor its client already runs
   (`vendor/zenoh-pico/src/transport/unicast/accept.c` @ `_z_fut_fn_result_t _zp_unicast_accept_task_fn(void *ctx, _z_executor_t *executor) {`).
 
-That is 8,642 B with the scout the peer build turns on (scouting +2,497, language +1,646 for the
-list and the buffers, peers +1,555, read-turn +1,109, doors +582, lease +426, transport +394,
-open-close +314, codec +107).
+That is 8,642 B with the scout the peer build turns on; by the ledger's jobs scouting +2,869,
+tasks +1,822, unicast +1,615, collections +1,480 (the list and the buffers), doors +381, session
++216, codec +134, system +121, text +4; by file `scout.c` 2,361, `read.c` +1,089, `manager.c`
++1,081, `api.c` +582, `executor.h` +494, `accept.c` 339, `session.c` +322, `lease.c` +226.
 
 **The structure.** wz's client is the table of one row (`docs/size/steps/peer-rows.md` P13, and the
 one face table of `docs/design/l3-one-session-body.md` section 3 on its lane): one read function
@@ -151,8 +225,8 @@ Each is smaller than zenoh-pico's same work by construction, not by care:
   allocation is on the read path in any build.
 
 Expected step after the structures of section 5 (estimate): accept 500 to 800, the responder's
-codecs 3,000 to 4,100 (counted in zenoh-pico's client), listen endpoints 300 to 600, scouting at
-zenoh-pico's 2,500, the interface walk 300 to 400: 6,600 to 8,400 against 8,642. The client image
+codecs 3,000 to 3,600 (counted in zenoh-pico's client), listen endpoints 300 to 600, scouting at
+zenoh-pico's 2,869, the interface walk 300 to 400: 7,000 to 8,300 against 8,642. The client image
 must not grow for it: a body made general for many rows folds for a bound of 1 (the R2 rule of
 `docs/size/steps/peer-rows.md`), and every step is judged on the four images.
 
@@ -183,19 +257,20 @@ Owner: l3-readturn-1215 (`docs/design/l3-one-session-body.md` sections 3, 4, 8.4
 - **Message cost**: fewer instructions a pass (no gathering under the session's lock, no outbox
   carried after it); the same per message.
 
-### 5.2 The listen endpoints opened as rows (open-close, peers)
+### 5.2 The listen endpoints opened as rows (open-close, peers, links)
 
 Owner: session-open-1215 (`docs/design/open-close-one-body.md`), with the row's add from 5.1.
 Step **WP-2**.
 
 - **Goes**: `open_ports`, `port_refused` (two copies, the engine's and `LinkSupervisor`'s),
   `TransportState::listen_row`, `open_besides`, and the open's second walk over ports beside the
-  dial.
+  dial; the listeners' own table beside the face table (`wz_runtime_coop::faces::ports`, `Ports`
+  and its `settle`, 399 B, only in the peer).
 - **Replaces them**: `open_row(endpoint, role)` of the one open, a listen endpoint being a row of
-  kind listener and a refusal the open's one refusal.
-- **Why smaller**: zenoh-pico opens its listen socket in `_z_new_transport_unicast` beside the dial,
-  314 B in the step; wz's open writes a row for any endpoint, so a listen endpoint adds its kind's
-  constructor only.
+  kind listener in the face table and a refusal the open's one refusal.
+- **Why smaller**: zenoh-pico opens its listen socket beside the dial (`manager.c` +1,081 and
+  `session.c` +322 in its step, with its peer add); wz's open writes a row for any endpoint, so a
+  listen endpoint adds its kind's constructor only, and a listener needs no table of its own.
 - **Message cost**: none; the open only.
 
 ### 5.3 What a face's peer declared, held by the session's relations (declare, rest)
@@ -244,12 +319,14 @@ Step **WP-5**.
 
 ### 5.6 The doors of the peer image counted by the work (doors)
 
-Owner: edge-doors (`left-doors-small`, `docs/c-abi-migration/doors-l4.md` section 11). The step for the
-peer is +3,245 against +582: the listen endpoints in the config, the peers' info doors. The
-14,326 B by area are first counted by the work, as doors-l4 section 11 counted the api image's
-(zenoh-pico's doors call its collections, counted in its language area: 46,653 B against wz's
-20,219 in this image); the rules R1 to R5 of that section then apply to what is left. No step of
-this note is registered for it: `left-doors-small` is the row.
+Owner: edge-doors (`left-doors-small`, `docs/c-abi-migration/doors-l4.md` section 11). By area the
+doors are 14,338 B over and the step +3,245 against +582; by the work (the ledger's `doors` job,
+which places zenoh-pico's door work done in its language and session files with its doors) they
+are 7,626 B over and the step +1,219 against +381: the listen endpoints in the config, the peers'
+info doors. By the job's families: pubsub +2,706, keyexpr +2,372, declare +1,828, session +926,
+other +469, ownership +318; payload (-312) and query-get (-681) are under. The rules R1 to R5 of
+doors-l4 section 11 apply to these families. No step of this note is registered for it:
+`left-doors-small` is the row.
 
 ### 5.7 An endpoint read once into its row (text)
 
@@ -264,15 +341,46 @@ Owner: link-words, which does the same work on its lane. Step **WP-6**.
   reads the text per use (+865 against 0).
 - **Message cost**: none.
 
-### 5.8 What has no structure yet
+### 5.8 The scouting job: read, no structure registered (scouting)
+
+Owner: none. The job is +4,067 in the image and its step +7,259 against +2,869; it is the whole
+of the step's scouting, since the client scouts nothing (5 B). Its parts in this reading, each
+body's bytes over all areas: the `z_scout` door and its keep of a Hello (`wz_capi_pico::scout`,
+1,894), the scout's open of a socket per interface (`scout_port::open`, about 1,830, with the
+interface walk `wz_runtime_posix::interfaces` 1,201 against zenoh-pico's 388), the Hello table
+(948) and the Hello read (783), the window's step and begin (`Scouting::step` 860,
+`Scouting::begin` 297), the group's ask socket (`ScoutMembers::open_asker`, about 880), the
+multicast locator's parse (677). zenoh-pico's is `_z_scout_inner` 1,992 with
+`_z_scout_process_hello` 255 and its doors' 836.
+
+The open's look is not a second scout: `Lookup::begin` and `Lookup::step` step the one
+`Scouting` (`crates/wz-capi-coop/src/look_up.rs`), as zenoh-pico's open calls its scout
+(`vendor/zenoh-pico/src/net/session.c` @
+`_z_hello_slist_t *hellos = _z_scout_inner(what, *zid, &mcast_locator, timeout, true);`); what the
+look adds is its place holder, which lends the look's bytes from a link's transmit slot. Per
+interface sockets are zenoh-pico's form too (`deploy/wz-config.toml`, the scouting group switch).
+So the excess is in the bodies' size, not a path doubled, and this note registers no step: the
+candidate larger structure is the open's look as a datagram row of the face table (5.1), its
+sockets rows and its Hello table the row's state, which deletes the scout's port of its own
+(`LookupPort`'s calls, `PortPlace`) and the look's place holder for the open; `z_scout` keeps
+the window. It wants the body reading of the job (the explain's JSON) before it is sized.
+
+### 5.9 What has no structure yet
 
 - **transport** (+3,423, step +1,019): the handshake's actions binding (`SessionActionsBinding`, the
   machine's effects, `begin_handshake`, `send_open_lent`) against zenoh-pico's straight-line
   handshake. The larger structure is the host context lent to a turn
   (`docs/size/steps/peer-rows.md` section 5.5, SCE request S1): the binding holds no handle and the
   effects write the row directly. It needs an SCE change and a pin move; no lane holds it.
-- **rest** (+12,501, step +7,050): after section 3's scouting correction, the peer's part is the
-  read's and the put's bodies of 5.1 and 5.4; the client's part is `S4-rest`'s reading.
+- **rest** (+12,501, step +7,050): section 3.4 splits it; after the scouting correction and the
+  read's and the put's bodies of 5.1 and 5.4, the step's part left is about 1,500 to 2,500 B of the
+  engine's `Session` methods, read by body at the refresh; the client's part is `S4-rest`'s.
+- **machines** (+1,007, step +401): the SCE runtime and the generated link machine, the responder
+  arm with it. The ledger bounds it at 0, since zenoh-pico's handshake is straight-line code in its
+  unicast job; the machine's bytes are judged with the handshake's, under the binding's structure
+  above.
+- **system** (+626, step +537): `wz_host_sync`'s lock and its unix half, which the peer build
+  reaches (`RawLock::lock_contended`, the fifo's close); zenoh-pico's system job is 3,070.
 - **heap** (+1,596): ww-heap (`left-heap`). **text** beyond WP-6: ws-text-scout (`left-text`).
 - **residue** (+690), **interfaces** (+559): the `left-*` readings; the interface walk is the
   listener's expansion of an unspecified address, zenoh-pico's 388 B.
@@ -307,42 +415,45 @@ on the stack, no allocation on the read; per message unchanged.
 
 ## 7. Does the sum cover the excess
 
+By the ledger's jobs (3.1), the bound being zenoh-pico's same job:
+
 | job | over | owner | the owner's target | covered |
 |---|---:|---|---|---|
-| read-turn, peers, lease | 20,240 | l3-readturn-1215 | each family at zenoh-pico's (`l3-one-session-body.md` 4) | by bound |
-| doors | 14,326 | edge-doors | the work paired first (`left-doors-small`) | by bound, once paired |
-| declare | 11,461 | l3-sessions-1215 | peer sessions -5,000 or more at L3-1, the family at zenoh-pico's after L3-2 | by bound |
-| publish-tx, matching | 10,378 | perf-tx-struct-1215 | L3-3, set on L3-2's tip | by bound |
-| open-close | 7,099 | session-open-1215 | the family at zenoh-pico's | by bound |
-| inbound, links | 5,009 | perf-rx-struct-1215, link-widths-1215 | L3-4; the link's buffers | by bound |
-| codec | 1,701 | sz-codec-1215 | `codec-parity.md` | by bound |
-| heap | 1,596 | ww-heap | `left-heap` | by bound |
-| text | 804 | link-words, ws-text-scout | WP-6, `left-text` | by bound |
-| multicast | 98 | l3-group-1215 | the family at zenoh-pico's | by bound |
-| **owned** | **72,712** | | | |
-| rest | 12,501 | none (a reading, `S4-rest`) | | in part: 5.1 and 5.4 take the peer's share, section 3's correction moves the scout's port to scouting |
-| transport | 3,423 | none (a reading, `left-read`) | | no |
-| residue, interfaces, scouting | 1,274 | none | | no |
-| **left with no owner** | **17,198** | | | |
+| session | 40,179 | l3-sessions-1215, l3-readturn-1215, perf-tx-struct-1215, session-open-1215, pp-wait | by family (3.2): declare, read-turn, peers, lease, publish-tx, matching, open-close, each at zenoh-pico's | by bound, but for its share of `rest` (3.4) |
+| unicast | 11,146 | perf-rx-struct-1215, l3-readturn-1215 | L3-4 (inbound), the one read | in part: the handshake's binding (family `transport`, +3,423) has none (5.9) |
+| links | 10,039 | link-widths-1215, perf-rx-struct-1215, session-open-1215 | the link's buffers; L3-4; WP-2's ports | by bound |
+| doors | 7,626 | edge-doors | the doors families (5.6) | by bound |
+| tasks | 1,882 | l3-readturn-1215, drv-wait-1216 | the one read's task | by bound |
+| multicast | 1,228 | l3-group-1215 | the job at zenoh-pico's; the scout's group socket in it (461 of the step) is scouting's work | by bound |
+| heap | 1,224 | ww-heap | `left-heap` | by bound |
+| codec | 1,140 | sz-codec-1215 | `codec-parity.md` | by bound |
+| text | 840 | link-words, ws-text-scout | WP-6, `left-text` | by bound |
+| **owned** | **75,304** | | | |
+| scouting | 4,067 | none | | no (5.8) |
+| machines | 1,007 | none | | no (5.9) |
+| system | 626 | none | | no (5.9) |
+| other | 8 | none | | no |
+| **left with no owner** | **5,708** | | | |
 
-What is left with no owner is 17,198 B, of which `rest` is 12,501. The structures that cover it,
-the largest first:
+By the families (3.2) the same split reads 72,712 owned and 17,198 with no owner, of which `rest`
+is 12,501; 3.4 gives most of rest's step to the families its bodies do the work of (scouting, WP-1,
+WP-4). What is left with no owner, the largest first, and the structure that would cover it:
 
-1. **The rest read by work**: the scout's port to scouting (3,332 B in the api image), where
-   scouting's bound is zenoh-pico's, the peer's read and put bodies to 5.1 and 5.4; what is left
-   after both is `S4-rest`'s reading, and wants a structure once it is read by body.
-2. **The handshake's binding as the row's** (5.8): the larger structure for transport, an SCE
-   request (host context lent to a turn) and a pin move.
-3. **The doors counted by the work** (edge-doors): the api and client images' doors were already
-   under zenoh-pico's by the work; the peer's are paired the same way before any step is designed
-   on the area's figure.
+1. **The scouting job** (4,067, 5.8): the open's look as a datagram row of the face table, its
+   sockets rows, deleting the scout's port and the look's place holder; to be sized on the job's
+   body reading.
+2. **The handshake's binding as the row's** (5.9; the family `transport` 3,423 inside unicast and
+   the job `machines` 1,007): an SCE request (host context lent to a turn) and a pin move.
+3. **The rest read by body** (3.4): the step's 1,500 to 2,500 B of engine methods no family names,
+   and the client's share (`S4-rest`).
+4. **system** (626): the lock the peer build reaches, read against zenoh-pico's system job.
 
 ## 8. Steps registered, and steps with no owner
 
 | step | structure | owner | families | estimate, B | deletes |
 |---|---|---|---|---:|---|
 | WP-1 | 5.1 | l3-readturn-1215 | read-turn, peers, lease, rest | 9,000 to 15,000 | `Session::session_turn`, `PumpRows::hold_face`, `PumpRows::any_awake`, `Session::walk_dues`, `AddedFaces::dial_besides`, `DirectFace::step_look`, `DirectFace::begin_look` |
-| WP-2 | 5.2 | session-open-1215 | open-close, peers | 1,500 to 2,500 | `LinkPlan::open_ports`, `LinkPlan::port_refused`, `TransportState::listen_row`, `Session::open_besides` |
+| WP-2 | 5.2 | session-open-1215 | open-close, peers, links | 1,900 to 3,500 | `LinkPlan::open_ports`, `LinkPlan::port_refused`, `TransportState::listen_row`, `Session::open_besides`, `Ports::settle` |
 | WP-3 | 5.3 | pp-wait | declare, rest | 1,500 to 4,000 | |
 | WP-4 | 5.4 | perf-tx-struct-1215 | publish-tx, rest | 1,500 to 2,900 | `Session::put_on_links`, `Session::wait_links_room`, `Session::send_by_passes` |
 | WP-5 | 5.5 | l3-sessions-1215 | declare, interest-replay | 400 to 900 | `at_once::tell_rows` |
@@ -351,7 +462,8 @@ the largest first:
 
 Owners given by the coordinator on 2026-12-16: WP-3 and WP-7 to pp-wait, WP-6 to link-words,
 `left-doors-small` to edge-doors, `left-heap` to ww-heap, `left-text` to ws-text-scout. What has
-no owner is section 5.8's: the handshake's binding (transport) and the client's share of `rest`.
+no owner is the scouting job (5.8) and section 5.9's: the handshake's binding (transport, with the
+machines job), the lock of the system job, and the client's share of `rest`.
 
 Each step is accepted as `docs/design/l3-sessions-1215.md` section 4 accepts its: on its tip
 against its merge base, the four images (nostd, pdef, api, ship) each at or below the base, and the
