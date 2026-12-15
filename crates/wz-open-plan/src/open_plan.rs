@@ -4381,7 +4381,7 @@ mod tests {
         let (own, files) =
             endpoint_material_of::<Everything>(&tls, &unread, &connect, &listen, false)
                 .expect("every file is readable");
-        assert_eq!(files, [own_path.clone()]);
+        assert_eq!(files, [own_path]);
         let [dial, listener] = own.as_slice() else {
             panic!("one endpoint of each role states keys: {own:?}");
         };
