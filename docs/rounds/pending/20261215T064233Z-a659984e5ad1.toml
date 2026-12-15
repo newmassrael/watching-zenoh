@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A kit-lane build directory is keyed by the Zephyr tree it is configured against (the physical path of the bx tool entry): CMake keeps the ZEPHYR_BASE of a directory's first configure, and the linker snippets it generated name that tree's files relative to it, so a directory configured before the tool store replaced the tree failed the link. A tree of its own starts from nothing; the image's directories under other trees are removed before the build.
+'''
+changes = '''
+scripts/kit-lane.sh build: the build directory path and the removal of stale ones.
+'''
+verification = '''
+Red first: on pc2, whose zephyr-client-fixed directory was configured against the tool tree of 12-14 04:02, the build failed at linker_zephyr_pre0.cmd (vector_table.ld not found) three times; with the key the same host links the image (text 141168), and pc6 too; bash -n and shellcheck rc 0. No image code changes.
+'''
+carry = '''
+None for this item; the image's stack bound and text gate are the kit-gates lane's.
+'''
