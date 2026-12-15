@@ -8300,6 +8300,77 @@ pub(crate) fn listening_on_loopback_with(
     }
 }
 
+/// A `tcp/` endpoint that states zenoh-pico's link timeout, opened as a program opens one.
+#[cfg(all(test, feature = "peer", feature = "multi-thread"))]
+#[cfg(feature = "link-tcp")]
+mod link_timeout_key_tests {
+    use super::*;
+    use crate::config::{
+        z_config_default, z_config_loan_mut, z_config_move, zp_config_insert, Z_CONFIG_CONNECT_KEY,
+        Z_CONFIG_MODE_KEY,
+    };
+    use core::ffi::CStr;
+
+    /// What `z_open` answers for a config of `mode` (the default where `None`) that states
+    /// `endpoint` under `key`, and the session it opened.
+    ///
+    /// # Safety
+    ///
+    /// None beyond the ABI's: every pointer is to a live value of this frame.
+    unsafe fn opened(
+        mode: Option<&CStr>,
+        key: u8,
+        endpoint: &CStr,
+    ) -> (crate::result::ZResult, z_owned_session_t) {
+        // SAFETY: as the function's.
+        unsafe {
+            let mut config: z_owned_config_t = core::mem::zeroed();
+            assert_eq!(z_config_default(&mut config), Z_OK);
+            if let Some(mode) = mode {
+                assert_eq!(
+                    zp_config_insert(
+                        z_config_loan_mut(&mut config),
+                        Z_CONFIG_MODE_KEY,
+                        mode.as_ptr()
+                    ),
+                    Z_OK
+                );
+            }
+            assert_eq!(
+                zp_config_insert(z_config_loan_mut(&mut config), key, endpoint.as_ptr()),
+                Z_OK
+            );
+            let mut session = z_owned_session_t::null_value();
+            let code = z_open(&mut session, z_config_move(&mut config), core::ptr::null());
+            (code, session)
+        }
+    }
+
+    /// A listener and a client of a `tcp/` endpoint that states `tout` open, as zenoh-pico's
+    /// do: its TCP link reads the key (`vendor/zenoh-pico/src/link/unicast/tcp.c` @
+    /// `tout_as_str = _z_str_intmap_get(&zl->_endpoint._config, TCP_CONFIG_TOUT_KEY);`) and the
+    /// engine takes it. Turned red by an engine that refuses a config part naming the key.
+    #[test]
+    fn a_tcp_endpoint_that_states_a_link_timeout_opens() {
+        let port = wz_host_test_support::free_port();
+        let endpoint =
+            std::ffi::CString::new(std::format!("tcp/127.0.0.1:{port}#tout=1000")).expect("no NUL");
+        // SAFETY: the sessions are this test's, made, lent and let go of on this thread.
+        unsafe {
+            let (code, mut listener) = opened(None, Z_CONFIG_LISTEN_KEY, &endpoint);
+            assert_eq!(code, Z_OK, "a listener of {endpoint:?}");
+            assert_eq!(
+                zp_start_read_task(z_session_loan_mut(&mut listener), core::ptr::null()),
+                Z_OK
+            );
+            let (code, mut client) = opened(Some(c"client"), Z_CONFIG_CONNECT_KEY, &endpoint);
+            assert_eq!(code, Z_OK, "a client of {endpoint:?}");
+            z_session_drop(z_session_move(&mut client));
+            z_session_drop(z_session_move(&mut listener));
+        }
+    }
+}
+
 #[cfg(all(
     test,
     feature = "peer",
