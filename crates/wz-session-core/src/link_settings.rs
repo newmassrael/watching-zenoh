@@ -194,6 +194,8 @@ pub enum LinkMember {
     Carrier,
     /// [`LinkSettings::crossing`].
     Crossing,
+    /// [`LinkSettings::unbatched`].
+    Unbatched,
     /// [`LinkSettings::first_open_ms`].
     #[cfg(feature = "link-times")]
     FirstOpen,
@@ -227,6 +229,7 @@ impl LinkMember {
         Self::Origin,
         Self::Carrier,
         Self::Crossing,
+        Self::Unbatched,
         #[cfg(feature = "link-times")]
         Self::FirstOpen,
     ];
@@ -236,6 +239,7 @@ impl LinkMember {
         Self::KeepAlive,
         Self::Handshake,
         Self::Crossing,
+        Self::Unbatched,
         #[cfg(feature = "link-times")]
         Self::InitPhase,
         #[cfg(feature = "link-times")]
@@ -257,6 +261,7 @@ impl LinkMember {
     const OF_NO_NODE: u32 = Self::OF_A_GROUP
         | Self::bits(&[
             Self::Carrier,
+            Self::Unbatched,
             #[cfg(feature = "link-times")]
             Self::FirstOpen,
         ]);
@@ -499,6 +504,19 @@ impl LinkSettings {
         self
     }
 
+    /// Whether the link writes each message as a frame of its own, at once, opening none of the
+    /// windows the session batches in; `false` for the session's batching. A link's alone, read
+    /// as its endpoint names it, before the link names its node.
+    pub fn unbatched(&self) -> bool {
+        self.get(LinkMember::Unbatched).is_some()
+    }
+
+    /// This statement with [`Self::unbatched`] as `unbatched`.
+    pub fn with_unbatched(mut self, unbatched: bool) -> Self {
+        self.put(LinkMember::Unbatched, unbatched.then_some(1));
+        self
+    }
+
     /// How long the session waits between its tries of the endpoint; `None` for the session's
     /// own pace. Whether it tries again, and until when, stays the session's.
     #[cfg(feature = "link-times")]
@@ -620,27 +638,39 @@ impl LinkSettings {
         self.batch_size().unwrap_or(outer)
     }
 
-    /// This statement with the batch the config of `endpoint`, the text a link is made by,
-    /// states (`crate::locator_grammar::BATCH_SIZE`) where the statement states none: the
-    /// endpoint's own batch is read here, with the rest of what the link reads of its endpoint,
-    /// and a statement made for the endpoint through the door keeps its own.
-    pub fn with_endpoint_batch(self, endpoint: &str) -> Self {
-        use crate::locator_grammar::{endpoint_config, BATCH_SIZE};
+    /// This statement with what the config of `endpoint`, the text a link is made by, states of
+    /// the members the statement leaves to the session: its batch
+    /// (`crate::locator_grammar::BATCH_SIZE`) and whether it batches at all
+    /// (`crate::locator_grammar::BATCHING`). Read here, with the rest of what the link reads of
+    /// its endpoint; a member the statement made for the endpoint through the door states keeps
+    /// the statement's value, and a value the open refused states nothing.
+    pub fn with_endpoint_config(self, endpoint: &str) -> Self {
+        use crate::locator_grammar::{endpoint_config, BATCHING, BATCH_SIZE};
+        let config = endpoint_config(endpoint);
         let written = || {
-            let batch = BATCH_SIZE.read(endpoint_config(endpoint)).ok().flatten();
+            let batch = BATCH_SIZE.read(config).ok().flatten();
             batch.and_then(|batch| u16::try_from(batch).ok())
         };
-        self.with_batch_size(self.batch_size().or_else(written))
+        let unbatched = matches!(BATCHING.read(config), Ok(Some(_)));
+        let batch = self.batch_size().or_else(written);
+        self.with_batch_size(batch)
+            .with_unbatched(self.unbatched() || unbatched)
     }
 
-    /// Whether the batch the config of `endpoint` states, where it states one, is one a link of
-    /// a session whose links are lent `session` bytes may offer: a number from 1 to `session`.
-    /// The open judges each endpoint by it before anything is bound or dialled, so a link never
-    /// offers a batch past the buffers it was lent and a value is never cut to fit.
-    pub fn endpoint_batch_admitted(endpoint: &str, session: u16) -> bool {
-        use crate::locator_grammar::{endpoint_config, BATCH_SIZE};
-        let row = BATCH_SIZE.up_to(u32::from(session));
-        row.read(endpoint_config(endpoint)).is_ok()
+    /// The first value the config of `endpoint` states that a link of a session whose links are
+    /// lent `session` bytes may not read, with its key: a batch outside 1 to `session`, or a
+    /// word none of its key's. The open judges each endpoint by it before anything is bound or
+    /// dialled, so a link never offers a batch past the buffers it was lent, a value is never cut
+    /// to fit, and none is read as the session's.
+    pub fn admit_endpoint_config(
+        endpoint: &str,
+        session: u16,
+    ) -> Result<(), crate::locator_grammar::BadStreamBuffer<'_>> {
+        use crate::locator_grammar::{endpoint_config, BATCHING, BATCH_SIZE};
+        let config = endpoint_config(endpoint);
+        BATCH_SIZE.up_to(u32::from(session)).read(config)?;
+        BATCHING.read(config)?;
+        Ok(())
     }
 
     /// The lease the link or the group advertises under an outer layer that advertises `outer`.
@@ -1310,12 +1340,12 @@ mod tests {
     fn a_link_reads_its_endpoints_batch_where_its_statement_states_none() {
         let none = LinkSettings::default();
         assert_eq!(
-            none.with_endpoint_batch("tcp/192.0.2.7:7447#batch_size=1024"),
+            none.with_endpoint_config("tcp/192.0.2.7:7447#batch_size=1024"),
             none.with_batch_size(Some(1024))
         );
         let stated = none.with_batch_size(Some(512));
         assert_eq!(
-            stated.with_endpoint_batch("tcp/192.0.2.7:7447#batch_size=1024"),
+            stated.with_endpoint_config("tcp/192.0.2.7:7447#batch_size=1024"),
             stated
         );
         for endpoint in [
@@ -1323,27 +1353,92 @@ mod tests {
             "tcp/192.0.2.7:7447#tout=5",
             "tcp/192.0.2.7:7447#batch_size=0",
         ] {
-            assert_eq!(none.with_endpoint_batch(endpoint), none, "{endpoint}");
+            assert_eq!(none.with_endpoint_config(endpoint), none, "{endpoint}");
         }
     }
 
+    /// A link whose endpoint's config says `batching=off` is unbatched, beside the batch the same
+    /// config states; one whose config says nothing of it, or a word the open refused, batches as
+    /// the session does; a statement already unbatched stays so. Turned red by a key read off
+    /// another name, a refused word read as `off`, or an endpoint read over a statement.
+    #[test]
+    fn a_link_whose_endpoint_says_batching_off_is_unbatched() {
+        let none = LinkSettings::default();
+        assert!(!none.unbatched());
+        let off = none.with_endpoint_config("udp/192.0.2.7:7447#batching=off");
+        assert!(off.unbatched());
+        assert_eq!(off, none.with_unbatched(true));
+        let both = none.with_endpoint_config("tcp/192.0.2.7:7447#batch_size=1024;batching=off");
+        assert_eq!(both, none.with_batch_size(Some(1024)).with_unbatched(true));
+        for endpoint in [
+            DIAL,
+            "tcp/192.0.2.7:7447#batching=on",
+            "tcp/192.0.2.7:7447#xbatching=off",
+            "tcp/192.0.2.7:7447#batching",
+        ] {
+            assert!(
+                !none.with_endpoint_config(endpoint).unbatched(),
+                "{endpoint}"
+            );
+        }
+        let stated = none.with_unbatched(true);
+        assert_eq!(stated.with_endpoint_config(DIAL), stated);
+        assert!(!stated.with_unbatched(false).unbatched(), "cleared");
+    }
+
+    /// An unbatched link is a link's alone, read as its endpoint names it: a group refuses it and
+    /// so does a statement made for a node. Turned red by `Unbatched` left out of `OF_A_LINK` or
+    /// of `OF_NO_NODE`.
+    #[test]
+    fn an_unbatched_link_is_a_links_alone_and_no_nodes() {
+        let unbatched = LinkSettings::default().with_unbatched(true);
+        assert_eq!(
+            unbatched.admit_under(link_under(SnResolution::Bits32)),
+            Ok(())
+        );
+        assert_eq!(
+            unbatched.admit_under(group_under(None)),
+            Err(LinkSettingsRefused::NotOfItsKind(LinkMember::Unbatched))
+        );
+        let mut statements = LinkStatements::new();
+        assert_eq!(
+            statements.state_node(&NODE, unbatched),
+            Err(LinkSettingsRefused::NotOfItsKind(LinkMember::Unbatched))
+        );
+    }
+
     /// The open admits an endpoint whose config states a batch from 1 to the session's, or none,
-    /// and refuses one past the session's, 0, and one that is no number. Turned red by a bound that
-    /// lets the session's batch plus one through, or a value that is no number read as none.
+    /// and `batching=off` or none, and refuses with the key and the value a batch past the
+    /// session's, 0, one that is no number, and a batching word other than `off`. Turned red by a
+    /// bound that lets the session's batch plus one through, a value that is no number read as
+    /// none, or a batching word left unjudged.
     #[test]
     fn the_open_admits_an_endpoints_batch_up_to_the_sessions() {
-        for (endpoint, admitted) in [
-            (DIAL, true),
-            ("tcp/192.0.2.7:7447#tout=5", true),
-            ("tcp/192.0.2.7:7447#batch_size=1", true),
-            ("tcp/192.0.2.7:7447#batch_size=2048", true),
-            ("tcp/192.0.2.7:7447#batch_size=2049", false),
-            ("tcp/192.0.2.7:7447#batch_size=0", false),
-            ("tcp/192.0.2.7:7447#batch_size=2k", false),
+        use crate::locator_grammar::{BadStreamBuffer, BATCHING_KEY, BATCH_SIZE_KEY};
+        for endpoint in [
+            DIAL,
+            "tcp/192.0.2.7:7447#tout=5",
+            "tcp/192.0.2.7:7447#batch_size=1",
+            "tcp/192.0.2.7:7447#batch_size=2048",
+            "tcp/192.0.2.7:7447#batching=off",
+            "udp/192.0.2.7:7447#batch_size=2048;batching=off",
         ] {
             assert_eq!(
-                LinkSettings::endpoint_batch_admitted(endpoint, BATCH),
-                admitted,
+                LinkSettings::admit_endpoint_config(endpoint, BATCH),
+                Ok(()),
+                "{endpoint}"
+            );
+        }
+        for (endpoint, key, value) in [
+            ("tcp/192.0.2.7:7447#batch_size=2049", BATCH_SIZE_KEY, "2049"),
+            ("tcp/192.0.2.7:7447#batch_size=0", BATCH_SIZE_KEY, "0"),
+            ("tcp/192.0.2.7:7447#batch_size=2k", BATCH_SIZE_KEY, "2k"),
+            ("tcp/192.0.2.7:7447#batching=on", BATCHING_KEY, "on"),
+            ("tcp/192.0.2.7:7447#batching=", BATCHING_KEY, ""),
+        ] {
+            assert_eq!(
+                LinkSettings::admit_endpoint_config(endpoint, BATCH),
+                Err(BadStreamBuffer { key, value }),
                 "{endpoint}"
             );
         }

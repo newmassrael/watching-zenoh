@@ -37,8 +37,9 @@ enum Reads {
     Expiry,
     /// How a QUIC connection sizes and sends its datagrams.
     QuicTuning,
-    /// The batch of the endpoint's links, a key of wz's own that no link of upstream's reads
-    /// (`wz_session_core::locator_grammar::BATCH_SIZE_KEY`): the engine states it for the
+    /// How the endpoint's links batch, keys of wz's own that no link of upstream's reads: their
+    /// batch (`wz_session_core::locator_grammar::BATCH_SIZE_KEY`) and whether they batch at all
+    /// (`wz_session_core::locator_grammar::BATCHING_KEY`). The engine states them for the
     /// endpoint's links where the build states links apart from the session (`link-settings`).
     LinkBatch,
 }
@@ -88,6 +89,11 @@ const KEYS: &[(&str, Reads, &[&str])] = &[
     ("retry_period_increase_factor", Reads::Connection, IP),
     (
         wz_session_core::locator_grammar::BATCH_SIZE_KEY,
+        Reads::LinkBatch,
+        BATCHED,
+    ),
+    (
+        wz_session_core::locator_grammar::BATCHING_KEY,
         Reads::LinkBatch,
         BATCHED,
     ),
@@ -307,5 +313,30 @@ mod tests {
             assert_eq!(engine_text(endpoint), locator, "no key of its link");
             assert_eq!(uncarried_key(endpoint), None, "{endpoint}");
         }
+    }
+
+    /// An endpoint's `batching=off` is handed to the engine as its batch is, beside it in the order
+    /// written, on a `tcp/` and a `udp/` endpoint; it refuses the open by its name in a build that
+    /// states no link apart from the session, and is no key of a `tls/` link. Turned red by the
+    /// key left out of `KEYS`, or read as a key of another row.
+    #[test]
+    fn an_endpoints_batching_is_handed_as_its_batch_is() {
+        assert_eq!(
+            engine_text("tcp/127.0.0.1:7447#batching=off;retry_period_init_ms=250;batch_size=1024"),
+            "tcp/127.0.0.1:7447#batching=off;batch_size=1024"
+        );
+        let named = (!cfg!(feature = "link-settings")).then_some("batching");
+        for endpoint in [
+            "tcp/127.0.0.1:7447#batching=off",
+            "udp/127.0.0.1:7447#batching=off",
+        ] {
+            assert_eq!(engine_text(endpoint), endpoint);
+            assert_eq!(uncarried_key(endpoint), named, "{endpoint}");
+        }
+        assert_eq!(
+            engine_text("tls/127.0.0.1:7447#batching=off"),
+            "tls/127.0.0.1:7447"
+        );
+        assert_eq!(uncarried_key("tls/127.0.0.1:7447#batching=off"), None);
     }
 }

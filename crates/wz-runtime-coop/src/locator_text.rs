@@ -492,13 +492,14 @@ fn parts_view(view: EndpointView<'_>, link: NamedLink) -> Result<EndpointView<'_
 /// on a `tcp/` or a `udp/` link, which both presets open with whatever its value
 /// (`wz_session_core::locator_grammar::TOUT_KEY`), and with `stream-socket-buffers` a stream's
 /// two buffers on a `tcp/` or a `tls/` link, as upstream's links of those schemes alone read them,
-/// and with `link-settings` the batch of the endpoint's links on a `tcp/` or a `udp/` link.
+/// and with `link-settings` the batch of the endpoint's links and whether they batch at all on a
+/// `tcp/` or a `udp/` link.
 fn reads_config(config: &str, link: NamedLink) -> bool {
     use wz_session_core::locator_grammar::{names_only, TOUT_KEY};
     // Judged by the open before a link reads its text, and read by the link's statement
-    // (`LinkSettings::with_endpoint_batch`).
+    // (`LinkSettings::with_endpoint_config`).
     #[cfg(feature = "link-settings")]
-    use wz_session_core::locator_grammar::BATCH_SIZE_KEY;
+    use wz_session_core::locator_grammar::{BATCHING_KEY, BATCH_SIZE_KEY};
     #[cfg(feature = "stream-socket-buffers")]
     use wz_session_core::locator_grammar::{SO_RCVBUF_KEY, SO_SNDBUF_KEY};
     match link {
@@ -512,6 +513,8 @@ fn reads_config(config: &str, link: NamedLink) -> bool {
                 SO_RCVBUF_KEY,
                 #[cfg(feature = "link-settings")]
                 BATCH_SIZE_KEY,
+                #[cfg(feature = "link-settings")]
+                BATCHING_KEY,
             ],
         ),
         NamedLink::Ip(LinkProto::Udp) => names_only(
@@ -520,6 +523,8 @@ fn reads_config(config: &str, link: NamedLink) -> bool {
                 TOUT_KEY,
                 #[cfg(feature = "link-settings")]
                 BATCH_SIZE_KEY,
+                #[cfg(feature = "link-settings")]
+                BATCHING_KEY,
             ],
         ),
         #[cfg(feature = "stream-socket-buffers")]
@@ -1580,10 +1585,11 @@ mod tests {
         }
     }
 
-    /// The batch of an endpoint's links (`BATCH_SIZE_KEY`), which the open judged before a link
-    /// reads its text, is taken beside the keys of a `tcp/` or a `udp/` link and alone; a pair the
-    /// link does not read beside it, and the key with no `=`, are refused as before. Turned red by
-    /// a reader that refuses the key, or takes another key because the batch is there.
+    /// The batch of an endpoint's links (`BATCH_SIZE_KEY`) and whether they batch at all
+    /// (`BATCHING_KEY`), which the open judged before a link reads its text, are taken beside the
+    /// keys of a `tcp/` or a `udp/` link and alone; a pair the link does not read beside them, a
+    /// key with no `=`, and either on a `tls/` link are refused as before. Turned red by a reader
+    /// that refuses either key, or takes another key because one of them is there.
     #[cfg(feature = "link-settings")]
     #[test]
     fn an_ip_text_takes_the_batch_of_its_endpoints_links() {
@@ -1595,6 +1601,11 @@ mod tests {
                 Locator::tcp(at),
             ),
             ("udp/127.0.0.1:7447#batch_size=1024", Locator::udp(at)),
+            ("tcp/127.0.0.1:7447#batching=off", Locator::tcp(at)),
+            (
+                "udp/127.0.0.1:7447#tout=5;batch_size=1024;batching=off",
+                Locator::udp(at),
+            ),
         ] {
             std::assert_eq!(parse_locator(text), Ok(locator), "{text}");
         }
@@ -1606,6 +1617,8 @@ mod tests {
             "tcp/127.0.0.1:7447#batch_size=2048;iface=eth0",
             "tcp/127.0.0.1:7447#batch_size",
             "tls/127.0.0.1:7447#batch_size=2048;tout=1",
+            "tcp/127.0.0.1:7447#batching",
+            "tls/127.0.0.1:7447#batching=off",
         ] {
             std::assert_eq!(parse_locator(text), Err(DialRefused::Unsupported), "{text}");
         }

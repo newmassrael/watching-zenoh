@@ -234,9 +234,14 @@ pub fn read_endpoint(endpoint: &str) -> EndpointView<'_> {
     }
 }
 
-/// The most config keys a link of zenoh-pico declares: the raweth link's four
-/// ([`Scheme::pico_config_keys`]).
-pub const LINK_CONFIG_KEYS: usize = 4;
+/// The most config keys a link reads: the raweth link's four of zenoh-pico
+/// ([`Scheme::pico_config_keys`]), and with `link-settings` the five a `tcp/` or a `udp/` link
+/// reads with the keys of the endpoint's links (`link_settings`).
+pub const LINK_CONFIG_KEYS: usize = if cfg!(feature = "link-settings") {
+    5
+} else {
+    4
+};
 
 /// An endpoint's config as zenoh-pico's link reads it with the keys the link declares
 /// ([`Scheme::pico_config_keys`]): views into the endpoint's own text. pico takes the config after

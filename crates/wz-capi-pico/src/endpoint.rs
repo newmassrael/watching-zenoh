@@ -245,24 +245,36 @@ pub(crate) const STREAM_BUFFER_KEYS: [&str; 2] = [
 ];
 
 /// A `tcp/` link's keys with `link-settings`: pico's timeout, then the socket's buffers, then
-/// the batch of the endpoint's links, which the session reads of the endpoint itself
-/// (`wz_session_core::locator_grammar::BATCH_SIZE_KEY`).
+/// the batch of the endpoint's links and whether they batch at all, which the session reads of
+/// the endpoint itself (`wz_session_core::locator_grammar::BATCH_SIZE_KEY`,
+/// `wz_session_core::locator_grammar::BATCHING_KEY`).
 #[cfg(feature = "link-settings")]
-const TCP_KEYS: [&str; 4] = [
+const TCP_KEYS: [&str; 5] = [
     wz_session_core::locator_grammar::TOUT_KEY,
     wz_session_core::locator_grammar::SO_SNDBUF_KEY,
     wz_session_core::locator_grammar::SO_RCVBUF_KEY,
     wz_session_core::locator_grammar::BATCH_SIZE_KEY,
+    wz_session_core::locator_grammar::BATCHING_KEY,
 ];
 
-/// A `udp/` link's keys with `link-settings`: pico's, then the batch of the endpoint's links.
+/// A `udp/` link's keys with `link-settings`: pico's, then the batch of the endpoint's links
+/// and whether they batch at all.
 #[cfg(feature = "link-settings")]
-const UDP_KEYS: [&str; 4] = [
+const UDP_KEYS: [&str; 5] = [
     "iface",
     wz_session_core::locator_grammar::TOUT_KEY,
     "join",
     wz_session_core::locator_grammar::BATCH_SIZE_KEY,
+    wz_session_core::locator_grammar::BATCHING_KEY,
 ];
+
+// A key past the room a reading keeps values in is read as one the link does not know, so each
+// table must fit it.
+#[cfg(feature = "link-settings")]
+const _: () = assert!(
+    TCP_KEYS.len() <= wz_session_core::endpoint::LINK_CONFIG_KEYS
+        && UDP_KEYS.len() <= wz_session_core::endpoint::LINK_CONFIG_KEYS
+);
 
 /// `piece` appended to `kept` with one copy; `false`, and `kept` as it was, when it has no room
 /// for it. Out of line: the text is written a piece at a time, and each piece of each pair would
@@ -477,17 +489,28 @@ mod tests {
         }
     }
 
-    /// With `link-settings` a `tcp/` or a `udp/` endpoint keeps the batch of its links after
-    /// its link's own keys, for the open to state and the engine to read as the endpoint's text;
-    /// without it the key ends the reading as any key pico's link does not know. Turned red by
-    /// the batch left out of the keys of either scheme (`TCP_KEYS`, `UDP_KEYS`).
+    /// With `link-settings` a `tcp/` or a `udp/` endpoint keeps the batch of its links and
+    /// whether they batch at all after its link's own keys, in the order of the keys, for the open
+    /// to state and the engine to read as the endpoint's text; without it either key ends the
+    /// reading as any key pico's link does not know. Turned red by either left out of the keys of
+    /// either scheme (`TCP_KEYS`, `UDP_KEYS`).
     #[test]
     fn an_endpoint_keeps_the_batch_of_its_links_where_links_are_stated() {
-        let cases: [(&str, &str, &str); 3] = [
+        let cases: [(&str, &str, &str); 5] = [
             (
                 "tcp/127.0.0.1:9000#batch_size=2048",
                 "tcp/127.0.0.1:9000#batch_size=2048",
                 "tcp/127.0.0.1:9000",
+            ),
+            (
+                "tcp/127.0.0.1:9000#batching=off;batch_size=2048",
+                "tcp/127.0.0.1:9000#batch_size=2048;batching=off",
+                "tcp/127.0.0.1:9000",
+            ),
+            (
+                "udp/127.0.0.1:9000#tout=5;batching=off",
+                "udp/127.0.0.1:9000#tout=5;batching=off",
+                "udp/127.0.0.1:9000#tout=5",
             ),
             (
                 "tcp/127.0.0.1:9000#batch_size=2048;tout=5",

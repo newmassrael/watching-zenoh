@@ -789,10 +789,9 @@ impl<T: TransportFaces> TransportState<T> {
 
     /// The statement the link dialled to or taken on `endpoint` reads before its handshake, apart
     /// from the session's (`link-settings`): its endpoint's, and where it is dialled for `node`
-    /// the statement made for that node read inside it ([`LinkStatements::of_node`]), with the
-    /// batch the endpoint's own config states where neither states one
-    /// ([`LinkSettings::with_endpoint_batch`]); one that states nothing when none does, or for a
-    /// link of no endpoint.
+    /// the statement made for that node read inside it ([`LinkStatements::of_node`]), with what
+    /// the endpoint's own config states where neither does ([`LinkSettings::with_endpoint_config`]);
+    /// one that states nothing when none does, or for a link of no endpoint.
     #[cfg(feature = "link-settings")]
     pub fn link_settings_of(
         &self,
@@ -816,7 +815,7 @@ impl<T: TransportFaces> TransportState<T> {
         let node: &[u8] = node.map_or(&[], |node| node);
         self.link_settings
             .of_node(Some(endpoint), node)
-            .with_endpoint_batch(endpoint)
+            .with_endpoint_config(endpoint)
     }
 
     /// The rule the tries of the port in `row` are paced by, where the session's ports' is
@@ -1216,6 +1215,9 @@ impl<T: TransportFaces> TransportState<T> {
             }
             if let Some(crossing) = stated.crossing() {
                 actions.state_crossing(crossing);
+            }
+            if stated.unbatched() {
+                actions.state_unbatched();
             }
         }
         #[cfg(feature = "link-times")]

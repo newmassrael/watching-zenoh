@@ -10913,6 +10913,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.with_facts(|facts| facts.handshake.stated_crossing_rule())
     }
 
+    /// States that this link writes each message as a frame of its own, at once: no window opens on
+    /// it, neither the program's (`zp_batch_start`), the one the session's senders pace, the hold
+    /// of the replies nor a burst's. The engine that makes the link calls it before the link's
+    /// first send, for a link whose endpoint says `batching=off`. A build without
+    /// `transport-batching` opens no window on any link.
+    #[cfg(feature = "link-settings")]
+    pub fn state_unbatched(&self) {
+        #[cfg(feature = "transport-batching")]
+        self.tx.conduits.unbatch();
+    }
+
+    /// Whether [`Self::state_unbatched`] was stated for this link.
+    #[cfg(all(feature = "link-settings", feature = "transport-batching"))]
+    pub fn unbatched(&self) -> bool {
+        self.tx.conduits.unbatched()
+    }
+
     /// States how long, in microseconds, a message that may not be dropped waits for room on this
     /// link, in place of the session's `wait_before_close`: the engine that makes the link calls
     /// it before the handshake starts, for a link whose endpoint states one, and each sender that

@@ -3779,6 +3779,11 @@ pub struct TxConduits<R: SessionRuntime> {
     /// The link's window where the session's own senders write it.
     #[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
     paced: PacedWindow<R>,
+    /// The link writes each message as a frame of its own (`link-settings`): no window opens on
+    /// it, whoever asks, so nothing a sender stages waits in an open frame. Raised once, before
+    /// the link's first send, and never lowered: a reopen keeps the statement it was made by.
+    #[cfg(all(feature = "transport-batching", feature = "link-settings"))]
+    unbatched: R::Flag,
 }
 
 /// A sender inside its conduit, marked for as long as this lives: set when the sender has taken
@@ -3860,6 +3865,8 @@ impl<R: SessionRuntime> TxConduits<R> {
             }),
             #[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
             paced: PacedWindow::new(),
+            #[cfg(all(feature = "transport-batching", feature = "link-settings"))]
+            unbatched: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
         }
     }
 
@@ -4050,7 +4057,27 @@ impl<R: SessionRuntime> TxConduits<R> {
     /// changed it.
     #[cfg(feature = "transport-batching")]
     pub(crate) fn set_window(&self, bit: u64, open: bool) -> bool {
+        #[cfg(feature = "link-settings")]
+        if open && self.unbatched() {
+            return false;
+        }
         set_window(&self.window, bit, open)
+    }
+
+    /// Open no window on this link from now on ([`Self::unbatched`]).
+    #[cfg(all(feature = "transport-batching", feature = "link-settings"))]
+    pub(crate) fn unbatch(&self) {
+        crate::runtime_cell::FlagCell::store(
+            &self.unbatched,
+            true,
+            core::sync::atomic::Ordering::SeqCst,
+        );
+    }
+
+    /// Whether the link writes each message as a frame of its own, every window shut to it.
+    #[cfg(all(feature = "transport-batching", feature = "link-settings"))]
+    pub(crate) fn unbatched(&self) -> bool {
+        crate::runtime_cell::FlagCell::load(&self.unbatched, core::sync::atomic::Ordering::SeqCst)
     }
 
     /// Close the window `bit` and run `drain`, which sends what it left open, counted as a drain
@@ -4099,6 +4126,11 @@ impl<R: SessionRuntime> TxConduits<R> {
     /// leaves a frame in it where none was owed. The first wake given is the one kept.
     #[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
     pub(crate) fn pace(&self, wake: alloc::sync::Arc<dyn Fn() + Send + Sync>) {
+        // An unbatched link's senders write each message themselves, so none is paced.
+        #[cfg(feature = "link-settings")]
+        if self.unbatched() {
+            return;
+        }
         self.paced.wake.keep(wake);
         crate::runtime_cell::FlagCell::store(
             &self.paced.on,

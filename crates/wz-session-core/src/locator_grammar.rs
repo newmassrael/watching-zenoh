@@ -603,7 +603,7 @@ impl StreamBuffers {
 /// A value of an endpoint's config its reader refuses: its key and its text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BadStreamBuffer<'a> {
-    /// The key of the [`NumberKey`] whose reader refused the value.
+    /// The key of the row ([`NumberKey`], [`WordKey`]) whose reader refused the value.
     pub key: &'static str,
     /// The value as written.
     pub value: &'a str,
@@ -635,7 +635,7 @@ pub struct NumberKey {
 
 impl NumberKey {
     /// This key taking values up to `most` alone: a bound only the session knows, as the batch
-    /// a link may offer is (`crate::link_settings::LinkSettings::endpoint_batch_admitted`).
+    /// a link may offer is (`crate::link_settings::LinkSettings::admit_endpoint_config`).
     pub const fn up_to(self, most: u32) -> Self {
         NumberKey {
             key: self.key,
@@ -692,6 +692,56 @@ pub const BATCH_SIZE: NumberKey = NumberKey {
     key: BATCH_SIZE_KEY,
     least: 1,
     most: u16::MAX as u32,
+};
+
+/// A key of an endpoint's config whose value is one of a few words: a row of the one table of
+/// them, read by the one reader of them ([`WordKey::read`]), as a number is a [`NumberKey`]'s.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WordKey {
+    /// The key as written in the span.
+    pub key: &'static str,
+    /// The words the key takes, each read as its place among them.
+    pub words: &'static [&'static str],
+}
+
+impl WordKey {
+    /// The place among [`Self::words`] of the first value `config` gives this key
+    /// ([`config_value`]), `None` where it gives none: a value that is none of the words is
+    /// refused with the key and the value. Out of line: one body for every row.
+    #[inline(never)]
+    pub fn read(self, config: &str) -> Result<Option<usize>, BadStreamBuffer<'_>> {
+        match config_value(config, self.key) {
+            None => Ok(None),
+            Some(value) => match self.words.iter().position(|word| *word == value) {
+                Some(at) => Ok(Some(at)),
+                None => Err(BadStreamBuffer {
+                    key: self.key,
+                    value,
+                }),
+            },
+        }
+    }
+}
+
+/// The key of an endpoint's config that has its links write each message as a frame of its own,
+/// at once, in place of the windows the session batches in (`link-settings`): a key of wz's own.
+pub const BATCHING_KEY: &str = "batching";
+
+/// [`BATCHING_KEY`]: `off` alone, the key absent being the session's batching.
+pub const BATCHING: WordKey = WordKey {
+    key: BATCHING_KEY,
+    words: &["off"],
+};
+
+/// The key of an endpoint's config that states where a write filter sends a write on its links, in
+/// place of the session's `write-filter-scope` (`link-settings`): a key of wz's own.
+pub const WRITE_FILTER_SCOPE_KEY: &str = "write_filter_scope";
+
+/// [`WRITE_FILTER_SCOPE_KEY`]: the policy's values, in the order of its enum
+/// (`crate::policy::WriteFilterScope`).
+pub const WRITE_FILTER_SCOPE: WordKey = WordKey {
+    key: WRITE_FILTER_SCOPE_KEY,
+    words: &["session", "link", "off"],
 };
 
 /// The first value a `key=value;...` span gives `key`, as upstream's `Parameters::get` reads it;
@@ -820,6 +870,42 @@ mod tests {
             value: "2049",
         };
         assert_eq!(lowered.read("batch_size=2049"), Err(past));
+    }
+
+    /// A word key reads the place of its first value among its words, none where the key is absent
+    /// or has no `=`; a value that is none of the words, an empty one and another case are refused
+    /// with the key and the value. Turned red by a word read off another key, a value matched by a
+    /// prefix, or a refusal of a later value where the first is taken.
+    #[test]
+    fn a_word_key_reads_the_place_of_its_first_value() {
+        use super::{BadStreamBuffer, BATCHING, BATCHING_KEY, WRITE_FILTER_SCOPE};
+        for (config, read) in [
+            ("", None),
+            ("tout=5", None),
+            ("batching", None),
+            ("xbatching=off", None),
+            ("batching=off", Some(0)),
+            ("tout=5;batching=off;batch_size=1", Some(0)),
+            ("batching=off;batching=on", Some(0)),
+        ] {
+            assert_eq!(BATCHING.read(config), Ok(read), "{config}");
+        }
+        for value in ["on", "", "OFF", "of", "offf"] {
+            let config = alloc::format!("batching={value}");
+            let refused = BadStreamBuffer {
+                key: BATCHING_KEY,
+                value,
+            };
+            assert_eq!(BATCHING.read(&config), Err(refused), "{config}");
+        }
+        for (config, read) in [
+            ("write_filter_scope=session", 0),
+            ("write_filter_scope=link", 1),
+            ("batching=off;write_filter_scope=off", 2),
+        ] {
+            assert_eq!(WRITE_FILTER_SCOPE.read(config), Ok(Some(read)), "{config}");
+        }
+        assert!(WRITE_FILTER_SCOPE.read("write_filter_scope=peer").is_err());
     }
 
     /// A byte split gives the pieces `str::split` gives at the same ASCII byte, an empty piece for
