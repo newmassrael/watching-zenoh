@@ -2,9 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! §5.27 `api-compat-c` — the codes zenoh-c's doors answer for a key that holds no declaration, a
-//! reply outside its query's key, and a write or a liveliness get on a closed session: one C
-//! program, compiled once, linked against wz's cdylib and against the real `libzenohc.so`, the
-//! two stdouts compared.
+//! reply outside its query's key, and a write, an undeclaration or a liveliness get on a closed
+//! session: one C program, compiled once, linked against wz's cdylib and against the real
+//! `libzenohc.so`, the two stdouts compared.
 //!
 //! ## Why nothing here is written by hand
 //!
@@ -123,12 +123,17 @@ int main(int argc, char **argv) {
     printf("replies=%d get_dropped=%d\n", replies, get_dropped);
     z_drop(z_move(queryable));
 
-    /* Writes and a liveliness get on the closed session. */
+    /* Writes, an undeclaration and a liveliness get on the closed session. */
     z_view_keyexpr_t pub_ke;
     z_view_keyexpr_from_str(&pub_ke, "wzrc/pub");
     z_owned_publisher_t publisher;
     row("publisher", z_declare_publisher(z_loan(session), &publisher, z_loan(pub_ke), NULL));
+    z_view_keyexpr_t kept_view;
+    z_view_keyexpr_from_str(&kept_view, "wzrc/kept");
+    z_owned_keyexpr_t kept;
+    row("declare.kept", z_declare_keyexpr(z_loan(session), &kept, z_loan(kept_view)));
     row("close", z_close(z_loan_mut(session), NULL));
+    row("undeclare.closed", z_undeclare_keyexpr(z_loan(session), z_move(kept)));
     row("put.closed", put_on(z_loan(session), z_loan(pub_ke)));
     row("delete.closed", z_delete(z_loan(session), z_loan(pub_ke), NULL));
     z_owned_bytes_t payload;
@@ -232,6 +237,7 @@ fn refusals_answer_the_codes_libzenohc_answers() {
         "open.rc=0",
         "answered=1",
         "reply.inside.rc=0",
+        "declare.kept.rc=0",
         "close.rc=0",
         "done",
     ] {

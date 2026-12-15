@@ -5550,9 +5550,12 @@ mod tests {
     /// declared it, `Z_EGENERIC` on another session and for a key that holds no declaration
     /// (`zenoh/src/api/key_expr.rs` @ `Failed to undeclare {}, make sure`), `Z_EINVAL` for a
     /// dropped key whatever the session, `Z_ENULL` with no key, the moved key gravestoned on every
-    /// path. Turned red by a declaration that binds no id, an alias the peer cannot read, a hold
-    /// given back to an engine that never took it, or an undeclaration that looks at the session
-    /// before the key.
+    /// path. Once the session is closed its own key answers `Z_EGENERIC`, as zenoh's undeclaration
+    /// asks the closed session for its primitives (`zenoh/src/api/session.rs` @
+    /// `trace!("undedeclare_prefix({expr_id})");`). Turned red by a declaration that binds no id,
+    /// an alias the peer cannot read, a hold given back to an engine that never took it, an
+    /// undeclaration that looks at the session before the key, or one a closed session answers
+    /// `Z_OK`.
     #[cfg(feature = "peer")]
     #[test]
     fn a_declared_key_is_published_by_its_id_and_undeclared_on_its_own_session() {
@@ -5678,6 +5681,29 @@ mod tests {
                 ),
                 Z_OK
             );
+
+            let mut kept: z_owned_keyexpr_t = std::mem::zeroed();
+            assert_eq!(
+                z_declare_keyexpr(
+                    z_session_loan(&client),
+                    &mut kept,
+                    z_view_keyexpr_loan(&view)
+                ),
+                Z_OK
+            );
+            assert_eq!(
+                crate::session::z_close(
+                    crate::session::z_session_loan_mut(&mut client),
+                    std::ptr::null_mut()
+                ),
+                Z_OK
+            );
+            assert_eq!(
+                z_undeclare_keyexpr(z_session_loan(&client), moved(&mut kept)),
+                crate::result::Z_EGENERIC,
+                "the session's own key once the session is closed"
+            );
+            assert!(!z_internal_keyexpr_check(&kept), "a gravestone");
             z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
             z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
         }
