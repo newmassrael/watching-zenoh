@@ -171,6 +171,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("dial-address-reader", &["core", "pico"]),
     ("listen-in-background", &["core", "pico", "c"]),
     ("accept-pending-close", &["core", "pico", "c"]),
+    ("link-takeover", &["core", "pico", "c"]),
     ("config-limits", &["core", "pico"]),
     ("interest-future", &["core", "pico", "c"]),
     ("interest-answer", &["core", "pico", "c"]),
@@ -1121,6 +1122,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "off",
     ),
     (
+        "link-takeover",
+        "WZ_POLICY_LINK_TAKEOVER",
+        &["keep-held", "retire-held"],
+        "keep-held",
+    ),
+    (
         "handshake-regions",
         "WZ_POLICY_HANDSHAKE_REGIONS",
         &["off", "on"],
@@ -1285,6 +1292,7 @@ pub const CARRIED: &[(&str, &str)] = &[
     ("WZ_POLICY_GROUP_TX_COALESCE", "group-tx-coalesce"),
     ("WZ_POLICY_GOVERN_MULTICAST", "access-acl-multicast"),
     ("WZ_POLICY_LINK_ADMISSION", "link-admission"),
+    ("WZ_POLICY_LINK_TAKEOVER", "link-takeover"),
     ("WZ_POLICY_HANDSHAKE_REGIONS", "handshake-regions"),
     ("WZ_POLICY_EXT_BODY_RULES", "ext-body-rules"),
     ("WZ_POLICY_OUTBOUND_KEY_CANON", "outbound-key-canon"),

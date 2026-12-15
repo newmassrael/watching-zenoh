@@ -447,6 +447,10 @@ listen-in-background = ["wz-session-core/carries-listen-in-background"]
 # engine's intake closes it whatever is named, as zenoh does, so the policy's domain holds zenoh's
 # `on`, which a build of zenoh's preset states.
 accept-pending-close = ["wz-session-core/carries-accept-pending-close"]
+# A link taken off a port taking the place of one its node held (`wz-capi-pico/link-takeover`): this
+# engine's runtime keeps the held link whatever is named, as zenoh does, so the feature only carries
+# the capability's name and the policy's domain holds `keep-held` alone.
+link-takeover = []
 # The handshake's region extensions (`wz-capi-pico/handshake-regions`): this engine's runtime takes
 # the session core with its defaults, which read and decide them, so the feature only carries the
 handshake-regions = []

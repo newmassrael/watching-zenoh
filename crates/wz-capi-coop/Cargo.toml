@@ -827,6 +827,16 @@ listen-in-background = [
 # handshake ends, as zenoh-pico's accept task leaves it queued. The feature puts `on` in the
 # policy's domain.
 accept-pending-close = ["listen", "wz-session-core/carries-accept-pending-close"]
+# `link-takeover`: a link taken off a port from a node the session holds an established link from,
+# taken off a port too, takes that link's place once its handshake is done, for a session whose
+# policy of the same name is `retire-held`; the held link's session ends with nothing more written
+# on it. Without it, or with the policy `keep-held`, the held link stands until its lease ends it,
+# as zenoh-pico's peer keeps each link. The feature puts `retire-held` in the policy's domain.
+link-takeover = [
+    "listen",
+    "wz-runtime-coop/link-takeover",
+    "wz-session-core/carries-link-takeover",
+]
 # `dial-address-reader`: a dial reads the address its endpoint writes with the runtime's reader, held
 # to zenoh's grammar, and hands the host's resolver names alone, for a session whose policy of the
 # same name is on. The runtime's feature of the same name. Without it, or with the policy off,

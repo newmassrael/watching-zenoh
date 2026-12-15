@@ -1,0 +1,17 @@
+summary = '''
+The pico ABI's config.h states `Z_BATCH_UNICAST_SIZE` as 2048, zenoh-pico's CMake default and the
+batch a session advertises in its InitSyn with nothing stated, on the arms that stated 65535:
+host-peer-all, host-peer-all-st, host-peer-ext-admin, host-peer-ext-admin-st, host-peer-admin and
+host-peer-admin-st, on each of their targets. The build's value is the unicast batch's capacity: a
+session opens at 2048, and its config states another up to that capacity
+(`PICO_UNICAST_BATCH_BYTES` under `ZEXT_CONFIG_LIMITS_KEY`). The release libraries and the host
+program arms keep 65535 as that capacity; host-peer-admin and host-peer-admin-st, built to be
+compared with zenoh-pico built with CMake, hold 2048. No signature, type or layout changes.
+'''
+change = "break"
+reason = '''
+The unicast batch is a term of a session's handshake, as the group batch is a term of its Join: a
+session opens at the batch of zenoh-pico built with CMake whatever capacity the build holds, so the
+header states the number a session advertises with nothing stated, as it states the group batch.
+'''
+approved_by = "the owner's delegate, 2026-12-15"

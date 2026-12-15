@@ -386,6 +386,27 @@ struct Listening {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct StreamReset;
 
+/// A fault the network puts on a dialled stream (`Sim::fault_stream_from`).
+#[cfg(all(
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StreamFault {
+    /// Both ends read what was written to them, then the end.
+    BothEnds,
+    /// The dialler's end reads the end; the listener's is told nothing, and what it writes is
+    /// taken and reaches nothing until it ends the stream itself.
+    DiallerEnd,
+    /// As `DiallerEnd`, the dialler's end reset: its reads fail and what waited there is gone.
+    DiallerReset,
+    /// What the dialler's end writes is taken and reaches nothing; what the listener's writes
+    /// still reaches it, and neither end is told.
+    DiallerSendsLost,
+}
+
 /// The stream dials one host made to one address ([`Sim::dialled`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct DialCount {
@@ -458,6 +479,14 @@ struct NetState {
     /// The stream ends whose input the network holds in flight (`Sim::hold_input_at`): their
     /// reader finds neither bytes nor the end of the stream.
     in_flight: BTreeSet<usize>,
+    /// The stream ends whose other end alone was ended (`Sim::fault_stream_from`): nothing tells
+    /// them of it, and what they write is taken and reaches nothing, as a host takes a write to
+    /// a peer that went without a word.
+    silenced: BTreeSet<usize>,
+    /// The stream ends a reset ended (`Sim::fault_stream_from`): a read fails.
+    reset: BTreeSet<usize>,
+    /// The stream ends whose writes are taken and reach nothing (`Sim::fault_stream_from`).
+    sends_lost: BTreeSet<usize>,
     /// The listeners whose descriptor broke for good (`Sim::break_port_at`): each wait finds one
     /// ready, as a host's poll finds a bad descriptor, and each accept fails.
     broken_ports: BTreeSet<usize>,
@@ -842,6 +871,10 @@ impl NetState {
         if !self.has_room(WaitOn::Socket(id)) {
             return Ok(0);
         }
+        if self.silenced.contains(&id) || self.sends_lost.contains(&id) {
+            self.moves += 1;
+            return Ok(bytes.len());
+        }
         let peer = self.streams.get(&id).map(|end| end.peer);
         if let Some(peer) = peer {
             self.one_write.remove(&peer);
@@ -924,7 +957,9 @@ impl NetState {
         };
         let was_ended = std::mem::replace(&mut end.ended, true);
         let other = end.other;
-        if let Some(other) = self.streams.get_mut(&other) {
+        // A silenced end was told nothing of the end that went, and is told nothing of this one.
+        let told = !self.silenced.contains(&other);
+        if let Some(other) = self.streams.get_mut(&other).filter(|_| told) {
             other.ended = true;
         }
         if !was_ended {
@@ -937,6 +972,9 @@ impl NetState {
         self.end_stream(id);
         self.streams.remove(&id);
         self.stream_claims.remove(&id);
+        self.silenced.remove(&id);
+        self.reset.remove(&id);
+        self.sends_lost.remove(&id);
     }
 
     /// Let go of the listener `listener`: its address is free, and the connections it had not
@@ -2349,7 +2387,11 @@ impl StreamSocket for SimStream {
     }
 
     fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, StreamReset> {
-        Ok(self.net.state().read(self.id, buf))
+        let mut net = self.net.state();
+        if net.reset.contains(&self.id) {
+            return Err(StreamReset);
+        }
+        Ok(net.read(self.id, buf))
     }
 
     fn shutdown(&self) {
@@ -4111,6 +4153,72 @@ impl Sim {
     ))]
     pub(super) fn answer_dials(&self, host: IpAddr, to: SocketAddr) {
         self.net.state().unanswered.remove(&(host, to));
+    }
+
+    /// Put `fault` on the newest stream `host` dialled to `to`: where the dialler's end of it is
+    /// bound. Panics where `host` dialled none.
+    #[cfg(all(
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(super) fn fault_stream_from(
+        &self,
+        host: IpAddr,
+        to: SocketAddr,
+        fault: StreamFault,
+    ) -> SocketAddr {
+        let mut net = self.net.state();
+        let at = net
+            .dialled_from(host, to)
+            .expect("the host dialled the address");
+        let (id, other) = net
+            .streams
+            .iter()
+            .find(|(_, end)| end.local == at)
+            .map(|(&id, end)| (id, end.other))
+            .expect("the dialled stream");
+        match fault {
+            StreamFault::BothEnds => net.end_stream(id),
+            StreamFault::DiallerEnd | StreamFault::DiallerReset => {
+                net.silenced.insert(other);
+                if fault == StreamFault::DiallerReset {
+                    net.reset.insert(id);
+                    if let Some(end) = net.streams.get_mut(&id) {
+                        end.inbox.clear();
+                    }
+                }
+                net.end_stream(id);
+            }
+            StreamFault::DiallerSendsLost => {
+                net.sends_lost.insert(id);
+                net.moves += 1;
+            }
+        }
+        at
+    }
+
+    /// The stream ends of the connections `host` dialled to `to` that have not ended: the
+    /// dialler's and the listener's. A silenced end the dialler's went from counts until it ends.
+    #[cfg(all(
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(super) fn open_stream_ends(&self, host: IpAddr, to: SocketAddr) -> (usize, usize) {
+        let net = self.net.state();
+        let open = |of: &dyn Fn(&StreamEnd) -> bool| {
+            net.streams
+                .values()
+                .filter(|end| !end.ended && of(end))
+                .count()
+        };
+        (
+            open(&|end| end.local.ip() == host && end.peer == to),
+            open(&|end| end.local == to && end.peer.ip() == host),
+        )
     }
 
     /// The stream dials `host` made to `to` since the simulation began.

@@ -32,6 +32,8 @@ use wz_session_core::face_table::{self, FacePlace as CoreFacePlace, FaceTable, F
 use wz_session_core::link_admission::{judge_second_link_by, SecondLink};
 use wz_session_core::link_life::{LinkInput, LinkPhase, LinkRead, LinkRole, UnicastLink};
 use wz_session_core::locator_directory::LocatorText;
+#[cfg(feature = "link-takeover")]
+use wz_session_core::policy::LinkTakeover;
 #[cfg(feature = "listen")]
 use wz_session_core::policy::{CrossingLinks, LinkTieOrder};
 #[cfg(feature = "listen")]
@@ -3387,6 +3389,10 @@ pub struct LinkSupervisor<L: SessionLinks<N>, F, N: CountKind = OneTask, S: Stor
     /// is the one value keeps no byte of it and its reading is decided where the build is compiled.
     #[cfg(feature = "listen")]
     crossing: Bound<CrossingLinks, { <CrossingLinks as PolicyValue>::HELD }>,
+    /// The session's `link-takeover` (`Self::take_over_links`): whether a link taken off a port
+    /// takes the place of one taken from the same node before it. Held as `crossing` is.
+    #[cfg(feature = "link-takeover")]
+    takeover: Bound<LinkTakeover, { <LinkTakeover as PolicyValue>::HELD }>,
     /// Whether a second link to a node, gone the way of one that is up, is the session's link
     /// admission's to refuse (`Self::admit_links`): its `link-admission` policy. Until the
     /// session tells it, the build's.
@@ -3468,6 +3474,8 @@ impl<
             tie: None,
             #[cfg(feature = "listen")]
             crossing: Bound::default(),
+            #[cfg(feature = "link-takeover")]
+            takeover: Bound::default(),
             #[cfg(all(feature = "listen", feature = "link-admission"))]
             admits_links: true,
             records: core::marker::PhantomData,
@@ -3565,6 +3573,17 @@ impl<
     pub fn cross_links_by(&mut self, crossing: CrossingLinks) {
         if let Ok(bound) = Bound::select(crossing) {
             self.crossing = bound;
+        }
+    }
+
+    /// Have a link taken off a port take the place of an established one taken from the same node
+    /// before it as the session's `link-takeover` names (`Self::read_node`): told by the session
+    /// at its open, as [`Self::cross_links_by`] is, and a value outside the build's domain leaves
+    /// the build's default alike.
+    #[cfg(feature = "link-takeover")]
+    pub fn take_over_links(&mut self, takeover: LinkTakeover) {
+        if let Ok(bound) = Bound::select(takeover) {
+            self.takeover = bound;
         }
     }
 
@@ -4503,6 +4522,10 @@ impl<
     /// by its retry where a free node is dialled at once (`LinkInput::NodeUnreached`). Only a
     /// table that takes faces besides the dial role's has another face to hold a node.
     ///
+    /// Under `link-takeover` `retire-held`, in a build with the feature of that name, a link taken
+    /// off a port that comes up ends every established link taken off a port from its node before
+    /// it, and is judged against no other (`Self::take_over`), whichever rule judges the rest.
+    ///
     /// Under `keep-each` no link that comes up is judged by its node: one that comes up beside
     /// another to its node is kept. A handshake that ended without coming up at a node another
     /// face holds is read by that node all the same, whichever face's it is: what a face dials
@@ -4566,8 +4589,24 @@ impl<
                     self.unreached = false;
                 }
                 let own_dialled = own.dialled();
+                // A link taken off a port takes the place of the established ones taken from the
+                // same node before it where the session's `link-takeover` says so: the node opened
+                // a new session, its end of the held one gone with no word that reached this end.
+                // A link that took one's place is judged against no other.
+                #[cfg(feature = "link-takeover")]
+                let took_over = !own_dialled
+                    && self.takeover.get() == LinkTakeover::RetireHeld
+                    && self.take_over(
+                        faces,
+                        node.as_slice(),
+                        id,
+                        #[cfg(feature = "transport-multilink")]
+                        own.joins(),
+                    );
+                #[cfg(not(feature = "link-takeover"))]
+                let took_over = false;
                 // A link kept each has no rival to be judged against.
-                let rival = if keeps_each {
+                let rival = if keeps_each || took_over {
                     None
                 } else {
                     self.link_to_node(
@@ -4647,6 +4686,41 @@ impl<
             };
         }
         input
+    }
+
+    /// End each established link but `id`'s that was taken off a port from the node `zid`: the
+    /// link `id`, taken off a port after them, takes their place (`link-takeover` `retire-held`).
+    /// Each link's session is ended with nothing more written on it, so no Close reaches whatever
+    /// answers at its peer's address now, and its face goes as one whose link was lost. A link that
+    /// ran the multilink extension beside a new one that ran it too (`joins`) is a link of the
+    /// same session, and stands. Whether one was ended.
+    #[cfg(feature = "link-takeover")]
+    fn take_over<P: FacePlaces<F, N>>(
+        &self,
+        faces: &P,
+        zid: &[u8],
+        id: FaceId,
+        #[cfg(feature = "transport-multilink")] joins: bool,
+    ) -> bool {
+        let mut took = false;
+        for (_, place) in faces.placed() {
+            if place.face.id(place.row) == Some(id) {
+                continue;
+            }
+            let Some(wire) = place.face.link().wire() else {
+                continue;
+            };
+            if wire.dialled() || !wire.established() || !wire.reaches(zid) {
+                continue;
+            }
+            #[cfg(feature = "transport-multilink")]
+            if joins && wire.joins() {
+                continue;
+            }
+            wire.abort();
+            took = true;
+        }
+        took
     }
 
     /// Whether the face at `at` holds a link its life brought up.
@@ -11107,6 +11181,94 @@ mod tests {
                 "a crossing link is judged in every build, admitting {admits:?}"
             );
         }
+    }
+
+    /// Under `link-takeover` `retire-held`, a link taken off a port that comes up at a node an
+    /// established link taken off a port holds ends that link's session at once, telling its peer
+    /// nothing, and is kept, with the admission told on or off. Under `keep-held`, as told
+    /// nothing, the two are judged as before, here a face each, the held link neither told nor
+    /// ended. No link this session dialled to the node is taken over, nor one still in its
+    /// handshake: the CONTROLS. Turned red by a `read_node` that reads no takeover
+    /// (`LinkSupervisor::take_over`), one that ends a link this session dialled for one taken off
+    /// a port, or one that tells a retired link's peer a Close.
+    #[cfg(feature = "link-takeover")]
+    #[test]
+    fn a_link_taken_off_a_port_takes_over_the_one_its_node_held_under_link_takeover() {
+        let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
+        let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
+        let node = [7u8, 1];
+        let handshaking = LinkPhase::Handshaking {
+            row: 0,
+            deadline_us: 0,
+        };
+        // A held link `first` to `node` at the dial role's place, its session a task that ends
+        // only when it is ended, and a link taken off a port to the same node at a taken place, in
+        // its handshake, the session's policies as told.
+        let pair = |first: Session, takeover: Option<LinkTakeover>, admits: bool| {
+            let ended = first.ended.clone();
+            let running = local.spawn_local(core::future::pending::<DriverOutcome>());
+            let held = wire_over(first, running, Quiet { holds: false });
+            let mut faces = supervisor(Link::Placed(held), 2);
+            faces
+                .links
+                .tie_links_by(below_the_node(), SessionPolicy::defaults().link_tie_order());
+            faces.links.cross_links_by(CrossingLinks::KeepEach);
+            faces.links.admit_links(admits);
+            if let Some(takeover) = takeover {
+                faces.links.take_over_links(takeover);
+            }
+            let face = TestFace {
+                life: idle_life(),
+                id: 1,
+                link: Link::Placed(wire(&local, session(false, Some(&node)), false, true)),
+            };
+            assert!(faces.place_face(1, face).is_ok());
+            (faces, ended)
+        };
+        // The new link's input, how often the held link was told it ends, and whether its
+        // session was ended.
+        let up = |faces: &mut Supervised<Net>, held_told: &Rc<Cell<u32>>| {
+            let input = faces.read_dial_node(&(), 1, 1, handshaking, LinkInput::Established, false);
+            let held = dial(faces)
+                .link()
+                .wire()
+                .expect("the held link stays placed");
+            (input, held_told.get(), held.finished())
+        };
+
+        for admits in [false, true] {
+            let (mut faces, held_told) = pair(
+                session(true, Some(&node)),
+                Some(LinkTakeover::RetireHeld),
+                admits,
+            );
+            assert_eq!(
+                up(&mut faces, &held_told),
+                (LinkInput::Established, 0, true),
+                "admitting {admits}: the held link goes untold and the new one is kept"
+            );
+        }
+        for takeover in [None, Some(LinkTakeover::KeepHeld)] {
+            let (mut faces, held_told) = pair(session(true, Some(&node)), takeover, false);
+            assert_eq!(
+                up(&mut faces, &held_told),
+                (LinkInput::Established, 0, false),
+                "{takeover:?}: each link a face of its own, the held one told nothing"
+            );
+        }
+        let retire = Some(LinkTakeover::RetireHeld);
+        let (mut faces, held_told) = pair(dialled(session(true, Some(&node))), retire, false);
+        assert_eq!(
+            up(&mut faces, &held_told),
+            (LinkInput::Established, 0, false),
+            "CONTROL: a link this session dialled is not taken over"
+        );
+        let (mut faces, held_told) = pair(session(false, Some(&node)), retire, false);
+        assert_eq!(
+            up(&mut faces, &held_told),
+            (LinkInput::Established, 0, false),
+            "CONTROL: a link still in its handshake is not taken over"
+        );
     }
 
     /// The dial role's handshake that ends at a node another face holds is read as held

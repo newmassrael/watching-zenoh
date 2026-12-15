@@ -1229,6 +1229,14 @@ config WZ_CAP_ACCEPT_PENDING_CLOSE
 	  A connection that arrives while as many handshakes are under way as accept_pending admits is taken and closed at once, as zenoh closes it. Off, it waits on its port until a handshake ends, as zenoh-pico's accept task leaves the next connection queued while it runs a handshake.
 	  Exported by: pico, c.
 
+config WZ_CAP_LINK_TAKEOVER
+	bool "link-takeover"
+	default n
+	select WZ_CAP_PEER
+	help
+	  The link-takeover policy's retire-held: a link taken off a port from a node the session holds an established link from, taken off a port too, takes that link's place once its handshake is done, the held link's session ended with nothing more written on it. Off, the held link stands until its lease ends it, as zenoh-pico's peer keeps each link and zenoh keeps the link its transport holds.
+	  Exported by: pico, c.
+
 config WZ_CAP_CONFIG_LIMITS
 	bool "config-limits"
 	default n
