@@ -2732,6 +2732,71 @@ mod lent_tests {
         );
     }
 
+    /// The peer aliases under `id` in `tables` the key its alias `base` names with `suffix` after
+    /// it: a key the side composes before it keeps it.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "declare-subscriber"
+    ))]
+    fn declare_composed(tables: &mut PeerTables<Lent>, id: u64, base: u64, suffix: &str) {
+        use crate::transport_profile::owned::DeclareOwnedVariant;
+        use wz_codecs::wireexpr::WireexprOwnedVariant;
+        use wz_session_core_test_support as fx;
+
+        let mut decl = fx::decl_kexpr(id, suffix);
+        match &mut decl.keyexpr.body {
+            WireexprOwnedVariant::WireexprLocal(arm) => arm.id = base,
+            WireexprOwnedVariant::WireexprNonlocal(_) => unreachable!("the fixture's arm"),
+        }
+        tables.subscribers.absorb_declare(
+            &tables.keys,
+            &DeclareOwnedVariant::CodecZenohDeclKexpr(decl),
+            None::<&crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
+        );
+    }
+
+    /// The peers of two faces of one session compose the keys they alias in turn, each over an
+    /// alias of its own: each reads back the key it composed, whichever composed last, and the
+    /// key arena keeps one block of each. Turned red by a key composed over what another face
+    /// composed before it, or one left in the room from an earlier compose.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "declare-subscriber"
+    ))]
+    #[test]
+    fn two_faces_compose_the_keys_they_alias_in_turn_each_its_own() {
+        let keys = keys(1024);
+        pools(8, keys);
+        let lent = || {
+            PeerTables::<Lent>::lent(
+                &mut arena(1 << 16),
+                keys,
+                rows(1),
+                &SessionLimits::defaults(),
+            )
+            .expect("the arena has the rows")
+        };
+        let (mut first, mut second) = (lent(), lent());
+        declare_alias(&mut first, 3, "first/base");
+        declare_alias(&mut second, 3, "second/longer/base");
+        declare_composed(&mut first, 4, 3, "/x");
+        declare_composed(&mut second, 4, 3, "/y");
+        declare_composed(&mut first, 5, 4, "/z");
+        let alias = |tables: &PeerTables<Lent>, id| {
+            tables.subscribers.resolve_inbound_mapping(&tables.keys, id)
+        };
+        assert_eq!(alias(&first, 4).as_deref(), Some("first/base/x"));
+        assert_eq!(alias(&second, 4).as_deref(), Some("second/longer/base/y"));
+        assert_eq!(alias(&first, 5).as_deref(), Some("first/base/x/z"));
+        assert_eq!(
+            alias(&second, 5),
+            None,
+            "CONTROL: the second peer aliased no 5"
+        );
+    }
+
     /// A peer's declaration whose key finds no room in the session's key arena is dropped and
     /// counted with its table's refusals, as one its table has no room for is, and the arena
     /// counts the key it refused; the room a withdrawal gives back takes the next declaration.
