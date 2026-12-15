@@ -1368,6 +1368,49 @@ config WZ_POLICY_REASSEMBLY_POOL_OVERFLOW_ALLOWS_OLDEST_WINS
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+choice WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP
+	prompt "fragment-first-after-gap"
+	default WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_DROP
+	help
+	  What a node does with a fragment that carries the First marker when a message
+	  is still open on the fragment's channel and the fragment's sequence number does
+	  not follow the last fragment of that message: the message after a lost final
+	  fragment, say. Read only where the peers negotiated the fragment markers.
+	  `drop` drops the open message and the fragment with it, so the message the
+	  fragment starts is lost too and the next message is read from its own First,
+	  as zenoh-pico judges a fragment's sequence number before its markers.
+	  `restart` drops the open message and starts a new one with the fragment, as
+	  zenoh judges the markers first. A First that does follow the open message's
+	  last fragment starts a new message under either value, and a fragment that
+	  carries no marker after a gap is dropped with the open message under both.
+	  Upstream: Starts a new message with a fragment that carries the First marker
+	  while a message is open on its channel, the open message dropped, whatever
+	  sequence number the fragment carries after the open message's last.
+
+config WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_DROP
+	bool "drop"
+
+config WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_RESTART
+	bool "restart"
+
+endchoice
+
+config WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_ALLOWS_DROP
+	bool "fragment-first-after-gap allows drop" if !WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_DROP
+	default y
+	help
+	  Whether `drop` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_ALLOWS_RESTART
+	bool "fragment-first-after-gap allows restart" if !WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_RESTART
+	default y
+	help
+	  Whether `restart` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 choice WZ_POLICY_LINK_TIE_ORDER
 	prompt "link-tie-order"
 	default WZ_POLICY_LINK_TIE_ORDER_ZID_NUMBER

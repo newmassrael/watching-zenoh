@@ -893,6 +893,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "reject",
     ),
     (
+        "fragment-first-after-gap",
+        "WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP",
+        &["drop", "restart"],
+        "drop",
+    ),
+    (
         "link-tie-order",
         "WZ_POLICY_LINK_TIE_ORDER",
         &["zid-number", "zid-bytes"],
@@ -1366,6 +1372,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_LINK_LEASE", "zenoh", "peers"),
     ("WZ_POLICY_DROPPABLE", "zenoh-c", "best-effort-or-drop"),
     ("WZ_POLICY_DROPPABLE", "zenoh", "best-effort-or-drop"),
+    ("WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP", "zenoh-c", "restart"),
+    ("WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP", "zenoh", "restart"),
     ("WZ_POLICY_CROSSING_LINKS", "zenoh-c", "tie-by-zid"),
     ("WZ_POLICY_CROSSING_LINKS", "zenoh", "tie-by-zid"),
     ("WZ_POLICY_HANDSHAKE_COOKIE", "zenoh-c", "stateless"),

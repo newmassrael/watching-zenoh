@@ -1017,6 +1017,20 @@ mod tests {
             original_default("initial-push-remote", Original::ZenohC),
             Some("north-bound-peer")
         );
+        // zenoh-pico drops a First after a gap with the open message; zenoh restarts on it, and
+        // zenoh-c opens zenoh's.
+        assert_eq!(
+            original_default("fragment-first-after-gap", Original::ZenohPico),
+            None
+        );
+        assert_eq!(
+            original_default("fragment-first-after-gap", Original::Zenoh),
+            Some("restart")
+        );
+        assert_eq!(
+            original_default("fragment-first-after-gap", Original::ZenohC),
+            Some("restart")
+        );
         // zenoh-pico's Open announces 0; zenoh's a hash of the two zids, and zenoh-c opens zenoh's.
         assert_eq!(
             original_default("open-initial-sn", Original::ZenohPico),
@@ -1279,6 +1293,12 @@ mod tests {
             build
                 .select_initial_push_remote(own_or_build(original, InitialPushRemote::STATED))
                 .expect("inside the domain");
+            build
+                .select_fragment_first_after_gap(own_or_build(
+                    original,
+                    FragmentFirstAfterGap::STATED,
+                ))
+                .expect("inside the domain");
             assert_eq!(
                 opened,
                 build,
@@ -1330,6 +1350,7 @@ mod tests {
                     "link-lease",
                     "droppable",
                     "initial-push-remote",
+                    "fragment-first-after-gap",
                 ]
                 .contains(policy),
                 "{policy} of {}: an original's value this test does not expect",
@@ -1423,6 +1444,14 @@ mod tests {
                 assert_eq!(
                     SessionPolicy::of_original(pico).link_refusal(),
                     LinkRefusal::Fin
+                );
+            }
+            if !FragmentFirstAfterGap::STATED && !FragmentFirstAfterGap::own_allowance_stated(pico)
+            {
+                assert!(FragmentFirstAfterGap::DOMAIN.contains(FragmentFirstAfterGap::Drop));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).fragment_first_after_gap(),
+                    FragmentFirstAfterGap::Drop
                 );
             }
             if !InitialPushRemote::STATED && !InitialPushRemote::own_allowance_stated(pico) {
@@ -1692,6 +1721,7 @@ mod tests {
         pico!(LinkLease, LinkLease::DiallerAdopts);
         pico!(Droppable, Droppable::CongestionControl);
         pico!(InitialPushRemote, InitialPushRemote::AnyRole);
+        pico!(FragmentFirstAfterGap, FragmentFirstAfterGap::Drop);
         pico!(LinkRefusal, LinkRefusal::Fin);
         pico!(EstablishmentFailure, EstablishmentFailure::Fin);
         let tls = if cfg!(feature = "carries-tls-empty-roots-refused") {

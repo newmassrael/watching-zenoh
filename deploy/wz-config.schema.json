@@ -432,6 +432,18 @@
               "x-zext-mutability": "hot",
               "x-zext-wire": "none"
             },
+            "fragment-first-after-gap": {
+              "description": "What a node does with a fragment that carries the First marker when a message is still open on the fragment's channel and the fragment's sequence number does not follow the last fragment of that message: the message after a lost final fragment, say.",
+              "enum": [
+                "drop",
+                "restart"
+              ],
+              "default": "drop",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "none"
+            },
             "link-tie-order": {
               "description": "How a node orders two zids when it and a peer dialled each other at the same moment and both ends must keep the same one of the two links: the link the node with the lower zid dialled is kept, and this says which zid is lower.",
               "enum": [
