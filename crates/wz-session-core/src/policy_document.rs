@@ -630,13 +630,14 @@ impl Profile {
     }
 
     /// The limits the profile states, by their ids; none but for a profile the build declares
-    /// with limits.
-    #[cfg(wz_profile_limits)]
+    /// with limits. Every build answers it, so a reader of a profile's row needs no cfg of the
+    /// session core's own.
     pub fn limits(&self) -> &'static [LimitStatement<'static>] {
-        match self.limit_layer().1 {
-            StatedLimits::Read(limits) => limits,
-            StatedLimits::Set(_) => &[],
+        #[cfg(wz_profile_limits)]
+        if let StatedLimits::Read(limits) = self.limit_layer().1 {
+            return limits;
         }
+        &[]
     }
 }
 

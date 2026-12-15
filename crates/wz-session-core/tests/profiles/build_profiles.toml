@@ -12,6 +12,7 @@ declarations in short bursts.
 [profile.policies]
 tx-expiry-keeps-session = "on"
 lookup-after-loss = "on"
+declaration-sync-pacing = "on"
 
 [profile.limits]
 DECLARATION_SYNC_BURST_MESSAGES = 3

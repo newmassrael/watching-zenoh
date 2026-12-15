@@ -1887,6 +1887,103 @@ mod tests {
         assert_eq!(read_open_of(&config), Ok(()));
     }
 
+    /// A session opened from a config whose door names a profile the build declares, and that is
+    /// handed no document, runs under the limits of the profile's row: the open's reading holds
+    /// each limit the row states at the row's value and every other at the value a session opens
+    /// at, and where the profile turns `declaration-sync-pacing` on, the pace the session tells a
+    /// peer its declarations at is the row's burst and interval. A config that names no profile
+    /// opens at the opening limits, and a name the build does not declare is refused at the door
+    /// and leaves them so. Turned red by an open that, with no document, writes a profile's
+    /// policies and not its limits.
+    #[cfg(feature = "link-tcp")]
+    #[test]
+    fn a_profile_named_without_a_document_opens_at_the_limits_of_its_row() {
+        use crate::config::Z_CONFIG_CONNECT_KEY;
+        use wz_session_core::limit_binding::LimitValue;
+        use wz_session_core::limits::{SessionLimits, SESSION_LIMITS};
+        use wz_session_core::replay_pacing::ReplayPacing;
+
+        let opening = crate::session::opening_limits();
+        // What the open's reading hands the engine for `config`, which dials so that it reads on.
+        let opened = |config: &mut Config| -> (SessionPolicy, SessionLimits) {
+            assert_eq!(
+                config
+                    .state_mut()
+                    .insert(Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447"),
+                Z_OK
+            );
+            let mut stated = crate::config_limits::Stated::OPENING;
+            match crate::session::read_open(config.state(), &mut stated) {
+                Ok(reading) => (reading.policy, stated.limits),
+                Err(refused) => panic!("the open reads the config: {refused:?}"),
+            }
+        };
+        assert_eq!(
+            opened(&mut Config::new()).1,
+            opening,
+            "CONTROL: a config that names no profile opens at the opening limits"
+        );
+        let mut unknown = Config::new();
+        assert_eq!(
+            unknown.profile("no-such-profile"),
+            Z_ERR_CONFIG_INVALID_VALUE
+        );
+        assert_eq!(opened(&mut unknown).1, opening);
+
+        for profile in wz_session_core::policy::PROFILES.iter() {
+            let row = profile.limits();
+            if row.is_empty() {
+                continue;
+            }
+            let mut config = Config::new();
+            assert_eq!(config.profile(profile.id), Z_OK, "{}", profile.id);
+            let (policy, limits) = opened(&mut config);
+            let expected = |limit: &str| {
+                row.iter()
+                    .find(|statement| statement.limit == limit)
+                    .map(|statement| statement.value)
+                    .or_else(|| {
+                        SESSION_LIMITS
+                            .iter()
+                            .find(|entry| entry.id() == limit)
+                            .map(|entry| entry.value_in(&opening))
+                    })
+            };
+            for entry in SESSION_LIMITS.iter() {
+                assert_eq!(
+                    Some(entry.value_in(&limits)),
+                    expected(entry.id()),
+                    "{}: {}",
+                    profile.id,
+                    entry.id()
+                );
+            }
+            let pace = ReplayPacing::of_snapshot(&policy, &limits);
+            assert_eq!(
+                pace.is_some(),
+                policy.declaration_sync_pacing(),
+                "{}",
+                profile.id
+            );
+            if let Some(pace) = pace {
+                assert_eq!(
+                    Some(LimitValue::Integer(pace.burst())),
+                    expected("DECLARATION_SYNC_BURST_MESSAGES"),
+                    "{}",
+                    profile.id
+                );
+                assert_eq!(
+                    usize::try_from(pace.interval_ms())
+                        .ok()
+                        .map(LimitValue::Integer),
+                    expected("DECLARATION_SYNC_INTERVAL_MS"),
+                    "{}",
+                    profile.id
+                );
+            }
+        }
+    }
+
     /// A policy a later stage may decide and the first value the build allows it.
     fn one_allowed() -> (&'static PolicyEntry, &'static str) {
         decidable()
