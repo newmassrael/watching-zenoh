@@ -8186,8 +8186,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(test)]
             self.takes.kept_turns.fetch_add(1, Ordering::Relaxed);
             if stays {
-                self.step_kept(&mut own.kept, &pass);
-                self.settle_pass(Some(pass.now_us));
+                let stepped = self.step_kept(&mut own.kept, &pass);
+                self.settle_pass(Some(stepped.unwrap_or(pass.now_us)));
+                // A look that ended the session ends the read, the kept set's buffer put back as a
+                // close found by its wait puts it back (`Self::end_on_kept`).
+                if stepped.is_err() {
+                    self.end_wait(&mut own.room, own.kept.take_set(), false);
+                    return ControlFlow::Break(Err(SessionClosed));
+                }
             } else {
                 self.claim_kept(&mut own.kept, &mut own.lent, &pass, claims);
             }
@@ -8350,29 +8356,62 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The face of an entry the kept set owns (`KeptWaits::owns`), reached by its row with no look,
-    /// and whether the pass `pass`, which the set served, is to step it: its entry was found ready
-    /// or it holds input. `None` where the row is no longer as the set left it (taken, at rest or
-    /// of another kind), which turns the next pass whole.
-    #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
+    /// and whether the pass `pass`, which the set served, is to turn it (`Self::kept_turn`): its
+    /// entry was found ready or it holds input. A face not turned is counted as reached with no
+    /// look here; one turned is counted by its turn. `None` where the row is no longer as the set
+    /// left it (taken, at rest or of another kind), which turns the next pass whole.
+    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     #[inline(always)]
     fn kept_face(
         &self,
         (on, at): (WaitOn, usize),
         pass: &QuietPass<'_>,
     ) -> Option<(&DirectFace<L, C, Abi>, bool)> {
-        #[cfg(test)]
-        self.takes.quiet_steps.fetch_add(1, Ordering::Relaxed);
         let face = self
             .direct
             .get(at)
             .filter(|face| face.read.marks.kind() == RowKind::Face && !face.read.marks.rests())?;
-        #[cfg(test)]
+        #[cfg(all(test, wz_leaders))]
         let owed = self.owes_every_face(pass);
-        #[cfg(not(test))]
+        #[cfg(not(all(test, wz_leaders)))]
         let owed = false;
         let ready =
             owed || pass.every || face.site.facts().read().holds_input || pass.ready.contains(&on);
+        #[cfg(test)]
+        if !ready {
+            self.takes.quiet_steps.fetch_add(1, Ordering::Relaxed);
+        }
         Some((face, ready))
+    }
+
+    /// The turn of `face`, which the kept set owns by its entry `on`, its read slot held as
+    /// `slot`, by the pass `pass` the set served: the face's one turn (`Self::row_turn`), which
+    /// steps its pump where the step is owed and looks at its life where the step moved it, so a
+    /// step that took the link's end is looked at by the pass that made it. Whether the turn left
+    /// the face as the set names it (stepped with no look, its entry the same), with the reading
+    /// it was turned at; `None` where a look ended or closed the session.
+    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+    #[inline(always)]
+    fn kept_turn(
+        &self,
+        face: &DirectFace<L, C, Abi>,
+        slot: &mut RowRead<L, C, Abi>,
+        on: WaitOn,
+        pass: &QuietPass<'_>,
+    ) -> Option<(bool, u64)> {
+        let mut turn = LinkTurn::unset();
+        let mut walk = RowWalk::new(
+            None,
+            #[cfg(feature = "group")]
+            None,
+        );
+        match self.row_turn(face, slot, &mut walk, Some(pass), &mut turn)? {
+            FaceStep::Quiet(entry) => Some((entry == Some(on), pass.now_us)),
+            FaceStep::Looked if !turn.ended => Some((false, turn.now_us)),
+            FaceStep::Looked => None,
+            #[cfg(all(wz_owners, feature = "group"))]
+            FaceStep::Given => Some((false, pass.now_us)),
+        }
     }
 
     /// The claims of a pass the kept set served (`PassReading::kept`): each face the set owns
@@ -8567,10 +8606,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The turns of the faces a read claimed in the pass it led (`Self::lead`), made once it stood
     /// up, at the pass's reading `pass`, with no other read stepping any of them: each claimed
-    /// face's slot is held from the claim to the give-back. A pass the kept set served steps each
-    /// face's pump alone (`Self::walk`), as `Self::turn_rows` does; any other turns each
-    /// face (`Self::row_turn`). Each claim notes whether its turn left the kept set naming it as
-    /// it did. Then the timers the turns moved settled, the session's own entry served where the
+    /// face's slot is held from the claim to the give-back. Each face is turned by its one turn
+    /// (`Self::row_turn`), whichever pass claimed it, and each claim notes whether its turn left
+    /// the kept set naming it as it did. Then the timers the turns moved settled, the session's own entry served where the
     /// turns brought its due (`Self::serve_stepped`), and what the faces read handed out. `Err`
     /// where the session ended or closed at a turn; the faces past it are not turned.
     #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
@@ -8586,14 +8624,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let face: &DirectFace<L, C, Abi> = claim.face;
             #[cfg(test)]
             let _stepping = RowStepping::enter(&self.takes, face.at());
-            if pass.kept {
-                self.walk(face, &mut claim.held.0, pass.now_us, pass.now_ms);
-                // A step that ended the pump or moved the link's session made the life due at
-                // once (`Self::walk`), which a pass gathered whole looks at.
-                claim.quiet = pass.now_us < face.read.due.life_us();
-                read_us = Some(pass.now_us);
-                continue;
-            }
             let mut turn = LinkTurn::unset();
             // The faces a read claimed were told by the pass that claimed them.
             let mut walk = RowWalk::new(
@@ -9827,48 +9857,45 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } = waited;
         #[cfg(not(any(feature = "listen", feature = "group")))]
         let wait = None::<IdleWait>;
-        // A pass the kept set served before any deadline came (`PassReading::kept`) steps each face
+        // A pass the kept set served before any deadline came (`PassReading::kept`) turns each face
         // the last pass stepped with no look, reached by its row (`KeptWaits::owns`), where its
-        // entry was found ready or it holds input, with no walk of the rows and no look, and none of
-        // what a walk carries from row to row: its reading is the pass's own, and it told nothing
-        // the wait found. A face no longer found as the pass left it (its row taken, at rest or
-        // another kind) or whose step ended its pump turns the next pass whole, which looks at it.
+        // entry was found ready or it holds input, by the face's one turn (`Self::kept_turn`), with
+        // no walk of the rows and none of what a walk carries from row to row: it told nothing the
+        // wait found. A face no longer found as the pass left it (its row taken, at rest or another
+        // kind) or whose turn looked turns the next pass whole.
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         let (walks, walked) = match pass.as_ref().filter(|pass| pass.kept) {
             Some(pass) => {
                 let kept = &mut own.kept;
                 #[cfg(test)]
                 self.takes.kept_turns.fetch_add(1, Ordering::Relaxed);
-                let (owns, mut turned) = kept.owns_turned();
-                for &(on, at) in owns {
-                    #[cfg(test)]
-                    self.takes.quiet_steps.fetch_add(1, Ordering::Relaxed);
-                    let Some(face) = self.direct.get(at).filter(|face| {
-                        face.read.marks.kind() == RowKind::Face && !face.read.marks.rests()
-                    }) else {
-                        turned.whole();
-                        continue;
-                    };
-                    let ready = pass.every
-                        || face.site.facts().read().holds_input
-                        || pass.ready.contains(&on);
-                    if !ready {
-                        continue;
-                    }
-                    let mut held = self.seat_slot(face);
-                    self.walk(face, &mut held.0, pass.now_us, pass.now_ms);
-                    // A step that ended the pump or moved the link's session made the life due
-                    // at once (`Self::walk`).
-                    if pass.now_us >= face.read.due.life_us() {
-                        turned.whole();
-                    }
-                }
-                let walked = RowsWalked {
+                let mut walked = RowsWalked {
                     read: Ok(()),
                     read_us: Some(pass.now_us),
                     told: false,
                     took: Took::NONE,
                 };
+                let (owns, mut turned) = kept.owns_turned();
+                for &entry in owns {
+                    let Some((face, ready)) = self.kept_face(entry, pass) else {
+                        turned.whole();
+                        continue;
+                    };
+                    if !ready {
+                        continue;
+                    }
+                    let mut held = self.seat_slot(face);
+                    let Some((quiet, now_us)) = self.kept_turn(face, &mut held.0, entry.0, pass)
+                    else {
+                        turned.whole();
+                        walked.read = Err(SessionClosed);
+                        break;
+                    };
+                    if !quiet {
+                        turned.whole();
+                    }
+                    walked.read_us = Some(now_us);
+                }
                 (false, walked)
             }
             None => {
@@ -9957,13 +9984,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         (read.map(|()| took), again)
     }
 
-    /// The faces of the pass `pass`, which the kept set `kept` served, stepped by the read in the
-    /// seat (`Self::stays_seated`), as `Self::turn_rows` steps them in a build whose reads never
-    /// lead. One no longer found as the set left it, whose slot another taker than a read holds, or
-    /// whose step ended its pump, turns the next pass whole.
+    /// The faces of the pass `pass`, which the kept set `kept` served, turned by the read in the
+    /// seat (`Self::stays_seated`) by their one turn (`Self::kept_turn`), as `Self::turn_rows`
+    /// turns them in a build whose reads never lead. One no longer found as the set left it, whose
+    /// slot another taker than a read holds, or whose turn looked, turns the next pass whole. The
+    /// reading the last face was turned at, or `Err` where a look ended or closed the session.
     #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
     #[inline(always)]
-    fn step_kept(&self, kept: &mut KeptWaits, pass: &QuietPass<'_>) {
+    fn step_kept(&self, kept: &mut KeptWaits, pass: &QuietPass<'_>) -> Result<u64, SessionClosed> {
+        let mut read_us = pass.now_us;
         let (owns, mut turned) = kept.owns_turned();
         for &own in owns {
             let Some((face, ready)) = self.kept_face(own, pass) else {
@@ -9981,13 +10010,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.read_slot_takes.fetch_add(1, Ordering::Relaxed);
             #[cfg(test)]
             let _stepping = RowStepping::enter(&self.takes, face.at());
-            self.walk(face, &mut held.0, pass.now_us, pass.now_ms);
-            // A step that ended the pump or moved the link's session made the life due at once
-            // (`Self::walk`).
-            if pass.now_us >= face.read.due.life_us() {
+            let Some((quiet, now_us)) = self.kept_turn(face, &mut held.0, own.0, pass) else {
+                turned.whole();
+                return Err(SessionClosed);
+            };
+            if !quiet {
                 turned.whole();
             }
+            read_us = now_us;
         }
+        Ok(read_us)
     }
 
     /// A read's whole walk of the rows (`Self::turn_rows`), `wait` what the read's wait found:
