@@ -18,6 +18,11 @@
 //! policy `connect-multicast-joins` on. What each link keeps of the text, pico's
 //! `_z_endpoint_to_string`, is the text wz's reading keeps.
 //!
+//! A `tls/` endpoint's config is read by pico's `tls/` link's own reading, which the library is
+//! built without (its link needs an Mbed TLS this build does not carry) and is compiled apart for
+//! (`zenoh_pico_sys::tls_config_header`), and by wz's reading of every link's config with pico's
+//! `tls/` keys.
+//!
 //! No row's answer is written here: pico's is its code at the pin, so a pin that moves moves it.
 //!
 //! The code pico's open and its listen answer a row no validator of the side takes is asked of
@@ -26,7 +31,7 @@
 
 use std::ffi::CString;
 
-use wz_session_core::endpoint::{read_endpoint, Scheme};
+use wz_session_core::endpoint::{read_endpoint, Scheme, PICO_TLS_KEYS};
 use wz_session_core::group_locator::{udp_link, OpenSide, UdpLink};
 use wz_session_core::text_out::FixedText;
 use zenoh_pico_sys as pico;
@@ -350,4 +355,96 @@ fn every_endpoint_zenoh_pico_refuses_unread_is_one_wz_reads_as_unread() {
             "{endpoint}"
         );
     }
+}
+
+/// What zenoh-pico keeps of a `tls/` endpoint with its `tls/` link on: the locator its parser
+/// keeps and the config its `tls/` link reads (`vendor/zenoh-pico/src/link/endpoint.c` @
+/// `return _z_tls_config_from_strn(strint, p_start, cfg_size);`), written back by that link with
+/// no separator (`_z_tls_config_to_str`), as `_z_endpoint_to_string` joins them; `None` where the
+/// parser or the link's reading refuses it. The library is built with the link off, so its parser
+/// reads no `tls/` config and the link's reading is asked here of the config after the first `#`,
+/// as the parser hands it over.
+fn pico_tls_kept(endpoint: &str) -> Option<String> {
+    let config = endpoint.split_once('#').map(|(_, config)| config);
+    // SAFETY: the config is a view of `endpoint`, read for its length; the strings handed back
+    // are pico's, allocated by `z_malloc`, read for their length and freed once.
+    pico_read(endpoint, |ep| unsafe {
+        if let Some(config) = config {
+            if pico::_z_tls_config_from_strn(&mut ep._config, config.as_ptr().cast(), config.len())
+                != 0
+            {
+                return None;
+            }
+        }
+        let kept = pico::_z_endpoint_to_string(ep);
+        let bytes = std::slice::from_raw_parts(kept._slice.start, kept._slice.len);
+        let mut text = String::from_utf8(bytes.to_vec()).expect("pico keeps the text it was given");
+        pico::z_free(kept._slice.start.cast_mut().cast());
+        let pairs = pico::_z_tls_config_to_str(&ep._config);
+        if !pairs.is_null() {
+            text.push_str(
+                std::ffi::CStr::from_ptr(pairs)
+                    .to_str()
+                    .expect("pico writes the pairs it read"),
+            );
+            pico::z_free(pairs.cast());
+        }
+        Some(text)
+    })
+    .flatten()
+}
+
+/// What wz keeps of a `tls/` endpoint: the reading every link's config is read by, with
+/// zenoh-pico's `tls/` keys (`PICO_TLS_KEYS`), which the pico ABI reads a `tls/` endpoint's
+/// material by; `None` where it refuses the endpoint.
+fn wz_tls_kept(endpoint: &str) -> Option<String> {
+    let read = read_endpoint(endpoint).link_config_in::<{ PICO_TLS_KEYS.len() }>(&PICO_TLS_KEYS);
+    if read.is_malformed() {
+        return None;
+    }
+    let mut out: FixedText<512> = FixedText::new();
+    read.text("").write(&mut out);
+    Some(String::from(out.finish().expect("512 bytes hold a row")))
+}
+
+/// Every `tls/` endpoint of a table is read by zenoh-pico's own reading of its `tls/` link's config
+/// and by wz's with pico's keys, and the two keep one text and refuse the same rows: a key of each
+/// of the twelve, the keys in another order than the link's, a key given twice, a key the link
+/// does not know before and after the link's keys, an empty pair before a key, a value holding an
+/// `=`, a pair with no `=`, metadata, and no config. Turned red by a key of the list misspelt or
+/// out of the link's order, or a reading that goes past a key the link does not know.
+#[test]
+fn every_tls_endpoint_keeps_the_config_zenoh_picos_tls_link_reads() {
+    let every_key = PICO_TLS_KEYS
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(at, key)| format!("{key}=v{at}"))
+        .collect::<Vec<_>>()
+        .join(";");
+    let rows = [
+        "tls/127.0.0.1:7447".to_owned(),
+        "tls/127.0.0.1:7447#".to_owned(),
+        "tls/127.0.0.1:7447#root_ca_certificate=ca.pem".to_owned(),
+        format!("tls/127.0.0.1:7447#{every_key}"),
+        "tls/localhost:7447#verify_name_on_connect=0;enable_mtls=1;root_ca_certificate_base64=QUJD"
+            .to_owned(),
+        "tls/127.0.0.1:7447#listen_certificate=a;so_sndbuf=1;listen_private_key=b".to_owned(),
+        "tls/127.0.0.1:7447#iface=lo;enable_mtls=1".to_owned(),
+        "tls/127.0.0.1:7447#enable_mtls=1;enable_mtls=0".to_owned(),
+        "tls/127.0.0.1:7447#;;enable_mtls=1".to_owned(),
+        "tls/127.0.0.1:7447#root_ca_certificate=a=b".to_owned(),
+        "tls/127.0.0.1:7447#enable_mtls".to_owned(),
+        "tls/127.0.0.1:7447#enable_mtls=1;garbage".to_owned(),
+        "tls/127.0.0.1:7447?rel=1#connect_certificate=c;connect_private_key=k".to_owned(),
+        "tls/127.0.0.1:7447?rel#enable_mtls=1".to_owned(),
+    ];
+    let mut kept = 0;
+    for row in &rows {
+        let pico = pico_tls_kept(row);
+        assert_eq!(wz_tls_kept(row), pico, "{row}");
+        kept += usize::from(pico.as_deref().is_some_and(|text| text.contains('=')));
+    }
+    // CONTROL: pico's reading kept pairs of rows, so the table compares texts and not refusals.
+    assert!(kept >= 6, "pico kept pairs of {kept} rows");
 }

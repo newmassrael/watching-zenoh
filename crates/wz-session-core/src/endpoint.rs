@@ -319,6 +319,28 @@ pub const LINK_CONFIG_KEYS: usize = {
     }
 };
 
+/// The keys of zenoh-pico's `tls/` link, in the order its mapping lists them
+/// (`vendor/zenoh-pico/include/zenoh-pico/link/config/tls.h` @ `#define TLS_CONFIG_MAPPING_BUILD`),
+/// read as every link's are (`vendor/zenoh-pico/src/link/config/tls.c` @
+/// `return _z_str_intmap_from_strn(strint, s, TLS_CONFIG_ARGC, args, n);`). Not among
+/// [`Scheme::pico_config_keys`]: they are the link's TLS material, which the session's material is
+/// laid under where the link is made, so the edge that holds the session's keys reads them
+/// ([`EndpointView::link_config_in`]) and no link is handed them.
+pub const PICO_TLS_KEYS: [&str; 12] = [
+    "root_ca_certificate",
+    "root_ca_certificate_base64",
+    "listen_private_key",
+    "listen_private_key_base64",
+    "listen_certificate",
+    "listen_certificate_base64",
+    "enable_mtls",
+    "connect_private_key",
+    "connect_private_key_base64",
+    "connect_certificate",
+    "connect_certificate_base64",
+    "verify_name_on_connect",
+];
+
 /// An endpoint's config as zenoh-pico's link reads it with the keys the link declares
 /// ([`Scheme::pico_config_keys`]): views into the endpoint's own text. pico takes the config after
 /// the first `#` (`vendor/zenoh-pico/src/link/endpoint.c` @
@@ -330,13 +352,17 @@ pub const LINK_CONFIG_KEYS: usize = {
 /// so an empty pair or a pair with no `=` before a later pair reads as a key no link knows, and
 /// a rest with no `=` at all is refused. It declares no metadata key, so the metadata is read
 /// and kept by no link.
+///
+/// `N` is the room for the values: [`LINK_CONFIG_KEYS`] for the links of [`Scheme::pico_config_keys`],
+/// more for a reader of a link with more keys ([`PICO_TLS_KEYS`]), so no other reading carries
+/// that room on its stack.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LinkConfig<'a> {
+pub struct LinkConfig<'a, const N: usize = LINK_CONFIG_KEYS> {
     /// `<protocol>/<address>`, the metadata left out.
     pub locator: &'a str,
     keys: &'static [&'static str],
     /// The value kept of each of `keys`, in their order.
-    values: [Option<&'a str>; LINK_CONFIG_KEYS],
+    values: [Option<&'a str>; N],
     /// What the reading stopped at before the config's end, `None` where it read all of it:
     /// `Ok` the first key the link does not know, `Err` the rest of the config, or the
     /// metadata, which holds no `=`, for which pico refuses the endpoint.
@@ -354,11 +380,20 @@ impl<'a> EndpointView<'a> {
 
     /// The config as the link of `keys` reads it ([`LinkConfig`]).
     pub fn link_config(&self, keys: &'static [&'static str]) -> LinkConfig<'a> {
+        self.link_config_in(keys)
+    }
+
+    /// [`Self::link_config`] with room for `N` values: a key past the room is read as one the
+    /// link does not know.
+    pub fn link_config_in<const N: usize>(
+        &self,
+        keys: &'static [&'static str],
+    ) -> LinkConfig<'a, N> {
         // Read into the value handed back, so no value is built apart and then moved in.
         let mut read = LinkConfig {
             locator: self.locator,
             keys,
-            values: [None; LINK_CONFIG_KEYS],
+            values: [None; N],
             stopped: None,
         };
         // Not the pairs of the span (`crate::locator_grammar::pairs`): pico cuts a key at the next
@@ -390,7 +425,7 @@ impl<'a> EndpointView<'a> {
     }
 }
 
-impl<'a> LinkConfig<'a> {
+impl<'a, const N: usize> LinkConfig<'a, N> {
     /// Whether pico refuses the endpoint for a malformed config.
     pub fn is_malformed(&self) -> bool {
         matches!(self.stopped, Some(Err(_)))
@@ -403,6 +438,25 @@ impl<'a> LinkConfig<'a> {
         self.values.get(slot).copied().flatten()
     }
 
+    /// The text pico keeps of the endpoint (`vendor/zenoh-pico/src/link/endpoint.c` @
+    /// `char *_z_endpoint_config_to_string(`): the locator, then, when a pair is kept,
+    /// `separator` and the pairs, `key=value`, in the link's order of the keys, joined by `;`.
+    pub fn text<'s>(&'s self, separator: &'s str) -> EndpointText<'s> {
+        EndpointText {
+            scheme: "",
+            address: AddressText::Text(self.locator),
+            metadata: "",
+            config: ConfigText::Pairs {
+                separator,
+                keys: self.keys,
+                values: &self.values,
+            },
+        }
+    }
+}
+
+/// What a reading with the room of [`Scheme::pico_config_keys`]'s links answers past its values.
+impl<'a> LinkConfig<'a> {
     /// The value kept of the first of the link's keys.
     #[cfg(all(
         feature = "scouting-active",
@@ -427,22 +481,6 @@ impl<'a> LinkConfig<'a> {
     ))]
     pub(crate) fn stopped(&self) -> Option<Result<&'a str, &'a str>> {
         self.stopped
-    }
-
-    /// The text pico keeps of the endpoint (`vendor/zenoh-pico/src/link/endpoint.c` @
-    /// `char *_z_endpoint_config_to_string(`): the locator, then, when a pair is kept,
-    /// `separator` and the pairs, `key=value`, in the link's order of the keys, joined by `;`.
-    pub fn text<'s>(&'s self, separator: &'s str) -> EndpointText<'s> {
-        EndpointText {
-            scheme: "",
-            address: AddressText::Text(self.locator),
-            metadata: "",
-            config: ConfigText::Pairs {
-                separator,
-                keys: self.keys,
-                values: &self.values,
-            },
-        }
     }
 }
 
@@ -546,7 +584,7 @@ impl EndpointText<'_> {
 mod tests {
     use super::{
         read_endpoint, AddressText, ConfigText, EndpointText, EndpointView, PicoAddress, Scheme,
-        LINK_CONFIG_KEYS,
+        LINK_CONFIG_KEYS, PICO_TLS_KEYS,
     };
     use crate::locator_grammar::split_locator_parts;
     use crate::text_out::{FixedText, Overflow, SliceText};
@@ -870,6 +908,35 @@ mod tests {
         ] {
             assert_eq!(host_port(none), None, "{none}");
         }
+    }
+
+    /// A `tls/` endpoint's config is read with zenoh-pico's `tls/` keys as every link's is, in a
+    /// room of the caller's: up to the first key the link does not know, a key past the room read as
+    /// one. Turned red by a room the reading does not take, or a key of the list left out.
+    #[test]
+    fn a_tls_config_is_read_with_picos_tls_keys_in_the_room_asked_for() {
+        let view = read_endpoint(
+            "tls/127.0.0.1:7447#enable_mtls=1;root_ca_certificate_base64=AA;verify_name_on_connect=0;iface=lo;listen_certificate=x",
+        );
+        let read = view.link_config_in::<{ PICO_TLS_KEYS.len() }>(&PICO_TLS_KEYS);
+        assert!(!read.is_malformed());
+        assert_eq!(read.value("enable_mtls"), Some("1"));
+        assert_eq!(read.value("root_ca_certificate_base64"), Some("AA"));
+        assert_eq!(read.value("verify_name_on_connect"), Some("0"));
+        assert_eq!(
+            read.value("listen_certificate"),
+            None,
+            "past an unknown key"
+        );
+        let mut out: FixedText<96> = FixedText::new();
+        read.text("#").write(&mut out);
+        assert_eq!(
+            out.finish(),
+            Ok("tls/127.0.0.1:7447#root_ca_certificate_base64=AA;enable_mtls=1;verify_name_on_connect=0")
+        );
+        // In the room of the other links, the keys past it are ones the link does not know.
+        let narrow = view.link_config(&PICO_TLS_KEYS);
+        assert_eq!(narrow.value("enable_mtls"), None);
     }
 
     /// An address is taken as zenoh-pico's validators take it: a host not empty once its brackets
