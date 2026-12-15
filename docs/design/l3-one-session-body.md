@@ -155,4 +155,80 @@ Each family's new bodies are held at or under the reference's family: read-turn 
 | S5 | the dues in one walk | the lease and keep-alive tests |
 
 Each step deletes the bodies it replaces in its own commit and is read against the table of
-section 1.
+section 1. S3 lands first, as one step with the old bodies deleted (section 7): the bytes are
+there. S1's fold of the two tables' storage follows it; alone it moves about half a kilobyte.
+
+## 7. S3: the look carries its effects where it stands
+
+The first step to land. It deletes the split of a look into a decision under the session's lock,
+a record of it (`LinkTurn`, `SessionServed`, the duty outbox) and a second body that carries the
+record out, and the session's own entry apart from the faces' turns (`session_turn`).
+
+### 7.1 What a look does today
+
+A look (`Session::look`) holds, in the order of the locks, the face's read slot, where a placing
+is owed the face's send place (`places_first`, taken only on the look after the one that found
+the placing owed), then the session's lock. Under the lock it reads what the read's step left
+(`end_closed_facts`), makes the life's input (`look_input`), runs the life
+(`SessionState::look`, which tells the link machine the input and carries each effect it names
+through `DirectIo`), reads the face's place again (`Placed`) and writes `LinkTurn`. With the
+lock let go, `carry_look` hands out what the look decided.
+
+| effect the life names | carried by today | needs |
+|---|---|---|
+| give up a dial at its deadline | `DirectIo::give_up_dial` under the lock | the session's lock |
+| end a handshake, its refusal kept | `DirectIo::end_handshake` | the session's lock, the link's slot |
+| lose an established link | `lose_face_link`: the face's declarations dropped, tokens marked to retract, gets marked ended | the session's lock; the callbacks after it |
+| let a link go | `LetGoIo::let_go`, `DirectFace::drop_link` | the read slot and the send place |
+| bring a link up | `standing::bring_up`, `FaceUp::brought_up` | the session's lock; the replay's first turn after it |
+| take a face out | `DirectIo::take_out`, `remove_face` | the session's lock, the send place |
+| tell a departure | `DirectIo::departure` (`face-departures`) | the session's lock; the callback after it |
+| begin a handshake | `begin_handshake`, `place_link_session` | the send place, else the placing is owed to the next look |
+| dial | `DirectIo::dial` | the session's lock |
+| retract a lost link's tokens | `hand_lost_tokens` in `carry_look` | nothing held: callbacks |
+| end the gets of a lost link or past their deadline | `end_gets` in `carry_look` | nothing held: callbacks |
+| tell a matching listener | `tell_matching` | nothing held: callbacks |
+| tell the faces' watchers | `tell_faces` | nothing held: callbacks |
+| the replay's turn of a link brought up | `replay_face` in `carry_look` | the send place, not the session's lock |
+
+The session's own entry (`session_turn`, `serve_session`, `SessionServed`) carries the same
+kinds once a pass is done: periodic jobs, accepts on the ports, the dials owed besides the dial
+role, tokens, gets and matching.
+
+### 7.2 What it becomes
+
+One look of a row, called by the read wherever the row's life moves (an input other than a tick,
+or its time came):
+
+1. the read holds the row's read slot (it does already);
+2. it takes the row's send place, then the session's lock: a look that moves the life always holds
+   both, so no placing is owed to a later look and `places_first`, `owe_placing` and the second
+   look go. A send waits on the send place for the length of a look; a look moves the life only on
+   a link's event or its time, never on a record;
+3. under both, the life's step and each effect it names are carried at once on the row: give up,
+   end a handshake, lose, let go, bring up, take out, begin a handshake, dial;
+4. what must run with nothing held, because it calls the program, is written into the pass's one
+   outbox (`Outbox`: tokens to retract, gets ended, matching moved, faces to tell, replays owed,
+   accepts, dials besides, periodic jobs due), one value for the whole pass, faces and session
+   alike;
+5. once the pass has turned its rows and served the session's dues under one take of the lock,
+   the outbox is carried by one body (`Outbox::carry`).
+
+`LinkTurn`, `SessionServed`, `Placed`, `carry_look`, `after_look`, `serve_session` and
+`session_turn` go; `SessionState::look` keeps the machine loop with its I/O as calls on the row
+under the locks the look holds.
+
+### 7.3 What it keeps
+
+- A read takes nothing a send holds while it reads a link; only a look that moves a life takes
+  the send place. The Windows posted-completion layer and the reader-never-waits tests hold that.
+- No callback runs under the session's lock or a send place.
+- The order of what the program is told is the order the outbox names: tokens of a lost link
+  before what a link brings after the loss, gets ended before a face is told gone.
+
+### 7.4 Tests
+
+The tests that hold the behaviour stay as they are: the listen, kept, close, replay and
+connectivity tests and the reference's API tests. Added with the step: a look that begins a
+handshake while a send holds the place places the link in the same look (today the next one); a
+pass's callbacks are handed after its last row's look, in the outbox's order.
