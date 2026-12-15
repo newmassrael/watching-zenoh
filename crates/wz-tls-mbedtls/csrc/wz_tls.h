@@ -174,6 +174,14 @@ int wz_tls_session_open_chain(struct wz_tls_session **out, int role,
 			      const struct wz_tls_server_name *name, const struct wz_tls_io *io);
 
 #if defined(WZ_TLS_PSK)
+/** A pre-shared key and the identity a client names it by, `key_len` and `identity_len` bytes. */
+struct wz_tls_psk {
+	const unsigned char *key;
+	size_t key_len;
+	const unsigned char *identity;
+	size_t identity_len;
+};
+
 /**
  * A session of `role` whose ends prove one pre-shared key (RFC 4279) and present no certificate:
  * TLS 1.2, the suite TLS_PSK_WITH_AES_128_GCM_SHA256 alone. `psk` is the key, `identity` the name
@@ -182,8 +190,7 @@ int wz_tls_session_open_chain(struct wz_tls_session **out, int role,
  * MBEDTLS_ERR_SSL_BAD_INPUT_DATA. A peer that proves another key, or names another identity,
  * fails the handshake.
  */
-int wz_tls_session_open_psk(struct wz_tls_session **out, int role, const unsigned char *psk,
-			    size_t psk_len, const unsigned char *identity, size_t identity_len,
+int wz_tls_session_open_psk(struct wz_tls_session **out, int role, const struct wz_tls_psk *psk,
 			    const struct wz_tls_io *io);
 #endif
 
@@ -216,6 +223,14 @@ int wz_tls_cookies_new(struct wz_tls_cookies **out);
 /** Destroy the key and free the cookies. */
 void wz_tls_cookies_free(struct wz_tls_cookies *cookies);
 
+/** What a DTLS server binds the cookies it requires to: the listener's key, and the client's
+ * transport address, `peer_len` bytes (1 to WZ_TLS_DTLS_PEER_MAX). */
+struct wz_tls_dtls_server {
+	const struct wz_tls_cookies *cookies;
+	const unsigned char *peer;
+	size_t peer_len;
+};
+
 /**
  * A DTLS 1.2 session of `role` over datagrams whose ends prove one pre-shared key, as
  * `wz_tls_session_open_psk` states the key, the identity and the suite. Each `io.send` takes one
@@ -224,14 +239,13 @@ void wz_tls_cookies_free(struct wz_tls_cookies *cookies);
  *
  * A server requires a cookie of every client hello: it answers a hello without a valid one with
  * a HelloVerifyRequest and nothing more, and `wz_tls_session_handshake` then reads the next
- * hello, so a hello from a forged address takes nothing but that answer. `cookies` (required for
- * a server) is the listener's key and `peer`, `peer_len` bytes (1 to 32), names the client's
- * transport address the cookie is bound to; a client reads neither.
+ * hello, so a hello from a forged address takes nothing but that answer. `server` (required for
+ * a server) names the listener's cookies and the client's transport address; a client reads
+ * none.
  */
-int wz_tls_dtls_open_psk(struct wz_tls_session **out, int role, const unsigned char *psk,
-			 size_t psk_len, const unsigned char *identity, size_t identity_len,
-			 const struct wz_tls_cookies *cookies, const unsigned char *peer,
-			 size_t peer_len, const struct wz_tls_io *io, wz_tls_now_ms now_ms);
+int wz_tls_dtls_open_psk(struct wz_tls_session **out, int role, const struct wz_tls_psk *psk,
+			 const struct wz_tls_dtls_server *server, const struct wz_tls_io *io,
+			 wz_tls_now_ms now_ms);
 
 /** Milliseconds until the session's retransmission timer runs out (its final delay, after which
  * the next handshake call sends the flight again), 0 when it has, or -1 when no timer runs: the longest the caller may wait for a datagram before it asks the handshake

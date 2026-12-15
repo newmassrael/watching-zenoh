@@ -754,9 +754,8 @@ static const int psk_suites[] = { MBEDTLS_TLS_PSK_WITH_AES_128_GCM_SHA256, 0 };
 /* A session of a pre-shared key over `transport` (MBEDTLS_SSL_TRANSPORT_STREAM or _DATAGRAM),
  * configured and set up; `ready`, when not NULL, states what the transport needs before the
  * context is set up and before the session is handed out. */
-static int psk_open(struct wz_tls_session **out, int role, int transport, const unsigned char *psk,
-		    size_t psk_len, const unsigned char *identity, size_t identity_len,
-		    const struct wz_tls_io *io,
+static int psk_open(struct wz_tls_session **out, int role, int transport,
+		    const struct wz_tls_psk *psk, const struct wz_tls_io *io,
 		    int (*ready)(struct wz_tls_session *s, int endpoint, const void *arg),
 		    const void *arg)
 {
@@ -767,7 +766,8 @@ static int psk_open(struct wz_tls_session **out, int role, int transport, const 
 	if (!started) {
 		return WZ_TLS_E_STATE;
 	}
-	if (psk == NULL || psk_len == 0 || identity == NULL || identity_len == 0) {
+	if (psk == NULL || psk->key == NULL || psk->key_len == 0 || psk->identity == NULL ||
+	    psk->identity_len == 0) {
 		return WZ_TLS_E_NO_TRUST;
 	}
 	s = mbedtls_calloc(1, sizeof(*s));
@@ -789,7 +789,8 @@ static int psk_open(struct wz_tls_session **out, int role, int transport, const 
 		mbedtls_ssl_conf_max_tls_version(&s->conf, MBEDTLS_SSL_VERSION_TLS1_2);
 		mbedtls_ssl_conf_ciphersuites(&s->conf, psk_suites);
 		mbedtls_ssl_conf_authmode(&s->conf, MBEDTLS_SSL_VERIFY_NONE);
-		rc = mbedtls_ssl_conf_psk(&s->conf, psk, psk_len, identity, identity_len);
+		rc = mbedtls_ssl_conf_psk(&s->conf, psk->key, psk->key_len, psk->identity,
+					  psk->identity_len);
 	}
 	if (rc == 0 && ready != NULL) {
 		rc = ready(s, endpoint, arg);
@@ -810,12 +811,10 @@ static int psk_open(struct wz_tls_session **out, int role, int transport, const 
 	return 0;
 }
 
-int wz_tls_session_open_psk(struct wz_tls_session **out, int role, const unsigned char *psk,
-			    size_t psk_len, const unsigned char *identity, size_t identity_len,
+int wz_tls_session_open_psk(struct wz_tls_session **out, int role, const struct wz_tls_psk *psk,
 			    const struct wz_tls_io *io)
 {
-	return psk_open(out, role, MBEDTLS_SSL_TRANSPORT_STREAM, psk, psk_len, identity,
-			identity_len, io, NULL, NULL);
+	return psk_open(out, role, MBEDTLS_SSL_TRANSPORT_STREAM, psk, io, NULL, NULL);
 }
 #endif
 
@@ -883,29 +882,23 @@ static int timer_get(void *ctx)
 	return elapsed >= s->timer_int_ms ? 1 : 0;
 }
 
-/* What a datagram session's open hands `psk_open` to state. */
-struct dtls_open {
-	const struct wz_tls_cookies *cookies;
-};
-
+/* A server's sessions check the cookies of the listener `arg` names (a `wz_tls_dtls_server`). */
 static int dtls_ready(struct wz_tls_session *s, int endpoint, const void *arg)
 {
-	const struct dtls_open *open = arg;
+	const struct wz_tls_dtls_server *server = arg;
 
 	if (endpoint == MBEDTLS_SSL_IS_SERVER) {
 		mbedtls_ssl_conf_dtls_cookies(&s->conf, mbedtls_ssl_cookie_write,
 					      mbedtls_ssl_cookie_check,
-					      (mbedtls_ssl_cookie_ctx *)&open->cookies->ctx);
+					      (mbedtls_ssl_cookie_ctx *)&server->cookies->ctx);
 	}
 	return 0;
 }
 
-int wz_tls_dtls_open_psk(struct wz_tls_session **out, int role, const unsigned char *psk,
-			 size_t psk_len, const unsigned char *identity, size_t identity_len,
-			 const struct wz_tls_cookies *cookies, const unsigned char *peer,
-			 size_t peer_len, const struct wz_tls_io *io, wz_tls_now_ms now_ms)
+int wz_tls_dtls_open_psk(struct wz_tls_session **out, int role, const struct wz_tls_psk *psk,
+			 const struct wz_tls_dtls_server *server, const struct wz_tls_io *io,
+			 wz_tls_now_ms now_ms)
 {
-	struct dtls_open open = { cookies };
 	struct wz_tls_session *s;
 	int rc;
 
@@ -913,11 +906,11 @@ int wz_tls_dtls_open_psk(struct wz_tls_session **out, int role, const unsigned c
 		return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
 	}
 	if (role == WZ_TLS_SERVER &&
-	    (cookies == NULL || peer == NULL || peer_len == 0 || peer_len > WZ_TLS_DTLS_PEER_MAX)) {
+	    (server == NULL || server->cookies == NULL || server->peer == NULL ||
+	     server->peer_len == 0 || server->peer_len > WZ_TLS_DTLS_PEER_MAX)) {
 		return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
 	}
-	rc = psk_open(&s, role, MBEDTLS_SSL_TRANSPORT_DATAGRAM, psk, psk_len, identity,
-		      identity_len, io, dtls_ready, &open);
+	rc = psk_open(&s, role, MBEDTLS_SSL_TRANSPORT_DATAGRAM, psk, io, dtls_ready, server);
 	if (rc != 0) {
 		return rc;
 	}
@@ -925,8 +918,8 @@ int wz_tls_dtls_open_psk(struct wz_tls_session **out, int role, const unsigned c
 	mbedtls_ssl_set_timer_cb(&s->ssl, s, timer_set, timer_get);
 	mbedtls_ssl_set_mtu(&s->ssl, WZ_TLS_DTLS_DATAGRAM_MAX);
 	if (role == WZ_TLS_SERVER) {
-		memcpy(s->peer, peer, peer_len);
-		s->peer_len = peer_len;
+		memcpy(s->peer, server->peer, server->peer_len);
+		s->peer_len = server->peer_len;
 		rc = mbedtls_ssl_set_client_transport_id(&s->ssl, s->peer, s->peer_len);
 		if (rc != 0) {
 			wz_tls_session_free(s);

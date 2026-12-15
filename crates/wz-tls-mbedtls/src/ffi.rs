@@ -78,6 +78,25 @@ pub struct Io {
     pub recv: unsafe extern "C" fn(ctx: *mut c_void, buf: *mut u8, len: usize) -> c_int,
 }
 
+/// `struct wz_tls_psk`.
+#[cfg(feature = "psk")]
+#[repr(C)]
+pub struct PskRef {
+    pub key: *const u8,
+    pub key_len: usize,
+    pub identity: *const u8,
+    pub identity_len: usize,
+}
+
+/// `struct wz_tls_dtls_server`.
+#[cfg(feature = "dtls")]
+#[repr(C)]
+pub struct DtlsServer {
+    pub cookies: *const Cookies,
+    pub peer: *const u8,
+    pub peer_len: usize,
+}
+
 /// `struct wz_tls_server_name`.
 #[repr(C)]
 pub struct ServerName {
@@ -167,10 +186,7 @@ locked_calls! {
     fn wz_tls_session_open_psk(
         out: *mut *mut Session,
         role: c_int,
-        psk: *const u8,
-        psk_len: usize,
-        identity: *const u8,
-        identity_len: usize,
+        psk: *const PskRef,
         io: *const Io,
     ) -> c_int;
     #[cfg(feature = "dtls")]
@@ -181,13 +197,8 @@ locked_calls! {
     fn wz_tls_dtls_open_psk(
         out: *mut *mut Session,
         role: c_int,
-        psk: *const u8,
-        psk_len: usize,
-        identity: *const u8,
-        identity_len: usize,
-        cookies: *const Cookies,
-        peer: *const u8,
-        peer_len: usize,
+        psk: *const PskRef,
+        server: *const DtlsServer,
         io: *const Io,
         now_ms: NowMs,
     ) -> c_int;

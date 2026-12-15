@@ -517,8 +517,14 @@ impl Psk {
         Ok(psk)
     }
 
-    fn key(&self) -> &[u8] {
-        &self.key[..self.key_len]
+    /// The key and its identity as the C side reads them, borrowed from this value.
+    fn raw(&self) -> ffi::PskRef {
+        ffi::PskRef {
+            key: self.key.as_ptr(),
+            key_len: self.key_len,
+            identity: self.identity.as_ptr(),
+            identity_len: self.identity_len,
+        }
     }
 
     /// The identity the key is named by.
@@ -770,21 +776,11 @@ impl<'id, T: Transport> Session<'id, T> {
     /// [`TlsError::NoPeerCertificate`]): the key it proved is the verdict.
     #[cfg(feature = "psk")]
     pub fn open_psk(role: Role, psk: &Psk) -> Result<Self, TlsError> {
-        let (key, identity) = (psk.key(), psk.identity());
+        let raw = psk.raw();
         Self::open_with(role, |out, role, io| {
             // SAFETY: a live out-pointer, a key and an identity readable for their lengths, which
             // the library copies, and an `Io` it copies.
-            unsafe {
-                ffi::wz_tls_session_open_psk(
-                    out,
-                    role,
-                    key.as_ptr(),
-                    key.len(),
-                    identity.as_ptr(),
-                    identity.len(),
-                    io,
-                )
-            }
+            unsafe { ffi::wz_tls_session_open_psk(out, role, &raw, io) }
         })
     }
 
@@ -798,11 +794,12 @@ impl<'id, T: Transport> Session<'id, T> {
     where
         T: Datagrams,
     {
-        let (key, identity) = (psk.key(), psk.identity());
-        let (cookies, peer) = match server {
-            Some((cookies, peer)) => (cookies.raw.as_ptr().cast_const(), peer),
-            None => (ptr::null(), &[][..]),
-        };
+        let raw = psk.raw();
+        let server = server.map(|(cookies, peer)| ffi::DtlsServer {
+            cookies: cookies.raw.as_ptr().cast_const(),
+            peer: peer.as_ptr(),
+            peer_len: peer.len(),
+        });
         Self::open_with(role, |out, role, io| {
             // SAFETY: a live out-pointer, a key, an identity and a peer address readable for their
             // lengths, which the library copies, cookies (or null for a client) the session's
@@ -812,13 +809,8 @@ impl<'id, T: Transport> Session<'id, T> {
                 ffi::wz_tls_dtls_open_psk(
                     out,
                     role,
-                    key.as_ptr(),
-                    key.len(),
-                    identity.as_ptr(),
-                    identity.len(),
-                    cookies,
-                    peer.as_ptr(),
-                    peer.len(),
+                    &raw,
+                    server.as_ref().map_or(ptr::null(), ptr::from_ref),
                     io,
                     now_on::<T>,
                 )
