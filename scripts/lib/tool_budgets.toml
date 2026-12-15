@@ -141,6 +141,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."build_inputs.py"]
+mem_mb = 512
+where = "local"
+
+[tool."build_inputs.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."build_normalization.py"]
 mem_mb = 512
 where = "local"
