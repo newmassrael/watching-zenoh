@@ -12244,6 +12244,36 @@
       "carry_forward_bullets": [
         "The package re-reads the pico-listener reopen cells at the landed sha."
       ]
+    },
+    "Round 5942": {
+      "decision_summary": "The three close values a program passes to the session close (stay closing, pending refuse kept, wait forever) are declared in every build of zext/session.h, not only under the session-state guard, so a program that names them compiles whatever switches the library was built with. capi_manual --check now runs the ABI baseline guard check, and the pre-commit trigger includes it.",
+      "changes_bullets": [
+        "crates/wz-capi-core/include/zext/session.h moves ZEXT_CLOSE_STAY_CLOSING, _PENDING_REFUSE_KEPT and _WAIT_FOREVER out of the SESSION_STATE guard; capi_manual --check calls capi_abi_baseline_gate.guard_findings; pre-commit Check 16 triggers on it; docs/abi/pending/close-values-in-every-build.toml."
+      ],
+      "verification_bullets": [
+        "Red first: the guard rule commit was refused by the hook at the three guarded values, green after the header move. Size against 932fc38f05: nostd +0, pdef +0, api +0, ship +0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5943": {
+      "decision_summary": "Ten debt inventory rows filed from a package's survey of what a named profile wants against what the core does today (gap reconnect conditions, link admission scope, group member identity, write filter scope per link, multi-route send meaning, per-link send results, declaration sync turns and data during replay, fixed key id wire forms, retraction naming and group entity declarations). The owner deferred them to after the first release; nothing is changed in code.",
+      "changes_bullets": [
+        "docs/.atomic store: ten debt- inventory entries, status active, source open-debt register; each reason names the wz file:line, the red test input and what closes it."
+      ],
+      "verification_bullets": [
+        "validate-workspace before and after: T1 orphan 14 (new +0), T3 warn 4, T4 info 31, entries 5933, sections 266; inventory 445 to 455. The texts carry no path or name of the compared product."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Repayment after the first release, by policy area."
+      ]
     }
   },
   "inventory_entries": {

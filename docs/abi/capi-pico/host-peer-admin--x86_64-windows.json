@@ -2,7 +2,7 @@
  "format": "wz-capi-abi-baseline",
  "version": 2,
  "major": 1,
- "revision": 103,
+ "revision": 104,
  "open_enums": [
   "_z_reply_tag_t",
   "z_congestion_control_t",
@@ -2615,7 +2615,7 @@
  },
  "macros": {
   "ZEXT_ABI_MAJOR": "= 1",
-  "ZEXT_ABI_REVISION": "= 103",
+  "ZEXT_ABI_REVISION": "= 104",
   "ZEXT_API": "text __declspec(dllimport)",
   "ZEXT_CALL": "text ",
   "ZEXT_CAP_ACCEPT_COOKIE": "= 94",
@@ -2791,6 +2791,9 @@
   "ZEXT_CLOSE_KEEP_OPEN": "= 1",
   "ZEXT_CLOSE_PENDING_END": "= 0",
   "ZEXT_CLOSE_PENDING_REFUSE": "= 1",
+  "ZEXT_CLOSE_PENDING_REFUSE_KEPT": "= 2",
+  "ZEXT_CLOSE_STAY_CLOSING": "= 2",
+  "ZEXT_CLOSE_WAIT_FOREVER": "= 4294967295",
   "ZEXT_CONFIG_FILE_MOST_BYTES": "= 1048576",
   "ZEXT_CONFIG_LIMITS_KEY": "= 192",
   "ZEXT_CONFIG_PLAN_VIOLATIONS": "= 10",

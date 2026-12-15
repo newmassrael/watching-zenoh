@@ -1,8 +1,0 @@
-summary = '''
-ZEXT_CLOSE_STAY_CLOSING, ZEXT_CLOSE_PENDING_REFUSE_KEPT and ZEXT_CLOSE_WAIT_FOREVER are defined in
-every build, under no capability's guard, so a program compiles by the same values whatever the
-build turns on. A build without session-state reads none of them: zext_close refuses an
-on_failure of ZEXT_CLOSE_STAY_CLOSING, a pending of ZEXT_CLOSE_PENDING_REFUSE_KEPT and any
-timeout_ms other than 0 with Z_EINVAL, nothing undeclared or closed, as it did.
-'''
-change = "addition"
