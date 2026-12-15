@@ -2742,14 +2742,15 @@ async fn open_initiator_in_connect_phase(
     }
     let dial_cfg = build_dial_config(tls_ca, tls_connect, quic_ca, tuning)?;
     // R2948 — each candidate on its own schedule: `connect/retry` with the
-    // endpoint's `#retry_period_*` tail on top, raced by the runtime's
-    // `drive_connect_phase` as upstream's single-link connect races them.
+    // endpoint's `#retry_period_*` tail on top, walked by the runtime's
+    // `drive_connect_phase` under the session's `client-connect-holds-endpoint`.
     let scheduled: Vec<(String, RetryPolicy)> = connect
         .iter()
         .map(|e| (e.clone(), endpoint_schedule(schedule, e)))
         .collect();
     let dial_cfg = &dial_cfg;
-    let outcome = drive_connect_phase(phase.budget, &scheduled, |endpoint, attempt| {
+    let holds = params.policy.client_connect_holds_endpoint();
+    let outcome = drive_connect_phase(phase.budget, &scheduled, holds, |endpoint, attempt| {
         let params = params.clone();
         // Every attempt is a new session, and each one carries the partition.
         let south_partition = south_partition.clone();
@@ -3223,6 +3224,7 @@ pub(crate) async fn run_demo(
             let mut recon = drive_connect_phase(
                 first_open_phase.budget,
                 &first_open_schedule,
+                params.policy.client_connect_holds_endpoint(),
                 |endpoint, attempt| {
                     let params = params.clone();
                     async move {

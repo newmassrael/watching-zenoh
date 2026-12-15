@@ -390,9 +390,16 @@ where
 /// upstream's two arms in upstream's order:
 ///
 /// - an endpoint whose arm does not retry (the budget is `0`, or its schedule
-///   has no first wait) is tried ONCE, in list order, before anything retries;
-/// - the endpoints that do retry are then raced, each on its own schedule, and
-///   the first to open wins.
+///   has no first wait) is tried ONCE, in list order;
+/// - where the session's `client-connect-holds-endpoint` policy holds (`holds`), as
+///   zenoh's client connect does, the first endpoint that retries is retried ALONE, on
+///   its schedule, until it opens or the budget is spent, and the endpoints after it
+///   are never dialled: each endpoint of a plain list is a group of its own, and
+///   upstream's `peers_connector_retry` over a group retries until the outer timeout
+///   (`zenoh/src/net/runtime/orchestrator.rs` @
+///   `.peers_connector_retry(peers_to_retry, false)`);
+/// - otherwise the one-shot endpoints are tried first, and the endpoints that retry are
+///   then raced, each on its own schedule, the first to open winning.
 ///
 /// `budget` is `connect/timeout_ms`, and it bounds the WHOLE phase as upstream's
 /// outer `tokio::time::timeout` does — the one-shot attempts included.
@@ -410,13 +417,14 @@ where
 pub async fn drive_connect_phase<'e, T, E, F, Fut>(
     budget: PhaseBudget,
     endpoints: &'e [(String, RetryPolicy)],
+    holds: bool,
     attempt: F,
 ) -> Result<T, PhaseFailed<E>>
 where
     F: Fn(&'e str, u32) -> Fut,
     Fut: std::future::Future<Output = Result<T, E>>,
 {
-    drive_connect_phase_on(&TokioTime::new(), budget, endpoints, attempt).await
+    drive_connect_phase_on(&TokioTime::new(), budget, endpoints, holds, attempt).await
 }
 
 /// [`drive_connect_phase`] on `clock`, the clock of the session that connects: the phase's budget
@@ -425,6 +433,7 @@ pub async fn drive_connect_phase_on<'e, C, T, E, F, Fut>(
     clock: &C,
     budget: PhaseBudget,
     endpoints: &'e [(String, RetryPolicy)],
+    holds: bool,
     attempt: F,
 ) -> Result<T, PhaseFailed<E>>
 where
@@ -440,6 +449,15 @@ where
         attempts,
         ends_startup: true,
     };
+    // What is left of the budget at the time it is read, as a budget of its own, so no endpoint
+    // retried past here can outlive the phase; `None` once it is spent.
+    let left = || match deadline {
+        Some(at) => {
+            let rest = at.saturating_sub(clock.now_monotonic_ms());
+            (rest != 0).then(|| PhaseBudget::from_ms(i64::try_from(rest).unwrap_or(i64::MAX)))
+        }
+        None => Some(budget),
+    };
     let mut last: Option<E> = None;
     let mut attempts: u32 = 0;
     let mut retrying: Vec<(&'e str, RetryPolicy)> = Vec::new();
@@ -449,6 +467,22 @@ where
             exit_on_failure: true,
         }
         .arm(*schedule);
+        if arm.retries() && holds {
+            let Some(left) = left() else {
+                return Err(failed(last, attempts));
+            };
+            let held = drive_phase_on(
+                clock,
+                PhasePolicy {
+                    budget: left,
+                    exit_on_failure: true,
+                },
+                *schedule,
+                |n| attempt(endpoint.as_str(), n),
+            )
+            .await;
+            return held.map_err(|f| failed(f.last.or(last), attempts.saturating_add(f.attempts)));
+        }
         if arm.retries() {
             retrying.push((endpoint.as_str(), *schedule));
             continue;
@@ -475,15 +509,8 @@ where
     }
     // What is left of the budget is each racing endpoint's budget, so none of
     // them can outlive the phase.
-    let left = match deadline {
-        Some(at) => {
-            let rest = at.saturating_sub(clock.now_monotonic_ms());
-            if rest == 0 {
-                return Err(failed(last, attempts));
-            }
-            PhaseBudget::from_ms(i64::try_from(rest).unwrap_or(i64::MAX))
-        }
-        None => budget,
+    let Some(left) = left() else {
+        return Err(failed(last, attempts));
     };
     let attempt = &attempt;
     type Leg<'a, T, E> =
@@ -639,7 +666,7 @@ mod tests {
             (String::from("tcp/c:1"), RetryPolicy::constant(100)),
         ];
         let tried = std::sync::Mutex::new(Vec::new());
-        let got = drive_connect_phase(PhaseBudget::NO_RETRY, &endpoints, |e, n| {
+        let got = drive_connect_phase(PhaseBudget::NO_RETRY, &endpoints, true, |e, n| {
             tried.lock().unwrap().push((e.to_owned(), n));
             let ok = e == "tcp/b:1";
             async move {
@@ -659,24 +686,29 @@ mod tests {
         );
     }
 
-    /// R2948 — the retrying endpoints RACE, each on its own schedule: the one
-    /// whose schedule reaches its opening attempt first wins, whatever its
-    /// place in the list.
+    /// Where the session does not hold the endpoint it retries, the retrying endpoints RACE, each
+    /// on its own schedule: the one whose schedule reaches its opening attempt first wins,
+    /// whatever its place in the list.
     #[tokio::test(start_paused = true)]
-    async fn retrying_endpoints_race_on_their_own_schedules() {
+    async fn unheld_retrying_endpoints_race_on_their_own_schedules() {
         let endpoints = vec![
             (String::from("tcp/slow:1"), RetryPolicy::constant(1000)),
             (String::from("tcp/fast:1"), RetryPolicy::constant(100)),
         ];
         let started = tokio::time::Instant::now();
         // Each endpoint opens on its THIRD attempt: after 2 waits of its own.
-        let got = drive_connect_phase(PhaseBudget::UNBOUNDED, &endpoints, |e, n| async move {
-            if n == 3 {
-                Ok(e)
-            } else {
-                Err("not yet")
-            }
-        })
+        let got = drive_connect_phase(
+            PhaseBudget::UNBOUNDED,
+            &endpoints,
+            false,
+            |e, n| async move {
+                if n == 3 {
+                    Ok(e)
+                } else {
+                    Err("not yet")
+                }
+            },
+        )
         .await;
         assert_eq!(got.expect("one of them opens"), "tcp/fast:1");
         assert!(
@@ -686,8 +718,8 @@ mod tests {
         );
     }
 
-    /// R2948 — the budget bounds the WHOLE phase, the race included, and every
-    /// leg's attempts are counted in the failure.
+    /// R2948 — the budget bounds the WHOLE phase, the race of a session that holds no endpoint
+    /// included, and every leg's attempts are counted in the failure.
     #[tokio::test(start_paused = true)]
     async fn the_budget_bounds_the_whole_connect_phase() {
         let endpoints = vec![
@@ -696,7 +728,7 @@ mod tests {
         ];
         let started = tokio::time::Instant::now();
         let out: Result<(), _> =
-            drive_connect_phase(PhaseBudget::from_ms(500), &endpoints, |_, _| async {
+            drive_connect_phase(PhaseBudget::from_ms(500), &endpoints, false, |_, _| async {
                 Err::<(), &str>("refused")
             })
             .await;
@@ -711,6 +743,87 @@ mod tests {
         assert!(
             spent >= Duration::from_millis(500) && spent < Duration::from_millis(700),
             "the phase ends at its budget: {spent:?}"
+        );
+    }
+
+    /// Under `client-connect-holds-endpoint`, as zenoh's client connect, the first endpoint that
+    /// retries is retried alone until the budget is spent, and the endpoint after it, which would
+    /// open at once, is never dialled: the phase fails at its budget
+    /// (`zenoh/src/net/runtime/orchestrator.rs` @ `.peers_connector_retry(peers_to_retry, false)`).
+    /// Turned red by a held endpoint that lets the walk go on to the next, or a hold that outlives
+    /// the budget.
+    #[tokio::test(start_paused = true)]
+    async fn a_held_endpoint_is_retried_alone_until_the_budget_is_spent() {
+        let endpoints = vec![
+            (String::from("tcp/dead:1"), RetryPolicy::constant(100)),
+            (String::from("tcp/live:1"), RetryPolicy::constant(100)),
+        ];
+        let tried = std::sync::Mutex::new(Vec::new());
+        let started = tokio::time::Instant::now();
+        let out = drive_connect_phase(PhaseBudget::from_ms(500), &endpoints, true, |e, _| {
+            tried.lock().unwrap().push(e.to_owned());
+            let live = e == "tcp/live:1";
+            async move {
+                if live {
+                    Ok(e)
+                } else {
+                    Err("refused")
+                }
+            }
+        })
+        .await;
+        let failed = out.expect_err("the live endpoint after the held one is never dialled");
+        assert!(
+            failed.attempts >= 4,
+            "one leg at 100 ms for 500 ms: {}",
+            failed.attempts
+        );
+        assert_eq!(failed.last, Some("refused"));
+        assert!(
+            tried.lock().unwrap().iter().all(|e| e == "tcp/dead:1"),
+            "only the held endpoint is dialled: {:?}",
+            tried.lock().unwrap()
+        );
+        let spent = started.elapsed();
+        assert!(
+            spent >= Duration::from_millis(500) && spent < Duration::from_millis(700),
+            "the phase ends at its budget: {spent:?}"
+        );
+    }
+
+    /// Under the hold an endpoint whose schedule has no first wait is tried once, in list order,
+    /// before the endpoint held, which opens on its third attempt; the endpoint after it is never
+    /// dialled. Turned red by one-shot endpoints tried apart from the list order, or a hold that
+    /// lets the walk go on.
+    #[tokio::test(start_paused = true)]
+    async fn under_the_hold_the_list_is_walked_in_order_to_the_endpoint_held() {
+        let endpoints = vec![
+            (String::from("tcp/once:1"), RetryPolicy::constant(0)),
+            (String::from("tcp/held:1"), RetryPolicy::constant(100)),
+            (String::from("tcp/after:1"), RetryPolicy::constant(0)),
+        ];
+        let tried = std::sync::Mutex::new(Vec::new());
+        let got = drive_connect_phase(PhaseBudget::UNBOUNDED, &endpoints, true, |e, n| {
+            tried.lock().unwrap().push((e.to_owned(), n));
+            let opens = e == "tcp/after:1" || (e == "tcp/held:1" && n == 3);
+            async move {
+                if opens {
+                    Ok(e)
+                } else {
+                    Err("refused")
+                }
+            }
+        })
+        .await;
+        assert_eq!(got.expect("the held endpoint opens"), "tcp/held:1");
+        assert_eq!(
+            *tried.lock().unwrap(),
+            vec![
+                (String::from("tcp/once:1"), 1),
+                (String::from("tcp/held:1"), 1),
+                (String::from("tcp/held:1"), 2),
+                (String::from("tcp/held:1"), 3),
+            ]
         );
     }
 
