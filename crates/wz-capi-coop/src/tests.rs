@@ -639,6 +639,10 @@ struct Seen {
     /// The Interest each declaration Final names, in the order they arrived.
     #[cfg(wz_initial_final)]
     interest_finals: Vec<u64>,
+    /// The Interest the envelope of each subscriber declaration names (`None` for none), in the
+    /// order they arrived: what the push to a new peer is read by (`tests::replay`).
+    #[cfg(wz_initial_final)]
+    subscriber_envelopes: Vec<Option<u64>>,
     /// Each subscriber declaration the router was told: the Interest it answers (`None` for none),
     /// its id and its key where the declaration names it whole, in the order they arrived
     /// (`tests::link_interest` reads it).
@@ -1336,6 +1340,13 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         {
                             let at = seen.declares;
                             seen.initial_finals.push(at);
+                        }
+                        #[cfg(wz_initial_final)]
+                        if let wz_codecs::declare::DeclareViewVariant::CodecZenohDeclSubscriber(_) =
+                            &declare.body
+                        {
+                            seen.subscriber_envelopes
+                                .push(declare.interest_id.as_option().copied());
                         }
                         #[cfg(wz_initial_final)]
                         if let Some(interest) = declare.interest_id.as_option().copied() {

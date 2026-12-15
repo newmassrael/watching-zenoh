@@ -1607,3 +1607,111 @@ fn a_walk_of_the_faces_owed_takes_the_marks_of_places_with_no_face() {
         "the write took the face's mark"
     );
 }
+
+/// The Interest the envelope of each subscriber declaration `router` was told names (`None` for
+/// none), in the order they arrived.
+#[cfg(wz_initial_final)]
+fn subscriber_envelopes(router: &Router) -> Vec<Option<u64>> {
+    router.seen(|seen| seen.subscriber_envelopes.clone())
+}
+
+/// A session of role `role` under `initial-push-interest-id` `value`, whose rule ends every peer
+/// link's push with the Final, holding `keys` as subscribers, whose link to a stand-in of role
+/// `remote` is lost and dialled again: the new stand-in and the session, once the new link's
+/// replay has told it every subscriber.
+#[cfg(wz_initial_final)]
+fn replayed_under(
+    role: WhatAmI,
+    remote: WhatAmI,
+    value: wz_session_core::policy::InitialPushInterestId,
+    keys: &[&str],
+) -> (Router, EngineHold<Engine>) {
+    let first = Router::start_announcing(router_port(), ROUTER_ZID, remote, CatchAll::None);
+    let port = first.port;
+    let opening = CoopConfig {
+        whatami: role,
+        initial_final: crate::InitialFinal::EVERY_PEER_LINK,
+        redial_ms: core::num::NonZeroU64::new(50),
+        open_timeout_ms: 300,
+        ..config(&first)
+    };
+    let mut policy = crate::engine::resolve_policy(&opening);
+    policy
+        .select_initial_push_interest_id(value)
+        .expect("policy-selection keeps every value in the test build's domain");
+    let engine = super::open_with_policy(opening, policy);
+    for key in keys {
+        subscribe(&engine, key);
+    }
+    until(
+        &engine,
+        "the first stand-in to hear every subscriber",
+        || told_subscribers(&first).len() == keys.len(),
+    );
+    first.send(Command::Close);
+    drop(first);
+    until(&engine, "the link to be lost", || {
+        engine.peer_identities().is_empty()
+    });
+    let second = Router::start_announcing(port, ROUTER_ZID, remote, CatchAll::None);
+    until(&engine, "the replay of every subscriber", || {
+        told_subscribers(&second).len() == keys.len()
+    });
+    (second, engine)
+}
+
+/// The push a new link's replay makes names the initial interest's id in the envelope of each
+/// declaration only to a peer the session meets as the peer hat's, and only under
+/// `initial-push-interest-id` `zero`, zenoh-pico's own value; under `none`, zenoh's, it names
+/// none. A peer or a client meeting a router names none under either value, as a router refuses a
+/// token with an interest id from a node south of it, and a subscriber declared after the push
+/// names none anywhere. The CONTROL is the Final, which ends the push to the peer alone. Turned
+/// red by a replay whose declarations are sent as they are made (`Replay::cause` answering
+/// `Spontaneous` while the link owes the Final), or an envelope rule that marks another face or
+/// value (`wz_session_core::extbound::declaration_interest`).
+#[cfg(wz_initial_final)]
+#[test]
+fn the_push_to_a_peer_names_the_initial_interest_only_under_zero() {
+    use wz_session_core::extbound::INITIAL_INTEREST_ID;
+    use wz_session_core::policy::InitialPushInterestId;
+    for (what, role, remote) in [
+        ("a peer meeting a peer", WhatAmI::Peer, WhatAmI::Peer),
+        ("a peer meeting a router", WhatAmI::Peer, WhatAmI::Router),
+        (
+            "a client meeting a router",
+            WhatAmI::Client,
+            WhatAmI::Router,
+        ),
+    ] {
+        for value in [InitialPushInterestId::None, InitialPushInterestId::Zero] {
+            let (router, engine) = replayed_under(role, remote, value, &["m/1", "m/2"]);
+            let peer_hat = role == WhatAmI::Peer && remote == WhatAmI::Peer;
+            if peer_hat {
+                until(&engine, "the Final", || initial_finals(&router).len() == 1);
+            }
+            step_for(&engine, Duration::from_millis(100));
+            let marked =
+                (peer_hat && value == InitialPushInterestId::Zero).then_some(INITIAL_INTEREST_ID);
+            assert_eq!(
+                subscriber_envelopes(&router),
+                vec![marked; 2],
+                "{what} under {value:?}: the push"
+            );
+            assert_eq!(
+                initial_finals(&router).len(),
+                usize::from(peer_hat),
+                "CONTROL: {what} under {value:?}: the Final ends the push to a peer alone"
+            );
+            subscribe(&engine, "m/3");
+            until(&engine, "the later subscriber", || {
+                told_subscribers(&router).len() == 3
+            });
+            assert_eq!(
+                subscriber_envelopes(&router).get(2).copied(),
+                Some(None),
+                "{what} under {value:?}: a subscriber declared after the push names no interest"
+            );
+            SessionDrive::close(&*engine);
+        }
+    }
+}
