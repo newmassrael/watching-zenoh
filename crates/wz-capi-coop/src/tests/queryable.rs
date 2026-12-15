@@ -2907,7 +2907,7 @@ fn a_release_of_a_query_not_kept_takes_no_hold_of_its_callbacks() {
 /// not, no queryable handed anything. Turned red by a publication's Request dropped unread (no
 /// sample, no Final, the sender left waiting), by one handed to the subscribers with no Final after
 /// it, and by one handed to the queryables as a query.
-#[cfg(feature = "push")]
+#[cfg(all(feature = "push", feature = "request-put-del"))]
 #[test]
 fn a_requests_put_and_del_reach_the_subscriber_and_are_answered_with_a_final() {
     use wz_capi_port::SubscriberSink;

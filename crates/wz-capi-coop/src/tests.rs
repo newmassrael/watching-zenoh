@@ -404,7 +404,7 @@ enum Command {
     Query(wz_session_core::wire_id::RequestId, &'static str),
     /// Send a Request of id `.0` on the key `.1` whose body is a Put of `.2`, or a Del where
     /// there is none: a publication whose sender asks to be answered with a Final.
-    #[cfg(all(feature = "push", feature = "queryable"))]
+    #[cfg(all(feature = "push", feature = "request-put-del"))]
     RequestPublication(
         wz_session_core::wire_id::RequestId,
         &'static str,
@@ -694,11 +694,12 @@ struct Seen {
     /// The reliability of the frame each of `samples` came in, in their order.
     reliabilities: Vec<Reliability>,
     /// The answers to the router's queries, in the order they arrived: `reply` for a Response,
-    /// `final` for a ResponseFinal.
-    #[cfg(feature = "queryable")]
+    /// `final` for a ResponseFinal. A build that reads a publication's Request keeps the Finals
+    /// even where it answers no query, so that a test reads that none came.
+    #[cfg(any(feature = "queryable", feature = "request-put-del"))]
     answers: Vec<&'static str>,
     /// The request id each of `answers` names, in their order.
-    #[cfg(feature = "queryable")]
+    #[cfg(any(feature = "queryable", feature = "request-put-del"))]
     answer_ids: Vec<u32>,
     /// Each Response to the router's queries, in the order they arrived: the payload of an Err,
     /// `None` for a reply.
@@ -1100,7 +1101,7 @@ fn push_on_receivers_id(id: wz_session_core::wire_id::ExprId, value: &[u8]) -> N
 
 /// The Request of id `rid` on `key` whose body is a Put of `value`, or a Del where there is
 /// none, written as the Push of that body is, under the Request's kind.
-#[cfg(all(feature = "push", feature = "queryable"))]
+#[cfg(all(feature = "push", feature = "request-put-del"))]
 fn request_publication(
     rid: wz_session_core::wire_id::RequestId,
     key: &str,
@@ -1475,10 +1476,11 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             seen.reply_keys.push((id, rest.map(str::to_owned), sender));
                         }
                     }
-                    #[cfg(feature = "queryable")]
+                    #[cfg(any(feature = "queryable", feature = "request-put-del"))]
                     if let Some(response_final) = record.response_final() {
                         seen.answers.push("final");
                         seen.answer_ids.push(response_final.request_id);
+                        #[cfg(feature = "queryable")]
                         seen.final_headers.push(response_final.header);
                     }
                     #[cfg(feature = "query")]
@@ -1941,7 +1943,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             Command::Query(rid, key) => {
                 let _ = self.actions.send_request_query(rid, 0, Some(key));
             }
-            #[cfg(all(feature = "push", feature = "queryable"))]
+            #[cfg(all(feature = "push", feature = "request-put-del"))]
             Command::RequestPublication(rid, key, value) => {
                 let _ = self.actions.send_network_message(
                     request_publication(rid, key, value),

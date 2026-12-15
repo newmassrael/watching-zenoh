@@ -414,6 +414,15 @@ lookup-walk = [
     "wz-session-core/codec-scout",
     "wz-session-core/codec-hello",
 ]
+# A Request whose body is a Put or a Del: a publication its sender asks to be answered, which
+# zenoh-pico's decoder reads and hands to the subscribers before it answers the request id with a
+# Final (`vendor/zenoh-pico/src/session/rx.c` @ `case _Z_REQUEST_PUT: {`), and zenoh's refuses
+# (`RequestBody` has the Query alone). The zenoh-pico ABI turns it on; a build without it refuses
+# such a body as it reads it, as zenoh does. Neither end of a query brings it: it is the preset's
+# reading of the wire, not a part of the query plane. The Final is sent where the build answers
+# queries (`queryable`); a build without them hands the body to its subscribers and leaves the
+# request id unanswered.
+request-put-del = ["wz-session-core/codec-request", "wz-session-core/request-put-del"]
 # The answering end of a query: a queryable, its replies (with their source info, encoding and
 # attachment, and the error reply) and a query a C program keeps past its callback. What
 # `wz-capi-core`'s `queryable` names on its runtime, named on session-core. A group's stage writes
@@ -432,7 +441,6 @@ queryable = [
     "wz-session-core/query-selector-parameters",
     "wz-session-core/query-value",
     "wz-session-core/codec-request",
-    "wz-session-core/request-put-del",
     "wz-session-core/codec-response",
     "wz-session-core/codec-response-final",
     "wz-session-mcu/codec-response",
@@ -1358,7 +1366,6 @@ query = [
     "wz-session-core/query-source-info",
     "wz-session-core/query-value",
     "wz-session-core/codec-request",
-    "wz-session-core/request-put-del",
     "wz-session-core/codec-response",
     "wz-session-core/codec-response-final",
 ]

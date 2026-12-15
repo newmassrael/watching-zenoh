@@ -153,6 +153,8 @@ os-zephyr = [
     "dep:wz-runtime-zephyr",
     # zenoh-pico's put, delete and publisher write the Push.
     "wz-capi-coop/push",
+    # zenoh-pico's decoder reads a Request whose body is a Put or a Del.
+    "wz-capi-coop/request-put-del",
     "wz-capi-coop/c-library-form",
     "wz-session-core/no_std",
 ]
@@ -188,6 +190,8 @@ os-host = [
     "dep:wz-runtime-posix",
     # zenoh-pico's put, delete and publisher write the Push.
     "wz-capi-coop/push",
+    # zenoh-pico's decoder reads a Request whose body is a Put or a Del.
+    "wz-capi-coop/request-put-del",
     "wz-capi-coop/host-sys",
     "wz-capi-coop/host-pages",
     "wz-capi-coop/c-library-form",

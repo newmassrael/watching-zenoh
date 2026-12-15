@@ -1539,7 +1539,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 );
                 // A publication's subscribers are handed it before its Final is owed, as
                 // zenoh-pico's receive triggers them before it answers the request id.
-                #[cfg(feature = "push")]
+                #[cfg(all(feature = "push", feature = "request-put-del"))]
                 let Some(held) = self.publish_request(held, record) else {
                     return AfterRecord::NOTHING;
                 };
@@ -1844,7 +1844,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// let go of while they run as a Push's are, and the session taken again for the Final the
     /// queryables' side owes it (`Self::request`). Any other Request is given back under `held`
     /// unread. `None` once the session closed.
-    #[cfg(all(feature = "push", feature = "queryable"))]
+    #[cfg(all(feature = "push", feature = "queryable", feature = "request-put-del"))]
     // Out of line, as each kind's own arm: the Push it lends stays in this frame.
     #[inline(never)]
     fn publish_request(
