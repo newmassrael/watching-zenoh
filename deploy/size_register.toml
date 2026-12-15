@@ -664,15 +664,15 @@ cases = ["pico-api-coop-nostd"]
 owner = "sz-codec-1210"
 estimate = [700, 1500]
 
-# codec-C6 and codec-C9 wait for SCE's SR11 in the pin: sz-codec-c6-1210 (aa32c6cfe0) holds both.
+# codec-C6 and codec-C9 wait for SCE's SR17 and SR18 in the pin: sz-codec-1215 holds both.
 [[step]]
 id = "codec-C6"
 title = "the readers and consumers read the entries the view keeps"
 design = "docs/size/steps/codec-parity.md"
 section = "11.5"
 status = "branch"
-branch = "sz-codec-c6-1210"
-change = "Iff2a9bb50e7a31c31c6f4aae3719efc7bf60334e"
+branch = "sz-codec-1215"
+change = "I1c31dcd533350eaf3e9e247ac5fd5e3237ffbc35"
 families = ["codec", "inbound"]
 # pico-peer-coop since it reads Requests: its codec cell, 33,174 B at f4a5cf0e13 and 37,248 B at
 # 59a1f16e3d, gained read_request 1,376, QueryExtEntryView::read 1,325 and ::keep_in 459, the
@@ -702,8 +702,8 @@ title = "the admission rule as document data, judged by the scan"
 design = "docs/size/steps/codec-parity.md"
 section = "11.4"
 status = "branch"
-branch = "sz-codec-c6-1210"
-change = "Ibe57d87c8e8899b2946debc5b6e690efb7a488c7"
+branch = "sz-codec-1215"
+change = "I533f8583cf816fe2d04323e226f8a668bf63d68c"
 families = ["codec"]
 cases = ["pico-api-coop-nostd"]
 owner = "sz-codec-1210"

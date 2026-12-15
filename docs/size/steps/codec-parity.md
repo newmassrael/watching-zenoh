@@ -595,7 +595,7 @@ What C9a must carry besides the documents, read from the runtime at the pin:
   default, where ADR 0201 suggests on: several crates take `wz-codecs` with its defaults
   (`wz-session-core-test-support` among them), and feature unification would turn the marker on
   in a participant built without shared memory.
-- **The documents and the bodies are written** (branch `sz-codec-c6-1210`): every chain the
+- **The documents and the bodies are written** (branch `sz-codec-1215`): every chain the
   naming table's rows stand for states its known identities, their mandatory marks and the body
   codecs of the identities a hand reader judges (`timestamp_ext`, `source_info_ext` over
   `source_info` and `entity_global_id`, `responder_ext`, `wire_expr_ext`);
@@ -649,11 +649,12 @@ wire-expression entry by a walk of the chain they were handed
 (`declare_ext_keyexpr::keyexpr_ext_walked`), the walk the scan already made. The record a reader
 fills and the record the view holds are one record twice.
 
-**Where it stands.** SR11 is in the pin (`be19906af40f`), and the documents' half of C9a and of C6
-stands on it (branch `sz-codec-c6pin-1211`). It is measured there and does not land before SR17:
-SCE prints a chain's admission in Rust alone and refuses by name, on every other backend, each codec
-whose chain states one and each codec that imports it. So the C11 emission Layer Bc weighs, and the
-five other backends Layer B emits, would lose the network, transport and scouting messages.
+**Where it stands.** SR11 is in the pin, and C9a, C9b and C6a to C6c stand on it on the branch
+`sz-codec-1215`, on main's receive as it reads at that branch's base. It does not land before
+SR17 and SR18 reach the pin: SCE prints a chain's admission in Rust alone and refuses by name, on
+every other backend, each codec whose chain states one and each codec that imports it, so the C11
+emission Layer Bc weighs, and the five other backends Layer B emits, would lose the network,
+transport and scouting messages.
 
 **What the documents keep** (same branch, on C9a's): the Push's QoS and timestamp
 stack (`qos`, `ts_stack`); the Put's and the Del's source info and attachment (`source_info`,
@@ -695,7 +696,7 @@ matrix (`read_declare`, 483 Ir an op) stays at or under today's.
 walk to be the hooked one, and C6a reads the regenerated Put view before it removes
 `keep_body_entry`.
 
-**What the branch did** (`sz-codec-c6a-1211`, on `55668ec54d`; measured on the merged tip, not
+**What the branch did** (`sz-codec-1215`; measured on the merged tip, not
 before). Each step is a commit of its own:
 
 - C6a: the Push, the Response and the Request's own chain are read off the view's fields.
