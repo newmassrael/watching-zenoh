@@ -99,7 +99,8 @@ use wz_session_core::wire_id::EntityId;
 #[cfg(any(
     feature = "interest-answer",
     feature = "group",
-    all(not(wz_told_at_once), not(wz_send_lock))
+    all(feature = "push", not(wz_told_at_once)),
+    all(wz_send_lock, wz_send_legs, not(wz_in_place))
 ))]
 use wz_session_core::wire_id::ExprId;
 use wz_session_core::WhatAmI;
@@ -794,9 +795,12 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// the message: zenoh-pico pushes a new peer every declaration before anything names one
     /// (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
     /// `(void)_z_interest_push_declarations_to_peer(_z_transport_common_get_session(&ztu->_common), (void *)new_peer);`).
-    /// The one rule every form's put reads before it names a declaration on a link but the send
-    /// lock's, which holds back a leg to a face owed any change (`Session::legs_after_take`).
-    #[cfg(all(not(wz_told_at_once), not(wz_send_lock)))]
+    /// The one rule every form's leg reads before it names a declaration on a link
+    /// (`Session::declare_first_on`).
+    #[cfg(any(
+        all(feature = "push", not(wz_told_at_once)),
+        all(wz_send_lock, wz_send_legs, not(wz_in_place))
+    ))]
     fn names_on(&self, at: usize, id: ExprId) -> bool;
 
     /// The faces [`Self::owes_changes`] holds for, found among the faces the tables mark as owed
@@ -1348,7 +1352,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             && (!replay.finished() || super::tables(&self.app).owes_face(at) || replay.owes_end())
     }
 
-    #[cfg(all(not(wz_told_at_once), not(wz_send_lock)))]
+    #[cfg(any(
+        all(feature = "push", not(wz_told_at_once)),
+        all(wz_send_lock, wz_send_legs, not(wz_in_place))
+    ))]
     fn names_on(&self, at: usize, id: ExprId) -> bool {
         if id == 0 || !self.owes_changes(at) {
             return true;

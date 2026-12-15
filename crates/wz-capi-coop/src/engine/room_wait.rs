@@ -260,8 +260,9 @@ impl SendWait {
     /// What the message's send answers its caller once its passes are done, `outcome` being what
     /// they came to: a drop on a face behind another sender that the queue profile tells
     /// (`FanoutError::HeldConduit`), a group whose link was lost (`FanoutError::LinkLost`), a
-    /// face whose wait for room was spent (`FanoutError::Expired`) or whose link refused the send
-    /// (`FanoutError::ExceedsCapacity`, `leg_outcome`), is answered as sent where another face's
+    /// face whose wait for room was spent (`FanoutError::Expired`), whose link refused the send
+    /// (`FanoutError::ExceedsCapacity`, `leg_outcome`) or had no room for a sender that waits for
+    /// none (`FanoutError::NoRoom`), is answered as sent where another face's
     /// link took the message, and told only where none did, as zenoh-pico's put fails only where
     /// it wrote the message to no peer: it writes each peer of its transport and answers by none
     /// of their writes (`vendor/zenoh-pico/src/transport/common/tx.c` @
@@ -277,7 +278,8 @@ impl SendWait {
             && (outcome == Err(FanoutError::HeldConduit)
                 || outcome == Err(FanoutError::LinkLost)
                 || outcome == Err(FanoutError::Expired)
-                || outcome == Err(FanoutError::ExceedsCapacity))
+                || outcome == Err(FanoutError::ExceedsCapacity)
+                || outcome == Err(FanoutError::NoRoom))
         {
             return Ok(0);
         }
@@ -1233,12 +1235,12 @@ mod tests {
         drop.after_pass(0, &droppable);
         assert_eq!(drop.left_us(), 300, "no chain went past the furthest");
     }
-    /// A drop told on a face (`FanoutError::HeldConduit`), a face's spent wait and a link's
-    /// refusal are told while no face's link took the message, one with no room or one that took
-    /// nothing among them, and answered as sent once a face's link took it; a refusal of the
-    /// sender's own (`FanoutError::NoRoom`) is not moved. Turned red by an answer that tells
-    /// every drop or expiry, or by one that reads a face with no room as one that took the
-    /// message.
+    /// A drop told on a face (`FanoutError::HeldConduit`), a face's spent wait, a link's refusal
+    /// and a link with no room (`FanoutError::NoRoom`) are told while no face's link took the
+    /// message, one with no room or one that took nothing among them, and answered as sent once a
+    /// face's link took it, as zenoh-pico reads none of its peers' writes. Turned red by an answer
+    /// that tells every drop, expiry or want of room, or by one that reads a face with no room as
+    /// one that took the message.
     #[cfg(all(feature = "push", not(wz_dial_alone)))]
     #[test]
     fn a_drop_told_on_a_face_is_answered_sent_once_another_face_took_the_message() {
