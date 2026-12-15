@@ -83,8 +83,9 @@ mod on_the_wire {
     const BURST: usize = 2;
     const GAP_US: u64 = 5_000;
 
-    /// A payload of some datagrams, which leaves as a chain of fragments.
-    static CHAIN: [u8; 6_000] = [b'f'; 6_000];
+    /// A payload of some batches, which leaves as a chain of more fragments than a burst, short
+    /// enough for the stand-in to rejoin (its chains are held to zenoh-pico's bound).
+    static CHAIN: [u8; 3_500] = [b'f'; 3_500];
 
     /// The sending times of the fragments a session under `pacing` sent the stand-in for one put of
     /// [`CHAIN`], once the stand-in rejoined it.
