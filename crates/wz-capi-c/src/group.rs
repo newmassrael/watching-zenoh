@@ -585,7 +585,7 @@ macro_rules! closure_doors {
             /// `this_` null or a valid owned closure.
             unsafe fn holds(this_: *const Self) -> bool {
                 // SAFETY: the caller's contract.
-                !this_.is_null() && unsafe { (*this_).call }.is_some()
+                unsafe { crate::abi::check_owned(this_) }
             }
 
             /// The C call door's body.

@@ -1003,7 +1003,7 @@ macro_rules! closure_ops {
             closure as *mut $Loaned
         }
 
-        #[doc = concat!("`true` iff the closure carries a callback (zenoh-c `", stringify!($check), "`).")]
+        #[doc = concat!("`true` iff the closure holds a call, a drop or a context (zenoh-c `", stringify!($check), "`).")]
         ///
         /// # Safety
         /// `this_` must be null or a valid owned closure.
@@ -1011,7 +1011,7 @@ macro_rules! closure_ops {
         pub unsafe extern "C" fn $check(this_: *const $Owned) -> bool {
             guard_val(false, || {
                 // SAFETY: the caller's contract.
-                !this_.is_null() && unsafe { (*this_).call }.is_some()
+                unsafe { $crate::abi::check_owned(this_) }
             })
         }
 

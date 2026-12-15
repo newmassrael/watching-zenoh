@@ -338,7 +338,8 @@ mod tests {
     /// A closure made with a drop and a context and no call holds something: zenoh-c's check
     /// reads a closure as empty only when its call, its drop and its context are all unset, so a
     /// program that made one with no call drops it to run its drop. Turned red by a check that
-    /// reads the call alone (`crate::abi::closure_is_set` reading `call` only).
+    /// reads the call alone (the closure arm of `crate::abi::owned_type!`
+    /// reading `v.call.is_some()` only).
     #[test]
     fn a_closure_made_with_no_call_is_checked_as_set() {
         let mut found = Vec::new();

@@ -229,7 +229,7 @@ pub unsafe extern "C" fn zc_internal_closure_log_check(
 ) -> bool {
     guard_val(false, || {
         // SAFETY: the caller's contract.
-        !this_.is_null() && unsafe { (*this_).call }.is_some()
+        unsafe { crate::abi::check_owned(this_) }
     })
 }
 

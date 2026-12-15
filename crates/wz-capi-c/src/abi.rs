@@ -202,7 +202,10 @@ pub(crate) unsafe fn retire<M: Moved, R>(
 
 /// The [`Owned`] and [`Moved`] of a family the opaque macros below do not declare, whose
 /// gravestone is its `null_value()`: `$holds` reads whether the value `$v` holds anything,
-/// `handle` a family whose handle is the value, `closure` a closure, which holds its `drop`.
+/// `handle` a family whose handle is the value, `closure` a closure, which holds something when
+/// any of its three words is set, as zenoh-c reads one (`~/zenoh-c-ref/src/closures/sample_closure.rs`
+/// @ `self._call.is_none() && self._drop.is_none() && self._context.is_null()`): a closure made
+/// with a drop and no call is checked as one that holds, and its drop runs.
 macro_rules! owned_type {
     ($Owned:ty, $Moved:ty, |$v:ident| $holds:expr) => {
         impl $crate::abi::Owned for $Owned {
@@ -227,11 +230,23 @@ macro_rules! owned_type {
         $crate::abi::owned_type!($Owned, $Moved, |v| !v.handle.is_null());
     };
     (closure $Owned:ty, $Moved:ty) => {
-        $crate::abi::owned_type!($Owned, $Moved, |v| v.drop.is_some());
+        $crate::abi::owned_type!($Owned, $Moved, |v| {
+            v.call.is_some() || v.drop.is_some() || !v.context.is_null()
+        });
     };
 }
 
 pub(crate) use owned_type;
+
+/// The body of an owned type's C check door: whether the value at `this_` holds anything, by the
+/// one reading its drop reads too ([`Owned::holds`]).
+///
+/// # Safety
+/// `this_` null or a valid owned value.
+pub(crate) unsafe fn check_owned<T: Owned>(this_: *const T) -> bool {
+    // SAFETY: the caller's contract.
+    !this_.is_null() && unsafe { &*this_ }.holds()
+}
 
 /// The release of every closure's drop door: the closure's C `drop(context)`, where it has one.
 /// An unwind out of it is caught, as one across `extern "C"` is undefined.

@@ -1805,7 +1805,7 @@ macro_rules! closure_verbs {
         pub unsafe extern "C" fn $check(this_: *const $Owned) -> bool {
             guard_val(false, || {
                 // SAFETY: the caller's contract.
-                !this_.is_null() && unsafe { (*this_).call }.is_some()
+                unsafe { $crate::abi::check_owned(this_) }
             })
         }
 
