@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The reason citation gate went red on main when the ten condition debts landed: six of their reasons named files by short name (put.rs, engine.rs, owed.rs, replay.rs, ...) after the full path, and the gate read 26 of those as ambiguous (128 against a baseline of 102). The six reasons now give the full path at every citation; nothing else in them changed.
+'''
+changes = '''
+docs/.atomic store: set-inventory-status --reason on six debt- rows, short file names replaced by full paths.
+'''
+verification = '''
+reason_citation_gate --check: FAIL 128 ambiguous at 0fc5878262, ok 102 ambiguous after; scored per commit, all 26 came from e05deae9da. validate-workspace: T1 new +0, T3 warn 4.
+'''
+carry = '''
+None.
+'''
