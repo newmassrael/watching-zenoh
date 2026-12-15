@@ -408,8 +408,9 @@ impl core::ops::BitOr for InterestKinds {
 /// forms that leave it out go through [`build_interest_exact`]. AG stays
 /// clear (wz stages no aggregate reply — see [`InterestKinds`]).
 ///
-/// `keyexpr_suffix.is_some()` is the ONLY source of N and the `Local`
-/// wireexpr arm the only source of M, both derived here rather than passed:
+/// A suffix that holds text ([`crate::wire_key::carried_suffix`]) is the ONLY
+/// source of N and the `Local` wireexpr arm the only source of M, both derived
+/// here rather than passed:
 /// see [`InterestKinds`] for why the protocol forbids the combinations a
 /// caller-supplied form would allow.
 ///
@@ -448,6 +449,7 @@ fn build_interest_of_kinds(
     future: bool,
     keyexpr: Option<(crate::wire_id::ExprId, Option<&str>)>,
 ) -> Result<InterestOwned, CodecError> {
+    let keyexpr = keyexpr.map(|(id, suffix)| (id, crate::wire_key::carried_suffix(suffix)));
     let wireexpr = match keyexpr {
         Some((mapping_id, suffix)) => {
             let suffix_len = suffix.map(|s| s.len() as u64);

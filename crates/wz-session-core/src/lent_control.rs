@@ -317,6 +317,7 @@ pub(crate) fn local<'a>(
     mapping_id: crate::wire_id::ExprId,
     suffix: Option<&'a str>,
 ) -> Result<Wireexpr<'a>, CodecError> {
+    let suffix = crate::wire_key::carried_suffix(suffix);
     Ok(Wireexpr {
         body: WireexprVariant::WireexprLocal(WireexprLocal {
             id: mapping_id,
@@ -335,6 +336,7 @@ fn local_parts(
     mapping_id: crate::wire_id::ExprId,
     suffix: Option<&str>,
 ) -> Result<wz_codecs::wireexpr_local::WireexprLocalParts<'_>, CodecError> {
+    let suffix = crate::wire_key::carried_suffix(suffix);
     Ok(wz_codecs::wireexpr_local::WireexprLocalParts {
         id: mapping_id,
         suffix: suffix
@@ -351,6 +353,7 @@ fn nonlocal<'a>(
     mapping_id: crate::wire_id::ExprId,
     suffix: Option<&'a str>,
 ) -> Result<Wireexpr<'a>, CodecError> {
+    let suffix = crate::wire_key::carried_suffix(suffix);
     Ok(Wireexpr {
         body: WireexprVariant::WireexprNonlocal(WireexprNonlocal {
             id: mapping_id,
@@ -363,10 +366,10 @@ fn nonlocal<'a>(
     })
 }
 
-/// The `N` flag of a declaration header: a suffix follows the id.
+/// The `N` flag of a declaration header: a suffix that holds text follows the id.
 #[cfg(feature = "codec-declare")]
 const fn n_flag(suffix: Option<&str>) -> u8 {
-    if suffix.is_some() {
+    if crate::wire_key::carried_suffix(suffix).is_some() {
         wire_const::FLAG_D_N
     } else {
         0
@@ -898,6 +901,7 @@ pub fn interest<'a>(
     if !(current || future) {
         return Err(CodecError::PresentIfMismatch);
     }
+    let keyexpr_suffix = crate::wire_key::carried_suffix(keyexpr_suffix);
     Ok(InterestParts {
         header: interest_header(current, future),
         interest_id,
@@ -969,6 +973,7 @@ pub fn interest_exact<'a>(
     future: bool,
     keyexpr: Option<(crate::wire_id::ExprId, Option<&'a str>)>,
 ) -> Result<InterestParts<'a>, CodecError> {
+    let keyexpr = keyexpr.map(|(id, suffix)| (id, crate::wire_key::carried_suffix(suffix)));
     let body = InterestBodyParts {
         header: interest_body_header(kinds, keyexpr.map(|(_, suffix)| suffix.is_some()), false),
         keyexpr: keyexpr

@@ -55,6 +55,23 @@ impl<'a> KeyText<'a> {
     }
 }
 
+/// The suffix a wire expression carries after its id: `suffix` where it holds text, none where it
+/// is empty ([`KeyText`]). Every writer of a message that names a key by an id and a suffix reads
+/// the suffix through this, so its `N` flag and its text are written for a suffix that holds text
+/// alone, as zenoh's codec writes them
+/// (`commons/zenoh-protocol/src/core/wire_expr.rs` @ `!self.suffix.as_ref().is_empty()`) and
+/// zenoh-pico's (`vendor/zenoh-pico/include/zenoh-pico/protocol/core.h` @
+/// `return _z_string_check(&expr->_suffix); }`).
+pub const fn carried_suffix(suffix: Option<&str>) -> Option<&str> {
+    match suffix {
+        Some(text) => match KeyText::new(text) {
+            Some(text) => Some(text.as_str()),
+            None => None,
+        },
+        None => None,
+    }
+}
+
 impl<'a> WireKey<'a> {
     /// The literal key `text`, or `None` when it is empty.
     pub const fn literal(text: &'a str) -> Option<Self> {
@@ -169,6 +186,15 @@ mod tests {
         }
         let empty_suffix = WireKey::from_parts(7, Some("")).expect("an id");
         assert_eq!((empty_suffix.id(), empty_suffix.suffix()), (7, None));
+    }
+
+    /// A suffix is carried where it holds text and is none where it is empty. Turned red by a
+    /// rule that carries an empty suffix (`carried_suffix` returning `Some("")`).
+    #[test]
+    fn an_empty_suffix_is_carried_as_none() {
+        assert_eq!(carried_suffix(Some("")), None);
+        assert_eq!(carried_suffix(None), None);
+        assert_eq!(carried_suffix(Some("/c")), Some("/c"));
     }
 
     /// A held key is the key it was made from.

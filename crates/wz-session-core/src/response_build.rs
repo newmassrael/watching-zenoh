@@ -76,6 +76,7 @@ pub fn set_response_keyexpr_aliased(
     suffix: Option<&str>,
     sender_mapping: bool,
 ) -> Result<(), CodecError> {
+    let suffix = crate::wire_key::carried_suffix(suffix);
     response.keyexpr = crate::wireexpr_build::aliased_wireexpr(id, suffix, sender_mapping)?;
     if suffix.is_some() {
         response.header |= crate::wireexpr_build::NAMED_FLAG;

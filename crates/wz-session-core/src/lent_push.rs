@@ -196,6 +196,7 @@ pub fn put_with_qos<'a>(
     value: &'a [u8],
     qos: crate::sample::QosLevel,
 ) -> Result<Push<'a>, CodecError> {
+    let suffix = crate::wire_key::carried_suffix(suffix);
     // Mutated only when the QoS extension can ride (`pubsub-qos`).
     #[allow(unused_mut)]
     let mut push = Push {
@@ -553,6 +554,7 @@ fn lay_push(
 ) -> Result<(), CodecError> {
     // The key: the id in the sender's space (the `M` flag), and the suffix when one rides (the
     // `N` flag).
+    let suffix = crate::wire_key::carried_suffix(suffix);
     let local = WireexprLocalParts {
         id: mapping_id,
         suffix: suffix.map(suffix_field).transpose()?.into(),
