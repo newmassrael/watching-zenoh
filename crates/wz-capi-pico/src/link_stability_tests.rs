@@ -15,7 +15,11 @@
 //! each node's puts and receptions last grew and how many gets went unanswered.
 //!
 //! Run on Windows by default, where a stream's posted sends and receives meet the system's
-//! completion ports; elsewhere it is ignored and runs with `--ignored`.
+//! completion ports; elsewhere it is ignored and runs with `--ignored`, its streams held to a
+//! Windows host's depth. The load fills the streams both ways at once, so a build whose read waits
+//! for its link's room (no `reader-never-waits`) stops each node's read behind another's until the
+//! wait's bound (docs/design/reader-stops-for-room.md, section 7, clause 6): the test holds a build
+//! with that capability, and is ignored in one without it.
 
 use std::ffi::{c_void, CString};
 use std::fmt::{self, Write as _};
@@ -57,6 +61,11 @@ const WARM_UP: Duration = Duration::from_secs(10);
 
 /// How long a node may go without a payload from another before it is read as cut off.
 const STALL: Duration = Duration::from_secs(5);
+
+/// The bytes each end of the run's streams buffers, the depth a Windows host gives a stream, where a
+/// Linux kernel would grow it to megabytes and hold this load in flight with no stream ever full.
+#[cfg(unix)]
+const STREAM_BUFFER: i32 = 64 * 1024;
 
 // The other threads' stacks on a host whose symbols the test reads in place of a debugger.
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -640,6 +649,10 @@ fn stacks(why: &str) -> String {
     not(windows),
     ignore = "the load a Windows host lost a link under; run with --ignored"
 )]
+#[cfg_attr(
+    all(windows, not(feature = "reader-never-waits")),
+    ignore = "a build whose read waits for room stops under this mutual fill until the bound"
+)]
 fn a_listener_holds_its_clients_and_its_dialling_peer_under_load() {
     since_start();
     assert!(
@@ -780,6 +793,13 @@ fn a_listener_holds_its_clients_and_its_dialling_peer_under_load() {
         std::thread::sleep(LOOK);
     }
 
+    // Both ends of each node's connection to the listener, and the socket it listens on.
+    #[cfg(unix)]
+    assert!(
+        wz_host_test_support::socket_buffers::hold_sockets_of(port, STREAM_BUFFER)
+            >= 2 * (NODES - 1),
+        "the run states what each of its streams holds"
+    );
     counts.look();
     let run_began = Instant::now();
     let mut lost: Option<(String, Instant)> = None;
