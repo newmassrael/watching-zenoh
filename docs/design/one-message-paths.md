@@ -29,10 +29,10 @@ decided, and what it stands on moves an epoch the hit reads.
 | step | what | saves | put after |
 |---|---|---|---|
 | P1 | a payload no deleter releases holds no block: its own words say its bytes stand, so none is taken or given back, and its clone reads on where they lie | 350 | 1,950 |
-| P2 | a prepared put of the caller's window is laid into the frame its face's link holds open by the one body every put takes (`PlaceState::push_within`, `lay_or_write`): head, payload length, payload, in the bytes the frame has left; it asks its link's room as any send does, the step apart that joined it before is gone | not measured again | |
+| P2 | a prepared put of the caller's window is laid into the frame its face's link holds open by the one body every put takes (`PlaceState::join`, `PutHead::write_to`): head, payload length, payload, laid in the bytes the frame has left; it asks its link's room as any send does, the step apart that joined it before is gone | not measured again | |
 | P3 | the prepared put is asked for first, before the put's way, answer and passes are laid out; in the form of each face's own place | 150 | 910 |
 | P5 | outside a window: the frame's header and the head written into the slot in one walk (`push_whole` with the head), no encoder called through a pointer | 450 of an unbatched put's 2,780 | |
-| P6 | outside a window, on a link at rest, over links that lend their one ring record: the frame's header and the put are laid into what the link lends under one proof of its room, by the one body every put takes (`PlaceState::open_with`, `lay_frame`), and handed over in the call; the step apart is gone | not measured again | |
+| P6 | outside a window, on a link at rest, over links that lend their one ring record: the frame's header is written and the put laid behind it into what the link lends, by the one body every put takes (`PlaceState::push_within`, `PutHead::write_to`), and handed over in the call; the step apart is gone | not measured again | |
 
 P2 is safe because an open frame is the general path's own answer to every question it skips: the
 link was up, the limits settled, the room there. What can move since, the send gate, a congestion
@@ -140,7 +140,7 @@ carries them, and the profiles that measure time turn them on.
 
 The caches are host forms': the MCU images must not grow, which each step's reading of the three
 images (`size_verdict`) says. P1 is the common code's and is weighed there. P6 is no capability: it
-is the one body every put takes (`PlaceState::open_with`) in a build whose links each lend their
+is the one body every put takes (`PlaceState::push_within`) in a build whose links each lend their
 one ring record (`wz_rest_puts`). P2 is no switch and no capability: every build lays a put of
 the caller's window into the frame its link holds open by that same body. R1 and R2 are a capability of their own, off in the zenoh-pico preset and
 on in the host's performance profiles (`host-peer-all`): `push-runs` (`wz_push_runs`), so an

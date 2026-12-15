@@ -354,7 +354,7 @@ fn main() {
 
     // Whether a put on a conduit at rest is laid into the one ring record its link lends and handed
     // over in the call that sends it (`session_actions::PUSHES_AT_REST`): a frame the link's send
-    // place opens is laid whole in that record and leaves from it, over links that each lend a
+    // place opens is written whole in that record and leaves from it, over links that each lend a
     // record of their ring. Never a behaviour a build names: it is what the send place does there.
     println!("cargo:rustc-check-cfg=cfg(wz_rest_puts)");
     if ring_place && unicast_runtime_items && on("CARGO_FEATURE_CODEC_PUSH") {

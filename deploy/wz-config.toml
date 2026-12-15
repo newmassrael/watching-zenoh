@@ -3855,9 +3855,9 @@ help = "The session's read waits for no link's room: an answer it makes to a que
 id = "rest-puts"
 kconfig = "WZ_CAP_REST_PUTS"
 # Held where no link of a session runs the multilink extension (`transport_multilink`): no switch
-# of its own, as the one body every put of the session core takes (`PlaceState::open_with`) lays
-# the frame and the put into what a link lends under one proof of its room wherever a link lends
-# its one ring record. The session core's cfg `wz_rest_puts` (its
+# of its own, as the one body every put of the session core takes (`PlaceState::push_within`)
+# writes the frame's header and lays the put behind it into what a link lends wherever a link
+# lends its one ring record. The session core's cfg `wz_rest_puts` (its
 # build.rs) is also the library's fixed form: the links lend (`tx-lend-only`), allocate (`alloc`),
 # and keep no slot table (`session-slot`), no QoS lanes (`transport-qos`) and no pipeline
 # (`link-pipeline`), and the library writes the Push (`codec-push`). zenoh-pico sends each put

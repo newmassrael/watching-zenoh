@@ -16443,8 +16443,8 @@ mod ring_lend {
             .expect("a declaration's head")
     }
 
-    /// A Put of [`head`], written from it, and laid whole where the place hands it a room
-    /// (`lays`).
+    /// A Put of [`head`], laid whole into the room its sink's buffer has left where `lays`
+    /// (`PutHead::write_to`), written from the head where not.
     struct Put<'a> {
         value: &'a [u8],
         lays: bool,
@@ -16455,16 +16455,12 @@ mod ring_lend {
             &self,
             sink: &mut crate::tx_buf::TxSink<'_>,
         ) -> Result<(), sce_forge_runtime::codec::CodecError> {
-            head().write(sink, &crate::byte_run::RunRef::of(self.value))
-        }
-
-        fn lay(&self, room: &mut [u8], at: usize) -> Option<usize> {
-            if !self.lays {
-                return None;
+            let value = crate::byte_run::RunRef::of(self.value);
+            if self.lays {
+                head().write_to(sink, &value)
+            } else {
+                head().write(sink, &value)
             }
-            head()
-                .lay(room, at, &crate::byte_run::RunRef::of(self.value))
-                .ok()
         }
     }
 

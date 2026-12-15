@@ -25,16 +25,6 @@ pub trait WireWrite {
     /// Write the message into `sink`, or refuse it with the codec's error. Called through the
     /// trait object's `write_body`.
     fn write_wire(&self, sink: &mut TxSink<'_>) -> Result<(), CodecError>;
-
-    /// Lay the message whole into `room` from `at`, the bytes [`Self::write_wire`] writes, each
-    /// stored where it lies under one proof of the room: where it ends in `room`. `None` for a
-    /// message with no such form, and for one the room does not hold; the sender then writes it
-    /// with [`Self::write_wire`], which says why a message it refuses is refused. What was laid
-    /// of `room` past `at` is then no message. Called through the trait object's `lay_body`.
-    fn lay(&self, room: &mut [u8], at: usize) -> Option<usize> {
-        let _ = (room, at);
-        None
-    }
 }
 
 impl<F> WireWrite for F
@@ -53,14 +43,6 @@ impl dyn WireWrite + '_ {
     #[inline(always)]
     pub fn write_body(&self, sink: &mut TxSink<'_>) -> Result<(), CodecError> {
         self.write_wire(sink)
-    }
-
-    /// Lay the message into `room` from `at` ([`WireWrite::lay`]): where it ends, or `None`.
-    /// Every call of a handed writer's lay is this one line, as every write is `write_body`'s
-    /// (`deploy/stack_call_contracts.json`, `tx-layer`).
-    #[inline(always)]
-    pub fn lay_body(&self, room: &mut [u8], at: usize) -> Option<usize> {
-        self.lay(room, at)
     }
 }
 
