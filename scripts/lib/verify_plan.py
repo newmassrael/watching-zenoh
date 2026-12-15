@@ -229,10 +229,6 @@ UNITS: tuple[Unit, ...] = (
     Unit("seat", "wz-capi-coop", "args", (), lanes=MIRI, filters=("seat::",)),
     Unit("seat-one-thread", "wz-capi-coop", "args", ("--no-default-features", "--features", "std"),
          lanes=MIRI, filters=("seat::",)),
-    # The heads of the answers a thread's callbacks nest, each answer in the frame of its call:
-    # the head read back through an address the frame exposed.
-    Unit("answer-heads", "wz-capi-coop", "args", ("--features", "queryable"), lanes=MIRI,
-         filters=("engine::query::answering::",)),
     # A watch of a time base dropped while another thread wakes its waker, and one dropped from
     # inside its own wake: the order the time base's wake section forces, read by the interpreter.
     Unit("time-base-watch", "wz-node-time", "args", ("--features", "time-base"), lanes=MIRI,

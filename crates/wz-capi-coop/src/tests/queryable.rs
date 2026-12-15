@@ -2425,9 +2425,8 @@ fn keeping_answering_and_letting_go_of_a_query_allocate_nothing() {
 /// A reply by the query's row made inside its callback and one made after the callback returned,
 /// the query kept, are the one call `reply_query`: both leave, and the release of the keep sends
 /// the Final after them. The CONTROL is the wait: with the query kept, no Final follows the two
-/// replies however long the session is stepped. Turned red by a `reply_row` that reads only the
-/// kept row (the reply inside the callback, before the keep is read, is then answered from the
-/// record or lost) or only the thread's record (the later reply is refused).
+/// replies however long the session is stepped. Turned red by a `reply_row` that reads a kept
+/// row's answer apart from a called one's (one of the two replies is then refused or lost).
 #[test]
 fn a_reply_in_the_callback_and_one_after_a_keep_are_one_call() {
     each_seed(|seed| {
@@ -2478,8 +2477,8 @@ fn a_reply_in_the_callback_and_one_after_a_keep_are_one_call() {
 /// for the answer: one made inside the callback and one made by the kept row both reach the router
 /// that asked, none dropped as stale. Once the keep is released the row is retired, and a reply by
 /// it is written nowhere. The CONTROL is the two replies of the live row, which leave. Turned red
-/// by an answer whose record does not carry the row's place (`answering::Answer::at`): its
-/// replies are dropped and counted as stale.
+/// by a reply whose record does not carry the row's place (`RowAnswer::at`): its replies are
+/// dropped and counted as stale.
 #[cfg(feature = "std")]
 #[test]
 fn a_reply_goes_by_its_rows_place_while_the_row_lives_and_not_after() {

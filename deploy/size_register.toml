@@ -427,6 +427,18 @@ estimate = [100, 250]
 after = ["F5-2"]
 
 [[step]]
+id = "F5-6a"
+title = "a query's answer kept in its row, every reply made by one path from any thread"
+design = "docs/design/f5-get-one-row.md"
+section = "4"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get"
+estimate = [600, 1000]
+after = ["F5-3"]
+
+[[step]]
 id = "F5-4"
 title = "a held reply kept as its Response, read by the one reader"
 design = "docs/design/f5-get-one-row.md"

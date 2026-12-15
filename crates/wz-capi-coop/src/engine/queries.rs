@@ -233,10 +233,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Hand `query`, which `from` says where it came from, to the queryable `call` was begun for
     /// ([`Self::ask_queryable`]). The call holds nothing of the query: its dispatch holds the
     /// query's Final until every call of it returned (`QueryFace::owe_query_final`), so a call's end
-    /// sends none and reads no row. What a reply of the callback may leave is the hold on the link's
-    /// replies, which another thread's turn kept the walk from raising ([`Self::hand_query`]): it is
-    /// let go of here, so no later call nor another query's reply waits behind it. The caller ends
-    /// the call.
+    /// sends none. What a reply of the call may leave, from this thread or another, is the hold on
+    /// the link's replies, which another thread's turn kept the walk from raising
+    /// ([`Self::hand_query`]), marked in the query's row (`FinalHolds::raise`): it is let go of
+    /// here, so no later call nor another query's reply waits behind it. The caller ends the call.
     // Out of line: what the callback's replies are built from lies in this frame through the call,
     // and the hand-out every sample, token and query shares (`Self::call_pinned`) keeps no room
     // for it under a subscriber's callback.
@@ -253,9 +253,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             link_peer: from.link_peer,
             ..record
         };
-        if self.ask_queryable(call, &record, from.generation, Some(from.at)) {
-            let turn = super::query::Release::Turn;
-            self.answer(from.generation, query.rid(), turn, true);
+        self.ask_queryable(call, &record, from.generation);
+        let rid = query.rid();
+        if self
+            .plane
+            .with_holds(|holds| holds.take_raised(from.generation, rid))
+        {
+            self.answer(from.generation, rid, super::query::Release::Turn, true);
         }
     }
 
@@ -280,11 +284,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) {
         let from = QueryFrom {
             generation: records.generation(),
-            at: records.face().at(),
             #[cfg(feature = "link-peer")]
             link_peer: link_peer_of(&held.0.faces, records.face()),
         };
-        let (rid, qos) = (query.rid(), query.qos());
+        let (rid, qos, generation) = (query.rid(), query.qos(), from.generation);
+        // What each reply to the query is built from, read before the walk takes the query and kept
+        // in its row once it reaches a queryable (`Self::answering`).
+        let accept = self.accepts(query.record().parameters);
         let mut walk = Walk::Query(query, from);
         let mut calls = PinnedSubscribers::<CoopRows<Abi>>::new();
         let whole = self.pin_walk(&mut held, &mut walk, &mut calls);
@@ -298,6 +304,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         drop(held);
         #[cfg(not(wz_one_lock))]
         let replies = records.hold_answers();
+        if !whole || !calls.is_empty() {
+            self.answering(generation, rid, accept, qos);
+        }
         self.call_pinned(&mut calls, whole, walk, false);
         // A session closed by a callback sends nothing more.
         let live = self.live();
