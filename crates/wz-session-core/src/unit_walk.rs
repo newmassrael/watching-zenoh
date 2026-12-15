@@ -84,7 +84,7 @@ pub(crate) fn read_head(rules: crate::ext_admit::ChainRules, unit: &[u8]) -> Hea
 #[inline(always)]
 pub(crate) fn read_link_head(rules: crate::ext_admit::ChainRules, unit: &[u8]) -> Head {
     #[cfg(wz_group_walk)]
-    if let Some((head, payload_at)) = crate::inbound::bare_frame_head(rules, unit) {
+    if let Some((head, payload_at)) = crate::inbound::bare_frame_head(unit) {
         return Head::Frame(head, payload_at);
     }
     read_head(rules, unit)

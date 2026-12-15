@@ -1678,10 +1678,7 @@ pub(crate) fn frame_head_in_place(
     wz_group_walk
 ))]
 #[inline(always)]
-pub(crate) fn bare_frame_head(
-    rules: crate::ext_admit::ChainRules,
-    unit: &[u8],
-) -> Option<(FrameHead<InPlaceExtChain>, usize)> {
+pub(crate) fn bare_frame_head(unit: &[u8]) -> Option<(FrameHead<InPlaceExtChain>, usize)> {
     let mut cursor = SceCursor::new(unit);
     let header = cursor.peek_u8().ok()?;
     if header & (0x1F | wire_const::FLAG_T_Z) != wire_const::T_MID_FRAME {
@@ -1694,7 +1691,11 @@ pub(crate) fn bare_frame_head(
         sn,
         #[cfg(feature = "alloc")]
         has_ext: false,
-        chain: InPlaceExtChain::empty(rules, wire_const::T_MID_FRAME),
+        chain: InPlaceExtChain {
+            #[cfg(feature = "reassembly")]
+            markers: crate::extfragment::FragmentMarkers::NONE,
+            priority: crate::qos::Priority::DEFAULT,
+        },
     };
     Some((head, unit.len().saturating_sub(cursor.remaining())))
 }

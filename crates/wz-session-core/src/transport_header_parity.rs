@@ -112,7 +112,7 @@ fn assert_frame_read_alike(unit: &[u8]) {
     // A link's receive reads a head with no chain ahead of that reader, and leaves it any other.
     #[cfg(all(feature = "session-unicast", wz_group_walk))]
     {
-        let bare = crate::inbound::bare_frame_head(crate::ext_admit::ChainRules::BUILD, unit);
+        let bare = crate::inbound::bare_frame_head(unit);
         assert_eq!(bare.is_some(), view.extensions.is_none());
         if let Some((bare, bare_at)) = bare {
             assert_eq!(bare.sn, head.sn);
@@ -136,10 +136,7 @@ fn a_head_the_bare_read_leaves_is_read_by_the_other_reader() {
         &[0x25][..],
         &[0x25, 0xAC][..],
     ] {
-        assert!(
-            crate::inbound::bare_frame_head(rules, unit).is_none(),
-            "{unit:?}"
-        );
+        assert!(crate::inbound::bare_frame_head(unit).is_none(), "{unit:?}");
     }
     assert!(matches!(
         crate::unit_walk::read_link_head(rules, &[0x25, 0xAC]),
