@@ -1362,7 +1362,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return true;
         };
         let row = DeclaredRow::of(handle);
-        !tables.tells(row, link_sets::face_link(&*place.row)) || tables.told_to(row).has(at)
+        !tables.tells(row, link_sets::face_link(place.row)) || tables.told_to(row).has(at)
     }
 
     #[cfg(not(wz_told_at_once))]
