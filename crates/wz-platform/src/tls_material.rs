@@ -74,10 +74,44 @@ pub struct CapiTlsConfig {
     /// only by an engine that closes such a link; zenoh-pico states no such key.
     pub close_link_on_expiration: bool,
     /// The pre-shared key a link's two ends prove in place of certificates (RFC 4279), stated on
-    /// its endpoint alone and never beside a certificate, a key or mutual TLS: `Some` makes the
-    /// link of this key, and every other field is unread for it.
+    /// its endpoint alone and never beside a certificate, a key or mutual TLS: one stated makes
+    /// the link of this key, and every other field is unread for it. Of no bytes without
+    /// `tls-psk`, and named in every build, so a value written out field by field is written the
+    /// same way whichever crate of the build turned the feature on.
+    pub psk: PskMaterial,
+}
+
+/// The pre-shared key of a link's material, when one is stated ([`CapiTlsConfig::psk`]): with
+/// `tls-psk`, the key or none; without it, nothing, and of no bytes.
+#[derive(Default, Clone, PartialEq, Eq)]
+pub struct PskMaterial(#[cfg(feature = "tls-psk")] Option<TlsPsk>);
+
+impl PskMaterial {
+    /// The material of `psk`.
     #[cfg(feature = "tls-psk")]
-    pub psk: Option<TlsPsk>,
+    pub fn of(psk: TlsPsk) -> Self {
+        Self(Some(psk))
+    }
+
+    /// The key stated, if one is.
+    #[cfg(feature = "tls-psk")]
+    pub fn get(&self) -> Option<&TlsPsk> {
+        self.0.as_ref()
+    }
+}
+
+#[cfg(feature = "tls-psk")]
+impl core::fmt::Debug for PskMaterial {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+#[cfg(not(feature = "tls-psk"))]
+impl core::fmt::Debug for PskMaterial {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("None")
+    }
 }
 
 /// A pre-shared key and the identity it is named by, as a link's TLS material.
@@ -139,6 +173,7 @@ impl core::fmt::Debug for CapiTlsConfig {
             .field("require_client_auth", &self.require_client_auth)
             .field("refuse_empty_roots", &self.refuse_empty_roots)
             .field("close_link_on_expiration", &self.close_link_on_expiration);
+        // Shown where a key can be stated, so a build without one shows what it always did.
         #[cfg(feature = "tls-psk")]
         shown.field("psk", &self.psk);
         shown.finish()
@@ -263,7 +298,7 @@ mod tests {
     #[test]
     fn debug_shows_the_length_of_a_pre_shared_key_and_never_its_bytes() {
         let config = CapiTlsConfig {
-            psk: Some(TlsPsk {
+            psk: PskMaterial::of(TlsPsk {
                 key: b"SECRETSECRETSECR".to_vec(),
                 identity: b"wz-node".to_vec(),
             }),

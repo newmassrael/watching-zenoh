@@ -1386,6 +1386,8 @@ fn tls_of<E: EngineBuild>(
         // is one it leaves unread (`engine_key_state`), and its links are told nothing.
         close_link_on_expiration: E::CARRIES.link_expiry
             && node.tls_close_link_on_expiration.unwrap_or(false),
+        // A pre-shared key is an endpoint's own, which no key of the document states.
+        psk: Default::default(),
     };
     Ok((tls, unread))
 }

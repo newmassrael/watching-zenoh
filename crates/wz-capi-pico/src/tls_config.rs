@@ -499,6 +499,8 @@ fn resolve(
         refuse_empty_roots: false,
         // zenoh-pico states no key for it: its links close at no date.
         close_link_on_expiration: false,
+        // A key is read from an endpoint alone, never from these keys (`LocatorTls::psk`).
+        psk: Default::default(),
     })
 }
 
@@ -574,7 +576,7 @@ fn endpoint_material(
     #[cfg(feature = "link-tls-psk")]
     if let Some(psk) = own.psk()? {
         return Ok(wz_platform::tls_material::CapiTlsConfig {
-            psk: Some(psk),
+            psk: wz_platform::tls_material::PskMaterial::of(psk),
             ..Default::default()
         });
     }
@@ -1029,7 +1031,7 @@ mod tests {
             )
             .expect("a key and its identity");
             let own = material_of(&tls, TlsRole::Dial, "tls/127.0.0.1:7447").expect("its own");
-            let psk = own.tls.psk.as_ref().expect("a pre-shared key");
+            let psk = own.tls.psk.get().expect("a pre-shared key");
             assert_eq!(psk.key, (0u8..16).collect::<Vec<_>>());
             assert_eq!(psk.identity, b"wz-node");
             assert_eq!(own.tls.root_ca_pem, None, "nothing of the session's");
@@ -1038,7 +1040,7 @@ mod tests {
                 Some(b"SESSION".as_slice()),
                 "the session's own material is untouched"
             );
-            assert_eq!(tls.session.psk, None);
+            assert_eq!(tls.session.psk.get(), None);
         }
 
         /// A listen stating a key and its identity is made of it, as a dial is. Turned red by a
@@ -1051,7 +1053,7 @@ mod tests {
             )]))
             .expect("a key and its identity");
             let own = material_of(&tls, TlsRole::Listen, "tls/0.0.0.0:7447").expect("its own");
-            assert_eq!(own.tls.psk.as_ref().map(|psk| psk.key.len()), Some(16));
+            assert_eq!(own.tls.psk.get().map(|psk| psk.key.len()), Some(16));
         }
 
         /// A key at either bound of its length and an identity at its most bytes are read; mutual
@@ -1069,14 +1071,14 @@ mod tests {
                 format!("psk={KEY_16};psk_identity=n;verify_name_on_connect=1"),
             ] {
                 let tls = dial(&own, &[]).unwrap_or_else(|code| panic!("{own}: {code}"));
-                assert!(tls.endpoints[0].tls.psk.is_some(), "{own}");
+                assert!(tls.endpoints[0].tls.psk.get().is_some(), "{own}");
             }
             let tls = dial(
                 &format!("psk={KEY_16};psk_identity=n"),
                 &[(Z_CONFIG_TLS_ENABLE_MTLS_KEY, "1")],
             )
             .expect("the session's mutual TLS is not the endpoint's");
-            assert!(tls.endpoints[0].tls.psk.is_some());
+            assert!(tls.endpoints[0].tls.psk.get().is_some());
             assert!(!tls.endpoints[0].tls.require_client_auth);
         }
 

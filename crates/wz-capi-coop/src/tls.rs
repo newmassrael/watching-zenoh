@@ -309,7 +309,7 @@ type HeldDial<'a, D, H> = (&'a RoleDial<D, H>, Option<RootsOf<H>>);
 /// Whether `config` states any material the library has to be started for.
 fn has_material(config: &CapiTlsConfig) -> bool {
     #[cfg(feature = "link-tls-psk")]
-    if config.psk.is_some() {
+    if config.psk.get().is_some() {
         return true;
     }
     config.root_ca_pem.is_some()
@@ -442,7 +442,7 @@ where
         // A pre-shared key is the whole of the link's material: no chain is verified or
         // presented, so no roots are asked for.
         #[cfg(feature = "link-tls-psk")]
-        if let Some(psk) = &config.psk {
+        if let Some(psk) = config.psk.get() {
             let dial = TlsDial::new(inner, H::psk(&psk.key, &psk.identity)?);
             return Ok((Some(dial), None));
         }
@@ -483,7 +483,7 @@ where
     ) -> Result<Option<OwnListen<D, C, H>>, ChannelError<H>> {
         // A listener of a pre-shared key presents no chain and verifies none.
         #[cfg(feature = "link-tls-psk")]
-        if let Some(psk) = &config.psk {
+        if let Some(psk) = config.psk.get() {
             let dial =
                 TlsDial::new(inner, H::psk(&psk.key, &psk.identity)?).with_accept(ClockedAccept {
                     clock: clock.clone(),
