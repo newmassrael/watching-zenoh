@@ -140,7 +140,7 @@ fn kept_text<'a>(
     let view = read_endpoint(endpoint);
     // A `tls/` link's config is its TLS material, read with the session's into the session's
     // (`crate::tls_config`), so the engine is handed the locator alone, and with
-    // `link-settings` the two buffers of its socket the material's reading passed over.
+    // `link-settings` the keys of its link the material's reading passed over (`TLS_LINK_KEYS`).
     #[cfg(feature = "link-tls")]
     if view.scheme == Scheme::Tls {
         let read = crate::tls_config::LocatorTls::read(endpoint);
@@ -148,7 +148,7 @@ fn kept_text<'a>(
             return Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE);
         }
         #[cfg(feature = "link-settings")]
-        if read.buffers.iter().any(Option::is_some) {
+        if read.link_values.iter().any(Option::is_some) {
             use wz_session_core::endpoint::{AddressText, ConfigText, EndpointText};
             let text = EndpointText {
                 scheme: "",
@@ -156,8 +156,8 @@ fn kept_text<'a>(
                 metadata: "",
                 config: ConfigText::Pairs {
                     separator: "#",
-                    keys: &STREAM_BUFFER_KEYS,
-                    values: &read.buffers,
+                    keys: &TLS_LINK_KEYS,
+                    values: &read.link_values,
                 },
             };
             let mut sink = PieceSink::Kept {
@@ -236,12 +236,14 @@ pub(crate) fn link_keys(scheme: Scheme) -> Option<&'static [&'static str]> {
     scheme.pico_config_keys()
 }
 
-/// The two buffers of a stream socket an endpoint states (`so_sndbuf`, `so_rcvbuf`), which a
-/// `tls/` endpoint keeps for the engine with `link-settings`, read apart from its TLS material.
+/// The keys of a `tls/` link a `tls/` endpoint keeps for the engine with `link-settings`, read
+/// apart from its TLS material: the two buffers of its stream socket (`so_sndbuf`,
+/// `so_rcvbuf`), then the batch of the endpoint's links, as a `tcp/` link's (`TCP_KEYS`).
 #[cfg(all(feature = "link-settings", feature = "link-tls"))]
-pub(crate) const STREAM_BUFFER_KEYS: [&str; 2] = [
+pub(crate) const TLS_LINK_KEYS: [&str; 3] = [
     wz_session_core::locator_grammar::SO_SNDBUF_KEY,
     wz_session_core::locator_grammar::SO_RCVBUF_KEY,
+    wz_session_core::locator_grammar::BATCH_SIZE_KEY,
 ];
 
 /// A `tcp/` link's keys with `link-settings`: pico's timeout, then the socket's buffers, then
@@ -534,10 +536,10 @@ mod tests {
         }
     }
 
-    /// With `link-settings` a `tls/` endpoint is handed over as its locator and the buffers of
-    /// its socket, its TLS material left out, and as its locator alone when it states none.
-    /// Turned red by the buffers left out of the text the engine is handed, or by material kept
-    /// in it.
+    /// With `link-settings` a `tls/` endpoint is handed over as its locator, the buffers of its
+    /// socket and the batch of its links, its TLS material left out, and as its locator alone when
+    /// it states none. Turned red by the buffers or the batch left out of the text the engine is
+    /// handed (`TLS_LINK_KEYS`), or by material kept in it.
     #[cfg(all(feature = "link-settings", feature = "link-tls"))]
     #[test]
     fn a_tls_endpoint_keeps_its_socket_buffers_where_links_are_stated() {
@@ -553,6 +555,14 @@ mod tests {
             (
                 "tls/127.0.0.1:9000#enable_mtls=1",
                 "tls/127.0.0.1:9000",
+            ),
+            (
+                "tls/127.0.0.1:9000#batch_size=1024;enable_mtls=1",
+                "tls/127.0.0.1:9000#batch_size=1024",
+            ),
+            (
+                "tls/127.0.0.1:9000#batch_size=1024;so_rcvbuf=1",
+                "tls/127.0.0.1:9000#so_rcvbuf=1;batch_size=1024",
             ),
         ] {
             assert_eq!(dialled(written).as_deref(), Ok(expected), "{written}");
