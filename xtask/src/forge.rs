@@ -103,6 +103,10 @@ pub fn generate(set: &CodecSet) {
     // files had already been rewritten), and stopping at the first refusal hid the rest.
     let mut generated: Vec<(String, String)> = Vec::with_capacity(set.codecs.len());
     let mut refusals: Vec<String> = Vec::new();
+    // The bodies the set's codecs read or write alike, printed once in a module of the set beside
+    // the codec modules (SCE docs/adr/0225, D6): a codec compiled under its own feature names
+    // them there, so the module is one no codec's gate covers.
+    let mut shared: Vec<sce_build::forge::shared_bodies::SharedItem> = Vec::new();
 
     for stem in &set.codecs {
         let scxml_path = resource_dir.join(format!("{stem}.scxml"));
@@ -110,7 +114,7 @@ pub fn generate(set: &CodecSet) {
             .unwrap_or_else(|e| panic!("read {}: {e}", scxml_path.display()));
         assert_xsd_validates_in_process(&content, stem);
 
-        let output = match compile_forge_with_imports(
+        let mut output = match compile_forge_with_imports(
             &content,
             DocumentLabel::symmetric(stem),
             Language::Rust,
@@ -123,6 +127,7 @@ pub fn generate(set: &CodecSet) {
                 continue;
             }
         };
+        shared.append(&mut output.shared);
 
         let target_name = format!("{stem}.rs");
         let Some(code) = output
@@ -146,13 +151,7 @@ pub fn generate(set: &CodecSet) {
         // losslessly — so this strip consumes SCE's documented dual-marker
         // fallback, not a wz workaround. (Proper end-state: SCE emits only the
         // regular comment; then this strip becomes a no-op.)
-        let stripped = code
-            .lines()
-            .filter(|line| !line.starts_with("#![doc = \"SCE-MAP:"))
-            .collect::<Vec<_>>()
-            .join("\n");
-
-        generated.push((target_name, stripped));
+        generated.push((target_name, strip_sce_map(code)));
 
         // The document's vectors, when it states any. The sidecar is `include!`d
         // mid-module as the codec is, so it takes the same strip.
@@ -162,12 +161,7 @@ pub fn generate(set: &CodecSet) {
             .iter()
             .find(|(filename, _)| filename == &sidecar_name)
         {
-            let stripped = sidecar
-                .lines()
-                .filter(|line| !line.starts_with("#![doc = \"SCE-MAP:"))
-                .collect::<Vec<_>>()
-                .join("\n");
-            generated.push((sidecar_name, stripped));
+            generated.push((sidecar_name, strip_sce_map(sidecar)));
         }
     }
 
@@ -181,6 +175,31 @@ pub fn generate(set: &CodecSet) {
             set.codecs.len(),
             out_dir.display()
         );
+    }
+
+    match sce_build::compile_rust_shared_bodies(&shared, &options) {
+        // A set whose codecs share no body has no module to write; `wz-codecs` includes one, so
+        // that is a set this crate does not compile, and the refusal says so before a write.
+        Ok(module) => match <[_; 1]>::try_from(module.files) {
+            Ok([(file, text)]) => generated.push((file, strip_sce_map(&text))),
+            Err(files) => {
+                eprintln!(
+                    "xtask: the shared bodies of the set print {} files, one expected",
+                    files.len()
+                );
+                panic!(
+                    "sce-build printed no module of shared bodies; nothing was written to {}",
+                    out_dir.display()
+                );
+            }
+        },
+        Err(refusal) => {
+            eprintln!("xtask: the shared bodies of the set: {refusal}");
+            panic!(
+                "sce-build refused the shared bodies; nothing was written to {}",
+                out_dir.display()
+            );
+        }
     }
 
     match node_deployment(set, &options) {
@@ -219,6 +238,16 @@ pub fn generate(set: &CodecSet) {
         "xtask: regenerated {written} codec files into {}",
         out_dir.display()
     );
+}
+
+/// `code` without SCE's file-head `#![doc = "SCE-MAP: ..."]` attribute, which is illegal once the
+/// file is `include!`d mid-module; the same line follows as a `// SCE-MAP:` comment, so nothing
+/// is lost.
+fn strip_sce_map(code: &str) -> String {
+    code.lines()
+        .filter(|line| !line.starts_with("#![doc = \"SCE-MAP:"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Refuse to generate `label` in this process if SCE would parse it without

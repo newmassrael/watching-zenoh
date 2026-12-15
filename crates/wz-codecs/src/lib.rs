@@ -725,6 +725,19 @@ codec_group!(
     ]
 );
 
+// The bodies the codecs above read or write alike, printed once (SCE docs/adr/0225, D6). Every
+// codec names them as `super::shared_bodies`, so the module is under no codec's feature; a build
+// that leaves out the codecs calling an item leaves that item uncalled, which is not dead code to
+// remove but a body another form of the crate calls.
+#[allow(dead_code)]
+mod shared_bodies {
+    codec_alloc_prelude!();
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../out/wz-codecs/shared_bodies.rs"
+    ));
+}
+
 /// The `Node` profile: what a wz node stores of every codec above (SCE ADR
 /// 0077 section 7). A document's `sce:max-size` is the protocol's bound, what a
 /// frame may say; `Node` holds each field inline at the capacity
