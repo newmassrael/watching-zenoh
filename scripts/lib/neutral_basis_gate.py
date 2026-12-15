@@ -575,6 +575,12 @@ def selftest() -> int:
            read_owed(owed_text) == {"capability own-door": "unclassified",
                                     "limit ROWS": "target", "policy keep on": "unclassified"}
            and read_rows(owed_text)["limit ROWS"] == noted)
+    hook = (ROOT / ".githooks" / "pre-push").read_text(encoding="utf-8")
+    lanes = (ROOT / "scripts" / "run-ci.sh").read_text(encoding="utf-8")
+    expect("the push hook runs this gate on the landing, and Layer C0 runs both arms",
+           "scripts/lib/neutral_basis_gate.py --range" in hook
+           and "scripts/lib/neutral_basis_gate.py --selftest" in lanes
+           and "scripts/lib/neutral_basis_gate.py --check" in lanes)
     for name in failures:
         print(f"neutral_basis_gate selftest: FAIL {name}", file=sys.stderr)
     if failures:

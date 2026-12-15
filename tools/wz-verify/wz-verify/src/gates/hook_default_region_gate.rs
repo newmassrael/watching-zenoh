@@ -177,6 +177,16 @@ const REQUIRED: &[Required] = &[
         judges: true,
     },
     Required {
+        needles: &["scripts/lib/neutral_basis_gate.py --range"],
+        seconds: "2.7 for its --check over this repository (2026-12-16, a workstation); the \
+                  --range a landing runs reads the two commits from git and was not timed",
+        why: "wz holds general mechanisms and a value one deployment alone wants is made in a \
+              package; each declared value and each feature carries a basis or a row of an \
+              owed table that only shrinks, and Layer C0 reads the tree only after the \
+              landing; this refuses a landing to main that adds a value with no basis or a row",
+        judges: true,
+    },
+    Required {
         needles: &["scripts/lib/runci_plan.py --check --tree"],
         seconds: "not timed; six texts read from git and three workflows parsed, and no part \
                   lister runs",
