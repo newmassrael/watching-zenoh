@@ -60,16 +60,34 @@ What the rows say:
   of their layer changes the area of their bytes and not the image; it is section 3's question, not a
   step of this lane.
 
-## 3. Asked of the coordinator
+## 3. The engine's driver and transport code, counted in its layer's area
 
-- F7 and F8: whether the sessions row is to be judged with `wz_capi_coop`'s L0 and L2 code in it, or
-  the ledger's owner rule for the crate's driver modules (`engine::direct`, `engine::open`,
-  `engine::seat`, `engine::room_wait`) is to follow `deploy/fact_owners.json`.
-- F1 overlaps the unmerged branches `pico-declare-hold` (14 commits: "undeclare every kind by the
-  tables' one body", "make every declaration by one door", "keep what stands on an aggregate in the
-  tables", "answer every undeclaration in one place") and `pico-declare-send` (29, A6 of
-  `docs/design/api-one-body-per-job.md`), both 2026-12-13/14. Whether they were read and why they did
-  not land decides whether L3-1 takes them by cherry-pick or is written against main.
+The ledger's rules placed every module of `wz_capi_coop` in `sessions`, while
+`deploy/fact_owners.json` places the crate in L0 and names in it the facts of the read task, the
+wait set, the region and the stack. Facts F7 and F8 were read as session excess they are not. By the
+coordinator's decision of 2026-12-15 the ledger counts the engine's modules in the area of their layer,
+in a commit before L3-1, so that a step's reading is not mixed with a change of the rule:
+
+- driver (L0): the region (`arena`, `held_memory`, `image`), the stack and the host's links
+  (`look_up`, `tls`, `quic`, `host_group`, `host_serial`, `host_unixpipe`), the read task, its
+  seat and its waits (`engine::{seat, leader_seat, owners, runtime_variable, path_tasks,
+  push::repeats, room_wait, owed, parked, driven}`);
+- transport (L2): the read of each face's link session with its dials and its handshakes
+  (`engine::direct`, the facts link-lifecycle and link-session), the faces and what their links
+  said (`engine::{faces_added, standing, transport}`), the groups (`engine::group`) and the
+  keep-alives (`engine::{lease_task, lease_turn, keep_alive_judge}`), where zenoh-pico counts its
+  read and lease tasks, its peers and its multicast (`src/transport`).
+
+What stays in `sessions` is the engine's session work: `engine` itself (the declarations, the open's
+assembly of the tables, the close), `engine::{replay, told, registry, push, open, ...}`. A module is
+placed whole, so a body of session work in a moved module (`group::tell_group`, the group's tell of
+the declarations) counts in transport until its step moves it into L3, where it counts in sessions.
+The ledger's `transition` names each moved rule; its `rebased` record is written from one build of
+that commit.
+
+F1 overlaps the unmerged branches `pico-declare-hold` and `pico-declare-send` (2026-12-13/14), of
+which no measurement or refusal is recorded; L3-1 takes their commits by cherry-pick and completes
+them.
 
 ## 4. Steps and their acceptance
 
