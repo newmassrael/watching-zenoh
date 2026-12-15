@@ -167,14 +167,17 @@ fn is_listened_group(endpoint: &str) -> bool {
 /// UDP link placing its socket on the interface the iface key names
 /// (`vendor/zenoh-pico/src/link/unicast/udp.c` @ `return _z_udp_unicast_open(`). A session that
 /// joins a dialled group (`joins`, the policy `connect-multicast-joins`) joins a group's address
-/// that names its interface instead. A `reth/` endpoint, with `raweth-transport`, is the raweth
-/// group it names, as on the listen side.
+/// that names its interface instead, and a `reth/` endpoint, with `raweth-transport`, the raweth
+/// group it names. pico's open has no raweth arm either, so at the policy's own value a `reth/`
+/// connect locator is a scheme it has no link for (`_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN`,
+/// `crate::endpoint::checked_endpoint`); its raweth transport is opened by its listen alone
+/// (`vendor/zenoh-pico/src/transport/manager.c` @ `case Z_LINK_CAP_TRANSPORT_RAWETH:`).
 // Out of line, as the listen side's question is and for its reason.
 #[inline(never)]
 fn is_dialled_group(endpoint: &str, joins: bool) -> bool {
     #[cfg(all(feature = "raweth-transport", target_os = "linux"))]
     if endpoint.starts_with("reth/") {
-        return true;
+        return joins;
     }
     udp_link(
         endpoint,
@@ -239,6 +242,11 @@ mod group_endpoint_tests {
             assert!(!is_dialled_group("udp/224.0.0.224:7447", joins));
             assert!(!is_dialled_group("udp/224.0.0.224:7447?iface=lo", joins));
             assert!(!is_dialled_group("tcp/224.0.0.224:7447#iface=lo", joins));
+            assert_eq!(
+                is_dialled_group("reth/30:03:8c:c8:00:a2#iface=lo", joins),
+                joins && cfg!(all(feature = "raweth-transport", target_os = "linux")),
+                "a raw Ethernet group is joined by a dial only under the policy"
+            );
             assert_eq!(
                 is_dialled_group("udp/224.0.0.224:7447#iface=lo", joins),
                 joins

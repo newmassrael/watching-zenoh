@@ -169,6 +169,17 @@ fn a_failed_open_names_its_cause_as_the_real_library_does() {
         ("client", "connect", one("reth/02:00:00:00:00:01")),
         ("client", "connect", one("udp/224.0.0.225:7448#iface=lo")),
         ("client", "scout", one("tcp/127.0.0.1:7447")),
+        // A port of 0 names no link for pico's listen and its open alike.
+        ("peer", "listen", one("tcp/127.0.0.1:0")),
+        ("client", "connect", one("tcp/127.0.0.1:0")),
+        // A client walks every connect locator: one it refuses as it reads it, a scheme it has no
+        // link for, is failed for good, and one whose dial is refused is kept to retry, so the
+        // walk answers the code of the one it failed.
+        (
+            "client",
+            "connect",
+            vec![closed.clone(), "nope/127.0.0.1:7447".to_owned()],
+        ),
     ];
     let mut differ = Vec::new();
     for (mode, key, endpoints) in &cases {

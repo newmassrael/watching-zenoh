@@ -5,8 +5,10 @@
 //! as its one transport, and its puts reach the other members and theirs reach it. zenoh-pico's own
 //! open dials such a locator over its unicast link
 //! (`vendor/zenoh-pico/src/link/link.c` @ `if (_z_endpoint_udp_unicast_valid(&ep) == _Z_RES_OK) {`),
-//! which is the policy off; the members here that dial the group state it on. Driven through the
-//! exported `z_*` symbols, as a C program drives them.
+//! which is the policy off; the members here that dial the group state it on. What the same client
+//! answers at the policy's own value is measured against the real library
+//! (`pico_open_failure_on_wz_capi`, the dialled group's case). Driven through the exported `z_*`
+//! symbols, as a C program drives them.
 //!
 //! Two shapes: a client that connects to the group beside a peer that listens on it, and two
 //! clients that both connect to it. A session that read its connect locator as a unicast dial

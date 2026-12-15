@@ -480,7 +480,12 @@ mod tests {
         );
         let reth = "reth/30:03:8c:c8:00:a2#iface=lo";
         assert_eq!(
-            joined(None, reth, false).as_deref(),
+            joined(None, reth, false),
+            None,
+            "pico's open has no raweth arm"
+        );
+        assert_eq!(
+            joined(None, reth, true).as_deref(),
             cfg!(all(feature = "raweth-transport", target_os = "linux")).then_some(reth)
         );
     }
@@ -522,8 +527,9 @@ mod tests {
     /// A client whose connect locator is a group's address naming an interface dials it at
     /// zenoh-pico's own value of `connect-multicast-joins`, and the door asks for no membership;
     /// under the policy on it joins the group, and the door asks for the membership. A `reth/`
-    /// connect locator asks for the link-layer socket. Turned red by a connect locator read as a
-    /// group where the session dials it, or as a dial where it joins it.
+    /// connect locator is refused as a scheme pico's open has no link for, and under the policy on
+    /// asks for the link-layer socket. Turned red by a connect locator read as a group where the
+    /// session dials it, or as a dial where it joins it.
     #[cfg(feature = "multicast-transport")]
     #[test]
     fn a_client_connecting_to_a_group_requires_its_membership_where_it_joins_it() {
@@ -546,14 +552,30 @@ mod tests {
                 assert!(got.contains("\"multicast\""), "{got}");
             }
         }
-        #[cfg(all(feature = "raweth-transport", target_os = "linux"))]
+        let reth = "reth/30:03:8c:c8:00:a2#iface=lo";
+        if !wz_session_core::policy::SessionPolicy::defaults().connect_multicast_joins() {
+            assert_eq!(
+                requirement_of(&config(&[(Z_CONFIG_CONNECT_KEY, reth)])).map_err(|(code, _)| code),
+                Err(crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+                "dialled, a scheme pico's open has no link for"
+            );
+        }
+        #[cfg(all(
+            feature = "config-policy",
+            feature = "raweth-transport",
+            target_os = "linux"
+        ))]
         {
-            let got = requirement_of(&config(&[(
-                Z_CONFIG_CONNECT_KEY,
-                "reth/30:03:8c:c8:00:a2#iface=lo",
-            )]))
-            .unwrap();
-            assert!(got.contains("\"raw-ethernet\""), "{got}");
+            use wz_session_core::policy::ConnectMulticastJoins as Joins;
+            use wz_session_core::policy_binding::PolicyValue;
+            if Joins::DOMAIN.contains(Joins::On) {
+                let mut cfg = config(&[(Z_CONFIG_CONNECT_KEY, reth)]);
+                cfg.policies
+                    .state_policy("connect-multicast-joins", "on")
+                    .expect("a policy of the build at a value of its domain");
+                let got = requirement_of(&cfg).unwrap();
+                assert!(got.contains("\"raw-ethernet\""), "{got}");
+            }
         }
     }
 
