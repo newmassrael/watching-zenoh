@@ -13382,3 +13382,49 @@ mod max_links_tests {
         );
     }
 }
+
+/// The snapshot a demo node no file describes opens under keeps zenoh's own values.
+#[cfg(test)]
+mod opening_policy_tests {
+    use super::resolve_policy;
+    use wz::runtime_tokio::policy::{original_default, Original, POLICIES};
+
+    /// A demo node no file describes opens at zenoh's own value of each policy whose declared
+    /// default moved to zenoh-pico's own, so what the demo runs did not move with the core's
+    /// defaults. A value is read where the build's domain holds it, which an environment that
+    /// states the policy narrows to the stated value. Turned red by an open resolved over the
+    /// declared default rather than zenoh's, or by a table that lost zenoh's own value of one.
+    #[test]
+    fn a_node_opens_at_zenohs_own_values_not_the_declared_defaults() {
+        const MOVED: [(&str, &str); 17] = [
+            ("tx-expiry-keeps-session", "off"),
+            ("multicast-link-requires-iface", "off"),
+            ("crossing-links", "tie-by-zid"),
+            ("handshake-cookie", "stateless"),
+            ("held-publish-drop", "held-faces"),
+            ("aggregate-filter-match", "intersects"),
+            ("lookup-after-loss", "off"),
+            ("tls-empty-roots-refused", "off"),
+            ("declare-qos-ext", "stamped"),
+            ("held-replies-at-deadline", "deliver"),
+            ("redeclared-key-announce", "once"),
+            ("reply-err-key", "query-key"),
+            ("retraction-naming", "none"),
+            ("entity-key-declaration", "zenoh"),
+            ("link-refusal", "close-with-reason"),
+            ("establishment-failure", "close-with-reason"),
+            ("lease-expiry", "after-last-receipt"),
+        ];
+        let opened = resolve_policy();
+        for (id, own) in MOVED {
+            assert_eq!(original_default(id, Original::Zenoh), Some(own), "{id}");
+            let entry = POLICIES
+                .iter()
+                .find(|entry| entry.is_named(id))
+                .expect("a declared policy");
+            if entry.domain().contains(own) {
+                assert_eq!(entry.value_in(&opened), own, "{id}");
+            }
+        }
+    }
+}
