@@ -78,7 +78,7 @@ An endpoint states its links' batch in its config part, beside the keys of its l
 | | |
 |---|---|
 | key | `batch_size` (`wz_session_core::locator_grammar::BATCH_SIZE_KEY`), with `link-settings` |
-| schemes | `tcp/`, `udp/`, `tls/` and `ws/`, on an endpoint to dial and one to listen on alike; a `quic/` link takes no config part, so the zenoh-c ABI and the Rust API refuse the key there by its name and the pico ABI's reader refuses the endpoint |
+| schemes | every IP link: `tcp/`, `udp/`, `tls/`, `ws/`, `quic/` and `quic-datagram/`, on an endpoint to dial and one to listen on alike; a `quic/` link's reader takes these keys of its config part and no other, its TLS material reaching the dial apart from the text |
 | value | a decimal number from 1 to the session's batch (`transport/link/tx/batch_size`), which sizes every link's buffers; the first value where the key is written twice, as the socket buffers are read |
 | default | the key absent: the session's batch |
 | refused | 0, a value that is no `u16`, and one past the session's batch: the open refuses the endpoint by its row, as it refuses any value of an endpoint its reader refuses, before anything is bound or dialled, and never cuts the value to the bound |
@@ -103,12 +103,13 @@ number is a `NumberKey`, a word is a `WordKey`, each read by the one reader of i
 | | |
 |---|---|
 | key | `batching` (`wz_session_core::locator_grammar::BATCHING_KEY`), with `link-settings` |
-| schemes | `tcp/` and `udp/`, on an endpoint to dial and one to listen on alike |
+| schemes | as the batch's |
 | value | `off`: the link writes each message as a frame of its own, at once; no window opens on it, neither the program's (`zp_batch_start`), the one the session's senders pace, the hold of a query's replies nor a burst's |
 | default | the key absent: the link batches as the session does |
 | refused | any other word, and the key with an empty value: the open refuses the endpoint by its row, as for the batch |
 | statement | `LinkSettings::unbatched`, a link's member alone: a group and a statement made for a node refuse it |
 | without `link-settings` | as the batch: the pico ABI's reading stops at it, the zenoh-c ABI and the Rust API refuse the endpoint by the key's name |
+| the tokio engine | refuses it by the key's name, as the batch |
 
 ## 5. Order
 
