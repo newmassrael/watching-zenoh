@@ -70,6 +70,16 @@
      Z_REQUEST is then refused with CodecError::VariantArmNotBuilt and
      does not reach the catch-all.
 
+     The Query arm and the catch-all are compiled under the build
+     feature `request-query` (SCE ADR 0072, amendment of 2026-12-15).
+     A node that neither answers nor asks a query leaves it off and
+     reads no Query body: its Request decoder crosses the body by its
+     framing alone (`unbuilt="cross"`) and hands over the tag and the
+     body's bytes, so a batch that holds a Query and then a Put still
+     reaches the Put, and the encoder writes the crossed bytes back as
+     they were read. `Request::default()` in such a build holds the
+     least Query frame.
+
      Cross-codec validator (RFC §5.B Y3 atomic 2b-ii peek-byte)
      confirms: codec_zenoh_msg_put.header.mid + codec_zenoh_msg_del.
      header.mid + codec_zenoh_query.header.mid (all bit=0 width=5)
@@ -149,8 +159,9 @@
       </sce:peek-byte>
       <sce:arm value="0x01" type="codec_zenoh_msg_put" feature="request-put-del"/>
       <sce:arm value="0x02" type="codec_zenoh_msg_del" feature="request-put-del"/>
-      <sce:arm value="0x03" type="codec_zenoh_query" default="true"/>
-      <sce:default type="codec_zenoh_query"/>
+      <sce:arm value="0x03" type="codec_zenoh_query" feature="request-query"
+               unbuilt="cross" default="true"/>
+      <sce:default type="codec_zenoh_query" feature="request-query" unbuilt="cross"/>
     </sce:variant>
   </datamodel>
 </scxml>
