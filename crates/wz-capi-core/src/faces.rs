@@ -15564,8 +15564,8 @@ mod send_deferral_tests {
         };
         for (slots, to_face, to_group) in [
             (&[group_slot][..], 0, 1),
-            (&[2][..], 1, 0),
-            (&[2, group_slot][..], 1, 1),
+            (&[listener_slot(1)][..], 1, 0),
+            (&[listener_slot(1), group_slot][..], 1, 1),
         ] {
             let before = up.face.resp_driver.snapshot().sends.len();
             up.shared
@@ -16510,7 +16510,11 @@ mod write_filter_scope_tests {
             let links = shared
                 .write_filter_links(filter)
                 .expect("the session holds the filter");
-            assert_eq!(links.matching, 1 << 2, "{scope:?} {set:?}: the far peer");
+            assert_eq!(
+                links.matching,
+                1 << listener_slot(1),
+                "{scope:?} {set:?}: the far peer"
+            );
             assert_eq!(links.routed, routed, "{scope:?} {set:?}: where a put goes");
             assert!(!links.matching_unnamed && !links.routed_unnamed);
         }
