@@ -7793,6 +7793,11 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// The config the session opened with, which counts its endpoints: their texts are the
     /// session's rows (`endpoints`).
     config: CoopConfig<Counted>,
+    /// How long a group lost once joined waits to be joined again, read of the config's
+    /// `multicast-reopen-interval-ms` once at the open, as the unicast redial is
+    /// (`CoopConfig::redial_ms`): each join reads it here, not the limits.
+    #[cfg(feature = "group")]
+    group_redial_ms: Option<NonZeroU64>,
     /// The config's namespace with the keys its ingress tables hash a peer's ids under, drawn
     /// once of the session's source at the open: each link's actions and a node's router take
     /// it from here (`CoopConfig::link_namespace`).
@@ -8654,15 +8659,15 @@ fn link_times<E>(config: &CoopConfig<E>) -> LinkTimes {
 }
 
 /// The times the life of a group's row is counted in: a join and its first step by the open's
-/// timeout, a group lost once joined joined again at its own wait, the session's
+/// timeout, a group lost once joined joined again at its own wait `redial_ms`, the session's
 /// `multicast-reopen-interval-ms`, apart from the unicast redial, and a join refused before any
 /// was joined tried again at the pace of the open's listen persistence, as a port is
 /// (`OpenPersistence::listen`). A group's stack tells its answer to a join, so a join under way
 /// is looked at at its deadline alone, not at the pace a dial under way is asked at.
 #[cfg(feature = "group")]
-fn group_link_times<E>(config: &CoopConfig<E>) -> LinkTimes {
+fn group_link_times<E>(config: &CoopConfig<E>, redial_ms: Option<NonZeroU64>) -> LinkTimes {
     LinkTimes {
-        redial_ms: NonZeroU64::new(config.limits.multicast_reopen_interval_ms() as u64),
+        redial_ms,
         // Every join again waits the same interval, whatever the session's own reconnect.
         reconnect: Reconnect::AT_ONCE,
         dial_look_ms: u64::MAX,
@@ -11894,7 +11899,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         let at_place = face.at();
         #[cfg(feature = "transport-shm")]
         let reader = self.engine.group_shm(at).map(SessionShm::reader);
-        let times = group_link_times(&self.engine.config);
+        let times = group_link_times(&self.engine.config, self.engine.group_redial_ms);
         let reply_keys = self.engine.config.reply_keys;
         #[cfg(all(feature = "key-set-closed", feature = "query"))]
         let gate = self.engine.key_gate();
@@ -15536,6 +15541,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .write(wz_runtime_coop::faces::LinkTotals::default());
             #[cfg(feature = "link-loss-detail")]
             addr_of_mut!((*at).engine.declared_links_lost).write(0);
+            #[cfg(feature = "group")]
+            addr_of_mut!((*at).engine.group_redial_ms).write(NonZeroU64::new(
+                config.limits.multicast_reopen_interval_ms() as u64,
+            ));
             addr_of_mut!((*at).engine.config).write(config);
             #[cfg(feature = "routing-namespace")]
             addr_of_mut!((*at).engine.namespace).write(namespace);
@@ -15703,6 +15712,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             links_let_go: _,
                         session_time: _,
                         config: _,
+                        #[cfg(feature = "group")]
+                            group_redial_ms: _,
                         #[cfg(feature = "routing-namespace")]
                             namespace: _,
                         #[cfg(feature = "router")]
