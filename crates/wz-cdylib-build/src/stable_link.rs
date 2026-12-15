@@ -380,6 +380,31 @@ pub fn linker_args() -> Vec<String> {
     ]
 }
 
+/// The place the link stands in: `wz-link-<id>` in `temp`, the host's directory of temporary
+/// files, `id` the program's process. It lies in no directory of `roots`, so the links stood there
+/// lie in no directory the build reads or walks, and a link cut short, which cannot clear them,
+/// leaves none that a walk of the build's tree follows back into the tree. The bytes of the link
+/// name no place (`/pdbsourcepath`, [`PDB_SOURCE_ROOT`]). A `temp` under a root is refused, by
+/// name.
+pub fn link_place(temp: &str, id: u32, roots: &[Root], host: Host) -> Result<String, LinkError> {
+    if let Some(root) = roots
+        .iter()
+        .find(|root| host.under(temp, &root.path).is_some())
+    {
+        return refused(format!(
+            "the temporary files {temp} lie in {} ({}), so the links the link stands there would \
+             lead a walk of the build back into it",
+            root.path, root.token
+        ));
+    }
+    let separator = match host {
+        Host::Windows => '\\',
+        Host::Unix => '/',
+    };
+    let temp = temp.trim_end_matches(|c| host.separator(c));
+    Ok(format!("{temp}{separator}wz-link-{id}"))
+}
+
 /// The argument that has the PDB's relative paths absolute against [`PDB_SOURCE_ROOT`].
 pub fn pdb_source_arg() -> String {
     format!("/pdbsourcepath:{PDB_SOURCE_ROOT}")
@@ -456,6 +481,31 @@ mod tests {
             token: token.into(),
             path: path.into(),
         }
+    }
+
+    /// Turned red by a place in a directory of the link (`link_place`'s refusal), one named by
+    /// another number than the process's, or a separator doubled after the temporary files.
+    #[test]
+    fn the_place_lies_in_the_temporary_files_and_in_no_root() {
+        let roots = [
+            root("_workspace", "C:\\w"),
+            root("_target", "C:\\w\\target"),
+        ];
+        assert_eq!(
+            link_place("C:\\Temp\\", 7, &roots, Host::Windows),
+            Ok("C:\\Temp\\wz-link-7".into())
+        );
+        assert_eq!(
+            link_place("/tmp", 7, &[root("_workspace", "/w")], Host::Unix),
+            Ok("/tmp/wz-link-7".into())
+        );
+        for temp in ["C:\\w\\target\\tmp", "c:/W/tmp", "C:\\w"] {
+            assert!(
+                link_place(temp, 7, &roots, Host::Windows).is_err(),
+                "{temp} lies in a root"
+            );
+        }
+        assert!(link_place("/w/tmp", 7, &[root("_workspace", "/w")], Host::Unix).is_err());
     }
 
     /// Turned red by a reader that takes a file's map, a map to a path rather than a token, the
