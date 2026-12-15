@@ -8916,6 +8916,40 @@ node opens: `on` is for nodes that share a host and must hear one another,
 zenoh-pico = "os-default"
 
 [[policy]]
+id = "tcp-keepalive"
+kind = "choice"
+kconfig = "WZ_POLICY_TCP_KEEPALIVE"
+choices = ["on", "os-default"]
+default = "on"
+upstream = "Never sets SO_KEEPALIVE on a TCP socket it dials, listens on or accepts. zenoh and zenoh-c keep the operating system's setting there (`os-default`)."
+scope = "link"
+binding = "open"
+mutability = "fixed"
+# `wire` is none: the probes are TCP segments below the session, which carry no zenoh byte.
+wire = "none"
+since = 2
+help = '''
+Whether each TCP socket a node dials, listens on or accepts asks the operating
+system to probe an idle connection. `on` sets the keep-alive option on every
+one, so a peer that vanished without closing (a powered-off host, a cut
+cable) is found by the operating system as well as by the lease. `os-default`
+leaves the operating system's setting alone, which on most systems is off.
+'''
+
+[policy.original_default]
+# zenoh-pico sets SO_KEEPALIVE on the socket it dials, the one it listens on and each it accepts
+# (`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @
+# `if ((ret == _Z_RES_OK) && (setsockopt(sock->_fd, SOL_SOCKET, SO_KEEPALIVE, (void *)&flags, sizeof(flags)) < 0)) {`,
+# `vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @
+# `if (setsockopt(con_socket, SOL_SOCKET, SO_KEEPALIVE, (void *)&flags, sizeof(flags)) < 0) {`), and
+# so do its Windows, lwIP and ESP32 ports. zenoh's TCP link sets TCP_NODELAY and SO_LINGER and no
+# keep-alive (`io/zenoh-links/zenoh-link-tcp/src/unicast.rs` @
+# `if let Err(err) = socket.set_nodelay(true) {`), and zenoh-c opens its links through it.
+zenoh-pico = "on"
+zenoh = "os-default"
+zenoh-c = "os-default"
+
+[[policy]]
 id = "tx-no-progress-deadline"
 kind = "bool"
 kconfig = "WZ_POLICY_TX_NO_PROGRESS_DEADLINE"
@@ -11505,6 +11539,7 @@ existed.
 
 [profile.policies]
 multicast-loopback = "os-default"
+tcp-keepalive = "on"
 tx-no-progress-deadline = "off"
 tx-expiry-keeps-session = "off"
 declaration-sync-pacing = "off"
@@ -11602,6 +11637,7 @@ names it also states the key ids and the node's own address.
 
 [profile.policies]
 multicast-loopback = "os-default"
+tcp-keepalive = "on"
 tx-no-progress-deadline = "off"
 tx-expiry-keeps-session = "off"
 declaration-sync-pacing = "on"
@@ -11696,6 +11732,7 @@ standard. A build without one of those capabilities refuses the profile.
 
 [profile.policies]
 multicast-loopback = "os-default"
+tcp-keepalive = "on"
 tx-no-progress-deadline = "off"
 tx-expiry-keeps-session = "off"
 declaration-sync-pacing = "off"
