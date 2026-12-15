@@ -111,7 +111,7 @@
               "x-zext-wire": "none"
             },
             "reliable-gap-reconnect": {
-              "description": "What a node does when a frame on the reliable channel arrives with a sequence number that jumped forward, which means frames were lost on the way.",
+              "description": "What a node does when a frame on the reliable channel of a unicast link, one it dialled to a peer or one a listener accepted, arrives with a sequence number that jumped forward, which means frames were lost on the way.",
               "enum": [
                 "off",
                 "until-declarations-synced",

@@ -262,8 +262,9 @@ choice WZ_POLICY_RELIABLE_GAP_RECONNECT
 	prompt "reliable-gap-reconnect"
 	default WZ_POLICY_RELIABLE_GAP_RECONNECT_OFF
 	help
-	  What a node does when a frame on the reliable channel arrives with a sequence
-	  number that jumped forward, which means frames were lost on the way. `off`
+	  What a node does when a frame on the reliable channel of a unicast link, one it
+	  dialled to a peer or one a listener accepted, arrives with a sequence number
+	  that jumped forward, which means frames were lost on the way. `off`
 	  accepts the jump, which is upstream's behaviour. `until-declarations-synced`
 	  treats the jump as a lost link only while the peer has not yet sent the end of
 	  its initial declarations, so a session whose declaration sync was cut short is
@@ -284,6 +285,9 @@ choice WZ_POLICY_RELIABLE_GAP_RECONNECT
 	  initial interest is taken to have none to send, which settles the sync, while a
 	  peer that began them is held to their end as under `until-declarations-synced`.
 	  With that limit at 0 nothing settles an accepted link early.
+	  A multicast group has no link to reopen: under every value a member whose
+	  reliable channel jumps is kept, the gap is skipped to the new number and the
+	  member's later samples are delivered.
 	  Upstream: Accepts a forward jump of the reliable channel's sequence number
 	  without a word: the frames in between are lost, the session stays open and
 	  nothing is repaired, so a peer's declaration lost that way is never noticed.
