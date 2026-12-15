@@ -369,13 +369,9 @@ fn a_dial_of_another_pre_shared_key_is_refused() {
         .and_then(|at| at.parse().ok())
         .expect("a tls/ endpoint of an address");
     let dial_of = |material: &CapiTlsConfig| {
-        let tls = HostTls::<host::TcpDial, host::Clock>::from_config(
-            host::TcpDial::DEFAULT,
-            material,
-            10_000,
-            &host::Clock,
-        )
-        .expect("the material makes a dial");
+        let tls: HostTls<host::TcpDial, host::Clock> =
+            HostTls::from_config(host::TcpDial::DEFAULT, material, 10_000, &host::Clock)
+                .expect("the material makes a dial");
         tls.dial(at).map(drop)
     };
     assert_eq!(dial_of(&own), Ok(()), "CONTROL: the listener's own key");
