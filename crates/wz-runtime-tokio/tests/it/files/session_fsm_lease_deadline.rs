@@ -5,10 +5,9 @@
 //!
 //! Exercises `check_lease_deadline`, the production-shaped helper
 //! that consumes `SessionLinkActions::last_inbound_at`
-//! (populated by R72b on every inbound KeepAlive) and injects
-//! `SessionFsmUnicastEvent::LeaseExpired` into the engine when the
-//! window has elapsed, so the session-fsm
-//! `lease.expired -> Closing(Expired)` transition fires.
+//! (populated by R72b on every inbound KeepAlive) and ends the link
+//! when the window has elapsed: `link.failing -> Closing(Expired)` where
+//! the session owes its peer a Close, `link.lost -> Closed` where not.
 //!
 //! This is the consumer wiring for the R72b lease-timestamp slot
 //! foreshadowed by `inbound_to_fsm_event`'s `KeepAlive -> None`
@@ -309,7 +308,7 @@ fn r77_expired_drives_established_to_closing() {
         assert_eq!(
             engine.get_current_state(),
             S::Closing,
-            "Expired must drive Established -> Closing via lease.expired"
+            "Expired must drive Established -> Closing via link.failing"
         );
         assert_eq!(
             actions.close_reason(),
@@ -571,10 +570,13 @@ async fn r311la_data_only_peer_survives_past_lease_window() {
 
 /// A client's session whose own lease ran out tells its peer with a Close carrying EXPIRED where
 /// the build writes that Close and its `loss-close` policy is `client-sessions`, as zenoh-pico's
-/// client does; a peer's session, and a client's under `never`, end with nothing written, as
-/// zenoh's. Turned red by the mode or the policy left unread where the lease is judged.
+/// client does; a peer's session, and a client's under `never`, end at once with nothing
+/// written, as zenoh's, by the quiet loss `link.lost`. Each ends as the lease's timeout. Turned
+/// red by the mode or the policy left unread where the lease is judged, by a quiet end that
+/// leaves the session open, or by the lease's end told as another cause.
 #[test]
 fn a_clients_expired_lease_closes_where_its_policy_owes_the_close() {
+    use wz_session_core::link::{LinkCause, LinkCauseKind};
     use wz_session_core::session_init_params::SessionInitParams;
     let expired = |params: SessionInitParams| {
         let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> =
@@ -590,10 +592,17 @@ fn a_clients_expired_lease_closes_where_its_policy_owes_the_close() {
             .fact_last_inbound_at(|slot| *slot = Some(stamp));
         let outcome = check_lease_deadline(&actions, &mut engine, stamp + 20 * 1000);
         assert_eq!(outcome, LeaseCheckOutcome::Expired);
-        (
-            engine.get_current_state() == S::Closing,
-            actions.close_reason(),
-        )
+        assert_eq!(
+            actions.end_cause(),
+            LinkCause::new(LinkCauseKind::Timeout, 0),
+            "the lease's end is told as its timeout"
+        );
+        let closing = engine.get_current_state() == S::Closing;
+        assert!(
+            closing || engine.is_in_final_state(),
+            "an expiry owed no Close ends the session at once"
+        );
+        (closing, actions.close_reason())
     };
     let client = SessionInitParams {
         whatami: wz_session_core::WhatAmI::Client,

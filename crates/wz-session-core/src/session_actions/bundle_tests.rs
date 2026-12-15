@@ -12652,7 +12652,7 @@ mod lease_expiry {
 
     /// With `lease-expiry-close` the expiry is told to the peer: the session is in Closing, the
     /// link was handed one Close carrying the lease's reason, and the link is let go only when the
-    /// closing session ends. Turned red by the gated `lease.expired` transition of
+    /// closing session ends. Turned red by the gated `link.failing` transition of
     /// `sources/session/session_fsm_unicast.scxml` taken out (nothing on the wire, the session
     /// ended at once), or by `set_close_reason_expired` staging another reason.
     #[cfg(feature = "lease-expiry-close")]
@@ -12699,7 +12699,7 @@ mod lease_expiry {
 
     /// Without `lease-expiry-close` the expiry ends the session as a lost link does: no frame is
     /// handed to the link, no reason is staged, and the link is let go at once. Turned red by an
-    /// ungated `lease.expired` transition into Closing in
+    /// ungated `link.failing` transition into Closing in
     /// `sources/session/session_fsm_unicast.scxml` (a Close on the wire, the session held in
     /// Closing).
     #[cfg(not(feature = "lease-expiry-close"))]

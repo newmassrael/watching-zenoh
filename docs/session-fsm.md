@@ -101,7 +101,7 @@ Eight states, plus `Closed` as the terminal.
 | `Scouting` | Active scout loop before any unicast target is known (only when deploy instructs `scouting.mode=active`) | Send `Scout` on scouting multicast link; start scout timer | `hello.received` / `scout.timeout` |
 | `Opening` — **initiator** | We are driving the 4-way handshake | Send `InitSyn` | see §2.2 |
 | `Accepting` — **acceptor** | Remote is driving the handshake; we respond | Arm inbound-timer on `RecvInitSyn` | see §2.2 |
-| `Established` | Handshake done; session carries Network-layer messages | Arm lease timer; arm keepalive timer; enable RX/TX regions (§2.3) | `close.received` / `link.failing` / `lease.expired` / `link.lost` |
+| `Established` | Handshake done; session carries Network-layer messages | Arm lease timer; arm keepalive timer; enable RX/TX regions (§2.3) | `close.received` / `link.failing` / `link.lost` |
 | `Closing` | Graceful close in progress | Send `Close` with appropriate reason; stop keepalive | `close.acked` / `close.timeout` |
 | `Closed` | Terminal | Release link, release pool slots | — |
 
@@ -110,8 +110,8 @@ end of stream) is told once, and the session's `loss-close` policy decides what 
 wire. Where it tells the peer (a client session under `client-sessions`, as a zenoh-pico
 client closes its transport with EXPIRED on every failure) the host raises `link.failing`,
 which leads to `Closing` and a Close carrying EXPIRED in a build with `lease-expiry-close`;
-otherwise, and for a link that was reset, it raises `lease.expired` or `link.lost` and the
-session ends with nothing on the wire, as zenoh's reader ends an expired or broken link.
+otherwise, and for a link that was reset, it raises `link.lost`, the lease's end included, and
+the session ends with nothing on the wire, as zenoh's reader ends an expired or broken link.
 
 **Rationale.** Splitting `Opening` and `Accepting` makes the handshake
 direction explicit on the state chart. Upstream conflates them

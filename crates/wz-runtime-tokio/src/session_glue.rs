@@ -916,8 +916,8 @@ fn drive_rx(actions: &Arc<SessionLinkActions>) -> UnicastRx<DriveRouter> {
 /// R76b — production driver loop. Composes `poll_and_dispatch_one`
 /// (one LinkEvent per iteration) with a `tokio::select!` race
 /// against a lease-deadline `tokio::time::sleep` so a peer that
-/// stops sending KeepAlives reaches the `lease.expired -> Closing`
-/// transition without the driver poll blocking indefinitely.
+/// stops sending KeepAlives reaches the lease's end (`link.failing` or
+/// `link.lost`) without the driver poll blocking indefinitely.
 ///
 /// Each iteration:
 ///   1. Returns `Terminated` if `engine.is_in_final_state()` already.

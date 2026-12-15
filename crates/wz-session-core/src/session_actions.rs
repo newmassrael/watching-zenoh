@@ -1846,7 +1846,7 @@ pub struct LinkStamps {
     /// Consumers (specifically `check_lease_deadline`) fall back to
     /// this stamp when `last_inbound_at` is `None` so a peer that
     /// never sends anything after handshake still reaches
-    /// `lease.expired -> Closing` per session-fsm §2.5 ("lease counts
+    /// the lease's end per session-fsm §2.5 ("lease counts
     /// from Established entry"); the prior R77 behaviour was
     /// `NoBaseline` indefinitely in that case.
     ///
@@ -1932,7 +1932,7 @@ pub struct LinkState<R: SessionRuntime> {
     /// [`SessionLinkActions::reset_for_reopen`]). Unarmed, the link has no
     /// lease deadline ([`crate::drive::lease_wake_deadline`] is `None`) and
     /// [`crate::drive::check_lease_deadline`] raises nothing, so the machine
-    /// is never told `lease.expired` outside the state that handles it.
+    /// is never told the lease's end outside the state that handles it.
     /// Raised and lowered through [`Self::set_lease_armed`] alone, which has the due read anew, as
     /// `keepalive_armed` is through `Self::set_keepalive_armed`.
     lease_armed: core::sync::atomic::AtomicBool,
@@ -20226,7 +20226,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
     // and `start_*`/`stop_*` are what start and stop them: they arm and
     // disarm the link's `keepalive_armed` / `lease_armed`, and
     // `check_keepalive_deadline` (with the tokio keepalive pacer) emits and
-    // `check_lease_deadline` raises `lease.expired` only while those are set.
+    // `check_lease_deadline` ends the link only while those are set.
     // A build that compiles a duty body out simulates instead
     // (`SESSION_HOST_REALIZATION` names which builds).
     const REALIZATION: ::sce_rust_runtime::ActionRealization = SESSION_HOST_REALIZATION;

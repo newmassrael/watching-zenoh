@@ -5720,7 +5720,6 @@ mod wake_budget_tests {
             "CONTROL: the established session, its due read, is not due at once"
         );
         let engine = &mut pump.session.engine;
-        engine.process_event(E::LeaseExpired);
         engine.process_event(E::LinkLost);
         assert!(engine.is_in_final_state(), "CONTROL: the machine finished");
         assert_eq!(

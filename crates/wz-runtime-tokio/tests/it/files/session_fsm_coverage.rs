@@ -16,7 +16,7 @@
 //        Opening -> init_ack.timeout -> Closing (reason=Generic)
 //        Opening -> open_ack.timeout -> Closing (reason=Generic)
 //        Opening -> framing.error -> Closing (reason=Invalid)
-//        Established -> lease.expired -> Closing (reason=Expired) where the
+//        Established -> link.failing -> Closing (reason=Expired) where the
 //          session core tells the peer (`lease-expiry-close`), Closed elsewhere
 //        Established -> framing.error -> Closing (reason=Invalid)
 //        Established -> tx.congestion.exhaust -> Closed (no Close frame)
@@ -180,8 +180,8 @@ fn r61_opening_open_ack_timeout_to_closing() {
     assert_eq!(actions.close_reason(), Some(CloseReason::Generic));
 }
 
-// ── 7. Established -> lease.expired -> Closed with no Close, as zenoh's
-// receive task ends the link; Established -> link.failing, the loss the
+// ── 7. Established -> link.lost -> Closed with no Close, the end of a lease
+// owed none, as zenoh's receive task ends the link; Established -> link.failing, the loss the
 // host tells where the session's loss-close policy owes the peer a Close,
 // -> Closing (Expired) where the session core writes that Close
 // (`lease-expiry-close`, zenoh-pico's lease task), -> Closed elsewhere.
@@ -193,7 +193,7 @@ fn r61_established_lease_expired_to_closing_expired() {
     use wz_session_core::close_reason::LEASE_EXPIRY_CLOSES;
     let (actions, mut engine) = fresh_engine();
     drive_to_established(&mut engine);
-    engine.process_event(E::LeaseExpired);
+    engine.process_event(E::LinkLost);
     assert!(
         engine.is_in_final_state(),
         "an expiry owed no Close ends at once"

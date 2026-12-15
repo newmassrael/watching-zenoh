@@ -75,12 +75,12 @@ pub enum LeaseCheckOutcome {
     /// The link's lease monitor is not running: the session has not reached
     /// `Established`, or has left it (its exit stopped the monitor), or the
     /// link was reset for a re-dial. The helper makes no decision and does
-    /// NOT inject `LeaseExpired`; a caller waiting on the lease has nothing
+    /// NOT end the link; a caller waiting on the lease has nothing
     /// to wait for.
     NotMonitored,
     /// The monitor runs but both `established_at` and `last_inbound_at`
-    /// are `None`. The helper makes no decision and does NOT inject
-    /// `LeaseExpired`. Not reached through the FSM, whose
+    /// are `None`. The helper makes no decision and does NOT end the
+    /// link. Not reached through the FSM, whose
     /// `Established.onentry` stamps `established_at` (R84) before it
     /// starts the monitor.
     NoBaseline,
@@ -91,10 +91,9 @@ pub enum LeaseCheckOutcome {
     WithinLease,
     /// `now.duration_since(baseline) >= params.lease_ms` where
     /// `baseline = max(established_at, last_inbound_at)`.
-    /// The helper has invoked
-    /// `engine.process_event(SessionFsmUnicastEvent::LeaseExpired)`
-    /// so the session-fsm `lease.expired -> Closing(Expired)`
-    /// transition fires.
+    /// The helper has ended the link as the lease's timeout:
+    /// `link.failing -> Closing(Expired)` where the session owes its peer
+    /// a Close, `link.lost -> Closed` where not.
     Expired,
     /// The lease holds, but the no-progress watch of the peer's initial declarations ran out
     /// (`DECLARATION_SYNC_RX_NO_PROGRESS_MS`, see

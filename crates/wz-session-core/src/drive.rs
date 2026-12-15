@@ -104,8 +104,8 @@ pub fn dispatch_link_lost<R: SessionRuntime, T: TimeSource>(
 }
 
 /// The one place a failure of the link under a session is told to its machine: the event for a
-/// link this end lets go of, `quiet` being the one that writes nothing (`link.lost`, or
-/// `lease.expired` for the session's own lease). `link.failing` where the session's
+/// link this end lets go of, `quiet` being the one that writes nothing (`link.lost`, the
+/// session's own lease's end included). `link.failing` where the session's
 /// `loss-close` policy owes the peer a Close and the link can still take one (`writable`): a
 /// client's session under `client-sessions`, as zenoh-pico's client closes its transport with
 /// EXPIRED on every failure of its lease and read tasks
@@ -2579,8 +2579,9 @@ fn read_unit<R: SessionRuntime, T: TimeSource>(
 }
 
 /// R77/R84 — compare the session's lease baseline against `params.lease` and
-/// inject `SessionFsmUnicastEvent::LeaseExpired` when the window has elapsed,
-/// so the session-fsm `lease.expired -> Closing(Expired)` transition fires.
+/// end the link when the window has elapsed, told as the lease's timeout: by
+/// `link.failing` where the session owes its peer a Close(EXPIRED), and by the
+/// quiet `link.lost` where it does not ([`failing_event`]).
 /// Generic over `R: SessionRuntime` so the AP tokio loop and the lwIP MCU sync
 /// loop share one lease comparator (Stage 4 SSOT). The two baseline stamps are
 /// read through `R::with_mutex_mut` — the AP `std::sync::Mutex` and the MCU
@@ -2660,7 +2661,7 @@ pub(crate) fn judge_lease<R: SessionRuntime, T: TimeSource>(
             crate::link::LinkCauseKind::Timeout,
             0,
         ));
-        let event = failing_event(&actions.params, true, E::LeaseExpired);
+        let event = failing_event(&actions.params, true, E::LinkLost);
         step_session(engine, event);
         LeaseCheckOutcome::Expired
     } else {
@@ -3430,17 +3431,17 @@ pub fn step_session<R: SessionRuntime, T: TimeSource>(
 }
 
 /// Why a session's link ends when its machine is handed `event`, for the events that end it with
-/// a cause of their own: the lease that ran out, the peer's Close, and a message this side refused,
+/// a cause of their own: the peer's Close, and a message this side refused,
 /// which it closes the link for; and whether it is the peer's Close, which the session's record
 /// marks apart from a link its peer let go of (`SessionLinkActions::handshake_loss`). A loss of the
-/// link itself is told with its cause where it is read ([`dispatch_link_lost`]).
+/// link itself, and the lease's end, are told with their cause where they are read
+/// ([`dispatch_link_lost`], [`judge_lease`]).
 fn end_cause_of(
     event: crate::session_fsm_unicast::SessionFsmUnicastEvent,
 ) -> Option<(crate::link::LinkCause, bool)> {
     use crate::link::{LinkCause, LinkCauseKind};
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     let (kind, peer_close) = match event {
-        E::LeaseExpired => (LinkCauseKind::Timeout, false),
         E::PeerClose => (LinkCauseKind::ClosedByPeer, true),
         E::FramingError => (LinkCauseKind::Other, false),
         _ => return None,
@@ -4115,16 +4116,12 @@ mod end_cause_tests {
     use crate::link::{LinkCause, LinkCauseKind};
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
 
-    /// The lease that ran out ends the link as a timeout, the peer's Close as the peer's close,
-    /// marked as its Close, and a message this side refused as another failure; an event that
-    /// ends nothing tells no cause. Turned red by an end told as another kind, or a mark on any
-    /// end but the peer's Close.
+    /// The peer's Close ends the link as the peer's close, marked as its Close, and a message this
+    /// side refused as another failure; an event that ends nothing of its own tells no cause, a
+    /// loss and a lease's end being told where they are read. Turned red by an end told as
+    /// another kind, or a mark on any end but the peer's Close.
     #[test]
     fn an_event_that_ends_the_link_names_its_cause() {
-        assert_eq!(
-            end_cause_of(E::LeaseExpired),
-            Some((LinkCause::new(LinkCauseKind::Timeout, 0), false))
-        );
         assert_eq!(
             end_cause_of(E::PeerClose),
             Some((LinkCause::new(LinkCauseKind::ClosedByPeer, 0), true))

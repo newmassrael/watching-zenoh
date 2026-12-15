@@ -6,8 +6,8 @@
 //! Exercises `drive_session_until_terminal`, the long-running async
 //! loop that composes `poll_and_dispatch_one` (one LinkEvent per
 //! tick) with a `tokio::select!` race against a lease-deadline
-//! sleep so a silent peer reaches `lease.expired -> Closing`
-//! without the driver poll blocking indefinitely.
+//! sleep so a silent peer reaches the lease's end (`link.failing` or
+//! `link.lost`) without the driver poll blocking indefinitely.
 //!
 //! R77's `check_lease_deadline` unit tests cover the leaf
 //! comparator. R76b's tests cover the loop wiring:
