@@ -1323,7 +1323,7 @@ mod tests {
         let buffers = table(48, 1);
         let region = TxRegion::slotted(buffers.claim().expect("a buffer"), 16);
         let mut left = std::vec::Vec::new();
-        for byte in [b'a', b'b', b'c'] {
+        for &byte in b"abc" {
             let lent = region.lend(16, 0).expect("room for a frame");
             // SAFETY: the frame's 16 bytes were lent to this test alone.
             unsafe { core::ptr::write_bytes(lent.base, byte, 16) };
@@ -1584,7 +1584,7 @@ mod tests {
         let (_rx, region) = records.tables.claim().expect("a link's buffers");
         assert_eq!((region.slots(), region.slot_len()), (3, 16));
         let mut left = std::vec::Vec::new();
-        for byte in [b'a', b'b', b'c'] {
+        for &byte in b"abc" {
             let lent = region.lend(16, 0).expect("room for a batch");
             // SAFETY: the batch's 16 bytes were lent to this test alone.
             unsafe { core::ptr::write_bytes(lent.base, byte, 16) };
