@@ -23,3 +23,8 @@ help = "Answers an error to a query with an empty key."
 
 [profile.policies]
 reply-err-key = "empty" # the one policy it changes
+
+# Applied by a build that reads its links on threads of their own, and recorded as not applied by
+# one that does not.
+[profile.when-built]
+concurrent-reads = "off"

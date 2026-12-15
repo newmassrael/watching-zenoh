@@ -775,6 +775,13 @@ const fn names_are(names: &str, policy: &str, ids: &[&str]) -> bool {
     rest.is_empty()
 }
 
+/// Of `names`, a policy's names as [`PolicyValue::NAMES`] keeps them: whether the policy has a
+/// value whose id is `value` where its id is `policy`, and `None` where its id is another.
+pub(crate) const fn names_value(names: &str, policy: &str, value: &str) -> Option<bool> {
+    let _ = (names, policy, value, strip_name, past_name);
+    None
+}
+
 /// Some of the values of one policy, by their ids: the build's domain of the policy, or any other
 /// set over the positions of its values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1316,6 +1323,24 @@ mod tests {
         assert!(!names_are("q\0a\0b", "p", &["a", "b"]));
         assert!(!names_are("p\0a\0b", "p", &["a\0b"]));
         assert!(!names_are("pa\0b", "p", &["b"]));
+    }
+
+    /// A statement for a build that has its policy is read against these names: a value of the
+    /// policy named is found, another is not, and names of another policy say nothing of it.
+    #[test]
+    fn a_when_built_value_is_read_from_the_policys_names_alone() {
+        assert_eq!(names_value("p\0a\0bc", "p", "a"), Some(true));
+        assert_eq!(names_value("p\0a\0bc", "p", "bc"), Some(true));
+        assert_eq!(names_value("p\0a\0bc", "p", "b"), Some(false));
+        assert_eq!(names_value("p\0a\0bc", "p", "c"), Some(false));
+        assert_eq!(names_value("p\0a\0bc", "p", "a\0bc"), Some(false));
+        assert_eq!(names_value("p\0a", "pa", "a"), None);
+        assert_eq!(names_value("pa\0b", "p", "b"), None);
+        assert_eq!(names_value("q\0a", "p", "a"), None);
+        assert_eq!(
+            names_value(Pinned::NAMES, Pinned::POLICY, Pinned::IDS[0]),
+            Some(true)
+        );
     }
 
     /// Every row of the build's table names a field of the snapshot no other row names, whose
