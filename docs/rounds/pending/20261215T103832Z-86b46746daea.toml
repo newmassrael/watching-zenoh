@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The Windows widths of the pico performance matrix are boards read after each landing like the Linux one: a bx command builds the commit's packages and measures them on a Windows measurement machine, and a run that built an external arm adds W over X rows keyed by its library's digest alone.
+'''
+changes = '''
+bx.toml declares pico-perf-windows-x64 and -x86; pico_upstream_windows_run.py --run-perf builds, plans and measures; perf_landings.py reads the returned perf.json, chooses the host by WZ_PERF_WINDOWS_HOST, and checks that a declared board has no gap.
+'''
+verification = '''
+pico_upstream_windows_run.py --selftest 118/118, perf_landings.py --selftest 114 OK and --check OK, perf_matrix.py --selftest 318/318, perf_landings.py --boards lists both Windows boards as read; static gates rc 0 including prose_feature and facade_forward. No measurement: the fleet has no Windows machine tagged measure yet.
+'''
+carry = '''
+A Windows machine tagged measure is needed before these boards give figures (owner choice); the instrument change starts the Linux boards anew at their next reading.
+'''

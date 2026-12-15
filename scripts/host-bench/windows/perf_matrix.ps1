@@ -3,7 +3,7 @@
 <#
 The pico ABI performance matrix on Windows x64 and x86 (docs/pico-perf-matrix.md section 6): the runner of
 scripts/host-bench/perf_matrix.py for a host it cannot run on (no taskset, no /proc, no SIGTERM, no
-Python of the tree's floor). The gate stays on Linux: this writes a reading of the shape
+Python of the tree's floor). The gate stays perf_matrix.py's: this writes a reading of the shape
 'perf_matrix.py run' writes, its record's platform the plan's (windows-x64 or windows-x86, by the width of
 the package), which 'perf_matrix.py --gate' judges against that platform's table
 (deploy/pico_perf_ceiling_windows.json, deploy/pico_perf_ceiling_windows_x86.json).
@@ -21,8 +21,8 @@ in -Work), all (both), count (one cell an arm of the selection over what build l
 from an elevated shell, see below), idle-cpus (each CPU's busy share and a pinning of two sides of whole
 cores, the least busy first, printed as the words -ClientCpus and -ServerCpus take).
 
-The plan ('perf_matrix.py windows-plan PACKAGE UDP_PACKAGE OUT [BASE BASE_UDP]', made on Linux from the
-packages) names arm W's package by its digest, arm P's switches, the arms, the figures and the rules of a
+The plan ('perf_matrix.py windows-plan PACKAGE UDP_PACKAGE OUT [BASE BASE_UDP]', made from the packages
+in a checkout of their commit or on the machine that built them) names arm W's package by its digest, arm P's switches, the arms, the figures and the rules of a
 cell (the foreign-use limit, the runs a disturbed cell is given, the settle, the tail, the readiness
 bound), so nothing here restates them.
 

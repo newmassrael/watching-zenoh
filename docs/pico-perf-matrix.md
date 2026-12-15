@@ -716,8 +716,21 @@ while it lasts.
 The library a Windows program links is the Windows package of the pico C ABI
 (`scripts/lib/pico_windows_package.py`, the zip the release attaches), so the matrix is also run on a Windows
 host against that package. The runner there is `scripts/host-bench/windows/perf_matrix.ps1` (Windows
-PowerShell 5.1 and the MSVC toolchain; no Python on the host). The plan of the run is made on Linux, and the
-reading is judged on Linux.
+PowerShell 5.1 and the MSVC toolchain; it needs no Python of its own). The plan of a run and its gate are
+`perf_matrix.py`'s, made where Python is: in a checkout of the package's commit, as below by hand, or on the
+Windows machine that built the packages, which is told the tree by `WZ_BUILD_SOURCE`.
+
+**A run of one commit, by bx.** `bx --command pico-perf-windows-x64` (and `-x86`) is that whole run on a Windows
+measurement machine alone (`pico_upstream_windows_run.py --run-perf`): the commit's preset package and its udp
+build made there, the plan made of them, the two sides pinned on the cores the runner reads idle (`-Mode
+idle-cpus`), the matrix run as a measured lane (`-Sequential`), and `--gate --measured-lane` over it, whose
+status is the run's. The run directory comes back under `build/pico-perf-windows-<width>/work/runs`, which is
+what the boards of section 7 read. The caller states the tree, as for every Windows command:
+
+```sh
+WZ_BUILD_SOURCE="$(python3 scripts/lib/pico_windows_package.py --source --clean)" \
+    bx --timeout 8h --artifact build/pico-perf-windows-x64/work/runs --command pico-perf-windows-x64
+```
 
 **What is the same.** The program (`perf_probe.c`, whose Windows branches are under `_WIN32` and leave the
 Linux build as it was), the cells and their order, the alternation of the arms, the figures, the repetitions,
@@ -903,8 +916,11 @@ the engine form of the AP matrix's router pair, until each swap moved them);
 `rust-stock` the same fan-in of large samples as wz's cost over upstream's zenoh in one run; `c` the parity run of the
 zenoh-c family (docs/upstream-parity.md section 5b), each build of the zenoh-c ABI that ships in zenoh-c's place
 as its cost over upstream zenoh-c, the fan-in cells of the engine pair among them.
-The Windows widths are boards too, named with what bx cannot yet do for them (their `gap`), and are not read
-until it can.
+`pico-windows-x64` and `pico-windows-x86` read the run of section 6's command of their width, W over P of a
+measured lane's cells, from the perf.json it brought back. A run that measured arm X (only where the environment
+names one; the Windows runner does not run it) also has W over X as rows of their own, each named by the digest
+of the library it measured and by no name of it, so a row is compared only with a run against the same library;
+their target, W over X below 1, is the table of W over X outside the repository.
 
 **What is worse.** A count is worse past the tolerance of section 3.1, and only counts of one instrument (the
 tools `record.txt` names) are compared. A cost ratio is worse only when its interval lies wholly above the
@@ -940,5 +956,6 @@ python3 scripts/lib/perf_landings.py --keep pico-ir <commit> <full log>
 `--land` lands it as an item. The sheriff is that run on a timer: `deploy/perf-sheriff/install.sh --clone DIR` installs
 a systemd user timer on a machine with a clone of its own, whose reading (`run.sh`) moves the clone onto
 origin/main and runs `--land`, the next an hour after it ended. A commit is measured in a worktree of
-its own (`bx-wt new perf-base`, or `$WZ_PERF_BASE_WT`), and the sampled boards on `$WZ_PERF_HOST` with
-`$BX_HOST_REASON`.
+its own (`bx-wt new perf-base`, or `$WZ_PERF_BASE_WT`), and the sampled boards on `$WZ_PERF_HOST` (the Windows
+boards on `$WZ_PERF_WINDOWS_HOST`) with `$BX_HOST_REASON`; with neither, bx places a run on any measurement
+machine of its platform. A Windows board's run is told the tree by `WZ_BUILD_SOURCE`, as above.

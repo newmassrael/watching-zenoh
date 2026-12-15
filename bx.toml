@@ -740,6 +740,35 @@ only_on = ["measure"]
 network = "allow"
 keep = false
 
+# THE PICO ABI PERFORMANCE MATRIX ON WINDOWS, one command for each width a release ships, the boards
+# pico-windows-x64 and pico-windows-x86 of scripts/lib/perf_landings.py: the commit's package of zenoh-pico's
+# preset and its udp build, made on the machine that measures them, planned there, run by
+# scripts/host-bench/windows/perf_matrix.ps1 as a measured lane and judged by perf_matrix.py --gate
+# (pico_upstream_windows_run.py --run-perf). A time is read only on a measurement machine alone, as every
+# measurement here is (`only_on`); the width is the command's own. The caller states the tree, as for every
+# Windows command: `WZ_BUILD_SOURCE="$(python3 scripts/lib/pico_windows_package.py --source --clean)"`. The run
+# directory comes back (perf.json, report.txt, cells.jsonl, the programs' outputs). Two package builds one after
+# the other, each what pico-upstream-windows's build holds.
+[commands.pico-perf-windows-x64]
+platform = "windows"
+run = "python -I scripts/lib/pico_upstream_windows_run.py --run-perf build/pico-perf-windows-x64 --width x64"
+artifacts = ["build/pico-perf-windows-x64/work/runs"]
+alone = true
+only_on = ["measure"]
+network = "allow"
+keep = false
+memory = { floor_mb = 5120, want_mb = 6144 }
+
+[commands.pico-perf-windows-x86]
+platform = "windows"
+run = "python -I scripts/lib/pico_upstream_windows_run.py --run-perf build/pico-perf-windows-x86 --width x86"
+artifacts = ["build/pico-perf-windows-x86/work/runs"]
+alone = true
+only_on = ["measure"]
+network = "allow"
+keep = false
+memory = { floor_mb = 5120, want_mb = 6144 }
+
 [commands.verify]
 # NOT `cargo test --workspace`: this tree refuses a whole-workspace build on
 # purpose (`sce-rust-runtime` raises a `compile_error!`), so the workspace form
