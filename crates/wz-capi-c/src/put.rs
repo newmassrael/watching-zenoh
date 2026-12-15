@@ -364,6 +364,13 @@ pub(crate) unsafe fn put_stated(
         ) else {
             return Z_ENULL;
         };
+        // A closed session sends nothing: zenoh's put finds no primitives to send through
+        // (`zenoh/src/api/session.rs` @ `.ok_or(SessionClosedError)?;`), which zenoh-c's put
+        // names (`zenoh-c/src/put.rs` @
+        // `Err(e) if e.downcast_ref::<SessionClosedError>().is_some() => result::Z_ESESSION_CLOSED,`).
+        if held.engine_ref().is_closed() {
+            return crate::result::Z_ESESSION_CLOSED;
+        }
         // The QoS the configuration gives the key, over what the call states, and what the call
         // states beside it. An engine that does not carry a statement (a node, which writes to its
         // faces by its own tables) refuses the publish by name before anything is sent.
@@ -475,6 +482,12 @@ pub(crate) unsafe fn delete_stated(
         }) else {
             return Z_ENULL;
         };
+        // A closed session sends nothing, as zenoh's delete finds no primitives to send through
+        // (`zenoh/src/api/session.rs` @ `.ok_or(SessionClosedError)?;`), which zenoh-c's delete
+        // answers `Z_EGENERIC` as every refusal of it (`zenoh-c/src/put.rs` @ `match del.wait() {`).
+        if held.engine_ref().is_closed() {
+            return crate::result::Z_EGENERIC;
+        }
         // SAFETY: the caller's contract for the options struct.
         let publish = unsafe { resolve_delete_options(options) };
         // The QoS the configuration gives the key, over what the call states, as on a put, and

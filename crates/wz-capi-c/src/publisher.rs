@@ -934,6 +934,13 @@ pub unsafe extern "C" fn z_publisher_put(
             return Z_ENULL;
         };
         let state = held;
+        // A publisher of a closed session sends nothing: zenoh's put finds no primitives to send
+        // through (`zenoh/src/api/session.rs` @ `.ok_or(SessionClosedError)?;`), which zenoh-c's
+        // publisher put names (`zenoh-c/src/publisher.rs` @
+        // `Err(e) if e.downcast_ref::<SessionClosedError>().is_some() => result::Z_ESESSION_CLOSED,`).
+        if state.engine.as_ref().is_closed() {
+            return crate::result::Z_ESESSION_CLOSED;
+        }
         // A large plain payload the session copies into its provider, as a put made on the
         // session itself is. Asked before the plain lane, which sends bytes.
         #[cfg(all(
@@ -1006,6 +1013,13 @@ pub unsafe extern "C" fn z_publisher_delete(
         let Some(held) = (unsafe { publisher_handle(this_) }) else {
             return Z_ENULL;
         };
+        // A publisher of a closed session sends nothing, as zenoh's delete finds no primitives to
+        // send through (`zenoh/src/api/session.rs` @ `.ok_or(SessionClosedError)?;`), which
+        // zenoh-c's publisher delete answers `Z_EGENERIC` as every refusal of it
+        // (`zenoh-c/src/publisher.rs` @ `if let Err(e) = del.wait() {`).
+        if held.engine.as_ref().is_closed() {
+            return crate::result::Z_EGENERIC;
+        }
         let declared = &held.base;
         // R311y545 — the publisher's declare-time QoS applies to its Del as
         // well as its Put, which is upstream's shape (`z_publisher_delete`
@@ -1595,6 +1609,83 @@ mod engine_tests {
                 );
                 close(session);
             }
+        }
+    }
+
+    /// The writes of a closed session answer as zenoh-c's, whose put and delete find no
+    /// primitives there (`zenoh/src/api/session.rs` @ `.ok_or(SessionClosedError)?;`): a put,
+    /// the session's and a publisher's, names the closed session (`Z_ESESSION_CLOSED`), and a
+    /// delete answers `Z_EGENERIC`, as zenoh-c answers every refusal of a delete. The CONTROL is
+    /// the publisher's put before the close. Turned red by a closed session's write answered as
+    /// sent.
+    #[test]
+    fn a_closed_sessions_writes_answer_as_zenoh_cs_do() {
+        use crate::abi::{z_moved_bytes_t, z_owned_bytes_t};
+        let moved =
+            |bytes: &mut z_owned_bytes_t| (bytes as *mut z_owned_bytes_t).cast::<z_moved_bytes_t>();
+        // SAFETY: a session and a publisher this test opens, each loaned for each call; each
+        // payload is moved into the one call that consumes it.
+        unsafe {
+            let payload = || {
+                let mut bytes: z_owned_bytes_t = std::mem::zeroed();
+                assert_eq!(
+                    crate::bytes::z_bytes_copy_from_str(&mut bytes, c"v".as_ptr()),
+                    Z_OK
+                );
+                bytes
+            };
+            let mut session = open();
+            let mut publisher: z_owned_publisher_t = std::mem::zeroed();
+            assert_eq!(declare(&session, &mut publisher, ZC_LOCALITY_ANY), Z_OK);
+            let loaned = z_publisher_loan(&publisher);
+            let mut bytes = payload();
+            assert_eq!(
+                z_publisher_put(loaned, moved(&mut bytes), std::ptr::null_mut()),
+                Z_OK,
+                "CONTROL: a put of an open session"
+            );
+            assert_eq!(
+                z_close(z_session_loan_mut(&mut session), std::ptr::null_mut()),
+                Z_OK
+            );
+            let mut bytes = payload();
+            assert_eq!(
+                z_publisher_put(loaned, moved(&mut bytes), std::ptr::null_mut()),
+                crate::result::Z_ESESSION_CLOSED,
+                "a publisher's put"
+            );
+            assert_eq!(
+                z_publisher_delete(loaned, std::ptr::null_mut()),
+                Z_EGENERIC,
+                "a publisher's delete"
+            );
+            let key = CString::new(KEY).unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let mut bytes = payload();
+            assert_eq!(
+                crate::put::z_put(
+                    z_session_loan(&session),
+                    z_view_keyexpr_loan(&view),
+                    moved(&mut bytes),
+                    std::ptr::null_mut()
+                ),
+                crate::result::Z_ESESSION_CLOSED,
+                "the session's put"
+            );
+            assert_eq!(
+                crate::put::z_delete(
+                    z_session_loan(&session),
+                    z_view_keyexpr_loan(&view),
+                    std::ptr::null_mut()
+                ),
+                Z_EGENERIC,
+                "the session's delete"
+            );
+            z_publisher_drop(
+                (&mut publisher as *mut z_owned_publisher_t).cast::<z_moved_publisher_t>(),
+            );
+            close(session);
         }
     }
 
