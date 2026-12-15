@@ -2279,6 +2279,30 @@ estimate = [500, 1200]
 after = ["codec-C6"]
 
 [[step]]
+id = "AX-8"
+title = "a transport message read by its view alone: no second form of its facts"
+design = "docs/size/steps/codec-one-form.md"
+section = "6"
+status = "not-started"
+families = ["codec", "transport"]
+cases = ["pico-api-coop-nostd"]
+owner = "ax-form-1216"
+estimate = [1000, 2000]
+after = ["codec-C8", "codec-C6"]
+
+[[step]]
+id = "AX-9"
+title = "the codec's unread bytes named on the generated walk, and owned"
+design = "docs/size/steps/codec-one-form.md"
+section = "7"
+status = "not-started"
+families = ["codec"]
+cases = ["pico-api-coop-nostd"]
+owner = "ax-form-1216"
+estimate = [0, 4430]
+after = ["codec-C8"]
+
+[[step]]
 id = "AX-3"
 title = "the multicast plane, read and owned"
 design = "docs/size/readings/api-twin-over-peer.md"

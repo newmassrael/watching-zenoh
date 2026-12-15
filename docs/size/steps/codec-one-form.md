@@ -105,7 +105,78 @@ repeated attachment and source info is delivered by their last entries, as a Pus
 
 **Order.** With AX-2b-2 (the reply's projection), on C6's tip, whose views keep the body's entries.
 
-## 5. The coverage sum
+## 5. C8: the record walk is the codec's record pull
+
+**Cause.** `network_message::pull` dispatches on the message id by hand (`hand_records`, `record_at`,
+`is_request`, `is_push`, `lend_next`'s seven arms), and reads each kind through a `LentView` impl of
+its own (`lend_view` a kind). SCE generates the same walk from a document: a variant on a peeked byte
+with no field of its own gets `{Codec}Records` (ADR 0130 section 1), whose `next` hands a record of the
+arm the masked tag names, a handle of two words (asserted at compile time), read by `read_with(hook)`
+where the consumer asks, skipped as its own arm when it is not read, ending at a tag no arm names. The
+pinned SCE holds the runtime (`forge-runtime`'s `records.rs`) and the conformance document
+(`codec_zenoh_network_envelope`); wz has no envelope document.
+
+**R.** `sources/codecs/network_message.scxml`: a `<sce:variant tag="peek.mid">` over a
+`<sce:peek-byte>` of five bits, one arm a kind (Interest, ResponseFinal, Response, Request, Push,
+Declare, OAM), each under the build feature its codec is (`codec-*`), no default arm, so a transport
+id ends the walk where it begins. `hand_records` becomes one loop over `NetworkMessageRecords::next`:
+the bytes the walk read are `consumed()`, the record's span is `consumed()` before and after its
+read (the Request's `wire`, `read_alone`'s bytes), and what the consumer is asked before a read
+(`takes`) it is asked of the handle. Each arm's read is `read_with` with `ChainAdmission`; the
+verdict is the sequence's (`verdict()`). `record_at`, `is_request`, `is_push` and `lend_next`
+go; the owned walk (`decode_one_record`) reads the same records, so the third dispatch on the id goes.
+
+**Decided before code.**
+- `take_known`: the consumer may know a Push by its bytes and hand it itself. A network message in a
+  Frame carries no length of its own: upstream reads a Frame's payload as messages one after another
+  until the reader is empty (`commons/zenoh-codec/src/transport/frame.rs` @ `while reader.can_read() {`),
+  each by its id (`commons/zenoh-codec/src/network/mod.rs` @ `fn read_not_push<R: Reader>(`). So no
+  runtime passes a record by a length the wire does not hold, and none is asked of SCE: the consumer is
+  asked with the bytes from `consumed()`, a record it takes is left unread, and the next head passes it
+  as its own arm (`skip_record`), which builds nothing of the consumer's. The receive's Ir row
+  (`docs/size/win-budget/ir-receive.md` section 1) is measured on the step's tip.
+- A kind the build reads no record of (`rx-push`, `rx-response`, `rx-control` off while its codec is
+  built): today it takes the rest of the payload as one skipped record (`WalkedRecord::Skipped`), and
+  the walk keeps that.
+- A kind whose codec the build leaves out: its tag is refused by name, as a Request is today in a build
+  without `rx-request` (`VariantArmNotBuilt`, by `Records::fail`).
+
+**Holds:** `pull`'s walk tests; `request_read::tests`, `response_read::tests`, `push_read::tests`;
+the frame corpus of section 7 of `docs/size/steps/codec-parity.md`. **Red first:** a frame whose
+second record is a kind the build does not read ends its walk as today's does, and a Request in a
+build without `rx-request` is refused by name, both written before the walk changes. Estimate 0 to -700 B (`docs/size/steps/codec-parity.md`
+section 11.4), and AX-6 follows it.
+
+## 6. AX-8: a transport message read by its view alone
+
+**Cause.** The transport message read is 4,953 B against the reference's 1,893 (+3,060). Its bodies
+(api receipt of 2026-12-15): `inbound::read_control` 2,289, `InPlaceExtChain::read_folded` 558,
+`fragment_head_in_place` 290, `read_keep_alive` 137: 3,274 B. `read_control` dispatches on the
+transport id by hand and copies each view it reads into a second form (`ControlFacts`: `InitFacts`,
+`OpenFacts`, a Close's reason) that the judgement then reads; it is AX-2b's cause on the transport
+messages.
+
+**R.** The transport envelope is a document's variant on the peeked id, as the network one is (C8),
+and the read is its generated dispatch (SCE ADR 0202: one method an arm, handed the arm's view read
+whole with the session's hook). The judgement reads the view's fields through the accessors it reads
+`ControlFacts` by today (`is_ack`, `zid`, `lease`, `initial_sn`, `cookie`); `ControlFacts`'s copy
+and the hand dispatch go. `read_folded` is C6b's and is not counted here.
+
+**Deletes.** `read_control`'s dispatch and copies, `read_keep_alive`, `fragment_head_in_place`'s
+own read. Estimate -1,000 to -2,000 B. **Holds:** `inbound`'s control-read tests (the reading
+`parse_inbound_consuming_into` gives the same bytes, refusals and extents included), the handshake
+tests. No delivery changes, so no test turns red by behaviour; the holding tests are written first.
+
+**Order.** After C8, whose document pattern it repeats, and after C6b.
+
+## 7. The unread bytes
+
+The job reading counts 4,430 B of the codec area that no job names (win-wire section 6, "unread"). No
+lane claims them. They are registered with C8's walk (AX-9): the first step is the reading that names
+each body and its caller on C8's tip, since a body the generated walk no longer calls is gone with it;
+the bytes left after that reading get a structure of their own. Estimate 0 to -4,430 B until named.
+
+## 8. The coverage sum
 
 | job (api) | over | step | owner | estimate (B) |
 |---|---:|---|---|---:|
@@ -117,27 +188,29 @@ repeated attachment and source info is delivered by their last entries, as a Pus
 |  |  | F: a reply is a publication | ax-form | -500 / -1,200 |
 | extensions | +3,582 | C9a, C9b | codec | -2,500 / -4,000 |
 | transport message write | +1,554 | heads over `Layout` | ax-form | -300 / -800 |
-| transport message read | +3,060 | none | - | 0 |
-| unread | +4,430 | none | - | 0 |
+| transport message read | +3,060 | AX-8: the view alone | ax-form | -1,000 / -2,000 |
+| unread | +4,430 | AX-9: named in C8's walk | ax-form | 0 / -4,430 |
 | primitives and scouting | +395 | none | - | 0 |
 | definitions of a message | -11,475 | - | - | - |
-| **sum** | **+23,297** | | | **-11,300 / -23,200** |
+| **sum** | **+23,297** | | | **-12,300 / -29,630** |
 
-Short by 97 to 11,997 B. The two jobs with no step (transport message read +3,060, unread +4,430) are
-the next reading of this lane; neither is designed here. **L** for the overs, estimates as stated.
+At the low side short by 10,997 B; the high side covers it. Every job over its bound has a step.
+**L** for the overs, estimates as stated.
 
-## 6. Steps
+## 9. Steps
 
 | step | after | deletes |
 |---|---|---|
 | AX-5 (W1) | the layout sink line, AX-2b-2, SR18 in the pin | the four writers' parts trees |
 | AX-6 (R1) | codec-C8, and L3-4 of `docs/design/l3-sessions-1215.md` | `lend_view` a kind, `LentView`, `RecordView`, `take_record_apart` |
 | AX-7 (F) | codec-C6 | `reply::in_place`'s body readers and `LentBody` |
+| AX-8 | codec-C8, codec-C6 | `read_control`'s dispatch and `ControlFacts`, `read_keep_alive` |
+| AX-9 | codec-C8 | the unread bodies the reading on C8's tip names |
 
 Each is measured on its tip against its merge base by the size verdict's four images (nostd, pdef, api,
 ship), each at or below the base, and is not landed otherwise.
 
-## 7. What this note does not claim
+## 10. What this note does not claim
 
 No estimate here is measured. Whether SCE takes SR18 in the form section 2 states is SCE's to decide;
 without it W1 deletes nothing. R1's bytes depend on L3-4's shape, not designed here.
