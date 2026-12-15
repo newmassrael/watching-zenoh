@@ -6,7 +6,7 @@ as one. The owner's charge: the area is won by structure, not by diets, in size 
 a step counts only where it deletes an old path whole, and each of the four images (nostd, pdef, api,
 ship) stays at or under its base at every landing.
 
-Area, `pico-api-coop-nostd`: now 155,270 B / target at most 50,269 B / zenoh-pico 55,451 B.
+Area, `pico-api-coop-nostd`: now 155,291 B / target at most 50,269 B / zenoh-pico 55,451 B.
 
 ## 1. The reading
 
@@ -14,18 +14,18 @@ The explain reports of `pico-api-coop-nostd` and `pico-client-coop-nostd` (size 
 `--explain`, zenoh-pico pin `6a881c21dad1`), read 2026-12-15 from main between `0a76673413` and
 `c37e188d8b`, on the boundary `0a76673413` set: the cooperative engine's driver (L0) and transport
 (L2) modules are counted in driver and transport, its session work in sessions. The coordinator's
-reading of main `2046ddc676` (all four cases) replaces these figures when it lands; the jobs and the
-structures below do not depend on its last hundred bytes.
+reading of main `2046ddc676` (all four cases, 2026-12-16) gives the area figures of the table below;
+the api case's bodies of section 3 read the same there (`connectivity` 6,910, `face_table` 3,754,
+`face_plane` 1,417), so the jobs keep their figures and the area moves by its 21 B.
 
 | case | sessions, wz | zenoh-pico | over | the register's rows (old boundary, `59a1f16e3d`) |
 |---|---:|---:|---:|---|
-| `pico-api-coop-nostd` | 155,270 | 55,451 | +99,819 | 191,848 against 55,451 (+136,397) |
-| `pico-client-coop-nostd` | 49,480 | 27,004 | +22,476 | 55,492 against 27,004 (+28,488) |
-| `pico-peer-coop` | 61,451 | 29,888 | +31,563 | 73,505 against 29,888 (+43,617) |
+| `pico-api-coop-nostd` | 155,291 | 55,451 | +99,840 | 191,848 against 55,451 (+136,397) |
+| `pico-client-coop-nostd` | 49,484 | 27,004 | +22,480 | 55,492 against 27,004 (+28,488) |
+| `pico-peer-coop` | 61,314 | 29,888 | +31,426 | 73,505 against 29,888 (+43,617) |
 
-The peer's figure is the ledger's `rebased` record of `0a76673413` (no explain report of the peer
-on the new boundary was at hand); its job split waits on the coordinator's reading (section 6). The
-register's `[[row]]` entries still hold the old boundary and are refreshed by the coordinator.
+Every figure of this table is the `2046ddc676` reading's. The register's `[[row]]` entries still hold
+the old boundary and are refreshed by the coordinator.
 
 Two facts of the reading shape every structure below:
 
@@ -71,7 +71,7 @@ Estimates are bytes removed from the area, low to high.
 | PUT a put decided and written | `put_on_faces` 2,589, `decide_put` 1,797, `push_within` 1,576, `chain_from` 1,144, `publish_verdicts_at` 987, `send_as` 639, `put_on_links` 568, `send_by_passes` 563 (engine 7,496, core 6,193) | 15,276 | 593 | transport 3,723, driver 254 | 593 | perf-tx (`s3-6-put-lane.md`, L3-3), thr-cpu, RTC | S3-6 1b, 1c, 2, 2b; S3-5b | 3,500 to 6,000 | 5,500 (4.7) | 3,183 to 5,683 |
 | QUERY a get, its legs, a query, its replies | `get_on` 6,072, `retire_gets_by` 2,838, `hand_reply` 1,698, `pin_request` 1,401, `run_peer_queryable` 1,226, `Replying::stage` 1,012 (engine 17,924) | 25,011 | 13,467 | doors | 13,467 | sz-get (L3-5), edge-doors (GF-1 to GF-3) | L3-5: the get one row of L3; GF-1 to GF-3 | 5,000 to 8,000 | - | 3,544 to 6,544 |
 | OPEN the open and the close | `assemble` 2,902, `lend_session` 1,773, `Session::close` 1,757, `OpenEndpoints::write_into` 452, `place_session` 422 | 9,522 | 4,718 | driver | 4,718 | session-open (`open-close-one-body.md`), readturn S4 | OC1 to OC4; S4 | 3,000 to 5,100 | - | 0 to 1,804 |
-| CONN the watchers of the faces and the links | `tell_faces` 3,529, `Connectivity::declare` 914, `link_of_row` 537, `FaceTable` reads | 5,535 | 848 | transport 613 | 848 | ws-conn-1216 | **WS-1** (4.1) | 1,500 to 2,200 | - | 2,487 to 3,187 |
+| CONN the watchers of the faces and the links | `tell_faces` 3,529, `Connectivity::declare` 914, `link_of_row` 537, `FaceTable` reads | 5,535 | 848 | transport 613; doors `connectivity.c` 5,584 against wz's `connectivity.rs` 6,910 | 848 | ws-conn-1216 | **WS-1** (4.1) | 1,500 to 2,200 | - | 2,487 to 3,187 |
 | TEXT an endpoint's text read and written | `read_endpoint` 662, `read_socket_addr` 551, `EndpointView::link_config` 502, `EndpointText::write` 418, `dialled_text` 224 | 3,991 | 0 | driver 4,736 | 0 | none (beside open-links' accessor) | **WS-2** (4.2): the session's readers and copies | 800 to 1,400 | 2,591 to 3,191 | 0 |
 | REMOTE what a peer declares | `dispatch_declare_record` 2,212, `DirectSink::declare` 1,481, `resolve_rows` 501 | 5,264 | 1,650 | - | 1,650 | perf-rx (L3-4) | L3-4 one record hand | 1,500 to 2,500 | - | 1,114 to 2,114 |
 | DELIVER a received sample to the rows | `hand_lent_push_held` 2,243, `call_pinned` 1,491, `pin_walk` 1,230 | 7,232 | 3,696 | - | 3,696 | perf-rx (`rx-route-table-1215.md`, L3-4) | L3-4; the route table S1 to S2 | 1,000 to 2,500 | - | 1,036 to 2,536 |
@@ -82,7 +82,7 @@ Estimates are bytes removed from the area, low to high.
 | REPLAY the replay and the Interests | `tell_rows` 1,027, `declared_value` 611, `send_change` 514 | 6,021 | 6,709 | - | 6,709 | (under) | L3-2 (held) | 0 | - | -688 |
 | LIVE liveliness | `read_token_view` 839, `hand_lost_tokens` 507 | 2,345 | 6,154 | - | 6,154 | (under) | none | 0 | - | -3,809 |
 | TASKS the tasks, the admin space, encodings | `json::escape_pieces` 586, `z_encoding_from_substr` 264 | 1,876 | 2,561 | - | 2,561 | (under) | none | 0 | - | -685 |
-| area | | 155,270 | 55,451 | | 55,451 | | | 51,900 to 77,047 | 18,946 to 20,346 | |
+| area | | 155,291 | 55,451 | | 55,451 | | | 51,900 to 77,047 | 18,946 to 20,346 | |
 
 The DECL row's estimate holds L3-1's acceptance (api -10,000 or more on the rebased rows, the engine's
 bytes of the declarations one door each) and the core's half (section 4.6). The READ, PUT and GROUP
@@ -306,9 +306,27 @@ bounds; the reading on L3-1's tip decides WS-R's estimate before its code.
 | QUERY, REPLAY, TASKS, DELIVER, LIVE, ADV, SCOUT | 7,088 | 11,942 | -4,854 | (under) |
 | area | 49,480 | 27,004 | +22,476 | |
 
-The peer's jobs wait on the coordinator's reading of `2046ddc676`; its area is 61,451 against
-29,888 on `0a76673413`'s rebased rows. Each step's `cases` in the register names the cases its
-bodies are in.
+`pico-peer-coop` on `2046ddc676`, by the modules that hold its bytes (61,314 against 29,888). The
+reading is a log whose body names are cut before the method, so the engine module's bodies and
+zenoh-pico's split by job are not read from it; the jobs below are the modules' and need the
+report's JSON to be read by body:
+
+| job | wz modules | wz |
+|---|---|---:|
+| DECL | `session_tables` 10,333, `own_key` 1,888, `session_tables::told` 468 | 12,689 |
+| (the engine, unsplit) | `wz_capi_coop::engine` | 12,522 |
+| PUT | `push::put` 2,409, `send_place` 2,186, `push::deciding` 574, `filter_verdicts` 555, `pubsub::in_place` 441, `publish_options` 411 | 6,576 |
+| READ | `registry` 1,373, `face_table` 1,217, `face_rejoin` 649, `due_word` 523 | 3,762 |
+| SCOUT | `scout_port` 1,306, `hello_table` 948, `scout` 758, `scouting_host` 459 | 3,471 |
+| TEXT | `endpoint` 1,624, `address_text` 967, `locator_grammar` 750 | 3,341 |
+| REMOTE | `declare::remote` 1,167, `wireexpr_resolve` 824 | 1,991 |
+| OPEN | `open::region` 890, `open_source` 814 | 1,704 |
+| REPLAY | `replay` 849, `replay::at_once` 771 | 1,620 |
+| REST, TASKS, DELIVER | `runtime_cell` 1,157, `push::receive` 403, `encoding_hint` 400 | 1,960 |
+| the other 188 modules | | 11,678 |
+| area | | 61,314 |
+
+Each step's `cases` in the register names the cases its bodies are in.
 
 ## 7. Performance
 
@@ -331,5 +349,5 @@ until the coordinator gives each a lane. The steps of other lanes in section 3 a
 this note registers none of them. Overlaps told before any code: WS-1 with readturn (it no longer
 touches the change's carry), WS-2 with open-links (the session's config reading) and l3-group (the group's locator),
 WS-F with every lane of section 3 (it takes only what they leave), 4.6 with L3-1's owner. Waiting: the
-coordinator's reading of the four cases at `2046ddc676`, the owner of L3-1, and the register's rows
-refreshed on the new boundary.
+owner of L3-1, the peer's report as JSON (its split by body), and the register's rows refreshed on
+the new boundary.
