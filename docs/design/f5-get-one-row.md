@@ -123,9 +123,12 @@ leave the engine's reach:
   group list. That report replaces `GetSend`'s seven cells. One hold then runs
   `tables.settle_get_issue(..)` and takes what ended. The session's own queryables and tokens are
   asked after that, as now.
-- `end_gets(ender)` replaces `retire_gets_by`, `hand_held_of`, `next_get_to_end`,
-  `hand_ended_gets` and `note_ended_gets`. It is one loop: take the session as the ender says, run
-  `get_end_step`, let go, make the call or calls, and drop or let go the row as `removal` says.
+- `retire_gets_by(ender)` keeps its name, because the run's text layout
+  (`crates/wz-capi-pico/link/run-text.ld`) places it by that name. Its body becomes one loop: take
+  the session as the ender says, run `get_end_step`, let go, make the call or calls, and drop or
+  let go the row as `removal` says. `hand_held_of` and `next_get_to_end` are gone.
+  `hand_ended_gets` stays as the hand-out's one out-of-line entry. `note_ended_gets` is the
+  issue's, and F5-2 replaces it.
 
 The answer turn becomes one writer. The program, the admin space and the advanced cache hand it
 the parts of a reply. The writer stages the reply, writes it to the query's place and owes its
@@ -149,7 +152,7 @@ family would change the reading and not the image, and the whole image is read b
 
 | step | structure | deletes | family now | estimate | accepted when |
 |---|---|---|---:|---:|---|
-| F5-1 | the end in L3: `get_end_step` and the engine's `end_gets` loop | `retire_gets_by`, `hand_held_of`, `next_get_to_end`, `hand_ended_gets`, `note_ended_gets`; `next_get`, `next_claimed`, `retire_next_get_of`, `timeout_reply_of` as engine entries | 3,228 | -700 to -1,500 | the end's bodies at or under 2,500 family B |
+| F5-1 | the end in L3: `get_end_step`, and the engine's walk (`retire_gets_by`, its name kept where the run's text layout names it) a loop of steps | `retire_gets_by`'s own walk of the table, `hand_held_of`, `next_get_to_end`; `next_claimed`, `retire_next_get_of`, `timeout_reply_of`, `lend_held` as engine entries | 3,228 | -700 to -1,500 | the end's bodies at or under 2,500 family B |
 | F5-2 | the issue in L3 (`get_issue`, `settle_get_issue` over columns), and the legs sent once: the Request encoded once into the leg the put's fan-out writes to every face, per face only what differs (a buffer's descriptor where the peer reads shared memory) | `ask_legs`, `begin_issue`, `settle_issue` (engine), the groups' rounds of the get, `GetSend`'s cells, `GetSend::told` and its per-link build (`GetSend::send_to`, `RequestWriter::write_layout` per face), `owe_leg` / `unsent_leg` / `settle_get` as engine entries, the engine's `LinkLegs` columns of a get | 7,068 | -3,300 to -4,400 | `get_on` and the Request's write at or under 3,700 family B |
 | F5-3 | a Request read and its queryables asked under one lookup of the face | the second lookup and `run_peer_queryable`'s own answer turn over `pin_request`'s | 1,226 | -300 to -800 | set on F5-2's tip, before its code |
 | F5-4 | a held reply kept as its Response, read by the one reader of a Response (`lend_response`) | `HeldReply::record`'s rebuild of a reply, the held reply's own projection | 711, inside F5-1's bodies today | -400 to -700 | set on F5-3's tip |

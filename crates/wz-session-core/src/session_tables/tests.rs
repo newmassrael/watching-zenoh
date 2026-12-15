@@ -3676,25 +3676,48 @@ fn a_walk_retires_each_get_its_pick_names_once_and_marks_it_first() {
     let (first, other, last) = (begin(7), begin(8), begin(7));
     assert_eq!(tables.settle_get(last), Some(LegEnded::Over));
     let claim = tables.take_ended_gets().expect("a get ended");
-    let marked = core::cell::Cell::new(0u32);
+    let mut marks = Vec::new();
     let mut retired = Vec::new();
-    let mut cursor = 0;
-    while let Some((handle, removal)) = tables.retire_next_get_of(
-        &mut cursor,
-        |callback| *callback == 7,
-        |_| marked.set(marked.get().saturating_add(1)),
-    ) {
-        assert!(matches!(removal, Removal::Taken(_)), "no call runs");
-        retired.push(handle);
+    let mut walk = GetEndWalk::new(GetsPicked::By(&|callback| *callback == 7));
+    while walk.goes_on() {
+        let step = tables.get_end_step(
+            &mut walk,
+            crate::policy::HeldRepliesAtDeadline::Deliver,
+            &mut |_, end| marks.push(end),
+        );
+        let Some(GetEndStep::Retired(get)) = step else {
+            panic!("a walk of a pick hands nothing held and finds a get each step it takes");
+        };
+        assert!(
+            matches!(get.removal, Some(Removal::Taken(_))),
+            "no call runs"
+        );
+        assert!(get.timeout.is_none(), "a pick's walk begins no timeout");
+        retired.push(get.handle);
     }
     assert_eq!(retired, [first, last], "each once, the ended get too");
-    assert_eq!(marked.get(), 2, "each marked before it left");
+    assert_eq!(
+        marks,
+        [GetEnd::Standing, GetEnd::Answered],
+        "each marked before it left, with how it stood"
+    );
     assert_eq!(claimed(&tables, claim), [], "the ended get is retired");
     assert_eq!(
         tables.next_get(&mut 0, &|callback| *callback == 8),
         Some((other, GetEnd::Standing)),
         "CONTROL: another asker's get stands"
     );
+    let mut one = GetEndWalk::new(GetsPicked::One(other));
+    let step = tables.get_end_step(
+        &mut one,
+        crate::policy::HeldRepliesAtDeadline::Deliver,
+        &mut |_, _| {},
+    );
+    assert!(
+        matches!(step, Some(GetEndStep::Retired(RetiredGet { handle, .. })) if handle == other),
+        "a cancel of one get retires it with no walk"
+    );
+    assert!(!one.goes_on(), "and takes no further step");
 
     let mut held = latched_tables();
     let get = held
@@ -3710,15 +3733,18 @@ fn a_walk_retires_each_get_its_pick_names_once_and_marks_it_first() {
         )
         .unwrap();
     let call = held.begin_reply(get.handle).unwrap();
-    let mut cursor = 0;
-    let (handle, removal) = held
-        .retire_next_get_of(&mut cursor, |_| true, |_| {})
-        .expect("a get a call of which runs is retired, not refused");
-    assert_eq!(handle, get.handle);
-    assert!(matches!(removal, Removal::AfterCalls));
-    assert!(held
-        .retire_next_get_of(&mut cursor, |_| true, |_| {})
-        .is_none());
+    let mut walk = GetEndWalk::new(GetsPicked::By(&|_| true));
+    let step = held.get_end_step(
+        &mut walk,
+        crate::policy::HeldRepliesAtDeadline::Deliver,
+        &mut |_, _| {},
+    );
+    let Some(GetEndStep::Retired(retired)) = step else {
+        panic!("a get a call of which runs is retired, not refused");
+    };
+    assert_eq!(retired.handle, get.handle);
+    assert!(matches!(retired.removal, Some(Removal::AfterCalls)));
+    assert!(!walk.goes_on(), "no other get stands");
     assert!(ended(call), "the last call of a retired get");
     assert!(held.release_get(get.handle).is_some());
 }
@@ -3930,6 +3956,117 @@ fn a_retired_get_hands_back_every_row_it_held() {
         taken += 1;
     }
     assert_eq!(taken, keys.len());
+}
+
+/// A walk of a claim hands each ended get what it held, one reply a step with a call begun on the
+/// get's row, gives each row back at its next step, and then retires the get: the deadline's call
+/// begun first for a get told by reply, none for one told silently, each get marked once with how
+/// it stood. The CONTROL is the rows the get holds before the walk. Turned red by a step that
+/// retires a get before what it held (`GetEnd::hands_held` unread in
+/// `SessionTables::get_end_step`), one that keeps a lent row past the next step, or one that
+/// begins a timeout's call for a get told silently.
+#[cfg(feature = "storage-profile")]
+#[test]
+fn a_claims_walk_hands_what_each_get_held_then_retires_it_with_its_timeout() {
+    use crate::reply_sink::{ReplyKind, ReplyRef};
+    fn held(tables: &mut LatchedTables) -> usize {
+        let lend = tables.held_lend();
+        tables.held.lend(lend).len()
+    }
+    let mut tables = latched_tables();
+    let mut begin = |told, n| {
+        let get = tables
+            .begin_get(
+                PendingGetAsk {
+                    kind: GetKind::Query,
+                    accept: ReplyAcceptance::Any,
+                    mode: ConsolidationMode::Latest,
+                    deadline: 10,
+                    told,
+                },
+                latched(n),
+            )
+            .unwrap()
+            .handle;
+        assert!(tables.owe_leg(get, ASKED_AT, crate::get_legs::LegOwes::Final));
+        get
+    };
+    let replied = begin(DeadlineTold::Reply, 1);
+    let silent = begin(DeadlineTold::Silent, 2);
+    for key in ["k/0", "k/1"] {
+        let reply = ReplyRef::new(0, key, ReplyKind::Put, b"1");
+        assert!(matches!(
+            tables.admit_reply(
+                replied,
+                Answering::Reply(&mut open_keys()),
+                ASKED_AT,
+                &reply
+            ),
+            ReplyAdmitted::Held
+        ));
+    }
+    assert_eq!(held(&mut tables), 2, "CONTROL: a row a key held");
+    assert!(tables.time_out_get(replied));
+    assert!(tables.time_out_get(silent));
+    let claim = tables.take_ended_gets().expect("both gets ended");
+    let mut walk = GetEndWalk::new(GetsPicked::Claim(claim));
+    let mut marks = Vec::new();
+    let mut handed = Vec::new();
+    let mut retired = Vec::new();
+    while walk.goes_on() {
+        let step = tables.get_end_step(
+            &mut walk,
+            crate::policy::HeldRepliesAtDeadline::Deliver,
+            &mut |_, end| marks.push(end),
+        );
+        match step.expect("a step for each held reply and each get") {
+            GetEndStep::Held(call) => {
+                let lent = walk.lent().expect("the reply handed is lent out");
+                // SAFETY: the row lies apart from the tables, which stand, and is lent out.
+                handed.push(std::string::String::from(
+                    unsafe { lent.reply() }.record().keyexpr,
+                ));
+                assert!(call.is_some(), "no call of the get runs");
+                if let Some(call) = call {
+                    assert!(!ended(call), "a get that stands is let go of by no call");
+                }
+            }
+            GetEndStep::Retired(get) => {
+                let timeout = get.timeout.map(|(reply, call)| {
+                    assert_eq!(reply.payload, b"Timeout");
+                    ended(call)
+                });
+                if timeout == Some(true) {
+                    assert!(tables.release_get(get.handle).is_some());
+                }
+                retired.push((get.handle, get.end, get.told, timeout));
+            }
+        }
+    }
+    assert_eq!(handed, ["k/0", "k/1"], "what the get held, in order");
+    assert_eq!(
+        retired,
+        [
+            (
+                replied,
+                GetEnd::TimedOut,
+                Some(DeadlineTold::Reply),
+                Some(true)
+            ),
+            (silent, GetEnd::TimedOut, Some(DeadlineTold::Silent), None),
+        ],
+        "the timeout's call begun for the get told by reply alone, and retired after it"
+    );
+    assert_eq!(
+        marks,
+        [GetEnd::TimedOut, GetEnd::TimedOut],
+        "each marked once"
+    );
+    assert!(
+        walk.take_lent().is_none(),
+        "the last lent row was given back"
+    );
+    assert_eq!(held(&mut tables), 0, "every row the gets held is free");
 }
 
 /// A reply lent out for a get's call stays its walk's until that walk gives it back, though another

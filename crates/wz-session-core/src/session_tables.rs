@@ -2486,7 +2486,7 @@ const ENDED_LEFT: u64 = 1 << 32;
 
 /// The gets one hold ended, taken under it ([`SessionTables::take_ended_gets`]) for the thread that
 /// held it to hand out once the tables are let go: no other walk of the ended gets picks them
-/// ([`SessionTables::next_claimed`]), so what a get held is handed by the thread that ended it, whatever gets
+/// ([`SessionTables::get_end_step`]), so what a get held is handed by the thread that ended it, whatever gets
 /// another thread ends meanwhile. The claim's number, which each row of it keeps, over two bits that
 /// say whether it holds one get or more.
 #[must_use = "the gets named are handed out by no one else"]
@@ -7568,10 +7568,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// ended get held and its timeout are handed to its callback by such calls before it is
     /// retired. See [`Self::begin_entity`].
     pub fn begin_reply(&self, handle: PendingGetHandle) -> Option<RowCall<ReplyCallback<F>>> {
+        Self::begin_on(self.kept_pending_get(handle)?)
+    }
+
+    /// [`Self::begin_reply`] on the get's row `row`, found already.
+    fn begin_on(row: &PendingGet<F, P>) -> Option<RowCall<ReplyCallback<F>>> {
         const {
             assert!(row_may_lie_in::<P>(ReplyCallback::<F>::READS_ROW_IN_PLACE), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
         }
-        self.kept_pending_get(handle)?.callback.begin()
+        row.callback.begin()
     }
 
     /// Let go of the get `handle` named, retired while a call of it ran, once that call ended
@@ -7613,7 +7618,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     // Apart from `next_get`, whose test is one a walk names: the hand-out of every get's end makes no
     // call for it.
     #[inline(never)]
-    pub fn next_claimed(
+    fn next_claimed(
         &self,
         cursor: &mut usize,
         claim: EndedGets,
@@ -7626,27 +7631,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     *cursor = usize::MAX;
                 }
                 return Some((handle, row.end));
-            }
-        }
-    }
-
-    /// Retire the next get at or after `cursor` whose callback `picks` names, standing or ended,
-    /// `mark` run on its callback first, under the same hold, so that no call of it made after
-    /// reads it unmarked (a cancellation's mark): its handle and how its row left
-    /// ([`Self::cancel_get`]), for a caller that ends every get of one asker (a cancellation) or
-    /// of the session (its close), letting go of the session between two. A walk from cursor `0`
-    /// to `None` retires each such get once and ends: the cursor moves past every get it reads,
-    /// so a get is never read twice, whatever its retirement answered.
-    pub fn retire_next_get_of(
-        &mut self,
-        cursor: &mut usize,
-        picks: impl Fn(&F::Reply) -> bool,
-        mark: impl Fn(&ReplyCallback<F>),
-    ) -> Option<(PendingGetHandle, Removal<PendingGet<F, P>>)> {
-        loop {
-            let (handle, _) = self.next_get(cursor, &picks)?;
-            if let Some(removal) = self.cancel_get(handle, &mark) {
-                return Some((handle, removal));
             }
         }
     }
@@ -7891,15 +7875,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &self,
         handle: PendingGetHandle,
     ) -> Option<crate::reply_sink::ReplyRef<'static>> {
-        let row = self.kept_pending_get(handle)?;
-        if row.end != GetEnd::TimedOut {
-            return None;
-        }
-        row.told.reply(request_of(handle))
+        self.kept_pending_get(handle)?.timeout_reply(handle)
     }
 
     /// Take the gets that ended since the last claim, for the caller to hand out once it lets go of
-    /// the tables ([`Self::next_claimed`]): called by every hold that may have ended one, so a claim
+    /// the tables ([`Self::get_end_step`]): called by every hold that may have ended one, so a claim
     /// holds what its own hold ended. `None` where none ended. No row is read: each get that ends
     /// keeps the number of the claim it ended under, and the gets that end after this are of the next.
     // Out of line: every hold that may end a get takes its ends through this one body.
@@ -10026,10 +10006,12 @@ impl<F: RowCallbacks, P: Storage> crate::declare::liveliness_subscriber::LocalLi
 
 #[cfg(feature = "entity-change")]
 pub mod change;
+mod get_end;
 pub mod own_key;
 mod plans;
 mod row_fact;
 
+pub use get_end::{GetEndStep, GetEndWalk, GetsPicked, RetiredGet};
 pub use plans::{KeyPlan, PlanRead, Planned, PlannedRows};
 pub mod told;
 
