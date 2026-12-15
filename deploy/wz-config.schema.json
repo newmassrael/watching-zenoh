@@ -57,7 +57,7 @@
                 "off",
                 "on"
               ],
-              "default": "off",
+              "default": "on",
               "x-zext-scope": "session",
               "x-zext-binding": "live",
               "x-zext-mutability": "hot",
@@ -107,7 +107,7 @@
                 "off",
                 "on"
               ],
-              "default": "off",
+              "default": "on",
               "x-zext-scope": "link",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -390,7 +390,7 @@
                 "tie-by-zid",
                 "keep-each"
               ],
-              "default": "tie-by-zid",
+              "default": "keep-each",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -439,7 +439,7 @@
                 "stateless",
                 "fixed"
               ],
-              "default": "stateless",
+              "default": "fixed",
               "x-zext-scope": "link",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -465,7 +465,7 @@
                 "held-faces",
                 "every-face"
               ],
-              "default": "held-faces",
+              "default": "every-face",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -502,7 +502,7 @@
                 "intersects",
                 "equals"
               ],
-              "default": "intersects",
+              "default": "equals",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -718,7 +718,7 @@
                 "off",
                 "on"
               ],
-              "default": "off",
+              "default": "on",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -898,7 +898,7 @@
                 "off",
                 "on"
               ],
-              "default": "off",
+              "default": "on",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -910,7 +910,7 @@
                 "stamped",
                 "implied"
               ],
-              "default": "stamped",
+              "default": "implied",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -922,7 +922,7 @@
                 "once",
                 "again"
               ],
-              "default": "once",
+              "default": "again",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -934,7 +934,7 @@
                 "query-key",
                 "empty"
               ],
-              "default": "query-key",
+              "default": "empty",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -982,7 +982,7 @@
                 "close-with-reason",
                 "fin"
               ],
-              "default": "close-with-reason",
+              "default": "fin",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -994,7 +994,7 @@
                 "close-with-reason",
                 "fin"
               ],
-              "default": "close-with-reason",
+              "default": "fin",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",

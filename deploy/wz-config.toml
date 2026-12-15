@@ -8847,10 +8847,11 @@ reason = "zenoh-pico has no quic/ link."
 zenoh = "none"
 reason = "No key of upstream's configuration states it: zenoh's quic/ link is quinn's, whose stream window is quinn's own receive window, held on the heap."
 
-# A policy is behaviour upstream does not have; it is declared with what upstream does and
-# defaults to that, so a build that states nothing is the original's (a policy is never on in an
-# upstream defconfig). `kind` is `bool` (default `off`) or `choice` (`choices`, one of them the
-# default). Each is a field of `SessionPolicy` (crates/wz-session-core/src/policy_generated.rs,
+# A policy is behaviour one upstream original has and another has not; it is declared with what
+# upstream does and defaults to zenoh-pico's own value, the core's default (owner, 2026-12-15), so
+# a build that states nothing behaves as zenoh-pico, and an original whose own value differs
+# states it in `[policy.original_default]`. `kind` is `bool` or `choice` (`choices`, one of
+# them the default). Each is a field of `SessionPolicy` (crates/wz-session-core/src/policy_generated.rs,
 # generated) and a Kconfig symbol; a build states it as `WZ_POLICY_<NAME>`. A policy enters in its
 # own change, with a pair of tests that name each of its values.
 #
@@ -8869,19 +8870,21 @@ reason = "No key of upstream's configuration states it: zenoh's quic/ link is qu
 # policy a constant of the build, held in no byte.
 #
 # A bool policy whose code a behaviour capability carries names it in `capability`: the capability
-# puts the code in the build and the policy turns it on, its `default` upstream's as for every
+# puts the code in the build and the policy turns it on, its `default` zenoh-pico's as for every
 # policy (docs/design/behaviour-capabilities-as-policies.md). A build without the capability keeps
-# the default alone in the policy's domain, so a stage after the build that states another value
-# is refused by name, as a statement of a limit read by an absent capability is: the generated
+# its first value, `off`, alone in the policy's domain and runs it whatever the `default`, as the
+# policy has no behaviour there, so a stage after the build that states another value is refused
+# by name, as a statement of a limit read by an absent capability is: the generated
 # Rust reads wz-session-core's `carries-<capability>`, which the ABI's capability forwards. The
 # policy's Kconfig symbol depends on the capability's and defaults to on where the
-# capability is selected and no stage after the build selects a policy
+# capability is selected and either the policy's default is on or no stage after the build
+# selects a policy
 # (`WZ_POLICY_RUN_TIME_SELECTION`, true where a capability whose doors select one is on): such a
 # build, an MCU image's, decides by its capabilities alone, as before the policy existed, and its
 # domain of one value holds no byte.
 #
 # `[policy.original_default]` states an original's own behaviour, keyed by the original (zenoh,
-# zenoh-c, zenoh-pico): zenoh-pico's in every policy, as wz's defaults are held to it, so a policy
+# zenoh-c, zenoh-pico): zenoh-pico's in every policy, its `default`, as wz's defaults are held to it, so a policy
 # declared without it is refused (`wz_config.py --check`), and zenoh's and zenoh-c's where theirs is
 # not the `default`. Where a value is not the `default`, that original's defconfig states it, and an
 # ABI that stands in for it opens its sessions at it (`SessionPolicy::of_original`), so a build
@@ -8944,7 +8947,7 @@ zenoh-pico = "off"
 id = "tx-expiry-keeps-session"
 kind = "bool"
 kconfig = "WZ_POLICY_TX_EXPIRY_KEEPS_SESSION"
-default = "off"
+default = "on"
 upstream = "Closes the session as unresponsive when a blocking message found no room in its deadline, and tells the sender nothing."
 scope = "session"
 binding = "live"
@@ -8953,9 +8956,9 @@ wire = "visible"
 since = 2
 help = '''
 What happens when a blocking message finds no room within its deadline. Off,
-the session is closed as unresponsive and the send reports success. On, the
-message is dropped, the send reports that the transport was not available,
-and the session stays open: a slow link costs the message and not the
+as zenoh, the session is closed as unresponsive and the send reports success.
+On, as zenoh-pico, the message is dropped, the send reports that the transport
+was not available, and the session stays open: a slow link costs the message and not the
 session. A link that stays blocked is closed after TX_EXPIRY_CLOSE_AFTER such
 messages in a row, when that limit is not 0. A multicast group never closes
 either way.
@@ -8970,6 +8973,8 @@ either way.
 # (`io/zenoh-transport/src/unicast/universal/tx.rs` @
 # `"Unable to push non droppable network message to {}. Closing transport!"`).
 zenoh-pico = "on"
+zenoh-c = "off"
+zenoh = "off"
 
 [[policy]]
 id = "declaration-sync-pacing"
@@ -9067,7 +9072,7 @@ zenoh-pico = "off"
 id = "multicast-link-requires-iface"
 kind = "bool"
 kconfig = "WZ_POLICY_MULTICAST_LINK_REQUIRES_IFACE"
-default = "off"
+default = "on"
 upstream = "Opens a multicast link whose locator names no interface on the first interface that can carry multicast, or on the kernel's choice when the host has none, so the link may sit on an interface nobody chose. zenoh-pico's listen has no link for a group that names no interface: `on`."
 scope = "link"
 binding = "open"
@@ -9094,6 +9099,8 @@ the locator names no link it has; off, the group is joined as zenoh joins it.
 # other link a group's address opens (`vendor/zenoh-pico/src/link/link.c` @
 # `z_result_t _z_listen_link(`).
 zenoh-pico = "on"
+zenoh-c = "off"
+zenoh = "off"
 
 [[policy]]
 id = "reliable-gap-reconnect"
@@ -9777,7 +9784,7 @@ id = "crossing-links"
 kind = "choice"
 kconfig = "WZ_POLICY_CROSSING_LINKS"
 choices = ["tie-by-zid", "keep-each"]
-default = "tie-by-zid"
+default = "keep-each"
 upstream = "Two nodes that dial each other at once keep one transport between them: a node hands a link to a node it holds a transport to to that transport (`io/zenoh-transport/src/unicast/manager.rs` @ `self.init_existing_transport_unicast(`)."
 scope = "session"
 binding = "open"
@@ -9803,6 +9810,8 @@ admission settles every second link in its handshake and this policy is not read
 # (`vendor/zenoh-pico/src/transport/peer.c` @ `z_result_t _z_transport_peer_unicast_add(`), so two
 # of its peers that dial each other hold two links.
 zenoh-pico = "keep-each"
+zenoh-c = "tie-by-zid"
+zenoh = "tie-by-zid"
 
 [[policy]]
 id = "query-unanswerable-final"
@@ -9916,7 +9925,7 @@ id = "handshake-cookie"
 kind = "choice"
 kconfig = "WZ_POLICY_HANDSHAKE_COOKIE"
 choices = ["stateless", "fixed"]
-default = "stateless"
+default = "fixed"
 upstream = "Puts what an acceptor negotiated into its InitAck cookie, sealed and bound to the handshake, keeps nothing of the accept until the OpenSyn, and admits an OpenSyn only when it echoes that cookie."
 scope = "link"
 binding = "open"
@@ -9926,7 +9935,7 @@ wire = "visible"
 since = 2
 help = '''
 What cookie a node puts in the InitAck of a link it accepts, and what it takes
-back. `stateless` is upstream's: the cookie carries what the acceptor
+back. `stateless` is zenoh's: the cookie carries what the acceptor
 negotiated, sealed, the acceptor holds nothing of the accept until the OpenSyn,
 and only an OpenSyn that echoes that cookie is admitted. `fixed` sends the
 session's configured cookie (the session parameters' cookie, empty unless the
@@ -9945,6 +9954,8 @@ peer that knows the value can open, as one that echoes the cookie can under
 # OpenSyn (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
 # `_z_t_msg_make_init_ack(mode, *local_zid, cookie)`), as `fixed` does with no cookie configured.
 zenoh-pico = "fixed"
+zenoh-c = "stateless"
+zenoh = "stateless"
 
 [[policy]]
 id = "key-wire-form"
@@ -9999,8 +10010,8 @@ id = "held-publish-drop"
 kind = "choice"
 kconfig = "WZ_POLICY_HELD_PUBLISH_DROP"
 choices = ["held-faces", "every-face"]
-default = "held-faces"
-upstream = "Gives each transport a transmission queue of its own, so a droppable message that one transport's full queue drops is still queued on the session's other transports: `held-faces`. zenoh-pico's peers of one unicast transport share one transmit lock, and a droppable message that finds it held is dropped for all of them (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`): `every-face`."
+default = "every-face"
+upstream = "zenoh gives each transport a transmission queue of its own, so a droppable message that one transport's full queue drops is still queued on the session's other transports: `held-faces`. zenoh-pico's peers of one unicast transport share one transmit lock, and a droppable message that finds it held is dropped for all of them (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`): `every-face`."
 scope = "session"
 binding = "open"
 mutability = "fixed"
@@ -10012,7 +10023,7 @@ What a droppable publish is dropped on when it finds the session held by a send
 that waits on one of its faces, in an engine that holds every face under one
 lock. `held-faces` drops it on the faces the send waits on and keeps it, in
 HANDED_LEG_BYTES of room the session reserves when it opens, until whoever
-holds the session next sends it to the other faces, as each of upstream's
+holds the session next sends it to the other faces, as each of zenoh's
 transports drops only on its own queue. `every-face` drops it on every face at
 once and reserves no room, as zenoh-pico, whose peers share one transmit lock,
 does.
@@ -10024,6 +10035,8 @@ does.
 # `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`), so a
 # message that finds it held is dropped for every peer of that transport.
 zenoh-pico = "every-face"
+zenoh-c = "held-faces"
+zenoh = "held-faces"
 
 [[policy]]
 id = "write-filter-scope"
@@ -10097,7 +10110,7 @@ id = "aggregate-filter-match"
 kind = "choice"
 kconfig = "WZ_POLICY_AGGREGATE_FILTER_MATCH"
 choices = ["intersects", "equals"]
-default = "intersects"
+default = "equals"
 upstream = "zenoh asks its peers for no aggregated answer: a publisher's and a querier's Interest are never aggregate (`zenoh/src/api/session.rs` @ `options: InterestOptions::KEYEXPRS + InterestOptions::SUBSCRIBERS,`), so a declaration counts for an entity wherever its key meets the entity's."
 scope = "session"
 binding = "open"
@@ -10127,6 +10140,8 @@ either value.
 # (`vendor/zenoh-pico/src/session/interest.c` @
 # `? _z_keyexpr_equals(&_Z_RC_IN_VAL(intr)->_key, key)`), and a write filter's Interest is one.
 zenoh-pico = "equals"
+zenoh-c = "intersects"
+zenoh = "intersects"
 
 [[policy]]
 id = "multicast-declarations"
@@ -10604,7 +10619,7 @@ zenoh-pico = "off"
 id = "lookup-after-loss"
 kind = "bool"
 kconfig = "WZ_POLICY_LOOKUP_AFTER_LOSS"
-default = "off"
+default = "on"
 upstream = "A client that found its node by scouting does not look for one again once it loses it: a lost session is dialled again only at the endpoints the config connects to (`zenoh/src/net/runtime/orchestrator.rs` @ `pub(super) fn closed_session(session: &RuntimeSession) {`), so a client that states none stays without a node."
 scope = "session"
 binding = "open"
@@ -10613,7 +10628,7 @@ wire = "timing"
 since = 2
 help = '''
 What a client that states no endpoint and found its node by scouting does once
-it loses that node. Off, as upstream, it stays open without a node and looks
+it loses that node. Off, as zenoh, it stays open without a node and looks
 for none. On, it scouts again as its open did and opens a link to the first
 node that answers, which may be another node than the one it lost; a locator
 it reached before is not dialled again for its own sake, so a node that moved
@@ -10628,6 +10643,8 @@ session starts again after the loss, over sockets its arena holds.
 # `z_result_t ret = _z_open(&zs, &s->_config, &s->_local_zid);`), which scouts again for a config
 # that names no locator (`ret = _z_locators_by_scout(config, zid, &connect_locators);`).
 zenoh-pico = "on"
+zenoh-c = "off"
+zenoh = "off"
 
 [[policy]]
 id = "no-redial"
@@ -11032,8 +11049,9 @@ zenoh-pico = "off"
 id = "tls-empty-roots-refused"
 kind = "bool"
 kconfig = "WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED"
-# Off is zenoh's, and zenoh-c's, whose TLS link is zenoh's; zenoh-pico's own refuses, below.
-default = "off"
+# On is zenoh-pico's own, which refuses, below; off is zenoh's, and zenoh-c's, whose TLS link is
+# zenoh's.
+default = "on"
 capability = "tls-empty-roots-refused"
 upstream = "zenoh's dial verifies a server against the public authorities and the certificates its roots hold, so roots that hold none leave it the public authorities alone (`io/zenoh-links/zenoh-link-tls/src/utils.rs` @ `roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),`)."
 scope = "session"
@@ -11049,7 +11067,8 @@ dial verifies the server against the public authorities alone, as one whose
 config names no roots does. On, as zenoh-pico, each such dial is refused: roots
 named and none got are taken for a mistake. A listener under mutual TLS refuses
 such roots either way, as it has nothing to verify a client by. A build
-without the tls-empty-roots-refused capability has only off.
+without the tls-empty-roots-refused capability runs no such check and has
+only off, whatever the default.
 '''
 
 [policy.original_default]
@@ -11058,13 +11077,15 @@ without the tls-empty-roots-refused capability has only off.
 # (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @
 # `int ret = mbedtls_x509_crt_parse_file(&ctx->_ca_cert, ca_cert_str);`).
 zenoh-pico = "on"
+zenoh-c = "off"
+zenoh = "off"
 
 [[policy]]
 id = "declare-qos-ext"
 kind = "choice"
 kconfig = "WZ_POLICY_DECLARE_QOS_EXT"
 choices = ["stamped", "implied"]
-default = "stamped"
+default = "implied"
 upstream = "Makes each Declare with the QoS of a declaration, control priority and blocking, which its codec writes as the QoS extension because it is not the default (`commons/zenoh-codec/src/network/declare.rs` @ `if ext_qos != &declare::ext::QoSType::DEFAULT {`)."
 scope = "session"
 binding = "open"
@@ -11073,7 +11094,7 @@ mutability = "fixed"
 wire = "visible"
 since = 2
 help = '''
-How a session's Declares state their QoS. `stamped` is upstream's: every
+How a session's Declares state their QoS. `stamped` is zenoh's: every
 Declare the session writes carries the QoS extension of a declaration, control
 priority and blocking, and a Declare that arrives without one is read at the
 default QoS. `implied`, as zenoh-pico, writes no QoS extension on a Declare,
@@ -11087,13 +11108,15 @@ its own Declares at control priority and blocking.
 # @ `msg->_body._declare._ext_qos = _Z_N_QOS_DEFAULT;`), so its encoder writes no QoS extension, and
 # sends it blocking (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_send_declare`).
 zenoh-pico = "implied"
+zenoh-c = "stamped"
+zenoh = "stamped"
 
 [[policy]]
 id = "held-replies-at-deadline"
 kind = "choice"
 kconfig = "WZ_POLICY_HELD_REPLIES_AT_DEADLINE"
 choices = ["deliver", "discard"]
-default = "deliver"
+default = "discard"
 upstream = "Hands a get asked for the latest reply of each key the replies it held back when its deadline passes before its last final, then the timeout reply (`zenoh/src/api/session.rs` @ `Timeout on query {}! Send error and close.`)."
 scope = "runtime"
 binding = "build"
@@ -11118,13 +11141,15 @@ The library is built with one value, which no session or document chooses.
 # query past its deadline (`vendor/zenoh-pico/src/session/query.c` @
 # `zn->_pending_queries = _z_pending_query_slist_drop_all_filter(zn->_pending_queries, _z_pending_query_timeout, NULL);`).
 zenoh-pico = "discard"
+zenoh-c = "deliver"
+zenoh = "deliver"
 
 [[policy]]
 id = "redeclared-key-announce"
 kind = "choice"
 kconfig = "WZ_POLICY_REDECLARED_KEY_ANNOUNCE"
 choices = ["once", "again"]
-default = "once"
+default = "again"
 upstream = "Counts one more holder of a key expression the session declared already and sends no declaration of it again (`zenoh/src/api/session.rs` @ `Some((expr_id, res)) if force || res.declared => {`)."
 scope = "session"
 binding = "open"
@@ -11135,7 +11160,7 @@ since = 2
 help = '''
 What a session sends when its program declares a key the session declared
 already, for another publisher, subscriber, queryable or token, or for a part
-of an advanced publisher or subscriber. `once` is upstream's: the key's
+of an advanced publisher or subscriber. `once` is zenoh's: the key's
 declaration gains one more holder and nothing is sent. `again`, as zenoh-pico
 does, sends the key's declaration once more under the id it already has, so a
 peer reads the bytes zenoh-pico's session sends. Either way the key keeps one
@@ -11150,13 +11175,15 @@ id and one declaration in the session.
 # (`vendor/zenoh-pico/src/net/primitives.c` @
 # `_z_declaration_t declaration = _z_make_decl_keyexpr(*out_id, &expr);`).
 zenoh-pico = "again"
+zenoh-c = "once"
+zenoh = "once"
 
 [[policy]]
 id = "reply-err-key"
 kind = "choice"
 kconfig = "WZ_POLICY_REPLY_ERR_KEY"
 choices = ["query-key", "empty"]
-default = "query-key"
+default = "empty"
 upstream = "Writes the query's key into the Response that carries an Err (`zenoh/src/api/builders/reply.rs` @ `suffix: std::borrow::Cow::Owned(self.query.key_expr().as_str().to_owned()),`)."
 scope = "session"
 binding = "open"
@@ -11177,6 +11204,8 @@ Err and changes nothing a querier reads.
 # `dst->_body._response._key = _z_wireexpr_null();`), sent by `_z_send_reply_err`
 # (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_n_msg_make_reply_err(&msg, &zn->_local_zid, query->_request_id, Z_RELIABILITY_DEFAULT, qos, payload, encoding,`).
 zenoh-pico = "empty"
+zenoh-c = "query-key"
+zenoh = "query-key"
 
 [[policy]]
 id = "liveliness-interest-keyexprs"
@@ -11278,7 +11307,7 @@ id = "retraction-naming"
 kind = "choice"
 kconfig = "WZ_POLICY_RETRACTION_NAMING"
 choices = ["none", "declared", "whole"]
-default = "none"
+default = "declared"
 upstream = "Retracts a liveliness token by its id alone (`zenoh/src/api/session.rs` @ `ext_wire_expr: WireExprType::null(),`), and a subscriber and a queryable by the id beside an empty key, which every peer reads as no key (`zenoh/src/api/session.rs` @ `wire_expr: WireExpr::empty(),`)."
 scope = "session"
 binding = "build"
@@ -11288,7 +11317,7 @@ wire = "visible"
 since = 2
 help = '''
 What a session's retraction of a subscriber, a queryable or a liveliness token
-names beside the entity's id. `none` is upstream's: no key, beside an empty key
+names beside the entity's id. `none` is zenoh's: no key, beside an empty key
 for a subscriber and a queryable and the id alone for a token. `declared`, as
 zenoh-pico, names the key as the declaring library names the entity's own key:
 the id of the key expression declared for it and the rest of the key, or the
@@ -11309,13 +11338,15 @@ which no session or document chooses.
 # every mode but a client's (`vendor/zenoh-pico/src/net/primitives.c` @
 # `declaration = _z_make_undecl_subscriber(sub->_entity_id, &expr);`).
 zenoh-pico = "declared"
+zenoh-c = "none"
+zenoh = "none"
 
 [[policy]]
 id = "entity-key-declaration"
 kind = "choice"
 kconfig = "WZ_POLICY_ENTITY_KEY_DECLARATION"
 choices = ["zenoh", "zenoh-pico"]
-default = "zenoh"
+default = "zenoh-pico"
 upstream = "Declares a subscriber's and a queryable's key up to its first wild chunk and announces the entity on that declaration (`zenoh/src/api/builders/subscriber.rs` @ `key_expr = self.session.declare_nonwild_prefix(key_expr)?;`), and announces a liveliness token and asks a liveliness subscriber's Interest on the key the program handed, declaring none (`zenoh/src/api/session.rs` @ `wire_expr: key_expr.to_wire(self).to_owned(),`)."
 scope = "session"
 binding = "build"
@@ -11325,7 +11356,7 @@ wire = "visible"
 since = 2
 help = '''
 Which key expression a session declares for an entity of its own, and which
-key it announces the entity on. `zenoh` is upstream's: a subscriber and a
+key it announces the entity on. `zenoh` is zenoh's own: a subscriber and a
 queryable declare their key up to its first wild chunk and are announced on
 that declaration, by its id alone where the key has no wild chunk and by its
 id and the rest of the key otherwise; a liveliness token and a liveliness
@@ -11345,13 +11376,15 @@ built with one value, which no session or document chooses.
 # whole key first (`vendor/zenoh-pico/src/net/liveliness.c` @
 # `_Z_RETURN_IF_ERR(_z_declared_keyexpr_declare(zn, &ke, keyexpr));`).
 zenoh-pico = "zenoh-pico"
+zenoh-c = "zenoh"
+zenoh = "zenoh"
 
 [[policy]]
 id = "link-refusal"
 kind = "choice"
 kconfig = "WZ_POLICY_LINK_REFUSAL"
 choices = ["close-with-reason", "fin"]
-default = "close-with-reason"
+default = "fin"
 upstream = "Closes a link past the count it holds with a Close that says why (`io/zenoh-transport/src/unicast/universal/transport.rs` @ `return Err((e.into(), l, asl, close::reason::MAX_LINKS));`)."
 scope = "session"
 binding = "open"
@@ -11362,7 +11395,7 @@ since = 2
 help = '''
 What a listening session tells a peer whose connection it has no room for:
 it holds as many links as max_faces admits, or no place or memory for another.
-`close-with-reason` is upstream's: the session reads what the peer sent, writes
+`close-with-reason` is zenoh's: the session reads what the peer sent, writes
 a Close of the link with the reason MAX_LINKS, which the peer's handshake reads
 in place of its answer, and closes the connection. `fin`, as zenoh-pico's
 accept task does, closes the connection unread, and the peer reads the end of
@@ -11378,13 +11411,15 @@ way as accept_pending admits is not refused here (accept-pending-close).
 # (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
 # `_Z_INFO("Refusing connection as max connections currently reached");`).
 zenoh-pico = "fin"
+zenoh-c = "close-with-reason"
+zenoh = "close-with-reason"
 
 [[policy]]
 id = "establishment-failure"
 kind = "choice"
 kconfig = "WZ_POLICY_ESTABLISHMENT_FAILURE"
 choices = ["close-with-reason", "fin"]
-default = "close-with-reason"
+default = "fin"
 upstream = "Closes the link of a unicast establishment that fails with a Close that says why, at either end (`io/zenoh-transport/src/unicast/establishment/accept.rs` @ `let _ = link_unicast.close(reason).await;`)."
 scope = "session"
 binding = "open"
@@ -11395,7 +11430,7 @@ since = 2
 help = '''
 What a session tells its peer when the establishment of a unicast link fails:
 a message out of its step, sizes or extensions it refuses, or an answer that
-does not come in time. `close-with-reason` is upstream's: the peer is sent a
+does not come in time. `close-with-reason` is zenoh's: the peer is sent a
 Close with the reason, then the link is closed. `fin`, as zenoh-pico's dial
 and accept do, writes nothing and closes the link, and the peer reads the end
 of the stream. The session's own record of why the link ended is the same
@@ -11411,6 +11446,8 @@ admission refuses for another to the same node, is answered by link-refusal.
 # go (`vendor/zenoh-pico/src/transport/manager.c` @
 # `ret = _z_unicast_open_client(&tp_param, zl, local_zid);`): neither writes a Close.
 zenoh-pico = "fin"
+zenoh-c = "close-with-reason"
+zenoh = "close-with-reason"
 
 [[policy]]
 id = "link-activation"
@@ -11449,7 +11486,7 @@ id = "lease-expiry"
 kind = "choice"
 kconfig = "WZ_POLICY_LEASE_EXPIRY"
 choices = ["after-last-receipt", "once-a-lease"]
-default = "after-last-receipt"
+default = "once-a-lease"
 upstream = "Ends a link whose peer has sent nothing for the lease since the last batch it read: a link's reader restarts a tracker on each batch, and the tracker, woken at its last restart plus the lease, finds no restart since and expires the link (`io/zenoh-transport/src/unicast/universal/link.rs` @ `bail!(\"{link}: expired after {} milliseconds\", lease_tracker.timeout().as_millis());`)."
 scope = "link"
 binding = "build"
@@ -11480,6 +11517,8 @@ The library is built with one value, which no session or document chooses.
 # `peer->common._received = true;`). Its group's lease task does the same to each member
 # (`vendor/zenoh-pico/src/transport/multicast/lease.c` @ `return !peer->common._received;`).
 zenoh-pico = "once-a-lease"
+zenoh-c = "after-last-receipt"
+zenoh = "after-last-receipt"
 
 # A profile is a named set of policy values a run-time document starts from: the document names it
 # by `zext/profile`, and its own `zext/policies` override the profile's values. A profile states its
@@ -11492,25 +11531,27 @@ zenoh-pico = "once-a-lease"
 # Every profile states every policy a document may state, so a document that names one opens the
 # same session even where the build states other defaults (`WZ_POLICY_<NAME>`), and a policy
 # declared later is stated in each profile in the change that declares it. `standard` states each
-# at its `default`, upstream's behaviour, so a document that names it behaves as the original;
-# `wz_config.py --check` holds every profile to every policy and `standard` to every default.
+# at its `default`, zenoh-pico's own value, so a document that names it behaves as the core's
+# default build; `wz_config.py --check` holds every profile to every policy and `standard` to
+# every default. `fixed-keys` and `extended` keep zenoh's value of each policy they do not set
+# apart, so what a document that names one opens does not move with the core's defaults.
 [[profile]]
 id = "standard"
 help = '''
-Every policy at upstream's behaviour, stated explicitly, so a document that names
-it behaves as the original whatever the build states as its defaults. Where
-upstream has no such behaviour, the value is the one wz had before the policy
-existed.
+Every policy at its default, zenoh-pico's own value, stated explicitly, so a
+document that names it behaves as the core's default build whatever the build
+states as its defaults. Where zenoh-pico has no such behaviour, the value is the
+one wz had before the policy existed.
 '''
 
 [profile.policies]
 multicast-loopback = "os-default"
 tx-no-progress-deadline = "off"
-tx-expiry-keeps-session = "off"
+tx-expiry-keeps-session = "on"
 declaration-sync-pacing = "off"
 declaration-sync-final-in-burst = "off"
 datagram-fragment-pacing = "off"
-multicast-link-requires-iface = "off"
+multicast-link-requires-iface = "on"
 reliable-gap-reconnect = "off"
 entity-link-restriction = "off"
 targeted-query = "off"
@@ -11533,17 +11574,17 @@ routing-face-drive = "task-per-face"
 routing-table-sharing = "rwlock"
 reassembly-pool-overflow = "reject"
 link-tie-order = "zid-number"
-crossing-links = "tie-by-zid"
+crossing-links = "keep-each"
 group-tx-coalesce = "off"
 query-unanswerable-final = "none"
 zid-derivation = "random"
 handshake-stray-message = "fail"
-handshake-cookie = "stateless"
+handshake-cookie = "fixed"
 key-wire-form = "declared"
-held-publish-drop = "held-faces"
+held-publish-drop = "every-face"
 write-filter-scope = "session"
 querier-matching-includes = "off"
-aggregate-filter-match = "intersects"
+aggregate-filter-match = "equals"
 multicast-declarations = "off"
 local-subscriber = "off"
 local-queryable = "off"
@@ -11562,7 +11603,7 @@ handshake-sieve = "off"
 interest-future = "off"
 interest-answer = "off"
 listen-in-background = "off"
-lookup-after-loss = "off"
+lookup-after-loss = "on"
 no-redial = "off"
 accept-pending-close = "off"
 concurrent-reads = "off"
@@ -11575,15 +11616,15 @@ handshake-regions = "off"
 ext-body-rules = "off"
 outbound-key-canon = "off"
 tls-material-at-link = "off"
-tls-empty-roots-refused = "off"
-declare-qos-ext = "stamped"
-redeclared-key-announce = "once"
-reply-err-key = "query-key"
+tls-empty-roots-refused = "on"
+declare-qos-ext = "implied"
+redeclared-key-announce = "again"
+reply-err-key = "empty"
 liveliness-interest-keyexprs = "ask"
 declared-key-announce = "at-declare"
 declared-key-retire = "at-undeclare"
-link-refusal = "close-with-reason"
-establishment-failure = "close-with-reason"
+link-refusal = "fin"
+establishment-failure = "fin"
 link-activation = "at-open"
 
 # `fixed-keys` is `standard` but for the seven values a deployment whose nodes share fixed key ids
@@ -11596,7 +11637,7 @@ declarations: keys go on the wire by their id, a peer that echoes no handshake
 cookie can open, a node's zid starts with its own address and decides crossing
 dials by it, the write filter asks no peer, a query on an id nobody declared is
 answered at once, and a reconnect replays this node's declarations in turns.
-Every other policy is at upstream's behaviour, as in standard. A document that
+Every other policy is at zenoh's behaviour. A document that
 names it also states the key ids and the node's own address.
 '''
 
@@ -11690,8 +11731,7 @@ link-activation = "at-open"
 id = "extended"
 help = '''
 Every behaviour of wz's own that a capability carries turned on, each as its
-policy's help says, and every other policy at upstream's behaviour, as in
-standard. A build without one of those capabilities refuses the profile.
+policy's help says, and every other policy at zenoh's behaviour. A build without one of those capabilities refuses the profile.
 '''
 
 [profile.policies]

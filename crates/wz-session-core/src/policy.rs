@@ -177,13 +177,14 @@ impl LivelinessInterestKeyexprs {
     }
 }
 
-/// The value of a bool policy: `on` or `off` as the build states it, or `off`, which is
-/// upstream's behaviour for every bool policy, when it states none. `None` is a word that is
-/// neither, which the generated module refuses to build with.
+/// The value of a bool policy: `on` or `off` as the build states it, or `unstated` when it
+/// states none: the policy's declared default, zenoh-pico's own, except where the build lacks the
+/// capability whose code the policy turns on and the policy folds to `off`. `None` is a word
+/// that is neither, which the generated module refuses to build with.
 #[doc(hidden)]
-pub const fn policy_bool(stated: Option<&str>) -> Option<bool> {
+pub const fn policy_bool(stated: Option<&str>, unstated: bool) -> Option<bool> {
     match stated {
-        None => Some(false),
+        None => Some(unstated),
         Some(text) => on_or_off(text),
     }
 }
@@ -306,16 +307,17 @@ mod tests {
     const VALUES: [u8; 3] = [10, 11, 12];
 
     #[test]
-    fn a_build_that_states_nothing_is_upstreams_behaviour() {
-        assert_eq!(policy_bool(None), Some(false));
+    fn a_build_that_states_nothing_is_the_declared_default() {
+        assert_eq!(policy_bool(None, false), Some(false));
+        assert_eq!(policy_bool(None, true), Some(true));
         assert_eq!(policy_choice(None, &CHOICES, &VALUES, 10), Some(10));
         assert_eq!(policy_choice(None, &CHOICES, &VALUES, 12), Some(12));
     }
 
     #[test]
     fn a_stated_value_is_read_as_the_value_it_names() {
-        assert_eq!(policy_bool(Some("on")), Some(true));
-        assert_eq!(policy_bool(Some("off")), Some(false));
+        assert_eq!(policy_bool(Some("on"), false), Some(true));
+        assert_eq!(policy_bool(Some("off"), true), Some(false));
         assert_eq!(
             policy_choice(Some("os-default"), &CHOICES, &VALUES, 11),
             Some(10)
@@ -331,15 +333,15 @@ mod tests {
         assert!(same("", ""));
         assert_eq!(policy_choice(Some("of"), &CHOICES, &VALUES, 10), None);
         assert_eq!(policy_choice(Some("offf"), &CHOICES, &VALUES, 10), None);
-        assert_eq!(policy_bool(Some("o")), None);
+        assert_eq!(policy_bool(Some("o"), false), None);
     }
 
     /// A word the policy does not take is no value at all, not upstream's: the generated module
     /// turns the `None` into a build that does not compile.
     #[test]
     fn a_bool_value_that_is_neither_is_no_value() {
-        assert_eq!(policy_bool(Some("yes")), None);
-        assert_eq!(policy_bool(Some("")), None);
+        assert_eq!(policy_bool(Some("yes"), false), None);
+        assert_eq!(policy_bool(Some(""), true), None);
     }
 
     #[test]
@@ -624,7 +626,7 @@ mod tests {
     /// A policy that turns on what a capability's code does admits `on` only in a build that
     /// carries that code (the session core's `carries-<capability>`), and there exactly where the
     /// domain the build states admits it (`STATED_DOMAIN`, generated beside the policy); `off`,
-    /// upstream's, is the whole domain of a build without it, which has no row of the policy in
+    /// which runs none of that code, is the whole domain of a build without it, which has no row of the policy in
     /// `POLICIES` either. A policy the tokio engine runs one way is that value alone in a build of
     /// that engine, whatever it carries. Turned red by a row kept where the build does not carry the
     /// policy (a `POLICIES` row without its `cfg`), by a domain that reads no carrier (the default
@@ -645,7 +647,7 @@ mod tests {
                 assert_eq!(
                     $policy::DOMAIN.contains($policy::Off),
                     !carried || $policy::STATED_DOMAIN.contains($policy::Off),
-                    "{}: off, upstream's, is the whole domain where the build does not carry it",
+                    "{}: off is the whole domain where the build does not carry it",
                     $feature
                 );
                 assert_eq!(

@@ -674,7 +674,7 @@ pub const LIMIT_FLOORS: &[(&str, &[&str], u64, u64)] = &[(
 pub const NO_OS_LIMITS: &[(&str, u64)] = &[("WZ_LIMIT_MAX_LOCATOR_LEN", 64)];
 
 /// Each policy, the environment name a build states it by, the values it may take (`off`
-/// and `on` for a bool), and upstream's value, which a build that states none runs.
+/// and `on` for a bool), and its declared default, zenoh-pico's own value.
 pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "multicast-loopback",
@@ -692,7 +692,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "tx-expiry-keeps-session",
         "WZ_POLICY_TX_EXPIRY_KEEPS_SESSION",
         &["off", "on"],
-        "off",
+        "on",
     ),
     (
         "declaration-sync-pacing",
@@ -716,7 +716,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "multicast-link-requires-iface",
         "WZ_POLICY_MULTICAST_LINK_REQUIRES_IFACE",
         &["off", "on"],
-        "off",
+        "on",
     ),
     (
         "reliable-gap-reconnect",
@@ -854,7 +854,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "crossing-links",
         "WZ_POLICY_CROSSING_LINKS",
         &["tie-by-zid", "keep-each"],
-        "tie-by-zid",
+        "keep-each",
     ),
     (
         "query-unanswerable-final",
@@ -878,7 +878,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "handshake-cookie",
         "WZ_POLICY_HANDSHAKE_COOKIE",
         &["stateless", "fixed"],
-        "stateless",
+        "fixed",
     ),
     (
         "key-wire-form",
@@ -890,7 +890,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "held-publish-drop",
         "WZ_POLICY_HELD_PUBLISH_DROP",
         &["held-faces", "every-face"],
-        "held-faces",
+        "every-face",
     ),
     (
         "write-filter-scope",
@@ -908,7 +908,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "aggregate-filter-match",
         "WZ_POLICY_AGGREGATE_FILTER_MATCH",
         &["intersects", "equals"],
-        "intersects",
+        "equals",
     ),
     (
         "multicast-declarations",
@@ -1016,7 +1016,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "lookup-after-loss",
         "WZ_POLICY_LOOKUP_AFTER_LOSS",
         &["off", "on"],
-        "off",
+        "on",
     ),
     ("no-redial", "WZ_POLICY_NO_REDIAL", &["off", "on"], "off"),
     (
@@ -1101,31 +1101,31 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "tls-empty-roots-refused",
         "WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED",
         &["off", "on"],
-        "off",
+        "on",
     ),
     (
         "declare-qos-ext",
         "WZ_POLICY_DECLARE_QOS_EXT",
         &["stamped", "implied"],
-        "stamped",
+        "implied",
     ),
     (
         "held-replies-at-deadline",
         "WZ_POLICY_HELD_REPLIES_AT_DEADLINE",
         &["deliver", "discard"],
-        "deliver",
+        "discard",
     ),
     (
         "redeclared-key-announce",
         "WZ_POLICY_REDECLARED_KEY_ANNOUNCE",
         &["once", "again"],
-        "once",
+        "again",
     ),
     (
         "reply-err-key",
         "WZ_POLICY_REPLY_ERR_KEY",
         &["query-key", "empty"],
-        "query-key",
+        "empty",
     ),
     (
         "liveliness-interest-keyexprs",
@@ -1149,25 +1149,25 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "retraction-naming",
         "WZ_POLICY_RETRACTION_NAMING",
         &["none", "declared", "whole"],
-        "none",
+        "declared",
     ),
     (
         "entity-key-declaration",
         "WZ_POLICY_ENTITY_KEY_DECLARATION",
         &["zenoh", "zenoh-pico"],
-        "zenoh",
+        "zenoh-pico",
     ),
     (
         "link-refusal",
         "WZ_POLICY_LINK_REFUSAL",
         &["close-with-reason", "fin"],
-        "close-with-reason",
+        "fin",
     ),
     (
         "establishment-failure",
         "WZ_POLICY_ESTABLISHMENT_FAILURE",
         &["close-with-reason", "fin"],
-        "close-with-reason",
+        "fin",
     ),
     (
         "link-activation",
@@ -1179,12 +1179,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "lease-expiry",
         "WZ_POLICY_LEASE_EXPIRY",
         &["after-last-receipt", "once-a-lease"],
-        "after-last-receipt",
+        "once-a-lease",
     ),
 ];
 
 /// Each policy that turns on what a capability's code carries: its environment name and the
-/// capability. A build without that capability's feature takes upstream's value alone.
+/// capability. A build without that capability's feature runs its first value alone.
 pub const CARRIED: &[(&str, &str)] = &[
     ("WZ_POLICY_MULTICAST_DECLARATIONS", "multicast-declarations"),
     ("WZ_POLICY_LOCAL_SUBSCRIBER", "local-subscriber"),
@@ -1236,18 +1236,20 @@ pub const ORIGINALS: &[(&str, &str)] =
 /// Each policy whose value in an original's own build is not its declared default: its
 /// environment name, the original and that value.
 pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
-    ("WZ_POLICY_TX_EXPIRY_KEEPS_SESSION", "zenoh-pico", "on"),
-    (
-        "WZ_POLICY_MULTICAST_LINK_REQUIRES_IFACE",
-        "zenoh-pico",
-        "on",
-    ),
-    ("WZ_POLICY_CROSSING_LINKS", "zenoh-pico", "keep-each"),
-    ("WZ_POLICY_HANDSHAKE_COOKIE", "zenoh-pico", "fixed"),
-    ("WZ_POLICY_HELD_PUBLISH_DROP", "zenoh-pico", "every-face"),
+    ("WZ_POLICY_TX_EXPIRY_KEEPS_SESSION", "zenoh-c", "off"),
+    ("WZ_POLICY_TX_EXPIRY_KEEPS_SESSION", "zenoh", "off"),
+    ("WZ_POLICY_MULTICAST_LINK_REQUIRES_IFACE", "zenoh-c", "off"),
+    ("WZ_POLICY_MULTICAST_LINK_REQUIRES_IFACE", "zenoh", "off"),
+    ("WZ_POLICY_CROSSING_LINKS", "zenoh-c", "tie-by-zid"),
+    ("WZ_POLICY_CROSSING_LINKS", "zenoh", "tie-by-zid"),
+    ("WZ_POLICY_HANDSHAKE_COOKIE", "zenoh-c", "stateless"),
+    ("WZ_POLICY_HANDSHAKE_COOKIE", "zenoh", "stateless"),
+    ("WZ_POLICY_HELD_PUBLISH_DROP", "zenoh-c", "held-faces"),
+    ("WZ_POLICY_HELD_PUBLISH_DROP", "zenoh", "held-faces"),
     ("WZ_POLICY_QUERIER_MATCHING_INCLUDES", "zenoh-c", "on"),
     ("WZ_POLICY_QUERIER_MATCHING_INCLUDES", "zenoh", "on"),
-    ("WZ_POLICY_AGGREGATE_FILTER_MATCH", "zenoh-pico", "equals"),
+    ("WZ_POLICY_AGGREGATE_FILTER_MATCH", "zenoh-c", "intersects"),
+    ("WZ_POLICY_AGGREGATE_FILTER_MATCH", "zenoh", "intersects"),
     ("WZ_POLICY_LOCAL_SUBSCRIBER", "zenoh-c", "on"),
     ("WZ_POLICY_LOCAL_SUBSCRIBER", "zenoh", "on"),
     ("WZ_POLICY_LOCAL_QUERYABLE", "zenoh-c", "on"),
@@ -1260,7 +1262,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_INTEREST_FUTURE", "zenoh", "on"),
     ("WZ_POLICY_INTEREST_ANSWER", "zenoh-c", "on"),
     ("WZ_POLICY_INTEREST_ANSWER", "zenoh", "on"),
-    ("WZ_POLICY_LOOKUP_AFTER_LOSS", "zenoh-pico", "on"),
+    ("WZ_POLICY_LOOKUP_AFTER_LOSS", "zenoh-c", "off"),
+    ("WZ_POLICY_LOOKUP_AFTER_LOSS", "zenoh", "off"),
     ("WZ_POLICY_LISTEN_IN_BACKGROUND", "zenoh-c", "on"),
     ("WZ_POLICY_LISTEN_IN_BACKGROUND", "zenoh", "on"),
     ("WZ_POLICY_ACCEPT_PENDING_CLOSE", "zenoh-c", "on"),
@@ -1272,24 +1275,34 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_LINK_ADMISSION", "zenoh", "on"),
     ("WZ_POLICY_TLS_MATERIAL_AT_LINK", "zenoh-c", "on"),
     ("WZ_POLICY_TLS_MATERIAL_AT_LINK", "zenoh", "on"),
-    ("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED", "zenoh-pico", "on"),
-    ("WZ_POLICY_DECLARE_QOS_EXT", "zenoh-pico", "implied"),
+    ("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED", "zenoh-c", "off"),
+    ("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED", "zenoh", "off"),
+    ("WZ_POLICY_DECLARE_QOS_EXT", "zenoh-c", "stamped"),
+    ("WZ_POLICY_DECLARE_QOS_EXT", "zenoh", "stamped"),
+    ("WZ_POLICY_HELD_REPLIES_AT_DEADLINE", "zenoh-c", "deliver"),
+    ("WZ_POLICY_HELD_REPLIES_AT_DEADLINE", "zenoh", "deliver"),
+    ("WZ_POLICY_REDECLARED_KEY_ANNOUNCE", "zenoh-c", "once"),
+    ("WZ_POLICY_REDECLARED_KEY_ANNOUNCE", "zenoh", "once"),
+    ("WZ_POLICY_REPLY_ERR_KEY", "zenoh-c", "query-key"),
+    ("WZ_POLICY_REPLY_ERR_KEY", "zenoh", "query-key"),
+    ("WZ_POLICY_RETRACTION_NAMING", "zenoh-c", "none"),
+    ("WZ_POLICY_RETRACTION_NAMING", "zenoh", "none"),
+    ("WZ_POLICY_ENTITY_KEY_DECLARATION", "zenoh-c", "zenoh"),
+    ("WZ_POLICY_ENTITY_KEY_DECLARATION", "zenoh", "zenoh"),
+    ("WZ_POLICY_LINK_REFUSAL", "zenoh-c", "close-with-reason"),
+    ("WZ_POLICY_LINK_REFUSAL", "zenoh", "close-with-reason"),
     (
-        "WZ_POLICY_HELD_REPLIES_AT_DEADLINE",
-        "zenoh-pico",
-        "discard",
+        "WZ_POLICY_ESTABLISHMENT_FAILURE",
+        "zenoh-c",
+        "close-with-reason",
     ),
-    ("WZ_POLICY_REDECLARED_KEY_ANNOUNCE", "zenoh-pico", "again"),
-    ("WZ_POLICY_REPLY_ERR_KEY", "zenoh-pico", "empty"),
-    ("WZ_POLICY_RETRACTION_NAMING", "zenoh-pico", "declared"),
     (
-        "WZ_POLICY_ENTITY_KEY_DECLARATION",
-        "zenoh-pico",
-        "zenoh-pico",
+        "WZ_POLICY_ESTABLISHMENT_FAILURE",
+        "zenoh",
+        "close-with-reason",
     ),
-    ("WZ_POLICY_LINK_REFUSAL", "zenoh-pico", "fin"),
-    ("WZ_POLICY_ESTABLISHMENT_FAILURE", "zenoh-pico", "fin"),
-    ("WZ_POLICY_LEASE_EXPIRY", "zenoh-pico", "once-a-lease"),
+    ("WZ_POLICY_LEASE_EXPIRY", "zenoh-c", "after-last-receipt"),
+    ("WZ_POLICY_LEASE_EXPIRY", "zenoh", "after-last-receipt"),
 ];
 
 /// The variable that forces the rule an allowance the build does not state follows.
