@@ -831,4 +831,64 @@ mod thread_turns {
             assert_eq!(replies[0].2, b"Timeout");
         });
     }
+
+    /// A get asked half a millisecond off the clock's millisecond owes the turn that ends it at its
+    /// deadline to the microsecond: the turn its ring owes names the next by the deadline itself,
+    /// and the wait after it ends there. The CONTROL is the first wait, which ends past the
+    /// deadline. Turned red by turns whose next is counted in whole milliseconds of the session's
+    /// clock (`Session::lease_turn`'s gets' due, `Ledger::lease_turn_by`), which end that wait a
+    /// millisecond past the deadline.
+    #[cfg(feature = "query")]
+    #[test]
+    fn a_get_asked_off_a_millisecond_is_owed_its_turn_at_its_deadline() {
+        const DEADLINE_MS: u32 = 40;
+        const DEADLINE_US: u64 = DEADLINE_MS as u64 * 1000;
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open(CoopConfig {
+                lease_ms: LEASE_MS,
+                lease_beside_read: Some(LeaseBesideRead),
+                ..sim.config()
+            });
+            settle(&sim, &router, &engine, Command::Silence);
+            let (owed, rung) = (
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicUsize::new(0)),
+            );
+            let lease = Arc::new(LeaseRung::default());
+            let deadline_us = Cell::new(0);
+            let steps: Vec<Step<'_>> = vec![
+                Box::new(|asked| {
+                    assert!(
+                        asked.at_us - asked.now_us > DEADLINE_US + 2_000,
+                        "CONTROL: the next keep-alive turn is past the deadline: {asked:?}"
+                    );
+                    sim.advance_us(1_500 - asked.now_us % 1_000);
+                    let now_us = sim.clock().now_us();
+                    assert_eq!(now_us % 1_000, 500, "half a millisecond off");
+                    let mut opts = remote_get();
+                    opts.timeout_ms = DEADLINE_MS;
+                    let (issued, _leg) = ask(&engine, "demo/lease/offset", &opts, None);
+                    assert_eq!(issued, Ok(1));
+                    deadline_us.set(now_us + DEADLINE_US);
+                    false
+                }),
+                Box::new(|asked| {
+                    assert_eq!(
+                        asked.at_us,
+                        deadline_us.get(),
+                        "the turn after the ask is owed at the get's deadline: {asked:?}"
+                    );
+                    true
+                }),
+            ];
+            let host = Scripted::new(&sim, &owed, &rung, steps).with_lease(&lease);
+            run_turns(&engine, &host);
+            assert!(
+                host.steps.borrow().is_empty(),
+                "every planned wait was asked"
+            );
+        });
+    }
 }
