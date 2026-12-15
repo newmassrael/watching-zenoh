@@ -1589,6 +1589,44 @@ mod tests {
         assert!(no_sigpipe(accepted(&listener).fd), "an accepted stream");
     }
 
+    /// Whether `SO_KEEPALIVE` is on for `fd`: any value but 0, as for `nodelay_of`.
+    fn keepalive_of(fd: c_int) -> bool {
+        let mut on: c_int = 0;
+        let mut len = size_of::<c_int>() as libc::socklen_t;
+        // SAFETY: `on` and `len` are live and writable, and `len` is `on`'s size.
+        let rc = unsafe {
+            libc::getsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_KEEPALIVE,
+                (&mut on as *mut c_int).cast(),
+                &mut len,
+            )
+        };
+        assert_eq!(rc, 0);
+        on != 0
+    }
+
+    /// The socket a dial opens, the port a node listens on and each connection it accepts ask the
+    /// kernel to probe an idle connection where the build's `tcp-keepalive` is `on`, as
+    /// zenoh-pico's are, so a peer that vanished without closing is found below the lease too.
+    /// Turned red by a dial, a listener or an accept that leaves `SO_KEEPALIVE` as the kernel had
+    /// it.
+    #[test]
+    fn a_dialled_and_an_accepted_stream_keep_alive_as_the_build_states() {
+        use wz_session_core::policy::TcpKeepalive;
+        use wz_session_core::policy_binding::PolicyValue;
+        let on = TcpKeepalive::DEFAULT == TcpKeepalive::On;
+        let listener = PosixTcpListener::bind(at(0)).expect("a listener");
+        let near = PosixTcpDial::DEFAULT
+            .dial(at(listener.local().port()))
+            .expect("a connection");
+        let far = accepted(&listener);
+        assert_eq!(keepalive_of(listener.fd), on, "the listening socket");
+        assert_eq!(keepalive_of(near.fd), on, "a dialled stream");
+        assert_eq!(keepalive_of(far.fd), on, "an accepted stream");
+    }
+
     #[test]
     fn nagle_is_off() {
         let (near, _far) = pair();
