@@ -21627,6 +21627,41 @@ _layer_g_target() {
     return "$fail"
 }
 
+# G.19 the session core as the kit's client image on the fixed-memory profile resolves it, checked
+# for the kit's triple. The image links no allocator, so the core is its slot profile alone: an
+# item gated on `alloc` that a slot-profile caller names is red here, where only the kit lane's
+# west build (Layer Qzk, a night run on hosted CI) saw it before. The selection is the one the
+# image's CMake gives cargo under the overlays scripts/kit-lane.sh builds it with
+# (deploy/zephyr-admin-node/CMakeLists.txt and wz_axes.cmake). The row of
+# scripts/lib/lane_forms.toml is what is checked, and cargo's resolution is held to it.
+_layer_g_kit_image_core() {
+    local triple=thumbv7em-none-eabi _kit_core _kit_core_resolved _kit_core_read=1
+    if ! grep -qxF "$triple" <<<"$(rustup target list --installed 2>/dev/null)"; then
+        _runci_skip environment "  G.19 kit image session core SKIP (rustup target not installed; add: rustup target add $triple)"
+        return 0
+    fi
+    _runci_form_of _kit_core kit-image-session-core zephyr-client-fixed || _kit_core_read=0
+    _kit_core_resolved="$(cargo tree --manifest-path deploy/zephyr-admin-node/rust/Cargo.toml \
+        --target "$triple" --no-default-features \
+        --features fixed-client,net-zephyr-sockets,single-context,initial-sn-compact,mac-cyt4bf,zeth-driver \
+        -i wz-session-core --edges normal --depth 0 --format '{f}' \
+        --prefix none 2>/dev/null)" || _kit_core_resolved=""
+    _kit_core_resolved="${_kit_core_resolved%%$'\n'*}"
+    if [[ "$_kit_core_read" != 1 ]] || ! _runci_form_holds kit-image-session-core \
+        zephyr-client-fixed "$_kit_core_resolved" \
+        "cargo's resolution of wz-session-core for deploy/zephyr-admin-node as zephyr-client-fixed"; then
+        echo "  G.19 kit image session core zephyr-client-fixed FAIL" >&2
+        return 1
+    fi
+    if (cd crates && cargo check -p wz-session-core \
+        --target "$triple" --no-default-features --features "$_kit_core" --quiet); then
+        echo "  G.19 kit image session core zephyr-client-fixed OK"
+    else
+        echo "  G.19 kit image session core zephyr-client-fixed FAIL" >&2
+        return 1
+    fi
+}
+
 layer_g_cross_compile_cortex_m() {
     # Default gate (R311pt — opt-in axis retired; the wz-runtime-coop
     # caller landed in R311av+, satisfying the "promote to default once a
@@ -21724,6 +21759,8 @@ layer_g_cross_compile_cortex_m() {
     done
     exec {note}>&-
     rm -rf -- "$logs"
+    CARGO_TARGET_DIR="$WZ_ARTIFACTS/target/layer-g/kit-image" CARGO_BUILD_JOBS="$cores" \
+        _layer_g_kit_image_core || red+=("kit-image")
     if (( ${#red[@]} > 0 )); then
         echo "  Layer G FAIL: ${#red[@]} of ${#runnable[@]} triple(s) red: ${red[*]}" >&2
         return 1
