@@ -1025,6 +1025,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
+            "initial-push-interest-id": {
+              "description": "What interest id a peer session writes on the declarations it pushes to a peer it meets, the push the DeclareFinal of the initial interest ends.",
+              "enum": [
+                "none",
+                "zero"
+              ],
+              "default": "zero",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
             "link-refusal": {
               "description": "What a listening session tells a peer whose connection it has no room for: it holds as many links as max_faces admits, or no place or memory for another.",
               "enum": [

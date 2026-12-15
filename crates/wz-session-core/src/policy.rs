@@ -811,6 +811,20 @@ mod tests {
             original_default("redeclared-key-announce", Original::ZenohC),
             Some("once")
         );
+        // zenoh-pico writes the initial interest's id on what it pushes to a peer; zenoh's peer
+        // writes none, and zenoh-c's push is zenoh's.
+        assert_eq!(
+            original_default("initial-push-interest-id", Original::ZenohPico),
+            None
+        );
+        assert_eq!(
+            original_default("initial-push-interest-id", Original::Zenoh),
+            Some("none")
+        );
+        assert_eq!(
+            original_default("initial-push-interest-id", Original::ZenohC),
+            Some("none")
+        );
         // zenoh-pico's Err names no key; zenoh's names the query's, and zenoh-c's is zenoh's.
         assert_eq!(original_default("reply-err-key", Original::ZenohPico), None);
         assert_eq!(
@@ -1000,6 +1014,12 @@ mod tests {
                 ))
                 .expect("inside the domain");
             build
+                .select_initial_push_interest_id(own_or_build(
+                    original,
+                    InitialPushInterestId::STATED,
+                ))
+                .expect("inside the domain");
+            build
                 .select_reply_err_key(own_or_build(original, ReplyErrKey::STATED))
                 .expect("inside the domain");
             build
@@ -1066,6 +1086,7 @@ mod tests {
                     "aggregate-filter-match",
                     "held-replies-at-deadline",
                     "redeclared-key-announce",
+                    "initial-push-interest-id",
                     "reply-err-key",
                     "retraction-naming",
                     "entity-key-declaration",
@@ -1391,6 +1412,7 @@ mod tests {
         pico!(LookupAfterLoss, LookupAfterLoss::On);
         pico!(DeclareQosExt, DeclareQosExt::Implied);
         pico!(RedeclaredKeyAnnounce, RedeclaredKeyAnnounce::Again);
+        pico!(InitialPushInterestId, InitialPushInterestId::Zero);
         pico!(ReplyErrKey, ReplyErrKey::Empty);
         pico!(LinkRefusal, LinkRefusal::Fin);
         pico!(EstablishmentFailure, EstablishmentFailure::Fin);

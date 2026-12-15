@@ -1635,6 +1635,51 @@ impl Default for EntityKeyDeclaration {
     }
 }
 
+/// `initial-push-interest-id`: What interest id a peer session writes on the declarations
+/// it pushes to a peer it meets, the push the DeclareFinal of the initial interest ends.
+/// `zero`, as zenoh-pico, writes the initial interest's id, 0, on each of them. `none`, as
+/// zenoh's peer, writes none. Either way a declaration sent to a router or to a node south
+/// of the session, and one sent as it is made, carries no interest id, and an answer to a
+/// peer's Interest carries that Interest's id.
+/// Upstream: A peer pushes what it declares to a north-bound peer with no interest id, the
+/// push being no answer to an interest on the wire
+/// (`zenoh/src/net/routing/hat/peer/pubsub.rs` @
+/// `it's not because of initial interest that we push subscribers to north-bound peers.`),
+/// and ends that push with the DeclareFinal of the initial interest alone
+/// (`zenoh/src/net/routing/hat/peer/mod.rs` @ `interest_id: Some(INITIAL_INTEREST_ID),`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InitialPushInterestId {
+    /// `none`.
+    None,
+    /// `zero`.
+    Zero,
+}
+
+impl InitialPushInterestId {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Zero => "zero",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["none", "zero"];
+    const ALL: [Self; 2] = [Self::None, Self::Zero];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_INITIAL_PUSH_INTEREST_ID");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Zero)
+    }
+}
+
+impl Default for InitialPushInterestId {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// `link-refusal`: What a listening session tells a peer whose connection it has no room
 /// for: it holds as many links as max_faces admits, or no place or memory for another.
 /// `close-with-reason` is zenoh's: the session reads what the peer sent, writes a Close of
@@ -1914,6 +1959,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("retraction-naming", Original::Zenoh, "none"),
     ("entity-key-declaration", Original::ZenohC, "zenoh"),
     ("entity-key-declaration", Original::Zenoh, "zenoh"),
+    ("initial-push-interest-id", Original::ZenohC, "none"),
+    ("initial-push-interest-id", Original::Zenoh, "none"),
     ("link-refusal", Original::ZenohC, "close-with-reason"),
     ("link-refusal", Original::Zenoh, "close-with-reason"),
     (
@@ -2325,6 +2372,14 @@ pub struct SessionPolicy {
     /// initial interest (`vendor/zenoh-pico/src/session/interest.c` @
     /// `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`).
     initial_final_every_peer_link: InitialFinalEveryPeerLinkBound,
+    /// `initial-push-interest-id`. Upstream: A peer pushes what it declares to a
+    /// north-bound peer with no interest id, the push being no answer to an interest on the
+    /// wire (`zenoh/src/net/routing/hat/peer/pubsub.rs` @
+    /// `it's not because of initial interest that we push subscribers to north-bound peers.`),
+    /// and ends that push with the DeclareFinal of the initial interest alone
+    /// (`zenoh/src/net/routing/hat/peer/mod.rs` @
+    /// `interest_id: Some(INITIAL_INTEREST_ID),`).
+    initial_push_interest_id: InitialPushInterestIdBound,
     /// `link-refusal`. Upstream: Closes a link past the count it holds with a Close that
     /// says why (`io/zenoh-transport/src/unicast/universal/transport.rs` @
     /// `return Err((e.into(), l, asl, close::reason::MAX_LINKS));`).
@@ -2434,6 +2489,7 @@ impl SessionPolicy {
             entity_key_declaration: Bound::build_default(),
             close_tells_peers: Bound::build_default(),
             initial_final_every_peer_link: Bound::build_default(),
+            initial_push_interest_id: Bound::build_default(),
             link_refusal: Bound::build_default(),
             establishment_failure: Bound::build_default(),
             link_activation: Bound::build_default(),
@@ -2483,6 +2539,7 @@ impl SessionPolicy {
             reply_err_key: Bound::inside(ReplyErrKey::of_original(original)),
             retraction_naming: Bound::inside(RetractionNaming::of_original(original)),
             entity_key_declaration: Bound::inside(EntityKeyDeclaration::of_original(original)),
+            initial_push_interest_id: Bound::inside(InitialPushInterestId::of_original(original)),
             link_refusal: Bound::inside(LinkRefusal::of_original(original)),
             establishment_failure: Bound::inside(EstablishmentFailure::of_original(original)),
             lease_expiry: Bound::inside(LeaseExpiry::of_original(original)),
@@ -3643,6 +3700,20 @@ impl SessionPolicy {
         value: InitialFinalEveryPeerLink,
     ) -> Result<(), OutsideDomain<InitialFinalEveryPeerLink>> {
         self.initial_final_every_peer_link = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `initial-push-interest-id` as this snapshot holds it.
+    pub const fn initial_push_interest_id(&self) -> InitialPushInterestId {
+        self.initial_push_interest_id.get()
+    }
+
+    /// Selects `initial-push-interest-id`, when the build's domain holds `value`.
+    pub fn select_initial_push_interest_id(
+        &mut self,
+        value: InitialPushInterestId,
+    ) -> Result<(), OutsideDomain<InitialPushInterestId>> {
+        self.initial_push_interest_id = Bound::select(value)?;
         Ok(())
     }
 
@@ -12695,6 +12766,102 @@ impl PolicyField for InitialFinalEveryPeerLink {
     }
 }
 
+/// How `initial-push-interest-id` is held: in no byte when its domain is one value.
+type InitialPushInterestIdBound = Bound<InitialPushInterestId, { InitialPushInterestId::HELD }>;
+
+impl PolicyValue for InitialPushInterestId {
+    const POLICY: &'static str = "initial-push-interest-id";
+    const ALL: &'static [Self] = &[Self::None, Self::Zero];
+    const IDS: &'static [&'static str] = &["none", "zero"];
+    const NAMES: &'static str = "initial-push-interest-id\0none\0zero";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_INITIAL_PUSH_INTEREST_ID_ALLOWS_NONE"),
+            option_env!("WZ_POLICY_INITIAL_PUSH_INTEREST_ID_ALLOWS_ZERO"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_INITIAL_PUSH_INTEREST_ID_ALLOWS_NONE"),
+        Self::None as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_INITIAL_PUSH_INTEREST_ID_ALLOWS_NONE"),
+        Self::None as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::Zero,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl InitialPushInterestId {
+    /// Whether the build's environment states `initial-push-interest-id` (`WZ_POLICY_INITIAL_PUSH_INTEREST_ID`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_INITIAL_PUSH_INTEREST_ID").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::None,
+            Original::Zenoh => Self::None,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_INITIAL_PUSH_INTEREST_ID_ALLOWS_NONE"),
+            Original::Zenoh => option_env!("WZ_POLICY_INITIAL_PUSH_INTEREST_ID_ALLOWS_NONE"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+}
+
+const _: () = assert!(
+    InitialPushInterestId::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<InitialPushInterestId>(InitialPushInterestId::DEFAULT as usize),
+    "the default of initial-push-interest-id is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for InitialPushInterestId {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::InitialPushInterestId);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_initial_push_interest_id(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.initial_push_interest_id.get()
+    }
+}
+
 /// How `link-refusal` is held: in no byte when its domain is one value.
 type LinkRefusalBound = Bound<LinkRefusal, { LinkRefusal::HELD }>;
 
@@ -13233,6 +13400,7 @@ pub enum SnapshotField {
     CloseTellsPeers,
     #[cfg(feature = "carries-initial-final-every-peer-link")]
     InitialFinalEveryPeerLink,
+    InitialPushInterestId,
     LinkRefusal,
     EstablishmentFailure,
     LinkActivation,
@@ -13359,6 +13527,7 @@ impl SnapshotField {
             Self::CloseTellsPeers => CloseTellsPeers::NAMES,
             #[cfg(feature = "carries-initial-final-every-peer-link")]
             Self::InitialFinalEveryPeerLink => InitialFinalEveryPeerLink::NAMES,
+            Self::InitialPushInterestId => InitialPushInterestId::NAMES,
             Self::LinkRefusal => LinkRefusal::NAMES,
             Self::EstablishmentFailure => EstablishmentFailure::NAMES,
             Self::LinkActivation => LinkActivation::NAMES,
@@ -13494,6 +13663,7 @@ impl SnapshotField {
             Self::InitialFinalEveryPeerLink => {
                 select_at::<InitialFinalEveryPeerLink>(policy, index)
             }
+            Self::InitialPushInterestId => select_at::<InitialPushInterestId>(policy, index),
             Self::LinkRefusal => select_at::<LinkRefusal>(policy, index),
             Self::EstablishmentFailure => select_at::<EstablishmentFailure>(policy, index),
             Self::LinkActivation => select_at::<LinkActivation>(policy, index),
@@ -13620,6 +13790,7 @@ impl SnapshotField {
             Self::CloseTellsPeers => held_at::<CloseTellsPeers>(policy),
             #[cfg(feature = "carries-initial-final-every-peer-link")]
             Self::InitialFinalEveryPeerLink => held_at::<InitialFinalEveryPeerLink>(policy),
+            Self::InitialPushInterestId => held_at::<InitialPushInterestId>(policy),
             Self::LinkRefusal => held_at::<LinkRefusal>(policy),
             Self::EstablishmentFailure => held_at::<EstablishmentFailure>(policy),
             Self::LinkActivation => held_at::<LinkActivation>(policy),
@@ -13630,7 +13801,7 @@ impl SnapshotField {
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 54 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 55 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -13751,6 +13922,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<CloseTellsPeers>(),
     #[cfg(feature = "carries-initial-final-every-peer-link")]
     PolicyEntry::of::<InitialFinalEveryPeerLink>(),
+    PolicyEntry::of::<InitialPushInterestId>(),
     PolicyEntry::of::<LinkRefusal>(),
     PolicyEntry::of::<EstablishmentFailure>(),
     PolicyEntry::of::<LinkActivation>(),
@@ -13879,6 +14051,7 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("close-tells-peers", "off"),
         #[cfg(feature = "carries-initial-final-every-peer-link")]
         Statement::new("initial-final-every-peer-link", "off"),
+        Statement::new("initial-push-interest-id", "zero"),
         Statement::new("link-refusal", "fin"),
         Statement::new("establishment-failure", "fin"),
         Statement::new("link-activation", "at-open"),
@@ -13886,7 +14059,7 @@ const PROFILE_STANDARD: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 52 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 53 + count_set(&CARRIED));
 
 /// The profile `fixed-keys`: For a deployment whose nodes share one dictionary of key ids
 /// and send no declarations: keys go on the wire by their id, a peer that echoes no
@@ -14013,6 +14186,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("close-tells-peers", "off"),
         #[cfg(feature = "carries-initial-final-every-peer-link")]
         Statement::new("initial-final-every-peer-link", "off"),
+        Statement::new("initial-push-interest-id", "zero"),
         Statement::new("link-refusal", "fin"),
         Statement::new("establishment-failure", "fin"),
         Statement::new("link-activation", "at-open"),
@@ -14020,7 +14194,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 52 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 53 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at its default, as in standard. A
@@ -14143,6 +14317,7 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("close-tells-peers", "on"),
         #[cfg(feature = "carries-initial-final-every-peer-link")]
         Statement::new("initial-final-every-peer-link", "on"),
+        Statement::new("initial-push-interest-id", "zero"),
         Statement::new("link-refusal", "fin"),
         Statement::new("establishment-failure", "fin"),
         Statement::new("link-activation", "at-open"),
@@ -14150,7 +14325,7 @@ const PROFILE_EXTENDED: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 52 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 53 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub const DECLARED_PROFILES: [Profile; 3] =
@@ -14158,7 +14333,7 @@ pub const DECLARED_PROFILES: [Profile; 3] =
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 87] = [
+const OWN_ZENOH_PICO: [OwnValue; 88] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -14571,6 +14746,11 @@ const OWN_ZENOH_PICO: [OwnValue; 87] = [
         <InitialFinalEveryPeerLink as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "initial-push-interest-id",
+        "zero",
+        <InitialPushInterestId as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "link-refusal",
         "fin",
         <LinkRefusal as PolicyValue>::DEFAULT as usize,
@@ -14679,6 +14859,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
         Statement::new("entity-key-declaration", "zenoh-pico"),
         Statement::new("close-tells-peers", "off"),
         Statement::new("initial-final-every-peer-link", "off"),
+        Statement::new("initial-push-interest-id", "zero"),
         Statement::new("link-refusal", "fin"),
         Statement::new("establishment-failure", "fin"),
         Statement::new("link-activation", "at-open"),
@@ -14687,7 +14868,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 87] = [
+const OWN_ZENOH_C: [OwnValue; 88] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -15098,6 +15279,11 @@ const OWN_ZENOH_C: [OwnValue; 87] = [
         "initial-final-every-peer-link",
         "off",
         <InitialFinalEveryPeerLink as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "initial-push-interest-id",
+        "none",
+        <InitialPushInterestId as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "link-refusal",
@@ -15208,6 +15394,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
         Statement::new("entity-key-declaration", "zenoh"),
         Statement::new("close-tells-peers", "off"),
         Statement::new("initial-final-every-peer-link", "off"),
+        Statement::new("initial-push-interest-id", "none"),
         Statement::new("link-refusal", "close-with-reason"),
         Statement::new("establishment-failure", "close-with-reason"),
         Statement::new("link-activation", "at-open"),
@@ -15216,7 +15403,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 87] = [
+const OWN_ZENOH: [OwnValue; 88] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -15629,6 +15816,11 @@ const OWN_ZENOH: [OwnValue; 87] = [
         <InitialFinalEveryPeerLink as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "initial-push-interest-id",
+        "none",
+        <InitialPushInterestId as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "link-refusal",
         "close-with-reason",
         <LinkRefusal as PolicyValue>::DEFAULT as usize,
@@ -15737,6 +15929,7 @@ const PROFILE_OF_ZENOH: Profile = Profile {
         Statement::new("entity-key-declaration", "zenoh"),
         Statement::new("close-tells-peers", "off"),
         Statement::new("initial-final-every-peer-link", "off"),
+        Statement::new("initial-push-interest-id", "none"),
         Statement::new("link-refusal", "close-with-reason"),
         Statement::new("establishment-failure", "close-with-reason"),
         Statement::new("link-activation", "at-open"),
