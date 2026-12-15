@@ -4409,7 +4409,7 @@ mod mapped {
     /// because a JOIN of the member asked leaves between the ask and the answer. Read off the order
     /// the group's datagrams were sent in once the answer has left, not off how long it took.
     /// Turned red by an answer sent at once while the JOIN the ask asked for is left to the next
-    /// step (`GroupTx::join_ahead` in `GroupNotes::answer_member`).
+    /// step (`GroupTx::join_ahead` where the group's read answers a member).
     #[test]
     fn a_members_ask_for_keyexprs_is_answered_behind_a_join_of_the_member_asked() {
         use wz_session_core::wire_const::T_MID_JOIN;
@@ -7948,7 +7948,8 @@ mod member_interest {
     use wz_session_core::frame_encode::{encode_frame_with_interest, encode_frame_with_push};
     use wz_session_core::inbound::{parse_inbound_consuming, InboundFrame};
     use wz_session_core::interest_build::{
-        build_interest_exact, build_interest_kinds_with_aggregate, InterestKinds,
+        build_interest_exact, build_interest_final, build_interest_kinds_with_aggregate,
+        InterestKinds,
     };
     use wz_session_core::join_decode::read_join;
     use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
@@ -8109,6 +8110,68 @@ mod member_interest {
             );
             SessionDrive::close(&*session);
         }
+    }
+
+    /// A member's Interest that asks for the future alone, which nothing answers, still has the
+    /// session push a JOIN, as zenoh-pico pushes one before it reads any Interest whatever it asks;
+    /// the end of that Interest pushes none. Turned red by a JOIN pushed only ahead of an answer of
+    /// the CURRENT half, or one pushed for an Interest's end (`GroupTx::join_ahead` where the
+    /// group's read answers a member).
+    #[test]
+    fn a_members_future_interest_has_a_join_pushed_and_its_end_none() {
+        const INTEREST: u64 = 9;
+        let network = Arc::new(Network::default());
+        let mut config: CoopConfig = member_config(1, GROUP);
+        config.groups[0].declarations = GroupDeclarations::Entities;
+        // No beacon of the session's own falls inside what the test reads.
+        config.groups[0].profile.join_interval_ms = 600_000;
+        let session = open_member(&network, 1, config).expect("the member joins");
+        let _asked = subscribe(&session, "demo/answer/a");
+        hand_in(&network, 1, ASKING, &beacon(ASKING));
+        for _ in 0..4 {
+            SessionDrive::read(&*session, false).expect("the session reads");
+        }
+        let joins = |since: usize| {
+            said(&network, since, None)
+                .iter()
+                .filter(|said| **said == Said::Join)
+                .count()
+        };
+        let since = network.datagrams.lock().unwrap().len();
+        let future = build_interest_exact(
+            INTEREST,
+            InterestKinds::SUBSCRIBERS,
+            false,
+            true,
+            Some((0, Some("demo/answer/**"))),
+        )
+        .expect("an Interest");
+        hand_in(
+            &network,
+            1,
+            ASKING,
+            &encode_frame_with_interest(0, future, true),
+        );
+        read_until(&session, "a JOIN behind the future Interest", || {
+            joins(since) > 0
+        });
+        assert_eq!(
+            declarations(&said(&network, since, Some(INTEREST))),
+            [],
+            "the future alone is answered with nothing"
+        );
+        let since = network.datagrams.lock().unwrap().len();
+        hand_in(
+            &network,
+            1,
+            ASKING,
+            &encode_frame_with_interest(1, build_interest_final(INTEREST), true),
+        );
+        for _ in 0..8 {
+            SessionDrive::read(&*session, false).expect("the session reads");
+        }
+        assert_eq!(joins(since), 0, "an Interest's end pushes no JOIN");
+        SessionDrive::close(&*session);
     }
 
     /// In zenoh's dialects a member's Interest is answered with nothing, no declaration and no

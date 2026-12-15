@@ -2743,12 +2743,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         false
     }
 
-    /// Send the group a JOIN ahead of the answer to come, at once, as zenoh-pico pushes one before
-    /// it answers a member's interest (`vendor/zenoh-pico/src/session/interest.c` @
-    /// `// Push a join in case it's a new node`): a member that has not admitted this session yet
-    /// admits it from the JOIN, and so takes the answer behind it. One the socket has no room for
-    /// is asked of the session's next step, which comes before the answer is written again.
-    fn join_ahead(&self) {
+    /// Send the group a JOIN ahead of what a member's Interest is answered with, at once, as
+    /// zenoh-pico pushes one before it reads any Interest but its end, whatever it asks
+    /// (`vendor/zenoh-pico/src/session/interest.c` @ `// Push a join in case it's a new node`):
+    /// a member that has not admitted this session yet admits it from the JOIN, and so takes the
+    /// answer behind it. One the socket has no room for is asked of the session's next step,
+    /// which comes before the answer is written again.
+    pub(super) fn join_ahead(&self) {
         let _ = self.join_or_owe();
     }
 
@@ -3649,8 +3650,8 @@ impl<
 
     /// Answer `ask`, a member's Interest the group's read hands out, from `tables` through `tx`,
     /// the group's send part as a hold of its row's send place lends it, under the session's lock
-    /// taken after that place, as every send on the row takes them: the group's JOIN ahead of it,
-    /// then the rest of the answer owed before, then this one, which is owed whole in the row's cells
+    /// taken after that place, as every send on the row takes them: behind the JOIN the read pushed
+    /// ahead of it (`GroupTx::join_ahead`), the rest of the answer owed before, then this one, which is owed whole in the row's cells
     /// (`RowCells::owed`) and written from there (`Self::answer_owed`). Each answer is written
     /// whole, its `DeclareFinal` last, or stops at the reply the socket refused with no Final sent,
     /// as a member told the Final of an answer that misses a row believes it holds the whole set.
@@ -3666,7 +3667,6 @@ impl<
         tables: &super::CoopTables<Abi>,
         ask: &MemberAsk<'_>,
     ) {
-        tx.join_ahead();
         if !self.answer_owed(tx, tables) {
             tx.count_reply_drop();
             return;
