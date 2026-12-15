@@ -4342,12 +4342,11 @@ mod tests {
                 }
             );
             // The declared profiles come first; an original's follows where the build holds it,
-            // zenoh-pico's wherever the build runs every default.
+            // zenoh-pico's wherever the build runs every default. The declaration states only
+            // profiles of a general use: one deployment's profile is a row of the session-profile
+            // file its package hands the build.
             let held: Vec<String> = PROFILES.iter().map(|p| format!("`{}`", p.id)).collect();
-            assert_eq!(
-                held[..3],
-                ["`standard`", "`fixed-keys`", "`extended`"].map(String::from)
-            );
+            assert_eq!(held[..2], ["`standard`", "`extended`"].map(String::from));
             assert_eq!(
                 format!("{refusal}"),
                 format!(
