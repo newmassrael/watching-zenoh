@@ -684,6 +684,7 @@ mod tests {
             PosixNetError::PeerName(1),
             PosixNetError::Write(1),
             PosixNetError::Buffer(1),
+            PosixNetError::KeepAlive(1),
         ];
         for failure in every {
             let debug = std::format!("{failure:?}");

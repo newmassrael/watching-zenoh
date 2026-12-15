@@ -96,6 +96,46 @@ impl Default for MulticastLoopback {
     }
 }
 
+/// `tcp-keepalive`: Whether each TCP socket a node dials, listens on or accepts asks the
+/// operating system to probe an idle connection. `on` sets the keep-alive option on every
+/// one, so a peer that vanished without closing (a powered-off host, a cut cable) is found
+/// by the operating system as well as by the lease. `os-default` leaves the operating
+/// system's setting alone, which on most systems is off.
+/// Upstream: Never sets SO_KEEPALIVE on a TCP socket it dials, listens on or accepts. zenoh
+/// and zenoh-c keep the operating system's setting there (`os-default`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TcpKeepalive {
+    /// `on`.
+    On,
+    /// `os-default`.
+    OsDefault,
+}
+
+impl TcpKeepalive {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::On => "on",
+            Self::OsDefault => "os-default",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["on", "os-default"];
+    const ALL: [Self; 2] = [Self::On, Self::OsDefault];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_TCP_KEEPALIVE");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::On)
+    }
+}
+
+impl Default for TcpKeepalive {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// `reliable-gap-reconnect`: What a node does when a frame on the reliable channel of a
 /// unicast link, one it dialled to a peer or one a listener accepted, arrives with a
 /// sequence number that jumped forward, which means frames were lost on the way. `off`
@@ -1861,6 +1901,8 @@ const SERVED_ALONE: Option<Original> = match (
 /// Each policy whose value in an original's own build is not its declared default: the
 /// policy, the original and that value.
 pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
+    ("tcp-keepalive", Original::ZenohC, "os-default"),
+    ("tcp-keepalive", Original::Zenoh, "os-default"),
     ("tx-expiry-keeps-session", Original::ZenohC, "off"),
     ("tx-expiry-keeps-session", Original::Zenoh, "off"),
     ("multicast-link-requires-iface", Original::ZenohC, "off"),
@@ -1949,6 +1991,10 @@ pub struct SessionPolicy {
     /// `multicast-loopback`. Upstream: Never sets IP_MULTICAST_LOOP on a multicast socket,
     /// so each sending socket keeps the operating system's setting.
     multicast_loopback: MulticastLoopbackBound,
+    /// `tcp-keepalive`. Upstream: Never sets SO_KEEPALIVE on a TCP socket it dials, listens
+    /// on or accepts. zenoh and zenoh-c keep the operating system's setting there
+    /// (`os-default`).
+    tcp_keepalive: TcpKeepaliveBound,
     /// `tx-no-progress-deadline`. Upstream: Gives a blocking message one wait_before_close
     /// for the whole of it, however many fragments go out: its deadline has no cap to
     /// extend by, so a fragment out leaves the deadline where it is.
@@ -2352,6 +2398,7 @@ impl SessionPolicy {
     pub const fn from_build() -> Self {
         Self {
             multicast_loopback: Bound::build_default(),
+            tcp_keepalive: Bound::build_default(),
             tx_no_progress_deadline: Bound::build_default(),
             tx_expiry_keeps_session: Bound::build_default(),
             declaration_sync_pacing: Bound::build_default(),
@@ -2452,6 +2499,7 @@ impl SessionPolicy {
     /// environment states none (the policy's `of_original`), else the build default.
     pub const fn of_original(original: Original) -> Self {
         Self {
+            tcp_keepalive: Bound::inside(TcpKeepalive::of_original(original)),
             tx_expiry_keeps_session: Bound::inside(TxExpiryKeepsSession::of_original(original)),
             multicast_link_requires_iface: Bound::inside(MulticastLinkRequiresIface::of_original(
                 original,
@@ -2501,6 +2549,20 @@ impl SessionPolicy {
         value: MulticastLoopback,
     ) -> Result<(), OutsideDomain<MulticastLoopback>> {
         self.multicast_loopback = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `tcp-keepalive` as this snapshot holds it.
+    pub const fn tcp_keepalive(&self) -> TcpKeepalive {
+        self.tcp_keepalive.get()
+    }
+
+    /// Selects `tcp-keepalive`, when the build's domain holds `value`.
+    pub fn select_tcp_keepalive(
+        &mut self,
+        value: TcpKeepalive,
+    ) -> Result<(), OutsideDomain<TcpKeepalive>> {
+        self.tcp_keepalive = Bound::select(value)?;
         Ok(())
     }
 
@@ -3760,6 +3822,102 @@ impl PolicyField for MulticastLoopback {
 
     fn held_in(policy: &SessionPolicy) -> Self {
         policy.multicast_loopback.get()
+    }
+}
+
+/// How `tcp-keepalive` is held: in no byte when its domain is one value.
+type TcpKeepaliveBound = Bound<TcpKeepalive, { TcpKeepalive::HELD }>;
+
+impl PolicyValue for TcpKeepalive {
+    const POLICY: &'static str = "tcp-keepalive";
+    const ALL: &'static [Self] = &[Self::On, Self::OsDefault];
+    const IDS: &'static [&'static str] = &["on", "os-default"];
+    const NAMES: &'static str = "tcp-keepalive\0on\0os-default";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_TCP_KEEPALIVE_ALLOWS_ON"),
+            option_env!("WZ_POLICY_TCP_KEEPALIVE_ALLOWS_OS_DEFAULT"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_TCP_KEEPALIVE_ALLOWS_OS_DEFAULT"),
+        Self::OsDefault as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_TCP_KEEPALIVE_ALLOWS_OS_DEFAULT"),
+        Self::OsDefault as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::On,
+    };
+    const SCOPE: Scope = Scope::Link;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::None;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl TcpKeepalive {
+    /// Whether the build's environment states `tcp-keepalive` (`WZ_POLICY_TCP_KEEPALIVE`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_TCP_KEEPALIVE").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::OsDefault,
+            Original::Zenoh => Self::OsDefault,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_TCP_KEEPALIVE_ALLOWS_OS_DEFAULT"),
+            Original::Zenoh => option_env!("WZ_POLICY_TCP_KEEPALIVE_ALLOWS_OS_DEFAULT"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+}
+
+const _: () = assert!(
+    TcpKeepalive::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<TcpKeepalive>(TcpKeepalive::DEFAULT as usize),
+    "the default of tcp-keepalive is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for TcpKeepalive {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::TcpKeepalive);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_tcp_keepalive(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.tcp_keepalive.get()
     }
 }
 
@@ -13118,6 +13276,7 @@ const fn count_set(flags: &[bool]) -> usize {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SnapshotField {
     MulticastLoopback,
+    TcpKeepalive,
     TxNoProgressDeadline,
     TxExpiryKeepsSession,
     DeclarationSyncPacing,
@@ -13244,6 +13403,7 @@ impl SnapshotField {
     pub(crate) const fn names(self) -> &'static str {
         match self {
             Self::MulticastLoopback => MulticastLoopback::NAMES,
+            Self::TcpKeepalive => TcpKeepalive::NAMES,
             Self::TxNoProgressDeadline => TxNoProgressDeadline::NAMES,
             Self::TxExpiryKeepsSession => TxExpiryKeepsSession::NAMES,
             Self::DeclarationSyncPacing => DeclarationSyncPacing::NAMES,
@@ -13371,6 +13531,7 @@ impl SnapshotField {
     pub(crate) fn select(self, policy: &mut SessionPolicy, index: usize) -> bool {
         match self {
             Self::MulticastLoopback => select_at::<MulticastLoopback>(policy, index),
+            Self::TcpKeepalive => select_at::<TcpKeepalive>(policy, index),
             Self::TxNoProgressDeadline => select_at::<TxNoProgressDeadline>(policy, index),
             Self::TxExpiryKeepsSession => select_at::<TxExpiryKeepsSession>(policy, index),
             Self::DeclarationSyncPacing => select_at::<DeclarationSyncPacing>(policy, index),
@@ -13505,6 +13666,7 @@ impl SnapshotField {
     pub(crate) fn held(self, policy: &SessionPolicy) -> usize {
         match self {
             Self::MulticastLoopback => held_at::<MulticastLoopback>(policy),
+            Self::TcpKeepalive => held_at::<TcpKeepalive>(policy),
             Self::TxNoProgressDeadline => held_at::<TxNoProgressDeadline>(policy),
             Self::TxExpiryKeepsSession => held_at::<TxExpiryKeepsSession>(policy),
             Self::DeclarationSyncPacing => held_at::<DeclarationSyncPacing>(policy),
@@ -13630,12 +13792,13 @@ impl SnapshotField {
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 54 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 55 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
 pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<MulticastLoopback>(),
+    PolicyEntry::of::<TcpKeepalive>(),
     PolicyEntry::of::<TxNoProgressDeadline>(),
     PolicyEntry::of::<TxExpiryKeepsSession>(),
     PolicyEntry::of::<DeclarationSyncPacing>(),
@@ -13765,6 +13928,7 @@ const PROFILE_STANDARD: Profile = Profile {
     id: "standard",
     statements: PolicySet::declared(&[
         Statement::new("multicast-loopback", "os-default"),
+        Statement::new("tcp-keepalive", "on"),
         Statement::new("tx-no-progress-deadline", "off"),
         Statement::new("tx-expiry-keeps-session", "on"),
         Statement::new("declaration-sync-pacing", "off"),
@@ -13886,7 +14050,7 @@ const PROFILE_STANDARD: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 52 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 53 + count_set(&CARRIED));
 
 /// The profile `fixed-keys`: For a deployment whose nodes share one dictionary of key ids
 /// and send no declarations: keys go on the wire by their id, a peer that echoes no
@@ -13899,6 +14063,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
     id: "fixed-keys",
     statements: PolicySet::declared(&[
         Statement::new("multicast-loopback", "os-default"),
+        Statement::new("tcp-keepalive", "on"),
         Statement::new("tx-no-progress-deadline", "off"),
         Statement::new("tx-expiry-keeps-session", "on"),
         Statement::new("declaration-sync-pacing", "on"),
@@ -14020,7 +14185,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 52 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 53 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at its default, as in standard. A
@@ -14029,6 +14194,7 @@ const PROFILE_EXTENDED: Profile = Profile {
     id: "extended",
     statements: PolicySet::declared(&[
         Statement::new("multicast-loopback", "os-default"),
+        Statement::new("tcp-keepalive", "on"),
         Statement::new("tx-no-progress-deadline", "off"),
         Statement::new("tx-expiry-keeps-session", "on"),
         Statement::new("declaration-sync-pacing", "off"),
@@ -14150,7 +14316,7 @@ const PROFILE_EXTENDED: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 52 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 53 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub const DECLARED_PROFILES: [Profile; 3] =
@@ -14158,11 +14324,16 @@ pub const DECLARED_PROFILES: [Profile; 3] =
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 87] = [
+const OWN_ZENOH_PICO: [OwnValue; 88] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
         <MulticastLoopback as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tcp-keepalive",
+        "on",
+        <TcpKeepalive as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "tx-no-progress-deadline",
@@ -14598,6 +14769,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
     id: "zenoh-pico",
     statements: PolicySet::declared(&[
         Statement::new("multicast-loopback", "os-default"),
+        Statement::new("tcp-keepalive", "on"),
         Statement::new("tx-no-progress-deadline", "off"),
         Statement::new("tx-expiry-keeps-session", "on"),
         Statement::new("declaration-sync-pacing", "off"),
@@ -14687,11 +14859,16 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 87] = [
+const OWN_ZENOH_C: [OwnValue; 88] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
         <MulticastLoopback as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tcp-keepalive",
+        "os-default",
+        <TcpKeepalive as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "tx-no-progress-deadline",
@@ -15127,6 +15304,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
     id: "zenoh-c",
     statements: PolicySet::declared(&[
         Statement::new("multicast-loopback", "os-default"),
+        Statement::new("tcp-keepalive", "os-default"),
         Statement::new("tx-no-progress-deadline", "off"),
         Statement::new("tx-expiry-keeps-session", "off"),
         Statement::new("declaration-sync-pacing", "off"),
@@ -15216,11 +15394,16 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 87] = [
+const OWN_ZENOH: [OwnValue; 88] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
         <MulticastLoopback as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "tcp-keepalive",
+        "os-default",
+        <TcpKeepalive as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "tx-no-progress-deadline",
@@ -15656,6 +15839,7 @@ const PROFILE_OF_ZENOH: Profile = Profile {
     id: "zenoh",
     statements: PolicySet::declared(&[
         Statement::new("multicast-loopback", "os-default"),
+        Statement::new("tcp-keepalive", "os-default"),
         Statement::new("tx-no-progress-deadline", "off"),
         Statement::new("tx-expiry-keeps-session", "off"),
         Statement::new("declaration-sync-pacing", "off"),

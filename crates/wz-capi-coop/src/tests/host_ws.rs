@@ -45,7 +45,7 @@ const HANDSHAKES: usize = 4;
 fn open_on(config: CoopConfig) -> EngineHold<Engine> {
     let policy = crate::engine::resolve_policy(&config);
     let links = host_links(Ipv4Addr::LOCALHOST, host::TcpDial::DEFAULT).waited_by_owner();
-    let links = PosixWsLinks::<()>::new((), PosixWsOpen, HANDSHAKES)
+    let links = PosixWsLinks::<()>::new((), PosixWsOpen::DEFAULT, HANDSHAKES)
         .counted_by::<crate::LinkCount, _>(links)
         .waited_by_owner();
     Engine::open_with_policy(links, host::Clock, host::Entropy, config, policy)

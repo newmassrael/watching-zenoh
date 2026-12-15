@@ -99,6 +99,8 @@ pub enum PosixNetError {
     /// `setsockopt(SO_SNDBUF)` or `setsockopt(SO_RCVBUF)` of a buffer an endpoint states failed
     /// with this `errno`.
     Buffer(c_int),
+    /// `setsockopt(SO_KEEPALIVE)` failed with this `errno`.
+    KeepAlive(c_int),
 }
 
 impl PosixNetError {
@@ -122,7 +124,8 @@ impl PosixNetError {
             | Self::NoDelay(errno)
             | Self::PeerName(errno)
             | Self::Write(errno)
-            | Self::Buffer(errno) => Some(errno),
+            | Self::Buffer(errno)
+            | Self::KeepAlive(errno) => Some(errno),
             Self::InterfaceFamily | Self::NoPortChosen => None,
         }
     }
@@ -151,6 +154,7 @@ impl crate::group::CallFailure for PosixNetError {
             Self::PeerName(_) => "PeerName",
             Self::Write(_) => "Write",
             Self::Buffer(_) => "Buffer",
+            Self::KeepAlive(_) => "KeepAlive",
         }
     }
 

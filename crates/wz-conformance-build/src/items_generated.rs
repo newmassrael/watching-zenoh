@@ -683,6 +683,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "os-default",
     ),
     (
+        "tcp-keepalive",
+        "WZ_POLICY_TCP_KEEPALIVE",
+        &["on", "os-default"],
+        "on",
+    ),
+    (
         "tx-no-progress-deadline",
         "WZ_POLICY_TX_NO_PROGRESS_DEADLINE",
         &["off", "on"],
@@ -1253,6 +1259,8 @@ pub const ORIGINALS: &[(&str, &str)] =
 /// Each policy whose value in an original's own build is not its declared default: its
 /// environment name, the original and that value.
 pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
+    ("WZ_POLICY_TCP_KEEPALIVE", "zenoh-c", "os-default"),
+    ("WZ_POLICY_TCP_KEEPALIVE", "zenoh", "os-default"),
     ("WZ_POLICY_TX_EXPIRY_KEEPS_SESSION", "zenoh-c", "off"),
     ("WZ_POLICY_TX_EXPIRY_KEEPS_SESSION", "zenoh", "off"),
     ("WZ_POLICY_MULTICAST_LINK_REQUIRES_IFACE", "zenoh-c", "off"),

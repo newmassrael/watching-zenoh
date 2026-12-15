@@ -63,6 +63,43 @@ config WZ_POLICY_MULTICAST_LOOPBACK_ALLOWS_OFF
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+choice WZ_POLICY_TCP_KEEPALIVE
+	prompt "tcp-keepalive"
+	default WZ_POLICY_TCP_KEEPALIVE_ON
+	help
+	  Whether each TCP socket a node dials, listens on or accepts asks the operating
+	  system to probe an idle connection. `on` sets the keep-alive option on every
+	  one, so a peer that vanished without closing (a powered-off host, a cut
+	  cable) is found by the operating system as well as by the lease. `os-default`
+	  leaves the operating system's setting alone, which on most systems is off.
+	  Upstream: Never sets SO_KEEPALIVE on a TCP socket it dials, listens on or
+	  accepts. zenoh and zenoh-c keep the operating system's setting there
+	  (`os-default`).
+
+config WZ_POLICY_TCP_KEEPALIVE_ON
+	bool "on"
+
+config WZ_POLICY_TCP_KEEPALIVE_OS_DEFAULT
+	bool "os-default"
+
+endchoice
+
+config WZ_POLICY_TCP_KEEPALIVE_ALLOWS_ON
+	bool "tcp-keepalive allows on" if !WZ_POLICY_TCP_KEEPALIVE_ON
+	default y
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_TCP_KEEPALIVE_ALLOWS_OS_DEFAULT
+	bool "tcp-keepalive allows os-default" if !WZ_POLICY_TCP_KEEPALIVE_OS_DEFAULT
+	default y
+	help
+	  Whether `os-default` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 config WZ_POLICY_TX_NO_PROGRESS_DEADLINE
 	bool "tx-no-progress-deadline"
 	default n

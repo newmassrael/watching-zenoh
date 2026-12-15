@@ -78,6 +78,8 @@ use std::io;
 use std::net::SocketAddr;
 
 use wz_session_core::locator::{LinkSocketOptions, Proto};
+use wz_session_core::policy::TcpKeepalive;
+use wz_session_core::policy_binding::PolicyValue;
 
 /// Which end of a link a socket is being built for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -365,6 +367,9 @@ pub struct LinkSocket<'a> {
     initial_mtu: Option<u16>,
     mtu_discovery_interval_secs: Option<u64>,
     segmentation_offload: Option<bool>,
+    /// Whether a stream socket is kept alive (`configure_stream`): the build's `tcp-keepalive`
+    /// unless [`LinkSocket::keeping_alive`] states another.
+    keepalive: TcpKeepalive,
 }
 
 /// How a scheme turns a `bind` string into an address.
@@ -457,6 +462,7 @@ impl<'a> LinkSocket<'a> {
         initial_mtu: None,
         mtu_discovery_interval_secs: None,
         segmentation_offload: None,
+        keepalive: TcpKeepalive::DEFAULT,
     };
 
     /// Run `proto`'s reader for `side` over the locator's `options` layered on
@@ -529,6 +535,7 @@ impl<'a> LinkSocket<'a> {
             segmentation_offload: options
                 .segmentation_offload
                 .filter(|_| reader.reads_quic_mtu),
+            keepalive: TcpKeepalive::DEFAULT,
         })
     }
 
@@ -634,7 +641,21 @@ impl<'a> LinkSocket<'a> {
         if let Some(size) = self.so_rcvbuf {
             socket.set_recv_buffer_size(size)?;
         }
+        // As zenoh-pico sets SO_KEEPALIVE on the socket it dials and the one it listens on
+        // (`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @
+        // `if (setsockopt(con_socket, SOL_SOCKET, SO_KEEPALIVE, (void *)&flags, sizeof(flags)) < 0) {`);
+        // a stream a listener accepts takes the listener's on Linux, the BSDs and Windows alike.
+        if self.keepalive == TcpKeepalive::On {
+            socket.set_keepalive(true)?;
+        }
         Ok(())
+    }
+
+    /// The same options with a stream socket kept alive as `keepalive` says: the value of
+    /// `tcp-keepalive` in the snapshot of the session that opens it.
+    pub fn keeping_alive(mut self, keepalive: TcpKeepalive) -> Self {
+        self.keepalive = keepalive;
+        self
     }
 
     /// Set the device and the DSCP on `socket`, created for `family`'s address

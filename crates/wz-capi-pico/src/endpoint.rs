@@ -226,7 +226,7 @@ pub(crate) const STREAM_BUFFER_KEYS: [&str; 2] = [
 /// A `tcp/` link's keys with `link-settings`: pico's timeout, then the socket's buffers.
 #[cfg(feature = "link-settings")]
 const TCP_KEYS: [&str; 3] = [
-    "tout",
+    wz_session_core::locator_grammar::TOUT_KEY,
     wz_session_core::locator_grammar::SO_SNDBUF_KEY,
     wz_session_core::locator_grammar::SO_RCVBUF_KEY,
 ];

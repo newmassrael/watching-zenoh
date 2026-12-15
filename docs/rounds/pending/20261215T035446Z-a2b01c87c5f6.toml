@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+TCP connections keep alive as zenoh-pico's do: SO_KEEPALIVE is set at dial, listen and accept on POSIX, Windows, lwIP, Zephyr (where the image's stack has it) and tokio, by a policy tcp-keepalive (on | os-default; zenoh-pico on, zenoh and zenoh-c os-default) chosen at the session's open, and the three ABIs pass the session's value to the TCP dial, the TCP under tls/ and ws/ included. A tcp/ or udp/ endpoint that states zenoh-pico's link timeout key tout opens, as on both presets: zenoh-pico reads it and zenoh passes unknown keys over; the key lives once in locator_grammar. #tout's value has no observable effect (zenoh-pico sets only the dial socket's receive timeout), said beside the key with citations.
+'''
+changes = '''
+deploy/wz-config.toml tcp-keepalive and generated files; runtime-posix (posix, windows, ws), link-lwip and lwip-sys shim, runtime-zephyr and the board cmake, runtime-tokio; capi-c, capi-pico, zenoh coop engines; session-core locator_grammar TOUT_KEY, endpoint and locator; runtime-coop locator_text reads_config.
+'''
+verification = '''
+Red first: the posix keep-alive test (listening socket false), the ws opener test (OsDefault dial handed On), the tout open (-92); after, named tests passed on posix, lwip, session-lwip, zephyr, tokio, ws, capi-pico, coop and session-core; clippy per touched crate. pico_windows_package --dll-check-release exit 0 at 3fd8e08849 (pc2). Size against ffb7b291df at c95c165c0b: nostd +80, pdef +272, api +96, ship +900 (stated residual, the setsockopt calls pico makes too); the ws dial and the tout reader after it were not measured again.
+'''
+carry = '''
+Session value not yet wired on Zephyr, the lwIP deploy constructors and tokio; ws/ tout and unknown config keys follow as their own rounds after the release.
+'''

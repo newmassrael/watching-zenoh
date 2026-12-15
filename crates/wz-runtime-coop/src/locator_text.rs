@@ -415,8 +415,8 @@ fn reading(endpoint: &str) -> Reading<'_> {
         Scheme::Tls => NamedLink::Ip(LinkProto::Tls),
         // A WebSocket link is reached at a socket address as a TCP one is
         // (`io/zenoh-links/zenoh-link-ws/src/lib.rs` @ `pub async fn get_ws_addr(`), so its text is
-        // read by the same reader. Upstream's link reads no config key, so a `#` part
-        // (zenoh-pico's `tout` among them) is refused as on every IP scheme.
+        // read by the same reader. Upstream's link reads no config key and this engine's takes
+        // none, so a `#` part is refused (`reads_config`).
         #[cfg(feature = "ws")]
         Scheme::Ws => NamedLink::Ws,
         #[cfg(feature = "serial")]
@@ -443,8 +443,8 @@ fn reading(endpoint: &str) -> Reading<'_> {
 }
 
 /// The view of an IP scheme's text with the parts this build reads taken off it: its `?metadata`
-/// span, read on every scheme ([`metadata_part`]), and a `tcp/` or `tls/` endpoint's `#config`
-/// span of its stream's two buffers (`stream-socket-buffers`, [`buffers_part`]). A text is read
+/// span, read on every scheme ([`metadata_part`]), and a `#config` span of the keys its link
+/// takes ([`reads_config`]), the buffers of a stream among them judged by [`buffers_part`]. A text is read
 /// when one of its parts holds something and its config part, where it holds something, is one
 /// this build reads, so the two compose; a text whose config part no reader here takes is left to
 /// the IP reader, which refuses it, before any value of it is judged. A value a reader refuses is
@@ -475,22 +475,30 @@ fn parts_view(view: EndpointView<'_>, link: NamedLink) -> Result<EndpointView<'_
     })
 }
 
-/// Whether this build reads a `#config` span of these keys on `link`: a stream's two buffers
-/// alone on a `tcp/` or a `tls/` link, as upstream's links of those schemes alone read them,
-/// with `stream-socket-buffers`.
+/// Whether this build reads a `#config` span of these keys on `link`: zenoh-pico's link timeout
+/// on a `tcp/` or a `udp/` link, which both presets open with whatever its value
+/// (`wz_session_core::locator_grammar::TOUT_KEY`), and with `stream-socket-buffers` a stream's
+/// two buffers on a `tcp/` or a `tls/` link, as upstream's links of those schemes alone read them.
 fn reads_config(config: &str, link: NamedLink) -> bool {
+    use wz_session_core::locator_grammar::{names_only, TOUT_KEY};
     #[cfg(feature = "stream-socket-buffers")]
-    {
-        use wz_session_core::locator_grammar::{names_only, SO_RCVBUF_KEY, SO_SNDBUF_KEY};
-        matches!(
-            link,
-            NamedLink::Ip(LinkProto::Tcp) | NamedLink::Ip(LinkProto::Tls)
-        ) && names_only(config, &[SO_SNDBUF_KEY, SO_RCVBUF_KEY])
-    }
-    #[cfg(not(feature = "stream-socket-buffers"))]
-    {
-        let _ = (config, link);
-        false
+    use wz_session_core::locator_grammar::{SO_RCVBUF_KEY, SO_SNDBUF_KEY};
+    match link {
+        #[cfg(feature = "stream-socket-buffers")]
+        NamedLink::Ip(LinkProto::Tcp) => {
+            names_only(config, &[TOUT_KEY, SO_SNDBUF_KEY, SO_RCVBUF_KEY])
+        }
+        #[cfg(not(feature = "stream-socket-buffers"))]
+        NamedLink::Ip(LinkProto::Tcp) => names_only(config, &[TOUT_KEY]),
+        NamedLink::Ip(LinkProto::Udp) => names_only(config, &[TOUT_KEY]),
+        #[cfg(feature = "stream-socket-buffers")]
+        NamedLink::Ip(LinkProto::Tls) => names_only(config, &[SO_SNDBUF_KEY, SO_RCVBUF_KEY]),
+        #[cfg(not(feature = "stream-socket-buffers"))]
+        NamedLink::Ip(LinkProto::Tls) => false,
+        #[cfg(feature = "ws")]
+        NamedLink::Ws => false,
+        #[cfg(feature = "quic")]
+        NamedLink::Quic(_) => false,
     }
 }
 
@@ -1530,6 +1538,77 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    /// zenoh-pico's link timeout on a `tcp/` or a `udp/` endpoint is taken whatever its value,
+    /// for an address, a dial's host and a port to listen on alike, as both presets open it; a part
+    /// that holds another key beside it, the key with no `=`, or the key on a scheme neither
+    /// preset's link reads it on here is refused as before. Turned red by a reader that refuses
+    /// the key, judges its value, or takes it on `tls/`.
+    #[test]
+    fn an_ip_text_takes_picos_link_timeout_whatever_its_value() {
+        let at = SocketAddr::from(([127, 0, 0, 1], 7447));
+        for (text, locator) in [
+            ("tcp/127.0.0.1:7447#tout=1000", Locator::tcp(at)),
+            ("tcp/127.0.0.1:7447#tout=", Locator::tcp(at)),
+            ("tcp/127.0.0.1:7447#tout=5=6", Locator::tcp(at)),
+            ("udp/127.0.0.1:7447#tout=5", Locator::udp(at)),
+        ] {
+            std::assert_eq!(parse_locator(text), Ok(locator), "{text}");
+            std::assert_eq!(
+                read_dial_address(text),
+                Ok(DialTarget::At(locator)),
+                "{text}"
+            );
+        }
+        std::assert_eq!(
+            parse_listen_locator("tcp/0.0.0.0:0#tout=1000"),
+            Ok(Locator::tcp(SocketAddr::from(([0, 0, 0, 0], 0))))
+        );
+        std::assert_eq!(
+            dial_host_name("tcp/router.example:7447#tout=1000"),
+            Some("router.example")
+        );
+        std::assert!(read_dial_host("tcp/127.0.0.1:7447#tout=1000").is_ok());
+        for text in [
+            "tcp/127.0.0.1:7447#tout=1;iface=eth0",
+            "tcp/127.0.0.1:7447#tout",
+            "udp/127.0.0.1:7447#tout=1;iface=lo",
+            "tls/127.0.0.1:7447#tout=1",
+        ] {
+            std::assert_eq!(parse_locator(text), Err(DialRefused::Unsupported), "{text}");
+            std::assert_eq!(
+                read_dial_host(text).map(|_| ()),
+                Err(DialRefused::Unsupported),
+                "{text}"
+            );
+        }
+        #[cfg(feature = "ws")]
+        std::assert_eq!(
+            parse_locator("ws/127.0.0.1:7447#tout=1"),
+            Err(DialRefused::Unsupported)
+        );
+        // Beside a stream's buffers, each key is judged by its own reader.
+        #[cfg(feature = "stream-socket-buffers")]
+        {
+            std::assert_eq!(
+                parse_locator("tcp/127.0.0.1:7447#tout=5;so_rcvbuf=1"),
+                Ok(Locator::tcp(at))
+            );
+            std::assert_eq!(
+                parse_locator("tcp/127.0.0.1:7447#so_rcvbuf=x;tout=5"),
+                Err(DialRefused::BadAddress)
+            );
+            std::assert_eq!(
+                parse_locator("tls/127.0.0.1:7447#tout=5;so_rcvbuf=1"),
+                Err(DialRefused::Unsupported)
+            );
+        }
+        #[cfg(not(feature = "stream-socket-buffers"))]
+        std::assert_eq!(
+            parse_locator("tcp/127.0.0.1:7447#tout=5;so_rcvbuf=1"),
+            Err(DialRefused::Unsupported)
+        );
     }
 
     /// A build with the buffers of a stream socket reads a `tcp/` or `tls/` endpoint's `#config`

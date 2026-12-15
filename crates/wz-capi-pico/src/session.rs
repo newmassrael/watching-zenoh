@@ -5288,7 +5288,6 @@ unsafe fn place_session(
         tls: &request.tls,
         #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
         clock: &clock,
-        #[cfg(feature = "multicast-transport")]
         policy: &policy,
         #[cfg(feature = "transport-link-ws")]
         accept_pending,
@@ -5749,8 +5748,8 @@ struct LinkStage<'a> {
     /// The session's clock, which times an inbound `tls/` handshake.
     #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
     clock: &'a SessionClockOf,
-    /// The session's policies, under which its groups are joined.
-    #[cfg(feature = "multicast-transport")]
+    /// The session's policies, under which its `tcp/` sockets are kept alive and its groups are
+    /// joined.
     policy: &'a SessionPolicy,
     #[cfg(feature = "transport-link-ws")]
     accept_pending: usize,
@@ -5800,7 +5799,6 @@ fn session_links(stage: LinkStage<'_>) -> Result<PicoLinks, ZResult> {
         tls,
         #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
         clock,
-        #[cfg(feature = "multicast-transport")]
         policy,
         #[cfg(feature = "transport-link-ws")]
         accept_pending,
@@ -5811,7 +5809,7 @@ fn session_links(stage: LinkStage<'_>) -> Result<PicoLinks, ZResult> {
         #[cfg(all(feature = "app-transport", feature = "link-settings"))]
         both_stacks,
     } = stage;
-    let links = crate::coop_host::links().with_rx_capacity(limits.pico_unicast_batch_bytes());
+    let links = crate::coop_host::links(policy).with_rx_capacity(limits.pico_unicast_batch_bytes());
     // The `tls/` link: the secure channel over the host's streams, for the dial and the listen,
     // made from the material the config's keys named. A config whose material cannot make a
     // channel (half a listener, a key that is not its chain's) fails the open, as a malformed
@@ -5819,7 +5817,7 @@ fn session_links(stage: LinkStage<'_>) -> Result<PicoLinks, ZResult> {
     // An inbound handshake is timed on the session's clock, as the session's own handshake is.
     #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
     let links = match wz_capi_coop::tls::HostTls::from_session(
-        crate::coop_host::tcp_dial(),
+        crate::coop_host::tcp_dial(policy),
         tls,
         limits.pico_accept_timeout_ms() as u64,
         clock,
@@ -5850,7 +5848,7 @@ fn session_links(stage: LinkStage<'_>) -> Result<PicoLinks, ZResult> {
     // WebSocket links run over the host's TCP beside its sockets, waited for as those are, each
     // listener answering as many opening requests at once as the session admits handshakes.
     #[cfg(feature = "transport-link-ws")]
-    let links = crate::coop_host::with_ws(links, accept_pending).waited_by_owner();
+    let links = crate::coop_host::with_ws(links, accept_pending, policy).waited_by_owner();
     // The host's ttys are links beside its sockets, waited for as those are: a `serial/` locator
     // is dialled and listened on over them, any other over the sockets.
     #[cfg(feature = "transport-link-serial")]
@@ -8316,6 +8314,33 @@ pub(crate) fn listening_on_loopback_with(
             Z_OK
         );
         session
+    }
+}
+
+/// A `tcp/` endpoint that states zenoh-pico's link timeout, opened over the simulated world.
+#[cfg(all(
+    test,
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "time-base"
+))]
+mod link_timeout_key_tests {
+    use crate::sim_world::World;
+
+    /// A listener and a client of a `tcp/` endpoint that states `tout` open, the client's link
+    /// on the listener, as zenoh-pico's do: its TCP link reads the key
+    /// (`vendor/zenoh-pico/src/link/unicast/tcp.c` @
+    /// `tout_as_str = _z_str_intmap_get(&zl->_endpoint._config, TCP_CONFIG_TOUT_KEY);`) and the
+    /// engine takes it. Turned red by an engine that refuses a config part naming the key.
+    #[test]
+    fn a_tcp_endpoint_that_states_a_link_timeout_opens() {
+        let world = World::streams_stating(c"tcp/192.0.2.1:7447#tout=1000");
+        let listener = world.listening();
+        let client = world.dialling();
+        world.end([listener, client]);
     }
 }
 

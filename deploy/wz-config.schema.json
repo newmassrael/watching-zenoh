@@ -39,6 +39,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "none"
             },
+            "tcp-keepalive": {
+              "description": "Whether each TCP socket a node dials, listens on or accepts asks the operating system to probe an idle connection.",
+              "enum": [
+                "on",
+                "os-default"
+              ],
+              "default": "on",
+              "x-zext-scope": "link",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "none"
+            },
             "tx-no-progress-deadline": {
               "description": "Whether a blocking message gets a second bound beside its total wait: the wait with no progress.",
               "enum": [
