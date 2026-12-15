@@ -1535,22 +1535,24 @@ config WZ_LIMIT_PICO_UNICAST_BATCH_BYTES
 	range 1 65535
 	default 2048
 	help
-	  The batch size, in bytes, a session of the zenoh-pico interface advertises when
-	  it opens a unicast session, as zenoh-pico's BATCH_UNICAST_SIZE. The two sides
-	  send frames no larger than the smaller of the two sizes. At least 1 and at most
+	  The most batch size, in bytes, a session of the zenoh-pico interface may
+	  advertise when it opens a unicast session, as zenoh-pico's BATCH_UNICAST_SIZE,
+	  and what the build holds each link's buffers for. The two sides send frames no
+	  larger than the smaller of the two sizes. A session advertises 2048, zenoh-pico's
+	  CMake default, or this value where it is less, unless its configuration states
+	  another up to this value; one past it is refused by name. At least 1 and at most
 	  65535: a batch of no byte carries no frame. A build's value is bounded by its
 	  delivery lane: DELIVERY_LANE_BYTES holds the larger of this and
 	  PICO_FRAG_MAX_BYTES, with MAX_KEYEXPR_BYTES, 16 bytes of a timestamp's clock id
 	  and 4 bytes for each of the larger of MAX_SUBSCRIPTIONS and
 	  MAX_LIVELINESS_SUBSCRIPTIONS, as the cooperative engine's build asserts; a build
 	  that raises this raises DELIVERY_LANE_BYTES with it. A build whose engine lends
-	  each link's buffers from the session's memory when it opens holds a stated value
-	  to the build's own: a session may lower it, never raise it. Such an engine holds
-	  each link's receive buffer and transmit slot at the larger of this and the room
-	  of the widest handshake message the build sends or reads, a few hundred bytes
-	  that grow with HANDSHAKE_COOKIE_BYTES, as the handshake is sent before any batch
-	  is negotiated: a value under that room costs the room's memory and still frames
-	  the link's batches at this value.
+	  each link's buffers from the session's memory when it opens lends them at the
+	  session's batch: each link's receive buffer and transmit slot are the larger of
+	  that batch and the room of the widest handshake message the build sends or
+	  reads, a few hundred bytes that grow with HANDSHAKE_COOKIE_BYTES, as the
+	  handshake is sent before any batch is negotiated: a batch under that room costs
+	  the room's memory and still frames the link's batches at that batch.
 
 config WZ_LIMIT_PICO_MULTICAST_BATCH_BYTES
 	int "PICO_MULTICAST_BATCH_BYTES"

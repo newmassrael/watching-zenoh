@@ -220,7 +220,8 @@ pub(crate) fn opened_group<'a>(
 
 /// The batch size a unicast session of this ABI advertises in its InitSyn, on either engine:
 /// pico's `BATCH_UNICAST_SIZE` as the open's snapshot `limits` holds it
-/// (`PICO_UNICAST_BATCH_BYTES`).
+/// (`PICO_UNICAST_BATCH_BYTES`), pico's CMake default unless the config states another up to the
+/// build's bound.
 pub(crate) const fn pico_unicast_batch(limits: &SessionLimits) -> u16 {
     pico_batch(limits.pico_unicast_batch_bytes())
 }
@@ -7739,13 +7740,30 @@ mod build_numbers {
         }
     }
 
-    /// `PICO_UNICAST_BATCH_BYTES` with nothing stated: an open advertises the build's batch size
-    /// in its InitSyn, as it did while it read the build's constant.
+    /// `PICO_UNICAST_BATCH_BYTES` with nothing stated: an open advertises zenoh-pico's CMake
+    /// default, 2048, in its InitSyn, or the build's bound where that is less, whatever bound the
+    /// build holds its links' buffers for. Turned red by a session that opens at the bound (a host
+    /// build's 65535), which advertises what zenoh-pico's own default build does not.
     #[test]
-    fn pico_unicast_batch_bytes_with_nothing_stated_holds_the_builds_value() {
+    fn pico_unicast_batch_bytes_with_nothing_stated_opens_at_picos_cmake_default() {
         assert_eq!(
             usize::from(pico_unicast_batch(&SessionLimits::defaults())),
-            caps::PICO_UNICAST_BATCH_BYTES
+            wz_session_core::limit_binding::opening_value(2048, caps::PICO_UNICAST_BATCH_BYTES)
+        );
+    }
+
+    /// `PICO_UNICAST_BATCH_BYTES` stated at the build's bound: an open advertises the bound, so a
+    /// build that holds more than zenoh-pico's default for a session that states it gives that
+    /// session all of it. Turned red by a ceiling of what a session opens with, which refuses the
+    /// bound in a build whose bound is past the opening.
+    #[test]
+    fn pico_unicast_batch_bytes_stated_at_the_builds_bound_is_advertised() {
+        let bound = caps::PICO_UNICAST_BATCH_BYTES;
+        stated(
+            |limits| limits.select_pico_unicast_batch_bytes(bound),
+            |limits| {
+                assert_eq!(usize::from(pico_unicast_batch(&limits)), bound);
+            },
         );
     }
 
@@ -7841,7 +7859,7 @@ mod build_numbers {
     }
 
     /// `PICO_MULTICAST_BATCH_BYTES` stated: a group's Join states the stated batch size, and the
-    /// unicast batch keeps the build's.
+    /// unicast batch keeps the one a session opens at.
     #[cfg(feature = "multicast-transport")]
     #[test]
     fn pico_multicast_batch_bytes_stated_is_the_batch_the_join_states() {
@@ -7855,7 +7873,10 @@ mod build_numbers {
                 );
                 assert_eq!(
                     usize::from(pico_unicast_batch(&limits)),
-                    caps::PICO_UNICAST_BATCH_BYTES
+                    wz_session_core::limit_binding::opening_value(
+                        2048,
+                        caps::PICO_UNICAST_BATCH_BYTES
+                    )
                 );
             },
         );

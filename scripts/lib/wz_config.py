@@ -734,6 +734,7 @@ def validate_decl(data: dict, sources: dict[str, str] | None = None) -> list[str
     out += validate_limit_derivations(data)
     out += validate_limit_default_from(data)
     out += validate_limit_openings(data)
+    out += validate_limit_layers(data)
     out += validate_open_counts(data)
     out += validate_limit_readers(data)
     symbols = [c["kconfig"] for c in data["capability"]] + [l["kconfig"] for l in data["limit"]]
@@ -2106,7 +2107,7 @@ LIMIT_KEYS = {"id", "kconfig", "default", "help",
               "read_by_feature", "wire",
               "kind", "driven", "range", "most", "on_heap", "zero_unbounded", "upstream",
               "pico", "pico_preset", "zenoh_preset", "crate", "open_count", "process_open_count",
-              "derived", "opening", "no_os", "default_from"}
+              "derived", "opening", "no_os", "default_from", "layers_owed"}
 # Where the machines of a limit's scope read it (deploy/wz-config.toml, "Limits"): from the
 # snapshot their creator hands them, or still from the build's value. A statement of a limit read
 # from the build would be taken and never read, so a reader of a document refuses it by name.
@@ -2201,14 +2202,31 @@ LIMIT_DERIVED_KEYS = {"max_of", "per", "each", "plus", "reason"}
 # under the other's is a configuration's to state. The other always has a value (it is read by no
 # one capability or feature alone), takes its default by no other rule, and is compiled into the
 # same module, whose constant the Rust names.
-# A parameter whose session value is a term every peer states alike rather than a bound of what a
-# session holds (`[limit.opening]`): `value`, the number a session opens at where its config states
-# none, and `reason`. The build's value is then the capacity: what the build sizes the storage the
-# value reaches by and the most a config may state, so a config raises the session's value up to it
-# as well as lowers it. A build whose value is under `value` opens at its own (`limit_opening`), and
-# a zenoh-pico `config.h` states the number a session opens at, which is what zenoh-pico's macro
-# means on the wire (`pico_config_values`, `pico_reference_values`).
+# A parameter a peer sees whose build value is the most the build holds memory for rather than the
+# value every session runs with (`[limit.opening]`): `value`, the number a session opens at where
+# its config states none, and `reason`. The build's value is then the capacity: what the build sizes
+# the storage the value reaches by and the most a config may state, so a config raises the session's
+# value up to it as well as lowers it, and one past it is refused by name. A build whose value is
+# under `value` opens at its own (`limit_opening`), and a zenoh-pico `config.h` states the number a
+# session opens at, which is what zenoh-pico's macro means on the wire (`pico_config_values`,
+# `pico_reference_values`). A parameter whose upstream key gives a zenoh preset's build its default
+# (`upstream.zenoh_build`) opens at that key's value in such a build, upstream's own session value.
 LIMIT_OPENING_KEYS = {"value", "reason"}
+# A limit a peer sees (`wire` other than `none`) is held in two layers: the build's value bounds
+# what the build holds memory for, and a session's value is chosen at its open under it, at
+# zenoh-pico's number where nothing states another. `limit_layers` reads which layering the
+# declaration gives a limit. One whose build value is still every session's value, or the only value
+# there is, states `[limit.layers_owed]` with its `reason`: the register of the limits still owed
+# the second layer, which `validate_limit_layers` holds both ways, so a limit that gains its second
+# layer leaves the register in the same change.
+LIMIT_LAYERS_OWED_KEYS = {"reason"}
+# How a limit's value is layered (`limit_layers`): a bound of memory a peer sees nothing of; a build
+# bound and an opening under it; a session's value whose build value sizes nothing, so the bound
+# is the declared range; or one value the build decides for every session, which is owed.
+LIMIT_LAYER_MEMORY = "memory"
+LIMIT_LAYER_TWO = "two"
+LIMIT_LAYER_SESSION = "session"
+LIMIT_LAYER_ONE = "one"
 # A session of the pico ABI whose config states no value of a limit opens at the build's bound, its
 # Kconfig value (`SessionLimits::BUILD`), and no session default lowers it: no preset table lives in
 # code, a build that needs fewer (an MCU image) states fewer in its own Kconfig, and a config only
@@ -2353,10 +2371,22 @@ def limit_domain(lim: dict) -> tuple[int, int]:
     return 0, most if isinstance(most, int) and not isinstance(most, bool) else LIMIT_RANGE_MOST
 
 
+def opening_storage_holds(lim: dict) -> bool:
+    """Whether a session of every storage profile may be told a value of `lim` under the build's,
+    which an opening needs: it sizes no storage (`quota`), or the fixed profile lends its bytes from
+    a session's arena at the open (`both`, `binding_fixed = "open"`) and the heap profile reads it
+    at the open too."""
+    if lim.get("storage") == "quota":
+        return True
+    return lim.get("storage") == "both" and lim.get("binding_fixed") == "open" \
+        and lim.get("binding_heap") == "open"
+
+
 def validate_limit_openings(data: dict) -> list[str]:
     """A limit's opening (`[limit.opening]`) is a table of `value` and `reason`, on a parameter
-    read from the snapshot that sizes no storage of the session core (`quota`): its value a number
-    of the parameter's range, which a session opens at under a build's larger value."""
+    read from the snapshot whose value a session is told at its open under the build's
+    (`opening_storage_holds`): its value a number of the parameter's range, which a session opens
+    at under a build's larger value."""
     out: list[str] = []
     for lim in data["limit"]:
         if "opening" not in lim:
@@ -2368,10 +2398,11 @@ def validate_limit_openings(data: dict) -> list[str]:
             continue
         for key in sorted(set(opening) - LIMIT_OPENING_KEYS):
             out.append(f"{where}: `opening.{key}` is not a key an opening has")
-        if lim.get("kind") != "parameter" or lim.get("storage") != "quota" \
+        if lim.get("kind") != "parameter" or not opening_storage_holds(lim) \
                 or lim.get("read") != LIMIT_READ_SNAPSHOT:
             out.append(f"{where}: an opening is a parameter's read from the snapshot whose storage is "
-                       "'quota'; a bound's value is what a session holds, which a config only lowers")
+                       "'quota', or 'both' lent at the open; a bound's value is what a session holds, "
+                       "which a config only lowers")
         value = opening.get("value")
         least, most = (lim.get("range") or [1, LIMIT_RANGE_MOST])[:2]
         if not isinstance(value, int) or isinstance(value, bool) or not least <= value <= most:
@@ -2379,6 +2410,50 @@ def validate_limit_openings(data: dict) -> list[str]:
         reason = opening.get("reason")
         if not isinstance(reason, str) or not reason.strip():
             out.append(f"{where}: its opening states no reason")
+    return out
+
+
+def limit_layers(lim: dict) -> str:
+    """How the declaration layers `lim`'s value (`LIMIT_LAYER_*`): a bound of memory where a peer
+    sees nothing of it (`wire = "none"`); two layers where it has an opening, the build's value its
+    bound and the opening what a session opens at; a session's value where the build's sizes no
+    storage (`quota`) and the machines of its scope read it from the snapshot, so the build's value
+    is only the default a session's starts at and its bound is the declared range; and one value
+    otherwise, which the build decides and every session runs with, or the only value there is."""
+    if lim.get("wire") == "none":
+        return LIMIT_LAYER_MEMORY
+    if "opening" in lim:
+        return LIMIT_LAYER_TWO
+    if lim.get("storage") == "quota" and lim.get("read") == LIMIT_READ_SNAPSHOT:
+        return LIMIT_LAYER_SESSION
+    return LIMIT_LAYER_ONE
+
+
+def validate_limit_layers(data: dict) -> list[str]:
+    """Every limit a peer sees whose build value is still every session's states that it is owed
+    its second layer (`[limit.layers_owed]`, a table of one `reason`), and no other limit states it:
+    one whose layers the declaration already gives, or a bound of memory a peer sees nothing of."""
+    out: list[str] = []
+    for lim in data["limit"]:
+        where = f"limit `{lim.get('id', '?')}`"
+        layered = limit_layers(lim)
+        owed = lim.get("layers_owed")
+        if owed is None:
+            if layered == LIMIT_LAYER_ONE:
+                out.append(f"{where}: a peer sees it (`wire` is {lim.get('wire')!r}) and its build value "
+                           "is every session's value; give it an opening, or state "
+                           "`[limit.layers_owed]` with the reason")
+            continue
+        if layered != LIMIT_LAYER_ONE:
+            out.append(f"{where}: states `layers_owed` but is held as {layered!r}, not owed a layer")
+        if not isinstance(owed, dict):
+            out.append(f"{where}: `layers_owed` is a table of `reason`")
+            continue
+        for key in sorted(set(owed) - LIMIT_LAYERS_OWED_KEYS):
+            out.append(f"{where}: `layers_owed.{key}` is not a key of what is owed")
+        reason = owed.get("reason")
+        if not isinstance(reason, str) or not reason.strip():
+            out.append(f"{where}: its `layers_owed` states no reason")
     return out
 
 
@@ -5936,7 +6011,7 @@ def limit_capacity_rust(lim: dict) -> str:
     engine refuses past it by its storage, and only the domain keeps a document, or a preset laid
     out when the build is compiled, from stating more than the arena lends."""
     value = f"caps::{lim['id']}"
-    if "opening" in lim:
+    if "opening" in lim and lim["storage"] == "quota":
         return f"Some({value})"
     if lim["storage"] == "quota":
         return "None"
@@ -5948,16 +6023,20 @@ def limit_capacity_rust(lim: dict) -> str:
     return f"fixed_capacity({value})"
 
 
-def limit_default_rust(lim: dict) -> str:
+def limit_default_rust(lim: dict, zenoh: int | None = None) -> str:
     """`DEFAULT` of a limit's `LimitSpec`: what the code admits or runs with when no stage after
     the build states a value, which is what the build runs with today. A parameter's is the
-    build's value. A bound's is its capacity where the build sized storage by it; elsewhere the
+    build's value, or its opening under it (`[limit.opening]`), which is `zenoh`, the value a zenoh
+    preset's build defaults it to (`zenoh_build_defaults`), in such a build. A bound's is its capacity where the build sized storage by it; elsewhere the
     build's value, where the code refuses past it (`quota`, or `on_heap = "quota"`), with `0`
     read as no bound where the limit says so, and no bound where the heap's growable table
     refuses nothing (`on_heap = "advisory"`)."""
     value = f"caps::{lim['id']}"
     if "opening" in lim:
-        return f"crate::limit_binding::opening_value({lim['opening']['value']}, {value})"
+        opening = lim["opening"]["value"]
+        if zenoh is not None:
+            opening = f"zenoh_or({zenoh}, {opening})"
+        return f"crate::limit_binding::opening_value({opening}, {value})"
     if lim["kind"] == "parameter":
         return value
     if lim["storage"] == "quota":
@@ -5993,8 +6072,9 @@ def rust_assoc_const(name: str, ty: str, value: str) -> list[str]:
     return [f"    const {name}: {ty} =", f"        {value};"]
 
 
-def limit_spec_rust(lim: dict) -> list[str]:
-    """One limit's type and its `LimitSpec`, and the `Limited` alias a snapshot holds it in."""
+def limit_spec_rust(lim: dict, zenoh: int | None = None) -> list[str]:
+    """One limit's type and its `LimitSpec`, and the `Limited` alias a snapshot holds it in;
+    `zenoh` is the value a zenoh preset's build defaults it to, where it has one."""
     name, lid = camel_limit(lim["id"]), lim["id"]
     bound = lim["kind"] == "bound"
     ty = "Quota" if bound else "usize"
@@ -6029,7 +6109,7 @@ def limit_spec_rust(lim: dict) -> list[str]:
         out += [f"    const DOMAIN: LimitDomain = {domain}", f"        .at_least({lid}_LEAST);"]
     else:
         out += rust_assoc_const("DOMAIN", "LimitDomain", domain)
-    out += rust_assoc_const("DEFAULT", ty, limit_default_rust(lim))
+    out += rust_assoc_const("DEFAULT", ty, limit_default_rust(lim, zenoh))
     out += ["}", ""]
     # An associated constant is evaluated only where it is used, so the domain's own refusal of a
     # build value outside it is forced here, for every build, whether or not a reader names it.
@@ -6271,8 +6351,13 @@ def emit_rust_limit_snapshots(decl: dict) -> str:
             "    }",
             "}",
         ]
+    # A zenoh preset's build opens a parameter with an opening at upstream's own value of it.
+    zenoh = {lid: value for lid, value in zenoh_build_defaults(lims).items()
+             if any(lim["id"] == lid and "opening" in lim for lim in lims)}
+    if zenoh:
+        out += [""] + rust_zenoh_or()[:-1]
     for lim in lims:
-        out += [""] + limit_spec_rust(lim)
+        out += [""] + limit_spec_rust(lim, zenoh.get(lim["id"]))
     out += [""] + limit_snapshot_rust("SessionLimits", session, "a session holds")
     out += [""] + limit_snapshot_rust("RuntimeLimits", runtime, "a node or runtime holds")
     out += [""] + capacity_limits_rust(decl)
@@ -12086,6 +12171,63 @@ def cmd_selftest() -> int:
            and pico_config_values(group_decl, set(), {}, {"WZ_LIMIT_GROUP": "0x400"})["BATCH_MULTICAST_SIZE"]
            == "1024"
            and pico_config_values(group_decl, set(), {}, {"WZ_LIMIT_GROUP": "N"})["BATCH_MULTICAST_SIZE"] == "N")
+    # A batch a peer reads in each session's handshake, whose bytes the fixed profile lends from the
+    # session's arena at the open: the build's value its bound, the opening what a session opens at.
+    lent_batch = {"id": "LENT", "kind": "parameter", "storage": "both", "on_heap": "quota",
+                  "binding_heap": "open", "binding_fixed": "open", "read": LIMIT_READ_SNAPSHOT,
+                  "range": [1, 65535], "default": 2048, "wire": "negotiated",
+                  "help": "The batch a session advertises.",
+                  "opening": {"value": 2048, "reason": "both sides take the smaller"}}
+    expect("an opening on a parameter lent at the open is held, and one the fixed profile decides at "
+           "the build, or the heap profile does not read at the open, is refused",
+           validate_limit_openings({"limit": [lent_batch]}) == []
+           and all(any("a parameter's read from the snapshot" in p for p in validate_limit_openings(
+               {"limit": [{**lent_batch, key: "build"}]})) for key in ("binding_fixed", "binding_heap")))
+    expect("a lent parameter with an opening keeps the capacity its arena lends under the build's "
+           "value, and opens at the lesser of the opening and the build's value",
+           limit_capacity_rust(lent_batch) == "lent_capacity(caps::LENT)"
+           and limit_default_rust(lent_batch) == "crate::limit_binding::opening_value(2048, caps::LENT)")
+    expect("a zenoh preset's build opens a parameter with an opening at the value its upstream key "
+           "gives that build",
+           limit_default_rust(lent_batch, 65535)
+           == "crate::limit_binding::opening_value(zenoh_or(65535, 2048), caps::LENT)"
+           and "opening_value(zenoh_or(65535, 2048), caps::LENT)" in "\n".join(limit_spec_rust(lent_batch, 65535)))
+    shipped_snapshots = emit_rust_limit_snapshots(load_decl())
+    expect("the unicast batch opens at zenoh-pico's CMake default under the build's bound, and at "
+           "upstream's batch_size in a zenoh preset's build, whose choice the module defines once",
+           "opening_value(zenoh_or(65535, 2048), caps::PICO_UNICAST_BATCH_BYTES);" in shipped_snapshots
+           and "const CAPACITY: Option<usize> = lent_capacity(caps::PICO_UNICAST_BATCH_BYTES);"
+           in shipped_snapshots
+           and shipped_snapshots.count("const fn zenoh_or(") == 1)
+    seen = {"id": "SEEN", "kind": "parameter", "storage": "capacity", "wire": "visible",
+            "range": [1, 8], "default": 4}
+    owed_seen = {**seen, "layers_owed": {"reason": "no session reads it apart from the build"}}
+    expect("a limit's layers are read from its wire, its opening, and whether its build value sizes "
+           "anything a session reads apart",
+           limit_layers({**seen, "wire": "none"}) == LIMIT_LAYER_MEMORY
+           and limit_layers(lent_batch) == LIMIT_LAYER_TWO
+           and limit_layers({**seen, "storage": "quota", "read": LIMIT_READ_SNAPSHOT}) == LIMIT_LAYER_SESSION
+           and limit_layers({**seen, "storage": "quota", "read": LIMIT_READ_BUILD}) == LIMIT_LAYER_ONE
+           and limit_layers(seen) == LIMIT_LAYER_ONE)
+    expect("a limit owed its second layer that states so with a reason is held",
+           validate_limit_layers({"limit": [owed_seen, lent_batch, {**seen, "wire": "none"}]}) == [])
+    for words, lims in (("give it an opening", [seen]),
+                        ("not owed a layer", [{**lent_batch, "layers_owed": owed_seen["layers_owed"]}]),
+                        ("not owed a layer", [{**owed_seen, "wire": "none"}]),
+                        ("not owed a layer", [{**owed_seen, "storage": "quota", "read": LIMIT_READ_SNAPSHOT}]),
+                        ("a table of `reason`", [{**owed_seen, "layers_owed": "later"}]),
+                        ("not a key of what is owed", [{**owed_seen, "layers_owed": {
+                            **owed_seen["layers_owed"], "by": "x"}}]),
+                        ("states no reason", [{**owed_seen, "layers_owed": {"reason": " "}}])):
+        expect(f"the register of layers owed refuses a limit where it is {words!r}",
+               any(words in p for p in validate_limit_layers({"limit": lims})))
+    shipped_layers = {lim["id"]: limit_layers(lim) for lim in read_decl_toml(DECL.read_text())["limit"]}
+    expect("the shipped batches are held in two layers, the fragment ceiling is memory a peer sees "
+           "nothing of, and the lease a session's value",
+           shipped_layers["PICO_UNICAST_BATCH_BYTES"] == LIMIT_LAYER_TWO
+           and shipped_layers["PICO_MULTICAST_BATCH_BYTES"] == LIMIT_LAYER_TWO
+           and shipped_layers["PICO_FRAG_MAX_BYTES"] == LIMIT_LAYER_MEMORY
+           and shipped_layers["PICO_LEASE_MS"] == LIMIT_LAYER_SESSION)
     long_name = "MAX_" + "X" * 80
     expect("a value line past rustfmt's width breaks after `=` as rustfmt does",
            rust_const(long_name, "limit(1)") == [f"pub(super) const {long_name}: usize =", "    limit(1);"])

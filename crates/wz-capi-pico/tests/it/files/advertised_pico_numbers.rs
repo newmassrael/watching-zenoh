@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
-//! A session of this ABI advertises the numbers of zenoh-pico's value build switches, as the
-//! build states them, and not zenoh's: its InitSyn carries pico's `BATCH_UNICAST_SIZE`
+//! A session of this ABI advertises the numbers of zenoh-pico's value build switches, and not
+//! zenoh's: its InitSyn carries pico's `BATCH_UNICAST_SIZE`
 //! (`vendor/zenoh-pico/src/protocol/definitions/transport.c` @
-//! `msg._body._init._batch_size = Z_BATCH_UNICAST_SIZE;`), 2048 by default, where zenoh's is
-//! 65535.
+//! `msg._body._init._batch_size = Z_BATCH_UNICAST_SIZE;`), 2048, zenoh-pico's CMake default, where
+//! zenoh's is 65535. The build's value is the bound a session may state up to, so a build that
+//! states more still opens its sessions at 2048, and one that states less at its own.
 //!
 //! The peer is a bare TCP listener: it reads the first frame the session sends and closes, so
 //! what is compared is the bytes on the wire and not a value the session reports about itself.
@@ -131,8 +132,9 @@ fn the_init_syn_advertises_the_numbers_the_build_states() {
     opener.join().expect("the opener thread");
 
     assert_eq!(
-        batch, PICO_UNICAST_BATCH_BYTES as u16,
-        "the InitSyn advertises the batch size the build states for pico's BATCH_UNICAST_SIZE"
+        usize::from(batch),
+        wz_session_core::limit_binding::opening_value(2048, PICO_UNICAST_BATCH_BYTES),
+        "the InitSyn advertises pico's BATCH_UNICAST_SIZE under the build's bound"
     );
     // The sequence-number width is the build's `sn-resolution` policy: 32 bits unless it states
     // another, and the request-id width beside it is pico's fixed 32 bits whatever it states.
