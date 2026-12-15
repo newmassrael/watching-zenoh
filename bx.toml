@@ -472,6 +472,16 @@ needed_by       = ["tlaps_proofs.py", "bin/tlaps"]
 # A pinning repository keeps the same two files at the same path, so a machine builds it once (one
 # key). Its defaults are upstream's, not a distribution's: hardening a build needs is stated by the
 # build's own flags, not inherited from whichever compiler a machine has.
+#
+# `needed_by` is each run that builds with the C compiler and reads what it built against a
+# reference or a receipt, where another compiler would move the reading: the size verdict's images
+# (its program imports the cost gate, which links each library through `cc` and builds zenoh-pico
+# with cmake; scripts/size-verdict.sh keys a receipt by `cc --version`), the cost gate and its lane
+# C1cs, the size ledger and its explanation, the comparison of zenoh-pico and the measurements
+# (scripts/pico-compare.sh, which compiles both arms' programs with `cc`) and the AP matrix (its
+# heap and RSS probes). Any other run needs no compiler built from source and goes to a machine
+# without it. Kit builds use the Zephyr SDK's compiler and Windows builds their own, so neither
+# is named.
 [platform.linux.tools.cc]
 version_file    = "scripts/toolchain/cc/pin.json"
 version_pattern = '^ "version": "([0-9.]+)"'
@@ -481,6 +491,7 @@ prefix_link     = "~/.local/gcc/{version}"
 install         = "bash scripts/toolchain/cc/install.sh {prefix} {scratch}"
 install_inputs  = ["scripts/toolchain/cc/install.sh", "scripts/toolchain/cc/pin.json"]
 packages        = ["g++", "make", "bzip2", "xz-utils", "curl"]
+needed_by       = ["import capability_cost_gate", "capability_cost_gate.py", "--layer C1cs", "size_ledger_gate.py", "size-explain.sh", "pico-compare.sh", "ap_matrix.py"]
 
 # THE PYTHON INTERPRETER a check unit of a Python selftest runs (`python_selftest_determinism
 # --member`, which names it by `--python`), so the unit's pass is kept under the tool's version and
