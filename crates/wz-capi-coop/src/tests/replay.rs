@@ -597,23 +597,28 @@ fn a_put_by_each_way_of_its_own_reaches_a_new_link_only_after_the_declaration_it
     let blocking = || PublishOptions::put().with_congestion_control(CongestionControl::Block);
     type Select = fn(&mut wz_session_core::policy::SessionPolicy);
     let mut ways: Vec<(&str, PublishOptions<'_>, Select)> = Vec::new();
+    // A build that carries no retry, or no all-or-none form, refuses it by name.
     #[cfg(feature = "admission-retry")]
-    ways.push((
-        "admission retry",
-        blocking().with_admission_retry(retry),
-        admits_retry,
-    ));
+    if crate::CARRIES_ADMISSION_RETRY {
+        ways.push((
+            "admission retry",
+            blocking().with_admission_retry(retry),
+            admits_retry,
+        ));
+    }
     #[cfg(all(feature = "atomic-tx", feature = "admission-retry"))]
-    ways.push((
-        "all or none",
-        blocking().with_atomic_tx().with_admission_retry(retry),
-        |policy| {
-            admits_retry(policy);
-            policy
-                .select_multi_route_atomic_tx(wz_session_core::policy::MultiRouteAtomicTx::On)
-                .expect("a build carrying atomic-tx admits it on");
-        },
-    ));
+    if crate::CARRIES_ADMISSION_RETRY && crate::CARRIES_ATOMIC_TX {
+        ways.push((
+            "all or none",
+            blocking().with_atomic_tx().with_admission_retry(retry),
+            |policy| {
+                admits_retry(policy);
+                policy
+                    .select_multi_route_atomic_tx(wz_session_core::policy::MultiRouteAtomicTx::On)
+                    .expect("a build carrying atomic-tx admits it on");
+            },
+        ));
+    }
     #[cfg(feature = "publish-targets")]
     ways.push((
         "set of nodes",
