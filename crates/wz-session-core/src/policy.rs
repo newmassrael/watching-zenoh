@@ -818,6 +818,7 @@ mod tests {
         carried!(DialInFlight, "carries-dial-in-flight");
         carried!(DialAddressReader, "carries-dial-address-reader");
         carried!(HandshakeSieve, "carries-handshake-sieve");
+        carried!(ClientConnectHoldsEndpoint, "carries-connect-holds-endpoint");
         carried!(ListenInBackground, "carries-listen-in-background");
         carried!(AcceptPendingClose, "carries-accept-pending-close");
         carried!(ConcurrentReads, "carries-concurrent-reads");
@@ -1855,6 +1856,8 @@ mod tests {
         pico!(HeldPublishDrop, HeldPublishDrop::EveryFace);
         pico!(AggregateFilterMatch, AggregateFilterMatch::Equals);
         pico!(LookupAfterLoss, LookupAfterLoss::On);
+        pico!(ScoutMulticastInterfaces, ScoutMulticastInterfaces::Off);
+        pico!(ClientConnectHoldsEndpoint, ClientConnectHoldsEndpoint::Off);
         pico!(DeclareQosExt, DeclareQosExt::Implied);
         pico!(RedeclaredKeyAnnounce, RedeclaredKeyAnnounce::Again);
         pico!(InitialPushInterestId, InitialPushInterestId::Zero);
@@ -1893,5 +1896,6 @@ mod tests {
         pico!(RetractionNaming, RetractionNaming::Declared);
         pico!(EntityKeyDeclaration, EntityKeyDeclaration::ZenohPico);
         pico!(LeaseExpiry, LeaseExpiry::OnceALease);
+        pico!(EndpointPairRule, EndpointPairRule::Pico);
     }
 }

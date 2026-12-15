@@ -73,6 +73,7 @@ fn an_autoconnecting_peer_opens_a_face_to_the_peer_that_answers_it() {
             chains: ScoutingExtRule::Refuse,
             chain_rules: ChainRules::PICO,
             wildcard: false,
+            multicast_interfaces: false,
         },
         AutoconnectSockets {
             interface: Some("127.0.0.1".to_owned()),

@@ -229,6 +229,7 @@ mod tests {
             chains: ScoutingExtRule::Refuse,
             chain_rules: ChainRules::PICO,
             wildcard: false,
+            multicast_interfaces: false,
         }
     }
 

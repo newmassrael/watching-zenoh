@@ -1769,6 +1769,19 @@ default_off_abis = ["pico"]
 implies = []
 help = "A peer's Close taken as final for the link it ended (peer-close-is-final). Off, the endpoint is dialled again after a Close as after any loss."
 
+# A client's open that dials the endpoint it retries again, alone, until its retry is over, as
+# zenoh's client connect retries one endpoint group until its timeout
+# (`zenoh/src/net/runtime/orchestrator.rs` @ `.peers_connector_retry(peers_to_retry, false)`).
+# zenoh-pico's open dials every pending locator each round, and its ABI carries none of the hold.
+[[capability]]
+id = "connect-holds-endpoint"
+kconfig = "WZ_CAP_CONNECT_HOLDS_ENDPOINT"
+os_needs = []
+upstream_on = ["zenoh", "zenoh-c"]
+abis = ["core", "c"]
+implies = []
+help = "A client's open held on the endpoint it retries until its retry is over (client-connect-holds-endpoint). Off, each round of the retry dials every endpoint."
+
 # The option fields zenoh-pico's local subscriber switch adds (`Z_FEATURE_LOCAL_SUBSCRIBER`):
 # `allowed_origin` on a subscriber's options and `allowed_destination` on a publisher's, a put's
 # and a delete's (`vendor/zenoh-pico/include/zenoh-pico/api/types.h` @
@@ -2886,7 +2899,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["unstable-api"]
-help = "What one link is opened with apart from the session's: the width of the sequence numbers it offers, its first sequence number, the stack that carries it (the program's transport or the system's sockets), its batch, lease and keep-alive, how long its handshake may take, what is made of a link that crossed it, and of a group its beacon interval and member cap, stated whole for its endpoint (zext_config_set_link_settings and zext_link_settings_default, wz-own doors), for every link to one node by its zid (zext_config_set_node_settings), and for a named path of endpoints read as the layer between the session's and each endpoint's (zext_config_set_path); and the buffers of a tcp/ or tls/ link's socket, stated on its endpoint as zenoh states them (so_sndbuf, so_rcvbuf)."
+help = "What one link is opened with apart from the session's: the width of the sequence numbers it offers, its first sequence number, the stack that carries it (the program's transport or the system's sockets), its batch, lease and keep-alive, how long its handshake may take, what is made of a link that crossed it, and of a group its beacon interval and member cap, stated whole for its endpoint (zext_config_set_link_settings and zext_link_settings_default, wz-own doors), for every link to one node by its zid (zext_config_set_node_settings), and for a named path of endpoints read as the layer between the session's and each endpoint's (zext_config_set_path); and the buffers of a tcp/ or tls/ link's socket, stated on its endpoint as zenoh states them (so_sndbuf, so_rcvbuf); and the batch a tcp/, udp/, tls/, ws/ or quic/ link offers, stated on its endpoint (batch_size, 1 to the session's batch, the smaller of the two offers used); and such a link that does not batch, stated on its endpoint (batching=off: each message a frame of its own, sent at once)."
 
 [[capability]]
 id = "link-times"
@@ -5972,10 +5985,11 @@ id = "SCOUT_RECORD_BYTES"
 kconfig = "WZ_LIMIT_SCOUT_RECORD_BYTES"
 kind = "bound"
 driven = "remote"
-# A build that states the batch a group's datagrams are read into and not this reads a scout into
-# as many bytes as zenoh-pico would.
+# A build that states the batch a unicast link's datagrams are read into and not this reads a scout
+# into as many bytes as zenoh-pico would: zenoh-pico reads a scout into a buffer of its unicast
+# batch (`vendor/zenoh-pico/src/session/scout.c` @ `scout->_rx_buffer = _z_zbuf_make(Z_BATCH_UNICAST_SIZE);`).
 default = 2048
-default_from = "PICO_MULTICAST_BATCH_BYTES"
+default_from = "PICO_UNICAST_BATCH_BYTES"
 # A table keeps where each of its Hellos ends in 16 bits.
 most = 65535
 storage = "capacity"
@@ -5995,11 +6009,11 @@ MAX_SCOUT_HELLOS, is not recorded and the window counts it.
 
 [limit.pico]
 bound = "none"
-reason = "zenoh-pico reads each datagram of a scout into a buffer of its multicast batch and keeps the Hellos on its heap, bounded by no constant."
+reason = "zenoh-pico reads each datagram of a scout into a buffer of its unicast batch and keeps the Hellos on its heap, bounded by no constant."
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds it: zenoh and zenoh-pico keep a window's Hellos in a list of their heap, and zenoh-pico reads each datagram of the window into a buffer of its multicast batch, which is where this starts."
+reason = "No key of upstream's configuration bounds it: zenoh and zenoh-pico keep a window's Hellos in a list of their heap, and zenoh-pico reads each datagram of the window into a buffer of its unicast batch, which is where this starts."
 
 [[limit]]
 id = "CONFIG_DOCUMENT_DEPTH"
@@ -9575,6 +9589,68 @@ zenoh-c = "off"
 zenoh = "off"
 
 [[policy]]
+id = "connect-multicast-joins"
+kind = "bool"
+kconfig = "WZ_POLICY_CONNECT_MULTICAST_JOINS"
+default = "off"
+upstream = "Refuses a multicast endpoint in a connect list: the connector it would start for one is refused before any link is opened (`zenoh/src/net/runtime/orchestrator.rs` @ `async fn spawn_peer_connector(`). zenoh-pico's open dials every connect locator over the unicast link of its scheme, a group's address too, from the interface its iface key names: `off`."
+scope = "link"
+binding = "open"
+mutability = "fixed"
+wire = "visible"
+since = 2
+help = '''
+What a session does with a connect locator whose address is a multicast group
+and whose iface key names an interface. Off, as zenoh-pico, it is dialled as
+any other connect locator: a unicast link sends to the group's address from
+the named interface. On, the session joins the group on that interface and
+opens its one transport there, as it does for a group it listens on. A connect
+locator whose address is no group is dialled either way, and the locator a
+session listens on is not read by this policy. The pico library reads it when
+it reads the locators of a config.
+'''
+
+[policy.original_default]
+# zenoh-pico's open dials a connect locator only over the unicast link of its scheme
+# (`vendor/zenoh-pico/src/link/link.c` @ `if (_z_endpoint_udp_unicast_valid(&ep) == _Z_RES_OK) {`),
+# whose socket is placed on the interface the iface key names
+# (`vendor/zenoh-pico/src/link/unicast/udp.c` @ `return _z_udp_unicast_open(`).
+zenoh-pico = "off"
+
+[[policy]]
+id = "listen-port-zero"
+kind = "bool"
+kconfig = "WZ_POLICY_LISTEN_PORT_ZERO"
+default = "off"
+upstream = "Binds a listener whose locator names port 0 on a port the system chooses (`io/zenoh-link-commons/src/tcp.rs` @ `pub fn new_listener(&self, addr: &SocketAddr)`), and zenoh-c listens through it. zenoh-pico's listen has no link for a locator whose port is 0: `off`."
+scope = "link"
+binding = "open"
+mutability = "fixed"
+wire = "none"
+since = 2
+help = '''
+Whether a session listens on a locator whose port is 0. Off, as zenoh-pico,
+such a locator names no link the session has: the open fails on it, or passes
+over it, as it does a locator whose scheme it has no link for. On, the listener
+is bound on a port the system chooses, as zenoh binds one. A port written
+otherwise than as digits alone is refused either way, and a connect locator is
+not read by this policy. The pico library reads it when it reads the locators
+of a config.
+'''
+
+[policy.original_default]
+# zenoh-pico's listen asks its validators of the locator's address, whose port reader refuses a
+# port of 0 (`vendor/zenoh-pico/src/link/endpoint.c` @
+# `unsigned long port_val = strtoul(port, &endptr, 10);`), and answers a locator none takes as one
+# whose scheme it has no link for (`vendor/zenoh-pico/src/link/link.c` @
+# `z_result_t _z_listen_link(`). zenoh's TCP listener binds the address it reads, port 0 among
+# them (`io/zenoh-link-commons/src/tcp.rs` @ `pub fn new_listener(&self, addr: &SocketAddr)`), and
+# zenoh-c opens its links through it.
+zenoh-pico = "off"
+zenoh-c = "on"
+zenoh = "on"
+
+[[policy]]
 id = "reliable-gap-reconnect"
 kind = "choice"
 kconfig = "WZ_POLICY_RELIABLE_GAP_RECONNECT"
@@ -11153,6 +11229,36 @@ zenoh-c = "on"
 zenoh-pico = "off"
 
 [[policy]]
+id = "scout-multicast-interfaces"
+kind = "bool"
+kconfig = "WZ_POLICY_SCOUT_MULTICAST_INTERFACES"
+default = "off"
+upstream = "zenoh-pico's scout opens a link on every interface its iterator walks, which takes an interface of the group's family that is up and asks nothing of its carrier or its multicast flag (`vendor/zenoh-pico/src/link/transport/udp/udp_posix.c` @ `((iter->_current->ifa_flags & IFF_UP) == 0U) ||`), a loopback among them."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+wire = "visible"
+since = 2
+help = '''
+Which interfaces a scouting window asks on when its locator or its config names
+none. Off, as zenoh-pico's scout, it asks on every interface that is up and
+holds an address of the group's family, a loopback and an interface with no
+carrier among them, so a host whose loopback is its only interface finds the
+nodes on it. On, as zenoh's and zenoh-c's scout, it asks only on the interfaces
+that are up, running and can carry multicast. A named interface is asked on
+either way.
+'''
+
+[policy.original_default]
+# zenoh's scout asks on the interfaces `get_multicast_interfaces` lists, those that are up, running
+# and multicast (`commons/zenoh-util/src/net/mod.rs` @
+# `if iface.is_up() && iface.is_running() && iface.is_multicast() {`), and zenoh-c's `z_scout` is
+# zenoh's.
+zenoh = "on"
+zenoh-c = "on"
+zenoh-pico = "off"
+
+[[policy]]
 id = "scout-rx-verdicts"
 kind = "bool"
 kconfig = "WZ_POLICY_SCOUT_RX_VERDICTS"
@@ -11463,8 +11569,9 @@ default), as zenoh's sessions do; a build without the retry-schedule capability
 has no schedule and waits reconnect-interval-ms each round.
 as-mode: a client as at-once-then-interval and a peer or a router as none, as
 zenoh-pico's client and peer behave.
-Values other than as-mode apply to a session of any mode. The cooperative engine
-reads it; the tokio engine dials again as zenoh does. A build without the
+Values other than as-mode apply to a session of any mode. The cooperative engine,
+which every C library runs its sessions on, reads it, and a session of the zenoh
+or zenoh-c ABI opens at immediate-backoff, its original's. A build without the
 reconnect-pace capability has only as-mode.
 '''
 
@@ -11475,6 +11582,38 @@ reconnect-pace capability has only as-mode.
 zenoh = "immediate-backoff"
 zenoh-c = "immediate-backoff"
 zenoh-pico = "as-mode"
+
+[[policy]]
+id = "client-connect-holds-endpoint"
+kind = "bool"
+kconfig = "WZ_POLICY_CLIENT_CONNECT_HOLDS_ENDPOINT"
+default = "off"
+capability = "connect-holds-endpoint"
+upstream = "zenoh's client connect walks its endpoints in order, each its own group, and an endpoint it retries is retried alone until the connect's timeout ends the open (`zenoh/src/net/runtime/orchestrator.rs` @ `async fn connect_peers_single_link(&self, peers: &[EndPoints]) -> ZResult<()> {`), while zenoh-pico's open dials each pending connect locator in every round of its retry (`vendor/zenoh-pico/src/net/session.c` @ `for (size_t i = 0; i < connect_len; i++) {`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+wire = "timing"
+since = 2
+help = '''
+How a client's open goes on past an endpoint that does not answer while the
+open's connect retry lasts. Off, as zenoh-pico's open, each round of the retry
+dials every endpoint in turn, so any of them may open the session. On, as
+zenoh's and zenoh-c's client, the open walks the endpoints in order and dials
+the first one it retries again, alone, until the retry is over, and fails then
+without dialling the ones after it; an endpoint whose retry states no wait is
+dialled once and the walk goes on past it. A peer or a router dials every
+endpoint either way, and an open with no retry dials each endpoint once. A build
+without the connect-holds-endpoint capability has only off.
+'''
+
+[policy.original_default]
+# zenoh's client retries an endpoint alone until its connect timeout
+# (`zenoh/src/net/runtime/orchestrator.rs` @ `.peers_connector_retry(peers_to_retry, false)`),
+# and zenoh-c's `z_open` is zenoh's.
+zenoh = "on"
+zenoh-c = "on"
+zenoh-pico = "off"
 
 [[policy]]
 id = "peer-close-is-final"
@@ -12744,6 +12883,38 @@ zenoh-c = "after-last-receipt"
 zenoh = "after-last-receipt"
 
 [[policy]]
+id = "endpoint-pair-rule"
+kind = "choice"
+kconfig = "WZ_POLICY_ENDPOINT_PAIR_RULE"
+choices = ["pico", "zenoh"]
+default = "pico"
+upstream = "Takes the first value of a key an endpoint's config states twice and passes over every key its link does not read (`commons/zenoh-protocol/src/core/parameters.rs` @ `iter(s).find(|(key, _)| *key == k).map(|(_, value)| value)`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+wire = "none"
+since = 2
+help = '''
+How the pairs of an endpoint's `#config` span are read, by the dial's reader of
+the text, the open's judgement of it and a group's or a scout's endpoint alike.
+`pico` is zenoh-pico's: a key written twice keeps its last value, a key the
+link does not read ends the reading and nothing after it is read, each key is
+the text up to the next `=` over the rest of the span, so a pair with no `=`
+joins the next pair's key, and a rest with no `=` at all refuses the endpoint.
+`zenoh` is zenoh's: a key written twice keeps its first value, the span is cut
+at each `;` and a key the link does not read is passed over.
+'''
+
+[policy.original_default]
+# zenoh-pico finds each key by `memchr` of `=` over the rest of the span, `break`s at a key
+# outside the link's table and inserts each value over the one before
+# (`vendor/zenoh-pico/src/protocol/config.c` @ `const char *p_key_end = memchr(p_key_start, INT_STR_MAP_KEYVALUE_SEPARATOR, curr_len);`,
+# @ `if (found == false) {` and @ `_z_str_intmap_insert(strint, key, p_value);`).
+zenoh-pico = "pico"
+zenoh-c = "zenoh"
+zenoh = "zenoh"
+
+[[policy]]
 id = "known-peer-mismatch"
 kind = "choice"
 kconfig = "WZ_POLICY_KNOWN_PEER_MISMATCH"
@@ -12844,6 +13015,8 @@ declaration-sync-pacing = "off"
 declaration-sync-final-in-burst = "off"
 datagram-fragment-pacing = "off"
 multicast-link-requires-iface = "on"
+connect-multicast-joins = "off"
+listen-port-zero = "off"
 reliable-gap-reconnect = "off"
 entity-link-restriction = "off"
 targeted-query = "off"
@@ -12894,6 +13067,7 @@ advanced-node-clock = "off"
 advanced-time-grammar = "off"
 scout-group-socket = "off"
 scout-wildcard-ask = "off"
+scout-multicast-interfaces = "off"
 scout-rx-verdicts = "off"
 scouting-ext-read-past = "off"
 tx-fragment-credit = "off"
@@ -12906,6 +13080,7 @@ interest-answer = "off"
 listen-in-background = "off"
 lookup-after-loss = "on"
 reconnect = "as-mode"
+client-connect-holds-endpoint = "off"
 peer-close-is-final = "off"
 loss-close = "client-sessions"
 accept-pending-close = "off"
@@ -12940,6 +13115,7 @@ retraction-naming = "declared"
 entity-key-declaration = "zenoh-pico"
 close-tells-peers = "off"
 initial-final-every-peer-link = "off"
+endpoint-pair-rule = "pico"
 congestion-control-check = "off"
 
 # `extended` is `standard` but for every behaviour a capability carries, each on, so a document turns
@@ -12961,6 +13137,8 @@ declaration-sync-pacing = "off"
 declaration-sync-final-in-burst = "off"
 datagram-fragment-pacing = "off"
 multicast-link-requires-iface = "on"
+connect-multicast-joins = "off"
+listen-port-zero = "off"
 reliable-gap-reconnect = "off"
 entity-link-restriction = "off"
 targeted-query = "off"
@@ -13011,6 +13189,7 @@ advanced-node-clock = "on"
 advanced-time-grammar = "on"
 scout-group-socket = "on"
 scout-wildcard-ask = "on"
+scout-multicast-interfaces = "off"
 scout-rx-verdicts = "on"
 scouting-ext-read-past = "on"
 tx-fragment-credit = "on"
@@ -13023,6 +13202,7 @@ interest-answer = "on"
 listen-in-background = "on"
 lookup-after-loss = "on"
 reconnect = "as-mode"
+client-connect-holds-endpoint = "off"
 peer-close-is-final = "off"
 loss-close = "client-sessions"
 accept-pending-close = "on"
@@ -13057,6 +13237,7 @@ retraction-naming = "declared"
 entity-key-declaration = "zenoh-pico"
 close-tells-peers = "on"
 initial-final-every-peer-link = "on"
+endpoint-pair-rule = "pico"
 congestion-control-check = "on"
 
 # ─── Protocol facts (part of the conformance statement a build gives of itself) ───────────────

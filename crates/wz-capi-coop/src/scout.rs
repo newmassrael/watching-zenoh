@@ -143,12 +143,13 @@ pub fn scout_window<S, C: ClockSource>(
 /// The sockets a scout of `ask` asks by, each set as `sockets` states, and one that will not
 /// take its options left out: one for each interface `sockets` names, as
 /// zenoh's `scouting/multicast/interface` names them and zenoh-pico's `#iface=` names one;
-/// else one for each interface that is up, can carry multicast and holds an address of the
-/// group's family, as
-/// zenoh's `auto` asks by (`commons/zenoh-util/src/net/mod.rs` @
-/// `pub fn get_multicast_interfaces() -> Vec<IpAddr> {`) and zenoh-pico's scout opens a link on
-/// each interface its iterator walks (`vendor/zenoh-pico/src/session/scout.c` @
-/// `ret = _z_scout_add_link(scout, locator, iface_name);`), and the family's wildcard where
+/// else one for each interface that holds an address of the group's family and that the
+/// session's `scout-multicast-interfaces` policy takes: on, those that are up, running and can
+/// carry multicast, as zenoh's `auto` asks by (`commons/zenoh-util/src/net/mod.rs` @
+/// `pub fn get_multicast_interfaces() -> Vec<IpAddr> {`); off, every one that is up, as
+/// zenoh-pico's scout opens a link on each interface its iterator walks
+/// (`vendor/zenoh-pico/src/session/scout.c` @
+/// `ret = _z_scout_add_link(scout, locator, iface_name);`); and the family's wildcard where
 /// [`asks_by_the_wildcard`] rules. An interface is asked by its address of the group's family
 /// alone: a group leaves by no address of the other, where zenoh's socket of the other family fails
 /// its send (`zenoh/src/net/runtime/orchestrator.rs` @
@@ -158,11 +159,10 @@ fn members_by<S: MulticastSocket + ReadableAmong>(
     ask: &ScoutAsk,
     sockets: &AskSockets<'_>,
 ) -> ScoutMembers<S> {
-    members_walked(
-        ask,
-        sockets,
-        wz_runtime_posix::interfaces::walk_multicast_interfaces,
-    )
+    let rule = wz_runtime_posix::interfaces::InterfaceRule::of(ask.multicast_interfaces);
+    members_walked(ask, sockets, |v6, each| {
+        wz_runtime_posix::interfaces::walk_interfaces(rule, v6, each)
+    })
 }
 
 /// [`members_by`] over the walk `walk` makes of the host's interfaces, told whether the group is an
