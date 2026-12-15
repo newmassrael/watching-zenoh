@@ -2975,7 +2975,7 @@ mod tests {
             });
             let session = world.listening();
             let mut adv_keys: Vec<String> = Vec::new();
-            declare_each(&session, &mut |text, state, engine| {
+            declare_each(&*session, &mut |text, state, engine| {
                 let eid = (*state).publisher.entity_id(engine);
                 adv_keys.push(crate::advanced_block::sequenced_adv_key(engine, text, eid));
             });
@@ -2997,7 +2997,7 @@ mod tests {
             let world = World::new();
             configure_with(&world, c"on", &entities, &SETS, with_zid);
             let session = world.listening();
-            declare_each(&session, &mut |text, state, engine| {
+            declare_each(&*session, &mut |text, state, engine| {
                 let expected = if text == ON_A_SET {
                     one
                 } else {

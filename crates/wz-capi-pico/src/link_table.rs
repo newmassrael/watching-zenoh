@@ -520,6 +520,7 @@ pub(crate) mod tests {
         feature = "time-base"
     ))]
     pub(crate) mod sessions {
+        use alloc::boxed::Box;
         use alloc::string::String;
         use alloc::vec::Vec;
         use core::ffi::CStr;
@@ -536,7 +537,7 @@ pub(crate) mod tests {
             zext_entity_links_t, zext_liveliness_token_get_link_set, zext_publisher_get_link_set,
             zext_querier_get_link_set, zext_queryable_get_link_set, zext_subscriber_get_link_set,
         };
-        use crate::link_sets::tests::sessions::{count_sample, key, open, state, Node, World};
+        use crate::link_sets::tests::sessions::{count_sample, key, open, state, World};
         use crate::link_sets::{
             zext_declare_querier, zext_declare_subscriber, zext_querier_options_t,
             zext_subscriber_options_t, DeclareOptions,
@@ -653,7 +654,9 @@ pub(crate) mod tests {
             sets: &[zext_link_set_t],
             more: impl FnOnce(*mut z_loaned_config_t) + Send + 'static,
         ) {
-            let key_set = (!entities.is_empty()).then(|| key_set_of(entities));
+            // An address, as the closure crosses to the world's thread and the set holds pointers.
+            let key_set =
+                (!entities.is_empty()).then(|| core::ptr::from_ref(key_set_of(entities)) as usize);
             let (at, len) = (sets.as_ptr() as usize, sets.len());
             world.configure_next_open(move |config| {
                 // SAFETY: the config of the world's next open, loaned mutably; the key set leaked
@@ -666,6 +669,7 @@ pub(crate) mod tests {
                             Z_OK,
                             "the test build's domain of key-set holds closed"
                         );
+                        let key_set = key_set as *const zext_key_set_t;
                         assert_eq!(zext_config_set_key_set(config, key_set), Z_OK);
                     }
                     assert_eq!(
