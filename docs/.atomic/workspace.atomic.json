@@ -12559,6 +12559,21 @@
       "carry_forward_bullets": [
         "The kit image's stack bound (3200 over 2712, 7 indirect calls without a contract) and text gate refuse it; repaid as the next item."
       ]
+    },
+    "Round 5963": {
+      "decision_summary": "What the ABI registers tell a reader never names the library's core: the words of pico revisions 34 and 105 and capi-c revision 31 are corrected (the module and target say what a record is about, the old value is described, not spelled), and abi_register refuses a revision or a correction whose shown words say that name, as it refuses a path or a commit. A package's release notes read these words.",
+      "changes_bullets": [
+        "scripts/lib/abi_register.py INTERNAL_WORDS and its selftest case; three correction records under docs/abi/pending."
+      ],
+      "verification_bullets": [
+        "Red first: with the new word, abi_register --check failed on capi-c revision 31 (and pico 34, 105 before their records); with the three corrections it passes both families; selftest 321 of 321. No library code changes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None for this item."
+      ]
     }
   },
   "inventory_entries": {
