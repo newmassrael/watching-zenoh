@@ -1120,7 +1120,7 @@ macro_rules! owned_row {
             $crate::abi::owned_row!(@live $($live)?),
         ));
     };
-    (null $Owned:ty, $door:path $(, facts $facts:expr)?) => {
+    (null $Owned:ty, $door:path $(, facts $facts:expr)? $(,)?) => {
         $crate::abi::owned_row!(@enter $crate::owned_rows::Row::new(
             ::core::stringify!($Owned),
             $crate::abi::owned_row!(@facts $Owned $(, $facts)?),
@@ -1133,7 +1133,7 @@ macro_rules! owned_row {
             ::core::option::Option::None,
         ));
     };
-    (check $Owned:ty, $door:path $(, facts $facts:expr)?) => {
+    (check $Owned:ty, $door:path $(, facts $facts:expr)? $(,)?) => {
         $crate::abi::owned_row!(@enter $crate::owned_rows::Row::new(
             ::core::stringify!($Owned),
             $crate::abi::owned_row!(@facts $Owned $(, $facts)?),
