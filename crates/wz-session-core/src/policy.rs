@@ -1059,6 +1059,28 @@ mod tests {
             original_default("reply-ext-chain", Original::ZenohC),
             Some("read-past")
         );
+        // zenoh-pico sets SO_KEEPALIVE on its TCP sockets; zenoh leaves the system's setting, and
+        // zenoh-c opens zenoh's links.
+        assert_eq!(original_default("tcp-keepalive", Original::ZenohPico), None);
+        assert_eq!(
+            original_default("tcp-keepalive", Original::Zenoh),
+            Some("os-default")
+        );
+        assert_eq!(
+            original_default("tcp-keepalive", Original::ZenohC),
+            Some("os-default")
+        );
+        // zenoh-pico's client writes a Close on a link it lets go of; zenoh writes nothing, and
+        // zenoh-c's session is zenoh's.
+        assert_eq!(original_default("loss-close", Original::ZenohPico), None);
+        assert_eq!(
+            original_default("loss-close", Original::Zenoh),
+            Some("never")
+        );
+        assert_eq!(
+            original_default("loss-close", Original::ZenohC),
+            Some("never")
+        );
         // zenoh-pico's Open announces 0; zenoh's a hash of the two zids, and zenoh-c opens zenoh's.
         assert_eq!(
             original_default("open-initial-sn", Original::ZenohPico),
@@ -1333,6 +1355,12 @@ mod tests {
             build
                 .select_reply_ext_chain(own_or_build(original, ReplyExtChain::STATED))
                 .expect("inside the domain");
+            build
+                .select_tcp_keepalive(own_or_build(original, TcpKeepalive::STATED))
+                .expect("inside the domain");
+            build
+                .select_loss_close(own_or_build(original, LossClose::STATED))
+                .expect("inside the domain");
             assert_eq!(
                 opened,
                 build,
@@ -1387,6 +1415,8 @@ mod tests {
                     "fragment-first-after-gap",
                     "stale-sn-chain",
                     "reply-ext-chain",
+                    "tcp-keepalive",
+                    "loss-close",
                 ]
                 .contains(policy),
                 "{policy} of {}: an original's value this test does not expect",
@@ -1488,6 +1518,20 @@ mod tests {
                 assert_eq!(
                     SessionPolicy::of_original(pico).fragment_first_after_gap(),
                     FragmentFirstAfterGap::Drop
+                );
+            }
+            if !TcpKeepalive::STATED && !TcpKeepalive::own_allowance_stated(pico) {
+                assert!(TcpKeepalive::DOMAIN.contains(TcpKeepalive::On));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).tcp_keepalive(),
+                    TcpKeepalive::On
+                );
+            }
+            if !LossClose::STATED && !LossClose::own_allowance_stated(pico) {
+                assert!(LossClose::DOMAIN.contains(LossClose::ClientSessions));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).loss_close(),
+                    LossClose::ClientSessions
                 );
             }
             if !ReplyExtChain::STATED && !ReplyExtChain::own_allowance_stated(pico) {
@@ -1774,6 +1818,8 @@ mod tests {
         pico!(FragmentFirstAfterGap, FragmentFirstAfterGap::Drop);
         pico!(StaleSnChain, StaleSnChain::End);
         pico!(ReplyExtChain, ReplyExtChain::Refuse);
+        pico!(TcpKeepalive, TcpKeepalive::On);
+        pico!(LossClose, LossClose::ClientSessions);
         pico!(LinkRefusal, LinkRefusal::Fin);
         pico!(EstablishmentFailure, EstablishmentFailure::Fin);
         let tls = if cfg!(feature = "carries-tls-empty-roots-refused") {
