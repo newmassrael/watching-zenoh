@@ -5863,7 +5863,7 @@ fn a_named_retraction_holds_its_declaration_until_the_entity_goes() {
 ///
 /// # Control
 ///
-/// A declaration another row holds still stands after it. An `undeclare_entity` that skips the
+/// A declaration another row holds still stands after it. An `undeclare` that skips the
 /// kind check reds the refusal.
 #[test]
 fn an_entitys_undeclaration_hands_back_each_declaration_it_held_last() {
@@ -5895,19 +5895,19 @@ fn an_entitys_undeclaration_hands_back_each_declaration_it_held_last() {
         row: DeclaredRow::of(sub.handle).row,
     };
     assert!(
-        tables.undeclare_entity(as_queryable).is_none(),
+        tables.undeclare(as_queryable, true).is_none(),
         "a subscriber's row named as a queryable's"
     );
     assert!(tables.subscriber(sub.handle).is_some(), "it still stands");
 
-    let undeclared = tables
-        .undeclare_entity(DeclaredRow::of(sub.handle))
-        .unwrap();
+    let Some(Undone::Gone(undeclared)) = tables.undeclare(DeclaredRow::of(sub.handle), true) else {
+        panic!("the subscriber goes");
+    };
     assert_eq!(undeclared.id, sub.id);
     assert_eq!(undeclared.links, RowLinks::ANY);
     let told = |gone: Option<KeyexprGone>| gone.map(|gone| (gone.id, gone.links));
-    assert_eq!(told(undeclared.keyexpr), Some((prefix.id, RowLinks::ANY)));
-    assert_eq!(told(undeclared.named), Some((own.id, RowLinks::ANY)));
+    assert_eq!(told(undeclared.keys[0]), Some((prefix.id, RowLinks::ANY)));
+    assert_eq!(told(undeclared.keys[1]), Some((own.id, RowLinks::ANY)));
     assert!(tables.keyexpr_by_id(other.id).is_some());
 }
 
