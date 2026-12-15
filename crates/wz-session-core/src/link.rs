@@ -3702,6 +3702,13 @@ pub enum LostCause {
     /// ([`crate::caps::LINK_CLOSE_LINGER_US`]), so this is how a close that gave up is told apart
     /// from one its peer ended.
     CloseExpired,
+    /// THIS side ended the link on a unit of its framing it cannot read: a length past its receive
+    /// buffer, as zenoh-pico's stream read refuses one
+    /// (`vendor/zenoh-pico/src/transport/common/rx.c` @ `return _Z_ERR_TRANSPORT_NO_SPACE;`), or a
+    /// frame its framing refuses. Not [`Self::PeerClosed`]: the peer ended nothing, and its link
+    /// still takes bytes, so the session's `loss-close` policy decides whether a Close tells it,
+    /// as for a read that failed.
+    Unreadable,
     /// The stack that carries the link said why it went: a transport the program supplies, which
     /// names the kind and its own number (`zext_transport_failed`).
     Stated(LinkCause),
@@ -3710,14 +3717,18 @@ pub enum LostCause {
 impl LostCause {
     /// Whether this end let go of the link while it could still write to it, so the session's
     /// `loss-close` policy may have a Close written first: a link the peer ended, whose read or
-    /// send failed, or that the stack said went, and not one the network reset, which takes no
-    /// more bytes, nor one this side tore down for a cause of its own (a certificate's deadline,
-    /// a frame it refused, a close that gave up), which upstream ends with nothing written.
+    /// send failed, whose read met a unit it cannot read, or that the stack said went, and not one
+    /// the network reset, which takes no more bytes, nor one this side tore down for a cause of
+    /// its own (a certificate's deadline, a frame it refused, a close that gave up), which upstream
+    /// ends with nothing written.
     pub fn may_tell_peer(self) -> bool {
         match self {
             Self::PeerClosed | Self::Timeout | Self::OsError(_) | Self::Stated(_) => {
                 self.link_cause().kind != LinkCauseKind::Reset
             }
+            // zenoh-pico's read task fails on such a unit as on any read that fails, so the
+            // policy decides for it as it decides for those.
+            Self::Unreadable => true,
             Self::CertificateExpired
             | Self::UnknownPriority
             | Self::ReliableGap
@@ -3727,8 +3738,9 @@ impl LostCause {
 
     /// What a face's departure tells a program of the loss: the peer's close, a timeout, the
     /// host's number read by its kind ([`LinkCause::of_os_error`]), what the stack stated, and a
-    /// teardown of this side's own (a certificate's deadline, a frame the session refused, a close
-    /// that gave up on its peer) as `Other`, there being no number of a stack for it.
+    /// teardown of this side's own (a certificate's deadline, a frame the session refused, a unit
+    /// the link could not read, a close that gave up on its peer) as `Other`, there being no
+    /// number of a stack for it.
     pub fn link_cause(self) -> LinkCause {
         match self {
             Self::PeerClosed => LinkCause::new(LinkCauseKind::ClosedByPeer, 0),
@@ -3738,7 +3750,8 @@ impl LostCause {
             Self::CertificateExpired
             | Self::UnknownPriority
             | Self::ReliableGap
-            | Self::CloseExpired => LinkCause::new(LinkCauseKind::Other, 0),
+            | Self::CloseExpired
+            | Self::Unreadable => LinkCause::new(LinkCauseKind::Other, 0),
             Self::Stated(cause) => cause,
         }
     }
@@ -3924,11 +3937,33 @@ mod tests {
             LostCause::UnknownPriority,
             LostCause::ReliableGap,
             LostCause::CloseExpired,
+            LostCause::Unreadable,
         ] {
             assert_eq!(own.link_cause(), LinkCause::new(LinkCauseKind::Other, 0));
         }
         let stated = LinkCause::new(LinkCauseKind::Refused, -7);
         assert_eq!(LostCause::Stated(stated).link_cause(), stated);
+    }
+
+    /// A link this side ended on a unit it cannot read still takes bytes, so the session's
+    /// `loss-close` policy may have a Close tell the peer, as for a read that failed; a frame the
+    /// session refused, and a reset link, end quiet. Turned red by `LostCause::may_tell_peer`
+    /// answering `false` for `Unreadable`, which ends every such link with nothing written.
+    #[test]
+    fn a_link_ended_on_a_unit_it_cannot_read_may_tell_its_peer() {
+        assert!(LostCause::Unreadable.may_tell_peer());
+        assert!(
+            LostCause::OsError(0).may_tell_peer(),
+            "CONTROL: a failed read"
+        );
+        assert!(
+            !LostCause::UnknownPriority.may_tell_peer(),
+            "CONTROL: a frame the session refused"
+        );
+        assert!(
+            !LostCause::Stated(LinkCause::new(LinkCauseKind::Reset, 0)).may_tell_peer(),
+            "CONTROL: a reset link takes no bytes"
+        );
     }
 
     /// The locator a reader writes from a link's ends is the one the kind's table gives for the

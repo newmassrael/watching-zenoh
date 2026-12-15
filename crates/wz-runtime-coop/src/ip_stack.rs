@@ -348,6 +348,11 @@ struct LinkShape<N: CountKind> {
     /// ([`SessionLinks::read_dial_addresses`]).
     #[cfg(feature = "dial-address-reader")]
     reads_dial_addresses: bool,
+    /// The longest a stream dial made in the call that begins it waits for its connection
+    /// ([`SessionLinks::hold_dials_to`]); `u64::MAX`, no bound, where the session told none.
+    /// Every such dial goes through [`StreamDial::dial_within_for`], so an image carries one
+    /// connect of the dial and not a bounded and a blocking one.
+    dial_wait_ms: u64,
 }
 
 // Not derived: a derive would ask `N: Clone`, and `N` names a kind of count, not a value.
@@ -373,6 +378,7 @@ impl<N: CountKind> Default for LinkShape<N> {
             dials_in_flight: true,
             #[cfg(feature = "dial-address-reader")]
             reads_dial_addresses: true,
+            dial_wait_ms: u64::MAX,
         }
     }
 }
@@ -396,6 +402,7 @@ impl<N: CountKind> LinkShape<N> {
             dials_in_flight: self.dials_in_flight,
             #[cfg(feature = "dial-address-reader")]
             reads_dial_addresses: self.reads_dial_addresses,
+            dial_wait_ms: self.dial_wait_ms,
         }
     }
 }
@@ -897,10 +904,22 @@ where
                     U::bind(&self.net, dial_bind(self.local, ip.at)).map_err(bind_refused::<U>)?;
                 return self.shape.place.udp::<U, P, X>(socket, Some(ip.at), rx, tx);
             }
-            LinkProto::Tcp => ErasedSocket::stream(self.dial.dial_for(ip.at, peer)?),
-            LinkProto::Tls => ErasedSocket::stream(self.tls.dial_for(ip.at, peer)?),
+            LinkProto::Tcp => ErasedSocket::stream(self.stream_now(&self.dial, ip.at, peer)?),
+            LinkProto::Tls => ErasedSocket::stream(self.stream_now(&self.tls, ip.at, peer)?),
         };
         self.shape.place.stream::<P, X>(stream, rx, tx)
+    }
+
+    /// The stream `dial` makes to `at` before this returns: its connection waited for no longer
+    /// than the session told the links ([`SessionLinks::hold_dials_to`]), and as long as the dial
+    /// waits where it told none.
+    fn stream_now<S: StreamDial>(
+        &self,
+        dial: &S,
+        at: SocketAddr,
+        peer: DialPeer<'_>,
+    ) -> Result<S::Stream, LinkOpenError> {
+        dial.dial_within_for(at, peer, self.shape.dial_wait_ms)
     }
 }
 
@@ -1018,6 +1037,12 @@ where
     #[cfg(feature = "dial-in-flight")]
     fn dial_in_flight(&mut self, in_flight: bool) {
         self.shape.dials_in_flight = in_flight;
+    }
+
+    /// Every stream dial these links make in the call that begins it from now on waits at most
+    /// `wait_ms` for its connection.
+    fn hold_dials_to(&mut self, wait_ms: u64) {
+        self.shape.dial_wait_ms = wait_ms;
     }
 
     /// Every stream link these links make from now on, dialled or taken off a port that is
@@ -1632,6 +1657,9 @@ pub struct IpStack<U: DatagramSocket, D, L = NoDial, H = core::convert::Infallib
     /// What each datagram link this stack opens is allowed to wait for a datagram when its session
     /// has nothing due sooner ([`DatagramFlow::with_idle_wait_ms`]).
     idle_wait_ms: u32,
+    /// The longest a stream dial waits for its connection ([`Bind::hold_dials_to`]); `u64::MAX`
+    /// until the dialler says, which waits as the stack's dial does.
+    pub(crate) dial_wait_ms: u64,
     datagrams: core::marker::PhantomData<fn() -> U>,
     /// What each session the stack's host admitted holds while it runs ([`SlotStack::Lane`]).
     lanes: core::marker::PhantomData<fn() -> H>,
@@ -1695,6 +1723,7 @@ where
             dial,
             tls: NoDial,
             idle_wait_ms: SERVICE_WAIT_MS as u32,
+            dial_wait_ms: u64::MAX,
             datagrams: core::marker::PhantomData,
             lanes: core::marker::PhantomData,
         }
@@ -1726,6 +1755,7 @@ where
             dial: self.dial,
             tls,
             idle_wait_ms: self.idle_wait_ms,
+            dial_wait_ms: self.dial_wait_ms,
             datagrams: self.datagrams,
             lanes: self.lanes,
         }
@@ -1743,6 +1773,7 @@ where
             dial: self.dial,
             tls: self.tls,
             idle_wait_ms: self.idle_wait_ms,
+            dial_wait_ms: self.dial_wait_ms,
             datagrams: self.datagrams,
             lanes: core::marker::PhantomData,
         }
@@ -1783,8 +1814,9 @@ where
     }
 
     /// [`Self::bind_initiator_in`] of a dial of `peer`'s endpoint, `to` one of its addresses: a
-    /// stream is dialled as an address of `peer` (`StreamDial::dial_for`), as the heap profile
-    /// dials it, so a secure channel knows its server by the name the endpoint writes.
+    /// stream is dialled as an address of `peer` (`StreamDial::dial_within_for`), as the heap
+    /// profile dials it, so a secure channel knows its server by the name the endpoint writes, and
+    /// held to the time its dialler gives a link to open ([`Bind::hold_dials_to`]).
     pub fn bind_initiator_in_for(
         &self,
         to: Locator,
@@ -1813,14 +1845,14 @@ where
             LinkProto::Tcp if !D::CARRIED => return Err(LinkOpenError::Unsupported),
             LinkProto::Tcp => {
                 let (rx, tx) = self.claim()?;
-                let socket = named(self.dial.dial_for(ip.at, peer)?)?;
+                let socket = named(self.dial.dial_within_for(ip.at, peer, self.dial_wait_ms)?)?;
                 LinkBody::try_stream_in(out, |place| link_over_in(place, socket, rx, tx))
                     .ok_or(LinkOpenError::Unsupported)?;
             }
             LinkProto::Tls if !L::CARRIED => return Err(LinkOpenError::Unsupported),
             LinkProto::Tls => {
                 let (rx, tx) = self.claim()?;
-                let channel = named(self.tls.dial_for(ip.at, peer)?)?;
+                let channel = named(self.tls.dial_within_for(ip.at, peer, self.dial_wait_ms)?)?;
                 LinkBody::try_stream_in(out, |place| link_over_in(place, channel, rx, tx))
                     .ok_or(LinkOpenError::Unsupported)?;
             }
@@ -1912,6 +1944,10 @@ where
         out: &mut core::mem::MaybeUninit<IpDriverOf<U, D, L>>,
     ) -> Result<(), LinkOpenError> {
         self.bind_initiator_in_for(to, peer, out)
+    }
+
+    fn hold_dials_to(&mut self, wait_ms: u64) {
+        self.dial_wait_ms = wait_ms;
     }
 }
 
@@ -2498,6 +2534,63 @@ mod tests {
             1,
             "a bind of an address hands no endpoint"
         );
+    }
+
+    /// A dial of `D` that keeps the bound it was last asked to dial within.
+    #[cfg(feature = "session-slot")]
+    struct Bounded<D>(D, core::cell::Cell<Option<u64>>);
+
+    #[cfg(feature = "session-slot")]
+    impl<D: StreamDial> StreamDial for Bounded<D> {
+        type Stream = D::Stream;
+        fn dial(&self, to: SocketAddr) -> Result<D::Stream, LinkOpenError> {
+            self.0.dial(to)
+        }
+        fn dial_within_for(
+            &self,
+            to: SocketAddr,
+            peer: DialPeer<'_>,
+            wait_ms: u64,
+        ) -> Result<D::Stream, LinkOpenError> {
+            self.1.set(Some(wait_ms));
+            self.0.dial_for(to, peer)
+        }
+    }
+
+    #[cfg(feature = "session-slot")]
+    static BOUND_RX: ByteCells<66, 1> = ByteCells::new();
+    #[cfg(feature = "session-slot")]
+    static BOUND_TX: ByteCells<34, 1> = ByteCells::new();
+
+    /// A slot dial of a stream, plain or secure, waits for its connection no longer than its
+    /// dialler gave a link to open (`Bind::hold_dials_to`), and as long as the stack's dial waits
+    /// where it was given none (`u64::MAX`). Turned red by `IpStack::bind_initiator_in_for`
+    /// dialling through `StreamDial::dial_for`, which waits out the stack's own time to give up.
+    #[cfg(feature = "session-slot")]
+    #[test]
+    fn a_slot_dial_is_held_to_the_time_its_dialler_gives() {
+        let mut stack = IpStack::<Datagrams, Bounded<Dial>>::new(
+            NODE,
+            &BOUND_RX,
+            &BOUND_TX,
+            Bounded(Dial, core::cell::Cell::new(None)),
+        )
+        .with_tls(Bounded(ChannelDial, core::cell::Cell::new(None)));
+        drop(stack.bind(Locator::tcp(ROUTER)).expect("a stream link"));
+        assert_eq!(
+            stack.dial.1.get(),
+            Some(u64::MAX),
+            "told nothing: as long as the dial waits"
+        );
+        stack.hold_dials_to(2_500);
+        drop(stack.bind(Locator::tcp(ROUTER)).expect("a stream link"));
+        assert_eq!(stack.dial.1.get(), Some(2_500));
+        drop(
+            stack
+                .bind(Locator::tls(ROUTER))
+                .expect("a secure stream link"),
+        );
+        assert_eq!(stack.tls.1.get(), Some(2_500));
     }
 
     #[cfg(feature = "session-slot")]

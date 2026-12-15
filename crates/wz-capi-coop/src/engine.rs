@@ -15296,6 +15296,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // is made in the call that begins it otherwise; told before the session dials.
         #[cfg(feature = "dial-in-flight")]
         links.dial_in_flight(policy.dial_in_flight());
+        // A stream dial made in the call that begins it waits for its connection no longer than
+        // the session gives one endpoint, and not for the stack's own time to give up; told before
+        // the session dials, under either `dial-in-flight` value.
+        links.hold_dials_to(config.open_timeout_ms);
         // A link keeps no more of the interfaces its stack names than the process's runtime
         // lends, told before the session dials.
         #[cfg(feature = "link-interfaces")]
