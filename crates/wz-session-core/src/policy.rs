@@ -1851,7 +1851,6 @@ mod tests {
         }
         pico!(TxExpiryKeepsSession, TxExpiryKeepsSession::On);
         pico!(MulticastLinkRequiresIface, MulticastLinkRequiresIface::On);
-        pico!(ConnectMulticastJoins, ConnectMulticastJoins::Off);
         pico!(CrossingLinks, CrossingLinks::KeepEach);
         pico!(HandshakeCookie, HandshakeCookie::Unchecked);
         pico!(HeldPublishDrop, HeldPublishDrop::EveryFace);
