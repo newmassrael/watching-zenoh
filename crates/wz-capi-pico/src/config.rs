@@ -923,7 +923,7 @@ pub(crate) struct ConfigState {
     pub(crate) drive: crate::drive_mode::Drive,
     /// The sets of links the entities of the closed key set name by number
     /// (`zext_config_set_link_sets`), borrowed from the program; they replace the sets the
-    /// config's document states (`crate::link_table::LinkSets::of_config`).
+    /// config's document states (`crate::link_table::LinkSets::at_open`).
     #[cfg(feature = "entity-link-table")]
     pub(crate) link_sets: crate::link_table::LinkSets,
     /// The closed key set the program states (`zext_config_set_key_set`), its arrays borrowed from

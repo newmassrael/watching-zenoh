@@ -2772,12 +2772,46 @@
                   "minimum": 0,
                   "maximum": 63
                 },
-                "minItems": 1,
                 "uniqueItems": true
+              },
+              "groups": {
+                "description": "The ids of the group rows whose groups the set names (the named-link-sets capability of the pico ABI).",
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+                  "maxLength": 31
+                },
+                "uniqueItems": true
+              },
+              "name": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+                "maxLength": 31,
+                "description": "The set's own name, which the document and the program composing it read (the named-link-sets capability of the pico ABI)."
               }
             },
-            "required": [
-              "links"
+            "anyOf": [
+              {
+                "required": [
+                  "links"
+                ],
+                "properties": {
+                  "links": {
+                    "minItems": 1
+                  }
+                }
+              },
+              {
+                "required": [
+                  "groups"
+                ],
+                "properties": {
+                  "groups": {
+                    "minItems": 1
+                  }
+                }
+              }
             ],
             "additionalProperties": false
           }

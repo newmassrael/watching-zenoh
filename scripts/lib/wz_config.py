@@ -6534,7 +6534,10 @@ def emit_config_schema(decl: dict) -> str:
     # `zext/link-sets`, read by the pico ABI's document door in a build with the
     # `entity-link-table` capability: the sets `zext_config_set_link_sets` is lent, numbered from 1
     # in the list's order, each the slots of a set, which the reader judges as that door does (a
-    # slot below 64, each once; at most 255 sets).
+    # slot below 64, each once; at most 255 sets). With `named-link-sets` a set may name group rows
+    # by their ids beside its slots, or in their place, and bear a name no other set bears; each
+    # under the rule of a link's name (`LinkName`, at most 31 bytes).
+    link_name = {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]*$", "maxLength": 31}
     if any(pol["id"] == "entity-link-restriction" for pol in decl["policies"]):
         members["link-sets"] = {
             "description": ("The sets of links the entities of the closed key set name by number, "
@@ -6549,11 +6552,23 @@ def emit_config_schema(decl: dict) -> str:
                     "links": {
                         "type": "array",
                         "items": {"type": "integer", "minimum": 0, "maximum": 63},
-                        "minItems": 1,
                         "uniqueItems": True,
                     },
+                    "groups": {
+                        "description": ("The ids of the group rows whose groups the set names "
+                                        "(the named-link-sets capability of the pico ABI)."),
+                        "type": "array",
+                        "items": link_name,
+                        "uniqueItems": True,
+                    },
+                    "name": dict(link_name, description=(
+                        "The set's own name, which the document and the program composing it "
+                        "read (the named-link-sets capability of the pico ABI).")),
                 },
-                "required": ["links"],
+                "anyOf": [
+                    {"required": ["links"], "properties": {"links": {"minItems": 1}}},
+                    {"required": ["groups"], "properties": {"groups": {"minItems": 1}}},
+                ],
                 "additionalProperties": False,
             },
         }

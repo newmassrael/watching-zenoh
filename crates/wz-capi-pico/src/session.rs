@@ -1351,6 +1351,10 @@ pub(crate) struct OpenReading<'cfg> {
     /// for one that does not.
     #[cfg(feature = "gossip")]
     gossip: Option<wz_router_core::gossip::GossipPolicy>,
+    /// The sets the session's entities name, by number, and its closed key set's entities
+    /// (`crate::link_table::EntitySets::at_open`).
+    #[cfg(feature = "entity-link-table")]
+    entity_sets: crate::link_table::EntitySets,
 }
 
 /// The step of [`read_open`] that refused a config, with the code `z_open` answers. `z_open`
@@ -1412,7 +1416,9 @@ pub(crate) enum OpenRefused {
     /// a table of sets (`zext_config_set_link_sets`, or `zext/link-sets` of the config's
     /// document) or an entity of the closed key set that names one on a session whose
     /// `entity-link-restriction` is off, which would limit no entity; an entity that names a set
-    /// past the table; and a table with no closed key set, whose entities could name none.
+    /// past the table; a table with no closed key set, whose entities could name none; and a set
+    /// of the document that names a group row the session has not
+    /// (`crate::link_table::EntitySets::at_open`).
     #[cfg(feature = "entity-link-table")]
     LinkSets,
     /// A table of peers (`zext_config_set_peer_slots`) on a session whose
@@ -1642,6 +1648,11 @@ pub(crate) fn read_open<'cfg>(
         crate::session_groups::rides_program(cfg, endpoint)
     })
     .map_err(OpenRefused::Groups)?;
+    // The sets the session's entities name, read once its groups are: a group row a set names by
+    // id is the slot the session gives that row's group, and a row the session has not refuses it.
+    #[cfg(feature = "entity-link-table")]
+    let entity_sets =
+        crate::link_table::EntitySets::at_open(cfg, group).ok_or(OpenRefused::LinkSets)?;
     // How the open goes on past an endpoint it could not open, read after the listen locators are
     // counted, as pico reads it.
     // The tokio engine's runtime opens every endpoint it is handed as it reads it, and reads none
@@ -1669,6 +1680,8 @@ pub(crate) fn read_open<'cfg>(
         groups,
         #[cfg(feature = "gossip")]
         gossip,
+        #[cfg(feature = "entity-link-table")]
+        entity_sets,
     })
 }
 
@@ -1729,6 +1742,8 @@ unsafe fn open_request(
         groups,
         #[cfg(feature = "gossip")]
         gossip,
+        #[cfg(feature = "entity-link-table")]
+        entity_sets,
     } = read_open(cfg, &mut stated).map_err(OpenRefused::code)?;
     #[cfg(not(any(feature = "multi-thread", feature = "scout", feature = "scout-mcu")))]
     let _ = scouts;
@@ -1789,8 +1804,6 @@ unsafe fn open_request(
     let entropy = cfg.entropy.clone();
     // Read off the config before the cooperative engine's request takes the config over.
     let dial_whatami = open.dial_whatami;
-    #[cfg(feature = "entity-link-table")]
-    let entity_sets = crate::link_table::EntitySets::of_config(cfg);
     #[cfg(feature = "key-set-closed")]
     let key_set = cfg.key_set;
     #[cfg(feature = "peer-slots")]

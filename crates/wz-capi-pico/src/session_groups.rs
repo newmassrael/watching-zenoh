@@ -447,6 +447,20 @@ pub(crate) fn slot_of(listened: bool, at: usize) -> Option<LinkSlot> {
     LinkSlot::group(at.saturating_add(usize::from(listened)))
 }
 
+/// The slot of the group of the row whose id is `id` among the rows a session opened from `cfg`
+/// joins beyond `listened`, the group its listen key names: its place in the order
+/// [`admit_at_open`] admits them. `None` for an id no row has. The key's group has no row, so
+/// no id names it.
+#[cfg(feature = "named-link-sets")]
+pub(crate) fn slot_of_id(
+    cfg: &ConfigState,
+    listened: Option<&str>,
+    id: LinkName,
+) -> Option<LinkSlot> {
+    let at = composed(cfg, listened).position(|row| row.id == Some(id))?;
+    slot_of(listened.is_some(), at)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

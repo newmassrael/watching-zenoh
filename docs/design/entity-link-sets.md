@@ -174,6 +174,13 @@ the tokio engine does. A matching listener keeps counting every face, as the tok
   search by key expression, so two entities whose keys overlap keep sets of their own; a row
   that names none, and an entity the key set does not declare, keep `Any`. This is how a program
   written against the upstream API gets the split without a code change.
+- **Named sets** (`named-link-sets`). A set of the document may name group rows by their ids
+  (`{ groups: ["cell", "site"] }`) beside its slots, and bear a name of its own (`name`). Names
+  are the document's and the composer's: the composer turns an entity's set name into the number
+  its key set row carries, and the open turns each group id into the slot of the group its row
+  joins (`session_groups::slot_of_id`, the order `session_groups::admit_at_open` joins them in),
+  so a session keeps a table of slots and reads it by number, never by name. Two sets may name
+  one row; an id no row has refuses the open.
 - The policy's help text loses "Only the tokio engine reads this policy".
 
 ### 4.5 How a set is read

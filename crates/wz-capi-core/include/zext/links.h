@@ -297,6 +297,18 @@ zext_keyexpr_get_link_set(const z_loaned_keyexpr_t *keyexpr,
  * owns the sets it reads; sets this call lends replace them, as a function's
  * statement replaces the document's, and z_open judges the document's sets as
  * it judges lent ones.
+ *
+ * In a build with the named-link-sets capability (since revision
+ * @abi-revision(named-link-sets)) a set of zext/link-sets may name group rows
+ * by their ids, { groups: ["cell", "site"] }, beside its links or in their
+ * place, and bear a name no other set bears, { name: "near" }; both follow the
+ * rule of a link's name, and a set that names neither a slot nor a row, an id
+ * named twice or a name borne twice refuse the document. z_open reads each id
+ * as the slot of the group its row joins, in the order the session joins its
+ * groups (the group the listen key names, the rows of zext/groups, then the
+ * rows zext_config_group adds), and refuses with
+ * ZEXT_ERR_CONFIG_INVALID_VALUE a set that names an id no row has. A build
+ * without it refuses name and groups as members a set does not have.
  * Since revision @abi-revision(entity-link-sets).
  * Requires: entity-link-table. Stable. */
 #if defined(ZEXT_FEATURE_ENTITY_LINK_TABLE) && ZEXT_FEATURE_ENTITY_LINK_TABLE == 1

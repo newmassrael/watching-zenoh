@@ -5231,7 +5231,8 @@
 
 # The sets of links the entities of a closed key set name, and the numbers the open judges, on
 # sessions of the simulated world (`entity-link-table` with `key-set-closed`, and the document's
-# sets); the leg above reads the build without a key set.
+# sets, their group rows named by id with `named-link-sets`); the leg above reads the build
+# without a key set.
 "wz-capi-pico:link_table::tests::sessions:::041e8186" = "wz-capi-pico|hook|link_table::tests::|"
 "wz-capi-pico:link_table::tests::sessions:::041e8186 app-transport" = ""
 "wz-capi-pico:link_table::tests::sessions:::041e8186 config-document" = ""
@@ -5242,6 +5243,7 @@
 "wz-capi-pico:link_table::tests::sessions:::041e8186 entity-link-table" = ""
 "wz-capi-pico:link_table::tests::sessions:::041e8186 key-set-closed" = ""
 "wz-capi-pico:link_table::tests::sessions:::041e8186 link-set-reads" = ""
+"wz-capi-pico:link_table::tests::sessions:::041e8186 named-link-sets" = ""
 "wz-capi-pico:link_table::tests::sessions:::041e8186 session-step" = ""
 "wz-capi-pico:link_table::tests::sessions:::041e8186 time-base" = ""
 "wz-capi-pico:locality:::988f9d12" = "wz-capi-pico|hook|locality::|"
@@ -7517,6 +7519,8 @@
 # are what those tests name, on the storage profile the in-place path needs, with the
 # receive of a Push (`rx-push`) the lent path's tests (`pubsub::in_place::tests`) are
 # built with; the filter is EMPTY so a test added later is claimed without touching this row.
+# A document's member that is a list of names (`row-name-lists`) rides along: its reader's test
+# is in `json5_rows`, which the empty filter claims.
 "wz-session-core:*:fa60d12c" = "wz-session-core|hook||"
 "wz-session-core:*:fa60d12c codec-declare" = ""
 "wz-session-core:*:fa60d12c codec-push" = ""
@@ -7526,6 +7530,7 @@
 "wz-session-core:*:fa60d12c pubsub-delete" = ""
 "wz-session-core:*:fa60d12c pubsub-put" = ""
 "wz-session-core:*:fa60d12c query-reply" = ""
+"wz-session-core:*:fa60d12c row-name-lists" = ""
 "wz-session-core:*:fa60d12c rx-push" = ""
 "wz-session-core:*:fa60d12c storage-profile" = ""
 

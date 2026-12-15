@@ -18,9 +18,17 @@
 //! the door is handed it and each number when the session opens. The set is read by this ABI when
 //! the entity is declared, before the declaration reaches an engine, which is handed it as if the
 //! door had stated it, so neither engine reads the table, and nothing reads it by key.
+//!
+//! In a build with `named-link-sets` a set the document states may name group rows by their ids
+//! (`groups`) beside its slots, and bear a name of its own (`name`), which only the document and
+//! the program that composes it read: the open turns each id into the slot of the group the row
+//! joins, so what a session keeps is the same table of slots, read by number.
 
 #[cfg(feature = "config-document")]
 use alloc::vec::Vec;
+
+#[cfg(feature = "named-link-sets")]
+use wz_session_core::link_restriction::LinkName;
 
 #[cfg(feature = "key-set-closed")]
 use wz_session_core::key_catalogue::{EntityId, KeyCatalogue};
@@ -36,6 +44,36 @@ use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_OK};
 /// How many sets a table numbers: a number is a byte, 0 naming none.
 pub(crate) const MOST_SETS: usize = u8::MAX as usize;
 
+/// A set a config's document states (`zext/link-sets`): the slots it names by number and, in a
+/// build with `named-link-sets`, the group rows it names by their ids, whose slots are the ones
+/// the open gives those rows' groups. The reader holds it to name at least one of either.
+#[cfg(feature = "config-document")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StatedSet {
+    /// The slots it names by number, one bit each.
+    pub(crate) slots: u64,
+    /// The ids of the group rows it names, each once.
+    #[cfg(feature = "named-link-sets")]
+    pub(crate) groups: Vec<LinkName>,
+}
+
+#[cfg(feature = "config-document")]
+impl StatedSet {
+    /// The set a session opened from `cfg`, whose listen key names the group `listened`, gives
+    /// its entities: the slots named by number and the slot of each group row named by id; `None`
+    /// for an id no row of the session's groups has.
+    fn at_open(&self, cfg: &ConfigState, listened: Option<&str>) -> Option<LinkRestriction> {
+        #[cfg(feature = "named-link-sets")]
+        let slots = self.groups.iter().try_fold(self.slots, |slots, id| {
+            crate::session_groups::slot_of_id(cfg, listened, *id)
+                .map(|slot| slots | (1u64 << slot.get()))
+        })?;
+        #[cfg(not(feature = "named-link-sets"))]
+        let (slots, _) = (self.slots, (cfg, listened));
+        LinkRestriction::of_mask(slots).ok()
+    }
+}
+
 /// The sets of links a config numbers: the sets the program lent, or the sets its config's
 /// document stated.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,7 +83,8 @@ pub(crate) enum LinkSets {
         sets: *const zext_link_set_t,
         count: usize,
     },
-    /// What a config's document states (`zext/link-sets`), the config's own.
+    /// What a config's document states (`zext/link-sets`), the config's own, its group rows turned
+    /// into their slots by the open.
     #[cfg(feature = "config-document")]
     Read(Vec<LinkRestriction>),
 }
@@ -70,20 +109,28 @@ impl LinkSets {
         count: 0,
     };
 
-    /// The sets a session opened from `cfg` keeps: the sets the program lent it, and for a
-    /// config lent none the sets its document states.
-    pub(crate) fn of_config(cfg: &ConfigState) -> Self {
+    /// The sets a session opened from `cfg`, whose listen key names the group `listened`, keeps:
+    /// the sets the program lent it, and for a config lent none the sets its document states, each
+    /// group row a set names by id read as its group's slot. `None` when a set names an id no
+    /// group of the session has.
+    pub(crate) fn at_open(cfg: &ConfigState, listened: Option<&str>) -> Option<Self> {
         #[cfg(feature = "config-document")]
         if cfg.link_sets.is_empty() {
-            let read = cfg.policies.document_link_sets();
-            if !read.is_empty() {
-                return Self::Read(read.to_vec());
+            let stated = cfg.policies.document_link_sets();
+            if !stated.is_empty() {
+                return stated
+                    .iter()
+                    .map(|set| set.at_open(cfg, listened))
+                    .collect::<Option<Vec<_>>>()
+                    .map(Self::Read);
             }
         }
-        cfg.link_sets.clone()
+        #[cfg(not(feature = "config-document"))]
+        let _ = listened;
+        Some(cfg.link_sets.clone())
     }
 
-    /// How many sets a session opened from `cfg` would keep ([`Self::of_config`]), read without
+    /// How many sets a session opened from `cfg` would keep ([`Self::at_open`]), read without
     /// a copy of the sets.
     fn count_stated_by(cfg: &ConfigState) -> usize {
         let lent = cfg.link_sets.count();
@@ -139,14 +186,15 @@ impl EntitySets {
         entities: None,
     };
 
-    /// What a session opened from `cfg` reads: its sets ([`LinkSets::of_config`]) and its closed
-    /// key set's entities.
-    pub(crate) fn of_config(cfg: &ConfigState) -> Self {
-        Self {
-            sets: LinkSets::of_config(cfg),
+    /// What a session opened from `cfg`, whose listen key names the group `listened`, reads:
+    /// its sets ([`LinkSets::at_open`]) and its closed key set's entities. `None` when a set
+    /// names a group row the session has not.
+    pub(crate) fn at_open(cfg: &ConfigState, listened: Option<&str>) -> Option<Self> {
+        Some(Self {
+            sets: LinkSets::at_open(cfg, listened)?,
             #[cfg(feature = "key-set-closed")]
             entities: cfg.key_set,
-        }
+        })
     }
 
     /// The set the entity of `kind` on `key` is declared on: the one its door stated, and for a
@@ -503,6 +551,198 @@ pub(crate) mod tests {
             count: 1,
         };
         assert!(refused_at_open(&state, true));
+    }
+
+    /// The group the documents of the named sets' tests listen on: the session's first group.
+    #[cfg(feature = "named-link-sets")]
+    const KEYED_GROUP: &str = "udp/239.10.0.1:7450#iface=lo";
+
+    /// A config made by `z_config_default`, stated through the doors and dropped at the end.
+    #[cfg(feature = "named-link-sets")]
+    struct Owned(crate::abi::z_owned_config_t);
+
+    #[cfg(feature = "named-link-sets")]
+    impl Owned {
+        fn new() -> Self {
+            let mut owned = crate::abi::z_owned_config_t::null_value();
+            // SAFETY: `owned` is a live local.
+            assert_eq!(unsafe { crate::config::z_config_default(&mut owned) }, Z_OK);
+            Self(owned)
+        }
+
+        fn loaned(&mut self) -> *mut z_loaned_config_t {
+            // SAFETY: the owned config is live.
+            unsafe { crate::config::z_config_loan_mut(&mut self.0) }
+        }
+
+        fn document(&mut self, text: &str) -> ZResult {
+            let text = alloc::ffi::CString::new(text).expect("no NUL");
+            // SAFETY: a live config and a live string.
+            unsafe {
+                crate::config_policy::zext_config_apply_document(self.loaned(), text.as_ptr())
+            }
+        }
+
+        fn state(&self) -> &ConfigState {
+            // SAFETY: the owned config is live and holds a `ConfigState`.
+            unsafe { &*(self.0.handle as *const ConfigState) }
+        }
+    }
+
+    #[cfg(feature = "named-link-sets")]
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            // SAFETY: the owned config is live or already null.
+            unsafe { crate::config::z_config_drop(crate::config::z_config_move(&mut self.0)) }
+        }
+    }
+
+    /// A set of the document names group rows by their ids beside its slots, and the open reads
+    /// each id as the slot of its row's group, in the order the session joins them: the group the
+    /// listen key names, the rows of `zext/groups`, then the door's. Two sets that name one row
+    /// both reach its group, and a set of slots and rows reaches their union. Turned red by an id
+    /// read as another row's place (`session_groups::slot_of_id`), a set that drops its slots for
+    /// its rows (`StatedSet::at_open`), or the key's group left out of the count.
+    #[cfg(feature = "named-link-sets")]
+    #[test]
+    fn a_named_set_reaches_the_groups_of_the_rows_it_names() {
+        use crate::session_groups::zext_config_group;
+        let text = r#"{ mode: "peer",
+            listen: { endpoints: ["udp/239.10.0.1:7450#iface=lo"] },
+            zext: {
+              groups: [
+                { id: "cell", endpoint: "udp/239.10.0.3:7452#iface=lo" },
+                { endpoint: "udp/239.10.0.4:7453#iface=lo" },
+                { id: "site", endpoint: "udp/239.10.0.5:7454#iface=lo" },
+              ],
+              "link-sets": [
+                { name: "near", groups: ["cell", "site"] },
+                { name: "far", groups: ["site"], links: [0, 1] },
+                { links: [2] },
+                { groups: ["edge"] },
+              ] } }"#;
+        let mut config = Owned::new();
+        assert_eq!(config.document(text), Z_OK);
+        // SAFETY: a live config and two live strings; no options.
+        let added = unsafe {
+            zext_config_group(
+                config.loaned(),
+                c"edge".as_ptr(),
+                c"udp/239.10.0.6:7455#iface=lo".as_ptr(),
+                core::ptr::null(),
+            )
+        };
+        assert_eq!(added, Z_OK);
+        let set = |slots: &[u8]| Some(only(slots));
+        // The key's group is slot 32, then cell 33, the unnamed row 34, site 35 and the door's
+        // edge 36.
+        let table = LinkSets::at_open(config.state(), Some(KEYED_GROUP)).expect("each id a row");
+        assert_eq!(table.set(1), set(&[33, 35]), "two rows");
+        assert_eq!(table.set(2), set(&[0, 1, 35]), "slots and a row");
+        assert_eq!(table.set(3), set(&[2]), "slots alone");
+        assert_eq!(
+            table.set(4),
+            set(&[36]),
+            "a row the door added after the document's"
+        );
+        let table = LinkSets::at_open(config.state(), None).expect("each id a row");
+        assert_eq!(
+            table.set(1),
+            set(&[32, 34]),
+            "with no group of the key's, the rows' groups start at the first group slot"
+        );
+    }
+
+    /// The refusals of a named set: two sets of one name, a name or an id outside the rule of a
+    /// link's name, an id twice in a set, a list that is no list and a set that names nothing
+    /// refuse the document, the config keeping what it held. The CONTROL is two sets of two names.
+    /// Turned red by a reader that lets a name twice through (`read_link_sets`) or judges no id.
+    #[cfg(feature = "named-link-sets")]
+    #[test]
+    fn a_named_set_is_refused_a_name_twice_and_an_id_outside_the_rule() {
+        use crate::result::Z_ERR_CONFIG_INVALID_VALUE;
+        let mut config = Owned::new();
+        let two = r#"{ zext: { "link-sets": [ { name: "a", links: [0] }, { name: "b", links: [1] } ] } }"#;
+        assert_eq!(config.document(two), Z_OK, "CONTROL: two names");
+        let held = config.state().policies.document_link_sets().to_vec();
+        assert_eq!(held.len(), 2);
+        for refused in [
+            r#"{ zext: { "link-sets": [ { name: "a", links: [0] }, { name: "a", links: [1] } ] } }"#,
+            r#"{ zext: { "link-sets": [ { name: "1a", links: [0] } ] } }"#,
+            r#"{ zext: { "link-sets": [ { groups: ["a b"] } ] } }"#,
+            r#"{ zext: { "link-sets": [ { groups: ["a", "a"] } ] } }"#,
+            r#"{ zext: { "link-sets": [ { groups: "a" } ] } }"#,
+            r#"{ zext: { "link-sets": [ { name: "a", groups: [] } ] } }"#,
+            r#"{ zext: { "link-sets": [ { name: "a" } ] } }"#,
+        ] {
+            assert_eq!(
+                config.document(refused),
+                Z_ERR_CONFIG_INVALID_VALUE,
+                "{refused}"
+            );
+            assert_eq!(
+                config.state().policies.document_link_sets(),
+                &held[..],
+                "a refused document keeps the sets: {refused}"
+            );
+        }
+    }
+
+    /// An id no row of the session has is left by the reader to the open, which refuses it with
+    /// the sets' refusal once it has composed the rows; the CONTROL is the same config whose set
+    /// names the row it has, which the open reads on. Turned red by an open that reads an unknown
+    /// id as no group (`EntitySets::at_open`), or reads the sets before the rows are composed.
+    #[cfg(all(feature = "named-link-sets", feature = "key-set-closed"))]
+    #[test]
+    fn the_open_refuses_a_named_set_whose_row_the_session_has_not() {
+        use crate::session::OpenRefused;
+        use wz_session_core::key_catalogue::{EntityKind as Kind, EntityRow, KeyId};
+        static ENTITIES: [EntityRow; 1] =
+            [EntityRow::new(Kind::Publisher, KeyId::new(0)).on_link_set(1)];
+        static MEMBERS: [EntityId; 1] = [EntityId::new(0)];
+        let entities =
+            KeyCatalogue::try_new("demo/k", &[6], &[0, 1, 1, 1, 1, 1], &MEMBERS, &ENTITIES)
+                .expect("a key set");
+        for (id, refused) in [("cell", false), ("gone", true)] {
+            let mut config = Owned::new();
+            for (policy, value) in [(c"entity-link-restriction", c"on"), (c"key-set", c"closed")] {
+                // SAFETY: a live config and two live strings.
+                let stated = unsafe {
+                    crate::config_policy::zext_config_set_policy(
+                        config.loaned(),
+                        policy.as_ptr(),
+                        value.as_ptr(),
+                    )
+                };
+                assert_eq!(stated, Z_OK, "{policy:?}");
+            }
+            let text = alloc::format!(
+                r#"{{ mode: "peer",
+                    listen: {{ endpoints: ["{KEYED_GROUP}"] }},
+                    zext: {{
+                      groups: [ {{ id: "cell", endpoint: "udp/239.10.0.3:7452#iface=lo" }} ],
+                      "link-sets": [ {{ groups: ["{id}"] }} ] }} }}"#
+            );
+            assert_eq!(
+                config.document(&text),
+                Z_OK,
+                "{id}: the reader leaves ids to the open"
+            );
+            // SAFETY: the owned config is live and holds a `ConfigState`, borrowed here alone.
+            unsafe { (*(config.0.handle as *mut ConfigState)).key_set = Some(entities) };
+            assert_eq!(
+                LinkSets::at_open(config.state(), Some(KEYED_GROUP)).is_none(),
+                refused,
+                "{id}"
+            );
+            let mut stated = crate::config_limits::Stated::OPENING;
+            let read = crate::session::read_open(config.state(), &mut stated).map(|_| ());
+            if refused {
+                assert_eq!(read, Err(OpenRefused::LinkSets), "{id}");
+            } else {
+                assert_eq!(read, Ok(()), "CONTROL {id}");
+            }
+        }
     }
 
     /// Sessions of the cooperative engine opened from a config that holds a closed key set whose
@@ -940,7 +1180,7 @@ pub(crate) mod tests {
         /// The sets of a config's document are numbered as sets the program lends are, sets the
         /// program lends replace them, and with the policy off the document's sets are refused
         /// by the open as lent ones are. Turned red by an open that keeps only the lent sets
-        /// (`LinkSets::of_config`) or counts only them (`LinkSets::count_stated_by`).
+        /// (`LinkSets::at_open`) or counts only them (`LinkSets::count_stated_by`).
         #[cfg(feature = "config-document")]
         #[test]
         fn a_documents_sets_are_numbered_unless_the_program_lends_sets() {

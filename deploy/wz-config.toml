@@ -3007,6 +3007,21 @@ implies = ["switch-doors"]
 help = "A config's numbered sets of links, which an entity of its closed key set names in its own row, so an entity declared with no set takes the set its row names, lent by the program or stated by the config's document as zext/link-sets (zext_config_set_link_sets, wz-own door)."
 
 [[capability]]
+id = "named-link-sets"
+kconfig = "WZ_CAP_NAMED_LINK_SETS"
+# Off by default: zenoh-pico's config names no group by an id and gives no entity a set. A set of
+# the config document's zext/link-sets that names group rows by their ids beside its slots, and a
+# name of its own that only the document and the program composing it read; the open reads each
+# id as the slot of its row's group, so a session reads its sets by number as entity-link-table's.
+# Off in every core profile: a package that composes its nodes turns it on.
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["entity-link-table", "session-groups", "config-document"]
+help = "A set of links of a config document's zext/link-sets that names group rows by their ids (groups) beside its slots, and bears a name of its own (name); the open turns each id into the slot of its row's group, and a set naming an id no row has refuses the open (wz-own)."
+
+[[capability]]
 id = "entity-link-rules"
 kconfig = "WZ_CAP_ENTITY_LINK_RULES"
 # Off by default: zenoh-pico has no set of links, so no reading of one. The pico ABI's link_rule

@@ -298,9 +298,7 @@ impl PolicyStatements {
     /// The sets the `zext/link-sets` of the document `zext_config_apply_document` was handed
     /// states, in its order, which its door read; none when the config was handed no document.
     #[cfg(all(feature = "config-document", feature = "entity-link-table"))]
-    pub(crate) fn document_link_sets(
-        &self,
-    ) -> &[wz_session_core::link_restriction::LinkRestriction] {
+    pub(crate) fn document_link_sets(&self) -> &[crate::link_table::StatedSet] {
         &self.document.link_sets
     }
 
@@ -478,7 +476,7 @@ struct DocumentRows {
     owned_address: Option<[u8; 4]>,
     /// The sets `zext/link-sets` states, in its order: what `zext_config_set_link_sets` lends.
     #[cfg(feature = "entity-link-table")]
-    link_sets: alloc::vec::Vec<wz_session_core::link_restriction::LinkRestriction>,
+    link_sets: alloc::vec::Vec<crate::link_table::StatedSet>,
     /// What `scouting/gossip` states, which the open resolves for the session's role.
     #[cfg(feature = "gossip")]
     gossip: crate::gossip::DocumentGossip,
@@ -1062,20 +1060,74 @@ impl DocumentRows {
     /// past the last a set names, a slot named twice, a member a set does not have or states
     /// twice, a set without its member, more sets than a number names and a list nested deeper
     /// than the document's depth are refused. A list of no set states none.
+    ///
+    /// In a build with `named-link-sets` a set is `{ links, groups, name }`, each member optional:
+    /// `groups` the ids of the group rows whose groups it names, each once, and `name` the set's
+    /// own, which no other set of the list bears; both under the rule of a link's name. A set that
+    /// names neither a slot nor a group is refused; an id no row has is the open's to refuse,
+    /// which composes the rows.
     #[cfg(feature = "entity-link-table")]
     fn read_link_sets(&mut self, lex: &mut Lexer<'_>) -> Result<(), Refused> {
-        use wz_session_core::link_restriction::LinkRestriction;
-        const ROW: [RowMember; 1] = [RowMember {
+        use crate::link_table::StatedSet;
+        const LINKS: RowMember = RowMember {
             name: "links",
             value: RowValue::Set(wz_session_core::link_restriction::LINK_SLOTS),
-        }];
+        };
+        #[cfg(not(feature = "named-link-sets"))]
+        const ROW: [RowMember; 1] = [LINKS];
+        #[cfg(feature = "named-link-sets")]
+        const ROW: [RowMember; 3] = [
+            LINKS,
+            RowMember {
+                name: "groups",
+                value: RowValue::Names,
+            },
+            RowMember {
+                name: "name",
+                value: RowValue::Text,
+            },
+        ];
         let mut sets = alloc::vec::Vec::new();
+        #[cfg(feature = "named-link-sets")]
+        let mut names: alloc::vec::Vec<wz_session_core::link_restriction::LinkName> =
+            alloc::vec::Vec::new();
         read_rows(lex, Self::EXT_MEMBER_DEPTH, &ROW, &mut |mut row| {
-            let slots = row.whole(0).ok_or(Refused)?;
             if sets.len() == crate::link_table::MOST_SETS {
                 return Err(Refused);
             }
-            sets.push(LinkRestriction::of_mask(slots).map_err(|_| Refused)?);
+            #[cfg(not(feature = "named-link-sets"))]
+            let set = StatedSet {
+                slots: row.whole(0).ok_or(Refused)?,
+            };
+            #[cfg(feature = "named-link-sets")]
+            let set = {
+                use wz_session_core::link_restriction::LinkName;
+                let named = |text: &str| LinkName::new(text).map_err(|_| Refused);
+                if let Some(name) = row.text(2) {
+                    let name = named(&name)?;
+                    if names.contains(&name) {
+                        return Err(Refused);
+                    }
+                    names.push(name);
+                }
+                StatedSet {
+                    slots: row.whole(0).unwrap_or(0),
+                    groups: row
+                        .names(1)
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|id| named(id))
+                        .collect::<Result<_, _>>()?,
+                }
+            };
+            #[cfg(not(feature = "named-link-sets"))]
+            let names_none = set.slots == 0;
+            #[cfg(feature = "named-link-sets")]
+            let names_none = set.slots == 0 && set.groups.is_empty();
+            if names_none {
+                return Err(Refused);
+            }
+            sets.push(set);
             Ok(())
         })?;
         self.link_sets = sets;
@@ -2887,14 +2939,19 @@ mod tests {
     #[cfg(all(feature = "config-document", feature = "entity-link-table"))]
     #[test]
     fn the_document_door_reads_link_sets_as_the_lent_sets_are_judged() {
-        use crate::link_table::{LinkSets, MOST_SETS};
+        use crate::link_table::{LinkSets, StatedSet, MOST_SETS};
         use wz_session_core::link_restriction::LinkRestriction;
         let text = r#"{ mode: "peer", zext: { "link-sets": [
             { links: [1] },
             { links: [0, 2] },
         ] } }"#;
         let only = |slots: &[u8]| LinkRestriction::only(slots.iter().copied()).expect("a set");
-        let stated = [only(&[1]), only(&[0, 2])];
+        let stated_of = |slots: u64| StatedSet {
+            slots,
+            #[cfg(feature = "named-link-sets")]
+            groups: Vec::new(),
+        };
+        let stated = [stated_of(1 << 1), stated_of(1 | 1 << 2)];
         let mut config = Config::new();
         assert!(config.state().policies.document_link_sets().is_empty());
         assert_eq!(config.document(text), Z_OK);
@@ -2904,7 +2961,7 @@ mod tests {
             stating_nothing(),
             "the sets state no policy"
         );
-        let table = LinkSets::of_config(config.state());
+        let table = LinkSets::at_open(config.state(), None).expect("no group row to name");
         assert_eq!(table.set(1), Some(only(&[1])));
         assert_eq!(table.set(2), Some(only(&[0, 2])));
         assert_eq!(table.set(3), None);
@@ -2927,6 +2984,11 @@ mod tests {
             r#"{ zext: { "link-sets": { links: [0] } } }"#,
             r#"{ zext: { "link-sets": [], "link-sets": [] } }"#,
             past_the_most.as_str(),
+            // A set's name and its group rows are members only a build with `named-link-sets` has.
+            #[cfg(not(feature = "named-link-sets"))]
+            r#"{ zext: { "link-sets": [ { name: "a", links: [0] } ] } }"#,
+            #[cfg(not(feature = "named-link-sets"))]
+            r#"{ zext: { "link-sets": [ { links: [0], groups: ["cell"] } ] } }"#,
         ] {
             assert_eq!(
                 config.document(refused),
