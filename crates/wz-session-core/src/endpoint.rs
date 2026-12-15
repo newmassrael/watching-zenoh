@@ -127,8 +127,8 @@ impl Scheme {
             // `vendor/zenoh-pico/src/transport/unicast/read.c` @
             // `return _Z_UNICAST_PEER_READ_STATUS_PENDING_DATA;`), and a peer gone silent is
             // closed by the lease, so ignoring it changes nothing a peer can observe.
-            Scheme::Tcp => Some(&["tout"]),
-            Scheme::Udp => Some(&["iface", "tout", "join"]),
+            Scheme::Tcp => Some(&[crate::locator_grammar::TOUT_KEY]),
+            Scheme::Udp => Some(&["iface", crate::locator_grammar::TOUT_KEY, "join"]),
             Scheme::Reth => Some(&["iface", "ethtype", "mapping", "whitelist"]),
             Scheme::Unnamed
             | Scheme::Other

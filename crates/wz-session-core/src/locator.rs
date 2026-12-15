@@ -2691,6 +2691,17 @@ mod tests {
         assert!(only.socket.is_some(), "one named key is enough to allocate");
     }
 
+    /// zenoh-pico's link timeout on a `tcp/` or `udp/` endpoint is passed over as zenoh's links
+    /// pass over a key they do not read: the locator parses and states no socket option. Turned
+    /// red by a reader that refuses a key it does not read.
+    #[test]
+    fn picos_link_timeout_is_passed_over() {
+        for text in ["tcp/1.2.3.4:7447#tout=1000", "udp/1.2.3.4:7447#tout=5"] {
+            let read = parse_locator(text).expect(text);
+            assert!(read.socket.is_none(), "{text}");
+        }
+    }
+
     /// R2592 — a bare span parses as a locator tail does, and lists its keys in
     /// written order.
     #[test]
