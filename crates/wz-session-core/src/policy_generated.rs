@@ -1409,10 +1409,10 @@ impl Default for LossClose {
     }
 }
 
-/// `declare-qos-ext`: How a session's Declares state their QoS. `stamped` is upstream's:
-/// every Declare the session writes carries the QoS extension of a declaration, control
-/// priority and blocking, and a Declare that arrives without one is read at the default
-/// QoS. `implied`, as zenoh-pico, writes no QoS extension on a Declare, so its bytes are
+/// `declare-qos-ext`: How a session's Declares state their QoS. `stamped` is zenoh's: every
+/// Declare the session writes carries the QoS extension of a declaration, control priority
+/// and blocking, and a Declare that arrives without one is read at the default QoS.
+/// `implied`, as zenoh-pico, writes no QoS extension on a Declare, so its bytes are
 /// zenoh-pico's, and a Declare that arrives without one is read as a declaration's QoS, as
 /// zenoh-pico sends its own. Either way the session sends its own Declares at control
 /// priority and blocking.
@@ -2070,7 +2070,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("interest-future", Original::Zenoh, "on"),
     ("interest-answer", Original::ZenohC, "on"),
     ("interest-answer", Original::Zenoh, "on"),
-    ("lookup-after-loss", Original::ZenohPico, "on"),
+    ("lookup-after-loss", Original::ZenohC, "off"),
+    ("lookup-after-loss", Original::Zenoh, "off"),
     ("reconnect", Original::ZenohC, "immediate-backoff"),
     ("reconnect", Original::Zenoh, "immediate-backoff"),
     ("loss-close", Original::ZenohC, "never"),
@@ -9930,7 +9931,7 @@ impl PolicyValue for Reconnect {
 impl Reconnect {
     /// The domain the build states of `reconnect`, read as though it carried
     /// `carries-reconnect-pace`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, upstream's, alone.
+    /// that domain is the first value, which runs none of that code, alone.
     pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_RECONNECT_ALLOWS_AS_MODE"),
@@ -10004,7 +10005,7 @@ impl PolicyField for Reconnect {
 /// `peer-close-is-final` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PeerCloseIsFinal {
-    /// `off`, upstream's behaviour.
+    /// `off`.
     Off,
     /// `on`.
     On,
@@ -10034,7 +10035,7 @@ impl PeerCloseIsFinal {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_PEER_CLOSE_IS_FINAL");
-        policy_bool(stated)
+        policy_bool(stated, false)
     }
 }
 
@@ -10092,7 +10093,7 @@ impl PolicyValue for PeerCloseIsFinal {
 impl PeerCloseIsFinal {
     /// The domain the build states of `peer-close-is-final`, read as though it carried
     /// `carries-peer-close-final`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, upstream's, alone.
+    /// that domain is the first value, which runs none of that code, alone.
     pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_PEER_CLOSE_IS_FINAL_ALLOWS_OFF"),
@@ -13669,7 +13670,7 @@ impl PolicyField for LeaseExpiry {
 
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
-const CARRIED: [bool; 33] = [
+const CARRIED: [bool; 35] = [
     cfg!(feature = "carries-multicast-declarations"),
     cfg!(feature = "carries-local-subscriber"),
     cfg!(feature = "carries-local-queryable"),
@@ -14471,7 +14472,7 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("interest-future", "off"),
         #[cfg(feature = "carries-interest-answer")]
         Statement::new("interest-answer", "off"),
-        Statement::new("lookup-after-loss", "off"),
+        Statement::new("lookup-after-loss", "on"),
         #[cfg(feature = "carries-reconnect-pace")]
         Statement::new("reconnect", "as-mode"),
         #[cfg(feature = "carries-peer-close-final")]
@@ -14610,7 +14611,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("interest-future", "off"),
         #[cfg(feature = "carries-interest-answer")]
         Statement::new("interest-answer", "off"),
-        Statement::new("lookup-after-loss", "off"),
+        Statement::new("lookup-after-loss", "on"),
         #[cfg(feature = "carries-reconnect-pace")]
         Statement::new("reconnect", "as-mode"),
         #[cfg(feature = "carries-peer-close-final")]
@@ -14806,7 +14807,7 @@ pub const DECLARED_PROFILES: [Profile; 3] =
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 88] = [
+const OWN_ZENOH_PICO: [OwnValue; 90] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -15094,9 +15095,19 @@ const OWN_ZENOH_PICO: [OwnValue; 88] = [
         <LookupAfterLoss as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
-        "no-redial",
+        "reconnect",
+        "as-mode",
+        <Reconnect as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "peer-close-is-final",
         "off",
-        <NoRedial as PolicyValue>::DEFAULT as usize,
+        <PeerCloseIsFinal as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "loss-close",
+        "client-sessions",
+        <LossClose as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "listen-in-background",
@@ -15308,7 +15319,9 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
         Statement::new("interest-future", "off"),
         Statement::new("interest-answer", "off"),
         Statement::new("lookup-after-loss", "on"),
-        Statement::new("no-redial", "off"),
+        Statement::new("reconnect", "as-mode"),
+        Statement::new("peer-close-is-final", "off"),
+        Statement::new("loss-close", "client-sessions"),
         Statement::new("listen-in-background", "off"),
         Statement::new("accept-pending-close", "off"),
         Statement::new("concurrent-reads", "off"),
@@ -15341,7 +15354,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 88] = [
+const OWN_ZENOH_C: [OwnValue; 90] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -15629,9 +15642,19 @@ const OWN_ZENOH_C: [OwnValue; 88] = [
         <LookupAfterLoss as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
-        "no-redial",
+        "reconnect",
+        "immediate-backoff",
+        <Reconnect as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "peer-close-is-final",
         "off",
-        <NoRedial as PolicyValue>::DEFAULT as usize,
+        <PeerCloseIsFinal as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "loss-close",
+        "never",
+        <LossClose as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "listen-in-background",
@@ -15843,7 +15866,9 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
         Statement::new("interest-future", "on"),
         Statement::new("interest-answer", "on"),
         Statement::new("lookup-after-loss", "off"),
-        Statement::new("no-redial", "off"),
+        Statement::new("reconnect", "immediate-backoff"),
+        Statement::new("peer-close-is-final", "off"),
+        Statement::new("loss-close", "never"),
         Statement::new("listen-in-background", "on"),
         Statement::new("accept-pending-close", "on"),
         Statement::new("concurrent-reads", "on"),
@@ -15876,7 +15901,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 88] = [
+const OWN_ZENOH: [OwnValue; 90] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -16164,9 +16189,19 @@ const OWN_ZENOH: [OwnValue; 88] = [
         <LookupAfterLoss as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
-        "no-redial",
+        "reconnect",
+        "immediate-backoff",
+        <Reconnect as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "peer-close-is-final",
         "off",
-        <NoRedial as PolicyValue>::DEFAULT as usize,
+        <PeerCloseIsFinal as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "loss-close",
+        "never",
+        <LossClose as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "listen-in-background",
@@ -16378,7 +16413,9 @@ const PROFILE_OF_ZENOH: Profile = Profile {
         Statement::new("interest-future", "on"),
         Statement::new("interest-answer", "on"),
         Statement::new("lookup-after-loss", "off"),
-        Statement::new("no-redial", "off"),
+        Statement::new("reconnect", "immediate-backoff"),
+        Statement::new("peer-close-is-final", "off"),
+        Statement::new("loss-close", "never"),
         Statement::new("listen-in-background", "on"),
         Statement::new("accept-pending-close", "on"),
         Statement::new("concurrent-reads", "on"),
