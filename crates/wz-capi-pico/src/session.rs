@@ -909,6 +909,9 @@ pub(crate) struct PicoSessionHandle {
     /// have (`zext_session_start`): written by the open before the session is handed out.
     #[cfg(all(feature = "open-declared", feature = "multi-thread"))]
     start_task_at_start: core::sync::atomic::AtomicBool,
+    /// The code the open's walk keeps of a connect locator its reading refused, which a refusal of
+    /// the session's links is answered over where a retry could change it ([`walk_answer`]).
+    passed_over: Option<ZResult>,
 }
 
 impl PicoSessionHandle {
@@ -927,6 +930,7 @@ impl PicoSessionHandle {
         drive: HeldDrive,
         ext: crate::session_ext::ExtParts<'_>,
         #[cfg(feature = "multi-thread")] drive_thread: Option<crate::drive_mode::DriveThread>,
+        passed_over: Option<ZResult>,
     ) -> Result<(), (crate::session_ext::ExtRefused, HeldDrive)> {
         // Every field named, so a field added to the handle and not written here does not compile.
         let _every_field = |handle: &Self| {
@@ -937,6 +941,7 @@ impl PicoSessionHandle {
                     drive_thread: _,
                 #[cfg(all(feature = "open-declared", feature = "multi-thread"))]
                     start_task_at_start: _,
+                passed_over: _,
             } = handle;
         };
         let at = at.as_ptr();
@@ -957,6 +962,7 @@ impl PicoSessionHandle {
             #[cfg(all(feature = "open-declared", feature = "multi-thread"))]
             core::ptr::addr_of_mut!((*at).start_task_at_start)
                 .write(core::sync::atomic::AtomicBool::new(false));
+            core::ptr::addr_of_mut!((*at).passed_over).write(passed_over);
         }
         Ok(())
     }
@@ -2362,25 +2368,7 @@ fn judged_endpoints(
     if group.is_some() {
         return Ok(());
     }
-    let (mut first, mut last, mut dials) = (None, None, false);
-    // Beside a listener a connect locator is a peer pico's socket path adds, which judges it
-    // apart from its open's link path (`crate::endpoint::checked_peer_endpoint`).
-    for endpoint in open.connect.iter() {
-        let checked = if listening {
-            crate::endpoint::checked_peer_endpoint(endpoint)
-        } else {
-            crate::endpoint::checked_endpoint(endpoint)
-        };
-        match checked {
-            Ok(()) => dials = true,
-            Err(code) => {
-                if first.is_none() {
-                    first = Some(code);
-                }
-                last = Some(code);
-            }
-        }
-    }
+    let ConnectRefusals { first, last, dials } = connect_refusals(open.connect, listening);
     if let (Some(first), Some(last)) = (first, last) {
         if persistence.connect_exit_on_failure && open.dial_whatami == WhatAmI::Peer {
             return Err(if listening { last } else { first });
@@ -2393,6 +2381,77 @@ fn judged_endpoints(
         return Err(crate::result::Z_ERR_TRANSPORT_OPEN_FAILED);
     }
     Ok(())
+}
+
+/// What pico's open keeps of the connect locators of `connect` its reading refuses, in the order
+/// it walks them.
+#[derive(Clone, Copy)]
+struct ConnectRefusals {
+    /// The code of the first refused.
+    first: Option<ZResult>,
+    /// The code of the last refused.
+    last: Option<ZResult>,
+    /// Whether any is left to dial.
+    dials: bool,
+}
+
+/// The connect locators of `connect` pico's open refuses as it reads them ([`ConnectRefusals`]).
+/// Beside a listener (`listening`) a connect locator is a peer pico's socket path adds, which
+/// judges it apart from its open's link path (`crate::endpoint::checked_peer_endpoint`).
+fn connect_refusals(connect: crate::config::KeyValues<'_>, listening: bool) -> ConnectRefusals {
+    let mut refusals = ConnectRefusals {
+        first: None,
+        last: None,
+        dials: false,
+    };
+    for endpoint in connect.iter() {
+        let checked = if listening {
+            crate::endpoint::checked_peer_endpoint(endpoint)
+        } else {
+            crate::endpoint::checked_endpoint(endpoint)
+        };
+        match checked {
+            Ok(()) => refusals.dials = true,
+            Err(code) => {
+                refusals.first = refusals.first.or(Some(code));
+                refusals.last = Some(code);
+            }
+        }
+    }
+    refusals
+}
+
+/// The code pico's walk of the connect locators keeps of those its reading refused, for an open
+/// whose transport is dialled: none where the session opens on a group or a listener (`listen`,
+/// the one it listens on, [`listened_endpoint`]), whose open is answered by that transport.
+fn passed_over_code(
+    connect: crate::config::KeyValues<'_>,
+    listen: Option<&str>,
+    group: Option<&str>,
+) -> Option<ZResult> {
+    if group.is_some() || listen.is_some() {
+        return None;
+    }
+    connect_refusals(connect, false).last
+}
+
+/// The code an open answers when the dials of its connect locators failed with `code`: pico's
+/// walk marks a locator it refused for a reason no retry changes failed, and keeps a dial that
+/// failed for one a retry could change pending, so where every dial failed so the walk answers
+/// the last refused (`passed_over`, [`passed_over_code`]) over them
+/// (`vendor/zenoh-pico/src/net/session.c` @ `return last_non_retryable_ret;`; the codes a retry
+/// could change, `vendor/zenoh-pico/src/transport/manager.c` @
+/// `bool _z_transport_open_error_is_retryable(z_result_t ret) {`). A dial that failed for a
+/// reason no retry changes is answered with its own code, as the walk's last, where pico's would
+/// be the last in its order of the two.
+pub(crate) fn walk_answer(passed_over: Option<ZResult>, code: ZResult) -> ZResult {
+    match code {
+        crate::result::Z_ERR_TRANSPORT_OPEN_FAILED
+        | crate::result::Z_ERR_TRANSPORT_TX_FAILED
+        | crate::result::Z_ERR_TRANSPORT_RX_FAILED
+        | crate::result::Z_ERR_TRANSPORT_RX_DURATION_EXPIRED => passed_over.unwrap_or(code),
+        _ => code,
+    }
 }
 
 /// Read [`OpenConfig`] off `cfg`, refusing a mode pico refuses.
@@ -2735,6 +2794,54 @@ mod open_persistence_tests {
             Err(crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)
         );
         assert_eq!(judged(&beside, PASSING), Ok(()));
+    }
+
+    /// A dialled open whose dials all failed for a reason a retry could change answers the code of
+    /// the last connect locator its reading refused, in the order it walks them, as pico's walk
+    /// answers its last refusal no retry changes; beside a listener or a group the transport's
+    /// code stands. Turned red by a refusal answered with the dial's code, by the first refused
+    /// answered for the last, or by a code no retry changes answered over.
+    #[test]
+    #[cfg(feature = "link-tcp")]
+    fn a_failed_dial_is_answered_with_the_last_locator_the_reading_refused() {
+        use super::{passed_over_code, walk_answer};
+        let cfg = config(&[
+            (Z_CONFIG_CONNECT_KEY, UNREAD),
+            (Z_CONFIG_CONNECT_KEY, GOOD),
+            (Z_CONFIG_CONNECT_KEY, UNKNOWN),
+        ]);
+        let connect = cfg.values(Z_CONFIG_CONNECT_KEY);
+        assert_ne!(
+            code(UNREAD),
+            code(UNKNOWN),
+            "CONTROL: two codes to tell apart"
+        );
+        assert_eq!(passed_over_code(connect, None, None), Some(code(UNREAD)));
+        assert_eq!(passed_over_code(connect, Some(ALSO_GOOD), None), None);
+        assert_eq!(passed_over_code(connect, None, Some(GROUP)), None);
+        let dials = config(&[(Z_CONFIG_CONNECT_KEY, GOOD)]);
+        assert_eq!(
+            passed_over_code(dials.values(Z_CONFIG_CONNECT_KEY), None, None),
+            None
+        );
+        let refused = Some(code(UNKNOWN));
+        for retryable in [
+            Z_ERR_TRANSPORT_OPEN_FAILED,
+            crate::result::Z_ERR_TRANSPORT_TX_FAILED,
+            crate::result::Z_ERR_TRANSPORT_RX_FAILED,
+            crate::result::Z_ERR_TRANSPORT_RX_DURATION_EXPIRED,
+        ] {
+            assert_eq!(
+                walk_answer(refused, retryable),
+                code(UNKNOWN),
+                "{retryable}"
+            );
+            assert_eq!(walk_answer(None, retryable), retryable, "{retryable}");
+        }
+        assert_eq!(
+            walk_answer(refused, crate::result::Z_ERR_MESSAGE_UNEXPECTED),
+            crate::result::Z_ERR_MESSAGE_UNEXPECTED
+        );
     }
 
     /// A connect locator the reading refuses is passed over while another is left to dial, by a
@@ -5483,6 +5590,7 @@ unsafe fn place_session(
     // A unicast locator pico's reading refuses is passed over, as pico's open goes on past a
     // locator it cannot open; `read_open` refused the config where the open fails on it.
     let listen = listened_endpoint(listen);
+    let passed_over = passed_over_code(stated, listen, group);
     // A build without `peer` is a client build: `z_open` refused a listener and the peer role
     // before this.
     #[cfg(not(feature = "peer"))]
@@ -5924,6 +6032,7 @@ unsafe fn place_session(
                     },
                     #[cfg(feature = "multi-thread")]
                     drive_thread,
+                    passed_over,
                 )
             },
             |handle, tail| SessionTail::write_at(tail, engine_held(handle).clone()),
@@ -6040,7 +6149,7 @@ unsafe fn open_session_links(zs: *mut z_owned_session_t, opening: &Opening) -> Z
     // Read where the answer holds it: a refusal is never moved out of it to be read.
     match &handle.drive.open_links(opening.until) {
         Ok(()) => Z_OK,
-        Err(refused) => opening.purpose.refused(refused),
+        Err(refused) => walk_answer(handle.passed_over, opening.purpose.refused(refused)),
     }
 }
 
@@ -7005,7 +7114,7 @@ pub unsafe extern "C" fn zp_start_read_task(
         }
         Some(handle) => match &handle.drive.open_held_links() {
             Ok(()) => read_task_start_code(handle.drive.start_read_task()),
-            Err(refused) => coop_open_refusal(refused),
+            Err(refused) => walk_answer(handle.passed_over, coop_open_refusal(refused)),
         },
         None => Z_ERR_NULL,
     })
@@ -7031,7 +7140,9 @@ pub(crate) unsafe fn start_prepared(zs: *const z_loaned_session_t) -> ZResult {
         Ok(()) => {}
         Err(wz_capi_coop::StartRefused::NotPrepared) => return crate::result::Z_EINVAL,
         Err(wz_capi_coop::StartRefused::Closed) => return Z_ERR_SESSION_CLOSED,
-        Err(wz_capi_coop::StartRefused::Links(ref refused)) => return coop_open_refusal(refused),
+        Err(wz_capi_coop::StartRefused::Links(ref refused)) => {
+            return walk_answer(handle.passed_over, coop_open_refusal(refused))
+        }
     }
     #[cfg(feature = "multi-thread")]
     if handle
