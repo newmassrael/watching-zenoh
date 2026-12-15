@@ -459,9 +459,9 @@ const _: LimitDomain = MaxDeclWatches::DOMAIN;
 /// A table the bound limits keeps it so, and asks it [`Limited::admits`].
 pub type MaxDeclWatchesHeld = Limited<MaxDeclWatches, { MaxDeclWatches::HELD }>;
 
-/// `PLAN_SLOTS`: The operations of a session of the C ABI's cooperative engine that write
-/// to its faces at once: each decides what it sends under the session's lock into one of
-/// these slots, reserved when the session opens, and writes it to each face after the lock.
+/// `PLAN_SLOTS`: The operations of a session of the C ABI that write to its faces at once:
+/// each decides what it sends under the session's lock into one of these slots, reserved
+/// when the session opens, and writes it to each face after the lock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlanSlots;
 
@@ -739,9 +739,9 @@ const _: LimitDomain = MaxMulticastReplies::DOMAIN;
 /// A table the bound limits keeps it so, and asks it [`Limited::admits`].
 pub type MaxMulticastRepliesHeld = Limited<MaxMulticastReplies, { MaxMulticastReplies::HELD }>;
 
-/// `GROUP_READS_PER_MOVE`: How many datagrams of a multicast group in a row a read of the C
-/// ABI's cooperative engine takes, a step each, before it moves the session's links, timers
-/// and sweeps again.
+/// `GROUP_READS_PER_MOVE`: How many datagrams of a multicast group in a row a read of a
+/// session of the C ABI takes, a step each, before it moves the session's links, timers and
+/// sweeps again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GroupReadsPerMove;
 
@@ -1041,7 +1041,7 @@ const _: LimitDomain = RouterMaxInterests::DOMAIN;
 pub type RouterMaxInterestsHeld = Limited<RouterMaxInterests, { RouterMaxInterests::HELD }>;
 
 /// `RX_POOL_BUFFERS`: How many receive buffers, each of the batch a session advertises, the
-/// links of a session share when its engine lends their buffers from the session's memory
+/// links of a session share when the library lends their buffers from the session's memory
 /// at open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RxPoolBuffers;
@@ -1063,7 +1063,7 @@ const _: LimitDomain = RxPoolBuffers::DOMAIN;
 pub type RxPoolBuffersHeld = Limited<RxPoolBuffers, { RxPoolBuffers::HELD }>;
 
 /// `REASSEMBLY_CHAINS`: How many buffers, each as long as PICO_FRAG_MAX_BYTES, the links of
-/// a session share to rejoin fragmented messages in when its engine lends them from the
+/// a session share to rejoin fragmented messages in when the library lends them from the
 /// session's memory at open: one pool for the session, whatever its faces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReassemblyChains;
@@ -1914,8 +1914,8 @@ const _: LimitDomain = PicoLeaseMs::DOMAIN;
 /// How `PICO_LEASE_MS` is held: in no byte when its domain is one value.
 pub type PicoLeaseMsHeld = Limited<PicoLeaseMs, { PicoLeaseMs::HELD }>;
 
-/// `PICO_SOCKET_TIMEOUT_MS`: How long, in milliseconds, one read step of the cooperative
-/// zenoh-pico session waits on its link before it returns with nothing, as zenoh-pico's
+/// `PICO_SOCKET_TIMEOUT_MS`: How long, in milliseconds, one read step of a zenoh-pico
+/// session waits on its link before it returns with nothing, as zenoh-pico's
 /// Z_CONFIG_SOCKET_TIMEOUT.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PicoSocketTimeoutMs;
@@ -1937,8 +1937,8 @@ const _: LimitDomain = PicoSocketTimeoutMs::DOMAIN;
 pub type PicoSocketTimeoutMsHeld = Limited<PicoSocketTimeoutMs, { PicoSocketTimeoutMs::HELD }>;
 
 /// `PICO_CONNECT_TIMEOUT_MS`: How long, in milliseconds, each open of an endpoint by a
-/// zenoh-pico session waits for the dial and the handshake before it fails, on either
-/// engine, as zenoh-pico's Z_TRANSPORT_CONNECT_TIMEOUT.
+/// zenoh-pico session waits for the dial and the handshake before it fails, as zenoh-pico's
+/// Z_TRANSPORT_CONNECT_TIMEOUT.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PicoConnectTimeoutMs;
 

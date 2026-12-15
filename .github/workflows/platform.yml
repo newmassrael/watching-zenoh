@@ -1241,7 +1241,7 @@ jobs:
         env:
           WZ_PICO_ENGINE: coop
           WZ_PICO_PROGRAM_ROLES: listen dial
-        run: bash scripts/pico-c-program.sh crates/wz-capi-pico/tests/c/pico_coop_single_thread.c "a single-threaded pico C program on the cooperative engine" peer,query,queryable
+        run: bash scripts/pico-c-program.sh crates/wz-capi-pico/tests/c/pico_single_thread.c "a single-threaded pico C program on the cooperative engine" peer,query,queryable
 
       # The same program against the library without `std` (`WZ_PICO_FORM=nostd`: `os-host` on
       # Linux and on Windows, the `capi-nostd` profile for the host's own target), in a
@@ -1257,7 +1257,7 @@ jobs:
           WZ_PICO_ENGINE: coop
           WZ_PICO_FORM: nostd
           WZ_PICO_PROGRAM_ROLES: listen dial
-        run: bash scripts/pico-c-program.sh crates/wz-capi-pico/tests/c/pico_coop_single_thread.c "a single-threaded pico C program on the library without std" peer,query,queryable
+        run: bash scripts/pico-c-program.sh crates/wz-capi-pico/tests/c/pico_single_thread.c "a single-threaded pico C program on the library without std" peer,query,queryable
 
       # The pico ABI crate's tests, its door tests among them, in the build the Windows release DLL
       # is made from: the profile `host-peer-ext-admin` resolved by the pinned Kconfig interpreter as

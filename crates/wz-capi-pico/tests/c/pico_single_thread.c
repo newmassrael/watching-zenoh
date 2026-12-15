@@ -2,22 +2,21 @@
  * SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
  * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
  *
- * A single-threaded zenoh-pico C program on the cooperative engine: the program owns the only
+ * A single-threaded zenoh-pico C program: the program owns the only
  * thread there is and steps its session from its own loop (`zp_read`, `zp_send_keep_alive`,
  * `zp_spin_once`), so every callback runs on that thread, inside one of those calls. It is
  * compiled against zenoh-pico's own headers for the library's single-threaded arm
- * (`Z_FEATURE_MULTI_THREAD 0`) and linked against the library built on the cooperative engine
- * in place of libzenohpico.
+ * (`Z_FEATURE_MULTI_THREAD 0`) and linked against the library in place of libzenohpico.
  *
  * One session per process: a session that dials waits in `z_open` for the far end's answer,
  * which a second session of the same single thread could never give, so the program is run
  * twice, as two processes on one port:
  *
- *   pico_coop_single_thread listen <port>   a listening session on tcp/127.0.0.1:<port> with a
- *                                           subscriber that counts the puts it is handed and a
- *                                           queryable that answers how many it has counted
- *   pico_coop_single_thread dial <port>     a client of that session that puts, steps, and gets
- *                                           until the answer says a put arrived, then closes
+ *   pico_single_thread listen <port>   a listening session on tcp/127.0.0.1:<port> with a
+ *                                      subscriber that counts the puts it is handed and a
+ *                                      queryable that answers how many it has counted
+ *   pico_single_thread dial <port>     a client of that session that puts, steps, and gets
+ *                                      until the answer says a put arrived, then closes
  *
  * Exit status 0 means every check of the role held; the last line printed is the count either
  * way. Each role gives up after a bound of its own, so a run never hangs its caller.
@@ -32,9 +31,9 @@
 #if Z_FEATURE_MULTI_THREAD == 0 && Z_FEATURE_PUBLICATION == 1 && Z_FEATURE_SUBSCRIPTION == 1 && \
     Z_FEATURE_QUERY == 1 && Z_FEATURE_QUERYABLE == 1
 
-#define PUT_KEY "example/coop/single/put"
-#define GET_KEY "example/coop/single/get"
-#define PUT_PAYLOAD "coop-single-thread-put"
+#define PUT_KEY "example/single/put"
+#define GET_KEY "example/single/get"
+#define PUT_PAYLOAD "single-thread-put"
 /* How long a role may run before it gives up, and how long the listener goes on stepping after
  * its answer so that the reply and the end of the query leave before it closes. */
 #define ROLE_BOUND_MS 30000ul
@@ -49,7 +48,7 @@ static int failures = 0;
         checks++;                                                              \
         if (!(cond)) {                                                         \
             failures++;                                                        \
-            printf("pico-coop-single-thread %s: FAIL at line %d: ", role, __LINE__); \
+            printf("pico-single-thread %s: FAIL at line %d: ", role, __LINE__); \
             printf(__VA_ARGS__);                                               \
             printf("\n");                                                      \
         }                                                                      \
@@ -142,7 +141,7 @@ static void run_listener(const char *locator) {
     z_subscriber_drop(z_subscriber_move(&sub));
     CHECK(z_close(z_session_loan_mut(&s), NULL) == Z_OK, "z_close");
     z_session_drop(z_session_move(&s));
-    printf("pico-coop-single-thread %s: %d put(s) received, %d quer(ies) answered\n", role, l.received,
+    printf("pico-single-thread %s: %d put(s) received, %d quer(ies) answered\n", role, l.received,
            l.answered);
 }
 
@@ -245,7 +244,7 @@ static void run_dialer(const char *locator) {
 
     CHECK(z_close(z_session_loan_mut(&s), NULL) == Z_OK, "z_close");
     z_session_drop(z_session_move(&s));
-    printf("pico-coop-single-thread %s: %d put(s), %d get(s), %d repl(ies), best seen %d\n", role, put_count, gets,
+    printf("pico-single-thread %s: %d put(s), %d get(s), %d repl(ies), best seen %d\n", role, put_count, gets,
            d.replies, d.best_seen);
 }
 
@@ -260,7 +259,7 @@ int main(int argc, char **argv) {
     role = argv[1];
     int port = atoi(argv[2]);
     if (port <= 0 || port > 65535) {
-        printf("pico-coop-single-thread: the port '%s' is not one\n", argv[2]);
+        printf("pico-single-thread: the port '%s' is not one\n", argv[2]);
         return 2;
     }
     char locator[64];
@@ -270,14 +269,14 @@ int main(int argc, char **argv) {
     } else {
         run_dialer(locator);
     }
-    printf("pico-coop-single-thread %s: %d check(s), %d failure(s)\n", role, checks, failures);
+    printf("pico-single-thread %s: %d check(s), %d failure(s)\n", role, checks, failures);
     return failures == 0 ? 0 : 1;
 }
 
 #else
 int main(void) {
     printf(
-        "pico-coop-single-thread: the library's header arm is not the single-threaded one with "
+        "pico-single-thread: the library's header arm is not the single-threaded one with "
         "publication, subscription, query and queryable\n");
     return 2;
 }
