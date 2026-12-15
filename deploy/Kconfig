@@ -10,3 +10,12 @@ rsource "Kconfig.axes"
 rsource "Kconfig.capabilities"
 rsource "Kconfig.limits"
 rsource "Kconfig.policies"
+
+config WZ_SESSION_PROFILES_FILE
+	string "The file of the session profiles the build declares"
+	default ""
+	help
+	  The [[profile]] rows a session opened under one of their names takes its policies and
+	  limits from (zext_config_set_profile, a document's zext/profile): a path from the
+	  repository's root, or an absolute one. Empty, the build declares none. A row that states
+	  a value the build's domain leaves out fails the build by name.
