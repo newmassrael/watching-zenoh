@@ -305,4 +305,95 @@ mod tests {
         assert_eq!(releases(|| assert!(counted_instead())), 1);
         assert!(!counted_instead());
     }
+
+    /// A drop a test closure is made with: never run, as no closure made here is dropped.
+    unsafe extern "C" fn no_drop(_context: *mut std::ffi::c_void) {}
+
+    /// What the check door says of a closure its constructor made with a drop and a context and
+    /// no call.
+    fn checked_with_no_call<T, C: Default>(
+        ctor: unsafe extern "C" fn(
+            *mut T,
+            C,
+            crate::abi::z_closure_drop_callback_t,
+            *mut std::ffi::c_void,
+        ),
+        check: unsafe extern "C" fn(*const T) -> bool,
+    ) -> bool {
+        let mut closure = std::mem::MaybeUninit::<T>::uninit();
+        let mut context = 0u8;
+        // SAFETY: a writable block of the closure, which the constructor fills whole; it is never
+        // dropped, so its drop never runs.
+        unsafe {
+            ctor(
+                closure.as_mut_ptr(),
+                C::default(),
+                Some(no_drop),
+                (&raw mut context).cast(),
+            );
+            check(closure.as_ptr())
+        }
+    }
+
+    /// A closure made with a drop and a context and no call holds something: zenoh-c's check
+    /// reads a closure as empty only when its call, its drop and its context are all unset, so a
+    /// program that made one with no call drops it to run its drop. Turned red by a check that
+    /// reads the call alone (`crate::abi::closure_is_set` reading `call` only).
+    #[test]
+    fn a_closure_made_with_no_call_is_checked_as_set() {
+        let mut found = Vec::new();
+        let mut checked = |door: &'static str, set: bool| {
+            if !set {
+                found.push(door);
+            }
+        };
+        checked(
+            "z_internal_closure_sample_check",
+            checked_with_no_call(
+                crate::sub::z_closure_sample,
+                crate::handlers::z_internal_closure_sample_check,
+            ),
+        );
+        checked(
+            "zc_internal_closure_log_check",
+            checked_with_no_call(
+                crate::log::zc_closure_log,
+                crate::log::zc_internal_closure_log_check,
+            ),
+        );
+        checked(
+            "z_internal_closure_zid_check",
+            checked_with_no_call(
+                crate::zid::z_closure_zid,
+                crate::zid::z_internal_closure_zid_check,
+            ),
+        );
+        checked(
+            "z_internal_closure_matching_status_check",
+            checked_with_no_call(
+                crate::matching::z_closure_matching_status,
+                crate::matching::z_internal_closure_matching_status_check,
+            ),
+        );
+        #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+        checked(
+            "z_internal_closure_link_check",
+            checked_with_no_call(
+                crate::events::z_closure_link,
+                crate::events::z_internal_closure_link_check,
+            ),
+        );
+        #[cfg(all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api")))]
+        checked(
+            "ze_internal_closure_miss_check",
+            checked_with_no_call(
+                crate::advanced::ze_closure_miss,
+                crate::advanced::ze_internal_closure_miss_check,
+            ),
+        );
+        assert!(
+            found.is_empty(),
+            "these checks read a closure with no call as empty: {found:?}"
+        );
+    }
 }
