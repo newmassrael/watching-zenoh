@@ -3191,7 +3191,11 @@ mod read_open_tests {
         use wz_session_core::policy_binding::PolicyValue;
 
         const GROUP: &str = "udp/224.0.0.224:7447#iface=lo";
-        if Joins::STATED || !Joins::DOMAIN.contains(Joins::On) {
+        // A build whose environment states the policy on opens at it, as the door's test of the
+        // same policy reads it (`device_requires`).
+        if wz_session_core::policy::SessionPolicy::defaults().connect_multicast_joins()
+            || !Joins::DOMAIN.contains(Joins::On)
+        {
             return;
         }
         let mut cfg = ConfigState::default();
