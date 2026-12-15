@@ -69,6 +69,9 @@ mod windows_entropy;
 mod wire;
 
 pub mod channel;
+// DTLS as the cooperative runtime's datagram socket, over another one.
+#[cfg(feature = "dtls")]
+pub mod datagram;
 // ES256 for a sealed lifecycle command, over the library's PSA Crypto (decision D17).
 #[cfg(feature = "es256")]
 pub mod es256;
