@@ -2868,9 +2868,8 @@ pub struct GroupFragment<'a> {
 /// session to tell: the datagram stays unanswered). A build with `transport-stats` counts each
 /// record lent against the member that sent it, by the class read off the record.
 ///
-/// With `lets_go` (a `reliable-gap-reconnect` that reacts to a gap) a fragment whose reliable
-/// channel jumped is not staged, and the sink is answered with its lock held still: the caller
-/// lets the member go. Every other fragment answers `None`.
+/// A fragment whose reliable channel jumped forward is staged as the next one is, its member
+/// kept: `reliable-gap-reconnect` reopens a unicast link, and a group has none to reopen.
 #[cfg(all(
     feature = "reassembly",
     feature = "storage-profile",
@@ -2879,7 +2878,6 @@ pub struct GroupFragment<'a> {
     feature = "codec-close"
 ))]
 pub(crate) fn ingest_multicast_fragment_in_place<
-    's,
     const MAX_PEERS: usize,
     M: MemberChains<W::Chains>,
     F,
@@ -2890,14 +2888,12 @@ pub(crate) fn ingest_multicast_fragment_in_place<
     reasm: &mut M,
     fragment: GroupFragment<'_>,
     now_ms: u64,
-    lets_go: bool,
-    on_event: crate::group_hold::Held<'s, F>,
+    on_event: crate::group_hold::Held<'_, F>,
     #[cfg(all(feature = "transport-stats", feature = "alloc"))] counted: &mut dyn FnMut(
         &[u8],
         &crate::network_message::RecordClass<'_>,
     ),
-) -> Option<crate::group_hold::Held<'s, F>>
-where
+) where
     F: crate::driver_loop::EventSink + ?Sized,
 {
     let GroupFragment {
@@ -2917,9 +2913,6 @@ where
     let judged = dispatcher
         .get(on_event.hold())
         .admit_member_head(src, head, now_ms);
-    if lets_go && judged.reliable_gap(reliable).is_some() {
-        return Some(on_event);
-    }
     let (peer_idx, sn_mask, follows) = match judged {
         HeadIngest::Judged {
             peer_idx,
@@ -2932,24 +2925,28 @@ where
             {
                 reasm.clear_channel(peer_idx, chains, priority, reliable);
             }
-            return None;
+            return;
         }
         HeadIngest::Judged {
             peer_idx,
             sn_mask,
             verdict,
         } => (peer_idx, sn_mask, verdict == crate::sn::RxAdmit::Accept),
-        HeadIngest::UnknownPeer | HeadIngest::SessionNotRunning => return None,
+        HeadIngest::UnknownPeer | HeadIngest::SessionNotRunning => return,
     };
     let honours_markers = dispatcher
         .get(on_event.hold())
         .peer_honours_fragment_markers(peer_idx);
     // Staged before what the walk of a completed chain keeps of the member's row is read: the
     // row's own buffers are written through the table held alone.
+    let Some(chains) = dispatcher
+        .exclusive(on_event.hold())
+        .member_chains_mut(peer_idx)
+    else {
+        return;
+    };
     let staged = reasm.stage(
-        dispatcher
-            .exclusive(on_event.hold())
-            .member_chains_mut(peer_idx)?,
+        chains,
         MemberFragment {
             member: peer_idx,
             honours_markers,
@@ -3036,7 +3033,6 @@ where
     #[cfg(feature = "multicast-ingress-gate")]
     let on_event = &mut gated;
     reasm.hand(staged, now_ms, face, on_event);
-    None
 }
 
 /// Abort both of a peer slot's reassembly chains (reliable + best-effort)
@@ -6145,19 +6141,14 @@ mod tests {
         ) where
             F: EventSink + ?Sized,
         {
-            let lets_member_go = ingest_multicast_fragment_in_place(
+            ingest_multicast_fragment_in_place(
                 &mut TableRef::of(dispatcher),
                 reasm,
                 fragment,
                 now_ms,
-                false,
                 crate::group_hold::Held::of(on_event),
                 #[cfg(all(feature = "transport-stats", feature = "alloc"))]
                 &mut |_: &[u8], _: &crate::network_message::RecordClass<'_>| {},
-            );
-            assert!(
-                lets_member_go.is_none(),
-                "an ingest that reacts to no gap lets no member go"
             );
         }
 
