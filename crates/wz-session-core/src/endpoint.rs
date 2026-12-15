@@ -934,8 +934,9 @@ mod tests {
             out.finish(),
             Ok("tls/127.0.0.1:7447#root_ca_certificate_base64=AA;enable_mtls=1;verify_name_on_connect=0")
         );
-        // In the room of the other links, the keys past it are ones the link does not know.
-        let narrow = view.link_config(&PICO_TLS_KEYS);
+        // In a room of one, a key past it is one the link does not know.
+        let narrow = view.link_config_in::<1>(&PICO_TLS_KEYS);
+        assert!(!narrow.is_malformed());
         assert_eq!(narrow.value("enable_mtls"), None);
     }
 
