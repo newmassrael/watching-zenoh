@@ -2976,6 +2976,62 @@ fn a_write_that_states_its_reach_is_judged_by_that_reach_alone() {
     }
 }
 
+/// Every matching listener is declared by the one declaration, by where it listens: one on a
+/// filter asks nothing of its own, one on a key that counts the peers opens an Interest of its
+/// own, and one on a key that counts the session's own entities alone asks nothing; a build that
+/// keeps no filter of a listener on a key refuses one there as a full table, its callback handed
+/// back. Turned red by a key's listener taken as a filter's or the other way
+/// (`SessionTables::declare_matching`).
+#[test]
+fn a_matching_listener_is_declared_by_where_it_listens() {
+    let mut tables = of_build::<Calls>();
+    let filter = tables
+        .declare_write_filter(Plane::Subscribers, "k", false)
+        .unwrap()
+        .handle;
+    let on_filter = tables
+        .declare_matching(MatchingOn::Filter(filter), 1)
+        .expect("room for a listener");
+    assert_eq!(
+        on_filter.interest, None,
+        "a filter's listener asks nothing of its own"
+    );
+    let on_key = |peers| MatchingOn::Key {
+        plane: Plane::Subscribers,
+        key: "m",
+        count_local: false,
+        peers,
+    };
+    #[cfg(feature = "key-matching-listener")]
+    {
+        let asking = tables
+            .declare_matching(on_key(true), 2)
+            .expect("room for a key's listener");
+        assert!(
+            asking.interest.is_some(),
+            "one that counts the peers asks them"
+        );
+        let local = tables
+            .declare_matching(on_key(false), 3)
+            .expect("room for a local listener");
+        assert_eq!(
+            local.interest, None,
+            "one that counts the session alone asks nothing"
+        );
+    }
+    #[cfg(not(feature = "key-matching-listener"))]
+    {
+        let refused = tables
+            .declare_matching(on_key(true), 2)
+            .map(|_| ())
+            .expect_err("no filter of a key's listener");
+        assert_eq!(
+            (refused.why, refused.callback),
+            (RegisterError::TableFull, 2)
+        );
+    }
+}
+
 /// A write filter declared to count no peer, an entity's that sends to its own session alone, is
 /// opened by nothing the peers declared and asks them nothing, on either plane, and its listener
 /// is told of none; the session's own entity opens it. In a build whose rows keep no column for it
@@ -8428,7 +8484,15 @@ fn a_filter_asks_the_groups_by_the_id_its_interest_spent() {
 fn a_key_listeners_own_filter_asks_no_group() {
     let mut tables = of_build::<Calls>();
     let listener = tables
-        .declare_matching_listener_on(Plane::Subscribers, "m", true, 6)
+        .declare_matching(
+            MatchingOn::Key {
+                plane: Plane::Subscribers,
+                key: "m",
+                count_local: true,
+                peers: true,
+            },
+            6,
+        )
         .unwrap();
     assert!(listener.interest.is_some(), "it spent an id for its links");
     let own = tables
@@ -8631,7 +8695,15 @@ fn a_listener_on_a_key_opens_an_interest_of_its_own() {
     let carried = cfg!(feature = "carries-local-subscriber");
     let mut tables = of_build::<Calls>();
     let alone = tables
-        .declare_matching_listener_on(Plane::Subscribers, "m", true, 6)
+        .declare_matching(
+            MatchingOn::Key {
+                plane: Plane::Subscribers,
+                key: "m",
+                count_local: true,
+                peers: true,
+            },
+            6,
+        )
         .unwrap();
     let opened = alone.interest.expect("a new Interest");
     let asked = opened.id;
@@ -8691,7 +8763,15 @@ fn a_listener_on_a_key_opens_an_interest_of_its_own() {
 fn a_listeners_own_filter_is_no_entitys() {
     let mut tables = of_build::<Calls>();
     let listener = tables
-        .declare_matching_listener_on(Plane::Subscribers, "m", true, 6)
+        .declare_matching(
+            MatchingOn::Key {
+                plane: Plane::Subscribers,
+                key: "m",
+                count_local: true,
+                peers: true,
+            },
+            6,
+        )
         .unwrap();
     let own = tables
         .matching_listeners()
@@ -8721,7 +8801,15 @@ fn a_listener_on_a_key_counts_the_peers_by_the_matching_rule() {
     };
     let mut tables = of_build::<Calls>();
     let listener = tables
-        .declare_matching_listener_on(queryables, "m", false, 6)
+        .declare_matching(
+            MatchingOn::Key {
+                plane: queryables,
+                key: "m",
+                count_local: false,
+                peers: true,
+            },
+            6,
+        )
         .unwrap();
     let own = tables
         .matching_listeners()
@@ -8765,10 +8853,26 @@ fn a_key_listeners_filter_is_held_to_the_key_listeners_rows() {
         .declare_write_filter(Plane::Subscribers, "p", false)
         .is_ok());
     let listener = tables
-        .declare_matching_listener_on(Plane::Subscribers, "m", false, 1)
+        .declare_matching(
+            MatchingOn::Key {
+                plane: Plane::Subscribers,
+                key: "m",
+                count_local: false,
+                peers: true,
+            },
+            1,
+        )
         .expect("the publishers' bound does not hold a listener's filter");
     let refused = tables
-        .declare_matching_listener_on(Plane::Subscribers, "n", false, 2)
+        .declare_matching(
+            MatchingOn::Key {
+                plane: Plane::Subscribers,
+                key: "n",
+                count_local: false,
+                peers: true,
+            },
+            2,
+        )
         .unwrap_err();
     assert_eq!(
         (refused.why, refused.callback),
@@ -8783,7 +8887,15 @@ fn a_key_listeners_filter_is_held_to_the_key_listeners_rows() {
     assert_eq!(tables.write_filters().len(), 1, "its filter went with it");
     assert!(
         tables
-            .declare_matching_listener_on(Plane::Subscribers, "n", false, 3)
+            .declare_matching(
+                MatchingOn::Key {
+                    plane: Plane::Subscribers,
+                    key: "n",
+                    count_local: false,
+                    peers: true,
+                },
+                3,
+            )
             .is_ok(),
         "the row it gave back takes the next"
     );
@@ -8806,10 +8918,26 @@ fn a_local_key_listener_counts_the_sessions_own_entities_alone() {
     let peers = Peers::default();
     peers.declares.set(true);
     let local = tables
-        .declare_local_matching_listener_on(Plane::Subscribers, "k", true, 1)
+        .declare_matching(
+            MatchingOn::Key {
+                plane: Plane::Subscribers,
+                key: "k",
+                count_local: true,
+                peers: false,
+            },
+            1,
+        )
         .unwrap();
     let blind = tables
-        .declare_local_matching_listener_on(Plane::Subscribers, "k", false, 2)
+        .declare_matching(
+            MatchingOn::Key {
+                plane: Plane::Subscribers,
+                key: "k",
+                count_local: false,
+                peers: false,
+            },
+            2,
+        )
         .unwrap();
     assert!(local.interest.is_none() && blind.interest.is_none());
     assert_eq!(held_interests(&tables), 0, "neither asks the peers");
@@ -8858,11 +8986,27 @@ fn a_local_key_listener_counts_the_sessions_own_entities_alone() {
         ..rows()
     });
     assert!(bound
-        .declare_local_matching_listener_on(Plane::Subscribers, "m", true, 3)
+        .declare_matching(
+            MatchingOn::Key {
+                plane: Plane::Subscribers,
+                key: "m",
+                count_local: true,
+                peers: false,
+            },
+            3,
+        )
         .is_ok());
     assert_eq!(
         bound
-            .declare_matching_listener_on(Plane::Subscribers, "n", true, 4)
+            .declare_matching(
+                MatchingOn::Key {
+                    plane: Plane::Subscribers,
+                    key: "n",
+                    count_local: true,
+                    peers: true,
+                },
+                4,
+            )
             .unwrap_err()
             .why,
         RegisterError::TableFull,
@@ -8884,7 +9028,15 @@ fn a_local_key_listener_counts_the_sessions_own_entities_alone() {
 fn a_local_key_listener_counts_none_of_its_own_where_the_build_carries_no_own_delivery() {
     let mut tables = of_build::<Calls>();
     let local = tables
-        .declare_local_matching_listener_on(Plane::Subscribers, "k", true, 1)
+        .declare_matching(
+            MatchingOn::Key {
+                plane: Plane::Subscribers,
+                key: "k",
+                count_local: true,
+                peers: false,
+            },
+            1,
+        )
         .unwrap();
     let filter = tables
         .matching_listeners()
@@ -12142,7 +12294,15 @@ fn an_undeclaration_tells_a_retraction_only_of_what_was_told() {
 fn a_key_listeners_undeclaration_ends_the_filter_it_owns() {
     let mut tables = of_build::<Calls>();
     let listener = tables
-        .declare_matching_listener_on(Plane::Subscribers, "m", true, 6)
+        .declare_matching(
+            MatchingOn::Key {
+                plane: Plane::Subscribers,
+                key: "m",
+                count_local: true,
+                peers: true,
+            },
+            6,
+        )
         .unwrap();
     let asked = listener.interest.expect("it spent an id for its links").id;
     let own = tables

@@ -871,7 +871,7 @@ pub trait PeerDeclarations {
     fn declares_at(&self, plane: Plane, key: &str, node: &[u8]) -> bool;
 
     /// [`Self::declares`] as a matching listener on a key counts the peers' entities
-    /// (`SessionTables::declare_matching_listener_on`): the same answer unless the session reads
+    /// (`SessionTables::declare_matching`): the same answer unless the session reads
     /// a matching status by another rule than the one its writes are sent by (the
     /// `querier-matching-includes` policy). A write filter of an entity asks
     /// [`Self::declares`], which is where its put or its get goes.
@@ -3853,6 +3853,22 @@ impl<Key: KeyBacking> Retracting<Key> {
     }
 }
 
+/// Where a matching listener is declared ([`SessionTables::declare_matching`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MatchingOn<'k> {
+    /// On the write filter of an entity that stands.
+    Filter(WriteFilterHandle),
+    /// On `key`, of what `plane` counts, with a write filter of its own: counting the session's
+    /// own entities where `count_local`, and the peers' declarations by an Interest of its own
+    /// where `peers`.
+    Key {
+        plane: Plane,
+        key: &'k str,
+        count_local: bool,
+        peers: bool,
+    },
+}
+
 /// A write filter or a matching listener declared.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Watching<K> {
@@ -6470,40 +6486,42 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Ok(declared.handle.tag())
     }
 
-    /// Declare a matching listener of what `plane` counts on `key`, with no entity's write filter:
-    /// it owns a filter of its own, whose Interest names `key` whole ([`InterestName::whole`]),
-    /// whatever is open on the same key and kind, and starts as not matching, as one on a filter
-    /// does. Refused, the callback handed back and nothing held, when its table or the key
+    /// Declare a matching listener `on` a write filter or a key, its callback `callback`: the one
+    /// declaration of every matching listener. One on a filter reads the filter's kind, key and
+    /// Interest and goes with it, asking the peers nothing of its own
+    /// ([`Self::declare_matching_listener`]). One on a key owns a filter of its own, whose
+    /// Interest names `key` whole ([`InterestName::whole`]) where it counts the peers, and which
+    /// asks nothing and takes no id where it counts the session's own entities alone, as zenoh's
+    /// status of an entity that sends to its own session alone reads that session's subscribers
+    /// and queryables (`zenoh/src/api/session.rs` @ `fn matching_status_local(`). Either starts
+    /// as not matching: the first [`Self::next_matching_change`] tells it otherwise where it
+    /// matches. Refused, the callback handed back and nothing held, where its table or the key
     /// listeners' filters have no room, the key arena none for its key, or no id is left for its
-    /// Interest. Only a build that keeps such listeners has it (`key-matching-listener`).
-    #[cfg(feature = "key-matching-listener")]
-    pub fn declare_matching_listener_on(
+    /// Interest; a build that keeps no filter of a listener on a key (`key-matching-listener`)
+    /// has no room for one.
+    pub fn declare_matching(
         &mut self,
-        plane: Plane,
-        key: &str,
-        count_local: bool,
+        on: MatchingOn<'_>,
         callback: F::Matching,
     ) -> Result<Watching<kind::MatchingListener>, Refused<F::Matching>> {
-        self.declare_key_listener(plane, key, count_local, true, callback)
-    }
-
-    /// Declare a matching listener of what `plane` counts on `key` among the session's own
-    /// entities alone, whatever their origin ([`Self::local_matches`]), with `count_local`, and of
-    /// nothing without it: it owns a filter of its own that holds no Interest and counts no peer's
-    /// declaration, as zenoh's status of an entity
-    /// that sends to its own session alone reads that session's subscribers and queryables
-    /// (`zenoh/src/api/session.rs` @ `fn matching_status_local(`). It starts as not matching, as
-    /// [`Self::declare_matching_listener_on`]'s does, and is refused as that one is, but for an id,
-    /// which it takes none of.
-    #[cfg(feature = "key-matching-listener")]
-    pub fn declare_local_matching_listener_on(
-        &mut self,
-        plane: Plane,
-        key: &str,
-        count_local: bool,
-        callback: F::Matching,
-    ) -> Result<Watching<kind::MatchingListener>, Refused<F::Matching>> {
-        self.declare_key_listener(plane, key, count_local, false, callback)
+        match on {
+            MatchingOn::Filter(filter) => {
+                self.declare_matching_listener(filter, callback)
+                    .map(|handle| Watching {
+                        handle,
+                        interest: None,
+                    })
+            }
+            #[cfg(feature = "key-matching-listener")]
+            MatchingOn::Key {
+                plane,
+                key,
+                count_local,
+                peers,
+            } => self.declare_key_listener(plane, key, count_local, peers, callback),
+            #[cfg(not(feature = "key-matching-listener"))]
+            MatchingOn::Key { .. } => Err(Refused::new(RegisterError::TableFull, callback)),
+        }
     }
 
     /// The body of both listeners on a key: one that counts the peers (`peers`) asks them by an

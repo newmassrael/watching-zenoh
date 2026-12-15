@@ -117,8 +117,8 @@ use wz_session_core::session_tables::own_key::{
 use wz_session_core::session_tables::EntityAsk;
 use wz_session_core::session_tables::{
     kind, DeclaredRow, DeclaredTable, FilterInterest, FilterJudging, InterestKind, InterestName,
-    KeyGoes, KeyexprHandle, KeyexprRef, ListenerAsk, MatchingListenerHandle, Plane, Refused,
-    Retracting, RowCallbacks, RowKey, SessionTables, Undone, Watching, WriteFilterHandle,
+    KeyGoes, KeyexprHandle, KeyexprRef, ListenerAsk, MatchingListenerHandle, MatchingOn, Plane,
+    Refused, Retracting, RowCallbacks, RowKey, SessionTables, Undone, Watching, WriteFilterHandle,
     WRITE_FILTERS_KEEP_PEERS,
 };
 use wz_session_core::slot_map::Handle;
@@ -21735,14 +21735,37 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// A matching listener's declaration, `declare`, made in the tables under the session's lock
+    /// Declare a matching listener `on` a filter or a key, its callback `sink`: the one body of
+    /// every port declaration of a matching listener. Made in the tables under the session's lock
     /// taken inside the one link's place (`Self::live_on_link`): its new Interest asked of each
     /// link and its first verdict delivered once both are let go, or the refusal, its callback
-    /// let go of with neither held.
-    fn matching_declared(
+    /// let go of with neither held. A listener on a key counts the session's own entities only
+    /// where the session delivers to them.
+    // Out of line: each door that declares a listener carried the lock, the tables' declaration
+    // and the first verdict inlined.
+    #[inline(never)]
+    fn declare_matching(
         &self,
-        declare: impl FnOnce(&mut EngineState<L, C, Abi>) -> MatchingDeclared<Abi::Matching>,
+        on: MatchingOn<'_>,
+        sink: Abi::Matching,
     ) -> Result<MatchId, Declined> {
+        let declare = |core: &mut EngineState<L, C, Abi>| -> MatchingDeclared<Abi::Matching> {
+            let on = match on {
+                MatchingOn::Key {
+                    plane,
+                    key,
+                    count_local,
+                    peers,
+                } => MatchingOn::Key {
+                    plane,
+                    key,
+                    count_local: count_local && delivers_own(plane, &core.engine.policy),
+                    peers,
+                },
+                on => on,
+            };
+            tables_mut(&mut core.app).declare_matching(on, ListenerRow::listening(sink))
+        };
         // The listener's callback the tables refuse, let go of once neither is held: the
         // declaration answers only why, so its answer carries no callback.
         let mut refused_call = None;
@@ -23187,14 +23210,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // holds an Interest: a full table, a key the session cannot hold or an Interest it
             // cannot hold or number refuses it before anything is asked, as a listener that could
             // ask no peer would never hear one.
-            self.matching_declared(|core| {
-                tables_mut(&mut core.app).declare_matching_listener_on(
-                    plane_of(plane),
-                    keyexpr,
-                    counts_own(plane, count_local, &core.engine.policy),
-                    ListenerRow::listening(sink),
-                )
-            })
+            self.declare_matching(
+                MatchingOn::Key {
+                    plane: plane_of(plane),
+                    key: keyexpr,
+                    count_local,
+                    peers: true,
+                },
+                sink,
+            )
         }
     }
 
@@ -23220,14 +23244,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !counts(plane) {
             return Err(Declined::NotBuilt);
         }
-        self.matching_declared(|core| {
-            tables_mut(&mut core.app).declare_local_matching_listener_on(
-                plane_of(plane),
-                keyexpr,
-                counts_own(plane, true, &core.engine.policy),
-                ListenerRow::listening(sink),
-            )
-        })
+        self.declare_matching(
+            MatchingOn::Key {
+                plane: plane_of(plane),
+                key: keyexpr,
+                count_local: true,
+                peers: false,
+            },
+            sink,
+        )
     }
 
     /// The session's [`SessionApi::matching_status`].
@@ -23290,15 +23315,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // nothing of its own, as zenoh-pico's is a callback of its entity's filter. Its row is
         // named by its handle's word under a listener's tag, so the one undeclaration of every
         // entity retracts it.
-        self.matching_declared(|core| {
-            tables_mut(&mut core.app)
-                .declare_matching_listener(handle, ListenerRow::listening(sink))
-                .map(|handle| Watching {
-                    handle,
-                    interest: None,
-                })
-        })
-        .map(EntityRow::of_matching)
+        self.declare_matching(MatchingOn::Filter(handle), sink)
+            .map(EntityRow::of_matching)
     }
 
     /// The session's [`SessionApi::undeclare_matching_listener`].
