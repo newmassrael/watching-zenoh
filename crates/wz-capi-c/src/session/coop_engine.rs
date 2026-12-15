@@ -5545,10 +5545,14 @@ mod tests {
     }
 
     /// A key declared on the client is published by its id and reaches the peer's subscriber,
-    /// and its undeclaration answers as zenoh-c's: `Z_OK` on the session that declared it and on
-    /// a key that holds no declaration, `Z_EGENERIC` on another session, `Z_ENULL` with no key or
-    /// no session, the moved key gravestoned on every path. Turned red by a declaration that binds
-    /// no id, an alias the peer cannot read, or a hold given back to an engine that never took it.
+    /// and its undeclaration answers as zenoh-c's (`zenoh-c/src/keyexpr.rs` @
+    /// `tracing::debug!("Attempted to undeclare dropped keyexpr");`): `Z_OK` on the session that
+    /// declared it, `Z_EGENERIC` on another session and for a key that holds no declaration
+    /// (`zenoh/src/api/key_expr.rs` @ `Failed to undeclare {}, make sure`), `Z_EINVAL` for a
+    /// dropped key whatever the session, `Z_ENULL` with no key, the moved key gravestoned on every
+    /// path. Turned red by a declaration that binds no id, an alias the peer cannot read, a hold
+    /// given back to an engine that never took it, or an undeclaration that looks at the session
+    /// before the key.
     #[cfg(feature = "peer")]
     #[test]
     fn a_declared_key_is_published_by_its_id_and_undeclared_on_its_own_session() {
@@ -5637,7 +5641,13 @@ mod tests {
             assert_eq!(z_keyexpr_from_str(&mut plain, text.as_ptr()), Z_OK);
             assert_eq!(
                 z_undeclare_keyexpr(z_session_loan(&client), moved(&mut plain)),
-                Z_OK
+                crate::result::Z_EGENERIC,
+                "a key no declaration made"
+            );
+            assert_eq!(
+                z_undeclare_keyexpr(z_session_loan(&client), moved(&mut declared)),
+                crate::result::Z_EINVAL,
+                "a dropped key"
             );
             assert_eq!(
                 z_undeclare_keyexpr(z_session_loan(&client), std::ptr::null_mut()),
@@ -5655,6 +5665,11 @@ mod tests {
                 Z_ENULL
             );
             assert!(!z_internal_keyexpr_check(&refused), "a gravestone");
+            assert_eq!(
+                z_undeclare_keyexpr(z_session_loan(&missing), moved(&mut refused)),
+                crate::result::Z_EINVAL,
+                "a dropped key, through no session: the key is read first"
+            );
 
             assert_eq!(
                 crate::sub::z_undeclare_subscriber(

@@ -1094,6 +1094,12 @@ fn declared_on(
 /// resolved, so a program that undeclares against a dead session still ends up
 /// with a value it may safely drop again.
 ///
+/// zenoh-c's answers, in its order (`zenoh-c/src/keyexpr.rs` @
+/// `tracing::debug!("Attempted to undeclare dropped keyexpr");`): `Z_EINVAL` for a dropped
+/// key, before the session is looked at, and `Z_EGENERIC` for any key the session refuses to
+/// undeclare, one no declaration made among them (`zenoh/src/api/key_expr.rs` @
+/// `Failed to undeclare {}, make sure`).
+///
 /// # Safety
 /// `session` must be a valid loaned session; `key_expr` must be null or a
 /// valid, writable moved keyexpr.
@@ -1109,7 +1115,11 @@ pub unsafe extern "C" fn z_undeclare_keyexpr(
         // SAFETY: the caller's contract.
         let handle = unsafe { (*key_expr)._this.handle };
         unsafe { (*key_expr)._this = z_owned_keyexpr_t::null_value() };
-        let state = if handle.is_null() || is_view_alias_handle(handle) {
+        if handle.is_null() {
+            return Z_EINVAL;
+        }
+        // A view moved as an owned key holds no declaration, and nothing of it is the key's to free.
+        let state = if is_view_alias_handle(handle) {
             None
         } else {
             // SAFETY: every owned keyexpr's handle is a `Box::into_raw`.
@@ -1124,17 +1134,18 @@ pub unsafe extern "C" fn z_undeclare_keyexpr(
 }
 
 /// [`z_undeclare_keyexpr`]'s retraction on the cooperative engine's session: the key's hold is
-/// given back to the engine it was taken of, whose last holder retracts the declaration. A key
-/// declared on another session is refused with zenoh's `Z_EGENERIC` (`zenoh/src/api/key_expr.rs`
-/// @ `as it was declared by another Session`), and its hold is given back to no session: a row
-/// of one engine's tables named to another would let go of a declaration that engine never made.
+/// given back to the engine it was taken of, whose last holder retracts the declaration. A key no
+/// declaration made, and one declared on another session, are refused with zenoh's `Z_EGENERIC`
+/// (`zenoh/src/api/key_expr.rs` @ `as it was declared by another Session`), and a hold is given
+/// back to no session then: a row of one engine's tables named to another would let go of a
+/// declaration that engine never made.
 #[cfg(feature = "os-host")]
 fn undeclared_on(
     held: &crate::session::SessionHandle,
     state: Option<Box<KeyexprState>>,
 ) -> ZResult {
     let Some((engine, hold)) = state.and_then(|state| state.hold) else {
-        return Z_OK;
+        return crate::result::Z_EGENERIC;
     };
     if !std::ptr::eq(&*engine, held.engine_ref()) {
         return crate::result::Z_EGENERIC;
