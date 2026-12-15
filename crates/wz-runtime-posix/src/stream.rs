@@ -269,8 +269,9 @@ impl PosixTcpDial {
 
     /// This dial with its sockets and its ports kept alive as `keepalive` says: the value of
     /// `tcp-keepalive` in the snapshot of the session that opens them.
-    pub const fn keeping_alive(self, keepalive: TcpKeepalive) -> Self {
-        Self { keepalive, ..self }
+    pub const fn keeping_alive(mut self, keepalive: TcpKeepalive) -> Self {
+        self.keepalive = keepalive;
+        self
     }
 
     /// The buffers a socket of this dial is given where its endpoint states none.
