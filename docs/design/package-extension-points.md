@@ -42,19 +42,19 @@ tests run against the face with no wz checkout but the face.
 
 ## 2. How a build takes the package's crate
 
-The crates that have a point declare the slot as a crates.io dependency at the workspace's version.
-The workspace root patches that source with the tree's default:
+The crates that have a point declare the slot by its path in the tree, as they declare every other
+crate of wz:
 
-    [patch.crates-io]
-    wz-package-slot = { path = "crates/wz-package-slot" }
+    wz-package-slot = { path = "../wz-package-slot" }
 
-A build that links a package's crate states one more patch on its command line, which cargo takes
-over the manifest's. The cargo book, "Configuration", `[patch]`, says: "If a given dependency is
-patched both in a cargo configuration file and a Cargo.toml file, the patch in the configuration
-file is used". "Overriding Dependencies" says: "Sources can be patched with versions of crates that
-do not exist". The command is:
+So every workspace that reaches them, in this tree or a consumer's (`examples/pinned-library`), resolves
+the slot with no row of its own, and a build that links no package is the build it was.
 
-    cargo build ... --config 'patch.crates-io.wz-package-slot.path="<the package crate>"'
+A build that links a package's crate patches that path source on its command line. A path source is
+named in `[patch]` by its `file://` URL, the absolute place of the tree's slot on the machine cargo
+runs on:
+
+    cargo build ... --config 'patch."file:///<the tree>/crates/wz-package-slot".wz-package-slot.path="<the package crate>"'
 
 The path comes from the configuration, as the session profiles a build declares do
 (`docs/design/limit-layers.md`, `CONFIG_WZ_SESSION_PROFILES_FILE`):
@@ -63,10 +63,15 @@ The path comes from the configuration, as the session profiles a build declares 
   (`--profile-file`, `scripts/lib/profile_input.py`) sets.
 - `wz_config.resolved_build`, the one place a configuration becomes a build, turns it into the
   `--config` argument. So `wz_package.py`, `pico_windows_package.py` and `ship_image.py` take it
-  with no reader of their own.
+  with no reader of their own. Both places in it are absolute, so the argument is computed on the
+  machine that runs cargo, where those scripts run.
 - A run on another machine carries the crate as it carries the profile file: a declared
   `[[untracked_input]]` of `bx.toml` under the git-ignored `profile-input/`, sent by its
   content. The run's digest names the package crate's bytes.
+
+A patch whose source is in no crate's graph is one cargo warns of and builds without, so a patch
+computed for another machine's tree would build the preset silently. The check that a build named
+a package and linked it is the face's to state; it comes with the first point a package fills.
 
 **The lock holds the package to the face.** `Cargo.lock` records the slot with its dependencies:
 the face, and nothing else. A build with `--locked` (every release build is one) refuses a package
@@ -77,10 +82,12 @@ crate can therefore reach no wz crate and no wz type.
 
 | Way | Why not |
 |---|---|
+| The slot as a crates.io dependency that the workspace's root patches with the tree's crate, and a build patches again with the package's | every other workspace that reaches a reader, in this tree and a consumer's, would need the same patch row or fail to resolve, since no such crate is published |
 | A Cargo feature selecting an optional path dependency on the package's crate | wz's manifest would name the package's crate and its place; the lock records optional dependencies too, so every wz build would resolve the package's checkout |
 | A table file the build script reads, as the session-profile file is read | it carries values and no behaviour, so the hooks of section 4 would need a second mechanism, and the package's values would be checked by a parser and not by the type system. The session-profile file stays what it is: the rows that choose among wz's own policies and limits when a session opens |
 | The package's source compiled into the slot by `#[path]` or `include!` | the package's code would stop being a crate: its paths would resolve against the slot, and its own tests and the library would compile two different things |
 | A symbol the package defines and wz declares (`extern "Rust"`) | a value behind a symbol is not a constant, so no code could stay a `const`; and the package crate would still have to be linked into the final library, which is the same problem |
+| `paths` overrides of a cargo configuration | the cargo book limits them to crates published to crates.io and to a graph of the same shape; a patch is the documented form |
 
 ## 3. A session chooses the package by its profile
 
@@ -191,7 +198,8 @@ the same rule at `dlopen`.
    the record's class (revision or major) must be the one section 6 gives the change.
 3. Every item of `Package` but the stamp has a default.
 4. The slot of this tree states the stamp and nothing else, and `Cargo.lock` lists the face as the
-   slot's only dependency.
+   slot's only dependency. Every crate that reads the slot names it by its path in the tree and
+   evaluates the stamp.
 5. Each policy value `package` names the `Package` item it selects, and each item is named by one.
 6. The Kconfig string and the `[[untracked_input]]` that carry a package crate exist together.
 
