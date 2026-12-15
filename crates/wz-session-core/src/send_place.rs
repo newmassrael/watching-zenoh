@@ -5521,11 +5521,13 @@ mod tests {
 
     /// A body that lays `bytes` into the room its sink's buffer has left where that room holds
     /// them, counting its lays, and writes them where it does not.
+    #[cfg(feature = "transport-batching")]
     struct Laying {
         bytes: &'static [u8],
         laid: Cell<usize>,
     }
 
+    #[cfg(feature = "transport-batching")]
     impl WireWrite for Laying {
         fn write_wire(&self, sink: &mut TxSink<'_>) -> Result<(), CodecError> {
             let laid = sink.lay_rest(|room| {
