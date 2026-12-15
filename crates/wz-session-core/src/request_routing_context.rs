@@ -137,7 +137,7 @@ pub fn read_request_timeout_ms(request: &RequestOwned) -> Option<u64> {
     )
 }
 
-#[cfg(all(test, feature = "alloc"))]
+#[cfg(all(test, feature = "alloc", feature = "request-query"))]
 mod tests {
     use super::*;
     use crate::ext_nodeid::{EXT_ENC_Z64, EXT_FLAG_Z, MESSAGE_FLAG_Z};
