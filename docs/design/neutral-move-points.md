@@ -65,6 +65,10 @@ conformance vectors, which `scripts/lib/wz_config.py --write` rewrites.
 - One move per point, in this order: the four with no state and no C ABI member (tie order,
   retraction names, the final in a burst, liveliness interest), then the build-time key table, then
   the gap verdict, then takeover, then the two with C ABI members once question 2 is decided.
+- Material for the gap verdict: branch `coop-pacing-1215` holds three commits (7c1cd45810,
+  2b407e85a4, b166e59515) that give the cooperative engine the watch on a stalled declaration
+  sync, as the tokio engine has it. The move takes them by `git cherry-pick` and turns the window
+  they read from `DECLARATION_SYNC_RX_NO_PROGRESS_MS` into `Package::SYNC_WATCH`.
 - Overlaps: the gap verdict and the final in a burst are in the files of the declaration-sync lane
   (session-core `replay_pacing.rs`, `declaration_sync.rs`, capi-coop `engine.rs`); the history
   gate is in the send path (capi-coop `engine/push/put.rs`), shared with the send-path lanes. Each
