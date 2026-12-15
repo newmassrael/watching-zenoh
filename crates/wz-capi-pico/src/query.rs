@@ -1877,7 +1877,9 @@ pub(crate) mod tests {
     /// pico's `_anyke` is a SELECTOR PARAMETER, not a wire field, and the
     /// boundary rules are what make it a parse rather than a substring search.
     /// Ported from `vendor/zenoh-pico/src/utils/query_params.c` @
-    /// `bool _z_parameters_has_anyke(const char *parameters, size_t parameters_len) {`.
+    /// `bool _z_parameters_has_anyke(const char *parameters, size_t parameters_len) {`; what a
+    /// program sees of the flag end to end is held to the real `libzenohpico.so` by
+    /// `pico_accept_replies_twice_and_diff.rs`.
     #[test]
     fn anyke_parses_with_picos_parameter_boundary_rules() {
         assert!(parameters_has_anyke(b"_anyke"));

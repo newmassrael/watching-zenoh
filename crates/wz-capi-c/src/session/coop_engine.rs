@@ -7048,8 +7048,11 @@ mod tests {
     /// the querier's key does not match it, and under the policy stated off, the CONTROL, it does,
     /// as the querier's own write filter counts every queryable whose key meets the querier's. A
     /// querier on the narrower key itself matches under either value, which says the queryable
-    /// reached the peer. Turned red by a querier to the peers alone that reads its status off its
-    /// write filter whatever the policy (`MatchSubject::answering_filter`).
+    /// reached the peer. Zenoh-c's value is zenoh's session, whose remote matching asks of each
+    /// queryable that its key include the querier's
+    /// (`zenoh/src/net/routing/hat/broker/queries.rs` @ `ke.includes(key_expr)`), the broker hat
+    /// serving every mode's local region. Turned red by a querier to the peers alone that reads
+    /// its status off its write filter whatever the policy (`MatchSubject::answering_filter`).
     #[cfg(all(feature = "query", feature = "queryable"))]
     #[test]
     #[cfg_attr(
