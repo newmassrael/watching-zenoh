@@ -1514,6 +1514,32 @@ pub(crate) unsafe fn get_with_selector(
 mod tests {
     use super::*;
 
+    /// What a default get under a time range resolves to, as the session resolves the mode the
+    /// options name: zenoh's session reads the time range only where its `unstable` feature is
+    /// compiled in (`zenoh/src/api/session.rs` @ `#[cfg(feature = "unstable")]` above
+    /// `zenoh/src/api/session.rs` @
+    /// `ConsolidationMode::Auto if parameters.time_range().is_some() => ConsolidationMode::None,`),
+    /// so a build without zenoh-c's unstable API, zenoh-c's own default
+    /// (`zenoh-c/CMakeLists.txt` @
+    /// `declare_cache_var(ZENOHC_BUILD_WITH_UNSTABLE_API FALSE BOOL "Enable unstable API feature")`),
+    /// resolves AUTO to LATEST whatever the selector says, and one with it to NONE. Turned red by a
+    /// build that reads the range where its original does not.
+    #[test]
+    fn auto_under_a_time_range_resolves_as_the_build_of_zenoh_c_does() {
+        use wz_session_core::query_mode::ConsolidationMode;
+        let named = consolidation_of(Z_CONSOLIDATION_MODE_AUTO).expect("a mode of the enum");
+        let resolved = ConsolidationMode::resolve_auto(named, "_time=[now(-3s)..]");
+        #[cfg(feature = "zenoh-c-no-unstable-api")]
+        assert_eq!(resolved, ConsolidationMode::Latest);
+        #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+        assert_eq!(resolved, ConsolidationMode::None);
+        // With no range both builds resolve to LATEST (`ConsolidationMode::Auto => ConsolidationMode::Latest,`).
+        assert_eq!(
+            ConsolidationMode::resolve_auto(named, ""),
+            ConsolidationMode::Latest
+        );
+    }
+
     /// A query whose call states no timeout takes the session's `queries_default_timeout`, and
     /// one that states a timeout keeps it (the CONTROL). Turned red by a get that leaves an
     /// unstated timeout to the engine's own constant.
