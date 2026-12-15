@@ -348,15 +348,15 @@ typedef struct zext_task_attributes_t {
  * is refused, never left unset: here where it can be judged before a thread is
  * made, and by the start otherwise, the task then not running
  * (ZEXT_ERR_UNSUPPORTED for an attribute the host has no form of, Z_EINVAL for
- * a value it does not take, Z_ERR_FAILED_TO_SPAWN_TASK for one refused to the
- * process). Z_OK; ZEXT_ERR_NULL for a NULL session or attributes; Z_EINVAL for
- * an index past the count, a struct_size under the struct's, a malformed
- * member (a name with no NUL or a byte that is not printable ASCII), or a
- * value the host does not take; ZEXT_ERR_UNSUPPORTED for an
- * attribute the host has no form of, reserved bytes set, a deadline in a build
- * without task-deadlines or on a platform that keeps none, or on the tokio
- * engine; Z_EINVAL for a deadline stated of a path's task. A refused call
- * changes nothing.
+ * a value it does not take, ZEXT_ERR_FAILED_TO_SPAWN_TASK for one refused to
+ * the process). Z_OK; ZEXT_ERR_NULL for a NULL session or attributes;
+ * Z_EINVAL for an index past the count, a struct_size under the struct's, a
+ * malformed member (a name with no NUL or a byte that is not printable ASCII),
+ * or a value the host does not take; ZEXT_ERR_UNSUPPORTED for an attribute the
+ * host has no form of, reserved bytes set, a deadline in a build without
+ * task-deadlines or on a platform that keeps none, or on the tokio engine;
+ * Z_EINVAL for a deadline stated of a path's task. A refused call changes
+ * nothing.
  * Requires: task-attributes, Z_FEATURE_MULTI_THREAD. Unstable. */
 ZEXT_API z_result_t ZEXT_CALL zext_session_task_set_attributes(
     const z_loaned_session_t *session, size_t index,

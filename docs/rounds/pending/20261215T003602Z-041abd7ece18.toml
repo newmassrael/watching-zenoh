@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A shipped header comment named an error constant no shipped header defines (Z_ERR_FAILED_TO_SPAWN_TASK in zext/session.h); it now names ZEXT_ERR_FAILED_TO_SPAWN_TASK, the -121 the library returns. capi_manual --check now applies the ABI baseline gate's error-name rule to the header text, with the zenoh-pico headers in view from the pre-commit hook, so the core refuses such a name itself. No constant added; the ABI is unchanged.
+'''
+changes = '''
+crates/wz-capi-core/include/zext/session.h comment; scripts/lib/capi_manual.py error_rule_findings and defined_constants with five selftest arms; .githooks/pre-commit Check 16 passes vendor/zenoh-pico to capi_manual --check.
+'''
+verification = '''
+Scan of 203 shipped headers: one violation, the same the package found. The new check on the tree before the fix: exit 1 at session.h:351; after: exit 0. capi_manual selftest 95 passed; cargo check and clippy wz-capi-core. Headers and scripts only, no image bytes move.
+'''
+carry = '''
+None.
+'''
