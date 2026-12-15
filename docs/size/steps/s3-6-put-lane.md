@@ -183,3 +183,76 @@ and encoding from 1,270 toward 800 (2), the link from 288 toward 190 (3): a put 
   that grows by the second; refused in S3-5 too.
 - **Diets of the checks one at a time**: each put would still decide again; the gap is the
   decision, not its cost.
+
+## 7. The lane on the code after S3-5's one send (2026-12-15)
+
+Read on the branch that takes S3-5's `send_put` onto main `c37e188d8b`; steps 1a's counts and
+fresh take are built, 1b to 3 are not. Searched before this section was written, and kept as they
+are: S3-5 (the one walk and the one send body, whose L3 walk is step 1c here), S3-1 (the one record
+of a put, its sections 6 and 7 the passes), `one-message-paths.md` (P1 to P6, the caches in front
+of the send), `sessions-one-send-path.md` (one value, one write, one walk per form; superseded for
+the zenoh-pico preset), `l3-sessions-1215.md` (L3-3: the verdicts and the plan in L3) and
+`link-tx-ring.md` (the ring below the place, not this lane's). None places the steps below; this
+section does, in the order of section 5.
+
+### 7.1 What a put of the window does, body by body
+
+The face-places form (`wz_face_places`, the form of every host build that is measured), one face,
+a bare publisher put whose prepared put stands. Each row is what the put runs every time, though
+nothing it reads moved since the put before it.
+
+| body | what it reads or makes again | atomics |
+|---|---|---|
+| the door (`write_family`, `put_options`, `SendParts::of`, `fold`) | a whole `PublishOptions` made for a put that states none | |
+| `put_on_links`, `put_prepared`, `prepared_of` | the router asked, the slot's fifteen words read and `PreparedPut` made from them (`PutHead::from_words`, `way_of`, `NamedKey::by_head`, `FaceSlots::of_words`) | seq twice |
+| `prepared_body`, `LinkLeg`, `send_prepared` | the put's body and its `PushMetadata` made, the drop flag and the congestion read, a `SendWait` and an empty set of the faces not named | |
+| `legs_unheld`, `until_room`, `walk_lent_legs`, `walk_face_legs` | a name minted for the send's chain, every face of the table walked and tested against the set, the waiters ahead read, the face's link read twice (before and under the hold) | `chain_senders` add |
+| `leg_place_of`, `face_leg`, the pass's closure | the place tried, the put marked on the row, the face's declarations, the line ahead and the kept chain asked | place CAS, mark add and sub |
+| `send_alone`, `send_to`, `send_as`, `push_on` | the chain's name set and set back, the shm and the key form asked, the parts made | |
+| `send_put`, `put_by`, `dispatch_asked` | the form, the key rewriting, the QoS, the size, the room ask | |
+| `dispatch_network_message_in` | the deferral, the drop flag, the priority clamp, the gate and the limits, the reassembly bound, the deadline, the Control barrier, the take | |
+| `TxRoute::push`, `TxRoute::write` | the conduit tried, the sender marked inside it, the windows read, the place framed by the limits again | conduit CAS, mark set and clear |
+| `PlaceState::push_within`, `lay_or_write` | the room, the frame joined, the head and the payload laid | |
+| after the push, `SiteSend`'s drop | the count, the window read again, the link's owed write told, the next holder carried, the let-go | `tell_written`, a `SeqCst` fence |
+
+Six read-modify-writes and a full fence where zenoh-pico's put takes one mutex, and every row above
+the last two decides again what the take that kept the prepared put decided. The bytes written are
+the place's and are already under zenoh-pico's (section 1).
+
+In the build the twin is measured against (`face-send-places`, `reader-never-waits`,
+`prepared-group-puts`, `push-runs`, no `transport-qos`, `transport-lowlatency`,
+`transport-stats` or `routing-namespace`), no fact of the session is taken under its lock by a
+put: the priority clamp and the lean link are not built. In a build with `transport-qos` the clamp
+takes the session's facts lock once a put (`conduit_priority`, `fact_is_qos`), with
+`transport-lowlatency` the lean read takes it again; step 2 takes both out of the put in every
+build.
+
+### 7.2 The steps, with what each deletes and what a put of the window costs after it
+
+Instructions a put of the window, 8 B, one link, 144 a batch, on the host profile: 1,183 before
+S3-5's one send, the twin 1,329, zenoh-pico 1,820. The figures after each step are estimates read
+from the bodies above and are replaced by the reading of each tip.
+
+| step | what is built | what goes, whole | a put after |
+|---|---|---|---:|
+| 1b | **The lane in the row.** The slot keeps what the put is sent as, in the form it is sent in: the head's bytes and length, the lane's priority, reliability, express and whether it may be dropped, the faces' set and its mark, the key's text; `forget_all` is the version the let-go moves, which a put compares with the one its lane was kept at. The door hands a bare publisher put to the lane with no options value | `PreparedPut` and its making (`PutHead::from_words`, the way's word decoded, `FaceSlots::of_words`), `prepared_body`, `send_prepared`, the walk of the kept slots in `forget_all`; the door's `put_options` and `fold` for a bare put | 950 |
+| 1c | **One walk, `write_lane`.** For each face of the lane's set, in the set's order, the face's place held as `leg_place_of` holds it and its link compared with the lane's mark, then the face's one send (`send_put`); the faces with no room kept in one set, which the room wait's passes (`until_room`, `first` given) hand to the same body. A take that finds no lane builds one (on its stack where its row keeps none) and calls it. The checks of the walk move to the building: the declarations owed, the waiters ahead and the faces' marks are read when the lane is built and their writes move the version | `put_on_faces`'s leg walk and `legs_unheld` (for every put, not only a prepared one), `LinkLeg` and its impl, `walk_lent_legs`, `face_leg`, the pass's closure, `send_alone`, `send_to`, `send_as`, `push_on`, the full walk of the face table for a put, a chain's name minted on a first pass that keeps no chain | 650 |
+| 2 | **The dispatch plan.** What `dispatch_network_message_in` works out from a link that does not move while it is established (the limits, the conduit, the clamp, the lean link, the reassembly bound, the deadline's waits) is one word settled with the limits (`TxLimits`) and read once, behind the send gate; a put whose lane names its conduit writes through the conduit's place with no trait object and no size closure | for a Push: `put_by`'s and `dispatch_asked`'s readings, `dispatch_network_message_in`'s derivations, `TxRoute::write`'s framing of the place; the facts lock of the clamp and of the lean read in every build | 450 |
+| 2b | **One hold.** The face's place owns its conduits: a holder of the place writes the conduit with no second lock, the writer's flush takes the place as a sender does; the put's row mark and the sender's mark inside the conduit are the place's hold; the let-go tells the link's owed write and fences only where a reader waits on the place | the conduit's try and its marks under a held place, `PutOnRow`, `SenderInside` on that path, the fence and `tell_written` of a let-go no reader waits for | 380 |
+| 3 | The link's write (section 2.5): the thread lane's, below the place | | |
+
+1b and 1c land as one replacement with S3-5's one send: none of them is a lane beside the walk
+(section 6), each takes the old body out in the commit that adds the new one, and a put whose lane
+is stale builds it and takes the same body. 2 and 2b are each one replacement of their own.
+
+### 7.3 What holds across the steps
+
+- **A reader never waits.** The lane's walk holds one place at a time and waits for room with
+  nothing held, by the room wait it hands its faces to; a put on the reader's thread waits for
+  nothing (`waits_for_no_room`), as now.
+- **The completion layer and the expiry.** A put's answer and its expiry are the one send's
+  (`send_put`), so a blocking put that finds no room within its deadline expires as it does now,
+  and the session's `tx-expiry-keeps-session` policy settles it.
+- **Windows.** No step adds a primitive the Windows build lacks: the version is a `RisingCount`,
+  the slot's words are the atomics it reads now, and the hold is the place's.
+- **The tests of section 4**, and S3-5's of its section 6, hold in every form.
