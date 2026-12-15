@@ -1795,3 +1795,99 @@ mod document_vector_coverage {
         assert!(sidecars > 0, "out/wz-codecs holds no vector sidecar");
     }
 }
+
+/// A Request in a build that reads no Query body (`request-query` off): the Query arm, and the
+/// catch-all whose body is a Query, are read past by their framing and held as their tag and their
+/// bytes (SCE docs/adr/0072, amendment of 2026-12-15).
+#[cfg(all(
+    test,
+    feature = "alloc",
+    feature = "request-put-del",
+    not(feature = "request-query")
+))]
+mod crossed_query {
+    use crate::request::{RequestOwned, RequestOwnedVariant, RequestView, RequestViewVariant};
+    use crate::Heap;
+    use alloc::vec::Vec;
+    use sce_forge_runtime::codec::SceCursor;
+
+    /// The head of a Request: its header (mid 0x1C, M set: the key is the sender's alias, with no
+    /// suffix), its id 7 and its key's id 5.
+    const HEAD: [u8; 3] = [0x5C, 0x07, 0x05];
+
+    /// A Query body: its header (tag 0x03, P and Z set), parameters of two bytes, then two
+    /// extension entries, a ZInt one whose Z says another follows and a ZBuf one of two bytes.
+    const QUERY: [u8; 10] = [0xC3, 0x02, 0x61, 0x62, 0xB1, 0x2A, 0x52, 0x02, 0xAB, 0xCD];
+
+    /// A body of a tag no arm names (0x05, with C set and its byte), which the codec reads as a
+    /// Query's.
+    const OTHER: [u8; 2] = [0x25, 0x07];
+
+    /// A Put body: its header (tag 0x01) and a payload of two bytes.
+    const PUT: [u8; 4] = [0x01, 0x02, 0xAA, 0xBB];
+
+    fn request(body: &[u8]) -> Vec<u8> {
+        HEAD.iter().chain(body).copied().collect()
+    }
+
+    /// Each crossed body decodes, owned and as its view, into the alternative that holds the
+    /// tag its frame names and its bytes, and the Request writes back byte for byte. Turned red
+    /// by a build that reads the Query here, or a crossing that reads its body past or short.
+    #[test]
+    fn a_crossed_query_is_held_as_its_bytes_and_written_back_unchanged() {
+        for (body, tag) in [(&QUERY[..], 0x03), (&OTHER[..], 0x05)] {
+            let frame = request(body);
+            let mut cursor = SceCursor::new(&frame);
+            let owned = RequestOwned::<Heap>::decode(&mut cursor).expect("the Request decodes");
+            assert_eq!(cursor.remaining(), 0, "{frame:02X?} is read whole");
+            match &owned.body {
+                RequestOwnedVariant::Crossed(crossed) => {
+                    assert_eq!(crossed.tag(), tag);
+                    assert_eq!(crossed.bytes(), body);
+                }
+                other => panic!("tag {tag:#04x} is crossed; got {other:?}"),
+            }
+            assert_eq!(owned.encode_to_vec(), frame);
+            let view = RequestView::decode(&mut SceCursor::new(&frame)).expect("the view decodes");
+            match &view.body {
+                RequestViewVariant::Crossed(crossed) => {
+                    assert_eq!(crossed.tag(), tag);
+                    assert_eq!(crossed.body().as_slice(), body);
+                }
+                other => panic!("tag {tag:#04x} is crossed; got {other:?}"),
+            }
+            assert_eq!(view.encode_to_vec(), frame);
+        }
+    }
+
+    /// A batch of a Request whose Query is crossed and a Request whose body is a Put reads the
+    /// Put whole after it. Turned red by a crossing that stops short of the Query's chain.
+    #[test]
+    fn a_put_after_a_crossed_query_is_read_whole() {
+        let batch: Vec<u8> = request(&QUERY).into_iter().chain(request(&PUT)).collect();
+        let mut cursor = SceCursor::new(&batch);
+        let first = RequestView::decode(&mut cursor).expect("the first Request decodes");
+        assert!(matches!(first.body, RequestViewVariant::Crossed(_)));
+        let second = RequestView::decode(&mut cursor).expect("the second Request decodes");
+        assert!(
+            matches!(second.body, RequestViewVariant::CodecZenohMsgPut(_)),
+            "the second body is the Put; got {:?}",
+            second.body
+        );
+        assert_eq!(second.encode_to_vec(), request(&PUT));
+        assert_eq!(cursor.remaining(), 0);
+    }
+
+    /// The body a Request starts at holds the least frame of a Query, which is written as its one
+    /// header byte. Turned red by a default that is no Query's frame.
+    #[test]
+    fn a_default_request_body_writes_the_least_query_frame() {
+        match RequestOwnedVariant::<Heap>::default() {
+            RequestOwnedVariant::Crossed(crossed) => {
+                assert_eq!(crossed.tag(), 0x03);
+                assert_eq!(crossed.bytes(), &[0x03]);
+            }
+            other => panic!("the default body is a crossed Query; got {other:?}"),
+        }
+    }
+}
