@@ -16,6 +16,11 @@
 //! timestamps it chooses (older, then equal, then newer), under each consolidation mode, and
 //! prints what the get delivers in the order it arrives. Nothing here states the answer: the
 //! same probe is linked against both libraries and the two stdouts are held equal line by line.
+//!
+//! A last get is answered once more, by a reply stamped with an id of no set byte, which names no
+//! clock: zenoh-pico cannot write such a timestamp
+//! (`vendor/zenoh-pico/src/protocol/codec/message.c` @ `_Z_DEBUG("Attempted to encode invalid ID 0");`),
+//! so what the reply call answers and whether the get hears it are measured on both libraries.
 
 use std::path::Path;
 use std::process::Command;
@@ -113,6 +118,50 @@ static void one_leg(const char *tag,
     z_drop(z_move(rhandler));
 }
 
+/* A reply stamped by an id of no set byte, which names no clock: what the reply call answers, and
+   whether the get hears it. */
+static void unnamed_clock_leg(const z_loaned_session_t *cli,
+                              const z_loaned_fifo_handler_query_t *qhandler,
+                              const z_loaned_keyexpr_t *ke) {
+    z_owned_closure_reply_t rclosure;
+    z_owned_fifo_handler_reply_t rhandler;
+    if (z_fifo_channel_reply_new(&rclosure, &rhandler, 4) < 0) {
+        printf("unnamed.reply_channel=FAILED\n");
+        return;
+    }
+    z_get_options_t gopts;
+    z_get_options_default(&gopts);
+    gopts.consolidation = z_query_consolidation_none();
+    z_result_t get_rc = z_get(cli, ke, "", z_move(rclosure), &gopts);
+    printf("unnamed.get.rc=%d\n", (int)get_rc);
+    if (get_rc < 0) { return; }
+
+    z_owned_query_t q;
+    z_result_t q_rc = z_recv(qhandler, &q);
+    printf("unnamed.query.recv.rc=%d\n", (int)q_rc);
+    if (q_rc != Z_OK) { return; }
+    z_timestamp_t ts;
+    memset(&ts, 0, sizeof ts);
+    ts.valid = true;
+    ts.time = 100;
+    z_owned_bytes_t body;
+    z_bytes_copy_from_str(&body, "unnamed");
+    z_query_reply_options_t ropts;
+    z_query_reply_options_default(&ropts);
+    ropts.timestamp = &ts;
+    printf("unnamed.reply.rc=%d\n", (int)z_query_reply(z_loan(q), ke, z_move(body), &ropts));
+    z_drop(z_move(q));
+
+    int delivered = 0;
+    z_owned_reply_t reply;
+    while (z_recv(z_loan(rhandler), &reply) == Z_OK) {
+        delivered++;
+        z_drop(z_move(reply));
+    }
+    printf("unnamed.delivered=%d\n", delivered);
+    z_drop(z_move(rhandler));
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) { fprintf(stderr, "usage: probe <endpoint>\n"); return 2; }
 
@@ -135,6 +184,7 @@ int main(int argc, char **argv) {
     one_leg("none", z_loan(cli), z_loan(qhandler), z_loan(ke), z_query_consolidation_none());
     one_leg("monotonic", z_loan(cli), z_loan(qhandler), z_loan(ke), z_query_consolidation_monotonic());
     one_leg("latest", z_loan(cli), z_loan(qhandler), z_loan(ke), z_query_consolidation_latest());
+    unnamed_clock_leg(z_loan(cli), z_loan(qhandler), z_loan(ke));
 
     z_drop(z_move(qable));
     z_drop(z_move(qhandler));
@@ -213,6 +263,8 @@ fn anchors() -> Vec<&'static str> {
         "monotonic.query.recv.rc=0",
         "latest.get.rc=0",
         "latest.query.recv.rc=0",
+        "unnamed.get.rc=0",
+        "unnamed.query.recv.rc=0",
         "done",
     ]
 }
