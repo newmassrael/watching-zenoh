@@ -1346,8 +1346,9 @@ fn a_write_reads_on_from_the_last_declaration_it_was_handed() {
     let first = subscribe(&mut tables, "demo/on/a");
     let second = subscribe(&mut tables, "demo/on/b");
     let mut from = 0;
-    let next =
-        |tables: &Tables, from: &mut usize| tables.next_owed::<Said<'_>>(0, LINK, from, &mut None);
+    let next = |tables: &Tables, from: &mut usize| {
+        tables.next_owed::<Said<'_>>(0, LINK, Telling::AsMade, from, &mut None)
+    };
     assert_eq!(
         next(&tables, &mut from),
         Some(Owed::Declared(sub_row(&first))),
