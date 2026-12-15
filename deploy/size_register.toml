@@ -2750,6 +2750,19 @@ estimate = [0, 500]
 after = ["WP-1"]
 deletes = ["net::poll_on"]
 
+[[step]]
+id = "WP-8"
+title = "the open's look the dial of the face table's first row, its own holding gone"
+design = "docs/size/win-design/win-peer.md"
+section = "5.8"
+status = "not-started"
+families = ["scouting", "rest"]
+cases = ["pico-peer-coop", "pico-api-coop-nostd"]
+owner = "win-peer"
+estimate = [300, 700]
+after = ["WP-1"]
+deletes = ["lookup_place", "cell_holding", "PlaceHolder::over", "LookPlace::placed", "ArenaPlan::lay_lookup"]
+
 [[document]]
 path = "docs/size/readings/api-twin-over-peer.md"
 about = "The API twin over the peer: what its planes add, and the excess each adds"
