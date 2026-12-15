@@ -29,7 +29,7 @@
 //! it, and the old link ends when the listener's lease of the dialler does.
 //!
 //! The same faults are put between a wz listener and each dialler, the zenoh-pico client and a wz
-//! peer: a wz listener whose `link-takeover` is `keep-held`, the default, holds the old link as
+//! client: a wz listener whose `link-takeover` is `keep-held`, the default, holds the old link as
 //! zenoh-pico's does, and owes the dialler the same recovery.
 //!
 //! ## The control
@@ -39,8 +39,11 @@
 //! `_z_fut_fn_result_t _z_client_reopen_task_fn(void *ztc_arg, _z_executor_t *executor) {`), so it
 //! is the dialler of the control, against the same listener under the same cuts; a zenoh-pico peer
 //! does not dial a lost peer again (`vendor/zenoh-pico/src/transport/manager.c` @
-//! `peer->_state = _Z_PENDING_PEER_STATE_DONE;`) and has no run of its own here. A control that
-//! fails says the harness or the host cannot carry the measurement, and nothing about wz.
+//! `peer->_state = _Z_PENDING_PEER_STATE_DONE;`) and has no run of its own here. wz's dialler is
+//! a client for the same reason: under its `reconnect` policy's default, `as-mode`, a client dials
+//! a lost endpoint again at once and every `reconnect-interval-ms`, as zenoh-pico's client, and a
+//! peer, as zenoh-pico's peer, never. A control that fails says the harness or the host cannot
+//! carry the measurement, and nothing about wz.
 //!
 //! A red of the subject means: the dialler never dialled again; no sample crossed within
 //! `REDIAL_WITHIN` of the cut; a sample put once the link carried again was lost; samples out of
@@ -292,24 +295,24 @@ fn departures(listener: Listener<'_>, dialler: Dialler<'_>) -> Vec<String> {
     found
 }
 
-/// A wz peer that dials a zenoh-pico peer listener, loses its stream and dials it again carries
+/// A wz client that dials a zenoh-pico peer listener, loses its stream and dials it again carries
 /// every sample put once the new link is up, both ways, whether the listener read the old link's
 /// end first or holds it until its lease ends it: on the real zenoh-pico client first, then on wz.
 // wz-proves: session-reconnect wz->pico partial
 #[test]
 #[ignore = "runs real zenoh-pico and wz processes through a relay that cuts the stream; Layer S \
             runs via --ignored"]
-fn a_peer_that_dials_a_pico_listener_again_carries_both_ways_whichever_end_it_reads_first() {
+fn a_client_that_dials_a_pico_listener_again_carries_both_ways_whichever_end_it_reads_first() {
     let probes = Probes::build();
     let pico = Listener {
         exe: &probes.pico,
         library: "zenoh-pico",
     };
     control(&probes, pico);
-    let subject = departures(pico, wz_peer(&probes));
+    let subject = departures(pico, wz_client(&probes));
     assert!(
         subject.is_empty(),
-        "a wz peer departed across a cut and re-dialled stream to a zenoh-pico listener:\n{}",
+        "a wz client departed across a cut and re-dialled stream to a zenoh-pico listener:\n{}",
         subject.join("\n")
     );
 }
@@ -333,18 +336,18 @@ fn control(probes: &Probes, pico: Listener<'_>) {
     );
 }
 
-/// The wz peer that dials.
-fn wz_peer(probes: &Probes) -> Dialler<'_> {
+/// The wz client that dials: the mode whose default dials a lost endpoint again.
+fn wz_client(probes: &Probes) -> Dialler<'_> {
     Dialler {
         exe: &probes.wz,
         library: "wz",
-        mode: "peer",
+        mode: "client",
     }
 }
 
 /// A wz peer listener whose dialler loses its stream under each cut and dials it again carries
 /// every sample put once the new link is up, both ways, to the zenoh-pico client and to a wz
-/// peer: the zenoh-pico client against a zenoh-pico listener first, the CONTROL, then each
+/// client: the zenoh-pico client against a zenoh-pico listener first, the CONTROL, then each
 /// dialler against wz.
 // wz-proves: session-reconnect pico->wz partial
 #[test]
@@ -371,7 +374,7 @@ fn a_wz_listener_carries_both_ways_again_after_each_fault_on_its_diallers_stream
             mode: "client",
         },
     );
-    subject.extend(departures(wz, wz_peer(&probes)));
+    subject.extend(departures(wz, wz_client(&probes)));
     assert!(
         subject.is_empty(),
         "a dialler departed across a faulted and re-dialled stream to a wz listener:\n{}",
