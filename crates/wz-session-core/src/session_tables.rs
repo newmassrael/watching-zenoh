@@ -78,7 +78,7 @@ use crate::keyexpr_match::{keyexpr_intersects, keyexpr_intersects_text_with, Key
 use crate::link_restriction::{FaceLink, RowLinks};
 use crate::locality::Locality;
 use crate::named_key::{NamedKey, Prefix};
-use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce};
+use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce, SessionPolicy};
 use crate::policy_binding::{Bound, PolicyValue};
 use crate::pubsub::{
     admit_from_peer, any_local_match, fire_into_planned, past_matcher_depth, row_hears, Admission,
@@ -1081,7 +1081,7 @@ pub type KeyexprHolds = u16;
 
 /// Where a key expression declaration stands toward the peers: the one state of its life on the
 /// wire. A declaration is made `Local` or `OnWire` as the session's `declared-key-announce`
-/// says ([`SessionTables::rule_keyexprs`]); the first entity named on a `Local` one moves it
+/// says ([`SessionTables::rule`]); the first entity named on a `Local` one moves it
 /// `OnWire` ([`SessionTables::tell_keyexpr`]); its last holder's going removes it, or keeps an
 /// `OnWire` one `Retired` as `declared-key-retire` says, until the next declaration of its
 /// key holds it `OnWire` again. Only a declaration past `Local` names a key on the wire
@@ -1098,9 +1098,9 @@ pub enum KeyexprStage {
 }
 
 /// What the session's policies, and a close it began, say of its declarations' life on the wire
-/// ([`KeyexprStage`]): upstream's at all zero bytes, as tables told nothing are. Each policy is
-/// held as the build bounds it ([`Bound`]), so one the build fixes to a value is held in no byte
-/// and read as a constant, and the branches of its other values are not built.
+/// ([`KeyexprStage`]). Each policy is held as the session's policy holds it ([`Bound`]), so one the
+/// build fixes to a value is held in no byte and read as a constant, and the branches of its other
+/// values are not built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct KeyexprRules {
     /// `declared-key-announce`: `at-first-entity` makes a new declaration `Local`.
@@ -1116,31 +1116,38 @@ struct KeyexprRules {
 }
 
 impl Default for KeyexprRules {
-    /// Upstream's rules, as the zero bytes are, where the build's domain holds them.
     fn default() -> Self {
-        Self::of(
-            DeclaredKeyAnnounce::AtDeclare,
-            DeclaredKeyRetire::AtUndeclare,
-            RedeclaredKeyAnnounce::Once,
-            false,
-        )
+        Self::UNRULED
     }
 }
 
 impl KeyexprRules {
-    /// The rules of the policies' values, `begun` the close's mark. A value outside the build's
-    /// domain is none a session of the build holds: its policy's default stands.
-    fn of(
-        announce: DeclaredKeyAnnounce,
-        retire: DeclaredKeyRetire,
-        redeclared: RedeclaredKeyAnnounce,
-        begun: bool,
-    ) -> Self {
+    /// The rules of tables no open has ruled yet ([`SessionTables::rule`]): upstream's, each
+    /// where the build's domain holds it, as the tables' zero bytes are.
+    const UNRULED: Self = Self {
+        announce: Bound::or_build_default(
+            DeclaredKeyAnnounce::AtDeclare,
+            DeclaredKeyAnnounce::AtDeclare as usize,
+        ),
+        retire: Bound::or_build_default(
+            DeclaredKeyRetire::AtUndeclare,
+            DeclaredKeyRetire::AtUndeclare as usize,
+        ),
+        close_begun: false,
+        redeclared: Bound::or_build_default(
+            RedeclaredKeyAnnounce::Once,
+            RedeclaredKeyAnnounce::Once as usize,
+        ),
+    };
+
+    /// The rules `policy` states, `begun` the close's mark. Each value is one the policy holds,
+    /// so inside the build's domain.
+    fn of(policy: &SessionPolicy, begun: bool) -> Self {
         Self {
-            announce: Bound::select(announce).unwrap_or_default(),
-            retire: Bound::select(retire).unwrap_or_default(),
+            announce: Bound::inside(policy.declared_key_announce()),
+            retire: Bound::inside(policy.declared_key_retire()),
             close_begun: begun,
-            redeclared: Bound::select(redeclared).unwrap_or_default(),
+            redeclared: Bound::inside(policy.redeclared_key_announce()),
         }
     }
 
@@ -4096,9 +4103,9 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// first.
     next_expr: ExprId,
     /// What the session's policies say of its declarations' life on the wire
-    /// ([`Self::rule_keyexprs`]).
+    /// ([`Self::rule`]).
     keyexpr_rules: KeyexprRules,
-    /// What the session's policies rule of its own declarations ([`Self::rule_declarations`]).
+    /// What the session's policies rule of its own declarations ([`Self::rule`]).
     declare_rules: own_key::DeclareRules,
     /// Moves after every subscriber declared or undeclared, and when the key gate is replaced
     /// ([`crate::pubsub::LocalSubscribers::epoch`]): what a side's answer kept for a key was read
@@ -5309,16 +5316,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         );
     }
 
-    /// State what the session's policies say of its declarations' life on the wire
-    /// ([`KeyexprStage`]): at its open, before anything is declared.
-    pub fn rule_keyexprs(
-        &mut self,
-        announce: DeclaredKeyAnnounce,
-        retire: DeclaredKeyRetire,
-        redeclared: RedeclaredKeyAnnounce,
-    ) {
-        self.keyexpr_rules =
-            KeyexprRules::of(announce, retire, redeclared, self.keyexpr_rules.close_begun);
+    /// Rule the session's declarations by its policies, `policy`, at its open, before anything is
+    /// declared: their life on the wire ([`KeyexprStage`]) and what each declaration of the
+    /// session's own is asked and refused ([`SessionTables::declare`]). The tables read each
+    /// policy as `policy` holds it, a copy of no other form.
+    pub fn rule(&mut self, policy: &SessionPolicy) {
+        self.keyexpr_rules = KeyexprRules::of(policy, self.keyexpr_rules.close_begun);
+        self.declare_rules = own_key::DeclareRules::of(policy);
     }
 
     /// State whether the session's undeclarations from here on are its close's, `begun`, or,
@@ -5330,12 +5334,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// A declaration kept so stays one under its id after a close that stopped.
     pub fn begin_close_undeclarations(&mut self, begun: bool) {
         self.keyexpr_rules.close_begun = begun;
-    }
-
-    /// State what the session's policies rule of its own declarations, before anything is
-    /// declared ([`SessionTables::declare`]).
-    pub fn rule_declarations(&mut self, rules: own_key::DeclareRules) {
-        self.declare_rules = rules;
     }
 
     /// Move the declaration `declared` names from `Local` to `OnWire`, as the first entity named
@@ -8521,7 +8519,8 @@ impl<F: RowCallbacks> SessionTables<F, crate::bounded::OnUse> {
 // SAFETY: of a policy whose sequences are empty at all zero bytes (`ZeroSeqs`) and whose key handle
 // is `ZeroEmpty` (the region's `LentKeys`, whose zero is no arena; the on-use `BudgetKeys`, whose
 // zero is no budget): the ids are counts of ids handed out, a zero expression id is minted as 1,
-// the declarations' rules of zero are each policy's first value, upstream's, or no byte where the build fixes it (`KeyexprRules`),
+// the declarations' rules of zero are each policy's first value, upstream's, or no byte where
+// the build fixes it (`KeyexprRules`, `own_key::DeclareRules`),
 // the request id, the epochs and the filters' moves are counts, the gets' due time of zero is none; the key gate of zero
 // is the open one; the handle the rows are published to tells no one at zero (`RowsPublished`); the match memory and the held replies are `ZeroEmpty` of such a policy; every
 // table is a `SlotMap` of it (`ZeroEmpty`) or, absent, no bytes (`Presence` is sealed to the two);

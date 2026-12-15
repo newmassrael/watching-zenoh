@@ -9711,12 +9711,12 @@ fn counts_own(plane: FilterPlane, count_local: bool, policy: &SessionPolicy) -> 
 }
 
 /// Whether the session delivers to its own entities of `plane`'s kind: its subscribers and its
-/// queryables in a build carrying each while `policy` turns `local-subscriber` and
-/// `local-queryable` on.
+/// queryables while `policy` turns `local-subscriber` and `local-queryable` on, which a build
+/// lets it only where it carries each (the assertion below).
 fn delivers_own(plane: Plane, policy: &SessionPolicy) -> bool {
     match plane {
-        Plane::Subscribers => cfg!(feature = "local-subscriber") && policy.local_subscriber(),
-        Plane::Queryables { .. } => cfg!(feature = "local-queryable") && policy.local_queryable(),
+        Plane::Subscribers => policy.local_subscriber(),
+        Plane::Queryables { .. } => policy.local_queryable(),
     }
 }
 
@@ -9729,6 +9729,25 @@ pub struct BatchStepped {
     /// may not be dropped: `true` for a start, which hands nothing, and for a peer.
     pub written: bool,
 }
+
+// A build whose `local-subscriber` or `local-queryable` policy can be on carries this engine's
+// delivery to the session's own entities of that kind, its feature of the same name: the session's
+// tables count those entities as the policy says (`SessionTables::rule`), so a policy the engine
+// could not carry out is refused where the build is compiled, not read as off.
+const _: () = {
+    use wz_session_core::policy::{LocalQueryable, LocalSubscriber};
+    use wz_session_core::policy_binding::PolicyValue;
+    assert!(
+        cfg!(feature = "local-subscriber")
+            || !LocalSubscriber::DOMAIN.contains_index(LocalSubscriber::On as usize),
+        "the `local-subscriber` policy can be on, and this wz-capi-coop lacks `local-subscriber`"
+    );
+    assert!(
+        cfg!(feature = "local-queryable")
+            || !LocalQueryable::DOMAIN.contains_index(LocalQueryable::On as usize),
+        "the `local-queryable` policy can be on, and this wz-capi-coop lacks `local-queryable`"
+    );
+};
 
 /// Whether the batch window of the link of `actions` took `step`. Out of line, so the walk over
 /// the links that asks each is one loop: with the step's match inlined in it, the compiler writes
@@ -12767,12 +12786,6 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     where
         C: Clone;
 
-    /// State the session's policies over its own declarations in its tables, once, at its open
-    /// ([`wz_session_core::session_tables::own_key::DeclareRules`]).
-    fn rule_declarations(&mut self)
-    where
-        C: Clone;
-
     /// Take the row `row` names out of the tables, of any table of the session's declarations
     /// (`SessionTables::undeclare`): the one body of a row's going, an undeclaration's, a
     /// declaration's taken back whole (`tell` false, nothing of the entity told) and a key's hold
@@ -12994,31 +13007,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
                 }
                 tables.judge_filter(row, judging, &peers)
             });
-    }
-
-    fn rule_declarations(&mut self)
-    where
-        C: Clone,
-    {
-        let policy = &self.engine.policy;
-        // A build without `link-sets` honours no set.
-        #[cfg(feature = "link-sets")]
-        let honours = policy.entity_link_restriction();
-        #[cfg(not(feature = "link-sets"))]
-        let honours = false;
-        let rules = wz_session_core::session_tables::own_key::DeclareRules::new(
-            policy.write_filter_scope(),
-            delivers_own(Plane::Subscribers, policy),
-            delivers_own(
-                Plane::Queryables {
-                    complete_required: false,
-                },
-                policy,
-            ),
-            honours,
-            self.engine.outbound_gate(),
-        );
-        tables_mut(&mut self.app).rule_declarations(rules);
     }
 
     #[cfg(feature = "key-set-closed")]
@@ -19537,9 +19525,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.is_closing() {
             return Err(closed);
         }
-        // A rule this build reads not is refused by name before anything is taken, as a set the
-        // session does not honour is.
-        if link_sets::refuses_rule(links) {
+        // A rule this build reads not, and a set it keeps not, is refused by name before anything
+        // is taken, as a set the session does not honour is.
+        if link_sets::refuses_rule(links) || link_sets::refuses_set(links) {
             return Err(refused_at(
                 &naming,
                 Declined::NotHonoured(wz_capi_port::StatementNotHonoured::Links),

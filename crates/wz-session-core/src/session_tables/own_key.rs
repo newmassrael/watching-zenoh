@@ -31,7 +31,8 @@ use super::{
 use crate::bounded::Storage;
 use crate::outbound_key_gate::OutboundKeyGate;
 use crate::policy::{
-    EntityLinkRestriction, LocalQueryable, LocalSubscriber, OutboundKeyCanon, WriteFilterScope,
+    EntityLinkRestriction, LocalQueryable, LocalSubscriber, OutboundKeyCanon, SessionPolicy,
+    WriteFilterScope,
 };
 use crate::policy_binding::{Bound, PolicyValue};
 
@@ -66,15 +67,16 @@ pub enum RetractAs {
 }
 
 /// What the session's policies rule of its own declarations, stated once at its open
-/// ([`SessionTables::rule_declarations`]); the default rules a session whose open stated none.
-/// Each policy is held as the build bounds it ([`Bound`]), so one the build fixes to a value is
-/// held in no byte and read as a constant, and the branches of its other values are not built.
+/// ([`SessionTables::rule`]). Each policy is held as the session's policy holds it ([`Bound`]), so
+/// one the build fixes to a value is held in no byte and read as a constant, and the branches of
+/// its other values are not built.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DeclareRules {
     /// `write-filter-scope`: `off` asks a write filter's Interest of no peer.
     filter_scope: Bound<WriteFilterScope, { WriteFilterScope::HELD }>,
-    /// Whether the session delivers to its own subscribers and to its own queryables, which a
-    /// write filter counts only where its entity sends to its own session too.
+    /// `local-subscriber` and `local-queryable`: whether the session delivers to its own
+    /// subscribers and to its own queryables, which a write filter counts only where its entity
+    /// sends to its own session too.
     own_subscribers: Bound<LocalSubscriber, { LocalSubscriber::HELD }>,
     own_queryables: Bound<LocalQueryable, { LocalQueryable::HELD }>,
     /// `entity-link-restriction`: whether a set of links an entity is limited to is honoured.
@@ -86,36 +88,41 @@ pub struct DeclareRules {
 
 impl Default for DeclareRules {
     fn default() -> Self {
-        Self::new(
-            WriteFilterScope::Session,
-            false,
-            false,
-            false,
-            OutboundKeyGate::AsHeld,
-        )
+        Self::UNRULED
     }
 }
 
 impl DeclareRules {
-    /// The rules of the policies' values: the write filters' scope, whether the session delivers
-    /// to its own subscribers and to its own queryables, whether it honours a set of links, and
-    /// its outbound key gate. A value outside the build's domain is none a session of the build
-    /// holds: its policy's default stands.
-    pub fn new(
-        filter_scope: WriteFilterScope,
-        own_subscribers: bool,
-        own_queryables: bool,
-        honours: bool,
-        outbound: OutboundKeyGate,
-    ) -> Self {
+    /// The rules of tables no open has ruled yet: upstream's, each where the build's domain holds
+    /// it, as the tables' zero bytes are.
+    const UNRULED: Self = Self {
+        filter_scope: Bound::or_build_default(
+            WriteFilterScope::Session,
+            WriteFilterScope::Session as usize,
+        ),
+        own_subscribers: Bound::or_build_default(
+            LocalSubscriber::Off,
+            LocalSubscriber::Off as usize,
+        ),
+        own_queryables: Bound::or_build_default(LocalQueryable::Off, LocalQueryable::Off as usize),
+        honours: Bound::or_build_default(
+            EntityLinkRestriction::Off,
+            EntityLinkRestriction::Off as usize,
+        ),
+        outbound: Bound::or_build_default(OutboundKeyCanon::Off, OutboundKeyCanon::Off as usize),
+    };
+
+    /// The rules `policy` states. Each value is one the policy holds, so inside the build's
+    /// domain.
+    pub(crate) fn of(policy: &SessionPolicy) -> Self {
         Self {
-            filter_scope: Bound::select(filter_scope).unwrap_or_default(),
-            own_subscribers: Bound::select(LocalSubscriber::from(own_subscribers))
-                .unwrap_or_default(),
-            own_queryables: Bound::select(LocalQueryable::from(own_queryables)).unwrap_or_default(),
-            honours: Bound::select(EntityLinkRestriction::from(honours)).unwrap_or_default(),
-            outbound: Bound::select(OutboundKeyCanon::from(outbound == OutboundKeyGate::Canon))
-                .unwrap_or_default(),
+            filter_scope: Bound::inside(policy.write_filter_scope()),
+            own_subscribers: Bound::inside(LocalSubscriber::from(policy.local_subscriber())),
+            own_queryables: Bound::inside(LocalQueryable::from(policy.local_queryable())),
+            honours: Bound::inside(EntityLinkRestriction::from(
+                policy.entity_link_restriction(),
+            )),
+            outbound: Bound::inside(OutboundKeyCanon::from(policy.outbound_key_canon())),
         }
     }
 
@@ -589,7 +596,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// Declare `prefix` as the session's own on `links`, or hold the declaration of it the session
     /// made already once more, under an id `usable` admits: a full table makes room of a
     /// declaration the session keeps for the peers until its close, and a new key the session's
-    /// outbound gate refuses ([`DeclareRules::outbound`]) is not declared, as no link would
+    /// outbound gate refuses (`outbound-key-canon`, [`DeclareRules`]) is not declared, as no link would
     /// carry it. What the peers are told of it is written to `told`, which the caller hands as
     /// nothing told: the row told now, a new one the session tells as it is made, the row told
     /// again, and the declaration evicted for room, whose retraction goes first; that one is

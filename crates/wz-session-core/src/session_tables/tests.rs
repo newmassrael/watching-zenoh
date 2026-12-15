@@ -14047,6 +14047,34 @@ fn a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone() {
     );
 }
 
+/// The build's policies with the three of its declarations' life on the wire at `announce`,
+/// `retire` and `redeclared`, the rest at their defaults.
+fn keys_policy(
+    announce: crate::policy::DeclaredKeyAnnounce,
+    retire: crate::policy::DeclaredKeyRetire,
+    redeclared: crate::policy::RedeclaredKeyAnnounce,
+) -> crate::policy::SessionPolicy {
+    let mut policy = crate::policy::SessionPolicy::defaults();
+    let every = "the test build's domain holds every value";
+    policy.select_declared_key_announce(announce).expect(every);
+    policy.select_declared_key_retire(retire).expect(every);
+    policy
+        .select_redeclared_key_announce(redeclared)
+        .expect(every);
+    policy
+}
+
+/// The policies of upstream's declarations, `policy` as `keys_policy` makes it of upstream's
+/// three values.
+fn upstream_policy() -> crate::policy::SessionPolicy {
+    use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce};
+    keys_policy(
+        DeclaredKeyAnnounce::AtDeclare,
+        DeclaredKeyRetire::AtUndeclare,
+        RedeclaredKeyAnnounce::Once,
+    )
+}
+
 /// The tables of a session whose `declared-key-announce` and `declared-key-retire` are `announce`
 /// and `retire`.
 fn ruled(
@@ -14054,7 +14082,11 @@ fn ruled(
     retire: crate::policy::DeclaredKeyRetire,
 ) -> SessionTables<Calls, Built> {
     let mut tables = of_build::<Calls>();
-    tables.rule_keyexprs(announce, retire, crate::policy::RedeclaredKeyAnnounce::Once);
+    tables.rule(&keys_policy(
+        announce,
+        retire,
+        crate::policy::RedeclaredKeyAnnounce::Once,
+    ));
     tables
 }
 
@@ -14225,7 +14257,7 @@ fn a_retired_declaration_keeps_its_id_and_is_held_again_with_nothing_told() {
 /// left the session open retracts with the last holder again. The CONTROL is the same tables
 /// before the close began. Turned red by a release that reads no close
 /// (`release_keyexpr`), or a rule of the open that clears a close begun
-/// (`SessionTables::rule_keyexprs`).
+/// (`SessionTables::rule`).
 #[test]
 fn a_close_begun_retracts_no_key_whose_last_holder_goes() {
     use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire};
@@ -14250,11 +14282,11 @@ fn a_close_begun_retracts_no_key_whose_last_holder_goes() {
         "the subscriber holds it"
     );
     tables.begin_close_undeclarations(true);
-    tables.rule_keyexprs(
+    tables.rule(&keys_policy(
         DeclaredKeyAnnounce::AtDeclare,
         DeclaredKeyRetire::AtUndeclare,
         crate::policy::RedeclaredKeyAnnounce::Once,
-    );
+    ));
     let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
     assert_eq!(undeclared.id, sub.id, "the entity's own retraction");
     assert!(undeclared.retraction.is_some(), "read off its row");
@@ -14282,11 +14314,11 @@ fn a_close_begun_retracts_no_key_whose_last_holder_goes() {
 fn a_full_table_makes_room_of_a_retired_declaration() {
     use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire};
     let mut tables = held_tables(&small_rows());
-    tables.rule_keyexprs(
+    tables.rule(&keys_policy(
         DeclaredKeyAnnounce::AtDeclare,
         DeclaredKeyRetire::AtClose,
         crate::policy::RedeclaredKeyAnnounce::Once,
-    );
+    ));
     let first = tables.declare_keyexpr("k/0").unwrap();
     let second = tables.declare_keyexpr("k/1").unwrap();
     assert_eq!(
@@ -14318,11 +14350,11 @@ fn a_key_step_evicts_a_retired_declaration_only_on_a_full_table() {
     use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce};
     use crate::session_tables::own_key::Unnamed;
     let mut tables = held_tables(&small_rows());
-    tables.rule_keyexprs(
+    tables.rule(&keys_policy(
         DeclaredKeyAnnounce::AtDeclare,
         DeclaredKeyRetire::AtClose,
         RedeclaredKeyAnnounce::Once,
-    );
+    ));
     let any = |_: ExprId| true;
     let (first, told) = own_declared(&mut tables, "k/0", any);
     let first = first.expect("room");
@@ -14360,16 +14392,18 @@ fn a_key_step_evicts_a_retired_declaration_only_on_a_full_table() {
 fn a_key_step_refuses_a_gated_key_and_skips_the_shared_ids() {
     use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce};
     let mut tables = of_build::<Calls>();
-    #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
+    #[cfg(all(
+        feature = "outbound-key-canon",
+        feature = "storage-profile",
+        feature = "carries-outbound-key-canon"
+    ))]
     {
-        use crate::session_tables::own_key::{DeclareRules, Unnamed};
-        tables.rule_declarations(DeclareRules::new(
-            crate::policy::WriteFilterScope::Session,
-            false,
-            false,
-            false,
-            crate::session_init_params::OutboundKeyGate::Canon,
-        ));
+        use crate::session_tables::own_key::Unnamed;
+        let mut policy = upstream_policy();
+        policy
+            .select_outbound_key_canon(crate::policy::OutboundKeyCanon::On)
+            .expect("the build carries the outbound key gate");
+        tables.rule(&policy);
         let (refused, told) = own_declared(&mut tables, "**/c/*", |_| true);
         assert_eq!(
             (refused.map(|_| ()), told.evicted),
@@ -14386,11 +14420,11 @@ fn a_key_step_refuses_a_gated_key_and_skips_the_shared_ids() {
     assert!(!again.expect("a held key once more").new);
     assert_eq!((told.rows[0], told.again), (None, None), "told once");
 
-    tables.rule_keyexprs(
+    tables.rule(&keys_policy(
         DeclaredKeyAnnounce::AtDeclare,
         DeclaredKeyRetire::AtUndeclare,
         RedeclaredKeyAnnounce::Again,
-    );
+    ));
     let (held, told_again) = own_declared(&mut tables, "demo/ok", |_| true);
     held.expect("held once more");
     assert_eq!(told_again.again, Some(made.handle));
@@ -14789,11 +14823,11 @@ fn a_refused_id_retires_a_revived_declaration_again() {
     use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce};
     use crate::session_tables::own_key::{OwnKey, RefusedAt, RetractAs};
     let mut tables = of_build::<Calls>();
-    tables.rule_keyexprs(
+    tables.rule(&keys_policy(
         DeclaredKeyAnnounce::AtDeclare,
         DeclaredKeyRetire::AtClose,
         RedeclaredKeyAnnounce::Once,
-    );
+    ));
     let (made, told) = own_declared(&mut tables, "demo/r", |_| true);
     let handle = made.expect("a key with room").handle;
     assert_eq!(told.rows[0], Some(handle), "CONTROL: told as it is made");
@@ -14993,11 +15027,11 @@ fn a_callers_declaration_goes_to_the_wire_once_its_first_row_stands() {
     use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce};
     use crate::session_tables::own_key::{OwnKey, RetractAs};
     let mut tables = of_build::<Calls>();
-    tables.rule_keyexprs(
+    tables.rule(&keys_policy(
         DeclaredKeyAnnounce::AtFirstEntity,
         DeclaredKeyRetire::AtUndeclare,
         RedeclaredKeyAnnounce::Once,
-    );
+    ));
     let (held, told) = own_declared(&mut tables, "demo/g", |_| true);
     let held = held.expect("a key with room");
     assert_eq!(
@@ -15128,14 +15162,14 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
         "the session delivers to none of its own"
     );
 
-    use crate::session_tables::own_key::DeclareRules;
-    tables.rule_declarations(DeclareRules::new(
-        crate::policy::WriteFilterScope::Off,
-        true,
-        false,
-        false,
-        crate::session_init_params::OutboundKeyGate::AsHeld,
-    ));
+    let mut policy = upstream_policy();
+    policy
+        .select_write_filter_scope(crate::policy::WriteFilterScope::Off)
+        .expect("the test build's domain holds every value");
+    // `on` is in the domain of a build that carries the session's delivery to its own
+    // subscribers alone; elsewhere the build's one value stands, which counts none.
+    let _ = policy.select_local_subscriber(crate::policy::LocalSubscriber::On);
+    tables.rule(&policy);
     let counting = |count_local| {
         Entity::Filter(own_key::RowAsk::WriteFilter {
             plane: Plane::Subscribers,
@@ -15185,33 +15219,35 @@ fn a_complete_queryable_held_as_given_answers_what_its_canon_form_includes() {
 }
 
 /// The tables' rules of their keys read each policy as the session's open stated it, and a close
-/// begun retires a told declaration whatever `declared-key-retire` says. The CONTROL is upstream's
-/// rules, which hold back, retire and tell again nothing. Turned red by a rule read off another
-/// value than its policy's (`KeyexprRules::of`), or a close begun that retires nothing.
+/// begun retires a told declaration whatever `declared-key-retire` says. The CONTROL is the rules
+/// of tables no open ruled, upstream's, which hold back, retire and tell again nothing. Turned red
+/// by a rule read off another policy than its own (`KeyexprRules::of`), or a close begun that
+/// retires nothing.
 #[test]
 fn the_keys_rules_read_each_policy_as_the_open_stated_it() {
     use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce};
-    let upstream = KeyexprRules::default();
+    let unruled = KeyexprRules::default();
     assert_eq!(
-        (upstream.made(), upstream.retires(), upstream.again()),
+        (unruled.made(), unruled.retires(), unruled.again()),
         (KeyexprStage::OnWire, false, false),
         "CONTROL"
     );
     let stated = KeyexprRules::of(
-        DeclaredKeyAnnounce::AtFirstEntity,
-        DeclaredKeyRetire::AtClose,
-        RedeclaredKeyAnnounce::Again,
+        &keys_policy(
+            DeclaredKeyAnnounce::AtFirstEntity,
+            DeclaredKeyRetire::AtClose,
+            RedeclaredKeyAnnounce::Again,
+        ),
         false,
     );
     assert_eq!(
         (stated.made(), stated.retires(), stated.again()),
         (KeyexprStage::Local, true, true)
     );
-    let closing = KeyexprRules::of(
-        DeclaredKeyAnnounce::AtDeclare,
-        DeclaredKeyRetire::AtUndeclare,
-        RedeclaredKeyAnnounce::Once,
-        true,
+    let closing = KeyexprRules::of(&upstream_policy(), true);
+    assert_eq!(
+        (closing.made(), closing.retires(), closing.again()),
+        (KeyexprStage::OnWire, true, false),
+        "a close begun retires"
     );
-    assert!(closing.retires(), "a close begun retires");
 }
