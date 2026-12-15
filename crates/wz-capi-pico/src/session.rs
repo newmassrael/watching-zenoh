@@ -6954,8 +6954,13 @@ pub unsafe extern "C" fn zp_read_options_default(options: *mut zp_read_options_t
 /// - a session with no transport, one closed (its close let its links go) or a client's whose
 ///   link is gone, answers `_Z_ERR_TRANSPORT_NOT_AVAILABLE`, and reads nothing;
 /// - one whose transport carries no peer and joined no group, a peer that listens and that no
-///   peer dialled, answers `_Z_ERR_TRANSPORT_RX_FAILED` and reads nothing
-///   (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `_Z_ERROR_RETURN(_Z_ERR_TRANSPORT_RX_FAILED);`);
+///   peer dialled, answers `_Z_ERR_TRANSPORT_RX_FAILED`, the code of zenoh-pico's guard against
+///   no peer (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+///   `_Z_ERROR_RETURN(_Z_ERR_TRANSPORT_RX_FAILED);`), and reads nothing. That guard never holds
+///   upstream: the first peer of an empty list is not null
+///   (`vendor/zenoh-pico/src/collections/list.c` @
+///   `void *_z_slist_value(const _z_slist_t *node) { return _z_slist_node_value(node); }`), and
+///   zenoh-pico's read goes through it, so upstream defines no answer there;
 /// - a read that took input answers `Z_OK`, and one that found none `_Z_NO_DATA_PROCESSED`, or
 ///   `_Z_ERR_TRANSPORT_NOT_ENOUGH_BYTES` for a single read, whose message never came
 ///   ([`Z_ERR_TRANSPORT_NOT_ENOUGH_BYTES`], [`Z_NO_DATA_PROCESSED`]).

@@ -146,6 +146,15 @@ int main(int argc, char **argv) {
 
 /// The program-driven reads. `argv[1]` is an endpoint, `argv[2]` `listen` (the driver listens and
 /// nobody dials it) or `dial` (the driver is a client of a listening demo).
+///
+/// A listener nobody dialled is not read: zenoh-pico's unicast read takes the first peer of an
+/// empty list, whose value is not null but the list's null plus the node header
+/// (`vendor/zenoh-pico/src/collections/list.c` @
+/// `void *_z_slist_value(const _z_slist_t *node) { return _z_slist_node_value(node); }`), so its
+/// guard against no peer never holds and the read goes through that address
+/// (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+/// `if (_z_unicast_client_read(ztu, curr_peer, &to_read)) {`). Upstream defines no answer there;
+/// the reference library dies of it.
 const ST_DRIVER_SRC: &str = r#"
 #include <stdbool.h>
 #include <stdio.h>
@@ -235,8 +244,6 @@ int main(int argc, char **argv) {
         first_not_ok("read-drained", z_loan(s), false);
         first_not_ok("read-single-drained", z_loan(s), true);
     } else {
-        row("read-no-peer", drv_read(z_loan(s), false));
-        row("read-single-no-peer", drv_read(z_loan(s), true));
         row("join", drv_join(z_loan(s)));
     }
 
@@ -382,8 +389,9 @@ fn a_closed_or_unlinked_sessions_doors_answer_as_zenoh_pico_does() {
     assert_arms_agree(&wz, &reference, "a closed or unlinked session's doors");
 }
 
-/// zenoh-pico's program-driven reads answer for a peer that nobody dialled, for a client whose
-/// link holds nothing more, and for a closed session without its link, what zenoh-pico answers.
+/// zenoh-pico's program-driven reads answer for a peer that nobody dialled (all but its read, which
+/// upstream does not define: [`ST_DRIVER_SRC`]), for a client whose link holds nothing more, and
+/// for a closed session without its link, what zenoh-pico answers.
 // wz-proves: api-compat-pico wz->pico partial
 #[test]
 #[ignore = "cc-compiles a driver against both libraries (wz's single-threaded build) and runs \
