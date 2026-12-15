@@ -12229,6 +12229,21 @@
       "carry_forward_bullets": [
         "The package profile cells under this policy (stream dial through zenohd at 70000 B) are read again by the package at the landed sha."
       ]
+    },
+    "Round 5941": {
+      "decision_summary": "A reopened stream link no longer reads a listener's continuing SNs as a gap: before the declarations sync, the first reliable non-fragment frame on a stream link is not a gap while both rx counters still stand at the seed the peer announced in OpenAck. A zenoh-pico 1.10.2 listener announces 0 and keeps one tx counter per transport, so its reopened link starts past the seed; wz closed that link without Close and reopened in a loop. Residual stated: nostd +32 B, pdef +48 B, api +48 B, ship +488 B of text for the seed check.",
+      "changes_bullets": [
+        "wz-session-core drive.rs refuse_frame takes the reliable gap branch through the seed check; sn.rs RxConduitWords::first_since_seed; HandshakeFacts.peer_initial_sn set where the rx SN is seeded and cleared on reopen; tests for a peer's first frame past its announced origin and for only the first gap after the seed."
+      ],
+      "verification_bullets": [
+        "Red first: the first-frame test failed on the test commit and passes at the tip; pc3-win windows-crate-test passed both tests. Size against 932fc38f05: nostd +32, pdef +48, api +48, ship +488, all text."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The package re-reads the pico-listener reopen cells at the landed sha."
+      ]
     }
   },
   "inventory_entries": {
