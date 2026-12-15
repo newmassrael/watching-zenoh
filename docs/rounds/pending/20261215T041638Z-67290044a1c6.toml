@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A peer dialer whose link ends without a CLOSE does not dial again at once: the session's loss-close policy decides whether a quiet end is a loss, as zenoh-pico's peer does, and Established keeps one quiet end (link.lost), a lease that owes no CLOSE raising it with the end cause Timeout kept. The group rejoin wait is read once at open, and the reconnect pace reads the lease only where a carrier is built, so a carrier-less build folds it.
+'''
+changes = '''
+sources/session/session_fsm_unicast.scxml and out/wz-session-core regenerated; session-core end causes and Reconnect::of; capi-coop EngineHalf group_redial_ms; runtime-coop and tokio tests; docs/session-fsm.md.
+'''
+verification = '''
+Red first: capi-pico cut_without_close red on main, green at the tip; session-core end cause and carrier-less as-mode, runtime-tokio 3, capi-coop lib 15, capi-pico lib 1 passed; clippy capi-pico all-targets; sce_feature_model --check OK. Size against 54222ec94e: nostd +64, pdef +16, api +32, ship +792, the stated residual of a defect fix.
+'''
+carry = '''
+None for this item.
+'''
