@@ -474,7 +474,7 @@ impl TcpLinkMtu {
 pub const KEEP_ALIVE_PER_LEASE: u32 = 4;
 
 /// zenoh-pico's default `Z_TRANSPORT_LEASE_EXPIRE_FACTOR`
-/// (`vendor/zenoh-pico/CMakeLists.txt` @
+/// (`vendor/zenoh-pico/cmake/feature_config.cmake` @
 /// `set(Z_TRANSPORT_LEASE_EXPIRE_FACTOR 3 CACHE STRING "Default session lease expire factor.")`).
 pub const PICO_LEASE_EXPIRE_FACTOR: u32 = 3;
 

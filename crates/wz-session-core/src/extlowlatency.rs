@@ -34,7 +34,8 @@
 //! carries.
 //!
 //! QoS exclusivity: zenoh forbids `is_qos && is_lowlatency`
-//! (`io/zenoh-transport/src/unicast/manager.rs:264`). wz has no transport-QoS
+//! (`io/zenoh-transport/src/unicast/manager.rs` @
+//! `bail!("'qos' and 'lowlatency' options are incompatible");`). wz has no transport-QoS
 //! establishment extension (its `qos` module is per-message Priority /
 //! CongestionControl metadata, a data-plane concern — not zenoh's transport
 //! `is_qos`), so the exclusivity is vacuously satisfied here. If a transport-QoS

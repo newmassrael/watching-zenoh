@@ -10079,7 +10079,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ///
     /// The length is what lets a caller walk to the NEXT message of a batch,
     /// and one framing unit is a batch: zenoh holds a batch open instead of
-    /// flushing it per message (`zenoh-transport-1.5.0/src/common/pipeline.rs:318`)
+    /// flushing it per message (`io/zenoh-transport/src/common/pipeline.rs` @
+    /// `if !self.batching || $msg.is_express() {`)
     /// and both reference receivers walk a received unit to its end. It is
     /// returned from HERE rather than measured by a second parse in the caller,
     /// because a second parse of a data frame copies the whole payload again.
@@ -21046,7 +21047,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `cookie_nonce` slot the mint read, which is what makes
     /// this a check on THIS handshake rather than on the deploy: zenoh states
     /// the same rule as `input.cookie_nonce != cookie.nonce -> Unknown cookie`
-    /// (`unicast/establishment/accept.rs:500-503`). An absent nonce denies,
+    /// (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
+    /// `if input.cookie_nonce != cookie.nonce {`). An absent nonce denies,
     /// like every other absent input here — an acceptor that cannot tell which
     /// handshake it is in must not admit one.
     ///

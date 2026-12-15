@@ -79,8 +79,8 @@ fn advertised_numbers(stream: &mut std::net::TcpStream) -> (u16, u8) {
     (u16::from_le_bytes([frame[at], frame[at + 1]]), resolutions)
 }
 
-/// A build that states no number states pico's own default (`vendor/zenoh-pico/CMakeLists.txt` @
-/// `set(BATCH_UNICAST_SIZE 2048`). Only a default build runs it: one that states another number
+/// A build that states no number states pico's own default
+/// (`vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(BATCH_UNICAST_SIZE 2048`). Only a default build runs it: one that states another number
 /// is the subject of the test below, not a failure of this one.
 #[test]
 fn a_build_that_states_no_number_states_picos_default() {

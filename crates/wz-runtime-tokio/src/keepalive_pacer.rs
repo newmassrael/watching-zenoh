@@ -20,11 +20,16 @@
 //! while the loop waits on a slow consumer; it cannot help while a callback is
 //! running, because nothing is polling the loop at all.
 //!
-//! zenoh-pico does not have this gap: its keep-alive task is a thread of its
-//! own (`src/transport/unicast/lease.c`), so a blocked read task costs the
-//! application its throughput, never its session. A blocked callback of a C
-//! application on the serial drive is the same shape, and
-//! `wz-capi-pico/tests/model_sessions.rs` pins it under the model checker.
+//! zenoh-pico has the same gap and does not close it: its read, lease and
+//! keep-alive tasks are futures of one executor
+//! (`vendor/zenoh-pico/src/net/session.c` @
+//! `tasks[_Z_TRANSPORT_TASK_KEEP_ALIVE] = _zp_unicast_keep_alive_task_fn;`), and the
+//! API that once started a lease thread of its own starts nothing
+//! (`vendor/zenoh-pico/src/api/api.c` @ `z_result_t zp_start_lease_task(`), so a
+//! callback that blocks its read task holds its keep-alive too. This pacer is
+//! this engine's own guard against it. A blocked callback of a C application on
+//! the serial drive is the same shape, and `wz-capi-pico/tests/model_sessions.rs`
+//! pins it under the model checker.
 //!
 //! ## What this is, and is not
 //!

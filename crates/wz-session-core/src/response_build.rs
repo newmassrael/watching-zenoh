@@ -310,8 +310,10 @@ fn response_keyless(
 ///
 /// R2594 — that omission is a DIVERGENCE, not a convention. This paragraph
 /// used to call it "pico-calibrated" and "shared by every wz Response
-/// builder", and both halves were wrong. pico's reply options default to
-/// `Block`, so a pico reply carries a non-DEFAULT qos too. And the
+/// builder", and both halves were wrong. A pico reply takes its query's
+/// congestion control and priority (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `_z_n_qos_create(is_express, _z_n_qos_get_congestion_control(query->_qos), _z_n_qos_get_priority(query->_qos));`),
+/// so it carries a non-DEFAULT qos whenever its query did. And the
 /// queryable-reply builders now stamp their query's QoS
 /// ([`ResponseReplyBuilder::qos`]). Upstream's timeout reply carries the
 /// ORIGINATING query's QoS

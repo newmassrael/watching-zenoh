@@ -12,12 +12,15 @@
 pub type z_congestion_control_t = crate::c_enum::PicoEnum;
 pub type z_priority_t = crate::c_enum::PicoEnum;
 
-/// pico `Z_CONGESTION_CONTROL_BLOCK` (`api/constants.h:216`) — the value pico's
-/// `z_query_reply_options_default` writes (`src/api/api.c:2118,2181`). NOT 0:
-/// that is `Z_CONGESTION_CONTROL_DROP`, a different documented default.
+/// pico `Z_CONGESTION_CONTROL_BLOCK` (`vendor/zenoh-pico/include/zenoh-pico/api/constants.h` @
+/// `Z_CONGESTION_CONTROL_BLOCK = 1,`), the value pico's `z_query_reply_options_default` writes
+/// (`vendor/zenoh-pico/src/api/api.c` @
+/// `options->congestion_control = Z_CONGESTION_CONTROL_BLOCK;`). NOT 0: that is
+/// `Z_CONGESTION_CONTROL_DROP`, a different documented default.
 pub(crate) const Z_CONGESTION_CONTROL_BLOCK: z_congestion_control_t = 1;
 
-/// pico `Z_PRIORITY_DEFAULT` = `Z_PRIORITY_DATA` = 5 (`api/constants.h:247-250`).
+/// pico `Z_PRIORITY_DEFAULT` = `Z_PRIORITY_DATA` = 5
+/// (`vendor/zenoh-pico/include/zenoh-pico/api/constants.h` @ `Z_PRIORITY_DEFAULT = Z_PRIORITY_DATA`).
 pub(crate) const Z_PRIORITY_DEFAULT: z_priority_t = 5;
 
 /// pico `Z_CONGESTION_CONTROL_DROP` (`api/constants.h:215`) = 0. Named because

@@ -5090,7 +5090,8 @@ mod negotiated_mtu_tests {
 /// `RxSnRejected` outcome clears the channel's in-progress chain through
 /// `dispatch_datagram_reassembling` (rx.c dbuf-clear parity).
 /// R311y816 — the Open body's `initial_sn` is DERIVED at the encode seam
-/// (zenoh `compute_sn` at `establishment/open.rs:440` / `accept.rs:646`),
+/// (zenoh's `compute_sn`, `io/zenoh-transport/src/unicast/establishment/mod.rs` @
+/// `pub(super) fn compute_sn(`, at both Open seams),
 /// not carried from `SessionInitParams`. These pin the WIRING that
 /// `wz_session_core::initial_sn`'s own unit tests cannot see: that the
 /// announced origin is the derived one rather than the literal `0` every wz

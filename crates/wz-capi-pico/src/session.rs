@@ -340,7 +340,8 @@ fn pico_session_timeouts(
 /// @ `_z_transport_message_t _z_t_msg_make_join(`): its `Z_TRANSPORT_LEASE`, beaconed every
 /// `Z_JOIN_INTERVAL` (2500 ms), its `Z_SN_RESOLUTION` and `Z_REQ_RESOLUTION` (0x02 each), its
 /// `Z_BATCH_MULTICAST_SIZE`, and no per-priority conduits. The lease and the batch size are build
-/// switches of pico's (`BATCH_MULTICAST_SIZE`, `Z_TRANSPORT_LEASE` in its CMakeLists), so they are
+/// switches of pico's (`vendor/zenoh-pico/cmake/feature_config.cmake` @
+/// `set(BATCH_MULTICAST_SIZE 2048`, and `Z_TRANSPORT_LEASE` beside it), so they are
 /// the numbers the open's snapshot `limits` holds for them (`PICO_LEASE_MS`,
 /// `PICO_MULTICAST_BATCH_BYTES`), pico's own by default: pico refuses a
 /// member whose Join states another batch size, so a session opens at the batch of a pico built

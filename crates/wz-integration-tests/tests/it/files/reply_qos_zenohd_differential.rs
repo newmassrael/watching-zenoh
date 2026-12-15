@@ -12,9 +12,11 @@
 //! remote query's QoS is the `ext_qos` its `Request` arrived with. A stock
 //! `get` sends `QoSType::REQUEST`, which is `Block` rather than the codec's
 //! `Drop` DEFAULT, so the extension is written on the Request AND on every
-//! Response answering it. zenoh-pico agrees on the reply by a different route:
-//! its reply options default to `Z_CONGESTION_CONTROL_BLOCK`
-//! (`vendor/zenoh-pico/src/api/api.c` @ `void z_query_reply_options_default(`).
+//! Response answering it. zenoh-pico's reply takes the query's congestion
+//! control and priority too, and only its express flag from the reply's own
+//! options (`vendor/zenoh-pico/src/net/primitives.c` @
+//! `_z_n_qos_create(is_express, _z_n_qos_get_congestion_control(query->_qos), _z_n_qos_get_priority(query->_qos));`);
+//! the congestion control its reply options default to is never read.
 //!
 //! wz's reply path emitted no Response extension but the responder identity,
 //! under a comment that called the omission "pico-calibrated". A receiver

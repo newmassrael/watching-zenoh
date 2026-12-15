@@ -324,7 +324,8 @@ pub struct ReassemblyConfig {
     /// ([`crate::extfragment`]: `0x2 First` / `0x3 Drop`). zenoh gates the
     /// identical block on the NEGOTIATED protocol patch level
     /// (`patch.has_fragmentation_markers()`,
-    /// `io/zenoh-transport/src/unicast/universal/rx.rs:155`), so this is
+    /// `io/zenoh-transport/src/unicast/universal/rx.rs` @
+    /// `if self.config.patch.has_fragmentation_markers() {`), so this is
     /// not a deploy preference — it is a per-session wire fact, resolved
     /// from the peer's Init ([`crate::extpatch::negotiate_patch`]) and
     /// pushed in with
@@ -442,7 +443,8 @@ pub enum AbortReason {
     /// SAYING SO on the wire. A passive reader needs the two apart —
     /// the first is a lossy link, the second is a healthy sender whose TX
     /// pipeline could not obtain a batch mid-fragmentation
-    /// (`io/zenoh-transport/src/common/pipeline.rs:400-404`).
+    /// (`io/zenoh-transport/src/common/pipeline.rs` @
+    /// `fragment.ext_drop = Some(fragment::ext::Drop::new());`).
     SenderDropped,
     /// R311y578 — a fragment carrying the `0x2 First` marker arrived while
     /// a chain was already open on the same `(peer, reliable, priority)`
@@ -489,7 +491,8 @@ pub enum RefuseReason {
     /// First` marker, on a session whose negotiated patch level demands
     /// one ([`ReassemblyConfig::fragmentation_markers`]). zenoh drops it
     /// with "First fragment received without start marker"
-    /// (`unicast/universal/rx.rs:158-163`).
+    /// (`io/zenoh-transport/src/unicast/universal/rx.rs` @
+    /// `"Transport: {}. First fragment received without start marker.",`).
     ///
     /// This is the rule that separates a PARTICIPANT from an OBSERVER. A
     /// participant that joined at session start sees every chain from its
@@ -663,9 +666,11 @@ pub struct Fragment<'a> {
     ///
     /// Read ONLY when [`ReassemblyConfig::fragmentation_markers`] is on —
     /// the negotiated patch level decides whether the peer emits them at
-    /// all. [`crate::extfragment::FragmentMarkers::NONE`] is the
-    /// marker-less descriptor a patch-0 peer, a multicast join, or a
-    /// hand-built test fragment carries.
+    /// all, on a unicast link and in a group alike
+    /// (`io/zenoh-transport/src/multicast/rx.rs` @
+    /// `if peer.patch.has_fragmentation_markers() {`).
+    /// [`crate::extfragment::FragmentMarkers::NONE`] is the marker-less
+    /// descriptor a patch-0 peer or a hand-built test fragment carries.
     pub markers: crate::extfragment::FragmentMarkers,
 }
 
@@ -1622,7 +1627,8 @@ where
     /// and the eviction frees its slot whichever way the machine answers.
     ///
     /// The order is zenoh's, and the order is load-bearing
-    /// (`io/zenoh-transport/src/unicast/universal/rx.rs:155-170`):
+    /// (`io/zenoh-transport/src/unicast/universal/rx.rs` @
+    /// `if self.config.patch.has_fragmentation_markers() {`):
     ///
     /// ```text
     /// if ext_first.is_some()      { defrag.clear(); }
@@ -4433,7 +4439,8 @@ mod duty_tests {
 
 // ── R311y578 — the Fragment chain-boundary markers (`0x2 First` /
 //    `0x3 Drop`), the rules zenoh gates on the negotiated patch level
-//    (`unicast/universal/rx.rs:155-170`). Before this round the Router
+//    (`io/zenoh-transport/src/unicast/universal/rx.rs` @
+//    `if self.config.patch.has_fragmentation_markers() {`). Before this round the Router
 //    read neither marker: the statechart had declared a `fragment.drop`
 //    -> Aborted transition since R311im with NO producer anywhere in the
 //    tree, and a fragment that started a chain without the `First` marker
