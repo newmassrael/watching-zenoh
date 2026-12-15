@@ -677,8 +677,14 @@ pub mod wireexpr {
     ));
 }
 
+codec_group!("codec-request", [(request, "request.rs")]);
+
+// The Query body of a Request and the codecs only it imports. A build without `request-query`
+// compiles none of them: its `request` names the Query only under that feature and crosses a
+// Query body by its framing (SCE ADR 0072, amendment of 2026-12-15), so a use of these modules
+// that the feature does not gate fails to compile instead of linking the Query readers back in.
 codec_group!(
-    "codec-request",
+    "request-query",
     [
         // R3044 -- the Query's own extension entry and its ZBuf body, which `query`
         // imports: the body reads a value one way after a shared-memory marker and
@@ -688,7 +694,6 @@ codec_group!(
         (query_ext_body, "query_ext_body.rs"),
         (query_ext_entry, "query_ext_entry.rs"),
         (query, "query.rs"),
-        (request, "request.rs"),
     ]
 );
 
@@ -859,7 +864,7 @@ pub mod lent {
     #[cfg(feature = "codec-response-final")]
     pub type ResponseFinal<'a> = crate::response_final::ResponseFinalIn<Lent<'a, Node>>;
     /// The lent `Query`.
-    #[cfg(feature = "codec-request")]
+    #[cfg(feature = "request-query")]
     pub type Query<'a> = crate::query::QueryIn<Lent<'a, Node>>;
     /// The lent `Request`.
     #[cfg(feature = "codec-request")]
@@ -930,14 +935,14 @@ pub mod lent {
     /// A locator of a lent message.
     pub type Locator<'a> = crate::locator::LocatorIn<Lent<'a, Node>>;
     /// An extension entry of a lent [`Query`]'s chain.
-    #[cfg(feature = "codec-request")]
+    #[cfg(feature = "request-query")]
     pub type QueryExtEntry<'a> = crate::query_ext_entry::QueryExtEntryIn<Lent<'a, Node>>;
     /// The body of a lent [`QueryExtEntry`].
-    #[cfg(feature = "codec-request")]
+    #[cfg(feature = "request-query")]
     pub type QueryExtEntryVariant<'a> =
         crate::query_ext_entry::QueryExtEntryVariantIn<Lent<'a, Node>>;
     /// The ZBuf body of a lent [`QueryExtEntry`].
-    #[cfg(feature = "codec-request")]
+    #[cfg(feature = "request-query")]
     pub type QueryValueZbuf<'a> = crate::query_value_zbuf::QueryValueZbufIn<Lent<'a, Node>>;
 }
 
