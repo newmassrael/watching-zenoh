@@ -365,10 +365,13 @@ struct Slot {
     /// takes the skip off and gives it again where the system allows. Where it did not, such a completion queues its packet all the
     /// same, and an operation is done only once that packet is dequeued ([`LANDED`]).
     skips: AtomicBool,
-    /// Whether a cancelled operation did not complete within [`SETTLE_MS`]: it may still write
-    /// the structure and the buffer it names, so nothing is posted on the socket again, its reads
-    /// fail, and its drop closes the handle and leaves the slot owing its packet.
-    stuck: AtomicBool,
+    /// Whether the receive (or accept) cancelled did not complete within [`SETTLE_MS`]: it may
+    /// still write `op` and the buffer it names, so no receive is posted on the socket again and
+    /// its reads fail, and its drop's close ends it, the slot owing its packet. Apart from the
+    /// send's, which uses its own structure: a receive stuck leaves the sends to go on.
+    stuck_read: AtomicBool,
+    /// As [`Self::stuck_read`], of the send cancelled in `tx_op`: no send is posted again.
+    stuck_write: AtomicBool,
     /// Whether the system refused the association, or the listener has no `AcceptEx`: waits look
     /// at it.
     refused: AtomicBool,
@@ -438,7 +441,8 @@ impl Slot {
             sending: AtomicU8::new(IDLE),
             bits: AtomicU8::new(0),
             skips: AtomicBool::new(false),
-            stuck: AtomicBool::new(false),
+            stuck_read: AtomicBool::new(false),
+            stuck_write: AtomicBool::new(false),
             refused: AtomicBool::new(false),
             owed: AtomicU32::new(0),
             accepting: AtomicU8::new(ACCEPT_UNASKED),
@@ -570,6 +574,21 @@ impl Slot {
         }
     }
 
+    /// Whether `op` did not end within [`SETTLE_MS`] of its cancel: [`Self::stuck_read`] or
+    /// [`Self::stuck_write`].
+    fn stuck_of(&self, op: Op) -> &AtomicBool {
+        match op {
+            Op::Read => &self.stuck_read,
+            Op::Write => &self.stuck_write,
+        }
+    }
+
+    /// Whether either operation is stuck, which keeps the socket where it is.
+    #[cfg(feature = "owner-ports")]
+    fn stuck(&self) -> bool {
+        self.stuck_read.load(Ordering::Relaxed) || self.stuck_write.load(Ordering::Relaxed)
+    }
+
     /// The port bit that tells `op`'s packet was dequeued.
     fn landing(op: Op) -> u8 {
         match op {
@@ -678,7 +697,7 @@ impl Slot {
         if !self.done(op) {
             self.cancel(op);
             if !self.settle(op, SETTLE_MS) {
-                self.stuck.store(true, Ordering::Relaxed);
+                self.stuck_of(op).store(true, Ordering::Relaxed);
                 return false;
             }
         }
@@ -694,7 +713,7 @@ impl Slot {
         if !self.done(Op::Read) {
             self.cancel(Op::Read);
             if !self.settle(Op::Read, SETTLE_MS) {
-                self.stuck.store(true, Ordering::Relaxed);
+                self.stuck_read.store(true, Ordering::Relaxed);
                 return None;
             }
         }
@@ -1056,7 +1075,7 @@ impl Posted {
         let read = loop {
             // Forgotten before the look, so a completion after the look is marked again.
             port.forget(slot);
-            if slot.stuck.load(Ordering::Relaxed) {
+            if slot.stuck_read.load(Ordering::Relaxed) {
                 break Err(ws::WSAETIMEDOUT);
             }
             match slot.standing.load(Ordering::Relaxed) {
@@ -1266,7 +1285,7 @@ impl Posted {
         // stands up beside a move under way.
         #[cfg(feature = "owner-ports")]
         let _moving = slot.moving.lock();
-        if slot.stuck.load(Ordering::Relaxed) {
+        if slot.stuck_write.load(Ordering::Relaxed) {
             return Some(Err(ws::WSAETIMEDOUT));
         }
         // SAFETY: the caller's contract.
@@ -1620,7 +1639,8 @@ impl Port {
         slot.sending.store(IDLE, Ordering::Relaxed);
         slot.bits.store(0, Ordering::Relaxed);
         slot.skips.store(false, Ordering::Relaxed);
-        slot.stuck.store(false, Ordering::Relaxed);
+        slot.stuck_read.store(false, Ordering::Relaxed);
+        slot.stuck_write.store(false, Ordering::Relaxed);
         slot.refused.store(false, Ordering::Relaxed);
         slot.accepting.store(ACCEPT_UNASKED, Ordering::Relaxed);
         slot.taken.store(ws::INVALID_SOCKET, Ordering::Relaxed);
@@ -1822,7 +1842,7 @@ fn move_socket(slot: &'static Slot, to: Option<&'static Port>, leaving: Option<&
     if ptr::eq(from, target) {
         return true;
     }
-    if slot.stuck.load(Ordering::Relaxed) {
+    if slot.stuck() {
         return false;
     }
     // A send standing reads the stream's ring until it completes, on the port it was posted to;
@@ -2269,7 +2289,7 @@ mod tests {
         // SAFETY: `buf` outlives the receive, which is settled before the test ends.
         assert_eq!(unsafe { posted.read(&mut buf) }, Some(Ok(None)), "CONTROL");
         let slot = posted.slot().expect("held");
-        slot.stuck.store(true, Ordering::Relaxed);
+        slot.stuck_read.store(true, Ordering::Relaxed);
         // SAFETY: as above.
         assert_eq!(
             unsafe { posted.read(&mut buf) },
@@ -2280,8 +2300,56 @@ mod tests {
             port.with_state(|state| port.ready(state, key)),
             "ready, so the wait after answers"
         );
-        slot.stuck.store(false, Ordering::Relaxed);
+        slot.stuck_read.store(false, Ordering::Relaxed);
         assert!(posted.end(), "a receive cancelled in time is ended");
+        close(socket);
+    }
+
+    /// A socket's two operations are stuck apart: a send that did not settle refuses the next send
+    /// and leaves the receive to stand, and a receive that did not settle fails the next read and
+    /// leaves the send to go. CONTROL: the socket sends to itself. Turned red by one flag for both
+    /// (`Slot::stuck_of` answering one), which fails the other's call too.
+    #[test]
+    fn a_stuck_send_leaves_the_receive_and_a_stuck_receive_the_send() {
+        let (socket, at) = bound_datagram_socket();
+        let to = RawAddr::of(at);
+        // SAFETY: `to` is a live socket address of the length passed.
+        assert_eq!(
+            unsafe { ws::connect(socket, to.as_ptr(), to.size()) },
+            0,
+            "CONTROL: it sends to itself"
+        );
+        let posted = Posted::datagram(socket);
+        let port = port_keeping(4);
+        assert!(port.hold(socket), "the port holds the socket");
+        let slot = posted.slot().expect("held");
+        slot.stuck_of(Op::Write).store(true, Ordering::Relaxed);
+        // SAFETY: bytes of the program's own, which outlive any send.
+        assert_eq!(
+            unsafe { posted.post_write(b"one") },
+            Some(Err(ws::WSAETIMEDOUT)),
+            "a stuck send refuses the next"
+        );
+        let mut buf = [0u8; 16];
+        // SAFETY: `buf` outlives the receive, which the end below ends.
+        assert_eq!(
+            unsafe { posted.read(&mut buf) },
+            Some(Ok(None)),
+            "the receive stands"
+        );
+        slot.stuck_of(Op::Write).store(false, Ordering::Relaxed);
+        slot.stuck_of(Op::Read).store(true, Ordering::Relaxed);
+        // SAFETY: as above.
+        assert_eq!(
+            unsafe { posted.read(&mut buf) },
+            Some(Err(ws::WSAETIMEDOUT)),
+            "a stuck receive fails the read"
+        );
+        // SAFETY: as above.
+        let sent = unsafe { posted.post_write(b"one") };
+        assert!(matches!(sent, Some(Ok(_))), "the send goes: {sent:?}");
+        slot.stuck_of(Op::Read).store(false, Ordering::Relaxed);
+        assert!(posted.end(), "what stands ends in time");
         close(socket);
     }
 
