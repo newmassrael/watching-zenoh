@@ -38,10 +38,12 @@
 # account's list holding it and the clone's own list read in its place. Neither
 # list is the same refusal as before, naming both places.
 #
-# Every verdict names the lists it read, each by its path, its count of terms
-# and its content's SHA-256 (the digest the queue's placement compares), so a
-# judgement can be checked against the list it should have read. The terms
-# themselves are never printed but where one matched.
+# Every verdict names the lists it read, each by where it was found (`git`,
+# `home`, or `env` for `WZ_NDA_TERMS`) and its count of terms, so a
+# judgement says which lists it matched. Never a path or a digest: an
+# integrator's output can reach the queue's public log, and a short list's
+# digest can be guessed from candidates (the queue's hook files say no digest
+# either). The terms themselves are never printed but where one matched.
 #
 # WHY AN ABSENT LIST FAILS
 #
@@ -80,12 +82,13 @@
 # refusal can come at commit time. Waiting for the push leaves the commits
 # already made stranded behind a gate that will not open until they are reworded.
 
-# Print the paths of the term lists to read, one per line: `WZ_NDA_TERMS` alone
-# where it is set; else the repository's and the account's, each that can be
-# read; else the repository's place, which the caller finds unreadable.
+# Print the term lists to read, one per line as `<where><TAB><path>`:
+# `WZ_NDA_TERMS` alone where it is set (`env`); else the repository's (`git`)
+# and the account's (`home`), each that can be read; else the repository's
+# place, which the caller finds unreadable.
 _wz_nda_terms_files() {
     if [[ -n "${WZ_NDA_TERMS:-}" ]]; then
-        printf '%s\n' "$WZ_NDA_TERMS"
+        printf 'env\t%s\n' "$WZ_NDA_TERMS"
         return 0
     fi
     # The COMMON dir, not `--git-dir`: in a linked worktree the latter is
@@ -96,15 +99,15 @@ _wz_nda_terms_files() {
     in_repo="$(git rev-parse --git-common-dir)/wz-nda-terms.txt"
     in_home="${HOME:-}/.config/watching-zenoh/nda-terms.txt"
     if [[ -r "$in_repo" ]]; then
-        printf '%s\n' "$in_repo"
+        printf 'git\t%s\n' "$in_repo"
         found=1
     fi
     if [[ -n "${HOME:-}" && -r "$in_home" ]]; then
-        printf '%s\n' "$in_home"
+        printf 'home\t%s\n' "$in_home"
         found=1
     fi
     if [[ $found -eq 0 ]]; then
-        printf '%s\n' "$in_repo"
+        printf 'git\t%s\n' "$in_repo"
     fi
 }
 
@@ -112,20 +115,23 @@ _wz_nda_terms_files() {
 # hook asks first: at commit time an absent list must not block every commit of
 # a fresh clone. The push gate is the one that refuses on absence.
 wz_nda_terms_readable() {
-    local file
-    while IFS= read -r file; do
+    local where file
+    while IFS=$'\t' read -r where file; do
         [[ -r "$file" ]] || return 1
     done < <(_wz_nda_terms_files)
 }
 
 # _wz_nda_prepare <dir> — split the terms of every list into <dir>/fixed (words)
 # and <dir>/patterns (shapes, `re:` stripped), and set WZ_NDA_TERM_COUNT and
-# WZ_NDA_LISTS (each list read: its path, its count of terms, its digest).
+# WZ_NDA_LISTS (each list read: where it was found and its count of terms).
 #   0 = ready to scan     1 = refuse (unreadable, empty undeclared, bad pattern)
 #   3 = every list declared empty: nothing to match, the caller passes
 _wz_nda_prepare() {
-    local dir="$1" terms_file terms_files=() one count digest live="" sentinel=0 rc=0
-    mapfile -t terms_files < <(_wz_nda_terms_files)
+    local dir="$1" terms_file where wheres=() terms_files=() one count live="" sentinel=0 rc=0
+    while IFS=$'\t' read -r where terms_file; do
+        wheres+=("$where")
+        terms_files+=("$terms_file")
+    done < <(_wz_nda_terms_files)
     terms_file="${terms_files[0]}"
 
     if [[ ! -r "$terms_file" ]]; then
@@ -151,7 +157,9 @@ _wz_nda_prepare() {
     # union of every list read, so the scan passes as declared empty only where
     # no list holds a term.
     WZ_NDA_LISTS=""
-    for terms_file in "${terms_files[@]}"; do
+    local i
+    for i in "${!terms_files[@]}"; do
+        terms_file="${terms_files[$i]}"
         one="$(grep -v '^[[:space:]]*#' "$terms_file" | grep -v '^[[:space:]]*$' || true)"
         if grep -qx '!acknowledged-empty' <<<"$one"; then
             sentinel=1
@@ -162,8 +170,7 @@ _wz_nda_prepare() {
             count="$(grep -c . <<<"$one" || true)"
             live+="${live:+$'\n'}$one"
         fi
-        digest="$(sha256sum <"$terms_file" 2>/dev/null | cut -d' ' -f1)"
-        WZ_NDA_LISTS+="${WZ_NDA_LISTS:+; }$terms_file: $count term(s), sha256 ${digest:-unread}"
+        WZ_NDA_LISTS+="${WZ_NDA_LISTS:+, }${wheres[$i]} $count term(s)"
     done
 
     WZ_NDA_TERM_COUNT=0

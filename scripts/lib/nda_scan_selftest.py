@@ -230,11 +230,12 @@ def main() -> int:
            "DECLARED EMPTY")
     expect("no list refuses and names the home place",
            scan_located(None, None, "plain\n"), 2, ".config/watching-zenoh/nda-terms.txt")
-    # What the verdict read is said with it, each list by its path, its count and its
-    # content's digest, so a judgement can be checked against the list it should have read.
+    # What the verdict read is said with it, each list by where it was found and its count,
+    # and never by its path or a digest, which a public log could carry.
     both = scan_located(other, word, "plain\n")
-    expect("the clean line names the repo list it read", both, 0, "wz-nda-terms.txt: 1 term(s), sha256 ")
-    expect("the clean line names the home list it read", both, 0, "nda-terms.txt: 1 term(s), sha256 ")
+    expect("the clean line names the lists it read", both, 0, "lists: git 1 term(s), home 1 term(s)")
+    if "sha256" in both[1] or "nda-terms.txt" in both[1]:
+        FAILURES.append(f"a clean line names a list's path or digest\n{both[1]}")
 
     # A range git cannot read gives no diff and no messages, which reads as clean: refused.
     expect("a range git cannot read refuses",
