@@ -3229,6 +3229,13 @@ impl Gate for UpstreamCitationAnchor {
         Some(SELFTEST_READS)
     }
 
+    /// The zenoh-c checkout the resolution arm resolves the zenoh-c axis against, which the oracle
+    /// lane's job provisions before it runs.
+    #[cfg(test)]
+    fn fixtures(&self) -> &'static [&'static str] {
+        &["zenoh-c"]
+    }
+
     /// The resolution arm the oracle lane runs, and a round's prose, which this gate reads from
     /// the working directory: in a test, the crate's own.
     #[cfg(test)]
