@@ -145,10 +145,8 @@ impl<S: ExtEnvelopeStorage> Default for ExtEnvelopeIn<S> {
 #[allow(dead_code)]
 impl<S: ExtEnvelopeStated> ExtEnvelopeIn<S> {
     /// How the table scans the chain `extensions` (docs/adr/0180, D4):
-    /// where it ends, its depth, the bits of its entry's carrier that end it and
-    /// the site its entries are shown to a hook at.
+    /// where it ends, its depth and the bits of its entry's carrier that end it.
     const LAYOUT_EXTENSIONS_SCAN: &'static ::sce_forge_runtime::codec::ChainScanTable = &::sce_forge_runtime::codec::ChainScanTable::new(
-        EXT_ENVELOPE_EXTENSIONS_SITE,
         ::sce_forge_runtime::codec::ChainTable::new(
             ::sce_forge_runtime::codec::ChainEnd::Flag,
             None,
@@ -163,7 +161,7 @@ impl<S: ExtEnvelopeStated> ExtEnvelopeIn<S> {
     /// (docs/adr/0180, D3).
     const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, header_flags), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }),
-        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: Self::LAYOUT_EXTENSIONS_SCAN, admit: None, entry: <super::ext_entry::ExtEntryOwned<S> as ::sce_forge_runtime::table::TableType>::TABLE, held: <S as ::sce_forge_runtime::table::StatesList<ExtEnvelopeExtensionsField>>::LIST }),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: Self::LAYOUT_EXTENSIONS_SCAN, site: &EXT_ENVELOPE_EXTENSIONS_SITE, admit: None, kept: &[], entry: <super::ext_entry::ExtEntryOwned<S> as ::sce_forge_runtime::table::TableType>::TABLE, held: <S as ::sce_forge_runtime::table::StatesList<ExtEnvelopeExtensionsField>>::LIST }),
     ];
 }
 
@@ -553,10 +551,8 @@ impl ExtEnvelopeWire {
 #[allow(dead_code)]
 impl<'a> ExtEnvelopeParts<'a> {
     /// How the table scans the chain `extensions` (docs/adr/0180, D4):
-    /// where it ends, its depth, the bits of its entry's carrier that end it and
-    /// the site its entries are shown to a hook at.
+    /// where it ends, its depth and the bits of its entry's carrier that end it.
     const LAYOUT_EXTENSIONS_SCAN: &'static ::sce_forge_runtime::codec::ChainScanTable = &::sce_forge_runtime::codec::ChainScanTable::new(
-        EXT_ENVELOPE_EXTENSIONS_SITE,
         ::sce_forge_runtime::codec::ChainTable::new(
             ::sce_forge_runtime::codec::ChainEnd::Flag,
             None,
@@ -571,7 +567,7 @@ impl<'a> ExtEnvelopeParts<'a> {
     /// (docs/adr/0180, D3).
     const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, header_flags), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }),
-        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: Self::LAYOUT_EXTENSIONS_SCAN, admit: None, entry: <super::ext_entry::ExtEntryParts<'a> as ::sce_forge_runtime::table::TableType>::TABLE, held: <::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::ext_entry::ExtEntryParts<'a>>, { usize::MAX }, 1> as ::sce_forge_runtime::table::StatedContainer>::HELD }),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: Self::LAYOUT_EXTENSIONS_SCAN, site: &EXT_ENVELOPE_EXTENSIONS_SITE, admit: None, kept: &[], entry: <super::ext_entry::ExtEntryParts<'a> as ::sce_forge_runtime::table::TableType>::TABLE, held: <::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::ext_entry::ExtEntryParts<'a>>, { usize::MAX }, 1> as ::sce_forge_runtime::table::StatedContainer>::HELD }),
     ];
 }
 
@@ -777,10 +773,10 @@ pub const EXT_ENVELOPE_EXTENSIONS_SITE: ::sce_forge_runtime::codec::ChainSite = 
 pub type ExtEnvelopeExtensionsWalk = super::ext_entry::ExtEntryWalk;
 
 /// How a view scans the chain `extensions` (docs/adr/0173): where it ends,
-/// its depth, the bits of its entry's carrier that end it and the site its
-/// entries are shown to a hook at, as data the runtime's one scan reads.
+/// its depth and the bits of its entry's carrier that end it, as data the
+/// runtime's one scan reads, handed beside the site its entries are shown to a
+/// hook at.
 static EXT_ENVELOPE_EXTENSIONS_SCAN: ::sce_forge_runtime::codec::ChainScanTable = ::sce_forge_runtime::codec::ChainScanTable::new(
-    EXT_ENVELOPE_EXTENSIONS_SITE,
     ::sce_forge_runtime::codec::ChainTable::new(
         ::sce_forge_runtime::codec::ChainEnd::Flag,
         None,
@@ -797,7 +793,6 @@ pub struct ExtEnvelopeView<'a> {
     pub header_flags: u8,
     pub extensions: Bounded<::sce_forge_runtime::codec::NonEmptyListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>,
 }
-
 #[allow(dead_code)]
 impl<'a> ExtEnvelopeView<'a> {
     /// A view with every field at its own type's [`Default`]: the destination
@@ -815,10 +810,12 @@ impl<'a> ExtEnvelopeView<'a> {
         cursor.read_frame(Self::read)
     }
 
-    /// [`Self::decode`] into a destination the caller owns. On `Err`, `_out`
-    /// holds what the reads made of the frame and is not to be read.
+    /// [`Self::decode`] into a destination the caller owns: the view its one
+    /// read builds, stored there ([`Self::read_into`], docs/adr/0227). On
+    /// `Err`, `_out` holds what the reads made of the frame and is not to be
+    /// read.
     pub fn decode_into(cursor: &mut SceCursor<'a>, _out: &mut Self) -> Result<(), CodecError> {
-        cursor.read_frame(|cursor| *_out = Self::read(cursor))
+        cursor.read_frame(|cursor| Self::read_into(cursor, _out))
     }
 
     /// Read the frame through `cursor`, the frame's reader, as a view built
@@ -860,7 +857,7 @@ impl<'a> ExtEnvelopeView<'a> {
         {
             let _rest = cursor.rest();
             let mut _first = None;
-            let ::sce_forge_runtime::codec::ChainScanned { count: _count, first_end: _first_end } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &EXT_ENVELOPE_EXTENSIONS_SCAN, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, Some(&mut ::sce_forge_runtime::codec::KeepFirst::<super::ext_entry::ExtEntryView<'_>>::new(&mut _first)));
+            let ::sce_forge_runtime::codec::ChainScanned { count: _count, first_end: _first_end } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &EXT_ENVELOPE_EXTENSIONS_SCAN, EXT_ENVELOPE_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, Some(&mut ::sce_forge_runtime::codec::KeepFirst::<super::ext_entry::ExtEntryView<'_>>::new(&mut _first)));
             extensions = cursor.settle(::sce_forge_runtime::codec::NonEmptyListView::scanned(ListView::new(_rest, _count, []), _first, _first_end).ok_or(CodecError::NeedMoreBytes).and_then(|_l| Bounded::new(_l).ok_or(CodecError::TooManyElements)));
         }
         Self {
@@ -870,16 +867,31 @@ impl<'a> ExtEnvelopeView<'a> {
 
     }
 
-    /// [`Self::decode_into`] with each chain entry shown to `hook`
-    /// ([`Self::read_with`]); the frame's verdict is the first refusal, the
-    /// hook's among them.
-    pub fn decode_with<H: ExtEnvelopeHook<'a>>(cursor: &mut SceCursor<'a>, _out: &mut Self, hook: &mut H) -> Result<(), CodecError> {
-        cursor.read_frame(|cursor| *_out = Self::read_with(cursor, hook))
+    /// [`Self::read_into_with`] with `()` for the hook, which is shown
+    /// nothing.
+    pub fn read_into(cursor: &mut SceReader<'a>, _out: &mut Self) {
+        Self::read_into_with(cursor, _out, &mut ());
     }
 
-    /// [`Self::read`] into a destination the caller owns.
-    pub fn read_into(cursor: &mut SceReader<'a>, _out: &mut Self) {
-        *_out = Self::read(cursor);
+    /// [`Self::read_with`] into `_out`, the place the caller names
+    /// (docs/adr/0227): the view its one read builds, stored whole. On a
+    /// refusal `_out` holds what the reads made of the frame and is not to
+    /// be read.
+    ///
+    /// The view holds no body: it is a value of a few words, and its value read
+    /// is its one body (docs/adr/0128; docs/adr/0227, amendment of
+    /// 2026-12-13).
+    #[inline(always)]
+    pub fn read_into_with<H: ExtEnvelopeHook<'a>>(cursor: &mut SceReader<'a>, _out: &mut Self, _hook: &mut H) {
+        *_out = Self::read_with(cursor, _hook);
+    }
+
+    /// [`Self::decode_into`] with each chain entry shown to `hook`
+    /// ([`Self::read_into_with`]), read where `_out` stands
+    /// (docs/adr/0227); the frame's verdict is the first refusal, the hook's
+    /// among them.
+    pub fn decode_with<H: ExtEnvelopeHook<'a>>(cursor: &mut SceCursor<'a>, _out: &mut Self, hook: &mut H) -> Result<(), CodecError> {
+        cursor.read_frame(|cursor| Self::read_into_with(cursor, _out, hook))
     }
 
     /// Fill `_out`, the builder form [`ExtEnvelopeIn`] a sender fills and
@@ -931,10 +943,8 @@ impl<'a> ExtEnvelopeView<'a> {
 #[allow(dead_code)]
 impl<'a> ExtEnvelopeView<'a> {
     /// How the table scans the chain `extensions` (docs/adr/0180, D4):
-    /// where it ends, its depth, the bits of its entry's carrier that end it and
-    /// the site its entries are shown to a hook at.
+    /// where it ends, its depth and the bits of its entry's carrier that end it.
     const LAYOUT_EXTENSIONS_SCAN: &'static ::sce_forge_runtime::codec::ChainScanTable = &::sce_forge_runtime::codec::ChainScanTable::new(
-        EXT_ENVELOPE_EXTENSIONS_SITE,
         ::sce_forge_runtime::codec::ChainTable::new(
             ::sce_forge_runtime::codec::ChainEnd::Flag,
             None,
@@ -949,7 +959,7 @@ impl<'a> ExtEnvelopeView<'a> {
     /// (docs/adr/0180, D3).
     const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, header_flags), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }),
-        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: Self::LAYOUT_EXTENSIONS_SCAN, admit: None, entry: <super::ext_entry::ExtEntryView<'a> as ::sce_forge_runtime::table::TableType>::TABLE, held: <Bounded<::sce_forge_runtime::codec::NonEmptyListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1> as ::sce_forge_runtime::table::StatedContainer>::HELD }),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: Self::LAYOUT_EXTENSIONS_SCAN, site: &EXT_ENVELOPE_EXTENSIONS_SITE, admit: None, kept: &[], entry: <super::ext_entry::ExtEntryView<'a> as ::sce_forge_runtime::table::TableType>::TABLE, held: <Bounded<::sce_forge_runtime::codec::NonEmptyListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1> as ::sce_forge_runtime::table::StatedContainer>::HELD }),
     ];
 }
 

@@ -147,10 +147,8 @@ impl<S: UndeclQueryableStorage> Default for UndeclQueryableIn<S> {
 #[allow(dead_code)]
 impl<S: UndeclQueryableStated> UndeclQueryableIn<S> {
     /// How the table scans the chain `extensions` (docs/adr/0180, D4):
-    /// where it ends, its depth, the bits of its entry's carrier that end it and
-    /// the site its entries are shown to a hook at.
+    /// where it ends, its depth and the bits of its entry's carrier that end it.
     const LAYOUT_EXTENSIONS_SCAN: &'static ::sce_forge_runtime::codec::ChainScanTable = &::sce_forge_runtime::codec::ChainScanTable::new(
-        UNDECL_QUERYABLE_EXTENSIONS_SITE,
         ::sce_forge_runtime::codec::ChainTable::new(
             ::sce_forge_runtime::codec::ChainEnd::Flag,
             None,
@@ -166,7 +164,7 @@ impl<S: UndeclQueryableStated> UndeclQueryableIn<S> {
     const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, header), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }).keeping(0).deriving(&[::sce_forge_runtime::table::Derivation { shift: 7, width: 1, from: ::sce_forge_runtime::table::DerivedFrom::Present(2) }]),
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, id), ::sce_forge_runtime::table::Form::ZInt { bits: 64, into: Some(<u64 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }),
-        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: Self::LAYOUT_EXTENSIONS_SCAN, admit: None, entry: <super::ext_entry::ExtEntryOwned<S> as ::sce_forge_runtime::table::TableType>::TABLE, held: <S as ::sce_forge_runtime::table::StatesList<UndeclQueryableExtensionsField>>::LIST }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<::sce_forge_runtime::codec::Bounded<<S as ::sce_forge_runtime::codec::HoldsList<UndeclQueryableExtensionsField>>::List<ExtEntryOwned<S>>, { usize::MAX }, 1>>::VALUE_OFFSET),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: Self::LAYOUT_EXTENSIONS_SCAN, site: &UNDECL_QUERYABLE_EXTENSIONS_SITE, admit: None, kept: &[], entry: <super::ext_entry::ExtEntryOwned<S> as ::sce_forge_runtime::table::TableType>::TABLE, held: <S as ::sce_forge_runtime::table::StatesList<UndeclQueryableExtensionsField>>::LIST }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<::sce_forge_runtime::codec::Bounded<<S as ::sce_forge_runtime::codec::HoldsList<UndeclQueryableExtensionsField>>::List<ExtEntryOwned<S>>, { usize::MAX }, 1>>::VALUE_OFFSET),
     ];
 }
 
@@ -489,6 +487,22 @@ impl<'a> UndeclQueryableParts<'a> {
     }
 }
 
+#[allow(dead_code)]
+impl<'a> UndeclQueryableParts<'a> {
+    /// The least value of `UndeclQueryable`'s parts: every number zero, every
+    /// element a gate decides absent, every list, byte string and text
+    /// empty, each body its own least value and the arm of the variant
+    /// whose body has one (docs/adr/0180, amendment of 2026-12-13). A
+    /// constant, which a writer fills a place no read reads with, as a
+    /// slot of a list it stages: the build decided each fact a
+    /// constructor of it would check.
+    pub const VACANT: Self = Self {
+        header: 0,
+        id: 0,
+        extensions: ::sce_forge_runtime::codec::Maybe::none(),
+    };
+}
+
 impl<S: UndeclQueryableWrite> ::sce_forge_runtime::__private::Form for UndeclQueryableOwned<S> {}
 
 impl<S: UndeclQueryableWrite> UndeclQueryableForm for UndeclQueryableOwned<S> {
@@ -618,10 +632,8 @@ impl UndeclQueryableWire {
 #[allow(dead_code)]
 impl<'a> UndeclQueryableParts<'a> {
     /// How the table scans the chain `extensions` (docs/adr/0180, D4):
-    /// where it ends, its depth, the bits of its entry's carrier that end it and
-    /// the site its entries are shown to a hook at.
+    /// where it ends, its depth and the bits of its entry's carrier that end it.
     const LAYOUT_EXTENSIONS_SCAN: &'static ::sce_forge_runtime::codec::ChainScanTable = &::sce_forge_runtime::codec::ChainScanTable::new(
-        UNDECL_QUERYABLE_EXTENSIONS_SITE,
         ::sce_forge_runtime::codec::ChainTable::new(
             ::sce_forge_runtime::codec::ChainEnd::Flag,
             None,
@@ -637,7 +649,7 @@ impl<'a> UndeclQueryableParts<'a> {
     const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, header), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }).keeping(0).deriving(&[::sce_forge_runtime::table::Derivation { shift: 7, width: 1, from: ::sce_forge_runtime::table::DerivedFrom::Present(2) }]),
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, id), ::sce_forge_runtime::table::Form::ZInt { bits: 64, into: Some(<u64 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }),
-        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: Self::LAYOUT_EXTENSIONS_SCAN, admit: None, entry: <super::ext_entry::ExtEntryParts<'a> as ::sce_forge_runtime::table::TableType>::TABLE, held: <::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::ext_entry::ExtEntryParts<'a>>, { usize::MAX }, 1> as ::sce_forge_runtime::table::StatedContainer>::HELD }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::ext_entry::ExtEntryParts<'a>>, { usize::MAX }, 1>>::VALUE_OFFSET),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: Self::LAYOUT_EXTENSIONS_SCAN, site: &UNDECL_QUERYABLE_EXTENSIONS_SITE, admit: None, kept: &[], entry: <super::ext_entry::ExtEntryParts<'a> as ::sce_forge_runtime::table::TableType>::TABLE, held: <::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::ext_entry::ExtEntryParts<'a>>, { usize::MAX }, 1> as ::sce_forge_runtime::table::StatedContainer>::HELD }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::ext_entry::ExtEntryParts<'a>>, { usize::MAX }, 1>>::VALUE_OFFSET),
     ];
 }
 
@@ -862,37 +874,19 @@ impl<'a> ::sce_forge_runtime::codec::EntryCarriers for UndeclQueryableView<'a> {
 /// than spells (docs/adr/0199, D6).
 pub const UNDECL_QUERYABLE_EXTENSIONS_SITE: ::sce_forge_runtime::codec::ChainSite = ::sce_forge_runtime::codec::ChainSite { codec: "undecl_queryable", field: "extensions" };
 
-/// The read of the body of an entry of the identity 0x5f the chain `extensions`
-/// knows, by `codec_zenoh_wire_expr_ext` (docs/adr/0199, D4).
-fn read_undecl_queryable_extensions_body_0x5f(reader: &mut ::sce_forge_runtime::codec::SceReader<'_>) {
-    let _ = super::wire_expr_ext::WireExprExtView::read(reader);
-}
-
 /// How `extensions` reads its entries: the walk of every list of `ExtEntryView` that
 /// carries nothing from one entry to the next.
 #[allow(dead_code)]
 pub type UndeclQueryableExtensionsWalk = super::ext_entry::ExtEntryWalk;
 
-/// What the chain `extensions` adds to the identities it knows (docs/adr/0199):
-/// the value of its entries' carrier it reserves and the read of each body a
-/// codec of its own reads, which its admission is ruled by.
-const UNDECL_QUERYABLE_EXTENSIONS_RULES: &::sce_forge_runtime::codec::ChainRules = &::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3)    .reading(1, &[::sce_forge_runtime::codec::KnownBody { id: 0x5f, read: read_undecl_queryable_extensions_body_0x5f }]);
-
+/// What the chain `extensions` admits is the admission other chains of its set
+/// state alike, printed once in its entry codec's module (docs/adr/0225, D1).
+///
 /// How a view scans the chain `extensions` (docs/adr/0173): where it ends,
-/// its depth, the bits of its entry's carrier that end it and the site its
-/// entries are shown to a hook at, as data the runtime's one scan reads.
-/// What the chain `extensions` admits of the entries it reads (docs/adr/0173):
-/// the identities it knows, ascending, each with what a second entry of it does;
-/// the bits of the entry's carrier an identity is; and the flag that marks an
-/// entry mandatory. A participant's read judges each entry by it before its
-/// hook is shown the entry.
-static UNDECL_QUERYABLE_EXTENSIONS_ADMIT: ::sce_forge_runtime::codec::ChainAdmit = ::sce_forge_runtime::codec::ChainAdmit::new(
-    &[(0x5f, ::sce_forge_runtime::codec::Repeat::Last)],
-    ::sce_forge_runtime::codec::Span { shift: 0, mask: 0x7f },
-    ::sce_forge_runtime::codec::Span::range(4, 1),
-).ruled(UNDECL_QUERYABLE_EXTENSIONS_RULES);
+/// its depth and the bits of its entry's carrier that end it, as data the
+/// runtime's one scan reads, handed beside the site its entries are shown to a
+/// hook at.
 static UNDECL_QUERYABLE_EXTENSIONS_SCAN: ::sce_forge_runtime::codec::ChainScanTable<&'static ::sce_forge_runtime::codec::ChainAdmit> = ::sce_forge_runtime::codec::ChainScanTable::new(
-    UNDECL_QUERYABLE_EXTENSIONS_SITE,
     ::sce_forge_runtime::codec::ChainTable::new(
         ::sce_forge_runtime::codec::ChainEnd::Flag,
         None,
@@ -901,7 +895,7 @@ static UNDECL_QUERYABLE_EXTENSIONS_SCAN: ::sce_forge_runtime::codec::ChainScanTa
         0,
     ),
     0,
-).admitting(&UNDECL_QUERYABLE_EXTENSIONS_ADMIT);
+).admitting(&super::shared_bodies::CHAIN_ADMIT_BFAD0C062E3EAAC2);
 #[allow(dead_code)]
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
@@ -922,7 +916,6 @@ impl<'a> Default for UndeclQueryableView<'a> {
         }
     }
 }
-
 #[allow(dead_code)]
 impl<'a> UndeclQueryableView<'a> {
     /// A view with every field at its own type's [`Default`]: the destination
@@ -940,10 +933,12 @@ impl<'a> UndeclQueryableView<'a> {
         cursor.read_frame(Self::read)
     }
 
-    /// [`Self::decode`] into a destination the caller owns. On `Err`, `_out`
-    /// holds what the reads made of the frame and is not to be read.
+    /// [`Self::decode`] into a destination the caller owns: the view its one
+    /// read builds, stored there ([`Self::read_into`], docs/adr/0227). On
+    /// `Err`, `_out` holds what the reads made of the frame and is not to be
+    /// read.
     pub fn decode_into(cursor: &mut SceCursor<'a>, _out: &mut Self) -> Result<(), CodecError> {
-        cursor.read_frame(|cursor| *_out = Self::read(cursor))
+        cursor.read_frame(|cursor| Self::read_into(cursor, _out))
     }
 
     /// Read the frame through `cursor`, the frame's reader, as a view built
@@ -986,7 +981,7 @@ impl<'a> UndeclQueryableView<'a> {
         let mut _slots_extensions: [::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>; 1] = [::sce_forge_runtime::codec::Maybe::none()];
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &UNDECL_QUERYABLE_EXTENSIONS_SCAN, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, Some(&mut ::sce_forge_runtime::codec::KeepByIdentity::new(&UNDECL_QUERYABLE_EXTENSIONS_ADMIT, 0, &[(0x5f, 0)], &mut _slots_extensions)));
+            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &UNDECL_QUERYABLE_EXTENSIONS_SCAN, UNDECL_QUERYABLE_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, Some(&mut ::sce_forge_runtime::codec::KeepByIdentity::new(&super::shared_bodies::CHAIN_ADMIT_BFAD0C062E3EAAC2, 0, &[(0x5f, 0)], &mut _slots_extensions)));
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;
@@ -1001,16 +996,31 @@ impl<'a> UndeclQueryableView<'a> {
 
     }
 
-    /// [`Self::decode_into`] with each chain entry shown to `hook`
-    /// ([`Self::read_with`]); the frame's verdict is the first refusal, the
-    /// hook's among them.
-    pub fn decode_with<H: UndeclQueryableHook<'a>>(cursor: &mut SceCursor<'a>, _out: &mut Self, hook: &mut H) -> Result<(), CodecError> {
-        cursor.read_frame(|cursor| *_out = Self::read_with(cursor, hook))
+    /// [`Self::read_into_with`] with `()` for the hook, which is shown
+    /// nothing.
+    pub fn read_into(cursor: &mut SceReader<'a>, _out: &mut Self) {
+        Self::read_into_with(cursor, _out, &mut ());
     }
 
-    /// [`Self::read`] into a destination the caller owns.
-    pub fn read_into(cursor: &mut SceReader<'a>, _out: &mut Self) {
-        *_out = Self::read(cursor);
+    /// [`Self::read_with`] into `_out`, the place the caller names
+    /// (docs/adr/0227): the view its one read builds, stored whole. On a
+    /// refusal `_out` holds what the reads made of the frame and is not to
+    /// be read.
+    ///
+    /// The view holds no body: it is a value of a few words, and its value read
+    /// is its one body (docs/adr/0128; docs/adr/0227, amendment of
+    /// 2026-12-13).
+    #[inline(always)]
+    pub fn read_into_with<H: UndeclQueryableHook<'a>>(cursor: &mut SceReader<'a>, _out: &mut Self, _hook: &mut H) {
+        *_out = Self::read_with(cursor, _hook);
+    }
+
+    /// [`Self::decode_into`] with each chain entry shown to `hook`
+    /// ([`Self::read_into_with`]), read where `_out` stands
+    /// (docs/adr/0227); the frame's verdict is the first refusal, the hook's
+    /// among them.
+    pub fn decode_with<H: UndeclQueryableHook<'a>>(cursor: &mut SceCursor<'a>, _out: &mut Self, hook: &mut H) -> Result<(), CodecError> {
+        cursor.read_frame(|cursor| Self::read_into_with(cursor, _out, hook))
     }
 
     /// Fill `_out`, the builder form [`UndeclQueryableIn`] a sender fills and
@@ -1076,7 +1086,8 @@ impl<'a> UndeclQueryableView<'a> {
 impl<'a> UndeclQueryableView<'a> {
     /// The fields the view keeps the entry of a known identity of the chain
     /// `extensions` in (docs/adr/0180, D6): each identity, the place of
-    /// its field and of the entry within the field's `Maybe`.
+    /// its field and of the entry within the field's `Maybe`, which the
+    /// chain's row names beside its admission.
     const LAYOUT_EXTENSIONS_KEPT: &'static [::sce_forge_runtime::codec::KeptEntry] = &[
         ::sce_forge_runtime::codec::KeptEntry {
             id: 0x5f,
@@ -1092,19 +1103,16 @@ impl<'a> UndeclQueryableView<'a> {
     const LAYOUT_EXTENSIONS_RULES: &'static ::sce_forge_runtime::codec::ChainRules = &::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3)    .reading(1, &[::sce_forge_runtime::codec::KnownBody { id: 0x5f, read: read_undecl_queryable_extensions_body_0x5f }]);
 
     /// What the chain `extensions` admits of the entries it reads
-    /// (docs/adr/0173 decision 5), which the table's read judges each entry by,
-    /// and where the view keeps the entries it names a field for.
+    /// (docs/adr/0173 decision 5), which the table's read judges each entry by.
     const LAYOUT_EXTENSIONS_ADMIT: &'static ::sce_forge_runtime::codec::ChainAdmit = &::sce_forge_runtime::codec::ChainAdmit::new(
         &[(0x5f, ::sce_forge_runtime::codec::Repeat::Last)],
         ::sce_forge_runtime::codec::Span { shift: 0, mask: 0x7f },
         ::sce_forge_runtime::codec::Span::range(4, 1),
-    ).ruled(Self::LAYOUT_EXTENSIONS_RULES)    .keeping(Self::LAYOUT_EXTENSIONS_KEPT);
+    ).ruled(Self::LAYOUT_EXTENSIONS_RULES);
 
     /// How the table scans the chain `extensions` (docs/adr/0180, D4):
-    /// where it ends, its depth, the bits of its entry's carrier that end it and
-    /// the site its entries are shown to a hook at.
+    /// where it ends, its depth and the bits of its entry's carrier that end it.
     const LAYOUT_EXTENSIONS_SCAN: &'static ::sce_forge_runtime::codec::ChainScanTable = &::sce_forge_runtime::codec::ChainScanTable::new(
-        UNDECL_QUERYABLE_EXTENSIONS_SITE,
         ::sce_forge_runtime::codec::ChainTable::new(
             ::sce_forge_runtime::codec::ChainEnd::Flag,
             None,
@@ -1120,7 +1128,7 @@ impl<'a> UndeclQueryableView<'a> {
     const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, header), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }).keeping(0).deriving(&[::sce_forge_runtime::table::Derivation { shift: 7, width: 1, from: ::sce_forge_runtime::table::DerivedFrom::Present(2) }]),
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, id), ::sce_forge_runtime::table::Form::ZInt { bits: 64, into: Some(<u64 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }),
-        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: Self::LAYOUT_EXTENSIONS_SCAN, admit: Some(Self::LAYOUT_EXTENSIONS_ADMIT), entry: <super::ext_entry::ExtEntryView<'a> as ::sce_forge_runtime::table::TableType>::TABLE, held: <Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1> as ::sce_forge_runtime::table::StatedContainer>::HELD }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>::VALUE_OFFSET),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: Self::LAYOUT_EXTENSIONS_SCAN, site: &UNDECL_QUERYABLE_EXTENSIONS_SITE, admit: Some(Self::LAYOUT_EXTENSIONS_ADMIT), kept: Self::LAYOUT_EXTENSIONS_KEPT, entry: <super::ext_entry::ExtEntryView<'a> as ::sce_forge_runtime::table::TableType>::TABLE, held: <Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1> as ::sce_forge_runtime::table::StatedContainer>::HELD }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>::VALUE_OFFSET),
     ];
 }
 

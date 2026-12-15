@@ -39,10 +39,12 @@
 // `use sce_rust_runtime::{Engine, StatePolicy};`; fixtures with no
 // `<send delay=...>` and no engine-borrowing actions never reference
 // `Duration`/`Engine`, leaving the imports unused.
-// Method parameters such as `_engine: &mut ::sce_rust_runtime::EngineState<Self>` and per-state
-// fields (`pending_event_invokeid`, `script_engine_initialized`, ...) are
-// emitted on every fixture for the StatePolicy trait shape but read only
-// by fixtures that actually exercise the corresponding W3C feature.
+// Per-state fields (`pending_event_invokeid`, `script_engine_initialized`,
+// ...) and the helper methods that read them are emitted on every fixture
+// for the StatePolicy trait shape but read only by fixtures that actually
+// exercise the corresponding W3C feature. A parameter a body does not read
+// is named `_name` where the body is written (`named_if_read`), so no
+// allow covers unused variables.
 // Bindings emitted `mut` for the documents that write them: `json_parts` in
 // `<donedata>` evaluation is pushed only by a param that evaluates (test298
 // pushes nothing), and a send's `err_meta` gets a `send_id` only when the
@@ -370,7 +372,7 @@ impl<A: SessionFsmMulticastActions + 'static> SessionFsmMulticastPolicy<A> {
         };
         // SAFETY: every field was written above, and the check beside the writes
         // makes that a property of the source.
-        unsafe { sce_slot.assume_init_mut() }
+unsafe { sce_slot.assume_init_mut() }
     }
 
     /// docs/adr/0038: the compile-time refusal of a host that only simulates the
@@ -519,8 +521,12 @@ impl<A: SessionFsmMulticastActions + 'static> StatePolicy for SessionFsmMulticas
     // transition guard reads a typed `_event.data.<field>` (NL→IR C1 Path A).
     type Payload = ();
     // docs/adr/0124: the data of the event being processed, as every guard,
-    // `<sce:arg>` and transition content reads it, queued or lent alike.
-    type EventData<'e> = ();
+    // `<sce:arg>` and transition content reads it, queued or lent alike. The
+    // trait's bound is stated again, which a policy that borrows what its
+    // opener lends needs (docs/adr/0206, D3). Every function handed the data
+    // names the type itself, `()`: the projection
+    // holds only where the policy outlives the data, which no hook states.
+    type EventData<'e> = () where Self: 'e;
     // SCE Protocol-Synthesis RFC §synth-5-J-2: under no_std the std-backed `StdHal`
     // (`std::time::Instant` / `OnceLock`) does not implement `Hal`. The
     // generated machine defaults to `NoOpHal` so the no_std surface compiles
@@ -755,7 +761,7 @@ impl<A: SessionFsmMulticastActions + 'static> StatePolicy for SessionFsmMulticas
     // W3C SCXML 3.7: Execute <onentry> actions for a state
     #[doc = "SCE-MAP: session_fsm_multicast.scxml:81 :: _machine"]
 // SCE-MAP: session_fsm_multicast.scxml:81 :: _machine
-    fn execute_entry_actions(&mut self, state: ::sce_rust_runtime::StateId, sce_event_data: Self::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
+    fn execute_entry_actions(&mut self, state: ::sce_rust_runtime::StateId, sce_event_data: (), engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
         match state {
             SessionFsmMulticastState::ID_LinkOpening => self.sce_on_entry_LinkOpening(sce_event_data, engine, is_default_entry),
             SessionFsmMulticastState::ID_Running => self.sce_on_entry_Running(sce_event_data, engine, is_default_entry),
@@ -769,15 +775,14 @@ impl<A: SessionFsmMulticastActions + 'static> StatePolicy for SessionFsmMulticas
     // history was taken with nothing recorded. The engine asks for it by the
     // entry set's defaultHistoryContent answer; a history that restored what it
     // recorded runs nothing.
-
     // W3C SCXML 3.8: Execute <onexit> actions for a state
     #[doc = "SCE-MAP: session_fsm_multicast.scxml:81 :: _machine"]
 // SCE-MAP: session_fsm_multicast.scxml:81 :: _machine
     fn execute_exit_actions(
         &mut self,
-        state: ::sce_rust_runtime::StateId,
-        sce_event_data: Self::EventData<'_>,
-        engine: &mut sce_rust_runtime::EngineState<Self>,
+        _state: ::sce_rust_runtime::StateId,
+        _sce_event_data: (),
+        _engine: &mut sce_rust_runtime::EngineState<Self>,
     ) {
         // §scxml-D-exitStates orders one state's exit as onexit, then
         // cancelInvoke, then configuration.delete(s), so `In(s)` inside s's
@@ -796,12 +801,11 @@ impl<A: SessionFsmMulticastActions + 'static> StatePolicy for SessionFsmMulticas
 // SCE-MAP: session_fsm_multicast.scxml:81 :: _machine
     fn execute_transition_content(
         &mut self,
-        transition: ::sce_rust_runtime::TransitionId,
-        sce_event_data: Self::EventData<'_>,
-        engine: &mut sce_rust_runtime::EngineState<Self>,
+        _transition: ::sce_rust_runtime::TransitionId,
+        _sce_event_data: (),
+        _engine: &mut sce_rust_runtime::EngineState<Self>,
     ) {
         // W3C SCXML 3.13: no transition in this document has content.
-        let _ = (transition, engine);
     }
 
 
@@ -821,7 +825,7 @@ impl<A: SessionFsmMulticastActions + 'static> SessionFsmMulticastPolicy<A> {
 
     // W3C SCXML 3.7: what entering `LinkOpening` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_on_entry_LinkOpening(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
+    fn sce_on_entry_LinkOpening(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
                 // SCE-MAP: session_fsm_multicast.scxml:100 :: LinkOpening :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
@@ -835,7 +839,7 @@ impl<A: SessionFsmMulticastActions + 'static> SessionFsmMulticastPolicy<A> {
 
     // W3C SCXML 3.7: what entering `Running` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_on_entry_Running(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
+    fn sce_on_entry_Running(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
                 // SCE-MAP: session_fsm_multicast.scxml:114 :: Running :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
@@ -849,7 +853,7 @@ impl<A: SessionFsmMulticastActions + 'static> SessionFsmMulticastPolicy<A> {
 
     // W3C SCXML 3.7: what entering `Stopped` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_on_entry_Stopped(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
+    fn sce_on_entry_Stopped(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
                 // SCE-MAP: session_fsm_multicast.scxml:123 :: Stopped :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
@@ -860,6 +864,9 @@ impl<A: SessionFsmMulticastActions + 'static> SessionFsmMulticastPolicy<A> {
 
                 }
     }
+
+
+
 
 
 
@@ -997,7 +1004,7 @@ impl<A: SessionFsmMulticastActions + 'static> SessionFsmMulticastCompiled<A> {
     /// refuses is answered as the engine answers it, and every guard that
     /// reads `_event.data` reads it in place.
     #[inline(never)]
-    pub fn process_event_with(&mut self, event: SessionFsmMulticastEvent, event_data: <SessionFsmMulticastPolicy<A> as ::sce_rust_runtime::StatePolicy>::EventData<'_>) {
+    pub fn process_event_with(&mut self, event: SessionFsmMulticastEvent, event_data: ()) {
         self.sce_deliver(event, ::core::option::Option::Some(event_data));
     }
 
@@ -1007,7 +1014,7 @@ impl<A: SessionFsmMulticastActions + 'static> SessionFsmMulticastCompiled<A> {
     /// `error.execution` taken in its place is selected for, and counted as
     /// unhandled where nothing takes it, or, with none to take, the delivery
     /// is counted as discarded, as the engine counts them.
-    fn sce_deliver(&mut self, event: SessionFsmMulticastEvent, lent: ::core::option::Option<<SessionFsmMulticastPolicy<A> as ::sce_rust_runtime::StatePolicy>::EventData<'_>>) {
+    fn sce_deliver(&mut self, event: SessionFsmMulticastEvent, lent: ::core::option::Option<()>) {
         if !self.run.is_running() {
             self.run.refuse(event);
             return;
@@ -1031,7 +1038,7 @@ impl<A: SessionFsmMulticastActions + 'static> SessionFsmMulticastCompiled<A> {
     /// counted as `untaken` says, the constant its caller states. The null
     /// event a host delivers selects the eventless transitions, as the engine
     /// selects for it.
-    fn sce_select(&mut self, event: SessionFsmMulticastEvent, sce_event_data: <SessionFsmMulticastPolicy<A> as ::sce_rust_runtime::StatePolicy>::EventData<'_>, untaken: ::sce_rust_runtime::compiled::Untaken) {
+    fn sce_select(&mut self, event: SessionFsmMulticastEvent, _sce_event_data: (), untaken: ::sce_rust_runtime::compiled::Untaken) {
         match self.run.get_current_state() {
             SessionFsmMulticastState::Idle => match event {
                 SessionFsmMulticastEvent::MulticastCreate => {

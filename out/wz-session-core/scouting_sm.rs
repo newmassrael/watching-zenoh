@@ -39,10 +39,12 @@
 // `use sce_rust_runtime::{Engine, StatePolicy};`; fixtures with no
 // `<send delay=...>` and no engine-borrowing actions never reference
 // `Duration`/`Engine`, leaving the imports unused.
-// Method parameters such as `_engine: &mut ::sce_rust_runtime::EngineState<Self>` and per-state
-// fields (`pending_event_invokeid`, `script_engine_initialized`, ...) are
-// emitted on every fixture for the StatePolicy trait shape but read only
-// by fixtures that actually exercise the corresponding W3C feature.
+// Per-state fields (`pending_event_invokeid`, `script_engine_initialized`,
+// ...) and the helper methods that read them are emitted on every fixture
+// for the StatePolicy trait shape but read only by fixtures that actually
+// exercise the corresponding W3C feature. A parameter a body does not read
+// is named `_name` where the body is written (`named_if_read`), so no
+// allow covers unused variables.
 // Bindings emitted `mut` for the documents that write them: `json_parts` in
 // `<donedata>` evaluation is pushed only by a param that evaluates (test298
 // pushes nothing), and a send's `err_meta` gets a `send_id` only when the
@@ -434,7 +436,7 @@ impl<A: ScoutingActions + 'static> ScoutingPolicy<A> {
         };
         // SAFETY: every field was written above, and the check beside the writes
         // makes that a property of the source.
-        unsafe { sce_slot.assume_init_mut() }
+unsafe { sce_slot.assume_init_mut() }
     }
 
     /// docs/adr/0038: the compile-time refusal of a host that only simulates the
@@ -561,8 +563,12 @@ impl<A: ScoutingActions + 'static> StatePolicy for ScoutingPolicy<A> {
     // transition guard reads a typed `_event.data.<field>` (NL→IR C1 Path A).
     type Payload = ScoutingPayload;
     // docs/adr/0124: the data of the event being processed, as every guard,
-    // `<sce:arg>` and transition content reads it, queued or lent alike.
-    type EventData<'e> = ScoutingEventData;
+    // `<sce:arg>` and transition content reads it, queued or lent alike. The
+    // trait's bound is stated again, which a policy that borrows what its
+    // opener lends needs (docs/adr/0206, D3). Every function handed the data
+    // names the type itself, `ScoutingEventData`: the projection
+    // holds only where the policy outlives the data, which no hook states.
+    type EventData<'e> = ScoutingEventData where Self: 'e;
     // SCE Protocol-Synthesis RFC §synth-5-J-2: under no_std the std-backed `StdHal`
     // (`std::time::Instant` / `OnceLock`) does not implement `Hal`. The
     // generated machine defaults to `NoOpHal` so the no_std surface compiles
@@ -805,7 +811,7 @@ impl<A: ScoutingActions + 'static> StatePolicy for ScoutingPolicy<A> {
     // W3C SCXML 3.7: Execute <onentry> actions for a state
     #[doc = "SCE-MAP: scouting.scxml:103 :: _machine"]
 // SCE-MAP: scouting.scxml:103 :: _machine
-    fn execute_entry_actions(&mut self, state: ::sce_rust_runtime::StateId, sce_event_data: Self::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
+    fn execute_entry_actions(&mut self, _state: ::sce_rust_runtime::StateId, _sce_event_data: ScoutingEventData, _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
     }
 
     // §scxml-3.10.2: a <history>'s default transition content, run after its
@@ -813,15 +819,14 @@ impl<A: ScoutingActions + 'static> StatePolicy for ScoutingPolicy<A> {
     // history was taken with nothing recorded. The engine asks for it by the
     // entry set's defaultHistoryContent answer; a history that restored what it
     // recorded runs nothing.
-
     // W3C SCXML 3.8: Execute <onexit> actions for a state
     #[doc = "SCE-MAP: scouting.scxml:103 :: _machine"]
 // SCE-MAP: scouting.scxml:103 :: _machine
     fn execute_exit_actions(
         &mut self,
-        state: ::sce_rust_runtime::StateId,
-        sce_event_data: Self::EventData<'_>,
-        engine: &mut sce_rust_runtime::EngineState<Self>,
+        _state: ::sce_rust_runtime::StateId,
+        _sce_event_data: ScoutingEventData,
+        _engine: &mut sce_rust_runtime::EngineState<Self>,
     ) {
         // §scxml-D-exitStates orders one state's exit as onexit, then
         // cancelInvoke, then configuration.delete(s), so `In(s)` inside s's
@@ -845,8 +850,8 @@ impl<A: ScoutingActions + 'static> StatePolicy for ScoutingPolicy<A> {
     fn guard_holds(
         &mut self,
         transition: ::sce_rust_runtime::TransitionId,
-        sce_event_data: Self::EventData<'_>,
-        engine: &mut sce_rust_runtime::EngineState<Self>,
+        sce_event_data: ScoutingEventData,
+        _engine: &mut sce_rust_runtime::EngineState<Self>,
     ) -> bool {
         match transition.0 {
             // AwaitingHello, transition 0
@@ -865,7 +870,7 @@ impl<A: ScoutingActions + 'static> StatePolicy for ScoutingPolicy<A> {
     fn execute_transition_content(
         &mut self,
         transition: ::sce_rust_runtime::TransitionId,
-        sce_event_data: Self::EventData<'_>,
+        sce_event_data: ScoutingEventData,
         engine: &mut sce_rust_runtime::EngineState<Self>,
     ) {
         match transition.0 {
@@ -900,10 +905,12 @@ impl<A: ScoutingActions + 'static> ScoutingPolicy<A> {
 
 
 
+
+
     // AwaitingHello, transition 0: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_3(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_3(&mut self, _sce_event_data: ScoutingEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: scouting.scxml:160 :: AwaitingHello :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -918,7 +925,7 @@ impl<A: ScoutingActions + 'static> ScoutingPolicy<A> {
     // AwaitingHello, transition 1: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_4(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_4(&mut self, _sce_event_data: ScoutingEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: scouting.scxml:163 :: AwaitingHello :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -933,7 +940,7 @@ impl<A: ScoutingActions + 'static> ScoutingPolicy<A> {
     // AwaitingHello, transition 2: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_5(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_5(&mut self, _sce_event_data: ScoutingEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: scouting.scxml:166 :: AwaitingHello :: _transition_2
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -948,7 +955,7 @@ impl<A: ScoutingActions + 'static> ScoutingPolicy<A> {
     // Idle, transition 0: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_0(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_0(&mut self, _sce_event_data: ScoutingEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: scouting.scxml:123 :: Idle :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -963,7 +970,7 @@ impl<A: ScoutingActions + 'static> ScoutingPolicy<A> {
     // Sending, transition 1: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_2(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_2(&mut self, _sce_event_data: ScoutingEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: scouting.scxml:133 :: Sending :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -974,6 +981,7 @@ impl<A: ScoutingActions + 'static> ScoutingPolicy<A> {
 
                 }
     }
+
 
 }
 
@@ -1046,11 +1054,11 @@ impl<A: ScoutingActions + 'static> ScoutingPolicy<A> {
         }
     }
 
-    fn sce_guard_3(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>) -> bool {
+    fn sce_guard_3(&mut self, sce_event_data: ScoutingEventData) -> bool {
         matches!(sce_event_data, ScoutingEventData::HelloReceived(ev) if ev.exit_on_first != 0)
     }
 
-    fn sce_guard_4(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>) -> bool {
+    fn sce_guard_4(&mut self, sce_event_data: ScoutingEventData) -> bool {
         matches!(sce_event_data, ScoutingEventData::HelloReceived(ev) if ev.exit_on_first == 0)
     }
 
@@ -1135,7 +1143,7 @@ impl<A: ScoutingActions + 'static> ScoutingCompiled<A> {
     /// refuses is answered as the engine answers it, and every guard that
     /// reads `_event.data` reads it in place.
     #[inline(never)]
-    pub fn process_event_with(&mut self, event: ScoutingEvent, event_data: <ScoutingPolicy<A> as ::sce_rust_runtime::StatePolicy>::EventData<'_>) {
+    pub fn process_event_with(&mut self, event: ScoutingEvent, event_data: ScoutingEventData) {
         self.sce_deliver(event, ::core::option::Option::Some(event_data));
     }
 
@@ -1151,7 +1159,7 @@ impl<A: ScoutingActions + 'static> ScoutingCompiled<A> {
     /// `error.execution` taken in its place is selected for, and counted as
     /// unhandled where nothing takes it, or, with none to take, the delivery
     /// is counted as discarded, as the engine counts them.
-    fn sce_deliver(&mut self, event: ScoutingEvent, lent: ::core::option::Option<<ScoutingPolicy<A> as ::sce_rust_runtime::StatePolicy>::EventData<'_>>) {
+    fn sce_deliver(&mut self, event: ScoutingEvent, lent: ::core::option::Option<ScoutingEventData>) {
         if !self.run.is_running() {
             self.run.refuse(event);
             return;
@@ -1175,7 +1183,7 @@ impl<A: ScoutingActions + 'static> ScoutingCompiled<A> {
     /// counted as `untaken` says, the constant its caller states. The null
     /// event a host delivers selects the eventless transitions, as the engine
     /// selects for it.
-    fn sce_select(&mut self, event: ScoutingEvent, sce_event_data: <ScoutingPolicy<A> as ::sce_rust_runtime::StatePolicy>::EventData<'_>, untaken: ::sce_rust_runtime::compiled::Untaken) {
+    fn sce_select(&mut self, event: ScoutingEvent, sce_event_data: ScoutingEventData, untaken: ::sce_rust_runtime::compiled::Untaken) {
         match self.run.get_current_state() {
             ScoutingState::Idle => match event {
                 ScoutingEvent::SessionOpenRequested => {

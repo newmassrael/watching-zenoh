@@ -858,37 +858,19 @@ impl<'a> ::sce_forge_runtime::codec::EntryCarriers for InterestView<'a> {
 /// than spells (docs/adr/0199, D6).
 pub const INTEREST_EXTENSIONS_SITE: ::sce_forge_runtime::codec::ChainSite = ::sce_forge_runtime::codec::ChainSite { codec: "interest", field: "extensions" };
 
-/// The read of the body of an entry of the identity 0x42 the chain `extensions`
-/// knows, by `codec_zenoh_timestamp_ext` (docs/adr/0199, D4).
-fn read_interest_extensions_body_0x42(reader: &mut ::sce_forge_runtime::codec::SceReader<'_>) {
-    let _ = super::timestamp_ext::TimestampExtView::read(reader);
-}
-
 /// How `extensions` reads its entries: the walk of every list of `ExtEntryView` that
 /// carries nothing from one entry to the next.
 #[allow(dead_code)]
 pub type InterestExtensionsWalk = super::ext_entry::ExtEntryWalk;
 
-/// What the chain `extensions` adds to the identities it knows (docs/adr/0199):
-/// the value of its entries' carrier it reserves and the read of each body a
-/// codec of its own reads, which its admission is ruled by.
-const INTEREST_EXTENSIONS_RULES: &::sce_forge_runtime::codec::ChainRules = &::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3)    .reading(1, &[::sce_forge_runtime::codec::KnownBody { id: 0x42, read: read_interest_extensions_body_0x42 }]);
-
+/// What the chain `extensions` admits is the admission other chains of its set
+/// state alike, printed once in its entry codec's module (docs/adr/0225, D1).
+///
 /// How a view scans the chain `extensions` (docs/adr/0173): where it ends,
-/// its depth, the bits of its entry's carrier that end it and the site its
-/// entries are shown to a hook at, as data the runtime's one scan reads.
-/// What the chain `extensions` admits of the entries it reads (docs/adr/0173):
-/// the identities it knows, ascending, each with what a second entry of it does;
-/// the bits of the entry's carrier an identity is; and the flag that marks an
-/// entry mandatory. A participant's read judges each entry by it before its
-/// hook is shown the entry.
-static INTEREST_EXTENSIONS_ADMIT: ::sce_forge_runtime::codec::ChainAdmit = ::sce_forge_runtime::codec::ChainAdmit::new(
-    &[(0x21, ::sce_forge_runtime::codec::Repeat::Last), (0x33, ::sce_forge_runtime::codec::Repeat::Last), (0x42, ::sce_forge_runtime::codec::Repeat::Last)],
-    ::sce_forge_runtime::codec::Span { shift: 0, mask: 0x7f },
-    ::sce_forge_runtime::codec::Span::range(4, 1),
-).ruled(INTEREST_EXTENSIONS_RULES);
+/// its depth and the bits of its entry's carrier that end it, as data the
+/// runtime's one scan reads, handed beside the site its entries are shown to a
+/// hook at.
 static INTEREST_EXTENSIONS_SCAN: ::sce_forge_runtime::codec::ChainScanTable<&'static ::sce_forge_runtime::codec::ChainAdmit> = ::sce_forge_runtime::codec::ChainScanTable::new(
-    INTEREST_EXTENSIONS_SITE,
     ::sce_forge_runtime::codec::ChainTable::new(
         ::sce_forge_runtime::codec::ChainEnd::Flag,
         None,
@@ -897,7 +879,7 @@ static INTEREST_EXTENSIONS_SCAN: ::sce_forge_runtime::codec::ChainScanTable<&'st
         0,
     ),
     0,
-).admitting(&INTEREST_EXTENSIONS_ADMIT);
+).admitting(&super::shared_bodies::CHAIN_ADMIT_A85E52E045513ADA);
 /// The group `InterestHeaderCOrF` as `InterestView` holds it.
 #[allow(dead_code)]
 pub type InterestHeaderCOrFView<'a> = InterestHeaderCOrF<InterestBodyView<'a>>;
@@ -922,7 +904,6 @@ impl<'a> Default for InterestView<'a> {
         }
     }
 }
-
 #[allow(dead_code)]
 impl<'a> InterestView<'a> {
     /// A view with every field at its own type's [`Default`]: the destination
@@ -940,10 +921,12 @@ impl<'a> InterestView<'a> {
         cursor.read_frame(Self::read)
     }
 
-    /// [`Self::decode`] into a destination the caller owns. On `Err`, `_out`
-    /// holds what the reads made of the frame and is not to be read.
+    /// [`Self::decode`] into a destination the caller owns: the view its one
+    /// read builds, stored there ([`Self::read_into`], docs/adr/0227). On
+    /// `Err`, `_out` holds what the reads made of the frame and is not to be
+    /// read.
     pub fn decode_into(cursor: &mut SceCursor<'a>, _out: &mut Self) -> Result<(), CodecError> {
-        cursor.read_frame(|cursor| *_out = Self::read(cursor))
+        cursor.read_frame(|cursor| Self::read_into(cursor, _out))
     }
 
     /// Read the frame through `cursor`, the frame's reader, as a view built
@@ -992,7 +975,7 @@ impl<'a> InterestView<'a> {
         let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &INTEREST_EXTENSIONS_SCAN, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, None);
+            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &INTEREST_EXTENSIONS_SCAN, INTEREST_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, None);
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;
@@ -1009,16 +992,31 @@ impl<'a> InterestView<'a> {
 
     }
 
-    /// [`Self::decode_into`] with each chain entry shown to `hook`
-    /// ([`Self::read_with`]); the frame's verdict is the first refusal, the
-    /// hook's among them.
-    pub fn decode_with<H: InterestHook<'a>>(cursor: &mut SceCursor<'a>, _out: &mut Self, hook: &mut H) -> Result<(), CodecError> {
-        cursor.read_frame(|cursor| *_out = Self::read_with(cursor, hook))
+    /// [`Self::read_into_with`] with `()` for the hook, which is shown
+    /// nothing.
+    pub fn read_into(cursor: &mut SceReader<'a>, _out: &mut Self) {
+        Self::read_into_with(cursor, _out, &mut ());
     }
 
-    /// [`Self::read`] into a destination the caller owns.
-    pub fn read_into(cursor: &mut SceReader<'a>, _out: &mut Self) {
-        *_out = Self::read(cursor);
+    /// [`Self::read_with`] into `_out`, the place the caller names
+    /// (docs/adr/0227): the view its one read builds, stored whole. On a
+    /// refusal `_out` holds what the reads made of the frame and is not to
+    /// be read.
+    ///
+    /// The view holds no body: it is a value of a few words, and its value read
+    /// is its one body (docs/adr/0128; docs/adr/0227, amendment of
+    /// 2026-12-13).
+    #[inline(always)]
+    pub fn read_into_with<H: InterestHook<'a>>(cursor: &mut SceReader<'a>, _out: &mut Self, _hook: &mut H) {
+        *_out = Self::read_with(cursor, _hook);
+    }
+
+    /// [`Self::decode_into`] with each chain entry shown to `hook`
+    /// ([`Self::read_into_with`]), read where `_out` stands
+    /// (docs/adr/0227); the frame's verdict is the first refusal, the hook's
+    /// among them.
+    pub fn decode_with<H: InterestHook<'a>>(cursor: &mut SceCursor<'a>, _out: &mut Self, hook: &mut H) -> Result<(), CodecError> {
+        cursor.read_frame(|cursor| Self::read_into_with(cursor, _out, hook))
     }
 
     /// Fill `_out`, the builder form [`InterestIn`] a sender fills and

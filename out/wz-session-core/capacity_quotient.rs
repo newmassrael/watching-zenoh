@@ -20,7 +20,7 @@ pub const SCE_DOCUMENT_DIGEST: u64 = 0x905c5b3ff70a702e;
 #[allow(unused_assignments)]
 pub fn capacity_quotient(numerator: u64, denominator: u64) -> u64 {
     if denominator != 0 {
-        return sce_forge_runtime::algorithm::proven::div::<u64>(numerator, denominator);
+        return sce_forge_runtime::algorithm::proven::u64::div(numerator, denominator);
     }
     return 18446744073709551615;
 }

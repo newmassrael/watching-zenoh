@@ -543,6 +543,23 @@ impl<'a> QueryParts<'a> {
     }
 }
 
+#[allow(dead_code)]
+impl<'a> QueryParts<'a> {
+    /// The least value of `Query`'s parts: every number zero, every
+    /// element a gate decides absent, every list, byte string and text
+    /// empty, each body its own least value and the arm of the variant
+    /// whose body has one (docs/adr/0180, amendment of 2026-12-13). A
+    /// constant, which a writer fills a place no read reads with, as a
+    /// slot of a list it stages: the build decided each fact a
+    /// constructor of it would check.
+    pub const VACANT: Self = Self {
+        header: 0,
+        consolidation: ::sce_forge_runtime::codec::Maybe::none(),
+        parameters: ::sce_forge_runtime::codec::Maybe::none(),
+        extensions: ::sce_forge_runtime::codec::Maybe::none(),
+    };
+}
+
 impl<S: QueryWrite> ::sce_forge_runtime::__private::Form for QueryOwned<S> {}
 
 impl<S: QueryWrite> QueryForm for QueryOwned<S> {
@@ -606,6 +623,7 @@ impl QueryWire {
 
     /// [`Self::encode_form`] without the guard a parent has already made.
     #[doc(hidden)]
+    #[inline(never)]
     pub fn write_printed<S: QueryForm + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
         let _k_extensions: usize = src.extensions().map_or(0, |_l| _l.len());
         let _p_header_c_0: bool = src.consolidation().is_some();
@@ -915,7 +933,6 @@ impl<'a> Default for QueryView<'a> {
         }
     }
 }
-
 #[allow(dead_code)]
 impl<'a> QueryView<'a> {
     /// A view with every field at its own type's [`Default`]: the destination
@@ -933,10 +950,12 @@ impl<'a> QueryView<'a> {
         cursor.read_frame(Self::read)
     }
 
-    /// [`Self::decode`] into a destination the caller owns. On `Err`, `_out`
-    /// holds what the reads made of the frame and is not to be read.
+    /// [`Self::decode`] into a destination the caller owns: the view its one
+    /// read builds, stored there ([`Self::read_into`], docs/adr/0227). On
+    /// `Err`, `_out` holds what the reads made of the frame and is not to be
+    /// read.
     pub fn decode_into(cursor: &mut SceCursor<'a>, _out: &mut Self) -> Result<(), CodecError> {
-        cursor.read_frame(|cursor| *_out = Self::read(cursor))
+        cursor.read_frame(|cursor| Self::read_into(cursor, _out))
     }
 
     /// Read the frame through `cursor`, the frame's reader, as a view built
@@ -1021,16 +1040,31 @@ impl<'a> QueryView<'a> {
 
     }
 
-    /// [`Self::decode_into`] with each chain entry shown to `hook`
-    /// ([`Self::read_with`]); the frame's verdict is the first refusal, the
-    /// hook's among them.
-    pub fn decode_with<H: QueryHook<'a>>(cursor: &mut SceCursor<'a>, _out: &mut Self, hook: &mut H) -> Result<(), CodecError> {
-        cursor.read_frame(|cursor| *_out = Self::read_with(cursor, hook))
+    /// [`Self::read_into_with`] with `()` for the hook, which is shown
+    /// nothing.
+    pub fn read_into(cursor: &mut SceReader<'a>, _out: &mut Self) {
+        Self::read_into_with(cursor, _out, &mut ());
     }
 
-    /// [`Self::read`] into a destination the caller owns.
-    pub fn read_into(cursor: &mut SceReader<'a>, _out: &mut Self) {
-        *_out = Self::read(cursor);
+    /// [`Self::read_with`] into `_out`, the place the caller names
+    /// (docs/adr/0227): the view its one read builds, stored whole. On a
+    /// refusal `_out` holds what the reads made of the frame and is not to
+    /// be read.
+    ///
+    /// The view holds no body: it is a value of a few words, and its value read
+    /// is its one body (docs/adr/0128; docs/adr/0227, amendment of
+    /// 2026-12-13).
+    #[inline(always)]
+    pub fn read_into_with<H: QueryHook<'a>>(cursor: &mut SceReader<'a>, _out: &mut Self, _hook: &mut H) {
+        *_out = Self::read_with(cursor, _hook);
+    }
+
+    /// [`Self::decode_into`] with each chain entry shown to `hook`
+    /// ([`Self::read_into_with`]), read where `_out` stands
+    /// (docs/adr/0227); the frame's verdict is the first refusal, the hook's
+    /// among them.
+    pub fn decode_with<H: QueryHook<'a>>(cursor: &mut SceCursor<'a>, _out: &mut Self, hook: &mut H) -> Result<(), CodecError> {
+        cursor.read_frame(|cursor| Self::read_into_with(cursor, _out, hook))
     }
 
     /// Fill `_out`, the builder form [`QueryIn`] a sender fills and

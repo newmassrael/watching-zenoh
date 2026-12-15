@@ -273,6 +273,14 @@ impl<S: CompressedBatchStorage> CompressedBatchIn<S> {
         Self::read(cursor)
     }
 
+    /// [`Self::read_into`], under the name every view reads into its place
+    /// with a chain hook (docs/adr/0227): `CompressedBatch` is its own view
+    /// and holds no chain, so `_hook` is shown nothing and may be any hook.
+    #[inline(always)]
+    pub fn read_into_with<'f, H>(cursor: &mut SceReader<'f>, _out: &mut Self, _hook: &mut H) where S: CompressedBatchFrom<'f> {
+        Self::read_into(cursor, _out);
+    }
+
     // RFC §synth-5-B flags primitive: per-bit-range accessors over
     // the carrier field. Single-bit (width=1) reads as bool; multi-bit
     // (width>=2) reads as the smallest unsigned integer that fits the
@@ -461,6 +469,21 @@ impl<'a> CompressedBatchParts<'a> {
     pub fn encode<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
         CompressedBatchWire::encode_form(self, w)
     }
+}
+
+#[allow(dead_code)]
+impl<'a> CompressedBatchParts<'a> {
+    /// The least value of `CompressedBatch`'s parts: every number zero, every
+    /// element a gate decides absent, every list, byte string and text
+    /// empty, each body its own least value and the arm of the variant
+    /// whose body has one (docs/adr/0180, amendment of 2026-12-13). A
+    /// constant, which a writer fills a place no read reads with, as a
+    /// slot of a list it stages: the build decided each fact a
+    /// constructor of it would check.
+    pub const VACANT: Self = Self {
+        header: 0,
+        payload: <::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameRun<'a>, 65535>>::empty(),
+    };
 }
 
 impl<S: CompressedBatchWrite> ::sce_forge_runtime::__private::Form for CompressedBatchOwned<S> {}

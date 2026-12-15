@@ -351,6 +351,20 @@ impl<'a> LinkstateListParts<'a> {
     }
 }
 
+#[allow(dead_code)]
+impl<'a> LinkstateListParts<'a> {
+    /// The least value of `LinkstateList`'s parts: every number zero, every
+    /// element a gate decides absent, every list, byte string and text
+    /// empty, each body its own least value and the arm of the variant
+    /// whose body has one (docs/adr/0180, amendment of 2026-12-13). A
+    /// constant, which a writer fills a place no read reads with, as a
+    /// slot of a list it stages: the build decided each fact a
+    /// constructor of it would check.
+    pub const VACANT: Self = Self {
+        link_states: <::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::linkstate::LinkstateParts<'a>>, { usize::MAX }>>::empty(),
+    };
+}
+
 impl<S: LinkstateListWrite> ::sce_forge_runtime::__private::Form for LinkstateListOwned<S> {}
 
 impl<S: LinkstateListWrite> LinkstateListForm for LinkstateListOwned<S> {
@@ -616,7 +630,6 @@ pub struct LinkstateListView<'a> {
     pub num_link_states: u64,
     pub link_states: Bounded<ListView<'a, super::linkstate::LinkstateWalk, 0>, { usize::MAX }>,
 }
-
 #[allow(dead_code)]
 impl<'a> LinkstateListView<'a> {
     /// A view with every field at its own type's [`Default`]: the destination
@@ -634,10 +647,12 @@ impl<'a> LinkstateListView<'a> {
         cursor.read_frame(Self::read)
     }
 
-    /// [`Self::decode`] into a destination the caller owns. On `Err`, `_out`
-    /// holds what the reads made of the frame and is not to be read.
+    /// [`Self::decode`] into a destination the caller owns: the view its one
+    /// read builds, stored there ([`Self::read_into`], docs/adr/0227). On
+    /// `Err`, `_out` holds what the reads made of the frame and is not to be
+    /// read.
     pub fn decode_into(cursor: &mut SceCursor<'a>, _out: &mut Self) -> Result<(), CodecError> {
-        cursor.read_frame(|cursor| *_out = Self::read(cursor))
+        cursor.read_frame(|cursor| Self::read_into(cursor, _out))
     }
 
     /// Read the frame through `cursor`, the frame's reader, as a view built
@@ -704,16 +719,31 @@ impl<'a> LinkstateListView<'a> {
         Self::read(cursor)
     }
 
-    /// [`Self::decode_into`] with each chain entry shown to `hook`
-    /// ([`Self::read_with`]); the frame's verdict is the first refusal, the
-    /// hook's among them.
-    pub fn decode_with<H: LinkstateListHook<'a>>(cursor: &mut SceCursor<'a>, _out: &mut Self, hook: &mut H) -> Result<(), CodecError> {
-        cursor.read_frame(|cursor| *_out = Self::read_with(cursor, hook))
-    }
-
-    /// [`Self::read`] into a destination the caller owns.
+    /// [`Self::read`] into `_out`, the place the caller names
+    /// (docs/adr/0227): the view holds no body, so it is a value of a few
+    /// words, and its value read is its one body, stored whole here
+    /// (docs/adr/0128; docs/adr/0227, amendment of 2026-12-13). On a refusal
+    /// `_out` holds what the reads made of the frame and is not to be read.
+    #[inline(always)]
     pub fn read_into(cursor: &mut SceReader<'a>, _out: &mut Self) {
         *_out = Self::read(cursor);
+    }
+
+    /// [`Self::read_into`], under the name every view reads into its place
+    /// with a chain hook: no read of this view reaches a chain, so `_hook` is
+    /// shown nothing and the read is one body whatever the hook
+    /// (docs/adr/0195, docs/adr/0227).
+    #[inline(always)]
+    pub fn read_into_with<H: LinkstateListHook<'a>>(cursor: &mut SceReader<'a>, _out: &mut Self, _hook: &mut H) {
+        Self::read_into(cursor, _out);
+    }
+
+    /// [`Self::decode_into`] with each chain entry shown to `hook`
+    /// ([`Self::read_into_with`]), read where `_out` stands
+    /// (docs/adr/0227); the frame's verdict is the first refusal, the hook's
+    /// among them.
+    pub fn decode_with<H: LinkstateListHook<'a>>(cursor: &mut SceCursor<'a>, _out: &mut Self, hook: &mut H) -> Result<(), CodecError> {
+        cursor.read_frame(|cursor| Self::read_into_with(cursor, _out, hook))
     }
 
     /// Fill `_out`, the builder form [`LinkstateListIn`] a sender fills and

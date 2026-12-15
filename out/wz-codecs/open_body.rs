@@ -256,6 +256,14 @@ impl<S: OpenBodyStorage> OpenBodyIn<S> {
         Self::read(cursor, a)
     }
 
+    /// [`Self::read_into`], under the name every view reads into its place
+    /// with a chain hook (docs/adr/0227): `OpenBody` is its own view
+    /// and holds no chain, so `_hook` is shown nothing and may be any hook.
+    #[inline(always)]
+    pub fn read_into_with<'f, H>(cursor: &mut SceReader<'f>, _out: &mut Self, a: u8, _hook: &mut H) where S: OpenBodyFrom<'f> {
+        Self::read_into(cursor, _out, a);
+    }
+
 
     /// Encode `self` into the caller-owned sink. Every value has a frame
     /// (docs/adr/0065), so the only error is the sink's own:
@@ -398,6 +406,22 @@ impl<'a> OpenBodyParts<'a> {
     pub fn encode<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
         OpenBodyWire::encode_form(self, w)
     }
+}
+
+#[allow(dead_code)]
+impl<'a> OpenBodyParts<'a> {
+    /// The least value of `OpenBody`'s parts: every number zero, every
+    /// element a gate decides absent, every list, byte string and text
+    /// empty, each body its own least value and the arm of the variant
+    /// whose body has one (docs/adr/0180, amendment of 2026-12-13). A
+    /// constant, which a writer fills a place no read reads with, as a
+    /// slot of a list it stages: the build decided each fact a
+    /// constructor of it would check.
+    pub const VACANT: Self = Self {
+        lease: 0,
+        initial_sn: 0,
+        cookie: ::sce_forge_runtime::codec::Maybe::none(),
+    };
 }
 
 impl<S: OpenBodyWrite> ::sce_forge_runtime::__private::Form for OpenBodyOwned<S> {}

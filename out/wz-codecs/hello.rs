@@ -782,7 +782,6 @@ pub struct HelloView<'a> {
     pub num_locators: ::sce_forge_runtime::codec::Maybe<u64>,
     pub locators: ::sce_forge_runtime::codec::Maybe<Bounded<ListView<'a, super::locator::LocatorWalk, 0>, { usize::MAX }>>,
 }
-
 #[allow(dead_code)]
 impl<'a> HelloView<'a> {
     /// A view with every field at its own type's [`Default`]: the destination
@@ -800,10 +799,12 @@ impl<'a> HelloView<'a> {
         cursor.read_frame(|cursor| Self::read(cursor, l))
     }
 
-    /// [`Self::decode`] into a destination the caller owns. On `Err`, `_out`
-    /// holds what the reads made of the frame and is not to be read.
+    /// [`Self::decode`] into a destination the caller owns: the view its one
+    /// read builds, stored there ([`Self::read_into`], docs/adr/0227). On
+    /// `Err`, `_out` holds what the reads made of the frame and is not to be
+    /// read.
     pub fn decode_into(cursor: &mut SceCursor<'a>, _out: &mut Self, l: u8) -> Result<(), CodecError> {
-        cursor.read_frame(|cursor| *_out = Self::read(cursor, l))
+        cursor.read_frame(|cursor| Self::read_into(cursor, _out, l))
     }
 
     /// Read the frame through `cursor`, the frame's reader, as a view built
@@ -899,16 +900,31 @@ impl<'a> HelloView<'a> {
         Self::read(cursor, l)
     }
 
-    /// [`Self::decode_into`] with each chain entry shown to `hook`
-    /// ([`Self::read_with`]); the frame's verdict is the first refusal, the
-    /// hook's among them.
-    pub fn decode_with<H: HelloHook<'a>>(cursor: &mut SceCursor<'a>, _out: &mut Self, l: u8, hook: &mut H) -> Result<(), CodecError> {
-        cursor.read_frame(|cursor| *_out = Self::read_with(cursor, l, hook))
-    }
-
-    /// [`Self::read`] into a destination the caller owns.
+    /// [`Self::read`] into `_out`, the place the caller names
+    /// (docs/adr/0227): the view holds no body, so it is a value of a few
+    /// words, and its value read is its one body, stored whole here
+    /// (docs/adr/0128; docs/adr/0227, amendment of 2026-12-13). On a refusal
+    /// `_out` holds what the reads made of the frame and is not to be read.
+    #[inline(always)]
     pub fn read_into(cursor: &mut SceReader<'a>, _out: &mut Self, l: u8) {
         *_out = Self::read(cursor, l);
+    }
+
+    /// [`Self::read_into`], under the name every view reads into its place
+    /// with a chain hook: no read of this view reaches a chain, so `_hook` is
+    /// shown nothing and the read is one body whatever the hook
+    /// (docs/adr/0195, docs/adr/0227).
+    #[inline(always)]
+    pub fn read_into_with<H: HelloHook<'a>>(cursor: &mut SceReader<'a>, _out: &mut Self, l: u8, _hook: &mut H) {
+        Self::read_into(cursor, _out, l);
+    }
+
+    /// [`Self::decode_into`] with each chain entry shown to `hook`
+    /// ([`Self::read_into_with`]), read where `_out` stands
+    /// (docs/adr/0227); the frame's verdict is the first refusal, the hook's
+    /// among them.
+    pub fn decode_with<H: HelloHook<'a>>(cursor: &mut SceCursor<'a>, _out: &mut Self, l: u8, hook: &mut H) -> Result<(), CodecError> {
+        cursor.read_frame(|cursor| Self::read_into_with(cursor, _out, l, hook))
     }
 
     /// Fill `_out`, the builder form [`HelloIn`] a sender fills and

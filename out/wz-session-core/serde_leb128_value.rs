@@ -25,18 +25,18 @@ pub fn serde_leb128_value(bytes: &[u8]) -> Result<serde_leb128_read::SerdeLeb128
     let mut length: u32 = 0;
     let mut i: u32 = 0;
     while length == 0 && (i as usize) < bytes.len() {
-        let b: u8 = sce_forge_runtime::algorithm::at(&bytes, i)?;
+        let b: u8 = sce_forge_runtime::algorithm::checked::at(&bytes, i as i128)?;
         if i == 9 {
             if !(b < 2) {
                 return Err(sce_forge_runtime::algorithm::AlgorithmError::Precondition);
             }
         }
         let low: u64 = (b & 127) as u64;
-        value = value | sce_forge_runtime::algorithm::proven::shl::<u64, _>(low, sce_forge_runtime::algorithm::proven::mul::<u32>(7, i));
+        value = value | sce_forge_runtime::algorithm::proven::u64::shl(low, sce_forge_runtime::algorithm::proven::u32::mul(7, i));
         if b & 128 == 0 {
-            length = sce_forge_runtime::algorithm::proven::add::<u32>(i, 1);
+            length = sce_forge_runtime::algorithm::proven::u32::add(i, 1);
         }
-        i = sce_forge_runtime::algorithm::proven::add::<u32>(i, 1);
+        i = sce_forge_runtime::algorithm::proven::u32::add(i, 1);
     }
     if !(length != 0) {
         return Err(sce_forge_runtime::algorithm::AlgorithmError::Precondition);

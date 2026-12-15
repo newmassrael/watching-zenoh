@@ -285,6 +285,14 @@ impl<S: EntityGlobalIdStorage> EntityGlobalIdIn<S> {
         Self::read(cursor)
     }
 
+    /// [`Self::read_into`], under the name every view reads into its place
+    /// with a chain hook (docs/adr/0227): `EntityGlobalId` is its own view
+    /// and holds no chain, so `_hook` is shown nothing and may be any hook.
+    #[inline(always)]
+    pub fn read_into_with<'f, H>(cursor: &mut SceReader<'f>, _out: &mut Self, _hook: &mut H) where S: EntityGlobalIdFrom<'f> {
+        Self::read_into(cursor, _out);
+    }
+
     // RFC §synth-5-B flags primitive: per-bit-range accessors over
     // the carrier field. Single-bit (width=1) reads as bool; multi-bit
     // (width>=2) reads as the smallest unsigned integer that fits the
@@ -509,6 +517,7 @@ impl EntityGlobalIdWire {
 
     /// The wire of `src`, the one form every form of this codec is read
     /// into: one writer for each sink, however many forms are written.
+    #[inline(never)]
     fn write_parts<K: SceSink>(src: &EntityGlobalIdParts<'_>, w: &mut K) -> Result<(), K::Error> {
         let _n_d_flags_zid_len_m1_0: usize = src.zid().len() - 1;
         let _v_flags_zid_len_m1: u8 = _n_d_flags_zid_len_m1_0 as u8;

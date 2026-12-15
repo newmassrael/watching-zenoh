@@ -28,11 +28,11 @@ pub fn keyexpr_range_equal(a: &[u8], a_start: u32, a_end: u32, b: &[u8], b_start
     let mut i: u32 = a_start;
     let mut j: u32 = b_start;
     while i < a_end && j < b_end {
-        if sce_forge_runtime::algorithm::proven::at(&a, i) != sce_forge_runtime::algorithm::proven::at(&b, j) {
+        if sce_forge_runtime::algorithm::proven::at(&a, i as i128) != sce_forge_runtime::algorithm::proven::at(&b, j as i128) {
             return false;
         }
-        i = sce_forge_runtime::algorithm::proven::add::<u32>(i, 1);
-        j = sce_forge_runtime::algorithm::proven::add::<u32>(j, 1);
+        i = sce_forge_runtime::algorithm::proven::u32::add(i, 1);
+        j = sce_forge_runtime::algorithm::proven::u32::add(j, 1);
     }
     return i == a_end && j == b_end;
 }

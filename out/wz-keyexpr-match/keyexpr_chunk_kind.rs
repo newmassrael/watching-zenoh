@@ -25,20 +25,20 @@ pub fn keyexpr_chunk_kind(k: &[u8], s: u32, e: u32) -> u8 {
     if s >= e {
         return 0;
     }
-    if sce_forge_runtime::algorithm::proven::at(&k, s) == 64 {
+    if sce_forge_runtime::algorithm::proven::at(&k, s as i128) == 64 {
         return 3;
     }
-    if sce_forge_runtime::algorithm::proven::at(&k, s) != 42 {
+    if sce_forge_runtime::algorithm::proven::at(&k, s as i128) != 42 {
         return 0;
     }
-    let s1: u32 = sce_forge_runtime::algorithm::proven::add::<u32>(s, 1);
+    let s1: u32 = sce_forge_runtime::algorithm::proven::u32::add(s, 1);
     if s1 >= e {
         return 1;
     }
-    if sce_forge_runtime::algorithm::proven::at(&k, s1) != 42 {
+    if sce_forge_runtime::algorithm::proven::at(&k, s1 as i128) != 42 {
         return 0;
     }
-    let s2: u32 = sce_forge_runtime::algorithm::proven::add::<u32>(s1, 1);
+    let s2: u32 = sce_forge_runtime::algorithm::proven::u32::add(s1, 1);
     if s2 >= e {
         return 2;
     }
