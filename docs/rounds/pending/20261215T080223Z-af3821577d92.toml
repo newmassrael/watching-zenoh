@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The pico C ABI's major 1 shipped in a release at revision 106, so the register records it as released: a change that breaks it from here moves the major to 2, and the core's own gate refuses a break that keeps major 1 instead of the first gate to see it being a package's.
+'''
+changes = '''
+docs/abi/pending/release-major-1.toml (release = true), filed by the landing into docs/abi/capi-pico/register.toml released_majors and the generated revision files.
+'''
+verification = '''
+abi_register.py --check on the candidate: PASS capi-pico revision 106, major 1, 1 pending record; capi-c PASS.
+'''
+carry = '''
+none
+'''
