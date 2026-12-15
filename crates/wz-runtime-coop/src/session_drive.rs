@@ -5632,6 +5632,75 @@ mod wake_budget_tests {
         assert_eq!(waited(Some(0)), 0);
     }
 
+    /// A clock the test moves.
+    struct Moving(alloc::sync::Arc<core::sync::atomic::AtomicU64>);
+    impl ClockSource for Moving {
+        fn now_us(&self) -> u64 {
+            self.0.load(core::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    /// What the second step of an acceptor pump tells its link it may wait, its clock moved
+    /// `moved_us` after the first: with the application layer's deadline `in_ms` stated at the
+    /// first step's reading, and a timer of the runtime `timer_ms` away registered then.
+    fn waited_moved(in_ms: Option<u64>, timer_ms: Option<u64>, moved_us: u64) -> u64 {
+        use core::sync::atomic::{AtomicU64, Ordering};
+        let now_us = alloc::sync::Arc::new(AtomicU64::new(1_000_000));
+        let runtime = CoopRuntime::try_new(Moving(alloc::sync::Arc::clone(&now_us)))
+            .expect("the heap has room");
+        let clock = CoopTime::new(&runtime);
+        let timers = clock.clone();
+        let (actions, _hold, _key) = held(Null, clock.clone());
+        let entropy = SessionEntropy::try_new(Counting(0)).expect("the heap has room");
+        let now_ms = clock.now_monotonic_ms();
+        let link = Rc::new(Recording::default());
+        let config = SessionDriveConfig {
+            timeouts: SessionTimeouts::from_build(),
+            role: SessionRole::Acceptor,
+            max_iters: None,
+        };
+        let mut pump = SessionPump::try_new(
+            runtime,
+            link.clone(),
+            actions.clone(),
+            entropy,
+            clock,
+            config,
+        )
+        .expect("the heap has room");
+        let mut sleep = core::pin::pin!(timers.sleep(timer_ms.unwrap_or(u64::MAX / 1000)));
+        if timer_ms.is_some() {
+            let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
+            assert!(
+                core::future::Future::poll(sleep.as_mut(), &mut cx).is_pending(),
+                "CONTROL: the timer stands in the runtime's queue"
+            );
+        }
+        let _ = pump.step(&mut |_event: IterationEvent<'_, '_>| {});
+        actions.set_app_wake_deadline_ms(in_ms.map(|ms| now_ms + ms));
+        now_us.fetch_add(moved_us, Ordering::SeqCst);
+        let _ = pump.step(&mut |_event: IterationEvent<'_, '_>| {});
+        let waited = *link.budgets.borrow().last().expect("the link was serviced");
+        waited
+    }
+
+    /// A deadline of the application layer read half a millisecond after it was stated is that
+    /// much nearer: the link is told the time left to the microsecond, so its wait ends at the
+    /// deadline and not half a millisecond after it. Turned red by a wait read off the session's
+    /// millisecond clock, which tells the link a whole 2.
+    #[test]
+    fn the_links_wait_ends_at_a_deadline_read_off_a_whole_millisecond() {
+        assert_eq!(waited_moved(Some(2), None, 500), 1_500);
+    }
+
+    /// A timer of the runtime is told to the link as the time left to it, in microseconds:
+    /// rounding it up to the millisecond ends the wait after the timer is due. Turned red by a
+    /// wait that rounds the timer's time up to a whole millisecond, which tells the link 3.
+    #[test]
+    fn the_links_wait_ends_at_a_timer_of_the_runtime_read_off_a_whole_millisecond() {
+        assert_eq!(waited_moved(None, Some(3), 500), 2_500);
+    }
+
     /// The session machine the pump makes takes every event a path of the receive, the timers or
     /// the loop tells it through the runtime's one body of the machine (`Engine::process_event`):
     /// the handshake's answers establish a dialled session, an event its state does not take leaves
