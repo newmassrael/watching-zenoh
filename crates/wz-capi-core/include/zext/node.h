@@ -62,7 +62,7 @@ typedef uint8_t zext_event_kind_t;
  * capability too). One integer: the checkpoint's number. */
 #define ZEXT_EVENT_SOURCE_SUPERVISION_EXPIRED ((uint16_t)0xFF00)
 /* A listener of a tls/ link took a connection and ended it without a stream
- * (the cooperative engine with the secure channel). Two integers: why, and the
+ * (a build with the secure channel). Two integers: why, and the
  * channel's own code. This is how a program sees that the arena or the key
  * store had no room for a handshake, which a peer sees only as a closed
  * connection. */
@@ -181,8 +181,9 @@ typedef struct zext_log_record_t {
                              NUL-terminated, one of: "session" (the
                              session's own work), "link" (a link's end and
                              an endpoint that came to no link), "log" (the
-                             dropped records), "sce" (the statecharts'
-                             runtime) */
+                             dropped records), "machine" (the steps of
+                             the state machines that run the session's
+                             protocol) */
   const char *message;    /* NUL-terminated */
 } zext_log_record_t;
 
@@ -556,11 +557,12 @@ ZEXT_API z_result_t ZEXT_CALL zext_snapshot_read(uint8_t *out, size_t capacity,
  * way; it must not drop the time base. A reading below one already given is
  * read as the one already given: the time never goes back.
  *
- * TELLING THE LIBRARY THE TIME MOVED. A cooperative build reads the time at
- * each step the program has it take (zp_read, zp_spin_once, a pass of the
- * read task), so a deadline the program's time has passed is acted on at the
- * next step. A build whose sessions wait on threads of their own ends such a
- * wait only when the program says its time has moved on:
+ * TELLING THE LIBRARY THE TIME MOVED. A library that steps its sessions
+ * reads the time at each step the program has it take (zp_read, zp_spin_once,
+ * a pass of the read task), so a deadline the program's time has passed is
+ * acted on at the next step. A library whose sessions wait on threads of
+ * their own ends such a wait only when the program says its time has moved
+ * on:
  * zext_time_base_advanced. Call it each time the time moves on, whichever
  * build the program links.
  *
