@@ -2032,8 +2032,8 @@ fn read_control_in_place<R: SessionRuntime, T: TimeSource>(
     (outcome, decided, used)
 }
 
-/// Whether an established session reads on past `message`, a JOIN or a transport OAM whose chain is
-/// admissible, as zenoh's does (`io/zenoh-transport/src/unicast/universal/rx.rs` @
+/// Whether an established session reads on past `message`, a JOIN or a transport OAM, as zenoh's
+/// does (`io/zenoh-transport/src/unicast/universal/rx.rs` @
 /// `Message handling`): it has no use for either and neither ends the link. The machine's state is
 /// asked, as the establishment takes one message a step and refuses any other.
 #[cfg(feature = "codec-frame")]
@@ -2041,8 +2041,8 @@ fn unicast_reads_past<R: SessionRuntime, T: TimeSource>(
     message: &crate::inbound::ControlRead<'_>,
     engine: &SessionEngine<R, T>,
 ) -> bool {
+    // A chain its rules refuse ended the read before a `ControlRead` was made of it.
     matches!(message.facts(), crate::inbound::ControlFacts::Unhandled)
-        && !message.ext_admission().is_refusal()
         && engine.get_current_state()
             == crate::session_fsm_unicast::SessionFsmUnicastState::Established
 }

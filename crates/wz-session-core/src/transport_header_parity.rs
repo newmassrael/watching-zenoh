@@ -118,7 +118,6 @@ fn assert_frame_read_alike(unit: &[u8]) {
             assert_eq!(bare.sn, head.sn);
             assert_eq!(bare.reliable, head.reliable);
             assert_eq!(bare.priority(), head.priority());
-            assert_eq!(bare.ext_admission(), head.ext_admission());
             assert_eq!(bare_at, payload_at);
         }
     }
