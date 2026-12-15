@@ -293,3 +293,50 @@ fn a_link_whose_writes_fail_while_it_reads_goes_down_at_once_and_is_dialled_agai
         );
     });
 }
+
+/// A put the program's batch window holds when the client's link drops is lost with it: the link
+/// dialled again does not carry it, and the put after the window stops is the only one the
+/// listener hears. The CONTROL is the window holding the put unwritten while the link stands.
+#[test]
+fn a_put_a_window_holds_when_its_link_drops_is_lost_with_the_link() {
+    use wz_capi_port::BatchStep;
+    each_seed(|seed| {
+        let (sim, (listener, heard), (client, _), at) = linked(seed);
+        assert_eq!(client.batch_all(BatchStep::Start), 1, "the link's window");
+        assert_eq!(put(&client, b"held"), Ok(()));
+        sim.turns_to_rest();
+        assert!(
+            heard_of(&heard).is_empty(),
+            "CONTROL: seed {seed:#x}: the window holds the put unwritten"
+        );
+        #[cfg(feature = "session-counts")]
+        let lost = wz_capi_port::SessionApi::session_counts(&*client)
+            .expect("an open session reads its counts")
+            .messages_lost;
+        sim.end_stream_at(at);
+        sim.turns_until("the client to dial its link again", || {
+            sim.dialled(DIALLER_HOST, LISTENER_AT).made == 2 && both_up(&listener, &client)
+        });
+        let _ = client.batch_all(BatchStep::Stop);
+        sim.turns_to_rest();
+        #[cfg(feature = "session-counts")]
+        assert_eq!(
+            wz_capi_port::SessionApi::session_counts(&*client)
+                .expect("an open session reads its counts")
+                .messages_lost
+                - lost,
+            1,
+            "seed {seed:#x}: the held put counted lost"
+        );
+        assert_eq!(put(&client, b"after"), Ok(()));
+        sim.turns_until("the listener to hear the put after the window", || {
+            !heard_of(&heard).is_empty()
+        });
+        sim.turns_to_rest();
+        assert_eq!(
+            heard_of(&heard),
+            vec![b"after".to_vec()],
+            "seed {seed:#x}: the held put is not carried by the link dialled again"
+        );
+    });
+}

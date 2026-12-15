@@ -3628,7 +3628,7 @@ impl Sim {
     #[cfg(any(
         all(wz_face_joins, feature = "connectivity"),
         all(feature = "query", feature = "declaration-refusal-excludes"),
-        all(feature = "push", feature = "listen", feature = "connectivity")
+        all(feature = "push", feature = "listen")
     ))]
     pub(super) fn end_stream_at(&self, at: SocketAddr) {
         let mut net = self.net.state();
