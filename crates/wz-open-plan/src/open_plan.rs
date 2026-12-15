@@ -2604,6 +2604,47 @@ mod tests {
         session_offer(&node_of(document))
     }
 
+    /// A peer's or a router's connect treats a group on the arm its endpoint runs on, as zenoh's
+    /// `connect_peers_multiply_links` does: an arm that tries once and goes on without the
+    /// endpoint (`connect/timeout_ms: 0` with `exit_on_failure` off) opens it as a unicast
+    /// transport, which fails (`io/zenoh-transport/src/unicast/manager.rs` @
+    /// `"Can not open a unicast transport with a multicast endpoint"`), and goes on without it; an
+    /// arm that fails the open on it fails the open, and one that retries in the background is
+    /// refused (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `bail!("Forbidden multicast endpoint in connect list!")`). Turned red by a group refused
+    /// whatever its arm.
+    #[test]
+    fn a_group_to_dial_is_refused_only_where_its_arm_ends_the_open() {
+        let doc = |connect: &str| {
+            format!(r#"{{ scouting: {{ multicast: {{ enabled: false }} }}, connect: {connect} }}"#)
+        };
+        let skips = doc("{ timeout_ms: 0 }");
+        let fails = doc("{ timeout_ms: 0, exit_on_failure: true }");
+        let retries_then_fails = doc("{ timeout_ms: 1000, exit_on_failure: true }");
+        let background = doc("{}");
+        let tail_fails = format!("{GROUP};exit_on_failure=true");
+        for role in [WhatAmI::Peer, WhatAmI::Router] {
+            let plan = plan_of::<Everything>(role, &[GROUP, "tcp/127.0.0.1:1"], &[], &skips)
+                .unwrap_or_else(|refused| panic!("{role:?}: {refused:?}"));
+            assert_eq!(plan.connect, ["tcp/127.0.0.1:1"], "{role:?}");
+            let alone = plan_of::<Everything>(role, &[GROUP], &[], &skips)
+                .unwrap_or_else(|refused| panic!("{role:?}: {refused:?}"));
+            assert!(alone.connect.is_empty(), "{role:?}");
+            for (document, connect) in [
+                (&fails, GROUP),
+                (&retries_then_fails, GROUP),
+                (&background, GROUP),
+                (&skips, tail_fails.as_str()),
+            ] {
+                assert_eq!(
+                    refusal_of::<Everything>(role, &[connect], &[], document),
+                    OpenRefusal::GroupInConnect,
+                    "{role:?} {connect} {document}"
+                );
+            }
+        }
+    }
+
     /// A key of a link kind's socket buffers is acted on by an engine that gives the buffers and
     /// by no other: it is `Mapped` for the engine that does (the CONTROL), and for one that does
     /// not it is `Unmapped` and among the plan's ignored keys, so an open that refuses what it
