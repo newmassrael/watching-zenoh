@@ -120,6 +120,13 @@ impl Scheme {
     /// does not read, which a reader of it keeps as it was written.
     pub const fn pico_config_keys(self) -> Option<&'static [&'static str]> {
         match self {
+            // `tout` means what pico's means: the wake period of a blocking receive (its
+            // `SO_RCVTIMEO`), not a connect timeout, and nothing in a runtime that never blocks
+            // to receive. A receive it ends is read again
+            // (`vendor/zenoh-pico/src/transport/common/rx.c` @ `while (ret == Z_ETIMEDOUT) {`,
+            // `vendor/zenoh-pico/src/transport/unicast/read.c` @
+            // `return _Z_UNICAST_PEER_READ_STATUS_PENDING_DATA;`), and a peer gone silent is
+            // closed by the lease, so ignoring it changes nothing a peer can observe.
             Scheme::Tcp => Some(&["tout"]),
             Scheme::Udp => Some(&["iface", "tout", "join"]),
             Scheme::Reth => Some(&["iface", "ethtype", "mapping", "whitelist"]),
