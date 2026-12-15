@@ -7815,6 +7815,48 @@ mod gap_return {
         std::thread::sleep(Duration::from_millis(300));
     }
 
+    /// A member whose reliable channel jumps, before anything ended its declarations, is kept
+    /// under every mode of `reliable-gap-reconnect`: the frame that jumped and the one after it
+    /// reach the session's subscriber with no JOIN awaited. The policy reopens a unicast link, and
+    /// a group has none to reopen. Turned red by a group walk that lets the member go for the jump.
+    #[test]
+    fn a_member_whose_reliable_channel_jumps_is_kept_and_heard_on() {
+        for mode in [
+            ReliableGapReconnect::Off,
+            ReliableGapReconnect::UntilDeclarationsSynced,
+            ReliableGapReconnect::UntilDeclarationsSyncedWhenBegun,
+            ReliableGapReconnect::Always,
+        ] {
+            let mut policy = SessionPolicy::defaults();
+            policy
+                .select_reliable_gap_reconnect(mode)
+                .expect("the test build keeps every value of reliable-gap-reconnect in its domain");
+            let network = Arc::new(Network::default());
+            let session = open_member_under(&network, 1, member_config(1, GROUP), policy)
+                .expect("the member joins");
+            SessionDrive::start_read_task(&*session).expect("the read task starts");
+            let heard = subscribe(&session, "demo/gap/**");
+            arrive(&network, &session);
+            eventually(
+                &format!("{mode:?}: CONTROL: the put before the jump"),
+                || heard.lock().unwrap().len() == 1,
+            );
+            hand_in(&network, 1, MEMBER, &numbered(5));
+            hand_in(&network, 1, MEMBER, &numbered(6));
+            eventually(&format!("{mode:?}: the puts from the jump on"), || {
+                heard.lock().unwrap().len() >= 3
+            });
+            settle();
+            assert_eq!(heard.lock().unwrap().len(), 3, "{mode:?}");
+            assert_eq!(
+                session.group_member_zids().len(),
+                1,
+                "{mode:?}: the member is kept"
+            );
+            SessionDrive::close(&*session);
+        }
+    }
+
     /// The return of a member let go of for a gap asks the group again for its members'
     /// subscribers on the filter's key, once; its first arrival asked nothing again. CONTROL: the
     /// filter's Interest at its declaration. Turned red by a return that owes nothing
