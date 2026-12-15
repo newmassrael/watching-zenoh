@@ -46,6 +46,7 @@ use crate::abi::{
 };
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::keyexpr_str;
+use crate::option_defaults::{write_defaults, Defaults};
 use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
 use crate::sample::SampleMarshal;
 use crate::sub::{state_handle, CClosure, SubscriberHolder};
@@ -143,11 +144,12 @@ pub(crate) fn make_liveliness_callback(
 pub unsafe extern "C" fn z_liveliness_token_options_default(
     this_: *mut z_liveliness_token_options_t,
 ) {
-    if !this_.is_null() {
-        // SAFETY: the caller's contract.
-        unsafe { *this_ = z_liveliness_token_options_t { _dummy: 0 } };
-    }
+    // SAFETY: the caller's contract.
+    unsafe { write_defaults(this_.cast(), &TOKEN_DEFAULTS) };
 }
+
+/// The defaults [`z_liveliness_token_options_default`] writes: its one placeholder byte zero.
+static TOKEN_DEFAULTS: Defaults = Defaults::of::<z_liveliness_token_options_t>(&[]);
 
 /// Fill in the default subscriber options (zenoh-c
 /// `z_liveliness_subscriber_options_default`): `history = false`.
@@ -158,11 +160,13 @@ pub unsafe extern "C" fn z_liveliness_token_options_default(
 pub unsafe extern "C" fn z_liveliness_subscriber_options_default(
     this_: *mut z_liveliness_subscriber_options_t,
 ) {
-    if !this_.is_null() {
-        // SAFETY: the caller's contract.
-        unsafe { *this_ = z_liveliness_subscriber_options_t { history: false } };
-    }
+    // SAFETY: the caller's contract.
+    unsafe { write_defaults(this_.cast(), &LIVELINESS_SUBSCRIBER_DEFAULTS) };
 }
+
+/// The defaults [`z_liveliness_subscriber_options_default`] writes: no history.
+static LIVELINESS_SUBSCRIBER_DEFAULTS: Defaults =
+    Defaults::of::<z_liveliness_subscriber_options_t>(&[]);
 
 /// Declare a liveliness token (zenoh-c `z_liveliness_declare_token`).
 ///
@@ -519,24 +523,19 @@ const _: () = {
 #[cfg(feature = "liveliness-get")]
 #[no_mangle]
 pub unsafe extern "C" fn z_liveliness_get_options_default(this_: *mut z_liveliness_get_options_t) {
-    if this_.is_null() {
-        return;
-    }
     // SAFETY: the caller's contract.
-    // R311y545 — 10_000, MEASURED against the real libzenohc, not 0. Upstream
-    // gives the liveliness get an explicit 10 s default where the plain
-    // `z_get` default is 0; wz had 0 on both. This tree already carried "the
-    // 10 s default is matched by INSPECTION, not measurement" as a residual,
-    // and the measurement says it was not matched.
-    unsafe {
-        *this_ = z_liveliness_get_options_t {
-            timeout_ms: 10_000,
-            // Null, which is what upstream's own default writes: no token.
-            #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-            cancellation_token: std::ptr::null_mut(),
-        }
-    };
+    unsafe { write_defaults(this_.cast(), &LIVELINESS_GET_DEFAULTS) };
 }
+
+/// The defaults [`z_liveliness_get_options_default`] writes: a 10 s timeout and no cancellation
+/// token, which is what upstream's own default writes. 10 s and not 0, measured against the real
+/// libzenohc: upstream gives the liveliness get an explicit 10 s default where the plain `z_get`
+/// default is 0.
+#[cfg(feature = "liveliness-get")]
+static LIVELINESS_GET_DEFAULTS: Defaults =
+    Defaults::of::<z_liveliness_get_options_t>(crate::option_defaults::image!(&[
+        crate::option_defaults::preset!(z_liveliness_get_options_t, timeout_ms: u64 = 10_000),
+    ]));
 
 /// Query the liveliness tokens currently alive under `key_expr` (zenoh-c
 /// `z_liveliness_get`). Consumes the moved closure on every path.

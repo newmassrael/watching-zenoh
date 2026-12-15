@@ -254,8 +254,13 @@ pub mod identity;
 pub mod limits;
 #[cfg(feature = "liveliness")]
 pub mod liveliness;
+// The one writer of every options struct's defaults, the one the pico ABI's doors hand theirs to:
+// a default is a byte image composed when the crate is compiled, so each door writes its whole
+// struct, the bytes between its fields too, as zenoh-c's typed write of the struct does.
 pub mod log;
 pub mod matching;
+#[path = "../../wz-capi-pico/src/option_defaults.rs"]
+mod option_defaults;
 pub mod platform;
 pub mod publisher;
 pub mod put;

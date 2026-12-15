@@ -2,7 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The one writer of an options struct's defaults ([`write_defaults`]), and the row each
-//! `*_default` door of an options struct hands it ([`Defaults`]).
+//! `*_default` door of an options struct hands it ([`Defaults`]), of each C ABI: `wz-capi-c` and
+//! `wz-capi-pico-ext` take this file in by `#[path]`, so every options default of wz writes its
+//! whole struct, the bytes between its fields too, the same way.
 //!
 //! A row states the struct's size in this build, the least `struct_size` a program may declare
 //! for a struct it sizes (`crate::sized_in`), and the struct's bytes at their defaults as far as
@@ -11,7 +13,7 @@
 //! and a null are zero bytes and every other default, a named level or a count of one, is the
 //! preset's. The writer copies the image once and zeroes the rest of the struct: what a default
 //! holds is known when the crate is compiled, and a call pays one copy for it whatever the row
-//! sets. A default is then data: no door holds a writer of its own, and `scripts/lib/pico_option_field_reader_gate.py` refuses an `*_options_default`
+//! sets. A default is then data: no door holds a writer of its own, and in the pico ABI `scripts/lib/pico_option_field_reader_gate.py` refuses an `*_options_default`
 //! door whose body writes a field itself or hands its struct to anything but this writer.
 
 use core::ffi::c_void;

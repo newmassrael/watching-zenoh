@@ -53,7 +53,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use wz_ext_pubsub::group::GroupAggregate;
-use wz_session_core::group_membership::{Member, MemberLiveliness};
+use wz_session_core::group_membership::{Member, MemberLiveliness, DEFAULT_LEASE};
 use wz_session_core::group_view::GroupEvent;
 use wz_session_core::qos::Priority;
 
@@ -63,6 +63,7 @@ use crate::abi::{
 };
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
 use crate::keyexpr::keyexpr_str;
+use crate::option_defaults::{image, preset, write_defaults, Defaults};
 use crate::publisher::{priority_from_c, z_priority_t};
 use crate::result::{ZResult, Z_EBUSY_MUTEX, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_OK};
 use crate::session::{session_handle, SessionHandle};
@@ -183,20 +184,23 @@ unsafe fn member_state<'a>(this_: *const wz_capi_c_loaned_member_t) -> Option<&'
 /// `this_` must be null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_member_options_default(this_: *mut wz_capi_c_member_options_t) {
-    if this_.is_null() {
-        return;
-    }
     // SAFETY: the caller's contract.
-    unsafe {
-        *this_ = wz_capi_c_member_options_t {
-            info: std::ptr::null_mut(),
-            lease_ms: Member::new("").lease.as_millis() as u64,
-            refresh_ratio: UPSTREAM_REFRESH_RATIO,
-            liveliness: WZ_CAPI_C_MEMBER_LIVELINESS_AUTO,
-            priority: Priority::DataHigh as u8 as z_priority_t,
-        }
-    };
+    unsafe { write_defaults(this_.cast(), &MEMBER_DEFAULTS) };
 }
+
+/// The defaults [`wz_capi_c_member_options_default`] writes, a null info beside them.
+static MEMBER_DEFAULTS: Defaults = Defaults::of::<wz_capi_c_member_options_t>(image!(&[
+    preset!(wz_capi_c_member_options_t, lease_ms: u64 = DEFAULT_LEASE.as_millis() as u64),
+    preset!(wz_capi_c_member_options_t, refresh_ratio: f32 = UPSTREAM_REFRESH_RATIO),
+    preset!(
+        wz_capi_c_member_options_t,
+        liveliness: wz_capi_c_member_liveliness_t = WZ_CAPI_C_MEMBER_LIVELINESS_AUTO
+    ),
+    preset!(
+        wz_capi_c_member_options_t,
+        priority: z_priority_t = Priority::DataHigh as u8 as z_priority_t
+    ),
+]));
 
 /// zenoh-ext `Member::new(mid)` plus the builder. `options` NULL means the
 /// defaults. `options->info` is consumed on every path.

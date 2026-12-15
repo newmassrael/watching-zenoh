@@ -45,6 +45,7 @@ use crate::abi::{
 use crate::bytes::take_payload;
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::{keyexpr_str, KeyexprState};
+use crate::option_defaults::{image, preset, write_defaults, Defaults, Preset};
 use crate::result::{publish_refusal, ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_OK};
 use crate::session::session_handle;
 use crate::statement::PublishStatement;
@@ -128,16 +129,12 @@ pub struct z_publisher_delete_options_t {
 pub unsafe extern "C" fn z_publisher_delete_options_default(
     this_: *mut z_publisher_delete_options_t,
 ) {
-    if this_.is_null() {
-        return;
-    }
     // SAFETY: the caller's contract.
-    unsafe {
-        *this_ = z_publisher_delete_options_t {
-            timestamp: std::ptr::null(),
-        }
-    };
+    unsafe { write_defaults(this_.cast(), &PUBLISHER_DELETE_DEFAULTS) };
 }
+
+/// The defaults [`z_publisher_delete_options_default`] writes: a null timestamp.
+static PUBLISHER_DELETE_DEFAULTS: Defaults = Defaults::of::<z_publisher_delete_options_t>(&[]);
 
 // The four constant getters. Each returns a value this file already names as a
 // constant, so the getter is a one-line read rather than a second transcription
@@ -163,8 +160,14 @@ pub extern "C" fn z_internal_congestion_control_default_push() -> z_congestion_c
 /// (`WireDialect::request_congestion`), which the get and querier option defaults write.
 #[no_mangle]
 pub extern "C" fn z_internal_congestion_control_default_request() -> z_congestion_control_t {
-    congestion_to_c(wz_session_core::wire_dialect::WireDialect::Zenoh.request_congestion())
+    REQUEST_CONGESTION
 }
+
+/// The congestion control a request is sent at when its asker states none, as zenoh-c spells it:
+/// what [`z_internal_congestion_control_default_request`] answers and the get and querier option
+/// defaults write.
+pub(crate) const REQUEST_CONGESTION: z_congestion_control_t =
+    congestion_to_c(wz_session_core::wire_dialect::WireDialect::Zenoh.request_congestion());
 
 // R2239 — `z_internal_congestion_control_default_response` used to be here.
 // zenoh-c 1.10.0 RETIRED it: the pinned header declares two of the family and
@@ -261,7 +264,7 @@ pub(crate) fn reliability_from_c(r: z_reliability_t) -> wz_session_core::reliabi
 /// zenoh it is built on decodes the block-first flag alone as `Drop`
 /// (`commons/zenoh-protocol/src/network/mod.rs` @
 /// `(false, true) => CongestionControl::Drop,`), so that arm reports `DROP`.
-pub(crate) fn congestion_to_c(c: CongestionControl) -> z_congestion_control_t {
+pub(crate) const fn congestion_to_c(c: CongestionControl) -> z_congestion_control_t {
     match c {
         CongestionControl::Block => Z_CONGESTION_CONTROL_BLOCK,
         CongestionControl::Drop => Z_CONGESTION_CONTROL_DROP,
@@ -663,24 +666,26 @@ pub(crate) unsafe fn publisher_handle<'a>(
 /// `this_` must be null or a valid, writable options struct.
 #[no_mangle]
 pub unsafe extern "C" fn z_publisher_options_default(this_: *mut z_publisher_options_t) {
-    if this_.is_null() {
-        return;
-    }
     // SAFETY: the caller's contract.
-    unsafe {
-        *this_ = z_publisher_options_t {
-            encoding: std::ptr::null_mut(),
-            // DROP, and it is 1 here — see the constant's own note. Writing 0
-            // spelled BLOCK to every C program that read the field back.
-            congestion_control: Z_CONGESTION_CONTROL_DROP,
-            priority: Z_PRIORITY_DATA,
-            is_express: false,
-            #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-            reliability: Z_RELIABILITY_RELIABLE,
-            allowed_destination: ZC_LOCALITY_ANY,
-        }
-    };
+    unsafe { write_defaults(this_.cast(), &PUBLISHER_DEFAULTS) };
 }
+
+/// The levels [`z_publisher_options_default`] writes, a null encoding and no express beside
+/// them. Congestion is DROP, and it is 1 here (the constant's own note): a 0 spelled BLOCK to
+/// every C program that read the field back.
+pub(crate) const PUBLISHER_SET: &[Preset] = &[
+    preset!(
+        z_publisher_options_t,
+        congestion_control: z_congestion_control_t = Z_CONGESTION_CONTROL_DROP
+    ),
+    preset!(z_publisher_options_t, priority: z_priority_t = Z_PRIORITY_DATA),
+    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+    preset!(z_publisher_options_t, reliability: z_reliability_t = Z_RELIABILITY_RELIABLE),
+    preset!(z_publisher_options_t, allowed_destination: zc_locality_t = ZC_LOCALITY_ANY),
+];
+
+/// The defaults [`z_publisher_options_default`] writes ([`PUBLISHER_SET`]).
+static PUBLISHER_DEFAULTS: Defaults = Defaults::of::<z_publisher_options_t>(image!(PUBLISHER_SET));
 
 /// Fill in the default publisher-put options (zenoh-c
 /// `z_publisher_put_options_default`).
@@ -689,20 +694,12 @@ pub unsafe extern "C" fn z_publisher_options_default(this_: *mut z_publisher_opt
 /// `this_` must be null or a valid, writable options struct.
 #[no_mangle]
 pub unsafe extern "C" fn z_publisher_put_options_default(this_: *mut z_publisher_put_options_t) {
-    if this_.is_null() {
-        return;
-    }
     // SAFETY: the caller's contract.
-    unsafe {
-        *this_ = z_publisher_put_options_t {
-            encoding: std::ptr::null_mut(),
-            timestamp: std::ptr::null(),
-            #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-            source_info: std::ptr::null_mut(),
-            attachment: std::ptr::null_mut(),
-        }
-    };
+    unsafe { write_defaults(this_.cast(), &PUBLISHER_PUT_DEFAULTS) };
 }
+
+/// The defaults [`z_publisher_put_options_default`] writes: every field null.
+static PUBLISHER_PUT_DEFAULTS: Defaults = Defaults::of::<z_publisher_put_options_t>(&[]);
 
 /// Declare a publisher (zenoh-c `z_declare_publisher`).
 ///
