@@ -67,6 +67,10 @@ thread-deadlines = ["thread-attributes", "wz-host-sync/thread-deadlines"]
 # Both engines cross through the same carrier, so the facade crate `zenoh` turns it on here with
 # its feature of that name. Without it the carrier is of no size and each crossing is the identity.
 tracing-instrument = ["std", "dep:tracing"]
+# A link's pre-shared key and the identity it is named by, as TLS material
+# (`tls_material::TlsPsk`, the `psk` of `CapiTlsConfig`), for the ABIs whose `tls/` links take one.
+# Without it the material holds certificates alone.
+tls-psk = []
 
 [dependencies]
 # The lock of a build of neither host form (src/sync.rs): the image links the implementation, as it
