@@ -10259,10 +10259,15 @@ establishment ends; an answer longer than the hold is not sent again.
 '''
 
 [policy.original_default]
-# zenoh-pico's handshake fails on a message its step does not read
-# (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+# zenoh-pico's handshake fails on a message its step does not read where the step awaits an
+# InitAck, an InitSyn or an OpenSyn (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
 # `_Z_ERROR_RETURN(_Z_ERR_MESSAGE_UNEXPECTED);`). That it then writes no Close is
-# `establishment-failure`.
+# `establishment-failure`. Where its initiator awaits the OpenAck it notes the stray and opens
+# the session anyway, reading the lease and the initial sequence number of an OpenAck out of a
+# message that carries none, and returning success
+# (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+# `_Z_ERROR_LOG(_Z_ERR_MESSAGE_UNEXPECTED);`). No value repeats that: what such a session would run under is whatever
+# the stray's own fields happen to read as, so every value fails there, as the other steps do.
 zenoh-pico = "fail"
 
 [[policy]]
