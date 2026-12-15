@@ -217,7 +217,9 @@ impl PosixTcpSocket {
     /// [`Self::connect_with`], waiting no longer than `wait_us` for the other end to answer: a
     /// connect it has not answered by then is given up as timed out (`ETIMEDOUT`, the kernel's
     /// own answer once its SYN retries run out), so a host that drops the SYN holds the caller that
-    /// long and not for the kernel's minutes. The stream does not block from then on.
+    /// long and not for the kernel's minutes. The stream does not block from then on. Never
+    /// inlined, so an image whose dials of every kind call it holds the wait once.
+    #[inline(never)]
     pub fn connect_within(
         to: SocketAddr,
         buffers: StreamBuffers,
