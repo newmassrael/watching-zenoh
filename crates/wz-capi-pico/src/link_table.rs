@@ -559,11 +559,14 @@ pub(crate) mod tests {
         };
         use wz_session_core::keyexpr_match::keyexpr_intersects;
 
+        /// An entity a test's key set declares: its kind, the number of its set and its key.
+        pub(crate) type Entity<'a> = (zext_entity_kind_t, u8, &'a str);
+
         /// A closed key set declaring `entities`, each a kind, the number of its set and its key,
         /// laid out as a program lays it out: the keys sorted by their bytes, the rows by kind and
         /// then key, and each key's selection of each kind the rows whose key intersects it.
         /// Leaked, as a session reads it for as long as it stands.
-        fn key_set_of(entities: &[(zext_entity_kind_t, u8, &str)]) -> &'static zext_key_set_t {
+        fn key_set_of(entities: &[Entity<'_>]) -> &'static zext_key_set_t {
             let mut keys: Vec<&str> = entities.iter().map(|(_, _, key)| *key).collect();
             keys.sort_unstable_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
             keys.dedup();
@@ -650,7 +653,7 @@ pub(crate) mod tests {
         pub(crate) unsafe fn configure_with(
             world: &World,
             value: &'static CStr,
-            entities: &[(zext_entity_kind_t, u8, &str)],
+            entities: &[Entity<'_>],
             sets: &[zext_link_set_t],
             more: impl FnOnce(*mut z_loaned_config_t) + Send + 'static,
         ) {
@@ -994,7 +997,7 @@ pub(crate) mod tests {
             static SETS: [zext_link_set_t; 1] = [zext_link_set_t { slots: 1 }];
             let named = [(ZEXT_ENTITY_PUBLISHER, 1, "demo/refused/a")];
             let past = [(ZEXT_ENTITY_PUBLISHER, 2, "demo/refused/a")];
-            let refused: [(&CStr, &[(zext_entity_kind_t, u8, &str)], &str); 3] = [
+            let refused: [(&CStr, &[Entity<'_>], &str); 3] = [
                 (c"off", &named, "a table under the policy off"),
                 (c"on", &past, "a number past the table"),
                 (c"on", &[], "a table and no key set"),
