@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 5d19acddfe2ce48084e1cd4b93aa4847394f6d243ac3539c45dffe84f93e8b4f
+// source-hash: 4affd80e755ddceb9699928df888bc036c866c2d65fdb48be0dbdca5a2fc56d7
 // source: session_fsm_unicast.scxml
 
 
@@ -161,19 +161,18 @@ pub enum SessionFsmUnicastEvent {
     #[cfg(not(feature = "session-unicast-accept"))] FramingError = 2,
     #[cfg(not(feature = "session-unicast-accept"))] InitAckReceived = 3,
     #[cfg(not(feature = "session-unicast-accept"))] InitAckTimeout = 4,
-    #[cfg(not(feature = "session-unicast-accept"))] LeaseExpired = 5,
-    #[cfg(not(feature = "session-unicast-accept"))] LinkFailing = 6,
-    #[cfg(not(feature = "session-unicast-accept"))] LinkLost = 7,
-    #[cfg(not(feature = "session-unicast-accept"))] LinkOpenTimeout = 8,
-    #[cfg(not(feature = "session-unicast-accept"))] LinkOpened = 9,
-    #[cfg(not(feature = "session-unicast-accept"))] OpenAckReceived = 10,
-    #[cfg(not(feature = "session-unicast-accept"))] OpenAckTimeout = 11,
-    #[cfg(not(feature = "session-unicast-accept"))] OutboundStart = 12,
-    #[cfg(not(feature = "session-unicast-accept"))] PeerClose = 13,
-    #[cfg(not(feature = "session-unicast-accept"))] SessionClose = 14,
-    #[cfg(not(feature = "session-unicast-accept"))] TxCongestionExhaust = 15,
+    #[cfg(not(feature = "session-unicast-accept"))] LinkFailing = 5,
+    #[cfg(not(feature = "session-unicast-accept"))] LinkLost = 6,
+    #[cfg(not(feature = "session-unicast-accept"))] LinkOpenTimeout = 7,
+    #[cfg(not(feature = "session-unicast-accept"))] LinkOpened = 8,
+    #[cfg(not(feature = "session-unicast-accept"))] OpenAckReceived = 9,
+    #[cfg(not(feature = "session-unicast-accept"))] OpenAckTimeout = 10,
+    #[cfg(not(feature = "session-unicast-accept"))] OutboundStart = 11,
+    #[cfg(not(feature = "session-unicast-accept"))] PeerClose = 12,
+    #[cfg(not(feature = "session-unicast-accept"))] SessionClose = 13,
+    #[cfg(not(feature = "session-unicast-accept"))] TxCongestionExhaust = 14,
     #[cfg(not(feature = "session-unicast-accept"))] /// W3C SCXML 3.13: Sentinel for eventless transition dispatch
-    Null = 16,
+    Null = 15,
     #[cfg(feature = "session-unicast-accept")] AcceptingInactivityTimeout = 0,
     #[cfg(feature = "session-unicast-accept")] ClosingTimeout = 1,
     #[cfg(feature = "session-unicast-accept")] EstablishmentExtRejected = 2,
@@ -182,20 +181,19 @@ pub enum SessionFsmUnicastEvent {
     #[cfg(feature = "session-unicast-accept")] InitAckReceived = 5,
     #[cfg(feature = "session-unicast-accept")] InitAckTimeout = 6,
     #[cfg(feature = "session-unicast-accept")] InitSynReceived = 7,
-    #[cfg(feature = "session-unicast-accept")] LeaseExpired = 8,
-    #[cfg(feature = "session-unicast-accept")] LinkFailing = 9,
-    #[cfg(feature = "session-unicast-accept")] LinkLost = 10,
-    #[cfg(feature = "session-unicast-accept")] LinkOpenTimeout = 11,
-    #[cfg(feature = "session-unicast-accept")] LinkOpened = 12,
-    #[cfg(feature = "session-unicast-accept")] OpenAckReceived = 13,
-    #[cfg(feature = "session-unicast-accept")] OpenAckTimeout = 14,
-    #[cfg(feature = "session-unicast-accept")] OpenSynReceived = 15,
-    #[cfg(feature = "session-unicast-accept")] OutboundStart = 16,
-    #[cfg(feature = "session-unicast-accept")] PeerClose = 17,
-    #[cfg(feature = "session-unicast-accept")] SessionClose = 18,
-    #[cfg(feature = "session-unicast-accept")] TxCongestionExhaust = 19,
+    #[cfg(feature = "session-unicast-accept")] LinkFailing = 8,
+    #[cfg(feature = "session-unicast-accept")] LinkLost = 9,
+    #[cfg(feature = "session-unicast-accept")] LinkOpenTimeout = 10,
+    #[cfg(feature = "session-unicast-accept")] LinkOpened = 11,
+    #[cfg(feature = "session-unicast-accept")] OpenAckReceived = 12,
+    #[cfg(feature = "session-unicast-accept")] OpenAckTimeout = 13,
+    #[cfg(feature = "session-unicast-accept")] OpenSynReceived = 14,
+    #[cfg(feature = "session-unicast-accept")] OutboundStart = 15,
+    #[cfg(feature = "session-unicast-accept")] PeerClose = 16,
+    #[cfg(feature = "session-unicast-accept")] SessionClose = 17,
+    #[cfg(feature = "session-unicast-accept")] TxCongestionExhaust = 18,
     #[cfg(feature = "session-unicast-accept")] /// W3C SCXML 3.13: Sentinel for eventless transition dispatch
-    Null = 20,
+    Null = 19,
 }
 
 /// Each event's number, as the runtime's queues and the policy's behaviour
@@ -213,7 +211,6 @@ impl SessionFsmUnicastEvent {
     pub const ID_InitAckReceived: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::InitAckReceived as u16);
     pub const ID_InitAckTimeout: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::InitAckTimeout as u16);
     #[cfg(feature = "session-unicast-accept")] pub const ID_InitSynReceived: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::InitSynReceived as u16);
-    pub const ID_LeaseExpired: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::LeaseExpired as u16);
     pub const ID_LinkFailing: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::LinkFailing as u16);
     pub const ID_LinkLost: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::LinkLost as u16);
     pub const ID_LinkOpenTimeout: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::LinkOpenTimeout as u16);
@@ -304,18 +301,18 @@ pub const SESSION_FSM_UNICAST_TABLES: ::sce_rust_runtime::DocumentTables<'static
             // 1: LinkOpening
             StateRow::new(None, StateKind::Atomic, StateId(1), None),
             // 2: Opening
-            #[cfg(all(not(feature = "lease-expiry-close"), not(feature = "session-unicast-accept")))] StateRow::new(None, StateKind::Compound, StateId(4), Some(TransitionId(21))),
-            #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] StateRow::new(None, StateKind::Compound, StateId(4), Some(TransitionId(22))),
-            #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] StateRow::new(None, StateKind::Compound, StateId(4), Some(TransitionId(29))),
-            #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] StateRow::new(None, StateKind::Compound, StateId(4), Some(TransitionId(30))),
+            #[cfg(all(not(feature = "lease-expiry-close"), not(feature = "session-unicast-accept")))] StateRow::new(None, StateKind::Compound, StateId(4), Some(TransitionId(20))),
+            #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] StateRow::new(None, StateKind::Compound, StateId(4), Some(TransitionId(21))),
+            #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] StateRow::new(None, StateKind::Compound, StateId(4), Some(TransitionId(28))),
+            #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] StateRow::new(None, StateKind::Compound, StateId(4), Some(TransitionId(29))),
             // 3: SentInitSyn
             StateRow::new(Some(StateId(2)), StateKind::Atomic, StateId(3), None),
             // 4: GotInitAck
             StateRow::new(Some(StateId(2)), StateKind::Atomic, StateId(4), None),
             // 5: Established
             #[cfg(not(feature = "session-unicast-accept"))] StateRow::new(None, StateKind::Atomic, StateId(5), None),
-            #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] StateRow::new(None, StateKind::Compound, StateId(7), Some(TransitionId(30))),
-            #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] StateRow::new(None, StateKind::Compound, StateId(7), Some(TransitionId(31))),
+            #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] StateRow::new(None, StateKind::Compound, StateId(7), Some(TransitionId(29))),
+            #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] StateRow::new(None, StateKind::Compound, StateId(7), Some(TransitionId(30))),
             // 6: AwaitingInitSyn
             #[cfg(not(feature = "session-unicast-accept"))] StateRow::new(None, StateKind::Atomic, StateId(6), None),
             #[cfg(feature = "session-unicast-accept")] StateRow::new(Some(StateId(5)), StateKind::Atomic, StateId(6), None),
@@ -377,20 +374,18 @@ pub const SESSION_FSM_UNICAST_TABLES: ::sce_rust_runtime::DocumentTables<'static
             #[cfg(not(feature = "session-unicast-accept"))] TransitionRow::new(Some(StateId(5)), Target::state(StateId(7)), false, false),
             #[cfg(feature = "session-unicast-accept")] TransitionRow::new(Some(StateId(5)), Target::state(StateId(9)), false, true),
             // 16: Accepting, transition 3
-            #[cfg(not(feature = "session-unicast-accept"))] TransitionRow::new(Some(StateId(5)), Target::state(StateId(7)), false, false),
+            #[cfg(not(feature = "session-unicast-accept"))] TransitionRow::new(Some(StateId(5)), Target::state(StateId(6)), false, true),
             #[cfg(feature = "session-unicast-accept")] TransitionRow::new(Some(StateId(5)), Target::state(StateId(10)), false, false),
             // 17: Accepting, transition 4
-            #[cfg(not(feature = "session-unicast-accept"))] TransitionRow::new(Some(StateId(5)), Target::state(StateId(6)), false, true),
+            #[cfg(not(feature = "session-unicast-accept"))] TransitionRow::new(Some(StateId(5)), Target::state(StateId(7)), false, false),
             #[cfg(feature = "session-unicast-accept")] TransitionRow::new(Some(StateId(5)), Target::state(StateId(10)), false, false),
             // 16: Established, transition 4
             #[cfg(not(feature = "session-unicast-accept"))] TransitionRow::new(Some(StateId(5)), Target::state(StateId(7)), false, false),
             // 17: Established, transition 5
             #[cfg(not(feature = "session-unicast-accept"))] TransitionRow::new(Some(StateId(5)), Target::state(StateId(7)), false, false),
-            // 18: Established, transition 6
-            #[cfg(not(feature = "session-unicast-accept"))] TransitionRow::new(Some(StateId(5)), Target::state(StateId(7)), false, false),
-            // 19: Closing, transition 0
+            // 18: Closing, transition 0
             #[cfg(any(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] TransitionRow::new(Some(StateId(6)), Target::state(StateId(7)), false, false),
-            // 20: Closing, transition 1
+            // 19: Closing, transition 1
             #[cfg(any(not(feature = "lease-expiry-close"), not(feature = "session-unicast-accept")))] TransitionRow::new(Some(StateId(6)), Target::state(StateId(7)), false, false),
             // 19: SentInitAck, transition 0
             #[cfg(feature = "session-unicast-accept")] TransitionRow::new(Some(StateId(7)), Target::state(StateId(8)), false, true),
@@ -401,34 +396,32 @@ pub const SESSION_FSM_UNICAST_TABLES: ::sce_rust_runtime::DocumentTables<'static
             // 22: Established, transition 2
             #[cfg(feature = "session-unicast-accept")] TransitionRow::new(Some(StateId(8)), Target::state(StateId(10)), false, false),
             // 22: Established, transition 2
-            #[cfg(feature = "session-unicast-accept")] TransitionRow::new(Some(StateId(8)), Target::state(StateId(10)), false, false),
-            // 23: Established, transition 3
             #[cfg(feature = "session-unicast-accept")] TransitionRow::new(Some(StateId(8)), Target::state(StateId(9)), false, true),
+            // 23: Established, transition 3
+            #[cfg(feature = "session-unicast-accept")] TransitionRow::new(Some(StateId(8)), Target::state(StateId(10)), false, false),
             // 24: Established, transition 4
             #[cfg(feature = "session-unicast-accept")] TransitionRow::new(Some(StateId(8)), Target::state(StateId(10)), false, false),
             // 25: Established, transition 5
             #[cfg(feature = "session-unicast-accept")] TransitionRow::new(Some(StateId(8)), Target::state(StateId(10)), false, false),
-            // 26: Established, transition 6
-            #[cfg(feature = "session-unicast-accept")] TransitionRow::new(Some(StateId(8)), Target::state(StateId(10)), false, false),
-            // 27: Closing, transition 0
+            // 26: Closing, transition 0
             #[cfg(feature = "session-unicast-accept")] TransitionRow::new(Some(StateId(9)), Target::state(StateId(10)), false, false),
-            // 28: Closing, transition 1
+            // 27: Closing, transition 1
             #[cfg(feature = "session-unicast-accept")] TransitionRow::new(Some(StateId(9)), Target::state(StateId(10)), false, false),
-            // 29: Opening, initial
+            // 28: Opening, initial
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(3)), false, false),
-            // 30: Accepting, initial
+            // 29: Accepting, initial
             #[cfg(feature = "session-unicast-accept")] TransitionRow::new(Some(StateId(5)), Target::state(StateId(6)), false, false),
-            // 31: the document's initial transition
+            // 30: the document's initial transition
             TransitionRow::new(None, Target::state(StateId(0)), false, false),
         ],
         targets: &[],
-        #[cfg(all(not(feature = "lease-expiry-close"), not(feature = "session-unicast-accept")))] initial: TransitionId(22),
-        #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] initial: TransitionId(23),
-        #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] initial: TransitionId(31),
-        #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] initial: TransitionId(32),
+        #[cfg(all(not(feature = "lease-expiry-close"), not(feature = "session-unicast-accept")))] initial: TransitionId(21),
+        #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] initial: TransitionId(22),
+        #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] initial: TransitionId(30),
+        #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] initial: TransitionId(31),
         default_state: ::sce_rust_runtime::StateId(SessionFsmUnicastState::Init as u16),
-        #[cfg(not(feature = "session-unicast-accept"))] null_event: ::sce_rust_runtime::EventId(16),
-        #[cfg(feature = "session-unicast-accept")] null_event: ::sce_rust_runtime::EventId(20),
+        #[cfg(not(feature = "session-unicast-accept"))] null_event: ::sce_rust_runtime::EventId(15),
+        #[cfg(feature = "session-unicast-accept")] null_event: ::sce_rust_runtime::EventId(19),
         error_events: &[],
         walk: &::sce_rust_runtime::ROW_WALK,
         entry_rows: &[EntryRow::at(0), EntryRow::at(2), EntryRow::at(5), #[cfg(not(feature = "session-unicast-accept"))] EntryRow::at(7),
@@ -443,14 +436,13 @@ pub const SESSION_FSM_UNICAST_TABLES: ::sce_rust_runtime::DocumentTables<'static
 #[cfg(feature = "session-unicast-accept")] EntryRow::at(14), #[cfg(not(feature = "session-unicast-accept"))] EntryRow::at(5),
 #[cfg(feature = "session-unicast-accept")] EntryRow::at(8), #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] EntryRow::at(5),
 #[cfg(feature = "session-unicast-accept")] EntryRow::at(10), #[cfg(not(feature = "session-unicast-accept"))] EntryRow::at(7),
-#[cfg(feature = "session-unicast-accept")] EntryRow::at(8), #[cfg(not(feature = "session-unicast-accept"))] EntryRow::at(7),
 #[cfg(feature = "session-unicast-accept")] EntryRow::at(8), #[cfg(not(feature = "session-unicast-accept"))] EntryRow::at(5),
+#[cfg(feature = "session-unicast-accept")] EntryRow::at(8), #[cfg(not(feature = "session-unicast-accept"))] EntryRow::at(7),
 #[cfg(feature = "session-unicast-accept")] EntryRow::at(10), #[cfg(not(feature = "session-unicast-accept"))] EntryRow::at(7),
 #[cfg(feature = "session-unicast-accept")] EntryRow::at(10), #[cfg(not(feature = "session-unicast-accept"))] EntryRow::at(7),
 #[cfg(feature = "session-unicast-accept")] EntryRow::at(16), #[cfg(not(feature = "session-unicast-accept"))] EntryRow::at(7),
 #[cfg(feature = "session-unicast-accept")] EntryRow::at(14), #[cfg(not(feature = "session-unicast-accept"))] EntryRow::at(7),
-#[cfg(feature = "session-unicast-accept")] EntryRow::at(8), #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] EntryRow::at(8), #[cfg(not(feature = "session-unicast-accept"))] EntryRow::at(7),
-#[cfg(feature = "session-unicast-accept")] EntryRow::at(10), #[cfg(feature = "session-unicast-accept")] EntryRow::at(10), #[cfg(feature = "session-unicast-accept")] EntryRow::at(8), #[cfg(feature = "session-unicast-accept")] EntryRow::at(10), #[cfg(feature = "session-unicast-accept")] EntryRow::at(10), #[cfg(feature = "session-unicast-accept")] EntryRow::at(10), #[cfg(feature = "session-unicast-accept")] EntryRow::at(10), #[cfg(feature = "session-unicast-accept")] EntryRow::at(10), EntryRow::NONE, #[cfg(feature = "session-unicast-accept")] EntryRow::NONE, #[cfg(not(feature = "session-unicast-accept"))] EntryRow::at(13),
+#[cfg(feature = "session-unicast-accept")] EntryRow::at(8), #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] EntryRow::at(8), #[cfg(feature = "session-unicast-accept")] EntryRow::at(10), #[cfg(feature = "session-unicast-accept")] EntryRow::at(8), #[cfg(feature = "session-unicast-accept")] EntryRow::at(10), #[cfg(feature = "session-unicast-accept")] EntryRow::at(10), #[cfg(feature = "session-unicast-accept")] EntryRow::at(10), #[cfg(feature = "session-unicast-accept")] EntryRow::at(10), #[cfg(feature = "session-unicast-accept")] EntryRow::at(10), EntryRow::NONE, #[cfg(feature = "session-unicast-accept")] EntryRow::NONE, #[cfg(not(feature = "session-unicast-accept"))] EntryRow::at(13),
 #[cfg(feature = "session-unicast-accept")] EntryRow::at(18),],
         entry_paths: &[EntryStep::count(1), EntryStep::new(StateId(1), false), EntryStep::count(2), #[cfg(feature = "session-unicast-accept")] EntryStep::new(StateId(5), true), #[cfg(feature = "session-unicast-accept")] EntryStep::new(StateId(6), false), #[cfg(feature = "session-unicast-accept")] EntryStep::count(2), EntryStep::new(StateId(2), true), EntryStep::new(StateId(3), false), EntryStep::count(1), #[cfg(not(feature = "session-unicast-accept"))] EntryStep::new(StateId(6), false),
 #[cfg(feature = "session-unicast-accept")] EntryStep::new(StateId(9), false), EntryStep::count(1), #[cfg(not(feature = "session-unicast-accept"))] EntryStep::new(StateId(7), false),
@@ -460,42 +452,40 @@ pub const SESSION_FSM_UNICAST_TABLES: ::sce_rust_runtime::DocumentTables<'static
         parallel: None,
         selection: None,
         candidates: Some(CandidateRows {
-            first_cell: &[0, #[cfg(not(feature = "session-unicast-accept"))] 1, #[cfg(not(feature = "session-unicast-accept"))] 4, #[cfg(not(feature = "session-unicast-accept"))] 4, #[cfg(not(feature = "session-unicast-accept"))] 10, #[cfg(not(feature = "session-unicast-accept"))] 16, #[cfg(feature = "session-unicast-accept")] 2, #[cfg(feature = "session-unicast-accept")] 5, #[cfg(feature = "session-unicast-accept")] 5, #[cfg(feature = "session-unicast-accept")] 11, #[cfg(feature = "session-unicast-accept")] 17, #[cfg(feature = "session-unicast-accept")] 17, 23, #[cfg(not(feature = "session-unicast-accept"))] 25, #[cfg(not(feature = "session-unicast-accept"))] 25, #[cfg(feature = "session-unicast-accept")] 29, #[cfg(feature = "session-unicast-accept")] 36, #[cfg(feature = "session-unicast-accept")] 38, #[cfg(feature = "session-unicast-accept")] 38,],
-            cells: &[#[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(12), 0),
-#[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(4), 0), #[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(7), 2),
-#[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(16), 2), #[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(8), 4),
-#[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(10), 4), #[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(9), 6),
-#[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(11), 6), #[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(1), 8),
-#[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(12), 8), CandidateCell::new(EventId(2), 10), CandidateCell::new(EventId(3), 12), #[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(4), 14),
-#[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(5), 14), #[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(7), 16),
-#[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(6), 16), #[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(13), 18),
-#[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(10), 18), #[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(1), 8),
-#[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(17), 20), CandidateCell::new(EventId(2), 10), #[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(7), 16),
-#[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(3), 12), #[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(10), 20),
-#[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(10), 18), #[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(11), 22),
-#[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(13), 22), #[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(13), 18),
-#[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(14), 24), #[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(2), 24),
-#[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(17), 20), #[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(5), 26),
-#[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(0), 26), #[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(6), 28),
-#[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(2), 28), #[cfg(all(not(feature = "lease-expiry-close"), not(feature = "session-unicast-accept")))] CandidateCell::new(EventId(7), 30),
-#[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] CandidateCell::new(EventId(7), 31),
+            first_cell: &[0, #[cfg(not(feature = "session-unicast-accept"))] 1, #[cfg(not(feature = "session-unicast-accept"))] 4, #[cfg(not(feature = "session-unicast-accept"))] 4, #[cfg(not(feature = "session-unicast-accept"))] 10, #[cfg(not(feature = "session-unicast-accept"))] 16, #[cfg(not(feature = "session-unicast-accept"))] 22, #[cfg(not(feature = "session-unicast-accept"))] 24, #[cfg(not(feature = "session-unicast-accept"))] 24, #[cfg(feature = "session-unicast-accept")] 2, #[cfg(feature = "session-unicast-accept")] 5, #[cfg(feature = "session-unicast-accept")] 5, #[cfg(feature = "session-unicast-accept")] 11, #[cfg(feature = "session-unicast-accept")] 17, #[cfg(feature = "session-unicast-accept")] 17, #[cfg(feature = "session-unicast-accept")] 23, #[cfg(feature = "session-unicast-accept")] 29, #[cfg(feature = "session-unicast-accept")] 35, #[cfg(feature = "session-unicast-accept")] 37, #[cfg(feature = "session-unicast-accept")] 37,],
+            cells: &[#[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(11), 0),
+#[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(4), 0), #[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(6), 2),
+#[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(15), 2), #[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(7), 4),
+#[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(9), 4), #[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(8), 6),
+#[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(10), 6), #[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(1), 8),
+#[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(11), 8), CandidateCell::new(EventId(2), 10), CandidateCell::new(EventId(3), 12), #[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(4), 14),
+#[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(5), 14), CandidateCell::new(EventId(6), 16), #[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(12), 18),
+#[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(9), 18), #[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(1), 8),
+#[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(16), 20), CandidateCell::new(EventId(2), 10), #[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(6), 16),
+#[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(3), 12), #[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(9), 20),
+#[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(9), 18), #[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(10), 22),
+#[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(12), 22), #[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(12), 18),
+#[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(13), 24), #[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(2), 24),
+#[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(16), 20), #[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(5), 26),
+#[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(0), 26), #[cfg(all(not(feature = "lease-expiry-close"), not(feature = "session-unicast-accept")))] CandidateCell::new(EventId(6), 28),
+#[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] CandidateCell::new(EventId(6), 29),
+#[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(2), 28), #[cfg(all(not(feature = "lease-expiry-close"), not(feature = "session-unicast-accept")))] CandidateCell::new(EventId(12), 30),
+#[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] CandidateCell::new(EventId(12), 31),
 #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(3), 30), #[cfg(all(not(feature = "lease-expiry-close"), not(feature = "session-unicast-accept")))] CandidateCell::new(EventId(13), 32),
 #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] CandidateCell::new(EventId(13), 33),
 #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(7), 32), #[cfg(all(not(feature = "lease-expiry-close"), not(feature = "session-unicast-accept")))] CandidateCell::new(EventId(14), 34),
 #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] CandidateCell::new(EventId(14), 35),
-#[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(10), 34), #[cfg(all(not(feature = "lease-expiry-close"), not(feature = "session-unicast-accept")))] CandidateCell::new(EventId(15), 36),
-#[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] CandidateCell::new(EventId(15), 37),
-#[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(17), 36), #[cfg(all(not(feature = "lease-expiry-close"), not(feature = "session-unicast-accept")))] CandidateCell::new(EventId(0), 38),
-#[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] CandidateCell::new(EventId(0), 39),
-#[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(0), 26), #[cfg(all(not(feature = "lease-expiry-close"), not(feature = "session-unicast-accept")))] CandidateCell::new(EventId(7), 40),
-#[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] CandidateCell::new(EventId(7), 41),
-#[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(2), 28), #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(3), 30), #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(10), 34), #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(15), 38), #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(17), 36), #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(3), 40), #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(8), 42), #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(9), 44), #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] CandidateCell::new(EventId(10), 46),
-#[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] CandidateCell::new(EventId(10), 47), #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] CandidateCell::new(EventId(17), 48),
+#[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(9), 34), #[cfg(all(not(feature = "lease-expiry-close"), not(feature = "session-unicast-accept")))] CandidateCell::new(EventId(0), 36),
+#[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] CandidateCell::new(EventId(0), 37),
+#[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(16), 36), #[cfg(all(not(feature = "lease-expiry-close"), not(feature = "session-unicast-accept")))] CandidateCell::new(EventId(6), 38),
+#[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] CandidateCell::new(EventId(6), 39),
+#[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(0), 26), #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(2), 28), #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(3), 30), #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(9), 34), #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(14), 38), #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(16), 36), #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(3), 40), #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(8), 42), #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] CandidateCell::new(EventId(9), 44),
+#[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] CandidateCell::new(EventId(9), 45), #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] CandidateCell::new(EventId(16), 46),
+#[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] CandidateCell::new(EventId(16), 47), #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] CandidateCell::new(EventId(17), 48),
 #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] CandidateCell::new(EventId(17), 49), #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] CandidateCell::new(EventId(18), 50),
-#[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] CandidateCell::new(EventId(18), 51), #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] CandidateCell::new(EventId(19), 52),
-#[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] CandidateCell::new(EventId(19), 53), #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] CandidateCell::new(EventId(1), 54),
-#[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] CandidateCell::new(EventId(1), 55), #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] CandidateCell::new(EventId(10), 56),
-#[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] CandidateCell::new(EventId(10), 57),],
+#[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] CandidateCell::new(EventId(18), 51), #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] CandidateCell::new(EventId(1), 52),
+#[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] CandidateCell::new(EventId(1), 53), #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] CandidateCell::new(EventId(9), 54),
+#[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] CandidateCell::new(EventId(9), 55),],
             candidates: &[Candidate::count(1), #[cfg(feature = "session-unicast-accept")] Candidate::new(TransitionId(1)), #[cfg(feature = "session-unicast-accept")] Candidate::count(1), Candidate::new(TransitionId(0)), Candidate::count(1), #[cfg(feature = "session-unicast-accept")] Candidate::new(TransitionId(4)), #[cfg(feature = "session-unicast-accept")] Candidate::count(1), Candidate::new(TransitionId(3)), Candidate::count(1), Candidate::new(TransitionId(2)), Candidate::count(1), #[cfg(not(feature = "session-unicast-accept"))] Candidate::new(TransitionId(1)),
 #[cfg(feature = "session-unicast-accept")] Candidate::new(TransitionId(6)), Candidate::count(1), Candidate::new(TransitionId(5)), Candidate::count(1), #[cfg(not(feature = "session-unicast-accept"))] Candidate::new(TransitionId(4)),
 #[cfg(feature = "session-unicast-accept")] Candidate::new(TransitionId(9)), Candidate::count(1), #[cfg(not(feature = "session-unicast-accept"))] Candidate::new(TransitionId(8)),
@@ -503,14 +493,16 @@ pub const SESSION_FSM_UNICAST_TABLES: ::sce_rust_runtime::DocumentTables<'static
 #[cfg(feature = "session-unicast-accept")] Candidate::new(TransitionId(8)), Candidate::count(1), Candidate::new(TransitionId(7)), Candidate::count(1), #[cfg(not(feature = "session-unicast-accept"))] Candidate::new(TransitionId(6)),
 #[cfg(feature = "session-unicast-accept")] Candidate::new(TransitionId(11)), Candidate::count(1), #[cfg(not(feature = "session-unicast-accept"))] Candidate::new(TransitionId(10)),
 #[cfg(feature = "session-unicast-accept")] Candidate::new(TransitionId(12)), Candidate::count(1), #[cfg(not(feature = "session-unicast-accept"))] Candidate::new(TransitionId(11)),
-#[cfg(feature = "session-unicast-accept")] Candidate::new(TransitionId(13)), Candidate::count(1), #[cfg(any(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] Candidate::new(TransitionId(15)),
-#[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] Candidate::new(TransitionId(16)), Candidate::count(1), #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] Candidate::new(TransitionId(15)), #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] Candidate::count(2), #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] Candidate::new(TransitionId(13)), Candidate::new(TransitionId(14)), Candidate::count(1), #[cfg(all(not(feature = "lease-expiry-close"), not(feature = "session-unicast-accept")))] Candidate::new(TransitionId(13)),
-#[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] Candidate::new(TransitionId(19)), #[cfg(not(feature = "session-unicast-accept"))] Candidate::count(1), Candidate::new(TransitionId(18)), Candidate::count(1), #[cfg(any(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] Candidate::new(TransitionId(17)), #[cfg(any(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] Candidate::count(1), #[cfg(not(feature = "session-unicast-accept"))] Candidate::new(TransitionId(12)), #[cfg(not(feature = "session-unicast-accept"))] Candidate::count(1), #[cfg(any(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] Candidate::new(TransitionId(16)),
-#[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] Candidate::new(TransitionId(17)), #[cfg(any(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] Candidate::count(1), #[cfg(any(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] Candidate::new(TransitionId(19)), Candidate::count(1), #[cfg(not(feature = "session-unicast-accept"))] Candidate::new(TransitionId(20)),
-#[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] Candidate::new(TransitionId(23)),
-#[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] Candidate::new(TransitionId(24)), #[cfg(any(feature = "lease-expiry-close", feature = "session-unicast-accept"))] Candidate::count(1), #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] Candidate::new(TransitionId(23)), #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] Candidate::count(2), #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] Candidate::new(TransitionId(21)), #[cfg(feature = "session-unicast-accept")] Candidate::new(TransitionId(22)), #[cfg(feature = "session-unicast-accept")] Candidate::count(1), #[cfg(any(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")), all(feature = "session-unicast-accept", not(feature = "lease-expiry-close"))))] Candidate::new(TransitionId(21)),
-#[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] Candidate::new(TransitionId(27)), #[cfg(feature = "session-unicast-accept")] Candidate::count(1), #[cfg(feature = "session-unicast-accept")] Candidate::new(TransitionId(26)), #[cfg(feature = "session-unicast-accept")] Candidate::count(1), #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] Candidate::new(TransitionId(25)), #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] Candidate::count(1), #[cfg(feature = "session-unicast-accept")] Candidate::new(TransitionId(20)), #[cfg(feature = "session-unicast-accept")] Candidate::count(1), #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] Candidate::new(TransitionId(24)),
-#[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] Candidate::new(TransitionId(25)), #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] Candidate::count(1), #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] Candidate::new(TransitionId(27)), #[cfg(feature = "session-unicast-accept")] Candidate::count(1), #[cfg(feature = "session-unicast-accept")] Candidate::new(TransitionId(28)), #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] Candidate::count(1), #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] Candidate::new(TransitionId(29)),],
+#[cfg(feature = "session-unicast-accept")] Candidate::new(TransitionId(13)), Candidate::count(1), #[cfg(any(feature = "lease-expiry-close", feature = "session-unicast-accept"))] Candidate::new(TransitionId(15)), #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] Candidate::count(2),
+#[cfg(feature = "session-unicast-accept")] Candidate::count(1), #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] Candidate::new(TransitionId(13)), Candidate::new(TransitionId(14)), Candidate::count(1), #[cfg(all(not(feature = "lease-expiry-close"), not(feature = "session-unicast-accept")))] Candidate::new(TransitionId(13)),
+#[cfg(any(feature = "lease-expiry-close", feature = "session-unicast-accept"))] Candidate::new(TransitionId(18)), Candidate::count(1), Candidate::new(TransitionId(17)), Candidate::count(1), #[cfg(any(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] Candidate::new(TransitionId(16)), #[cfg(any(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] Candidate::count(1), #[cfg(not(feature = "session-unicast-accept"))] Candidate::new(TransitionId(12)),
+#[cfg(feature = "session-unicast-accept")] Candidate::new(TransitionId(19)), Candidate::count(1), #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] Candidate::new(TransitionId(23)), #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] Candidate::count(2), #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] Candidate::new(TransitionId(21)), #[cfg(all(not(feature = "lease-expiry-close"), not(feature = "session-unicast-accept")))] Candidate::new(TransitionId(15)),
+#[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] Candidate::new(TransitionId(16)),
+#[cfg(feature = "session-unicast-accept")] Candidate::new(TransitionId(22)), #[cfg(any(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] Candidate::count(1), #[cfg(all(not(feature = "lease-expiry-close"), not(feature = "session-unicast-accept")))] Candidate::new(TransitionId(18)),
+#[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] Candidate::new(TransitionId(21)),
+#[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] Candidate::new(TransitionId(26)), Candidate::count(1), #[cfg(not(feature = "session-unicast-accept"))] Candidate::new(TransitionId(19)),
+#[cfg(feature = "session-unicast-accept")] Candidate::new(TransitionId(25)), #[cfg(any(feature = "lease-expiry-close", feature = "session-unicast-accept"))] Candidate::count(1), #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] Candidate::new(TransitionId(24)), #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] Candidate::count(1), #[cfg(any(feature = "lease-expiry-close", feature = "session-unicast-accept"))] Candidate::new(TransitionId(20)), #[cfg(feature = "session-unicast-accept")] Candidate::count(1), #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] Candidate::new(TransitionId(23)),
+#[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] Candidate::new(TransitionId(24)), #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] Candidate::count(1), #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] Candidate::new(TransitionId(26)), #[cfg(feature = "session-unicast-accept")] Candidate::count(1), #[cfg(feature = "session-unicast-accept")] Candidate::new(TransitionId(27)), #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] Candidate::count(1), #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] Candidate::new(TransitionId(28)),],
         }),
     }
 };
@@ -540,7 +532,6 @@ impl SessionFsmUnicastEvent {
         SessionFsmUnicastEvent::InitAckReceived,
         SessionFsmUnicastEvent::InitAckTimeout,
         #[cfg(feature = "session-unicast-accept")] SessionFsmUnicastEvent::InitSynReceived,
-        SessionFsmUnicastEvent::LeaseExpired,
         SessionFsmUnicastEvent::LinkFailing,
         SessionFsmUnicastEvent::LinkLost,
         SessionFsmUnicastEvent::LinkOpenTimeout,
@@ -886,7 +877,6 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
         SessionFsmUnicastEvent::InitAckReceived,
         SessionFsmUnicastEvent::InitAckTimeout,
         #[cfg(feature = "session-unicast-accept")] SessionFsmUnicastEvent::InitSynReceived,
-        SessionFsmUnicastEvent::LeaseExpired,
         SessionFsmUnicastEvent::LinkFailing,
         SessionFsmUnicastEvent::LinkLost,
         SessionFsmUnicastEvent::LinkOpenTimeout,
@@ -952,18 +942,17 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
             #[cfg(not(feature = "session-unicast-accept"))] 2 => SessionFsmUnicastEvent::FramingError,
             #[cfg(not(feature = "session-unicast-accept"))] 3 => SessionFsmUnicastEvent::InitAckReceived,
             #[cfg(not(feature = "session-unicast-accept"))] 4 => SessionFsmUnicastEvent::InitAckTimeout,
-            #[cfg(not(feature = "session-unicast-accept"))] 5 => SessionFsmUnicastEvent::LeaseExpired,
-            #[cfg(not(feature = "session-unicast-accept"))] 6 => SessionFsmUnicastEvent::LinkFailing,
-            #[cfg(not(feature = "session-unicast-accept"))] 7 => SessionFsmUnicastEvent::LinkLost,
-            #[cfg(not(feature = "session-unicast-accept"))] 8 => SessionFsmUnicastEvent::LinkOpenTimeout,
-            #[cfg(not(feature = "session-unicast-accept"))] 9 => SessionFsmUnicastEvent::LinkOpened,
-            #[cfg(not(feature = "session-unicast-accept"))] 10 => SessionFsmUnicastEvent::OpenAckReceived,
-            #[cfg(not(feature = "session-unicast-accept"))] 11 => SessionFsmUnicastEvent::OpenAckTimeout,
-            #[cfg(not(feature = "session-unicast-accept"))] 12 => SessionFsmUnicastEvent::OutboundStart,
-            #[cfg(not(feature = "session-unicast-accept"))] 13 => SessionFsmUnicastEvent::PeerClose,
-            #[cfg(not(feature = "session-unicast-accept"))] 14 => SessionFsmUnicastEvent::SessionClose,
-            #[cfg(not(feature = "session-unicast-accept"))] 15 => SessionFsmUnicastEvent::TxCongestionExhaust,
-            #[cfg(not(feature = "session-unicast-accept"))] 16 => SessionFsmUnicastEvent::Null,
+            #[cfg(not(feature = "session-unicast-accept"))] 5 => SessionFsmUnicastEvent::LinkFailing,
+            #[cfg(not(feature = "session-unicast-accept"))] 6 => SessionFsmUnicastEvent::LinkLost,
+            #[cfg(not(feature = "session-unicast-accept"))] 7 => SessionFsmUnicastEvent::LinkOpenTimeout,
+            #[cfg(not(feature = "session-unicast-accept"))] 8 => SessionFsmUnicastEvent::LinkOpened,
+            #[cfg(not(feature = "session-unicast-accept"))] 9 => SessionFsmUnicastEvent::OpenAckReceived,
+            #[cfg(not(feature = "session-unicast-accept"))] 10 => SessionFsmUnicastEvent::OpenAckTimeout,
+            #[cfg(not(feature = "session-unicast-accept"))] 11 => SessionFsmUnicastEvent::OutboundStart,
+            #[cfg(not(feature = "session-unicast-accept"))] 12 => SessionFsmUnicastEvent::PeerClose,
+            #[cfg(not(feature = "session-unicast-accept"))] 13 => SessionFsmUnicastEvent::SessionClose,
+            #[cfg(not(feature = "session-unicast-accept"))] 14 => SessionFsmUnicastEvent::TxCongestionExhaust,
+            #[cfg(not(feature = "session-unicast-accept"))] 15 => SessionFsmUnicastEvent::Null,
             #[cfg(feature = "session-unicast-accept")] 0 => SessionFsmUnicastEvent::AcceptingInactivityTimeout,
             #[cfg(feature = "session-unicast-accept")] 1 => SessionFsmUnicastEvent::ClosingTimeout,
             #[cfg(feature = "session-unicast-accept")] 2 => SessionFsmUnicastEvent::EstablishmentExtRejected,
@@ -972,19 +961,18 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
             #[cfg(feature = "session-unicast-accept")] 5 => SessionFsmUnicastEvent::InitAckReceived,
             #[cfg(feature = "session-unicast-accept")] 6 => SessionFsmUnicastEvent::InitAckTimeout,
             #[cfg(feature = "session-unicast-accept")] 7 => SessionFsmUnicastEvent::InitSynReceived,
-            #[cfg(feature = "session-unicast-accept")] 8 => SessionFsmUnicastEvent::LeaseExpired,
-            #[cfg(feature = "session-unicast-accept")] 9 => SessionFsmUnicastEvent::LinkFailing,
-            #[cfg(feature = "session-unicast-accept")] 10 => SessionFsmUnicastEvent::LinkLost,
-            #[cfg(feature = "session-unicast-accept")] 11 => SessionFsmUnicastEvent::LinkOpenTimeout,
-            #[cfg(feature = "session-unicast-accept")] 12 => SessionFsmUnicastEvent::LinkOpened,
-            #[cfg(feature = "session-unicast-accept")] 13 => SessionFsmUnicastEvent::OpenAckReceived,
-            #[cfg(feature = "session-unicast-accept")] 14 => SessionFsmUnicastEvent::OpenAckTimeout,
-            #[cfg(feature = "session-unicast-accept")] 15 => SessionFsmUnicastEvent::OpenSynReceived,
-            #[cfg(feature = "session-unicast-accept")] 16 => SessionFsmUnicastEvent::OutboundStart,
-            #[cfg(feature = "session-unicast-accept")] 17 => SessionFsmUnicastEvent::PeerClose,
-            #[cfg(feature = "session-unicast-accept")] 18 => SessionFsmUnicastEvent::SessionClose,
-            #[cfg(feature = "session-unicast-accept")] 19 => SessionFsmUnicastEvent::TxCongestionExhaust,
-            #[cfg(feature = "session-unicast-accept")] 20 => SessionFsmUnicastEvent::Null,
+            #[cfg(feature = "session-unicast-accept")] 8 => SessionFsmUnicastEvent::LinkFailing,
+            #[cfg(feature = "session-unicast-accept")] 9 => SessionFsmUnicastEvent::LinkLost,
+            #[cfg(feature = "session-unicast-accept")] 10 => SessionFsmUnicastEvent::LinkOpenTimeout,
+            #[cfg(feature = "session-unicast-accept")] 11 => SessionFsmUnicastEvent::LinkOpened,
+            #[cfg(feature = "session-unicast-accept")] 12 => SessionFsmUnicastEvent::OpenAckReceived,
+            #[cfg(feature = "session-unicast-accept")] 13 => SessionFsmUnicastEvent::OpenAckTimeout,
+            #[cfg(feature = "session-unicast-accept")] 14 => SessionFsmUnicastEvent::OpenSynReceived,
+            #[cfg(feature = "session-unicast-accept")] 15 => SessionFsmUnicastEvent::OutboundStart,
+            #[cfg(feature = "session-unicast-accept")] 16 => SessionFsmUnicastEvent::PeerClose,
+            #[cfg(feature = "session-unicast-accept")] 17 => SessionFsmUnicastEvent::SessionClose,
+            #[cfg(feature = "session-unicast-accept")] 18 => SessionFsmUnicastEvent::TxCongestionExhaust,
+            #[cfg(feature = "session-unicast-accept")] 19 => SessionFsmUnicastEvent::Null,
             _ => ::sce_rust_runtime::helpers::tables::row_missing(),
         }
     }
@@ -1053,7 +1041,6 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
             SessionFsmUnicastEvent::InitAckReceived => "init_ack.received",
             SessionFsmUnicastEvent::InitAckTimeout => "init_ack.timeout",
             #[cfg(feature = "session-unicast-accept")] SessionFsmUnicastEvent::InitSynReceived => "init_syn.received",
-            SessionFsmUnicastEvent::LeaseExpired => "lease.expired",
             SessionFsmUnicastEvent::LinkFailing => "link.failing",
             SessionFsmUnicastEvent::LinkLost => "link.lost",
             SessionFsmUnicastEvent::LinkOpenTimeout => "link.open_timeout",
@@ -1079,7 +1066,6 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
             "init_ack.received" => Some(SessionFsmUnicastEvent::InitAckReceived),
             "init_ack.timeout" => Some(SessionFsmUnicastEvent::InitAckTimeout),
             #[cfg(feature = "session-unicast-accept")] "init_syn.received" => Some(SessionFsmUnicastEvent::InitSynReceived),
-            "lease.expired" => Some(SessionFsmUnicastEvent::LeaseExpired),
             "link.failing" => Some(SessionFsmUnicastEvent::LinkFailing),
             "link.lost" => Some(SessionFsmUnicastEvent::LinkLost),
             "link.open_timeout" => Some(SessionFsmUnicastEvent::LinkOpenTimeout),
@@ -1203,14 +1189,12 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
         match transition.0 {
             // Established, transition 0
             #[cfg(not(feature = "session-unicast-accept"))] 12 => self.sce_transition_content_12(sce_event_data, engine),
-            // Accepting, transition 1
-            #[cfg(feature = "session-unicast-accept")] 14 => self.sce_transition_content_14(sce_event_data, engine),
-            // Accepting, transition 2
-            #[cfg(any(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] 15 => self.sce_transition_content_15(sce_event_data, engine),
+            // Established, transition 2
+            #[cfg(any(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] 14 => self.sce_transition_content_14(sce_event_data, engine),
             // Established, transition 1
             #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] 13 => self.sce_transition_content_13(sce_event_data, engine),
-            // Established, transition 4
-            #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] 16 => self.sce_transition_content_16(sce_event_data, engine),
+            // Established, transition 3
+            #[cfg(any(feature = "lease-expiry-close", feature = "session-unicast-accept"))] 15 => self.sce_transition_content_15(sce_event_data, engine),
             // GotInitAck, transition 1
             #[cfg(not(feature = "session-unicast-accept"))] 11 => self.sce_transition_content_11(sce_event_data, engine),
             // LinkOpening, transition 1
@@ -1219,12 +1203,12 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
             #[cfg(not(feature = "session-unicast-accept"))] 4 => self.sce_transition_content_4(sce_event_data, engine),
             // Established, transition 0
             #[cfg(feature = "session-unicast-accept")] 20 => self.sce_transition_content_20(sce_event_data, engine),
-            // Established, transition 3
-            #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] 23 => self.sce_transition_content_23(sce_event_data, engine),
+            // Established, transition 2
+            #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] 22 => self.sce_transition_content_22(sce_event_data, engine),
             // Established, transition 1
             #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] 21 => self.sce_transition_content_21(sce_event_data, engine),
-            // Established, transition 4
-            #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] 24 => self.sce_transition_content_24(sce_event_data, engine),
+            // Established, transition 3
+            #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] 23 => self.sce_transition_content_23(sce_event_data, engine),
             // GotInitAck, transition 1
             #[cfg(feature = "session-unicast-accept")] 12 => self.sce_transition_content_12(sce_event_data, engine),
             // LinkOpening, transition 1
@@ -1392,99 +1376,9 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
 
 
 
-    // Accepting, transition 1: its content, a
-    // function of its own (docs/adr/0175, D8).
-    #[cfg(feature = "session-unicast-accept")] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_14(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: session_fsm_unicast.scxml:213 :: Accepting :: _transition_1
-                // W3C SCXML 3.13: Transition 1 actions
-                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
-                'action_block: {
-
-            // W3C SCXML G.7: <sce:action name="set_close_reason_invalid">
-            self.actions.set_close_reason_invalid();
-
-                }
-    }
-
-    // Accepting, transition 2: its content, a
-    // function of its own (docs/adr/0175, D8).
-    #[cfg(feature = "session-unicast-accept")] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_15(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: session_fsm_unicast.scxml:216 :: Accepting :: _transition_2
-                // W3C SCXML 3.13: Transition 2 actions
-                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
-                'action_block: {
-
-            // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
-            self.actions.set_close_reason_generic();
-
-                }
-    }
-
     // Established, transition 0: its content, a
     // function of its own (docs/adr/0175, D8).
-    #[cfg(feature = "session-unicast-accept")] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_20(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: session_fsm_unicast.scxml:234 :: Established :: _transition_0
-                // W3C SCXML 3.13: Transition 0 actions
-                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
-                'action_block: {
-
-            // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
-            self.actions.set_close_reason_generic();
-
-                }
-    }
-
-    // Established, transition 3: its content, a
-    // function of its own (docs/adr/0175, D8).
-    #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_23(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: session_fsm_unicast.scxml:255 :: Established :: _transition_4
-                // W3C SCXML 3.13: Transition 3 actions
-                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
-                'action_block: {
-
-            // W3C SCXML G.7: <sce:action name="set_close_reason_invalid">
-            self.actions.set_close_reason_invalid();
-
-                }
-    }
-
-    // Established, transition 1: its content, a
-    // function of its own (docs/adr/0175, D8).
-    #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_21(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: session_fsm_unicast.scxml:250 :: Established :: _transition_1
-                // W3C SCXML 3.13: Transition 1 actions
-                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
-                'action_block: {
-
-            // W3C SCXML G.7: <sce:action name="set_close_reason_expired">
-            self.actions.set_close_reason_expired();
-
-                }
-    }
-
-    // Established, transition 4: its content, a
-    // function of its own (docs/adr/0175, D8).
-    #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_24(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: session_fsm_unicast.scxml:255 :: Established :: _transition_4
-                // W3C SCXML 3.13: Transition 4 actions
-                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
-                'action_block: {
-
-            // W3C SCXML G.7: <sce:action name="set_close_reason_invalid">
-            self.actions.set_close_reason_invalid();
-
-                }
-    }
-
-    // GotInitAck, transition 1: its content, a
-    // function of its own (docs/adr/0175, D8).
-    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg(not(feature = "session-unicast-accept"))] #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_12(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: session_fsm_unicast.scxml:234 :: Established :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
@@ -1497,12 +1391,12 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
                 }
     }
 
-    // Established, transition 3: its content, a
+    // Established, transition 2: its content, a
     // function of its own (docs/adr/0175, D8).
-    #[cfg(all(not(feature = "lease-expiry-close"), not(feature = "session-unicast-accept")))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_15(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: session_fsm_unicast.scxml:255 :: Established :: _transition_4
-                // W3C SCXML 3.13: Transition 3 actions
+    #[cfg(any(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_14(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: session_fsm_unicast.scxml:255 :: Established :: _transition_3
+                // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -1516,7 +1410,7 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_13(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: session_fsm_unicast.scxml:250 :: Established :: _transition_1
+                // SCE-MAP: session_fsm_unicast.scxml:251 :: Established :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1527,17 +1421,20 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
                 }
     }
 
-    // Established, transition 4: its content, a
+    // Established, transition 3: its content, a
     // function of its own (docs/adr/0175, D8).
-    #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_16(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: session_fsm_unicast.scxml:255 :: Established :: _transition_4
-                // W3C SCXML 3.13: Transition 4 actions
+    #[cfg(any(feature = "lease-expiry-close", feature = "session-unicast-accept"))] #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_15(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: session_fsm_unicast.scxml:216 :: Accepting :: _transition_2
+                // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_invalid">
-            self.actions.set_close_reason_invalid();
+            #[cfg(not(feature = "session-unicast-accept"))] self.actions.set_close_reason_invalid();
+
+            // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
+            #[cfg(feature = "session-unicast-accept")] self.actions.set_close_reason_generic();
 
                 }
     }
@@ -1583,6 +1480,81 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_invalid">
             self.actions.set_close_reason_invalid();
+
+                }
+    }
+
+    // Established, transition 0: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg(feature = "session-unicast-accept")] #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_20(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: session_fsm_unicast.scxml:234 :: Established :: _transition_0
+                // W3C SCXML 3.13: Transition 0 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
+            self.actions.set_close_reason_generic();
+
+                }
+    }
+
+    // Established, transition 2: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_22(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: session_fsm_unicast.scxml:255 :: Established :: _transition_3
+                // W3C SCXML 3.13: Transition 2 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="set_close_reason_invalid">
+            self.actions.set_close_reason_invalid();
+
+                }
+    }
+
+    // Established, transition 1: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_21(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: session_fsm_unicast.scxml:251 :: Established :: _transition_1
+                // W3C SCXML 3.13: Transition 1 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="set_close_reason_expired">
+            self.actions.set_close_reason_expired();
+
+                }
+    }
+
+    // Established, transition 3: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_23(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: session_fsm_unicast.scxml:255 :: Established :: _transition_3
+                // W3C SCXML 3.13: Transition 3 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="set_close_reason_invalid">
+            self.actions.set_close_reason_invalid();
+
+                }
+    }
+
+    // GotInitAck, transition 1: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg(feature = "session-unicast-accept")] #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_12(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: session_fsm_unicast.scxml:169 :: GotInitAck :: _transition_1
+                // W3C SCXML 3.13: Transition 1 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
+            self.actions.set_close_reason_generic();
 
                 }
     }
@@ -1932,23 +1904,11 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
         }
     }
 
-    #[cfg(feature = "session-unicast-accept")] fn sce_content_14(&mut self) {
+    #[cfg(any(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] fn sce_content_14(&mut self) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_invalid">
             self.actions.set_close_reason_invalid();
-
-        }
-    }
-
-    #[cfg(any(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] fn sce_content_15(&mut self) {
-        'action_block: {
-
-            // W3C SCXML G.7: <sce:action name="set_close_reason_invalid">
-            #[cfg(not(feature = "session-unicast-accept"))] self.actions.set_close_reason_invalid();
-
-            // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
-            #[cfg(feature = "session-unicast-accept")] self.actions.set_close_reason_generic();
 
         }
     }
@@ -1962,11 +1922,14 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
         }
     }
 
-    #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] fn sce_content_16(&mut self) {
+    #[cfg(any(feature = "lease-expiry-close", feature = "session-unicast-accept"))] fn sce_content_15(&mut self) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_invalid">
-            self.actions.set_close_reason_invalid();
+            #[cfg(not(feature = "session-unicast-accept"))] self.actions.set_close_reason_invalid();
+
+            // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
+            #[cfg(feature = "session-unicast-accept")] self.actions.set_close_reason_generic();
 
         }
     }
@@ -1989,7 +1952,7 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
         }
     }
 
-    #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] fn sce_content_23(&mut self) {
+    #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] fn sce_content_22(&mut self) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_invalid">
@@ -2007,7 +1970,7 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
         }
     }
 
-    #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] fn sce_content_24(&mut self) {
+    #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] fn sce_content_23(&mut self) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_invalid">
@@ -2317,39 +2280,34 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastCompiled<A> {
             },
             SessionFsmUnicastState::Established => match event {
                 SessionFsmUnicastEvent::FramingError => {
-                    #[cfg(not(feature = "lease-expiry-close"))] self.run.observe(SessionFsmUnicastState::Established, 3);
-                    #[cfg(feature = "lease-expiry-close")] self.run.observe(SessionFsmUnicastState::Established, 4);
+                    #[cfg(not(feature = "lease-expiry-close"))] self.run.observe(SessionFsmUnicastState::Established, 2);
+                    #[cfg(feature = "lease-expiry-close")] self.run.observe(SessionFsmUnicastState::Established, 3);
                     #[cfg(not(feature = "session-unicast-accept"))] self.sce_effect_10();
                     #[cfg(feature = "session-unicast-accept")] self.sce_effect_15();
                     return;
                 },
-                SessionFsmUnicastEvent::LeaseExpired => {
-                    #[cfg(not(feature = "lease-expiry-close"))] self.run.observe(SessionFsmUnicastState::Established, 2);
-                    #[cfg(feature = "lease-expiry-close")] self.run.observe(SessionFsmUnicastState::Established, 3);
+                SessionFsmUnicastEvent::LinkFailing => {
+                    self.run.observe(SessionFsmUnicastState::Established, 1);
                     #[cfg(not(feature = "session-unicast-accept"))] self.sce_effect_11();
                     #[cfg(feature = "session-unicast-accept")] self.sce_effect_16();
                     return;
                 },
-                SessionFsmUnicastEvent::LinkFailing => {
-                    self.run.observe(SessionFsmUnicastState::Established, 1);
+                SessionFsmUnicastEvent::LinkLost => {
+                    #[cfg(not(feature = "lease-expiry-close"))] self.run.observe(SessionFsmUnicastState::Established, 5);
+                    #[cfg(feature = "lease-expiry-close")] self.run.observe(SessionFsmUnicastState::Established, 6);
                     #[cfg(all(not(feature = "lease-expiry-close"), not(feature = "session-unicast-accept")))] self.sce_effect_11();
                     #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] self.sce_effect_12();
                     #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] self.sce_effect_16();
                     #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] self.sce_effect_17();
                     return;
                 },
-                SessionFsmUnicastEvent::LinkLost => {
-                    #[cfg(not(feature = "lease-expiry-close"))] self.run.observe(SessionFsmUnicastState::Established, 6);
-                    #[cfg(feature = "lease-expiry-close")] self.run.observe(SessionFsmUnicastState::Established, 7);
-                    #[cfg(not(feature = "session-unicast-accept"))] self.sce_effect_11();
-                    #[cfg(feature = "session-unicast-accept")] self.sce_effect_16();
-                    return;
-                },
                 SessionFsmUnicastEvent::PeerClose => {
-                    #[cfg(not(feature = "lease-expiry-close"))] self.run.observe(SessionFsmUnicastState::Established, 5);
-                    #[cfg(feature = "lease-expiry-close")] self.run.observe(SessionFsmUnicastState::Established, 6);
-                    #[cfg(not(feature = "session-unicast-accept"))] self.sce_effect_11();
-                    #[cfg(feature = "session-unicast-accept")] self.sce_effect_16();
+                    #[cfg(not(feature = "lease-expiry-close"))] self.run.observe(SessionFsmUnicastState::Established, 4);
+                    #[cfg(feature = "lease-expiry-close")] self.run.observe(SessionFsmUnicastState::Established, 5);
+                    #[cfg(all(not(feature = "lease-expiry-close"), not(feature = "session-unicast-accept")))] self.sce_effect_11();
+                    #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] self.sce_effect_12();
+                    #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] self.sce_effect_16();
+                    #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] self.sce_effect_17();
                     return;
                 },
                 SessionFsmUnicastEvent::SessionClose => {
@@ -2361,10 +2319,12 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastCompiled<A> {
                     return;
                 },
                 SessionFsmUnicastEvent::TxCongestionExhaust => {
-                    #[cfg(not(feature = "lease-expiry-close"))] self.run.observe(SessionFsmUnicastState::Established, 4);
-                    #[cfg(feature = "lease-expiry-close")] self.run.observe(SessionFsmUnicastState::Established, 5);
-                    #[cfg(not(feature = "session-unicast-accept"))] self.sce_effect_11();
-                    #[cfg(feature = "session-unicast-accept")] self.sce_effect_16();
+                    #[cfg(not(feature = "lease-expiry-close"))] self.run.observe(SessionFsmUnicastState::Established, 3);
+                    #[cfg(feature = "lease-expiry-close")] self.run.observe(SessionFsmUnicastState::Established, 4);
+                    #[cfg(all(not(feature = "lease-expiry-close"), not(feature = "session-unicast-accept")))] self.sce_effect_11();
+                    #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] self.sce_effect_12();
+                    #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] self.sce_effect_16();
+                    #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] self.sce_effect_17();
                     return;
                 },
                 _ => {},
@@ -2484,8 +2444,8 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastCompiled<A> {
 
     fn sce_effect_10(&mut self) {
         #[cfg(not(feature = "session-unicast-accept"))] self.sce_exits_0();
-        #[cfg(all(not(feature = "lease-expiry-close"), not(feature = "session-unicast-accept")))] self.policy.sce_content_15();
-        #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] self.policy.sce_content_16();
+        #[cfg(all(not(feature = "lease-expiry-close"), not(feature = "session-unicast-accept")))] self.policy.sce_content_14();
+        #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] self.policy.sce_content_15();
         #[cfg(feature = "session-unicast-accept")] self.policy.sce_content_12();
         self.sce_entries_2();
         self.run.enter(SessionFsmUnicastState::Closing);
@@ -2493,22 +2453,26 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastCompiled<A> {
 
     fn sce_effect_11(&mut self) {
         #[cfg(not(feature = "session-unicast-accept"))] self.sce_exits_0();
-        #[cfg(not(feature = "session-unicast-accept"))] self.sce_entries_1();
+        #[cfg(all(not(feature = "lease-expiry-close"), not(feature = "session-unicast-accept")))] self.sce_entries_1();
+        #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] self.policy.sce_content_13();
         #[cfg(feature = "session-unicast-accept")] self.policy.sce_content_15();
-        #[cfg(feature = "session-unicast-accept")] self.sce_entries_2();
-        #[cfg(not(feature = "session-unicast-accept"))] self.run.enter(SessionFsmUnicastState::Closed);
-        #[cfg(feature = "session-unicast-accept")] self.run.enter(SessionFsmUnicastState::Closing);
-        #[cfg(not(feature = "session-unicast-accept"))] self.run.end_in(SessionFsmUnicastState::Closed);
-        #[cfg(not(feature = "session-unicast-accept"))] self.run.exit();
+        #[cfg(any(feature = "lease-expiry-close", feature = "session-unicast-accept"))] self.sce_entries_2();
+        #[cfg(all(not(feature = "lease-expiry-close"), not(feature = "session-unicast-accept")))] self.run.enter(SessionFsmUnicastState::Closed);
+        #[cfg(any(feature = "lease-expiry-close", feature = "session-unicast-accept"))] self.run.enter(SessionFsmUnicastState::Closing);
+        #[cfg(all(not(feature = "lease-expiry-close"), not(feature = "session-unicast-accept")))] self.run.end_in(SessionFsmUnicastState::Closed);
+        #[cfg(all(not(feature = "lease-expiry-close"), not(feature = "session-unicast-accept")))] self.run.exit();
     }
 
     fn sce_effect_12(&mut self) {
         #[cfg(not(feature = "session-unicast-accept"))] self.sce_exits_0();
         #[cfg(all(not(feature = "lease-expiry-close"), not(feature = "session-unicast-accept")))] self.policy.sce_content_12();
-        #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] self.policy.sce_content_13();
         #[cfg(feature = "session-unicast-accept")] self.policy.sce_content_14();
-        self.sce_entries_2();
-        self.run.enter(SessionFsmUnicastState::Closing);
+        #[cfg(any(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] self.sce_entries_2();
+        #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] self.sce_entries_1();
+        #[cfg(any(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] self.run.enter(SessionFsmUnicastState::Closing);
+        #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] self.run.enter(SessionFsmUnicastState::Closed);
+        #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] self.run.end_in(SessionFsmUnicastState::Closed);
+        #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] self.run.exit();
     }
 
     fn sce_effect_13(&mut self) {
@@ -2530,26 +2494,32 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastCompiled<A> {
 
     #[cfg(feature = "session-unicast-accept")] fn sce_effect_15(&mut self) {
         self.sce_exits_0();
-        #[cfg(not(feature = "lease-expiry-close"))] self.policy.sce_content_23();
-        #[cfg(feature = "lease-expiry-close")] self.policy.sce_content_24();
+        #[cfg(not(feature = "lease-expiry-close"))] self.policy.sce_content_22();
+        #[cfg(feature = "lease-expiry-close")] self.policy.sce_content_23();
         self.sce_entries_2();
         self.run.enter(SessionFsmUnicastState::Closing);
     }
 
     #[cfg(feature = "session-unicast-accept")] fn sce_effect_16(&mut self) {
         self.sce_exits_0();
-        self.sce_entries_1();
-        self.run.enter(SessionFsmUnicastState::Closed);
-        self.run.end_in(SessionFsmUnicastState::Closed);
-        self.run.exit();
+        #[cfg(not(feature = "lease-expiry-close"))] self.sce_entries_1();
+        #[cfg(feature = "lease-expiry-close")] self.policy.sce_content_21();
+        #[cfg(feature = "lease-expiry-close")] self.sce_entries_2();
+        #[cfg(not(feature = "lease-expiry-close"))] self.run.enter(SessionFsmUnicastState::Closed);
+        #[cfg(feature = "lease-expiry-close")] self.run.enter(SessionFsmUnicastState::Closing);
+        #[cfg(not(feature = "lease-expiry-close"))] self.run.end_in(SessionFsmUnicastState::Closed);
+        #[cfg(not(feature = "lease-expiry-close"))] self.run.exit();
     }
 
     #[cfg(feature = "session-unicast-accept")] fn sce_effect_17(&mut self) {
         self.sce_exits_0();
         #[cfg(not(feature = "lease-expiry-close"))] self.policy.sce_content_20();
-        #[cfg(feature = "lease-expiry-close")] self.policy.sce_content_21();
-        self.sce_entries_2();
-        self.run.enter(SessionFsmUnicastState::Closing);
+        #[cfg(not(feature = "lease-expiry-close"))] self.sce_entries_2();
+        #[cfg(feature = "lease-expiry-close")] self.sce_entries_1();
+        #[cfg(not(feature = "lease-expiry-close"))] self.run.enter(SessionFsmUnicastState::Closing);
+        #[cfg(feature = "lease-expiry-close")] self.run.enter(SessionFsmUnicastState::Closed);
+        #[cfg(feature = "lease-expiry-close")] self.run.end_in(SessionFsmUnicastState::Closed);
+        #[cfg(feature = "lease-expiry-close")] self.run.exit();
     }
 
     #[cfg(feature = "session-unicast-accept")] fn sce_effect_18(&mut self) {
