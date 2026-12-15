@@ -198,10 +198,16 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
     // Beside a group the open binds nothing else and dials nothing.
     let (listened, dials) = match group {
         Some(_) => (None, None),
-        None => (
-            crate::session::listened_endpoint(listen),
-            Some(crate::session::dialled_endpoints(connect)),
-        ),
+        None => {
+            let listened = crate::session::listened_endpoint(listen);
+            (
+                listened,
+                Some(crate::session::dialled_endpoints(
+                    connect,
+                    listened.is_some(),
+                )),
+            )
+        }
     };
     let dials = dials.into_iter().flatten();
     // Whether the open fails on a dial that reaches nothing, or a listener or a group it cannot

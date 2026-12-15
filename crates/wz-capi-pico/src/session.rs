@@ -2301,11 +2301,19 @@ fn opens(endpoint: &&str) -> bool {
 }
 
 /// The connect locators of `connect` an open dials, in its order: those pico's open opens a link
-/// to ([`opens`]).
+/// to ([`opens`]), and beside a listener it opens (`listening`) those its socket path adds as
+/// peers of the listener's transport (`crate::endpoint::checked_peer_endpoint`).
 pub(crate) fn dialled_endpoints<'a>(
     connect: crate::config::KeyValues<'a>,
+    listening: bool,
 ) -> impl Iterator<Item = &'a str> + Clone + 'a {
-    connect.iter().filter(opens)
+    connect.iter().filter(move |endpoint| {
+        if listening {
+            crate::endpoint::checked_peer_endpoint(endpoint).is_ok()
+        } else {
+            opens(endpoint)
+        }
+    })
 }
 
 /// The locator an open listens on of `listen`: a group it joins, and a unicast locator unless
@@ -2355,8 +2363,15 @@ fn judged_endpoints(
         return Ok(());
     }
     let (mut first, mut last, mut dials) = (None, None, false);
+    // Beside a listener a connect locator is a peer pico's socket path adds, which judges it
+    // apart from its open's link path (`crate::endpoint::checked_peer_endpoint`).
     for endpoint in open.connect.iter() {
-        match crate::endpoint::checked_endpoint(endpoint) {
+        let checked = if listening {
+            crate::endpoint::checked_peer_endpoint(endpoint)
+        } else {
+            crate::endpoint::checked_endpoint(endpoint)
+        };
+        match checked {
             Ok(()) => dials = true,
             Err(code) => {
                 if first.is_none() {
@@ -2690,9 +2705,36 @@ mod open_persistence_tests {
             (Z_CONFIG_CONNECT_KEY, UNREAD),
         ]);
         assert_eq!(
-            dialled_endpoints(cfg.values(Z_CONFIG_CONNECT_KEY)).collect::<Vec<_>>(),
+            dialled_endpoints(cfg.values(Z_CONFIG_CONNECT_KEY), false).collect::<Vec<_>>(),
             [ALSO_GOOD, GOOD]
         );
+    }
+
+    /// Beside a listener a connect locator is dialled only where pico's socket path takes it, a
+    /// `tcp/` or a `tls/` one, and a peer told to fail on one fails on the other schemes with the
+    /// code of one it has no link for; with no listener the open's link path dials a `udp/` one.
+    /// Turned red by a peer beside a listener dialling a link pico's socket path has no arm for.
+    #[test]
+    #[cfg(all(feature = "link-tcp", feature = "link-udp", feature = "peer"))]
+    fn a_connect_locator_beside_a_listener_is_dialled_by_picos_socket_path() {
+        const UDP: &str = "udp/127.0.0.1:7449";
+        let cfg = config(&[(Z_CONFIG_CONNECT_KEY, GOOD), (Z_CONFIG_CONNECT_KEY, UDP)]);
+        let connect = cfg.values(Z_CONFIG_CONNECT_KEY);
+        assert_eq!(dialled_endpoints(connect, true).collect::<Vec<_>>(), [GOOD]);
+        assert_eq!(
+            dialled_endpoints(connect, false).count(),
+            2,
+            "CONTROL: the link path dials both"
+        );
+        let beside = [
+            (Z_CONFIG_LISTEN_KEY, ALSO_GOOD),
+            (Z_CONFIG_CONNECT_KEY, UDP),
+        ];
+        assert_eq!(
+            judged(&beside, EXITING),
+            Err(crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)
+        );
+        assert_eq!(judged(&beside, PASSING), Ok(()));
     }
 
     /// A connect locator the reading refuses is passed over while another is left to dial, by a
@@ -5463,7 +5505,8 @@ unsafe fn place_session(
     // The endpoints the config states to dial, read once: the views the engine writes into its
     // rows, as many as the region holds, and the count of every one.
     let mut dial_views: DialViews<'_> = DialViews::new_static();
-    let (stated_views, stated_count) = stated_dials(dialled_endpoints(stated), &mut dial_views);
+    let (stated_views, stated_count) =
+        stated_dials(dialled_endpoints(stated, listen.is_some()), &mut dial_views);
     let dials_stated = stated_count.count != 0;
     #[cfg(feature = "admin-space")]
     let transport_endpoint = group

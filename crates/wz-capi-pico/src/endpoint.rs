@@ -79,6 +79,26 @@ pub(crate) fn checked_endpoint(endpoint: &str) -> Result<(), crate::result::ZRes
     .map(|_| ())
 }
 
+/// Whether a connect locator of a peer that listens can be added as a peer of the listen's
+/// transport, as zenoh-pico adds it by its socket path, which reads the endpoint and takes a
+/// `tcp/` or a `tls/` one alone (`vendor/zenoh-pico/src/link/link.c` @
+/// `z_result_t _z_open_socket(`): every other scheme is
+/// `_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN`, and a refusal of its reading is answered with the
+/// reading's own code, `_Z_ERR_CONFIG_INVALID_VALUE` for the config
+/// (`vendor/zenoh-pico/src/protocol/config.c` @ `_Z_ERROR_LOG(_Z_ERR_CONFIG_INVALID_VALUE);`), where
+/// the link path answers `_Z_ERR_CONFIG_LOCATOR_INVALID` ([`checked_endpoint`]).
+pub(crate) fn checked_peer_endpoint(endpoint: &str) -> Result<(), crate::result::ZResult> {
+    let view = read_endpoint(endpoint);
+    match checked_endpoint(endpoint) {
+        Err(crate::result::Z_ERR_CONFIG_LOCATOR_INVALID) if !view.metadata_unread() => {
+            Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE)
+        }
+        Err(code) => Err(code),
+        Ok(()) if matches!(view.scheme, Scheme::Tcp | Scheme::Tls) => Ok(()),
+        Ok(()) => Err(crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+    }
+}
+
 /// Whether this build has a link for `scheme`, as zenoh-pico's build has one for each link its
 /// switches compile in and answers any other scheme `_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN` before
 /// it opens anything (`vendor/zenoh-pico/src/link/link.c` @ `z_result_t _z_open_link(`, whose
@@ -836,6 +856,41 @@ mod tests {
                 Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)
             };
             assert_eq!(checked_endpoint(endpoint), expected, "{endpoint}");
+        }
+    }
+
+    /// A connect locator beside a listener is one pico's socket path takes: a `tcp/` or a `tls/`
+    /// one its build has a link for, every other scheme refused as one it has no link for, and a
+    /// config its reading refuses answered with the reading's code, the metadata's with the
+    /// locator's. Turned red by a peer dialled over a link pico's socket path has no arm for, or a
+    /// config refused with the link path's code.
+    #[test]
+    fn a_connect_locator_beside_a_listener_is_one_picos_socket_path_takes() {
+        assert_eq!(
+            checked_peer_endpoint("tcp/127.0.0.1:7447"),
+            if cfg!(feature = "link-tcp") {
+                Ok(())
+            } else {
+                Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)
+            }
+        );
+        for other in ["udp/127.0.0.1:7447", "ws/127.0.0.1:7447", "vsock/2:7447"] {
+            assert_eq!(
+                checked_peer_endpoint(other),
+                Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+                "{other}"
+            );
+        }
+        #[cfg(feature = "link-tcp")]
+        {
+            assert_eq!(
+                checked_peer_endpoint("tcp/127.0.0.1:7447#tout"),
+                Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE)
+            );
+            assert_eq!(
+                checked_peer_endpoint("tcp/127.0.0.1:7447?rel#tout=5"),
+                Err(Z_ERR_CONFIG_LOCATOR_INVALID)
+            );
         }
     }
 
