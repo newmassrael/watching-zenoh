@@ -58,6 +58,39 @@ and `crates/wz-capi-pico/src/config_limits.rs`, and on the wire
 `crates/wz-capi-pico/tests/it/files/advertised_pico_numbers.rs` and
 `crates/wz-capi-pico/tests/it/files/batch_size_per_session.rs`.
 
+## Comparison profiles
+
+A build's comparison with zenoh-pico and the session values a comparison target uses are kept
+apart (owner's delegated rulings of 2026-12-15):
+
+- **The like-for-like image is built at the numbers zenoh-pico is built at.** `host-peer-admin` and
+  `host-peer-admin-st`, the twins the release library's size is held to zenoh-pico by
+  (`pico_windows_package.py` `LIKE_PROFILE`), state no batch past zenoh-pico's CMake default, which
+  is the number their sessions open at and the number the zenoh-pico they are compared with is
+  built at (`wz_config.pico_reference_values`). The two sides hold the same memory for the same
+  work. The selftest of `pico_windows_package.py` refuses a twin whose batch bound is past its
+  opening, and a release and twin that would ask zenoh-pico for different numbers. The performance
+  and memory matrix already measures the zenoh-pico preset's package, whose bounds are the defaults.
+- **The release's larger bounds are a capacity it declares.** `host-peer-ext-admin` and its
+  single-threaded arm hold 65535 and 8192, the numbers zenoh-pico's `make` gives a host program.
+  That is reported as the library's declared capacity, and it is not a figure of any like-for-like
+  cell.
+- **The session values a comparison target uses are a named profile.** The release names
+  `configs/session-profiles/zenoh-pico-make.toml` through `CONFIG_WZ_SESSION_PROFILES_FILE`. Its row
+  `zenoh-pico-make` states `PICO_UNICAST_BATCH_BYTES = 65535` and
+  `PICO_MULTICAST_BATCH_BYTES = 8192`. A session opened under that name
+  (`zext_config_set_profile`, a document's `zext/profile`) advertises 65535 and states 8192 in a
+  Join. A session that names no profile opens at 2048. A build whose bound is less refuses the row
+  by name when it is built.
+
+`CONFIG_WZ_SESSION_PROFILES_FILE` is a Kconfig string, a path from the repository's root or an
+absolute one. `wz_config.resolved_build`, the one place a configuration becomes a build, hands it to
+the session core's build as `WZ_SESSION_PROFILES_FILE`, a path from the crate's directory. A
+profile kept outside this tree names its own file the same way. The file states no limit or policy
+of the build itself, so the build's conformance statement does not carry it. Two builds that
+differ only by the profiles they declare state one statement; recording the declared profiles in
+the statement is the residue of this change.
+
 ## The census (2026-12-15, 151 limits)
 
 | Layering | Count | What it means |

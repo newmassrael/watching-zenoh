@@ -46,7 +46,7 @@ use super::super::{blocking_wait_us, sleep_us, LinkSessionOf, SinkOf, Timing};
 use super::super::{link_sets, tables, CoopLinks, CoopTables, EngineState};
 #[cfg(not(wz_in_place))]
 use super::SendTo;
-use super::{Delta, Legs, OwedSend, TurnEnd};
+use super::{Delta, Legs, OwedSend, PushId, TurnEnd};
 
 /// What the link made of a change.
 enum Sent {
@@ -123,7 +123,7 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
     at: usize,
     legs: &Legs<'_, C, L, Abi>,
     change: &Delta<'_>,
-    push_id: Option<u64>,
+    push_id: PushId,
 ) -> Sent {
     let Some(wire) = core
         .faces
@@ -168,7 +168,7 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
     at: usize,
     legs: &Legs<'_, C, L, Abi>,
     change: &Delta<'_>,
-    push_id: Option<u64>,
+    push_id: PushId,
 ) -> Sent {
     let Some(wire) = legs.tx.alone_wire() else {
         return Sent::Took;
@@ -228,7 +228,7 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
 #[derive(Clone, Copy)]
 enum Walk {
     AsMade,
-    Replay(Option<u64>),
+    Replay(PushId),
 }
 
 impl Walk {
@@ -239,9 +239,9 @@ impl Walk {
         }
     }
 
-    fn push_id(self) -> Option<u64> {
+    fn push_id(self) -> PushId {
         match self {
-            Self::AsMade => None,
+            Self::AsMade => PushId::NONE,
             Self::Replay(push_id) => push_id,
         }
     }
@@ -418,7 +418,7 @@ pub(super) fn retracted<
         });
         if told {
             // The row went: a retraction the link refuses is told by none.
-            let _sent = send(core, at, legs, gone, None);
+            let _sent = send(core, at, legs, gone, PushId::NONE);
             #[cfg(feature = "declaration-refusal-excludes")]
             if matches!(_sent, Sent::Refused) {
                 excluded(core, at);

@@ -1,0 +1,23 @@
+# The session profiles a host build of the pico C ABI declares (WZ_SESSION_PROFILES_FILE, named by
+# configs/profiles/host-peer-ext-admin.conf and its single-threaded arm): what a session opened
+# under one of their names takes over the build's defaults, which are zenoh-pico's CMake build's.
+# crates/wz-session-core/src/profile_table.rs reads the rows; docs/design/limit-layers.md gives the
+# two layers a limit a peer sees is held in.
+
+# zenoh-pico's `make`, which builds its host programs and the programs of every test script its CI
+# runs, sets the two batches past its CMake defaults
+# (`vendor/zenoh-pico/GNUmakefile` @ `BATCH_UNICAST_SIZE?=65535`,
+# `vendor/zenoh-pico/GNUmakefile` @ `BATCH_MULTICAST_SIZE?=8192`). A session of a build whose bound
+# holds them opens at them under this profile: its InitSyn advertises 65,535 and its Join states
+# 8,192, so it joins the groups of programs built by `make` and of a zenohd. A build whose bound
+# is less refuses the row by name when it is built.
+[[profile]]
+id = "zenoh-pico-make"
+help = '''
+Opens a session at the batches zenoh-pico's make build gives a host program: a unicast batch of
+65535 bytes and a group batch of 8192 bytes. Every policy is at the build's default.
+'''
+
+[profile.limits]
+PICO_UNICAST_BATCH_BYTES = 65535
+PICO_MULTICAST_BATCH_BYTES = 8192

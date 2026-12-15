@@ -12,6 +12,7 @@ declarations in short bursts.
 [profile.policies]
 tx-expiry-keeps-session = "on"
 lookup-after-loss = "on"
+declaration-sync-pacing = "on"
 
 [profile.limits]
 DECLARATION_SYNC_BURST_MESSAGES = 3
@@ -23,3 +24,8 @@ help = "Answers an error to a query with an empty key."
 
 [profile.policies]
 reply-err-key = "empty" # the one policy it changes
+
+# Applied by a build that reads its links on threads of their own, and recorded as not applied by
+# one that does not.
+[profile.when-built]
+concurrent-reads = "off"

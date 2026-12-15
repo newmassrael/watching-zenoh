@@ -310,6 +310,13 @@ KCONFIG_AXES = ROOT / "deploy" / "Kconfig.axes"
 KCONFIG_CAPS = ROOT / "deploy" / "Kconfig.capabilities"
 CONFIGS = ROOT / "configs"
 PROFILES = CONFIGS / "profiles"
+# The Kconfig string by which a configuration names the file of the session profiles its build
+# declares (`[[profile]]` rows, crates/wz-session-core/src/profile_table.rs): a path from the
+# repository's root, or an absolute one, and empty where the build declares none. `resolved_build`
+# hands it to the session core's build as the variable of the same name, which reads a relative
+# path from the crate's own directory (`SESSION_PROFILES_CRATE`).
+SESSION_PROFILES_SYMBOL = "WZ_SESSION_PROFILES_FILE"
+SESSION_PROFILES_CRATE = pathlib.PurePosixPath("crates", "wz-session-core")
 # The build fleet's declaration of the tools a machine holds, and the entry of the pinned
 # kconfiglib there (`kconfig_tool_prefix`).
 BX_TOML = ROOT / "bx.toml"
@@ -7408,7 +7415,7 @@ def emit_rust_policies(decl: dict) -> str:
             "        Self::from_build()", "    }", "}"]
     for pol in pols:
         out += [""] + policy_value_rust(pol)
-    out += [""] + policy_table_rust(pols) + profiles_rust(pols, profiles)
+    out += [""] + policy_table_rust(pols) + statable_names_rust(pols) + profiles_rust(pols, profiles)
     return "\n".join(out) + "\n"
 
 
@@ -7790,6 +7797,23 @@ def policy_table_rust(pols: list[dict]) -> list[str]:
         out += [f"    {line}" for line in carried_cfg(pol)]
         out.append(f"    PolicyEntry::of::<{camel(pol['id'])}>(),")
     return out + ["];"]
+
+
+def statable_names_rust(pols: list[dict]) -> list[str]:
+    """`STATABLE_POLICY_NAMES`, preceded by a blank line: the names of every policy a profile or a
+    document may state (all but those only the build decides), whether the build carries its
+    capability or not, as its value type keeps them. A profile the build declares states a policy
+    of another build against it (`[profile.when-built]`, `profile_table::check_when_built`): the
+    value type is declared in every build, so a name it holds is one some build has. A constant
+    the build reads as it compiles, so no image holds it."""
+    statable = [pol for pol in pols if pol["binding"] != BUILD_BINDING]
+    return ["",
+            "/// The names of every policy a profile or a document may state, whether or not the build",
+            "/// carries its capability: its id, then each of its values after a NUL, as its value type",
+            "/// keeps them (`NAMES`). What a profile the build declares may state for a build that has the",
+            "/// policy (`crate::profile_table::check_when_built`); read as the build compiles."
+            ] + rust_static_array(f"pub const STATABLE_POLICY_NAMES: [&str; {len(statable)}] =",
+                                  [f"{camel(pol['id'])}::NAMES" for pol in statable])
 
 
 def rust_statement(pid: str, value: str) -> list[str]:
@@ -8238,6 +8262,17 @@ def emit_kconfig_root(decl: dict) -> str:
     ]
     if decl["policies"]:
         out.append('rsource "Kconfig.policies"')
+    out += [
+        "",
+        f"config {SESSION_PROFILES_SYMBOL}",
+        '\tstring "The file of the session profiles the build declares"',
+        '\tdefault ""',
+        "\thelp",
+        "\t  The [[profile]] rows a session opened under one of their names takes its policies and",
+        "\t  limits from (zext_config_set_profile, a document's zext/profile): a path from the",
+        "\t  repository's root, or an absolute one. Empty, the build declares none. A row that states",
+        "\t  a value the build's domain leaves out fails the build by name.",
+    ]
     return "\n".join(out) + "\n"
 
 
@@ -9696,15 +9731,47 @@ def comparison_profile_findings(decl: dict, profile: pathlib.Path | None = None)
             + [f"{name}: builds no `{feat}`, which the build it measures has" for feat in want if feat not in have])
 
 
+def session_profiles_env(value: str) -> list[str]:
+    """The environment that hands the session core's build the file of session profiles a
+    configuration names (`SESSION_PROFILES_SYMBOL`, `value`): none where it names none, an absolute
+    path as it is, and a path from the repository's root as one from the crate's own directory,
+    which is how its build script reads it, on whichever machine the tree is built. A relative path
+    that leaves the repository, or one that is no file, is refused, so a build never declares
+    profiles from a file other than the one its configuration names."""
+    if not value:
+        return []
+    if pathlib.PurePosixPath(value).is_absolute() or pathlib.PureWindowsPath(value).is_absolute():
+        named, found = value, pathlib.Path(value)
+    else:
+        relative = pathlib.PurePosixPath(value)
+        if ".." in relative.parts:
+            raise PresetError(f"{SESSION_PROFILES_SYMBOL} names `{value}`, which leaves the repository")
+        named = str(pathlib.PurePosixPath(*[".."] * len(SESSION_PROFILES_CRATE.parts), relative))
+        found = ROOT / relative
+    if not found.is_file():
+        raise PresetError(f"{SESSION_PROFILES_SYMBOL} names `{value}`, which is no file")
+    return [f"{SESSION_PROFILES_SYMBOL}={named}"]
+
+
+def resolved_session_profiles(kconf) -> str:
+    """The file of session profiles a resolved configuration names: empty where it names none, or
+    where its tree has no such symbol (an image's own Kconfig)."""
+    sym = kconf.syms.get(SESSION_PROFILES_SYMBOL)
+    return sym.str_value if sym is not None else ""
+
+
 def resolved_build(decl: dict, abi: str, kconf) -> tuple[list[str], list[str]]:
     """The whole build a resolved configuration names for `abi`: the cargo arguments of its
     capabilities on the engine it chose, and the `WZ_LIMIT_` and `WZ_POLICY_` environment cargo
-    runs under. The one place a configuration becomes a build: the limits and policies reach the
-    code only through the environment (`option_env!`), so a path that took the arguments alone
-    would build the configuration's capabilities at the host defaults of every build constant."""
+    runs under, with the file of the session profiles it declares (`session_profiles_env`). The
+    one place a configuration becomes a build: the limits, the policies and the profiles reach the
+    code only through the environment (`option_env!`, the session core's build script), so a path
+    that took the arguments alone would build the configuration's capabilities at the host defaults
+    of every build constant."""
     features = resolved_features(decl, abi, kconf)
     return (cargo_args_of(features).split(),
-            resolved_limit_env(decl, kconf) + resolved_policy_env(decl, kconf, abi, features))
+            resolved_limit_env(decl, kconf) + resolved_policy_env(decl, kconf, abi, features)
+            + session_profiles_env(resolved_session_profiles(kconf)))
 
 
 def configuration_of(abi: str, presets: list[pathlib.Path]):
@@ -9882,7 +9949,11 @@ def env_statement(decl: dict, abi: str, features: list[str], env: dict[str, str]
     policies = {pol["kconfig"]: pol for pol in decl["policies"]}
     allowances = {policy_allows_symbol(pol, value) for pol in decl["policies"] for value in policy_values(pol)}
     core = {ZENOH_LIMITS_STATED_BY: "0", PICO_LIMITS_STATED_BY: "1" if abi == "pico" else "0"}
-    unknown = sorted(set(env) - limits.keys() - policies.keys() - allowances - core.keys())
+    # The file of the session profiles the build declares is read by the session core's build and
+    # states no limit or policy of the build itself: a session takes a profile's values only when it
+    # names the profile at its open.
+    unknown = sorted(set(env) - limits.keys() - policies.keys() - allowances - core.keys()
+                     - {SESSION_PROFILES_SYMBOL})
     if unknown:
         raise ValueError(f"{', '.join(unknown)}: not a limit or policy the declaration reads")
     for name, text in env.items():
@@ -12439,6 +12510,13 @@ Close early.
            and _profile_counts({"x": "on", "z": "off"}) == (
                "1 + count_set(&PROFILE_P_CARRIED)", 1,
                'const PROFILE_P_CARRIED: [bool; 1] = [cfg!(feature = "carries-a")];'))
+    expect("every policy a profile may state is named whether or not the build carries it, and "
+           "none only the build decides",
+           "pub const STATABLE_POLICY_NAMES: [&str; 2] = [WireMode::NAMES, EagerFlush::NAMES];\n"
+           in crust
+           and statable_names_rust([{"id": "wire-mode", "binding": BUILD_BINDING},
+                                    {"id": "eager-flush", "binding": "open"}])[-1]
+           == "pub const STATABLE_POLICY_NAMES: [&str; 1] = [EagerFlush::NAMES];")
     expect("a statement of a build without a policy's capability refuses its other value",
            _refuses_env_of(cpdecl, [], {"WZ_POLICY_EAGER_FLUSH": "on"})
            and not _refuses_env_of(cpdecl, [], {"WZ_POLICY_EAGER_FLUSH": "off"})
@@ -12959,6 +13037,7 @@ Close early.
            and "pub const POLICY_COUNT: usize = 0;\n" in nothing
            and "pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [];\n" in nothing
            and "pub const DECLARED_PROFILES: [Profile; 0] = [];\n" in nothing
+           and "pub const STATABLE_POLICY_NAMES: [&str; 0] = [];\n" in nothing
            and "const OWN_ZENOH_C: [OwnValue; 0] = [];\n" in nothing
            and '    id: "zenoh-c",\n    statements: PolicySet::new(),\n};\n' in nothing)
     expect("each policy is reached by its id through its field and has a row of the table",
@@ -15295,6 +15374,43 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                 break
             expect("a policy a preset turns on reaches the build's environment with its limits",
                    carried is True)
+            # The file of the session profiles a configuration names reaches the session core's
+            # build as a path from the crate's directory, beside the limits and policies.
+            profiles_rel = "configs/session-profiles/zenoh-pico-make.toml"
+            profiled = preset(d, "profiled.conf", f'CONFIG_{SESSION_PROFILES_SYMBOL}="{profiles_rel}"\n',
+                              f"# wz-preset: 1\n# catalog: {decl['catalog_version']}\n# base: zenoh-pico\n")
+            _, profiled_env = build_of(decl, "pico", [profiled])
+            expect("a configuration that names a file of session profiles hands the session core's "
+                   "build its path from the crate's directory, and one that names none hands nothing",
+                   f"{SESSION_PROFILES_SYMBOL}=../../{profiles_rel}" in profiled_env
+                   and not any(line.startswith(f"{SESSION_PROFILES_SYMBOL}=") for line in shipped_env))
+            profiled_features = resolved_features(decl, "pico", resolve([profiled]))
+            expect("the file of session profiles states nothing of the build's own statement",
+                   env_statement(decl, "pico", profiled_features, env_of_lines(profiled_env), {})
+                   == env_statement(decl, "pico", profiled_features,
+                                    env_of_lines([line for line in profiled_env
+                                                  if not line.startswith(SESSION_PROFILES_SYMBOL)]), {}))
+            expect("an absolute file of session profiles is handed to the build as it is",
+                   session_profiles_env(str(ROOT / profiles_rel))
+                   == [f"{SESSION_PROFILES_SYMBOL}={ROOT / profiles_rel}"])
+
+            def profiles_refused(value: str) -> bool:
+                try:
+                    session_profiles_env(value)
+                except PresetError as exc:
+                    return value in str(exc)
+                return False
+
+            expect("a file of session profiles that is not there, or that leaves the repository, is "
+                   "refused by name",
+                   profiles_refused("configs/session-profiles/no-such.toml")
+                   and profiles_refused("../session-profiles.toml"))
+            expect("the release library names the session profiles of zenoh-pico's make build, and "
+                   "its like-for-like twin, built at the numbers its sessions open at, names none",
+                   resolved_session_profiles(resolve([PROFILES / "host-peer-ext-admin.conf"])) == profiles_rel
+                   and resolved_session_profiles(resolve([PROFILES / "host-peer-ext-admin-st.conf"]))
+                   == profiles_rel
+                   and resolved_session_profiles(resolve([PROFILES / "host-peer-admin.conf"])) == "")
             resolved_doc = resolved_statement(decl, "c", resolve([first]),
                                               {"kind": "presets", "inputs": ["first.conf"]})
             expect("a preset's statement states the value its preset gives and the features "

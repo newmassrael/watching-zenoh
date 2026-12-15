@@ -8,7 +8,9 @@ Windows size rows, made on a Windows machine bx places the run on (bx.toml
 `[commands.pico-size-windows]`, `[commands.pico-size-windows-st]` and
 `[commands.pico-size-features-windows]` for the sizes), the split form's package built and tested there
 (`[commands.pico-split-windows]`), the release package built twice there and the two compared
-(`[commands.pico-dll-repro-windows]`), and the release library fuzzed there (`[commands.pico-fuzz-windows]`).
+(`[commands.pico-dll-repro-windows]`), the release library fuzzed there (`[commands.pico-fuzz-windows]`), and
+the pico ABI performance matrix of one width measured there (`[commands.pico-perf-windows-x64]`,
+`[commands.pico-perf-windows-x86]`).
 
     pico_upstream_windows_run.py --run OUT [--built DIR]
     pico_upstream_windows_run.py --build-into OUT
@@ -18,6 +20,7 @@ Windows size rows, made on a Windows machine bx places the run on (bx.toml
     pico_upstream_windows_run.py --run-split OUT
     pico_upstream_windows_run.py --run-repro OUT
     pico_upstream_windows_run.py --run-fuzz OUT
+    pico_upstream_windows_run.py --run-perf OUT --width x64|x86
     pico_upstream_windows_run.py --selftest
 
 `--run` makes in OUT what the Platform workflow's `package-windows` and `pico-upstream-windows` jobs
@@ -101,6 +104,19 @@ an empty directory of the run, removed when it ends; the record, the log and wha
 `OUT/report`. It ends 0 only when the library was built, the control that shows its sanitizer sees a fault in
 a DLL's global held, and the fuzzer ran with no finding.
 
+`--run-perf` is the pico ABI performance matrix of the width `--width` names (docs/pico-perf-matrix.md
+section 6) as a measured lane, on a measurement machine alone (`only_on = ["measure"]`): the package of
+zenoh-pico's preset and the same build with `udp-listen` (`pico_windows_package.py --build OUT --preset
+zenoh-pico [--with udp-listen]`), the plan of the run made from the two where they were built (`perf_matrix.py
+windows-plan`), the pinning of the two sides the runner reads off the idle cores (`perf_matrix.ps1 -Mode
+idle-cpus`), the runner's build and run of the matrix (`-Mode all -Sequential`, arm P zenoh-pico from an archive
+of the pinned tree, so the checkout is not written), and the gate over its result (`perf_matrix.py --gate
+--measured-lane`), whose status is the run's. The run directory (`OUT/work/runs`) comes back, which
+`scripts/lib/perf_landings.py` reads for the board of the width. The width is the command's, since a board is
+read of one width: a `WZ_PICO_ARCH` that names the other is refused, and so are programs and a profile file,
+which a run of the matrix takes none of. Arm X is not run on Windows (the runner records why), so the run judges
+W over P alone.
+
 The router is the stock Windows release of zenoh at the version `scripts/build-zenohd.sh` pins, which
 bx installs as `[platform.windows.tools.zenohd]` (`ZENOHD_PLACE`, held to that table by the
 selftest). The hosted job builds the same release from its source with `cargo install`; a build
@@ -159,6 +175,15 @@ FUZZ_PROFILE, FUZZ_SECONDS = "WZ_FUZZ_PROFILE", "WZ_FUZZ_SECONDS"
 #: The profile kept outside this tree a run that builds the release package builds it of, in place of
 #: `PROFILE`: the place `profile_input.py --carry` printed, whose file bx sends as the input `profile-file`.
 PROFILE_FILE = "WZ_PICO_PROFILE_FILE"
+#: The builds a run of the performance matrix measures as arm W: zenoh-pico's own default build in wz, and the same
+#: build with the udp/ listener its udp cells run on, which the preset has not (docs/pico-perf-matrix.md section 1).
+PERF_PRESET = ("--preset", "zenoh-pico")
+PERF_UDP = (*PERF_PRESET, "--with", "udp-listen")
+PERF_MATRIX = ROOT / "scripts" / "host-bench" / "perf_matrix.py"
+PERF_RUNNER = ROOT / "scripts" / "host-bench" / "windows" / "perf_matrix.ps1"
+PERF_PROBE = ROOT / "scripts" / "host-bench" / "perf_probe.c"
+#: The last line `perf_matrix.ps1 -Mode idle-cpus` prints: the CPUs of the two sides it chose.
+IDLE_CPUS_RE = re.compile(r"^-ClientCpus (\S+) -ServerCpus (\S+)\s*$", re.MULTILINE)
 ZENOHD_VERSION_RE = re.compile(r'^ZENOHD_VERSION="\$\{ZENOHD_VERSION:-([0-9]+\.[0-9]+\.[0-9]+)\}"', re.MULTILINE)
 
 
@@ -582,6 +607,85 @@ def run_fuzz(out: pathlib.Path) -> int:
         return call(fuzz_command(python, profile, seconds, report, corpus), env)
 
 
+def perf_width(env: dict, width: str) -> str:
+    """The width a run of the matrix measures: the one its command names, which the caller's `WZ_PICO_ARCH` may
+    repeat and may not contradict, since a board reads the runs of one width."""
+    said = env.get("WZ_PICO_ARCH", "")
+    if said and said != width:
+        raise Refusal(f"WZ_PICO_ARCH is '{said}' and the command measures {width}: a run of the matrix is of the "
+                      "width its command names")
+    return width
+
+
+def powershell(script: pathlib.Path, *words: object) -> list:
+    return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, *words]
+
+
+def idle_cpus(said: str) -> tuple[str, str]:
+    """The CPUs of the client side and of the server side `perf_matrix.ps1 -Mode idle-cpus` printed in `said`."""
+    found = IDLE_CPUS_RE.findall(said)
+    if len(found) != 1:
+        raise Refusal(f"the runner printed {len(found)} pinnings of the two sides, and a run is pinned by one")
+    return found[0]
+
+
+def pico_archive(out: pathlib.Path) -> pathlib.Path:
+    """The pinned zenoh-pico as one directory in a zip under `out`, which the runner unpacks afresh: pico's
+    configure writes into its source tree, and the checkout's is left as it was sent."""
+    return pathlib.Path(shutil.make_archive(str(out / "zenoh-pico"), "zip", ROOT / "vendor", "zenoh-pico"))
+
+
+def perf_steps(python: pathlib.Path, package: pathlib.Path, udp: pathlib.Path, pico: pathlib.Path,
+               work: pathlib.Path, cpus: tuple[str, str]) -> list[list]:
+    """The commands of a run of the matrix over the packages `package` and `udp`, each needed by the next: the
+    plan, the runner's build and run of it as a measured lane in `work`, on the sides `cpus` names."""
+    plan = work / "plan.json"
+    return [[python, PERF_MATRIX, "windows-plan", package, udp, plan],
+            powershell(PERF_RUNNER, "-Mode", "all", "-Plan", plan, "-PicoSource", pico, "-Package", package,
+                       "-UdpPackage", udp, "-Probe", PERF_PROBE, "-Work", work, "-ClientCpus", cpus[0],
+                       "-ServerCpus", cpus[1], "-Sequential")]
+
+
+def perf_result(work: pathlib.Path) -> pathlib.Path:
+    """The result of the one run the runner left under `work`, which was emptied before it."""
+    found = sorted((work / "runs").glob("windows-*/perf.json"))
+    if len(found) != 1:
+        raise Refusal(f"the runner left {len(found)} results under {work / 'runs'}, and a run leaves one")
+    return found[0]
+
+
+def gate_command(python: pathlib.Path, result: pathlib.Path) -> list:
+    return [python, PERF_MATRIX, "--gate", result, "--measured-lane", "--without-external"]
+
+
+def run_perf(out: pathlib.Path, width: str) -> int:
+    """`--run-perf`: the gate's status over the run of the matrix, or a refusal before it."""
+    arch = perf_width(os.environ, width)
+    no_profile_file(os.environ, "--run-perf")
+    if os.environ.get("WZ_PICO_PROGRAMS"):
+        raise Refusal("WZ_PICO_PROGRAMS names programs, and a run of the matrix runs its own probe")
+    if sys.platform != "win32":
+        raise Refusal("the run builds Windows packages and measures their DLLs: a Windows host makes it")
+    report, work = emptied(out / "report"), emptied(out / "work")
+    python, env = build_environment(out, sizes=True)
+    report_into(report, env)
+    package = built_package(python, env, out / "package", PERF_PRESET, arch)
+    udp = built_package(python, env, out / "package-udp", PERF_UDP, arch)
+    pico = pico_archive(out)
+    asked = powershell(PERF_RUNNER, "-Mode", "idle-cpus")
+    print(f"  pico-upstream-windows: {shlex.join(map(str, asked))}", flush=True)
+    said = subprocess.run([str(a) for a in asked], cwd=ROOT, env=env, stdout=subprocess.PIPE, text=True,
+                          encoding="utf-8", errors="replace")
+    print(said.stdout, end="", flush=True)
+    if said.returncode != 0:
+        raise Refusal("the runner found no two sides of idle cores (above)")
+    for argv in perf_steps(python, package, udp, pico, work, idle_cpus(said.stdout)):
+        if call(argv, env) != 0:
+            raise Refusal(f"{'the plan' if argv[0] == python else 'the runner'} failed (above), and nothing was "
+                          "measured")
+    return call(gate_command(python, perf_result(work)), env)
+
+
 def bx_tool_table(text: str, name: str) -> dict[str, str]:
     """The one-line string keys of bx.toml's `[platform.windows.tools.<name>]`, basic or literal."""
     lines = text.splitlines()
@@ -984,6 +1088,96 @@ def selftest() -> int:
            set(building) == {"pico-upstream-windows", "pico-upstream-windows-programs", "pico-split-windows"}
            and all(command.get("untracked_inputs") == f'["{profile_input.CARRIED_INPUT}"]'
                    for command in building.values()), {n: c.get("untracked_inputs") for n, c in building.items()})
+    # The matrix of one width, as a board reads it.
+    expect("a run of the matrix is of the width its command names, which the caller may repeat",
+           perf_width({}, "x86") == "x86" and perf_width({"WZ_PICO_ARCH": "x86"}, "x86") == "x86"
+           and perf_width({"WZ_PICO_ARCH": ""}, "x64") == "x64")
+    try:
+        perf_width({"WZ_PICO_ARCH": "x64"}, "x86")
+        expect("a caller's width that is not the command's is refused", False)
+    except Refusal as err:
+        expect("a caller's width that is not the command's is refused", "WZ_PICO_ARCH" in str(err), err)
+    expect("the two sides are pinned by the line the runner ends its reading of the idle cores with",
+           idle_cpus("  cpu0   core 0   busy   0.1%\n-ClientCpus 2,3 -ServerCpus 4,5\r\n") == ("2,3", "4,5"))
+    for said in ("  cpu0   core 0   busy   0.1%\n", "-ClientCpus 2,3 -ServerCpus 4,5\n-ClientCpus 6 -ServerCpus 7\n"):
+        try:
+            idle_cpus(said)
+            expect(f"a reading of the idle cores with no pinning or two is refused ({said!r})", False)
+        except Refusal:
+            expect(f"a reading of the idle cores with no pinning or two is refused ({said!r})", True)
+    work = pathlib.Path("w")
+    planned, measured = perf_steps(py, pathlib.Path("p.zip"), pathlib.Path("u.zip"), pathlib.Path("z.zip"), work,
+                                   ("2,3", "4,5"))
+    # Red when the runner is handed another plan than the one made, or runs as no measured lane.
+    expect("the plan is made of the two packages and the runner measures them by it as a measured lane",
+           planned[1:] == [PERF_MATRIX, "windows-plan", pathlib.Path("p.zip"), pathlib.Path("u.zip"), work / "plan.json"]
+           and measured[measured.index("-Plan") + 1] == planned[-1] and measured[measured.index("-File") + 1].is_file()
+           and measured[measured.index("-Mode") + 1] == "all" and measured[-1] == "-Sequential"
+           and [measured[measured.index(flag) + 1] for flag in ("-Package", "-UdpPackage", "-PicoSource", "-Work",
+                                                                "-ClientCpus", "-ServerCpus")]
+           == [pathlib.Path("p.zip"), pathlib.Path("u.zip"), pathlib.Path("z.zip"), work, "2,3", "4,5"]
+           and measured[measured.index("-Probe") + 1].is_file() and PERF_MATRIX.is_file(), (planned, measured))
+    expect("the run is judged as a measured lane's, without arm X, which the runner does not run",
+           gate_command(py, pathlib.Path("r.json"))[1:]
+           == [PERF_MATRIX, "--gate", pathlib.Path("r.json"), "--measured-lane", "--without-external"])
+    expect("arm W is zenoh-pico's preset, and its udp cells the same build with the udp/ listener alone",
+           PERF_PRESET == ("--preset", "zenoh-pico") and PERF_UDP == (*PERF_PRESET, "--with", "udp-listen"))
+    with tempfile.TemporaryDirectory() as tmp:
+        top = pathlib.Path(tmp)
+        for found in (0, 1, 2):
+            emptied(top / "runs")
+            for at in range(found):
+                (top / "runs" / f"windows-{at}").mkdir()
+                (top / "runs" / f"windows-{at}" / "perf.json").write_text("{}", encoding="utf-8")
+            try:
+                got = perf_result(top)
+                expect(f"the one result of a run is read ({found} left)", found == 1 and got.parent.name == "windows-0")
+            except Refusal:
+                expect(f"no result, or two, is no run's ({found} left)", found != 1)
+        told = {name: os.environ.pop(name, None) for name in ("WZ_PICO_PROGRAMS", "WZ_PICO_ARCH", PROFILE_FILE)}
+        try:
+            for name, value in (("WZ_PICO_PROGRAMS", "--only c11/z_sub"), ("WZ_PICO_ARCH", "x64"),
+                                (PROFILE_FILE, "profile-input/a.conf")):
+                os.environ[name] = value
+                try:
+                    run_perf(top / "out", "x86")
+                    expect(f"a run of the matrix refuses {name} before it makes anything", False)
+                except Refusal as err:
+                    expect(f"a run of the matrix refuses {name} before it makes anything",
+                           name in str(err) and not (top / "out").exists(), err)
+                finally:
+                    os.environ.pop(name)
+            if sys.platform != "win32":
+                try:
+                    run_perf(top / "out", "x64")
+                    expect("a run of the matrix is refused on a host that is not Windows", False)
+                except Refusal as err:
+                    expect("a run of the matrix is refused on a host that is not Windows, before it makes anything",
+                           "Windows host" in str(err) and not (top / "out").exists(), err)
+        finally:
+            os.environ.update({name: value for name, value in told.items() if value is not None})
+    import contextlib
+    import io
+
+    for words in (["--run-perf", "o"], ["--run-size", "o", "--width", "x64"], ["--run-perf", "o", "--width", "arm64"]):
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                parsed(words)
+            expect(f"a width with no run of the matrix, or a run with none or another, is refused ({words})", False)
+        except SystemExit:
+            expect(f"a width with no run of the matrix, or a run with none or another, is refused ({words})", True)
+    # Red when a width has no command, its command measures another width or another place than it brings back, or
+    # a time is read on a machine that is not a measurement machine alone.
+    for arch in ARCHES:
+        command = declared.get(f"pico-perf-windows-{arch}", {})
+        words = shlex.split(command.get("run", "x x x --selftest"))
+        asked_perf = parsed(words[3:])
+        expect(f"bx.toml declares the matrix of {arch} on a Windows measurement machine alone, and brings its runs back",
+               command.get("platform") == "windows" and words[2] == "scripts/lib/pico_upstream_windows_run.py"
+               and asked_perf.width == arch and asked_perf.run_perf == pathlib.Path(f"build/pico-perf-windows-{arch}")
+               and command.get("artifacts") == f'["{asked_perf.run_perf.as_posix()}/work/runs"]'
+               and command.get("alone") == "true" and command.get("only_on") == '["measure"]'
+               and command.get("memory") == programs["pico-upstream-windows"].get("memory"), command)
     print(f"  pico-upstream-windows selftest: {ok}/{ok + bad} arm(s) pass")
     return 0 if bad == 0 else 1
 
@@ -999,14 +1193,18 @@ def parsed(argv: list[str]) -> argparse.Namespace:
     mode.add_argument("--run-split", type=pathlib.Path, metavar="OUT")
     mode.add_argument("--run-repro", type=pathlib.Path, metavar="OUT")
     mode.add_argument("--run-fuzz", type=pathlib.Path, metavar="OUT")
+    mode.add_argument("--run-perf", type=pathlib.Path, metavar="OUT")
     mode.add_argument("--selftest", action="store_true")
     ap.add_argument("--profile", choices=SIZE_PROFILES, help="the release profile --run-size reads")
     ap.add_argument("--built", type=pathlib.Path, metavar="DIR", help="where the programs --run plays were built")
+    ap.add_argument("--width", choices=ARCHES, help="the width --run-perf measures")
     args = ap.parse_args(argv)
     if args.built is not None and args.run is None:
         ap.error("--built is --run's: every other mode builds what it reads")
     if args.profile is not None and args.run_size is None:
         ap.error("--profile is --run-size's: every other mode reads the first release profile")
+    if (args.width is None) != (args.run_perf is None):
+        ap.error("--width is --run-perf's, and --run-perf names the width it measures")
     args.profile = args.profile or PROFILE
     return args
 
@@ -1026,6 +1224,8 @@ def main(argv: list[str]) -> int:
             return run_repro(args.run_repro.absolute())
         if args.run_fuzz is not None:
             return run_fuzz(args.run_fuzz.absolute())
+        if args.run_perf is not None:
+            return run_perf(args.run_perf.absolute(), args.width)
         if args.build_into is not None:
             return build_into(args.build_into.absolute())
         measure = args.run_measure is not None

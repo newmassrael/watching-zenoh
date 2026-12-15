@@ -7822,6 +7822,9 @@ mod shared_memory;
 // Two ends over a stream of the simulated world, each handed to it.
 #[cfg(all(feature = "link-facts", feature = "listen"))]
 mod link_facts;
+// What each end of a link does when the network fails the link under it, in the simulated world.
+#[cfg(all(feature = "push", feature = "listen"))]
+mod link_faults;
 // What a session counted since its open, over the links of clients that come and go, in the
 // simulated world.
 #[cfg(all(feature = "session-counts", feature = "listen"))]

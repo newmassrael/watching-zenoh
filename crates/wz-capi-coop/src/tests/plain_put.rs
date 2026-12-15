@@ -23,6 +23,9 @@ use wz_session_core::reliability::Reliability;
 #[cfg(wz_prepared_puts)]
 use wz_session_core::sink::SampleRef;
 
+#[cfg(wz_prepared_puts)]
+use crate::ClockSource;
+
 use super::sim::{each_seed, IpEngine, Sim, StandIn};
 use super::{CatchAll, Command};
 use crate::CoopConfig;
@@ -1130,7 +1133,9 @@ fn joined(engine: &IpEngine) -> usize {
 /// that joins a frame outside a window or in a build without the switch, by a build whose counters
 /// keep a put from joining, or by a joined put the counters miss
 /// (`SessionLinkActions::count_one_step_push`), in each form that sends a prepared put, each face's
-/// own place's and the session's send lock's.
+/// own place's and the session's send lock's. A put of the window asks the session's links for no
+/// wait and spends none of the clock, a frame held open being no reason to wait: turned red by a
+/// put of the window that waits, asked of the links or spent on the clock.
 #[cfg(wz_prepared_puts)]
 #[test]
 fn a_prepared_put_joins_the_frame_a_window_holds_open_where_the_build_names_it() {
@@ -1152,8 +1157,20 @@ fn a_prepared_put_joins_the_frame_a_window_holds_open_where_the_build_names_it()
         let ready = prepared(&engine);
         #[cfg(feature = "transport-stats")]
         let counted = engine.transport_stats().tx.n_msgs_total();
+        let _settled = sim.take_asked_waits();
+        let since = sim.clock().now_us();
         assert_eq!(engine.batch_all(BatchStep::Start), 1, "the link's window");
         bare_puts(6);
+        let asked = sim.take_asked_waits();
+        assert!(
+            asked.is_empty(),
+            "a put of the window asks no wait: {asked:?} (seed {seed:#x})"
+        );
+        assert_eq!(
+            sim.clock().now_us(),
+            since,
+            "a put of the window spends no time (seed {seed:#x})"
+        );
         assert_eq!(prepared(&engine) - ready, 6, "each is sent as prepared");
         let joins = if cfg!(wz_window_joins) { 5 } else { 0 };
         assert_eq!(joined(&engine), joins, "the first opens the frame");

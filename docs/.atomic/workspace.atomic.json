@@ -12664,6 +12664,111 @@
       "carry_forward_bullets": [
         "A named comparison session row at 65535 and same-bound memory comparison follow as their own item."
       ]
+    },
+    "Round 5970": {
+      "decision_summary": "The kit image sizes what it holds from what its program declares: one session, since the program opens one, and each held pool from what the program holds, unused kinds at zero. The kernel heap is sized for what is left on it, and no host layer symbol, socket or hook is kept at link without a user.",
+      "changes_bullets": [
+        "deploy/zephyr-capi-pico/prj.conf (held sessions 1, held pools per kind, kernel heap), Zephyr link roots of the kit image."
+      ],
+      "verification_bullets": [
+        "bx kit-lane build st and mt rc 0: st text 243,864 -> 228,676, bss 383,367 -> 133,171; mt bss 151,827. Static gates rc 0. Kit boot and compare not run: no lab host this round."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Kit compare (boot with zero pools and 4 KB heap, main stack measurement) once a lab host is declared to bx; main stack row follows the measurement."
+      ]
+    },
+    "Round 5971": {
+      "decision_summary": "A request names its interest by value and a declaration's send_change stays one out-of-line body, so the four images shrink. The size register reads from measurement only: interest-replay's family is matched by its own tells, not every tell_, the rows are refreshed from the explain reports at this tree, the refresh never writes an unclassified or unattributed area as a row, the job ceilings drop to what the run measured, and the peer codec growth is owned by the codec steps that fold its bodies.",
+      "changes_bullets": [
+        "wz-session-core request/interest send path; deploy/size_register.toml (family pattern, refreshed rows, step S2-R1, codec-C6/C8 cases); deploy/size_ledger.json job ceilings; scripts/lib/size_register_gate.py rows_of; docs/size/steps/s2-one-declaration-writer.md section 8."
+      ],
+      "verification_bullets": [
+        "size-verdict at 2a8299c24c: nostd -128, pdef -316, api -268, ship -172. size_register_gate --check rc 0 and --selftest rc 0 at addf81f076 (main was red: interest-replay 9 rows); rows_of selftest red before 5d87df74d0, green after. Explain and refresh ran on bx at 1d660da739 and 59a1f16e3d; peer codec bodies diffed between f4a5cf0e13 and 59a1f16e3d."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Peer codec +4,074 B is carried by codec-C6 and codec-C8 (now naming pico-peer-coop); step S2-R1 not started."
+      ]
+    },
+    "Round 5972": {
+      "decision_summary": "The size ledger counts the coop engine's driver and transport modules in those areas, as zenoh-pico counts its read and lease tasks under transport, so the sessions area holds only the session layer's facts. The area rows are restated on the moved boundary from one reading, each case's area sum unchanged.",
+      "changes_bullets": [
+        "deploy/size_ledger.json: rules.wz.owners (27 wz_capi_coop modules to driver/transport), transition rebased, sessions/transport/driver rows restated per case; docs/design/l3-sessions-1215.md map and step acceptance."
+      ],
+      "verification_bullets": [
+        "size_ledger_gate --check and --explain on bx at 0a76673413: the four size-ledger-rebase lines restated as rows; per case the area sums before and after the move are equal (client 182,550, on-use 189,227, peer 231,252, api 489,206). New sessions baseline: client 49,582, on-use 59,365, peer 61,451, api 155,986."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "L3-1 (one declare/undeclare body in the session tables) follows on this ruler; job ceilings over on main (api codec +1,539 and four doors jobs) are main's, not this move's."
+      ]
+    },
+    "Round 5973": {
+      "decision_summary": "A profile file says which build it was written for in a table of its own, so a build refuses a profile written for another build by name instead of reading lines it was not meant for.",
+      "changes_bullets": [
+        "The session profiles file reader takes a [profile.when-built] table and refuses a mismatch by name; docs name the table and its keys."
+      ],
+      "verification_bullets": [
+        "Ten tests red before and green after; size verdict at 6c13dcd107: nostd, pdef, api and ship flash +0, RAM +0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The package's profile writes the table; the per-link batch lane (link-batch-1215) follows."
+      ]
+    },
+    "Round 5974": {
+      "decision_summary": "A stream link whose write failed ends once its receive finds nothing more queued, with no linger, instead of standing until its lease runs out; a listener keeps its accepted faces when its port breaks and does not bind again, as zenoh-pico 1.10.2 does.",
+      "changes_bullets": [
+        "crates/wz-runtime-coop/src/stream_link.rs ends a link on a held write failure (end_for_failed_write, cold) and starts no linger for a close over a failed stream; capi-coop link fault tests for a broken listen port, a framing error, a failed write, a put held by a batch window and fragment order behind a held batch."
+      ],
+      "verification_bullets": [
+        "Failed-write test red before the fix (dialled again 10500 ms after the write failed), green after; no-linger test red (due 10000005 against 3333005), green after; capi-coop link_faults 6 and session-counts 1 passed, runtime-coop 2 passed; clippy per crate; size nostd +128, pdef +192, api +192, ship +176, RAM +0, accepted as the cost of the fix."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A per-face lost count that lasts across link lives is a new ABI field in its own item; binding a listener again after its port breaks is not adopted (zenoh-pico does not)."
+      ]
+    },
+    "Round 5975": {
+      "decision_summary": "A named session profile's limits reach the session that opens with it, on every open path, and a build reads the profiles file a build setting names; a profile's limit is no longer dropped without a word.",
+      "changes_bullets": [
+        "CONFIG_WZ_SESSION_PROFILES_FILE names the profiles file a build reads; the twin is built at 2048; policy_document resolves a named profile's limits into the session's; tests for the limits and for pace limits on a door-only open."
+      ],
+      "verification_bullets": [
+        "Named-profile limit test red (left 2048, right 65535) then green; pace-limit test red (burst 8 against 3) then green, ran=1; size at a01f17f403: nostd, pdef, api +0, ship +608 (profile resolution), RAM +0, accepted as the cost of the fix."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The package's comparison profile carries its declaration-sync limits again; the per-link batch lane (link-batch-1215) follows."
+      ]
+    },
+    "Round 5976": {
+      "decision_summary": "The Windows widths of the pico performance matrix are boards read after each landing like the Linux one: a bx command builds the commit's packages and measures them on a Windows measurement machine, and a run that built an external arm adds W over X rows keyed by its library's digest alone.",
+      "changes_bullets": [
+        "bx.toml declares pico-perf-windows-x64 and -x86; pico_upstream_windows_run.py --run-perf builds, plans and measures; perf_landings.py reads the returned perf.json, chooses the host by WZ_PERF_WINDOWS_HOST, and checks that a declared board has no gap."
+      ],
+      "verification_bullets": [
+        "pico_upstream_windows_run.py --selftest 118/118, perf_landings.py --selftest 114 OK and --check OK, perf_matrix.py --selftest 318/318, perf_landings.py --boards lists both Windows boards as read; static gates rc 0 including prose_feature and facade_forward. No measurement: the fleet has no Windows machine tagged measure yet."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A Windows machine tagged measure is needed before these boards give figures (owner choice); the instrument change starts the Linux boards anew at their next reading."
+      ]
     }
   },
   "inventory_entries": {
