@@ -11561,8 +11561,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let probing = stage == DispatchStage::Probe;
         #[cfg(wz_chain_to_end)]
         let probing = probing || to_end == Some(HeldRoom::Spent);
-        // Stated here and made where a frame opens or a wait for the conduit begins
-        // (`DeadlineAsk`): a message that joins the frame its window holds open makes none.
+        // Stated here and made once where the push to its conduit begins (`DeadlineAsk`).
         let tx_queue = &self.params.tx_queue;
         let deadline = if covered {
             DeadlineAsk::covered(droppable, tx_queue)
