@@ -244,12 +244,13 @@ impl Reconnect {
         use crate::policy::Reconnect as Policy;
         let interval =
             NonZeroU64::new(limits.reconnect_interval_ms() as u64).unwrap_or(NonZeroU64::MIN);
-        let at_once = Self {
-            #[cfg(feature = "carries-peer-close-final")]
-            after_peer_close: !policy.peer_close_is_final(),
-            attempt_timeout: limits.reconnect_attempt_timeout_ms_held(),
-            ..Self::AT_ONCE
-        };
+        // Set field by field: a build that carries neither has no field `AT_ONCE` leaves.
+        let mut at_once = Self::AT_ONCE;
+        at_once.attempt_timeout = limits.reconnect_attempt_timeout_ms_held();
+        #[cfg(feature = "carries-peer-close-final")]
+        {
+            at_once.after_peer_close = !policy.peer_close_is_final();
+        }
         // A build without the pacing past a mode's reads neither: its domain holds as-mode alone.
         #[cfg(not(feature = "carries-reconnect-pace"))]
         let _ = (lease_ms, schedule_ms);
@@ -4030,14 +4031,10 @@ mod tests {
     /// `LinkData::deadline_from` leaving the attempt timeout unread, or reading it for the open.
     #[test]
     fn a_dial_after_a_loss_is_given_the_attempt_timeout() {
-        let times = LinkTimes {
-            reconnect: Reconnect {
-                attempt_timeout: crate::limits::ReconnectAttemptTimeoutMsHeld::select(200)
-                    .expect("a test build's domain holds it"),
-                ..Reconnect::AT_ONCE
-            },
-            ..TIMES
-        };
+        let mut reconnect = Reconnect::AT_ONCE;
+        reconnect.attempt_timeout = crate::limits::ReconnectAttemptTimeoutMsHeld::select(200)
+            .expect("a test build's domain holds it");
+        let times = LinkTimes { reconnect, ..TIMES };
         let mut slot = MaybeUninit::uninit();
         let link = made(&mut slot, times, 1);
         assert_eq!(link.input(LinkInput::Open, 0).dial(), Some(0));
