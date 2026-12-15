@@ -932,7 +932,7 @@ mod group {
             let network = Arc::clone(&network);
             OwnThread::open(move || {
                 let config = CoopConfig {
-                    redial_ms: core::num::NonZeroU64::new(100),
+                    limits: crate::tests::rejoined_after(100),
                     ..member_config(id, GROUP)
                 };
                 open_member(&network, id, config).expect("the member joins")
@@ -1086,7 +1086,7 @@ mod group {
             let network = Arc::clone(&network);
             OwnThread::open(move || {
                 let config = CoopConfig {
-                    redial_ms: core::num::NonZeroU64::new(100),
+                    limits: crate::tests::rejoined_after(100),
                     ..member_config(id, GROUP)
                 };
                 open_member(&network, id, config).expect("the member joins")

@@ -1095,7 +1095,7 @@ mod under_way {
         listen: Vec<String>,
     ) -> Held {
         let config = CoopConfig {
-            redial_ms: core::num::NonZeroU64::new(1_000),
+            limits: crate::tests::rejoined_after(1_000),
             persistence,
             listen,
             ..crate::tests::group_stack::member_config(1, crate::tests::group_stack::GROUP)
