@@ -421,6 +421,274 @@ fn the_replay_tells_a_key_expression_before_the_subscriber_that_names_it() {
     SessionDrive::close(&*engine);
 }
 
+/// A session that holds three key expression declarations, whose link is lost and dialled again
+/// with its replay paced at one declaration a turn and `interval_ms` between turns, opened under
+/// the build's own resolution of its policies as `select` changes it: the new router, the
+/// session, the holds, and the id and key of the last declaration, which the replay has not told
+/// the new link yet, as soon as its first turn arrived.
+#[cfg(feature = "push")]
+struct Owing {
+    router: Router,
+    engine: EngineHold<Engine>,
+    holds: Vec<wz_capi_port::KeyHold>,
+    id: wz_session_core::wire_id::ExprId,
+    key: &'static str,
+}
+
+#[cfg(feature = "push")]
+impl Owing {
+    fn on_a_new_link(
+        interval_ms: u64,
+        select: fn(&mut wz_session_core::policy::SessionPolicy),
+    ) -> Self {
+        let first = Router::start(CatchAll::None);
+        let port = first.port;
+        let config = CoopConfig {
+            redial_ms: core::num::NonZeroU64::new(50),
+            open_timeout_ms: 300,
+            ..config(&first)
+        };
+        let mut policy = crate::engine::resolve_policy(&config);
+        select(&mut policy);
+        let engine = super::open_with_policy(config, policy);
+        let keys = ["owed/a", "owed/b", "owed/c"];
+        let holds: Vec<_> = keys
+            .iter()
+            .map(|key| {
+                engine
+                    .acquire_keyexpr(key)
+                    .expect("room for a key expression declaration")
+            })
+            .collect();
+        until(&engine, "the router to be told every declaration", || {
+            first.seen(|seen| seen.keyexprs.len()) == keys.len()
+        });
+        first.send(Command::Close);
+        drop(first);
+        until(&engine, "the link to be lost", || {
+            engine.peer_identities().is_empty()
+        });
+        engine
+            .set_replay_pacing(ReplayPacing::new(1, interval_ms))
+            .expect("a build that reaches a pace takes one");
+        let router = Router::start_on(port, CatchAll::None);
+        until(&engine, "the first turn of the replay", || {
+            told(&router) >= 1
+        });
+        let id = holds[keys.len() - 1].mapping_id();
+        assert!(
+            !router.seen(|seen| seen.keyexprs.contains(&u64::from(id))),
+            "CONTROL: the declaration the put names is owed still"
+        );
+        Self {
+            router,
+            engine,
+            holds,
+            id,
+            key: keys[keys.len() - 1],
+        }
+    }
+
+    /// Put on the last declaration's id as `options` say, with nothing for the session's own
+    /// subscribers: what the put was answered.
+    fn put(
+        &self,
+        options: wz_session_core::publish_options::PublishOptions<'_>,
+    ) -> Result<usize, wz_capi_port::FanoutError> {
+        self.engine.publish_on_wire_all(
+            self.key,
+            &WireKey::aliased(self.id, None),
+            b"after",
+            &options.with_locality(Locality::Remote),
+        )
+    }
+
+    /// The Pushes that named an id the router had not been told when they arrived.
+    fn undeclared(&self) -> Vec<wz_session_core::wire_id::ExprId> {
+        self.router.seen(|seen| seen.undeclared_pushes.clone())
+    }
+
+    fn close(self) {
+        for hold in self.holds {
+            hold.release(&*self.engine);
+        }
+        SessionDrive::close(&*self.engine);
+    }
+}
+
+/// A put that names a key expression declaration a new link was not told yet waits for it: a
+/// paced replay tells one declaration a turn, and a blocking put on the last one's id, made while
+/// the replay owes it, reaches the router only after that declaration, naming it, so the router
+/// never reads a Push by an id it does not hold. zenoh-pico pushes a new peer every declaration
+/// before anything can name one (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
+/// `(void)_z_interest_push_declarations_to_peer(_z_transport_common_get_session(&ztu->_common), (void *)new_peer);`)
+/// and names a declared key by its id on every peer
+/// (`vendor/zenoh-pico/src/session/keyexpr.c` @
+/// `_z_wireexpr_t _z_declared_keyexpr_alias_to_wire(const _z_declared_keyexpr_t *key, const _z_session_t *session) {`).
+/// CONTROL: the router had not been told the declaration when the put was made. Turned red by a
+/// put sent on a link before the link held the declaration it names (`Replays::names_on` not
+/// asked by a form's put).
+#[cfg(feature = "push")]
+#[test]
+fn a_put_reaches_a_new_link_only_after_the_declaration_it_names() {
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+
+    // A build that reaches no pace tells every declaration in its first turn.
+    if !ReplayPacing::REACHABLE {
+        return;
+    }
+    let owing = Owing::on_a_new_link(300, |_| {});
+    owing
+        .put(PublishOptions::put().with_congestion_control(CongestionControl::Block))
+        .expect("a put the link carries");
+    until(&owing.engine, "the router to receive the put", || {
+        owing.router.seen(|seen| seen.pushes) == 1
+    });
+    assert_eq!(
+        owing.undeclared(),
+        [],
+        "the put named a declaration the link was not told yet"
+    );
+    assert_eq!(
+        owing.router.seen(|seen| seen.push_keys.clone()),
+        [(owing.id, None)],
+        "the put names the declaration once the link holds it"
+    );
+    owing.close();
+}
+
+/// A blocking put sent by each of the ways that pass the faces apart from a plain put's, an
+/// admission retry, the all-or-none form under a retry and a set of nodes, waits on a new link
+/// for the declaration it names as a plain put does
+/// (`a_put_reaches_a_new_link_only_after_the_declaration_it_names`): the router receives it
+/// once, naming a declaration it holds. CONTROL: each way's declaration was owed when its put was
+/// made. Turned red by a way whose faces are offered, promised or sent the put with no ask of
+/// `Replays::names_on` (`Session::retry_on_faces`, `Session::promise_faces`).
+#[cfg(all(
+    feature = "push",
+    any(feature = "admission-retry", feature = "publish-targets")
+))]
+#[test]
+fn a_put_by_each_way_of_its_own_reaches_a_new_link_only_after_the_declaration_it_names() {
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+
+    if !ReplayPacing::REACHABLE {
+        return;
+    }
+    #[cfg(feature = "admission-retry")]
+    fn admits_retry(policy: &mut wz_session_core::policy::SessionPolicy) {
+        policy
+            .select_publisher_admission_retry(wz_session_core::policy::PublisherAdmissionRetry::On)
+            .expect("a build carrying admission-retry admits it on");
+    }
+    // Enough passes to outlast the replay's two turns still owed.
+    #[cfg(feature = "admission-retry")]
+    let retry = wz_session_core::admission_retry::AdmissionRetry::new(60, 50_000)
+        .expect("a retry the build takes");
+    #[cfg(feature = "publish-targets")]
+    let set = {
+        let mut id = [0_u8; wz_session_core::peer_target::MAX_PEER_ID_BYTES];
+        let zid = super::config_zid(super::ROUTER_ZID).expect("the router's id");
+        id[..zid.as_slice().len()].copy_from_slice(zid.as_slice());
+        [id]
+    };
+    let blocking = || PublishOptions::put().with_congestion_control(CongestionControl::Block);
+    type Select = fn(&mut wz_session_core::policy::SessionPolicy);
+    let mut ways: Vec<(&str, PublishOptions<'_>, Select)> = Vec::new();
+    // A build that carries no retry, or no all-or-none form, refuses it by name.
+    #[cfg(feature = "admission-retry")]
+    if crate::CARRIES_ADMISSION_RETRY {
+        ways.push((
+            "admission retry",
+            blocking().with_admission_retry(retry),
+            admits_retry,
+        ));
+    }
+    #[cfg(all(feature = "atomic-tx", feature = "admission-retry"))]
+    if crate::CARRIES_ADMISSION_RETRY && crate::CARRIES_ATOMIC_TX {
+        ways.push((
+            "all or none",
+            blocking().with_atomic_tx().with_admission_retry(retry),
+            |policy| {
+                admits_retry(policy);
+                policy
+                    .select_multi_route_atomic_tx(wz_session_core::policy::MultiRouteAtomicTx::On)
+                    .expect("a build carrying atomic-tx admits it on");
+            },
+        ));
+    }
+    #[cfg(feature = "publish-targets")]
+    ways.push((
+        "set of nodes",
+        blocking().with_target_nodes(
+            wz_session_core::peer_target::TargetNodes::new(&set).expect("a set of nodes"),
+        ),
+        |_| {},
+    ));
+    for (way, options, select) in ways {
+        let owing = Owing::on_a_new_link(300, select);
+        let answer = owing.put(options);
+        assert_eq!(answer.map(drop), Ok(()), "{way}: the put was sent");
+        until(&owing.engine, "the router to receive the put", || {
+            owing.router.seen(|seen| seen.pushes) == 1
+        });
+        assert_eq!(
+            owing.undeclared(),
+            [],
+            "{way}: the put named a declaration the link was not told yet"
+        );
+        owing.close();
+    }
+}
+
+/// A droppable put made while a new link does not hold the declaration it names yet is not sent
+/// on that link and waits for nothing: zenoh-pico's new peer holds every declaration before any
+/// put can name one, so no put of pico's waits for one, and a link that cannot take the put now is
+/// one the put is not taken on, as a droppable put is dropped on a link with no room. The caller
+/// is answered at once, well inside the interval before the replay's next turn, and the router
+/// receives no Push. CONTROL: the declaration was owed when the put was made. Turned red by a
+/// droppable put that waits for the declaration as a blocking one does (`Session::legs_unheld`,
+/// `Session::alone_names`), which a replay paced over seconds would hold for each of its turns.
+#[cfg(feature = "push")]
+#[test]
+fn a_droppable_put_is_not_taken_on_a_new_link_that_does_not_hold_its_declaration() {
+    use std::time::{Duration, Instant};
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+
+    if !ReplayPacing::REACHABLE {
+        return;
+    }
+    let interval_ms = 1_000;
+    let owing = Owing::on_a_new_link(interval_ms, |_| {});
+    let started = Instant::now();
+    let answer = owing.put(PublishOptions::put().with_congestion_control(CongestionControl::Drop));
+    let took = started.elapsed();
+    assert_eq!(
+        answer.map(drop),
+        Ok(()),
+        "a drop of a droppable put is no failure"
+    );
+    assert!(
+        took < Duration::from_millis(interval_ms / 2),
+        "the put waited {took:?} for a declaration it does not wait for"
+    );
+    step_for(&owing.engine, Duration::from_millis(100));
+    assert_eq!(
+        owing.router.seen(|seen| seen.pushes),
+        0,
+        "the link was sent nothing"
+    );
+    assert_eq!(
+        owing.undeclared(),
+        [],
+        "no Push named an id the link does not hold"
+    );
+    owing.close();
+}
+
 /// A pace the build cannot reach is refused as a snapshot that selects the policy's `on` is
 /// refused there, and the session keeps the pace it had; a build that reaches one takes it, and
 /// no pace is taken by every build. The CONTROL is the build's own selection of the policy: the

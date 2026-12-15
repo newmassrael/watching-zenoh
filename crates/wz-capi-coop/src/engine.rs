@@ -6024,6 +6024,11 @@ trait LegAfterTake<C: ClockSource + 'static, D: ?Sized + DynSink> {
     /// a put passes over a link that is down.
     fn on_no_link(&self, _at: usize) {}
 
+    /// The key expression declaration it names, `0` for none: a face whose link does not hold it
+    /// yet is not sent it (`Session::declared_first_lent`).
+    #[cfg(all(wz_send_lock, not(wz_in_place)))]
+    fn names(&self) -> wz_session_core::wire_id::ExprId;
+
     /// Append it to the frame the link of `actions` holds open in the program's batch window,
     /// with nothing asked of the link (`Session::joined_window`), as a send of it to the face at
     /// place `at`: whether it was. Not by default: a get's request is sent as every send is.
@@ -6663,11 +6668,10 @@ type FacesSpent =
 /// What a write of a face's owed changes of the declarations came to (`Session::tell_owed_on`):
 /// whether the face is owed anything still, and whether its link refused the declaration the
 /// operation fails whole, which only a plan's write is handed.
-#[cfg(all(wz_send_waits, any(wz_send_lock, wz_plans)))]
+#[cfg(all(wz_send_waits, wz_plans))]
 #[derive(Clone, Copy, Default)]
 pub(super) struct OwedOn {
     pub(super) owes: bool,
-    #[cfg(wz_plans)]
     pub(super) whole_refused: bool,
 }
 
@@ -9939,6 +9943,12 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> LegAfterTake<C, D> for Reque
 
     fn on_no_link(&self, at: usize) {
         <GetSend<'_> as SendTo<C, D>>::told_no_link(self.send, at);
+    }
+
+    /// The declaration the ABI's key names, as each link is sent it where it names it so.
+    #[cfg(all(wz_send_lock, not(wz_in_place)))]
+    fn names(&self) -> wz_session_core::wire_id::ExprId {
+        self.send.abi.get().0
     }
 }
 
@@ -17728,7 +17738,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// so no message overtakes what it may name. `whole` is the declaration the operation fails
     /// whole where a link refuses it (`Replays::announce_whole`): a plan's, whose refusal at the
     /// write is the operation's to take back as one under the lock is.
-    #[cfg(all(wz_send_waits, any(wz_send_lock, wz_plans)))]
+    #[cfg(all(wz_send_waits, wz_plans))]
     #[inline(never)]
     pub(super) fn tell_owed_on(
         &self,
@@ -17741,11 +17751,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let core = &mut live.0;
         let turn = core.tell_owed(at, None, &replay::Reach::Lent(actions), whole);
-        #[cfg(not(wz_plans))]
-        let _ = turn;
         OwedOn {
             owes: self.note_owing(core).has(at),
-            #[cfg(wz_plans)]
             whole_refused: turn.whole_refused,
         }
     }
@@ -18372,7 +18379,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// counted once. One body for every send made after its take, a put's and a get's request
     /// (`Self::own_after_take`). While the program's batch window is open a leg is first offered
     /// to the frame its face's link holds open (`Self::joined_window`), but on a face still owed
-    /// changes of the declarations, which go before it.
+    /// changes of the declarations, which go before it. A face whose link does not hold the
+    /// declaration the leg names yet is written what it is owed first and has no room for the leg
+    /// until it does (`Self::declared_first_lent`), as every form's leg reads it; a put that may
+    /// be dropped is not taken on it.
     #[cfg(all(wz_send_legs, wz_send_lock, not(wz_in_place)))]
     fn legs_after_take(
         &self,
@@ -18385,6 +18395,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_behind_waiters)]
         let mut behind = BehindWaiters::new(fan.droppable, self.wait_before_drop_us);
         let (how, sender, again, wait) = (fan.how, fan.sender, fan.again, fan.wait);
+        #[cfg(feature = "push")]
+        let droppable = fan.droppable;
         let asks_room = fan.no_room.is_some();
         #[cfg(wz_window_joins)]
         let windowed = self.batching.load(Ordering::Relaxed);
@@ -18431,9 +18443,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 {
                     return LegFate::NoRoom;
                 }
-                // A face owed changes of the declarations is written them first, as one with no
-                // room while it owes any: the put may name what they declare.
-                if face.owes_told() && self.tell_owed_on(at, actions, None).owes {
+                // A face owed changes of the declarations is written them first, and has no room
+                // for a leg that names a declaration its link does not hold yet.
+                if face.owes_told() && !self.declared_first_lent(at, leg.names(), actions) {
+                    #[cfg(feature = "push")]
+                    if droppable {
+                        return LegFate::TookNothing;
+                    }
                     return LegFate::NoRoom;
                 }
                 let _sending = SendingOn::enter(
@@ -18859,15 +18875,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Write each face what it is owed of the declarations, under the session's lock `core` is
     /// held by and through `tx`, each change asked for room once (`Self::tell_faces_owed`),
-    /// where any face is owed something: what a put sent under that lock writes first.
+    /// where any face is owed something: what a put sent under that lock writes first. A face
+    /// whose replay's turn is due is written that turn here, so a put that names what the turn
+    /// declares does not wait on the session's reader for it (`Replays::names_on`).
     #[cfg(all(
         wz_send_legs,
         all(not(wz_plans), not(any(wz_face_places, wz_send_lock, wz_told_at_once)))
     ))]
     fn write_told_under(&self, core: &mut EngineState<L, C, Abi>, tx: LinkTxOf<'_, C, L>) {
-        if !(0..core.faces.places()).any(|at| self.told_owes(at)) {
-            return;
-        }
         let _ = self.tell_faces_owed(core, &mut Legs::now(tx, None));
     }
 

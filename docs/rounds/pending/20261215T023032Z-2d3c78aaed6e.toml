@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A put that names a declared key goes onto a new link only once that link holds the declaration: zenoh-pico pushes every declaration to a new peer before anything can use it, so the put waits (or, when droppable, skips only that link) instead of naming an id the peer was never told. One rule, Replays::names_on, serves every put way and every build form. A put another face took is answered as sent whatever the other faces answered (Expired, ExceedsCapacity, NoRoom), and reaches local subscribers, as zenoh-pico ignores each peer's own result.
+'''
+changes = '''
+wz-capi-coop engine: Replays::names_on and Session::declare_first_on with three reach wrappers; legs_unheld, retry_on_faces, promise_faces, send_on_links, alone_names, put_on_dial and the send-lock legs_after_take ask it; SendWait::answer takes a put another face took as sent; tests in replay.rs, room_wait.rs, tx_expiry.rs.
+'''
+verification = '''
+Red first: D undeclared pushes [3] in two forms, E Err(Expired), NoRoom Err(NoRoom), the other put ways and the droppable put each failed before their fix; at the tip the named tests passed in the face-places and dial forms, clippy face-places form, cargo check of send-lock, one-lock, one-link and listen without threads. Size against ad879f57d3 (the branch also holds 0fc5878262, ship +8): nostd +0, pdef +16, api +16, ship +2224 (stated residual, a defect fix).
+'''
+carry = '''
+GroupsSent::answer between groups still carries only HeldConduit and LinkLost; the send-lock get request now follows the same naming rule untested.
+'''

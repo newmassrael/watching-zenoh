@@ -616,6 +616,11 @@ struct Seen {
     /// in the order they arrived.
     #[cfg(feature = "push")]
     push_keys: Vec<(wz_session_core::wire_id::ExprId, Option<String>)>,
+    /// The id each Push the router was sent named its key by where no declaration of that id had
+    /// reached the router before it, in the order they arrived: a put that overtook the
+    /// declaration it names, which the router's peer cannot resolve.
+    #[cfg(feature = "push")]
+    undeclared_pushes: Vec<wz_session_core::wire_id::ExprId>,
     /// How each query the session asked named its key on the wire: its id and the rest after it,
     /// in the order they arrived.
     #[cfg(feature = "query")]
@@ -1403,6 +1408,9 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
                                 &push.keyexpr.body,
                             );
+                        if id != 0 && !seen.keyexprs.contains(&u64::from(id)) {
+                            seen.undeclared_pushes.push(id);
+                        }
                         seen.push_keys.push((id, rest.map(str::to_owned)));
                     }
                     #[cfg(all(feature = "push", feature = "keyexpr-declare-on-use"))]
