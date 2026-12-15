@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A group's session state is kept in the group's own row: the first step of the group plane's one-table design lands, deleting the separate copies it replaces.
+'''
+changes = '''
+test(group): Walk the admissions before a member's lease runs out
+refactor(group): Keep a group's members in its member table alone
+build(size): Restate the area rows on the multicast session's boundary
+build(size): Count the multicast session of the core in transport
+'''
+verification = '''
+Size on four images against the base: nostd +0, pico-default -1,600, api -616, Windows ship -164, RAM +0. The lane's group engine tests and clippy in its forms pass; prose and facade gates run on the tip before landing.
+'''
+carry = '''
+Steps G4 onward of the group plane follow on the same lane.
+'''
