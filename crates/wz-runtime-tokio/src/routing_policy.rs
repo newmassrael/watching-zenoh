@@ -105,23 +105,19 @@ pub const fn default_autoconnect_matcher(whatami: WhatAmI) -> WhatAmIMatcher {
 mod tests {
     use super::*;
 
-    /// The per-role autoconnect default: a peer dials the routers and peers it discovers, a
-    /// router and a client dial nobody they discover. Turned red by a role arm of
-    /// `default_autoconnect_matcher` that answers another matcher, as a router given
+    /// The per-role autoconnect default is zenoh's (`commons/zenoh-config/src/defaults.rs` @
+    /// `pub mod gossip {`, its `autoconnect`): a peer and a client dial every role gossip names,
+    /// a router nobody, and it is the one the open plan's gossip policy ships. Turned red by a
+    /// role arm of `default_autoconnect_matcher` that answers another matcher, as a router given
     /// `router|peer` would dial every peer it hears of.
     #[test]
-    fn the_autoconnect_default_dials_discovered_nodes_only_from_a_peer() {
-        assert_eq!(
-            default_autoconnect_matcher(WhatAmI::Peer),
-            WhatAmIMatcher::empty().router().peer()
-        );
+    fn the_autoconnect_default_is_zenohs_for_each_role() {
+        let every = WhatAmIMatcher::empty().router().peer().client();
+        assert_eq!(default_autoconnect_matcher(WhatAmI::Peer), every);
         assert_eq!(
             default_autoconnect_matcher(WhatAmI::Router),
             WhatAmIMatcher::empty()
         );
-        assert_eq!(
-            default_autoconnect_matcher(WhatAmI::Client),
-            WhatAmIMatcher::empty()
-        );
+        assert_eq!(default_autoconnect_matcher(WhatAmI::Client), every);
     }
 }
