@@ -52,7 +52,7 @@ description = "zenoh-pico-compatible C ABI (cdylib) over the wz cooperative sess
 [package.metadata.wz-docs]
 refused = ["pinning-lock"]
 feature-sets = [
-    { name = "host", except = ["os-zephyr", "single-thread", "tls-mbedtls"] },
+    { name = "host", except = ["os-zephyr", "single-thread", "tls-mbedtls", "link-tls-psk"] },
     { name = "host-single-thread", except = ["os-zephyr", "multi-thread", "transport-link-tls"] },
     { name = "zephyr", except = [
         "os-host",
@@ -1803,6 +1803,15 @@ tls-empty-roots-refused = ["wz-session-core/carries-tls-empty-roots-refused"]
 # (`deploy/wz-config.toml`), which also declares the TLS memory doors in `zext.h`; the weak forward
 # is the one every capability carries and turns nothing on.
 tls-mbedtls = ["os-host", "dep:wz-tls-pem", "wz-capi-coop/tls-mbedtls", "link-tls"]
+# A `tls/` endpoint whose link is made of a pre-shared key (RFC 4279) in place of certificates: the
+# endpoint's `psk` (hex) and `psk_identity` keys, read from its locator alone and never from the
+# session's config, run over Mbed TLS's session of such a key (TLS 1.2, the one suite
+# TLS_PSK_WITH_AES_128_GCM_SHA256, no certificate read). A locator that states one of the two
+# without the other, a key that is not hex of 16 to 32 bytes, an identity of no bytes or past 128,
+# or either beside mutual TLS or a certificate or key of its own, is refused at `z_open` with
+# `_Z_ERR_CONFIG_INVALID_VALUE`. A wz extension, off by default (`deploy/wz-config.toml`): without
+# it the two keys are keys the link does not know, which end its reading as pico's does.
+link-tls-psk = ["tls-mbedtls", "wz-capi-coop/link-tls-psk", "wz-platform/tls-psk"]
 # The `ws/` link, dial and accept: zenoh-pico's `Z_FEATURE_LINK_WS` (default 0; upstream builds
 # it only for emscripten, while this ABI runs on a host runtime). With it a `ws/` endpoint under
 # `Z_CONFIG_CONNECT_KEY` or `Z_CONFIG_LISTEN_KEY` dials or binds: WebSocket links over the host's TCP
@@ -2001,6 +2010,7 @@ pinning-lock = [
     "tls-material-at-link",
     "tls-empty-roots-refused",
     "tls-mbedtls",
+    "link-tls-psk",
     "transport-link-ws",
     "transport-link-serial",
 ]

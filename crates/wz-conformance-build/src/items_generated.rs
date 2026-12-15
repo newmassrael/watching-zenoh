@@ -99,6 +99,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("publisher-metadata", &["core", "pico"]),
     ("link-tls", &["core", "pico"]),
     ("tls-mbedtls", &["core", "pico"]),
+    ("link-tls-psk", &["core", "pico"]),
     ("transport_tls", &["core", "c"]),
     ("transport_quic", &["core", "c"]),
     ("tls-material-at-link", &["core", "pico", "c"]),
