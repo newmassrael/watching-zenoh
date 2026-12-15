@@ -8093,8 +8093,10 @@
 # A retry paced by the schedule its owner states (`retry-schedule`): its first wait, factor and
 # ceiling, and a session that dials again waiting longer each round until a link is up, under
 # the pace past the mode's and a peer's Close taken as final (`carries-reconnect-pace`,
-# `carries-peer-close-final`), which only grow the rounds and end the dials where carried.
+# `carries-peer-close-final`), which only grow the rounds and end the dials where carried, and a
+# client's open held on the endpoint it retries (`carries-connect-holds-endpoint`).
 "wz-session-core:link_life:::2c0be1b9" = "wz-session-core|hook|link_life::|"
+"wz-session-core:link_life:::2c0be1b9 carries-connect-holds-endpoint" = ""
 "wz-session-core:link_life:::2c0be1b9 carries-peer-close-final" = ""
 "wz-session-core:link_life:::2c0be1b9 carries-reconnect-pace" = ""
 "wz-session-core:link_life:::2c0be1b9 retry-schedule" = ""
@@ -8274,6 +8276,7 @@
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-close-tells-peers" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-concurrent-reads" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-congestion-control-check" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-connect-holds-endpoint" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-dial-address-reader" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-dial-in-flight" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-ext-body-rules" = ""
