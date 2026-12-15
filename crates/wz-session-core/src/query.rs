@@ -21,11 +21,11 @@
 //!
 //! ## Scope (R121j-5b)
 //!
-//! - Request(Query) arm only. The other three `RequestVariant` arms
-//!   (`MsgPut`, `MsgDel`, `Default`) are not application-visible —
-//!   they fall through `dispatch_request` as no-ops, matching
-//!   zenoh-pico's `_z_handle_request` which dispatches only Query
-//!   bodies through the queryable callback path.
+//! - Only the Request(Query) arm reaches the queryables. A `MsgPut` or
+//!   `MsgDel` body is a publication its sender asks be answered: the
+//!   subscribers are handed it (`crate::network_message::request_publication`)
+//!   and this side owes its Final, as zenoh-pico's `_z_handle_request`
+//!   answers it. A `Default` body (an unknown tag) is a no-op.
 //! - Callbacks accumulate Replies / Errs via a `QueryResponder`
 //!   into a caller-owned `Vec<QueryReply>`. Actual outbound frame
 //!   encode + send is the caller's concern (R121j-5c wires the
@@ -3010,7 +3010,8 @@ const fn request_past_bounds(
 pub struct DispatchOutcome {
     /// Whether the Request carried a RESOLVABLE Query body and was therefore
     /// routed through the queryable table — wz's boundary equivalent of zenoh
-    /// entering `handle_query`.
+    /// entering `handle_query` — or a publication (a Put or a Del) whose key
+    /// resolves, routed to no queryable.
     ///
     /// `true` means the requester is owed EXACTLY ONE ResponseFinal, whatever
     /// [`matched`](Self::matched) is: a query that reached the table and found
@@ -3018,7 +3019,7 @@ pub struct DispatchOutcome {
     /// own timeout for an answer that was never coming.
     ///
     /// `false` is the two arms that are not application-visible at all — a
-    /// non-Query body, or a keyexpr the peer table cannot resolve. Neither owes
+    /// body of an unknown tag, or a keyexpr the peer table cannot resolve. Neither owes
     /// anything, matching zenoh's two pre-`handle_query` exits above.
     pub dispatched: bool,
     /// How many queryables the query matched and fired, in registration order.
@@ -3036,8 +3037,8 @@ pub struct DispatchOutcome {
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
 impl DispatchOutcome {
     /// The Request never reached the queryable table and its key was not the
-    /// reason (a non-Query body, or a value that could not be read): nothing
-    /// fired and nothing is owed.
+    /// reason (a body of an unknown tag, or a value that could not be read):
+    /// nothing fired and nothing is owed.
     pub const NOT_DISPATCHED: Self = Self {
         dispatched: false,
         matched: 0,
@@ -3075,6 +3076,64 @@ impl DispatchOutcome {
 // alloc)` (the `codec-request` codec_group + the `alloc` reply
 // accumulator). The control plane above (table + register + matching +
 // `dispatch_borrowed`) stays un-gated.
+/// Whether a Request whose body is `body` may owe a Final as it arrives, and so is refused before
+/// anything runs for it where no Final could be held: a Query, and a publication, a Put or a Del
+/// (`crate::network_message::request_publication`). Any other body owes nothing.
+#[cfg(all(
+    feature = "codec-request",
+    feature = "storage-profile",
+    feature = "alloc"
+))]
+fn arrives_owing(body: &RequestOwnedVariant) -> bool {
+    #[cfg(feature = "request-put-del")]
+    if matches!(
+        body,
+        RequestOwnedVariant::CodecZenohMsgPut(_) | RequestOwnedVariant::CodecZenohMsgDel(_)
+    ) {
+        return true;
+    }
+    matches!(body, RequestOwnedVariant::CodecZenohQuery(_))
+}
+
+/// What a publication's Request, a Put or a Del, is owed once its key is read: where the key
+/// resolves, its Final, whoever subscribes to the key, as a query routed to no queryable is owed
+/// one; where it does not, what a query whose key does not resolve is owed. zenoh-pico answers a
+/// publication once its key reads, and drops it with no answer where it does not
+/// (`vendor/zenoh-pico/src/session/subscription.c` @
+/// `_Z_RETURN_IF_ERR(_z_get_keyexpr_from_wireexpr(zn, &out->ke, wireexpr, peer, true));`).
+#[cfg(all(
+    feature = "codec-request",
+    feature = "storage-profile",
+    feature = "request-put-del"
+))]
+const fn publication_outcome(resolves: bool) -> DispatchOutcome {
+    if resolves {
+        DispatchOutcome::routed(0)
+    } else {
+        DispatchOutcome::UNRESOLVED
+    }
+}
+
+/// `publication_outcome` of the owned `request`, its key read through `spaces` as a query's is:
+/// a key past the bounded buffer is composed as a string of its own.
+#[cfg(all(
+    feature = "codec-request",
+    feature = "storage-profile",
+    feature = "request-put-del",
+    feature = "alloc"
+))]
+fn owned_publication_outcome<PS: Storage, OS: Storage>(
+    request: &RequestOwned,
+    spaces: MappingSpaces<'_, PS, OS>,
+) -> DispatchOutcome {
+    let resolves =
+        match resolve_wireexpr_into(&request.keyexpr.body, spaces, &mut KeyexprBuf::new()) {
+            Ok(key) => key.is_some(),
+            Err(KeyexprPastBound) => resolve_wireexpr_in(&request.keyexpr.body, spaces).is_some(),
+        };
+    publication_outcome(resolves)
+}
+
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
 impl<C: ResponderSink, P: Storage, I> QueryableRegistry<C, P, I> {
     /// R238 — in-process query loopback mirror of
@@ -3296,12 +3355,12 @@ impl QueryPeer {
 
     /// Route an inbound `Request` through the queryable table.
     ///
-    /// - Requests whose body is not `RequestVariant::CodecZenohQuery`
-    ///   (i.e. MsgPut / MsgDel / Default arms) are no-ops here. The
-    ///   AP MVP responder path only handles Query bodies; the other
-    ///   arms are accepted by the inbound parser for wire-shape
-    ///   completeness but have no application-visible side effect in
-    ///   the queryable surface.
+    /// - Only a Query body reaches the queryables. A publication's body, a
+    ///   Put or a Del, reaches none and is routed to no queryable where its
+    ///   key resolves, so it owes its Final as such a query does, after its
+    ///   subscribers were handed it by the subscribers' side
+    ///   (`crate::network_message::request_publication`). A body of an
+    ///   unknown tag is not dispatched.
     /// - The Request keyexpr is resolved through `peer_keyexpr_table`
     ///   (the shared mapping populated by the subscriber side's
     ///   `absorb_declare` from inbound `Declare(DeclKexpr)`). The
@@ -3354,11 +3413,14 @@ impl QueryPeer {
         L::Sink: QueryDelivered<X, L::RowId>,
     {
         let peer_keyexpr_table = peer_keyexpr_table.into();
-        // Only the Query body arm triggers application-visible
-        // dispatch — see scope note above. zenoh's wire entry never enters its
-        // Query arm for these bodies either (session.rs:2771).
+        // A Query reaches the queryables; a publication reaches none and is owed its Final
+        // as its key reads (`owned_publication_outcome`); any other body owes nothing.
         let query = match &request.body {
             RequestOwnedVariant::CodecZenohQuery(q) => q,
+            #[cfg(feature = "request-put-del")]
+            RequestOwnedVariant::CodecZenohMsgPut(_) | RequestOwnedVariant::CodecZenohMsgDel(_) => {
+                return owned_publication_outcome(request, peer_keyexpr_table);
+            }
             _ => return DispatchOutcome::NOT_DISPATCHED,
         };
 
@@ -3577,10 +3639,11 @@ impl QueryPeer {
     /// (session.rs:2769-2792). This is NOT the zero-match case, which
     /// DOES owe a Final — see the note above.
     ///
-    /// Non-Query body arms (MsgPut|MsgDel|Default) are no-ops at
-    /// this layer per the scope note on
-    /// [`Self::dispatch_request`]; they do not enqueue a Final
-    /// either.
+    /// A publication's Request, a Put or a Del body, reaches no queryable and
+    /// enqueues its Final on the rule a query routed to no queryable owes one by:
+    /// its subscribers are handed it by the subscribers' side
+    /// (`crate::network_message::request_publication`). A body of an unknown
+    /// tag enqueues nothing.
     #[cfg(feature = "alloc")]
     pub fn dispatch_messages<'a, L: LocalQueryables, F: RequestFinals, PS: Storage, OS: Storage>(
         &mut self,
@@ -3665,8 +3728,8 @@ impl QueryPeer {
                 // refused BEFORE any queryable runs, and counted: a reply that no
                 // Final can follow leaves the requester's `get` open until its own
                 // timeout, and the handler's work would answer nobody. Only a
-                // Query body can owe one, so only it is refused.
-                let arrival = if matches!(req.body, RequestOwnedVariant::CodecZenohQuery(_)) {
+                // Query or a publication can owe one, so only they are refused.
+                let arrival = if arrives_owing(&req.body) {
                     match Arrival::of(&mut *pending_final_rids, req.rid) {
                         Some(arrival) => arrival,
                         None => continue,
@@ -4319,19 +4382,65 @@ mod tests {
 
     #[cfg(feature = "request-put-del")]
     fn request_put(rid: crate::wire_id::RequestId, suffix: &str) -> RequestOwned {
+        request_publication(
+            rid,
+            literal_key(suffix),
+            RequestVariant::CodecZenohMsgPut(MsgPut::default()),
+        )
+    }
+
+    #[cfg(feature = "request-put-del")]
+    fn request_del(rid: crate::wire_id::RequestId, suffix: &str) -> RequestOwned {
+        request_publication(
+            rid,
+            literal_key(suffix),
+            RequestVariant::CodecZenohMsgDel(wz_codecs::lent::MsgDel::default()),
+        )
+    }
+
+    /// A Request whose body is a Put on the key the peer declared as `id`, with no suffix.
+    #[cfg(feature = "request-put-del")]
+    fn request_put_aliased(
+        rid: crate::wire_id::RequestId,
+        id: crate::wire_id::ExprId,
+    ) -> RequestOwned {
         let keyexpr = Wireexpr {
+            body: wz_codecs::lent::WireexprVariant::WireexprLocal(WireexprLocal {
+                id,
+                suffix_len: None.into(),
+                suffix: None.into(),
+            }),
+        };
+        request_publication(
+            rid,
+            keyexpr,
+            RequestVariant::CodecZenohMsgPut(MsgPut::default()),
+        )
+    }
+
+    #[cfg(feature = "request-put-del")]
+    fn literal_key(suffix: &str) -> Wireexpr<'_> {
+        Wireexpr {
             body: wz_codecs::lent::WireexprVariant::WireexprNonlocal(WireexprNonlocal {
                 id: 0,
                 suffix_len: Some(suffix.len() as u64).into(),
                 suffix: Some(sce_forge_runtime::codec::Text::try_from(suffix).unwrap()).into(),
             }),
-        };
+        }
+    }
+
+    #[cfg(feature = "request-put-del")]
+    fn request_publication<'a>(
+        rid: crate::wire_id::RequestId,
+        keyexpr: Wireexpr<'a>,
+        body: RequestVariant<'a>,
+    ) -> RequestOwned {
         Request {
             header: 0x1c,
             rid,
             keyexpr,
             extensions: Default::default(),
-            body: RequestVariant::CodecZenohMsgPut(MsgPut::default()),
+            body,
         }
         .try_into_owned_in::<crate::wire::WireStorage>()
         .unwrap()
@@ -4948,9 +5057,13 @@ mod tests {
         assert_eq!(si.sn, 42);
     }
 
+    /// A publication's Request, a Put or a Del body, reaches no queryable however its key matches,
+    /// and is routed to none, so it owes its Final as a query that matched nothing does. Turned
+    /// red by a publication dispatched as no Request (`DispatchOutcome::NOT_DISPATCHED`), which
+    /// leaves its sender waiting, or one handed to a queryable.
     #[cfg(feature = "request-put-del")]
     #[test]
-    fn dispatch_ignores_non_query_request_body_arms() {
+    fn a_publications_request_reaches_no_queryable_and_is_routed_to_none() {
         let mut reg = QueryableRegistry::new();
         let invocations = Arc::new(AtomicUsize::new(0));
         let counter = invocations.clone();
@@ -4959,16 +5072,31 @@ mod tests {
         })
         .expect("no quota is stated on this table");
 
+        for request in [request_put(1, "home/temp"), request_del(2, "home/temp")] {
+            let mut replies = KeptReplies::new();
+            let outcome = QueryPeer::default().dispatch_request(
+                &mut reg,
+                &request,
+                &HashMap::new(),
+                &mut replies,
+            );
+            assert_eq!(outcome, DispatchOutcome::routed(0), "rid {}", request.rid);
+            assert!(replies.is_empty());
+        }
+        // A key the peer never declared: unresolved, as a query on it is.
         let mut replies = KeptReplies::new();
-        let put_req = request_put(1, "home/temp");
-        QueryPeer::default().dispatch_request(&mut reg, &put_req, &HashMap::new(), &mut replies);
-
+        let unresolved = QueryPeer::default().dispatch_request(
+            &mut reg,
+            &request_put_aliased(3, 99),
+            &HashMap::new(),
+            &mut replies,
+        );
+        assert_eq!(unresolved, DispatchOutcome::UNRESOLVED);
         assert_eq!(
             invocations.load(Ordering::SeqCst),
             0,
-            "MsgPut body must not invoke queryable callbacks"
+            "a publication invokes no queryable callback"
         );
-        assert!(replies.is_empty());
     }
 
     // ── R223 Locality filter on QueryableRegistry ──
@@ -6810,75 +6938,38 @@ mod tests {
         }
     }
 
+    /// A publication's Request, a Put or a Del body, on a key the peer can read is owed its Final
+    /// whoever subscribes to the key, as zenoh-pico answers one
+    /// (`vendor/zenoh-pico/src/session/rx.c` @ `case _Z_REQUEST_PUT: {`), and fires no queryable
+    /// even where one matches; on a key it cannot read it is owed none, as pico drops it before it
+    /// answers. Turned red by a publication that owes no Final (its sender then waits for one
+    /// forever), or by one handed to the queryables.
     #[cfg(feature = "request-put-del")]
     #[test]
-    fn dispatch_messages_skips_final_when_request_body_is_not_a_query() {
-        // R311y338 — the second `DispatchOutcome::NOT_DISPATCHED` arm, given its
-        // own Final-level proof. Its sibling above (un-resolvable keyexpr) had
-        // one; this one only ever had a callback-level check
-        // (`dispatch_ignores_non_query_request_body_arms`, which asserts the
-        // handler does not fire but never looks at `finals`). After R311y337 made
-        // the Final key on `dispatched` rather than the match count, "a non-Query
-        // body owes nothing" became a load-bearing claim, so it gets pinned here
-        // rather than being inferred from the arm next door.
-        //
-        // Parity: zenoh's wire entry only enters its `RequestBody::Query(m)` arm,
-        // so a MsgPut-bodied Request never reaches `handle_query`, never builds a
-        // `QueryInner`, and therefore never drops one — no Final
-        // (session.rs:2769-2792). Together with the two emits-a-Final tests and
-        // the unresolvable guard, this pins the whole `DispatchOutcome` truth
-        // table: dispatched => exactly one Final, whatever `matched` is;
-        // not dispatched => none, ever.
+    fn dispatch_messages_owes_a_publications_request_its_final() {
         let mut reg = QueryableRegistry::new();
-        reg.register("home/temp", |_q, responder| {
+        let invocations = Arc::new(AtomicUsize::new(0));
+        let counter = invocations.clone();
+        reg.register("**", move |_q, responder| {
+            counter.fetch_add(1, Ordering::SeqCst);
             let _ = responder.send(AnswerParts::put(b"21.0"));
         })
         .expect("no quota is stated on this table");
 
-        // A resolvable keyexpr that WOULD match — the only thing withholding the
-        // Final here is the body arm, so this cannot pass for the wrong reason.
-        let messages = vec![NetworkMessage::Request(Box::new(request_put(
-            5,
-            "home/temp",
-        )))];
+        let messages = vec![
+            NetworkMessage::Request(Box::new(request_put(5, "home/temp"))),
+            NetworkMessage::Request(Box::new(request_del(6, "home/temp"))),
+            // Read by no subscriber: answered all the same.
+            NetworkMessage::Request(Box::new(request_put(7, "nobody/here"))),
+            // A key the peer never declared.
+            NetworkMessage::Request(Box::new(request_put_aliased(8, 99))),
+        ];
         let mut replies = KeptReplies::new();
         let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
-        QueryPeer::default().dispatch_messages(
-            &mut reg,
-            &messages,
-            &HashMap::new(),
-            &mut replies,
-            &mut finals.of_link(1, 0),
-        );
-        assert!(replies.is_empty(), "a MsgPut body fires no queryable");
-        assert!(
-            finals.is_empty(),
-            "a non-Query body never reached the table, so it owes no Final -- \
-             zenoh never enters handle_query for it either"
-        );
-    }
-
-    #[cfg(feature = "request-put-del")]
-    #[test]
-    fn dispatch_messages_ignores_push_response_declare_variants() {
-        let mut reg = QueryableRegistry::new();
-        let invocations = Arc::new(AtomicUsize::new(0));
-        let counter = invocations.clone();
-        reg.register("**", move |_q, _r| {
-            counter.fetch_add(1, Ordering::SeqCst);
-        })
-        .expect("no quota is stated on this table");
-
-        // A Request with a non-Query body arm (MsgPut) and a
-        // hypothetical Push routed through this registry must not
-        // invoke the queryable callback or schedule a Final.
-        let messages = vec![NetworkMessage::Request(Box::new(request_put(
-            1,
-            "home/temp",
-        )))];
-        let mut replies = KeptReplies::new();
-        let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
-        QueryPeer::default().dispatch_messages(
+        let mut peer = QueryPeer::default();
+        peer.set_unanswerable_final(crate::policy::QueryUnanswerableFinal::None);
+        let unresolved_answered = peer.answers_unresolved_queries();
+        peer.dispatch_messages(
             &mut reg,
             &messages,
             &HashMap::new(),
@@ -6886,8 +6977,21 @@ mod tests {
             &mut finals.of_link(1, 0),
         );
         assert_eq!(invocations.load(Ordering::SeqCst), 0);
-        assert!(replies.is_empty());
-        assert!(finals.is_empty());
+        assert!(replies.is_empty(), "a publication fires no queryable");
+        let mut expected = alloc::vec![
+            (5, QosLevel::DEFAULT),
+            (6, QosLevel::DEFAULT),
+            (7, QosLevel::DEFAULT),
+        ];
+        // A build whose domain holds `empty-final` alone answers an unresolved key too.
+        if unresolved_answered {
+            expected.push((8, QosLevel::DEFAULT));
+        }
+        assert_eq!(
+            owed(&mut finals),
+            expected,
+            "one Final per publication's request id"
+        );
     }
 
     #[cfg(feature = "codec-response-final")]

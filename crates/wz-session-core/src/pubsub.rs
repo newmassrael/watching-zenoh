@@ -2120,6 +2120,17 @@ impl<Q: Storage> SubscriberPeer<Q> {
         match record.kind() {
             #[cfg(any(feature = "pubsub-put", feature = "pubsub-delete"))]
             crate::driver_loop::RecordKind::Push => self.dispatch_in_place(keys, subs, cx, record),
+            // A publication's Request is handed to the subscribers as the Push of its body; its
+            // Final is the queryables' side's.
+            #[cfg(all(
+                feature = "codec-request",
+                feature = "request-put-del",
+                feature = "codec-push",
+                any(feature = "pubsub-put", feature = "pubsub-delete")
+            ))]
+            crate::driver_loop::RecordKind::Request => record
+                .lend_publication(|push| self.dispatch_in_place(keys, subs, cx, push))
+                .unwrap_or(0),
             crate::driver_loop::RecordKind::Declare => {
                 #[cfg(feature = "codec-declare")]
                 if let Some(declare) = record.lent_declare() {
@@ -2242,6 +2253,16 @@ impl<Q: Storage> SubscriberPeer<Q> {
         if let NetworkMessage::Push(push) = message {
             return self.dispatch_push(keys, subs, cx, push, reliability, 0);
         }
+        // A publication's Request is handed to the subscribers as the Push of its body.
+        #[cfg(all(
+            feature = "codec-request",
+            feature = "request-put-del",
+            feature = "codec-push",
+            any(feature = "pubsub-put", feature = "pubsub-delete")
+        ))]
+        if let Some(push) = publication_of_message(message) {
+            return self.dispatch_push(keys, subs, cx, &push, reliability, 0);
+        }
         self.take_control_record(keys, subs, message, answers);
         // `cx` is read by the Push's arm alone, which a build with no body op lacks.
         let _ = &cx;
@@ -2300,6 +2321,15 @@ impl<Q: Storage> SubscriberPeer<Q> {
         if let NetworkMessage::Push(push) = message {
             let reliability = _reliability;
             return self.project_push(keys, &*subs, push, reliability, true, 0);
+        }
+        #[cfg(all(
+            feature = "codec-request",
+            feature = "request-put-del",
+            feature = "codec-push",
+            any(feature = "pubsub-put", feature = "pubsub-delete")
+        ))]
+        if let Some(push) = publication_of_message(message) {
+            return self.project_push(keys, &*subs, &push, _reliability, true, 0);
         }
         self.take_control_record(keys, subs, message, answers);
         None
@@ -3223,6 +3253,24 @@ pub fn sample_of_push(
     #[cfg(not(feature = "pubsub-ts-stack"))]
     let _ = routed;
     Some(sample)
+}
+
+/// The owned Push of the publication `message` carries, when it is a Request whose body is a Put
+/// or a Del (`crate::network_message::request_publication`).
+#[cfg(all(
+    feature = "alloc",
+    feature = "codec-request",
+    feature = "request-put-del",
+    feature = "codec-push",
+    any(feature = "pubsub-put", feature = "pubsub-delete")
+))]
+fn publication_of_message(message: &NetworkMessage) -> Option<crate::wire::PushOwned> {
+    match message {
+        NetworkMessage::Request(request) => {
+            crate::network_message::request_publication::publication_of(request)
+        }
+        _ => None,
+    }
 }
 
 // How many times `scan_subscribers` ran on this thread: a message answered from the receive
@@ -7177,6 +7225,81 @@ mod tests {
             Some(Reliability::BestEffort),
             "FramePayload.reliable=false must project to Sample.reliability=BestEffort"
         );
+    }
+
+    /// A publication's Request, a Put or a Del body, reaches the subscribers its key matches as
+    /// the Push of that body does, of the body's kind, whether the receive copies the record or
+    /// lends it where its frame lies, and a key the subscriber does not match reaches no one.
+    /// Turned red by a subscriber side that takes a Request for no sample, the publication then
+    /// lost though its sender is answered.
+    #[cfg(all(feature = "codec-request", feature = "request-put-del"))]
+    #[test]
+    fn a_publications_request_reaches_the_subscribers_as_its_push_does() {
+        use crate::wire::{RequestOwned, RequestOwnedVariant};
+        let request = |rid, push: PushOwned| {
+            let body = match push.body {
+                PushOwnedVariant::CodecZenohMsgPut(put) => {
+                    RequestOwnedVariant::CodecZenohMsgPut(put)
+                }
+                PushOwnedVariant::CodecZenohMsgDel(del) => {
+                    RequestOwnedVariant::CodecZenohMsgDel(del)
+                }
+                PushOwnedVariant::Default { .. } => unreachable!("a fixture writes a Put or a Del"),
+            };
+            NetworkMessage::Request(Box::new(RequestOwned {
+                header: (push.header & !0x1f) | crate::wire_const::N_MID_REQUEST,
+                rid,
+                keyexpr: push.keyexpr,
+                extensions: push.extensions,
+                body,
+            }))
+        };
+        let messages = || {
+            vec![
+                request(1, push_with_keyexpr("topic/a")),
+                request(2, push_with_del_body("topic/b")),
+                request(3, push_with_keyexpr("elsewhere/c")),
+            ]
+        };
+        let expected = [
+            (crate::sample_kind::SampleKind::Put, String::from("topic/a")),
+            (crate::sample_kind::SampleKind::Del, String::from("topic/b")),
+        ];
+        let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut registry = SubscriberRegistry::new();
+        let into = heard.clone();
+        registry
+            .register("topic/**", move |sample| {
+                into.lock()
+                    .unwrap()
+                    .push((sample.kind, sample.keyexpr.to_string()));
+            })
+            .expect("no quota is stated on this table");
+        for message in messages() {
+            registry.dispatch(&message, Reliability::Reliable);
+        }
+        assert_eq!(*heard.lock().unwrap(), expected, "copied");
+        #[cfg(all(
+            feature = "codec-frame",
+            feature = "rx-push",
+            any(feature = "session-unicast", wz_group_frames)
+        ))]
+        {
+            heard.lock().unwrap().clear();
+            let outcome = crate::driver_loop::DriverLoopOutcome::FramePayload {
+                priority: crate::qos::Priority::DEFAULT,
+                reliable: true,
+                sn: 0,
+                messages: messages(),
+                has_ext: false,
+            };
+            crate::driver_loop::deliver_frame(&outcome, |event| {
+                if let crate::driver_loop::IterationEvent::InPlace(record) = event {
+                    registry.dispatch_record(&record);
+                }
+            });
+            assert_eq!(*heard.lock().unwrap(), expected, "lent");
+        }
     }
 
     #[test]

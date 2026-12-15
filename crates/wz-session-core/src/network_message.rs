@@ -2630,6 +2630,14 @@ pub(crate) mod push_read;
 ))]
 mod request_read;
 
+// A Request whose body is a Put or a Del, handed to the subscribers as the Push of that body.
+#[cfg(all(
+    feature = "codec-request",
+    feature = "request-put-del",
+    feature = "codec-push"
+))]
+pub(crate) mod request_publication;
+
 #[cfg(all(
     feature = "codec-frame",
     feature = "codec-response",

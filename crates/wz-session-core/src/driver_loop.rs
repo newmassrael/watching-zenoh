@@ -1371,6 +1371,36 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         }
     }
 
+    /// This record as the Push of the publication its Request carries, lent to `lend`: a Request
+    /// whose body is a Put or a Del is handed to the subscribers as the Push of that body would
+    /// be, on the same key, channel, band and sender, with the same chain
+    /// (`crate::network_message::request_publication`). Its Final is the queryables' side's to
+    /// owe. `None` for a record that is no such Request, and in a build that reads no Push off
+    /// the wire, whose subscribers are handed none.
+    #[cfg(all(
+        feature = "codec-request",
+        feature = "request-put-del",
+        feature = "codec-push"
+    ))]
+    pub fn lend_publication<R>(&self, lend: impl FnOnce(&InPlaceRecord<'_, 'f>) -> R) -> Option<R> {
+        #[cfg(all(feature = "rx-push", feature = "storage-profile"))]
+        {
+            let push = crate::network_message::request_publication::publication_read(
+                self.request_read()?,
+            )?;
+            let base: InPlaceRecord<'_, 'f> = *self;
+            Some(lend(&InPlaceRecord {
+                record: RecordView::Push(&push),
+                ..base
+            }))
+        }
+        #[cfg(not(all(feature = "rx-push", feature = "storage-profile")))]
+        {
+            let _ = lend;
+            None
+        }
+    }
+
     /// The Response, read as its view where its frame lies: a few words and the bytes
     /// its keyexpr, extensions and body occupy. `None` when the record is of another kind.
     ///

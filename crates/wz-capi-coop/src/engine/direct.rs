@@ -1537,6 +1537,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     &self.records,
                     &IterationEvent::InPlace(*record),
                 );
+                // A publication's subscribers are handed it before its Final is owed, as
+                // zenoh-pico's receive triggers them before it answers the request id.
+                #[cfg(feature = "push")]
+                let Some(held) = self.publish_request(held, record) else {
+                    return AfterRecord::NOTHING;
+                };
                 #[cfg(wz_owes_answers)]
                 if let Some(held) = self.keep_request(held, record) {
                     self.request(held, record);
@@ -1830,6 +1836,41 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         #[cfg(all(test, feature = "std", feature = "queryable"))]
         {
             *self.records.after_pushes = true;
+        }
+    }
+
+    /// A Request whose body is a Put or a Del, under `held`: handed to the subscribers its key
+    /// reaches as the Push of that body is (`InPlaceRecord::lend_publication`), the session's lock
+    /// let go of while they run as a Push's are, and the session taken again for the Final the
+    /// queryables' side owes it (`Self::request`). Any other Request is given back under `held`
+    /// unread. `None` once the session closed.
+    #[cfg(all(feature = "push", feature = "queryable"))]
+    // Out of line, as each kind's own arm: the Push it lends stays in this frame.
+    #[inline(never)]
+    fn publish_request(
+        &mut self,
+        held: LiveCore<'a, L, C, Abi>,
+        record: &InPlaceRecord<'_, '_>,
+    ) -> Option<LiveCore<'a, L, C, Abi>> {
+        let engine = self.engine;
+        let face = self.records.face;
+        let mut held = Some(held);
+        record.lend_publication(|push| {
+            if let Some(held) = held.take() {
+                engine.hand_lent_push_held(
+                    held,
+                    face,
+                    push,
+                    #[cfg(wz_pushes_apart)]
+                    None,
+                    #[cfg(wz_push_runs)]
+                    None,
+                );
+            }
+        });
+        match held {
+            Some(held) => Some(held),
+            None => self.take_session(),
         }
     }
 
