@@ -421,6 +421,93 @@ fn the_replay_tells_a_key_expression_before_the_subscriber_that_names_it() {
     SessionDrive::close(&*engine);
 }
 
+/// A put that names a key expression declaration a new link was not told yet waits for it: a
+/// paced replay tells one declaration a turn, and a blocking put on the last one's id, made while
+/// the replay owes it, reaches the router only after that declaration, naming it, so the router
+/// never reads a Push by an id it does not hold. zenoh-pico pushes a new peer every declaration
+/// before anything can name one (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
+/// `(void)_z_interest_push_declarations_to_peer(_z_transport_common_get_session(&ztu->_common), (void *)new_peer);`)
+/// and names a declared key by its id on every peer
+/// (`vendor/zenoh-pico/src/session/keyexpr.c` @
+/// `_z_wireexpr_t _z_declared_keyexpr_alias_to_wire(const _z_declared_keyexpr_t *key, const _z_session_t *session) {`).
+/// CONTROL: the router had not been told the declaration when the put was made. Turned red by a
+/// put sent on a link before the link held the declaration it names (`Replays::names_on` not
+/// asked by a form's put).
+#[cfg(feature = "push")]
+#[test]
+fn a_put_reaches_a_new_link_only_after_the_declaration_it_names() {
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+
+    // A build that reaches no pace tells every declaration in its first turn.
+    if !ReplayPacing::REACHABLE {
+        return;
+    }
+    let first = Router::start(CatchAll::None);
+    let port = first.port;
+    let engine = open_with(CoopConfig {
+        redial_ms: core::num::NonZeroU64::new(50),
+        open_timeout_ms: 300,
+        ..config(&first)
+    });
+    let keys = ["owed/a", "owed/b", "owed/c"];
+    let holds: Vec<_> = keys
+        .iter()
+        .map(|key| {
+            engine
+                .acquire_keyexpr(key)
+                .expect("room for a key expression declaration")
+        })
+        .collect();
+    until(&engine, "the router to be told every declaration", || {
+        first.seen(|seen| seen.keyexprs.len()) == keys.len()
+    });
+    first.send(Command::Close);
+    drop(first);
+    until(&engine, "the link to be lost", || {
+        engine.peer_identities().is_empty()
+    });
+    engine
+        .set_replay_pacing(ReplayPacing::new(1, 300))
+        .expect("a build that reaches a pace takes one");
+    let second = Router::start_on(port, CatchAll::None);
+    until(&engine, "the first turn of the replay", || {
+        told(&second) >= 1
+    });
+    let id = holds[keys.len() - 1].mapping_id();
+    assert!(
+        !second.seen(|seen| seen.keyexprs.contains(&u64::from(id))),
+        "CONTROL: the declaration the put names is owed still"
+    );
+    engine
+        .publish_on_wire_all(
+            keys[keys.len() - 1],
+            &WireKey::aliased(id, None),
+            b"after",
+            &PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(CongestionControl::Block),
+        )
+        .expect("a put the link carries");
+    until(&engine, "the router to receive the put", || {
+        second.seen(|seen| seen.pushes) == 1
+    });
+    assert_eq!(
+        second.seen(|seen| seen.undeclared_pushes.clone()),
+        [],
+        "the put named a declaration the link was not told yet"
+    );
+    assert_eq!(
+        second.seen(|seen| seen.push_keys.clone()),
+        [(id, None)],
+        "the put names the declaration once the link holds it"
+    );
+    for hold in holds {
+        hold.release(&*engine);
+    }
+    SessionDrive::close(&*engine);
+}
+
 /// A pace the build cannot reach is refused as a snapshot that selects the policy's `on` is
 /// refused there, and the session keeps the pace it had; a build that reaches one takes it, and
 /// no pace is taken by every build. The CONTROL is the build's own selection of the policy: the
