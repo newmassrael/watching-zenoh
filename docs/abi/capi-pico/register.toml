@@ -1806,6 +1806,31 @@ dialled a node the program had let go. The behaviour of each mode is zenoh-pico'
 default, and every other cadence a program may want is a value it states for any mode.
 '''
 
+[[revision]]
+revision = 107
+major = 1
+records = ["link-takeover", "unicast-batch-opening"]
+summary = '''
+A capability of the pico ABI, off in its default build and in every preset: `link-takeover`, under
+which a link taken off a port from a node the session holds an established link from, taken off a
+port too, takes that link's place once its handshake is done, the held link's session ended with
+nothing more written on it. It turns on the session policy of its name, whose zenoh-pico, zenoh and
+zenoh-c originals keep the held link. Nothing a program built against the revision before calls
+changes.
+
+The pico ABI's config.h states `Z_BATCH_UNICAST_SIZE` as 2048, zenoh-pico's CMake default and the
+batch a session advertises in its InitSyn with nothing stated, on the arms that stated 65535:
+host-peer-all, host-peer-all-st, host-peer-ext-admin, host-peer-ext-admin-st, host-peer-admin and
+host-peer-admin-st, on each of their targets. The build's value is the unicast batch's capacity: a
+session opens at 2048, and its config states another up to that capacity
+(`PICO_UNICAST_BATCH_BYTES` under `ZEXT_CONFIG_LIMITS_KEY`). The release libraries and the host
+program arms keep 65535 as that capacity; host-peer-admin and host-peer-admin-st, built to be
+compared with zenoh-pico built with CMake, hold 2048. No signature, type or layout changes.
+A break, approved by the owner's delegate, 2026-12-15: The unicast batch is a term of a session's handshake, as the group batch is a term of its Join: a
+session opens at the batch of zenoh-pico built with CMake whatever capacity the build holds, so the
+header states the number a session advertises with nothing stated, as it states the group batch.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -3389,3 +3414,8 @@ since = 106
 id = 169
 name = "peer-close-final"
 since = 106
+
+[[capability]]
+id = 170
+name = "link-takeover"
+since = 107

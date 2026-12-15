@@ -2,7 +2,7 @@
  "format": "wz-capi-abi-baseline",
  "version": 2,
  "major": 1,
- "revision": 106,
+ "revision": 107,
  "open_enums": [
   "_z_reply_tag_t",
   "z_congestion_control_t",
@@ -331,6 +331,14 @@
     "type zext_engine_t removed",
     "macro ZEXT_ENGINE_COOPERATIVE removed",
     "macro ZEXT_ENGINE_TOKIO removed"
+   ]
+  },
+  {
+   "major": 1,
+   "revision": 107,
+   "reason": "unicast-batch-opening: A break, approved by the owner's delegate, 2026-12-15: The unicast batch is a term of a session's handshake, as the group batch is a term of its Join: a\nsession opens at the batch of zenoh-pico built with CMake whatever capacity the build holds, so the\nheader states the number a session advertises with nothing stated, as it states the group batch.",
+   "breaks": [
+    "macro Z_BATCH_UNICAST_SIZE: = 65535 -> = 2048"
    ]
   }
  ],
@@ -2641,7 +2649,7 @@
  },
  "macros": {
   "ZEXT_ABI_MAJOR": "= 1",
-  "ZEXT_ABI_REVISION": "= 106",
+  "ZEXT_ABI_REVISION": "= 107",
   "ZEXT_API": "text __declspec(dllimport)",
   "ZEXT_CALL": "text __cdecl",
   "ZEXT_CAP_ACCEPT_COOKIE": "= 94",
@@ -2717,6 +2725,7 @@
   "ZEXT_CAP_LINK_REPORT": "= 124",
   "ZEXT_CAP_LINK_SETTINGS": "= 65",
   "ZEXT_CAP_LINK_SET_READS": "= 70",
+  "ZEXT_CAP_LINK_TAKEOVER": "= 170",
   "ZEXT_CAP_LINK_TASKS": "= 140",
   "ZEXT_CAP_LINK_TCP": "= 126",
   "ZEXT_CAP_LINK_TIMES": "= 157",
@@ -3018,6 +3027,7 @@
   "ZEXT_FEATURE_LINK_REPORT": "= 0",
   "ZEXT_FEATURE_LINK_SETTINGS": "= 0",
   "ZEXT_FEATURE_LINK_SET_READS": "= 0",
+  "ZEXT_FEATURE_LINK_TAKEOVER": "= 0",
   "ZEXT_FEATURE_LINK_TASKS": "= 0",
   "ZEXT_FEATURE_LINK_TIMES": "= 0",
   "ZEXT_FEATURE_LINK_TLS": "= 0",
@@ -3391,7 +3401,7 @@
   "ZP_PLATFORM_SOCKET_LINKS_ENABLED": "= 1",
   "ZP_PLATFORM_SOCKET_WINDOWS": "= 1",
   "Z_BATCH_MULTICAST_SIZE": "= 2048",
-  "Z_BATCH_UNICAST_SIZE": "= 65535",
+  "Z_BATCH_UNICAST_SIZE": "= 2048",
   "Z_CONFIG_ADD_TIMESTAMP_DEFAULT": "text \"false\"",
   "Z_CONFIG_ADD_TIMESTAMP_KEY": "= 74",
   "Z_CONFIG_CONNECT_EXIT_ON_FAILURE_CLIENT_DEFAULT": "text \"true\"",

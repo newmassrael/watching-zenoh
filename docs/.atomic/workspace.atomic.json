@@ -12784,6 +12784,21 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5978": {
+      "decision_summary": "A listener that is dialled again by a peer it still holds keeps the held link by default, as zenoh-pico does; retiring the held link for the new one is a capability (link-takeover, off by default) a build turns on.",
+      "changes_bullets": [
+        "Link takeover policy keep-held or retire-held, retire-held behind WZ_CAP_LINK_TAKEOVER; docs/abi/pending/link-takeover.toml; redial integration tests dial as a wz client, the mode that dials again."
+      ],
+      "verification_bullets": [
+        "Size at 9900693b39: nostd, pdef, api and ship +0, RAM +0; files::pico_listener_redial_on_wz_capi --ignored at f5677860d7: 2 passed (368.9 s); the lane's own unit tests green."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A wz peer does not dial a lost peer again, as zenoh-pico does; a profile that wants upstream zenoh's peer redial turns reconnect-pace on."
+      ]
     }
   },
   "inventory_entries": {
