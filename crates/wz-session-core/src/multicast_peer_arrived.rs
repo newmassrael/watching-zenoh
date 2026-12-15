@@ -72,10 +72,6 @@ pub struct MulticastPeerArrived {
     /// reports the member as a transport of its own names that link by, as it would from the
     /// member table's `MulticastMember`.
     pub locator: core::net::SocketAddr,
-    /// Whether the member was let go of for a gap on its reliable channel
-    /// (`MulticastPeerLostReason::ReliableGap`) and this is its return, or may be: what it
-    /// declared went with it, and a host that asked its members for their declarations asks again.
-    pub after_gap: bool,
 }
 
 #[cfg(test)]
@@ -100,7 +96,6 @@ mod tests {
             peer: MulticastPeerId::from_wire(&[0xAA, 0xBB, 0xCC]),
             whatami: WhatAmI::Router,
             locator: SOURCE,
-            after_gap: false,
         };
         assert_eq!(arrived.peer.as_slice(), &[0xAA, 0xBB, 0xCC]);
         assert_eq!(arrived.whatami, WhatAmI::Router);
@@ -120,7 +115,6 @@ mod tests {
             peer: MulticastPeerId::from_wire(&[0x22; OBSERVER_ZID_MAX + 3]),
             whatami: WhatAmI::Peer,
             locator: SOURCE,
-            after_gap: false,
         };
         assert_eq!(arrived.peer.as_slice().len(), OBSERVER_ZID_MAX);
     }

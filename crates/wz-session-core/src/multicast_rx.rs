@@ -647,7 +647,7 @@ where
                             // beacon must NOT re-announce: a consumer that builds
                             // per-peer state on arrival would rebuild it every join
                             // interval.
-                            if matches!(admission, JoinOutcome::Admitted | JoinOutcome::Returned) {
+                            if admission == JoinOutcome::Admitted {
                                 on_event.event(IterationEvent::MulticastPeerArrived(
                                     MulticastPeerArrived {
                                         peer: MulticastPeerId::from_wire(
@@ -656,7 +656,6 @@ where
                                         // The role the judge admitted it by.
                                         whatami,
                                         locator: src,
-                                        after_gap: matches!(admission, JoinOutcome::Returned),
                                     },
                                 ));
                             }

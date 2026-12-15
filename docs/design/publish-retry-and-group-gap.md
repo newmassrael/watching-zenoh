@@ -149,37 +149,18 @@ by a take (`write_owed_now`). The feature is `admission-retry` (the session core
 
 ## 4. A reliable gap on a group
 
-The group's receive is the session core's walks (`multicast_rx`), shared by the tokio and the
-cooperative engines. The dispatcher's SN gate already tells a forward jump from the next frame
-(`sn::RxAdmit::Gap`) and admits both.
+`reliable-gap-reconnect` is a policy of unicast links: it reopens a link dialled to a peer or
+accepted by a listener while the peer's initial declarations are not yet final. A group has no
+link to reopen. Letting a member go for a gap waits on that member's next JOIN, and a member whose
+JOIN does not come is heard from no more while its datagrams keep arriving. So a group accepts a
+reliable gap under every value of the policy:
 
-- `MulticastDispatcher::ingest_frame_by_src_qos` and `ingest_fragment_by_src_qos` answer
-  `FrameIngest::ReliableGap` and `FragmentIngest::ReliableGap` for a jump on the reliable
-  channel (the frame's SN taken as the baseline, the lease refreshed, as an admitted frame's).
-- The walks read the session's `reliable-gap-reconnect` (`MulticastParams::policy`) through
-  `sn::reacts_to_gap`. A group member's declarations have no end the walks see, so
-  `until-declarations-synced` and `until-declarations-synced-when-begun` act as `always`, as
-  the policy's text says of an engine that reports no such end. Under `off` a gap is admitted as
-  before.
-- Reacting, the walk lets the member go as a member whose JOIN changed the group's terms is let
-  go of: its chains aborted, the departure told as `MulticastPeerLost` with the new reason
-  `MulticastPeerLostReason::ReliableGap`, what it declared retracted; the frame that showed the
-  jump is dropped. The member's next JOIN admits it again (`MulticastPeerArrived`), and its later
-  frames are read from the SN that JOIN states.
-- **The declarations again.** zenoh-pico asks nothing of a member that arrives on a group. A
-  member let go for a gap held declarations this node has now retracted, so the cooperative
-  engine owes the group the asks a join of the group makes, its members' keyexprs and the tokens
-  of the session's liveliness subscribers, once that member arrives again: the join's cells keep
-  the zids of the members let go for a gap (as many as the group's member table holds), and the
-  arrival of one of them owes the asks again (`GroupFace::renew_asks`). The read's turn makes
-  them through the row's send place (`CoopEngine::ask_group`); in the round's form
-  (`wz_round`), where each group's session is a task, the join's event closure notes the members
-  and the round's bookkeeping asks (`Core::ask_group_for_keyexprs`).
-- **The filters again.** The same return asks again what each write filter asked the group at
-  its declaration: its members' subscribers or queryables on the filter's key, by the id the
-  filter spent (`WriteFilterRow::group_ask_id`), its key named as the tables name it
-  (`SessionTables::filter_wire_of`). A matching listener's own filter asks no group; under
-  `write-filter-scope = off` nothing is asked, as at the declaration.
+- The group's walks (`multicast_rx`, shared by the tokio and the cooperative engines) admit a
+  frame or a fragment whose reliable channel jumped as the dispatcher's SN gate judged it
+  (`sn::RxAdmit::Gap`): the gate moves to the new SN and the member's records are lent as the
+  next frame's are.
+- The member is kept: nothing it declared is retracted and nothing is asked of the group again.
+  The member table keeps no id of a member that left, and no arrival is told as a return.
 
 ## 5. A gap on a unicast link
 
@@ -192,7 +173,6 @@ cooperative engine redials a link it dialled. TCP does not jump, so the measured
 - A retry on the arms that keep one send place (`wz_one_send_place`), keep the round
   (`wz_round`), dial alone, or take groups and no ports: refused by name
   (`wz_capi_coop::CARRIES_ADMISSION_RETRY` is false there).
-- The tokio engine's group asks nothing again after a gap; it is not the C library's engine.
 - A join again (the group's link lost and joined) asks a write filter's Interest nothing again:
   each member sees a new JOIN and declares to it as to every new peer.
 - The policy's text in `deploy/wz-config.toml` still says only the tokio engine reconnects; it is
