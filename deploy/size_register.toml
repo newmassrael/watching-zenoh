@@ -2705,34 +2705,36 @@ deletes = ["Session::owe_placing", "FaceSite::empty_or_next"]
 
 [[step]]
 id = "WW-U"
-title = "one receive of a unit: the gate, the reassembly and the control in one body a row"
+title = "one pulled receive: the link hands back the unit it holds and the read dispatches it, no callback between the layers"
 design = "docs/size/win-design/win-wire.md"
-section = "5"
+section = "5.1"
 status = "not-started"
-families = ["transport", "inbound", "rest"]
+families = ["transport", "inbound", "read-turn", "peers", "rest"]
 cases = ["pico-api-coop-nostd"]
 owner = "ww-unit-link-1216"
-estimate = [2300, 3600]
-deletes = ["drive::read_control_in_place", "drive::fragment_in_face", "drive::dispatch_datagram_in", "drive::dispatch_datagram_reassembling", "drive::lean_in_place", "drive::pass_over_records", "driver_loop::tell_empty_frame", "OnUnit"]
+estimate = [500, 1500]
+deletes = ["OnUnit", "SessionDatagramLink::lend", "SessionDatagramLink::recv_with", "LinkRx::take_held", "LinkRx::serve"]
+after = ["WW-L"]
 
 [[step]]
 id = "WW-L"
-title = "one link body: one open, one receive, one write, the framing its data"
+title = "one link flow: a stream's and a datagram's link one body, the framing its data"
 design = "docs/size/win-design/win-wire.md"
-section = "5"
+section = "5.1"
 status = "not-started"
 families = ["links", "read-turn", "publish-tx"]
 cases = ["pico-api-coop-nostd"]
 owner = "ww-unit-link-1216"
-estimate = [4000, 6500]
-deletes = ["IpLinks::begin_initiator_for", "LinkPlace::stream", "ErasedSocket", "StreamFlow::hand_over", "LinkBody::waits_for_buffer", "DatagramFlow::recv_copied"]
+estimate = [1500, 2500]
+deletes = ["DatagramFlow", "LinkBody::Datagram", "LinkPlace::stream", "LinkPlace::datagram"]
 
 [[step]]
 id = "WW-RL"
 title = "one row through the three layers: the runtime's, the core's and the engine's"
 design = "docs/size/win-design/win-wire.md"
 section = "5"
-status = "not-started"
+status = "folded"
+into = ["WW-U"]
 families = ["read-turn", "peers", "inbound", "rest"]
 cases = ["pico-api-coop-nostd"]
 owner = "ww-unit-link-1216"

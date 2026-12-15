@@ -213,6 +213,51 @@ the scout's socket is a group row's socket, its Hellos read by the group row's t
 the reference's scouting job (`_z_scout_inner`) is counted outside these areas (bound 25 B here), and a row
 the table already has costs no open of its own. After l3-group's G4. Estimate -800 to -1,500 B api, **R**.
 
+### 5.1 The unit, the link and the row, read against the code
+
+Read on the crates of `2046ddc676` and the symbols of the api image built from them (**L**), after the
+steps above were written. Section 8.1's rows for WW-U, WW-L and WW-RL read as this section.
+
+**What the first forms named.** No receive path a shape is left: `dispatch_datagram` and
+`dispatch_datagram_reassembling` wrap `dispatch_datagram_in`, which has no symbol of its own, and a
+unit is told by its kind once (`dispatch_unit`, inlined). Each body WW-U named is one copy in the
+image: the take's closure through `OnUnit` 1,672 B (the receive itself), `read_control_in_place`
+2,379, `control_unit` 319, `fragment_in_face` 1,019, `pass_over_records` 94, `tell_empty_frame`
+71; `lean_in_place` is in none of the four images. Deleting a name inlines its body, so the bytes
+move; `read_control_in_place` stays out of line by the stack gate (`scripts/lib/stack_frame_gate.py`),
+which keeps a handshake's frame off a Frame's walk. The control half of the gap (2,698 B against the
+reference's switch on a transport message, 191 B) is the translation of a control message into the
+session machine's event (`decide_admitted`), which WW-E deletes: it is counted there. WW-RL's traits
+have one implementor each in the image, and a type parameter of one type costs no byte (D1-L2,
+`docs/design/receive-one-reader.md` section 8.9): deleting them deletes nothing, so WW-RL folds into
+WW-U, whose bytes are the bodies of its layers. `D1-left` landed with its D1-L1 (`ecd184278a`) and its
+design leaves nothing more.
+WW-L's `ErasedSocket` is the reference's table of a link's functions already, and a place of one
+socket a flow reads it with no table (`StackSockets`): about 110 B of it are left in the image.
+
+**WW-U: one pulled receive.** The read reaches a unit through layers that each hand the next a
+closure: the walk's take (`FaceRx::take_held` of `LinkRx`, 743 B) runs the pump's take
+(`LinkSession::take_input`), which lends the link a callback (`OnUnit`) that the flow calls with the
+unit (`StreamFlow::receive`, `DatagramFlow::recv_copied`), and the session's receive
+(`UnicastRx::dispatch_datagram`) runs inside it; the session's bookkeeping is a second entry through
+the same layers (`FaceRx::serve`, 598 B). Replaced by a link that answers the unit it holds as a
+borrow and is told after the dispatch whether the unit was used or kept: the read dispatches it in its
+own frame, so the take is one body and no closure is erased or called. Smaller by construction: the
+reference's read fills its buffer and calls the transport's handling of what it read, one call. Per
+message: one indirect call and one closure frame fewer. Deletes `OnUnit`,
+`SessionDatagramLink::lend` and `recv_with`, and the take and serve bodies of `LinkRx`. After WW-L, so
+one flow is changed. Estimate -500 to -1,500 B api, **R**.
+
+**WW-L: one link flow.** The link is two flows under one tag (`LinkBody`): `StreamFlow` 5,018 B in 16
+bodies and `DatagramFlow` 1,754 B in 7 in the api image, the tag's arms 940 B in 17. Replaced by one
+flow whose framing is data: a datagram is one unit whole, a stream's unit is behind its length (or a
+WebSocket's frame); the receive reads into its buffer and finds the unit's bounds by the framing, the
+send writes a whole batch or owes the rest. Deletes `DatagramFlow`, the tag's datagram arm and the
+two makers of `LinkPlace`. Smaller by construction: the reference has one link record and one receive
+that asks whether its link is streamed. Per message: no match on the tag at each call. Estimate -1,500
+to -2,500 B api, **R**: the bound is `DatagramFlow`'s bodies and the tag's arms, less the framing's
+branch.
+
 ## 6. The codec
 
 | job (api) | wz | reference | over |
