@@ -1,0 +1,8 @@
+summary = '''
+Two capabilities a build may carry: reconnect-pace, the reconnect values other than as-mode, and
+peer-close-final, the peer-close-is-final policy's on. Off, as in the zenoh-pico preset, a session
+redials as its mode does and a peer's Close ends no dial; a policy that states another value is
+refused. The zenoh and zenoh-c presets carry both.
+'''
+change = "addition"
+adds = ["reconnect-pace", "peer-close-final"]

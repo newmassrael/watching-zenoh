@@ -216,9 +216,10 @@ impl Reconnect {
     };
 
     /// zenoh's: the first dial at once, the rounds after it grown by the connect schedule, an
-    /// endpoint dialled again after any end, each dial given the open's timeout.
-    #[cfg(feature = "carries-reconnect-pace")]
-    pub const IMMEDIATE_BACKOFF: Self = Self {
+    /// endpoint dialled again after any end, each dial given the open's timeout. The tests'
+    /// pace of it; the open reads its own from the policy (`Self::of`).
+    #[cfg(all(test, feature = "carries-reconnect-pace"))]
+    const IMMEDIATE_BACKOFF: Self = Self {
         grows: true,
         ..Self::AT_ONCE
     };

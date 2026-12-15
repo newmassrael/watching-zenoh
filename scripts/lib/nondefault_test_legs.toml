@@ -3571,10 +3571,12 @@
 "wz-capi-pico:*:24b1f6a5 multicast-locator-keys" = ""
 "wz-capi-pico:*:24b1f6a5 multicast-send-hold" = ""
 "wz-capi-pico:*:24b1f6a5 outbound-key-canon" = ""
+"wz-capi-pico:*:24b1f6a5 peer-close-final" = ""
 "wz-capi-pico:*:24b1f6a5 prepared-group-puts" = ""
 "wz-capi-pico:*:24b1f6a5 push-runs" = ""
 "wz-capi-pico:*:24b1f6a5 query-replies-with-final" = ""
 "wz-capi-pico:*:24b1f6a5 reassembly-router" = ""
+"wz-capi-pico:*:24b1f6a5 reconnect-pace" = ""
 "wz-capi-pico:*:24b1f6a5 redeclare" = ""
 "wz-capi-pico:*:24b1f6a5 rest-puts" = ""
 "wz-capi-pico:*:24b1f6a5 rx-key-plans" = ""
@@ -3752,10 +3754,12 @@
 "wz-capi-pico:--test-target=it:80ccec16 multicast-send-hold" = ""
 "wz-capi-pico:--test-target=it:80ccec16 object-pool" = ""
 "wz-capi-pico:--test-target=it:80ccec16 outbound-key-canon" = ""
+"wz-capi-pico:--test-target=it:80ccec16 peer-close-final" = ""
 "wz-capi-pico:--test-target=it:80ccec16 prepared-group-puts" = ""
 "wz-capi-pico:--test-target=it:80ccec16 push-runs" = ""
 "wz-capi-pico:--test-target=it:80ccec16 query-replies-with-final" = ""
 "wz-capi-pico:--test-target=it:80ccec16 reassembly-router" = ""
+"wz-capi-pico:--test-target=it:80ccec16 reconnect-pace" = ""
 "wz-capi-pico:--test-target=it:80ccec16 redeclare" = ""
 "wz-capi-pico:--test-target=it:80ccec16 rest-puts" = ""
 "wz-capi-pico:--test-target=it:80ccec16 rx-key-plans" = ""
@@ -7885,16 +7889,23 @@
 "wz-session-core:link_gate:::140143c2 link-history-gate" = ""
 
 # A retry paced by the schedule its owner states (`retry-schedule`): its first wait, factor and
-# ceiling, and a session that dials again waiting longer each round until a link is up.
+# ceiling, and a session that dials again waiting longer each round until a link is up, under
+# the pace past the mode's and a peer's Close taken as final (`carries-reconnect-pace`,
+# `carries-peer-close-final`), which only grow the rounds and end the dials where carried.
 "wz-session-core:link_life:::2c0be1b9" = "wz-session-core|hook|link_life::|"
+"wz-session-core:link_life:::2c0be1b9 carries-peer-close-final" = ""
+"wz-session-core:link_life:::2c0be1b9 carries-reconnect-pace" = ""
 "wz-session-core:link_life:::2c0be1b9 retry-schedule" = ""
 "wz-session-core:link_life:::2c0be1b9 session-unicast" = ""
 
 # The face departures held for the watchers of the session's faces (`face-departures`, off by
 # default since a build with no watcher holds none): the dial role's lost link waiting in
 # `Departing` until its owner tells it (`link_life::`). A group's members are told from the
-# face table's peer rows, so no group admission and no MCU group drive reads it. NOT YET MEASURED.
+# face table's peer rows, so no group admission and no MCU group drive reads it. Under the pace
+# (`carries-reconnect-pace`) a first wait after the loss is held past the departure. NOT YET
+# MEASURED.
 "wz-session-core:link_life:::ee56a85f" = "wz-session-core|hook|link_life::|"
+"wz-session-core:link_life:::ee56a85f carries-reconnect-pace" = ""
 "wz-session-core:link_life:::ee56a85f face-departures" = ""
 "wz-session-core:link_life:::ee56a85f session-unicast" = ""
 

@@ -4,8 +4,9 @@ policy (zext_config_set_policy, or the zext policies of a config document), in p
 no-redial policy, which is gone. as-mode, the default, has a client dial the endpoint again at
 once and then every RECONNECT_INTERVAL_MS (1000 by default) and a peer or a router dial it no
 more, as zenoh-pico's client and peer do; none, at-once-then-interval, fixed-interval,
-after-peer-lease and immediate-backoff apply to a session of any mode. peer-close-is-final (off by
-default) makes a Close from the peer final for that link. RECONNECT_ATTEMPT_TIMEOUT_MS bounds each
+after-peer-lease and immediate-backoff apply to a session of any mode where the build has the
+reconnect-pace capability. peer-close-is-final (off by default) makes a Close from the peer final
+for that link where the build has the peer-close-final capability. RECONNECT_ATTEMPT_TIMEOUT_MS bounds each
 dial after a loss (0, the default, gives it the link's own open timeout), and a multicast group
 lost once joined is joined again every MULTICAST_REOPEN_INTERVAL_MS (1000 by default) whatever the
 reconnect policy. A client that lets go of a link it can still write to (its lease ran out, a send
