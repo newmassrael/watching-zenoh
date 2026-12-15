@@ -1161,6 +1161,7 @@ pub(crate) struct ChainAdmission<'k, 'a> {
     ),
     all(
         feature = "codec-frame",
+        feature = "storage-profile",
         feature = "codec-declare",
         feature = "rx-control",
         any(
@@ -2225,6 +2226,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
 /// is read as a Final, so a codec not named here is one too.
 #[cfg(all(
     feature = "codec-frame",
+    feature = "storage-profile",
     feature = "codec-declare",
     feature = "rx-control",
     any(
@@ -3220,6 +3222,7 @@ mod tests {
     /// chain is admissible.
     #[cfg(all(
         feature = "codec-frame",
+        feature = "storage-profile",
         feature = "codec-response-final",
         feature = "rx-response",
         any(feature = "alloc", feature = "session-unicast", wz_group_frames)
@@ -3276,6 +3279,7 @@ mod tests {
     /// fourth chains would read as admissible.
     #[cfg(all(
         feature = "codec-frame",
+        feature = "storage-profile",
         feature = "rx-control",
         any(feature = "alloc", feature = "session-unicast", wz_group_frames)
     ))]
@@ -3327,6 +3331,7 @@ mod tests {
     /// `ChainAdmission::new`, or by a `note` that stops asking the rule.
     #[cfg(all(
         feature = "codec-frame",
+        feature = "storage-profile",
         feature = "rx-control",
         any(feature = "alloc", feature = "session-unicast", wz_group_frames)
     ))]
@@ -3384,6 +3389,7 @@ mod tests {
     /// `put_marker` that answers for a chain that is not a Put's or for a second marker.
     #[cfg(all(
         feature = "codec-frame",
+        feature = "storage-profile",
         feature = "rx-control",
         any(feature = "alloc", feature = "session-unicast", wz_group_frames)
     ))]
@@ -3433,6 +3439,7 @@ mod tests {
     /// the name's length and last letter alone (`query` and `reply`).
     #[cfg(all(
         feature = "codec-frame",
+        feature = "storage-profile",
         feature = "codec-declare",
         feature = "rx-control",
         any(feature = "alloc", feature = "session-unicast", wz_group_frames)
@@ -3530,6 +3537,7 @@ mod tests {
     /// site not looked at), or one that leaves them unjudged.
     #[cfg(all(
         feature = "codec-frame",
+        feature = "storage-profile",
         feature = "codec-declare",
         feature = "rx-control",
         any(feature = "alloc", feature = "session-unicast", wz_group_frames)
@@ -3620,6 +3628,7 @@ mod tests {
     /// codec `declaration_at` names as another declaration, or not at all.
     #[cfg(all(
         feature = "codec-frame",
+        feature = "storage-profile",
         feature = "codec-declare",
         feature = "rx-control",
         any(feature = "alloc", feature = "session-unicast", wz_group_frames)
