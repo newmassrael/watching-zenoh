@@ -206,10 +206,13 @@ rx_holders!(RxSharedBytes =>
     wz_codecs::msg_put::MsgPutPayloadField,
     #[cfg(feature = "codec-open-body")]
     wz_codecs::open_body::OpenBodyCookieField,
-    #[cfg(feature = "codec-request")]
+    #[cfg(feature = "request-query")]
     wz_codecs::query::QueryParametersField,
-    #[cfg(feature = "codec-request")]
+    #[cfg(feature = "request-query")]
     wz_codecs::query_value::QueryValuePayloadField,
+    // The body of a Request a build without `request-query` reads past, held as the frame's.
+    #[cfg(feature = "codec-request")]
+    wz_codecs::request::RequestCrossedArmField,
     #[cfg(feature = "codec-scout")]
     wz_codecs::scout::ScoutZidField,
     #[cfg(feature = "transport-link-serial")]

@@ -28,6 +28,7 @@ use super::RequestRead;
 #[cfg(feature = "storage-profile")]
 impl<'f> RequestExts<'f> {
     /// The next entry of the Query's chain.
+    #[cfg(feature = "request-query")]
     #[inline(always)]
     pub(crate) fn keep_query_entry(
         &mut self,
@@ -70,6 +71,28 @@ mod tests {
     use crate::ext_admit::test_entries::assert_reads_as_ruled;
     use crate::ext_admit::ExtAdmission;
     use sce_forge_runtime::codec::CodecError;
+
+    /// A build that reads no Query (`request-query` off) reads a Request whose body is a Query
+    /// past by its framing: the reader stops at the record's end, the body is held as its bytes,
+    /// and no chain of it is judged, so the read is not refused. Turned red by a crossed body
+    /// refused, or a reader that stops short of the body.
+    #[cfg(not(feature = "request-query"))]
+    #[test]
+    fn a_crossed_query_is_read_past_and_left_unjudged() {
+        // Header (mid 0x1C, M set), id 7, key id 5; then a Query with parameters and two entries.
+        let bytes = [
+            0x5C, 0x07, 0x05, 0xC3, 0x02, 0x61, 0x62, 0xB1, 0x2A, 0x52, 0x02, 0xAB, 0xCD,
+        ];
+        let (view, read) = reading(&bytes).expect("the Request reads");
+        assert_eq!(read, bytes.len());
+        match &view.body {
+            wz_codecs::request::RequestViewVariant::Crossed(crossed) => {
+                assert_eq!(crossed.tag(), 0x03);
+                assert_eq!(crossed.body().as_slice(), &bytes[3..]);
+            }
+            other => panic!("the Query is crossed; got {other:?}"),
+        }
+    }
 
     /// What the reader reads from `bytes`: the view and how far it read, or its refusal.
     fn reading(bytes: &[u8]) -> Result<(RequestView<'_>, usize), InboundParseError> {

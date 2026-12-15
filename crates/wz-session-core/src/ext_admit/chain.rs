@@ -382,7 +382,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
     /// reads ([`Self::request`]). Out of line, as [`Self::show`] is.
     #[cfg(all(
         feature = "codec-frame",
-        feature = "codec-request",
+        feature = "request-query",
         any(
             all(test, feature = "alloc"),
             feature = "session-unicast",
@@ -401,7 +401,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
         }
         #[cfg(all(
             feature = "codec-frame",
-            feature = "codec-request",
+            feature = "request-query",
             feature = "rx-request",
             feature = "storage-profile",
             any(
@@ -547,7 +547,7 @@ const fn admission_set(rules: ChainRules, scouting: ScoutingExtRule) -> &'static
 /// value, so what is left to judge is the source info.
 #[cfg(all(
     feature = "codec-frame",
-    feature = "codec-request",
+    feature = "request-query",
     any(
         all(test, feature = "alloc"),
         feature = "session-unicast",
@@ -656,7 +656,7 @@ impl<'a> ChainHook<'a, ExtEntryView<'a>> for ChainAdmission<'_, 'a> {
 /// The hook shown a Query's chain, whose entries are the Query's own form of an extension.
 #[cfg(all(
     feature = "codec-frame",
-    feature = "codec-request",
+    feature = "request-query",
     any(
         all(test, feature = "alloc"),
         feature = "session-unicast",

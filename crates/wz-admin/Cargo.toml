@@ -253,7 +253,7 @@ required-features = [
     "adminspace-core",
     "wz-session-core/bounded-heapless",
     "wz-session-core/query-queryable",
-    "wz-session-core/codec-request",
+    "wz-session-core/request-query",
     "wz-session-core/query-reply-err",
 ]
 

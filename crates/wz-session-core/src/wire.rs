@@ -150,15 +150,15 @@ pub mod parts {
     /// An encoding.
     pub type EncodingOwned = wz_codecs::encoding::EncodingOwned<WireStorage>;
     /// A Query body.
-    #[cfg(feature = "codec-request")]
+    #[cfg(feature = "request-query")]
     pub type QueryOwned = wz_codecs::query::QueryOwned<WireStorage>;
     /// An extension entry of a Query's chain, which has an entry of its own
     /// (R3044): its ZBuf arm reads the shape a shared-memory marker before it
     /// selects.
-    #[cfg(feature = "codec-request")]
+    #[cfg(feature = "request-query")]
     pub type QueryExtEntryOwned = wz_codecs::query_ext_entry::QueryExtEntryOwned<WireStorage>;
     /// The body variant of a [`QueryExtEntryOwned`].
-    #[cfg(feature = "codec-request")]
+    #[cfg(feature = "request-query")]
     pub type QueryExtEntryOwnedVariant =
         wz_codecs::query_ext_entry::QueryExtEntryOwnedVariant<WireStorage>;
     /// A Reply body.

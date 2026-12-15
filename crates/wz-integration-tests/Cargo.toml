@@ -206,7 +206,7 @@ wz-session-core = { path = "../wz-session-core", features = [
     # gates the ext helper + builder setter; `codec-request` gates the builder
     # itself. Not an inventory atom flip here (the atom is added in R311y248's
     # inventory entry); this only composes the send-side stamp for the test.
-    "codec-request",
+    "request-query",
     "query-value",
     # R311y245 — reply-source-info gates the queryable REPLY-side emission
     # of the inner Put-body source_info ext (id 0x01 ENC_ZBUF). The

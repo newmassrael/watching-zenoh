@@ -18,13 +18,13 @@ use crate::tx_buf::{TxBuf, TxSink};
 
 #[cfg(any(
     feature = "codec-response",
-    feature = "codec-request",
+    feature = "request-query",
     all(feature = "codec-push", feature = "alloc")
 ))]
 use wz_codecs::ext_entry::{ExtEntryParts, ExtEntryPartsBody};
 #[cfg(any(
     feature = "codec-response",
-    feature = "codec-request",
+    feature = "request-query",
     all(feature = "codec-push", feature = "alloc")
 ))]
 use wz_codecs::ext_zint::ExtZintParts;
@@ -223,7 +223,7 @@ pub(crate) fn store_tx<B: TxBuf<Error = CodecError>>(
 /// An entry no extension fills: a slot of a chain of parts that is never written.
 #[cfg(any(
     feature = "codec-response",
-    feature = "codec-request",
+    feature = "request-query",
     all(feature = "codec-push", feature = "alloc")
 ))]
 pub(crate) const UNUSED_ENTRY: ExtEntryParts<'static> = ExtEntryParts {
@@ -241,7 +241,7 @@ pub(crate) const UNUSED_ENTRY: ExtEntryParts<'static> = ExtEntryParts {
 /// another entry.
 #[cfg(any(
     feature = "codec-response",
-    feature = "codec-request",
+    feature = "request-query",
     all(feature = "codec-push", feature = "alloc")
 ))]
 pub(crate) struct EntrySlots<T, const N: usize> {
@@ -254,7 +254,7 @@ pub(crate) struct EntrySlots<T, const N: usize> {
 
 #[cfg(any(
     feature = "codec-response",
-    feature = "codec-request",
+    feature = "request-query",
     all(feature = "codec-push", feature = "alloc")
 ))]
 impl<T, const N: usize> EntrySlots<T, N> {
@@ -294,7 +294,7 @@ impl<T, const N: usize> EntrySlots<T, N> {
 /// and two VLE `u32`s of five bytes (a responder carries only the first).
 #[cfg(any(
     feature = "codec-response",
-    feature = "codec-request",
+    feature = "request-query",
     all(
         feature = "codec-push",
         feature = "alloc",
@@ -308,7 +308,7 @@ const IDENTITY_EXT_BODY_BYTES: usize = 1 + 16 + 5 + 5;
 /// the writer's, whose bytes the codec's extension writer then writes as the entry's value.
 #[cfg(any(
     feature = "codec-response",
-    feature = "codec-request",
+    feature = "request-query",
     all(
         feature = "codec-push",
         feature = "alloc",
@@ -323,7 +323,7 @@ pub(crate) struct IdentityBody {
 
 #[cfg(any(
     feature = "codec-response",
-    feature = "codec-request",
+    feature = "request-query",
     all(
         feature = "codec-push",
         feature = "alloc",
@@ -764,7 +764,7 @@ mod tests {
     /// less one, or a body that writes the sequence number of a responder.
     #[cfg(any(
         feature = "codec-response",
-        feature = "codec-request",
+        feature = "request-query",
         all(
             feature = "codec-push",
             feature = "alloc",
@@ -790,7 +790,7 @@ mod tests {
     /// that reaches past the entries stored.
     #[cfg(any(
         feature = "codec-response",
-        feature = "codec-request",
+        feature = "request-query",
         all(feature = "codec-push", feature = "alloc")
     ))]
     #[test]
