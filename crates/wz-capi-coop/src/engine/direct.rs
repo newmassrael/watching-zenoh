@@ -16684,6 +16684,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .count()
     }
 
+    /// How many faces hold a link whose end a step took (`EndFlags::ended`) that no look has
+    /// read yet: a look lets such a face go.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(crate) fn faces_ended_unlooked(&self) -> usize {
+        self.direct
+            .walked()
+            .filter(|face| {
+                face.read.marks.kind() == RowKind::Face && face.end.ended.load(Ordering::Acquire)
+            })
+            .count()
+    }
+
     /// How many legs a publish's walk of the faces hands out, and how many faces that are up
     /// those legs reach between them: where each face's leg is sent apart, the walk of the faces a
     /// take found up (`Self::faces_reached`, `Self::on_face_legs`); elsewhere the walk
