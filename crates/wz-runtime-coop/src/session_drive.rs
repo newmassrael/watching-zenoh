@@ -2272,6 +2272,17 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         let _ = in_flight;
     }
 
+    /// The longest, in milliseconds, a stream dial the stack makes in the call that begins it
+    /// waits for its connection from now on: the time the session the links serve gives one
+    /// endpoint, told before the session dials, so a host that drops the dial holds the call no
+    /// longer than the session would wait for it, in a build without `dial-in-flight` and under
+    /// that policy off alike. A dial left under way is held to the same time by the session that
+    /// asks it. A stack told nothing waits as its dial does. The default ignores it, as a stack
+    /// whose dials do not wait does.
+    fn hold_dials_to(&mut self, wait_ms: u64) {
+        let _ = wait_ms;
+    }
+
     /// Whether every stream link the stack makes from now on, dialled or taken off a port, reads a
     /// handshake message longer than its buffer through, the extensions its session does not run
     /// passed over ([`StreamFlow::read_handshakes_through`]), or ends on it as zenoh-pico's link

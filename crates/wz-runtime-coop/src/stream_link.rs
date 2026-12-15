@@ -614,6 +614,24 @@ pub trait StreamDial {
         self.dial(to)
     }
 
+    /// [`Self::dial_for`], whose connection is waited for at most `wait_ms`: one the other end has
+    /// not answered by then is given up and refused ([`LinkOpenError::Refused`]), as one it did not
+    /// take is, so a host that drops the dial holds whoever dials no longer than its session gives
+    /// an endpoint, and not for the stack's own time to give up (minutes, where the stack sends its
+    /// SYN again and again). What a stack calls for every stream it dials in the call that begins
+    /// it once its session has told it the bound (`SessionLinks::hold_dials_to`). The provided form
+    /// is [`Self::dial_for`]: a dial whose stack holds its connect to a bound of its own (lwIP's,
+    /// polled to `DIAL_TIMEOUT_MS`), or whose connect cannot be waited on apart.
+    fn dial_within_for(
+        &self,
+        to: SocketAddr,
+        peer: DialPeer<'_>,
+        wait_ms: u64,
+    ) -> Result<Self::Stream, LinkOpenError> {
+        let _ = wait_ms;
+        self.dial_for(to, peer)
+    }
+
     /// [`Self::dial_started`] of `to` as one address of `peer`, as [`Self::dial_for`] is.
     fn dial_started_for(
         &self,

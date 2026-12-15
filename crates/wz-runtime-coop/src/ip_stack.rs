@@ -348,6 +348,9 @@ struct LinkShape<N: CountKind> {
     /// ([`SessionLinks::read_dial_addresses`]).
     #[cfg(feature = "dial-address-reader")]
     reads_dial_addresses: bool,
+    /// The longest a stream dial made in the call that begins it waits for its connection
+    /// ([`SessionLinks::hold_dials_to`]); `None` where the session told none.
+    dial_wait_ms: Option<u64>,
 }
 
 // Not derived: a derive would ask `N: Clone`, and `N` names a kind of count, not a value.
@@ -373,6 +376,7 @@ impl<N: CountKind> Default for LinkShape<N> {
             dials_in_flight: true,
             #[cfg(feature = "dial-address-reader")]
             reads_dial_addresses: true,
+            dial_wait_ms: None,
         }
     }
 }
@@ -396,6 +400,7 @@ impl<N: CountKind> LinkShape<N> {
             dials_in_flight: self.dials_in_flight,
             #[cfg(feature = "dial-address-reader")]
             reads_dial_addresses: self.reads_dial_addresses,
+            dial_wait_ms: self.dial_wait_ms,
         }
     }
 }
@@ -897,10 +902,25 @@ where
                     U::bind(&self.net, dial_bind(self.local, ip.at)).map_err(bind_refused::<U>)?;
                 return self.shape.place.udp::<U, P, X>(socket, Some(ip.at), rx, tx);
             }
-            LinkProto::Tcp => ErasedSocket::stream(self.dial.dial_for(ip.at, peer)?),
-            LinkProto::Tls => ErasedSocket::stream(self.tls.dial_for(ip.at, peer)?),
+            LinkProto::Tcp => ErasedSocket::stream(self.stream_now(&self.dial, ip.at, peer)?),
+            LinkProto::Tls => ErasedSocket::stream(self.stream_now(&self.tls, ip.at, peer)?),
         };
         self.shape.place.stream::<P, X>(stream, rx, tx)
+    }
+
+    /// The stream `dial` makes to `at` before this returns: its connection waited for no longer
+    /// than the session told the links ([`SessionLinks::hold_dials_to`]), and as long as the dial
+    /// waits where it told none.
+    fn stream_now<S: StreamDial>(
+        &self,
+        dial: &S,
+        at: SocketAddr,
+        peer: DialPeer<'_>,
+    ) -> Result<S::Stream, LinkOpenError> {
+        match self.shape.dial_wait_ms {
+            Some(wait_ms) => dial.dial_within_for(at, peer, wait_ms),
+            None => dial.dial_for(at, peer),
+        }
     }
 }
 
@@ -1018,6 +1038,12 @@ where
     #[cfg(feature = "dial-in-flight")]
     fn dial_in_flight(&mut self, in_flight: bool) {
         self.shape.dials_in_flight = in_flight;
+    }
+
+    /// Every stream dial these links make in the call that begins it from now on waits at most
+    /// `wait_ms` for its connection.
+    fn hold_dials_to(&mut self, wait_ms: u64) {
+        self.shape.dial_wait_ms = Some(wait_ms);
     }
 
     /// Every stream link these links make from now on, dialled or taken off a port that is

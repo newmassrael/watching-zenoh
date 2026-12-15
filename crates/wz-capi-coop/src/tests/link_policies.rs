@@ -7,7 +7,8 @@
 //! begins it. `dial-address-reader`: a dial reads the address its endpoint writes with wz's reader,
 //! or hands the resolver every host. `link-interfaces`: a link keeps no more of the interfaces its
 //! stack names than the process's runtime lends. `handshake-sieve`: a stream link reads a handshake
-//! message longer than its buffer through, or ends on it.
+//! message longer than its buffer through, or ends on it. And, under every policy, the time the
+//! session gives one endpoint, which bounds a dial made in the call that begins it.
 
 use std::sync::{Arc, Mutex};
 
@@ -37,6 +38,7 @@ struct Heard {
     interfaces: Vec<wz_session_core::link::InterfaceBounds>,
     #[cfg(feature = "handshake-sieve")]
     reads_through: Vec<bool>,
+    dial_waits: Vec<u64>,
 }
 
 /// The host's links, whose every dial is refused at once, keeping what the session tells them.
@@ -86,6 +88,15 @@ impl SessionLinks<LinkCount> for Told {
             .dials_in_flight
             .push(in_flight);
         self.inner.dial_in_flight(in_flight);
+    }
+
+    fn hold_dials_to(&mut self, wait_ms: u64) {
+        self.heard
+            .lock()
+            .expect("what was told")
+            .dial_waits
+            .push(wait_ms);
+        self.inner.hold_dials_to(wait_ms);
     }
 
     #[cfg(feature = "dial-address-reader")]
@@ -266,5 +277,28 @@ fn a_session_tells_its_links_the_interface_bounds_its_process_lends() {
             count: 1,
             name_bytes: 8
         }]
+    );
+}
+
+/// A session tells its links, once and before it dials, the time it gives one endpoint
+/// (`CoopConfig::open_timeout_ms`), the longest a dial made in the call that begins it waits for
+/// its connection, so a host that drops the dial holds the open that long and not for the stack's
+/// own time to give up, minutes. Turned red by an open that tells its links nothing, or tells them
+/// a time other than its own.
+#[test]
+fn a_session_holds_its_links_dials_to_the_time_it_gives_an_endpoint() {
+    let given = client_config().open_timeout_ms;
+    assert_eq!(
+        told_under(SessionPolicy::defaults()).dial_waits,
+        [given],
+        "the open's own time"
+    );
+    let config = CoopConfig {
+        open_timeout_ms: given.saturating_add(1_234),
+        ..client_config()
+    };
+    assert_eq!(
+        told_with(SessionPolicy::defaults(), config).dial_waits,
+        [given.saturating_add(1_234)]
     );
 }
