@@ -235,14 +235,16 @@ fn keep<'a>(
 /// ([`Scheme::pico_config_keys`]), and with `link-settings` a `tcp/` link's two socket buffers
 /// after its timeout, the keys zenoh's tcp link sizes its socket by
 /// (`io/zenoh-links/zenoh-link-tcp/src/utils.rs` @ `if let Some(size) = config.get(TCP_SO_RCV_BUF) {`),
-/// which the engine reads as zenoh's link does, and last the batch of a `tcp/` or a `udp/`
-/// endpoint's links, which the open reads of the endpoint as written. `None` for a scheme whose
-/// config this ABI does not read.
+/// which the engine reads as zenoh's link does, and last the batch of a `tcp/`, a `udp/`, a
+/// `ws/` or a `serial/` endpoint's links, which the open reads of the endpoint as written.
+/// `None` for a scheme whose config this ABI does not read.
 pub(crate) fn link_keys(scheme: Scheme) -> Option<&'static [&'static str]> {
     #[cfg(feature = "link-settings")]
     match scheme {
         Scheme::Tcp => return Some(&TCP_KEYS),
         Scheme::Udp => return Some(&UDP_KEYS),
+        Scheme::Ws => return Some(&WS_KEYS),
+        Scheme::Serial => return Some(&SERIAL_KEYS),
         _ => {}
     }
     scheme.pico_config_keys()
@@ -282,12 +284,32 @@ const UDP_KEYS: [&str; 5] = [
     wz_session_core::locator_grammar::BATCHING_KEY,
 ];
 
+/// A `ws/` link's keys with `link-settings`: pico's timeout, then the batch of the endpoint's
+/// links and whether they batch at all.
+#[cfg(feature = "link-settings")]
+const WS_KEYS: [&str; 3] = [
+    wz_session_core::locator_grammar::TOUT_KEY,
+    wz_session_core::locator_grammar::BATCH_SIZE_KEY,
+    wz_session_core::locator_grammar::BATCHING_KEY,
+];
+
+/// A `serial/` link's keys with `link-settings`: pico's baud rate, then the batch of the
+/// endpoint's links and whether they batch at all.
+#[cfg(feature = "link-settings")]
+const SERIAL_KEYS: [&str; 3] = [
+    "baudrate",
+    wz_session_core::locator_grammar::BATCH_SIZE_KEY,
+    wz_session_core::locator_grammar::BATCHING_KEY,
+];
+
 // A key past the room a reading keeps values in is read as one the link does not know, so each
 // table must fit it.
 #[cfg(feature = "link-settings")]
 const _: () = assert!(
     TCP_KEYS.len() <= wz_session_core::endpoint::LINK_CONFIG_KEYS
         && UDP_KEYS.len() <= wz_session_core::endpoint::LINK_CONFIG_KEYS
+        && WS_KEYS.len() <= wz_session_core::endpoint::LINK_CONFIG_KEYS
+        && SERIAL_KEYS.len() <= wz_session_core::endpoint::LINK_CONFIG_KEYS
 );
 const _: () = assert!(UDP_GROUP_KEYS.len() <= wz_session_core::endpoint::LINK_CONFIG_KEYS);
 
@@ -470,8 +492,41 @@ mod tests {
             Err(Z_ERR_CONFIG_INVALID_VALUE)
         );
         assert_eq!(
-            dialled("ws/127.0.0.1:9000#path=x").as_deref(),
-            Ok("ws/127.0.0.1:9000#path=x")
+            dialled("quic/127.0.0.1:9000#path=x").as_deref(),
+            Ok("quic/127.0.0.1:9000#path=x")
+        );
+    }
+
+    /// A `ws/` endpoint keeps the timeout pico's WebSocket link reads and a `serial/` one the
+    /// baud rate pico's serial link reads, each up to the first key the link does not know and
+    /// without the metadata, as pico keeps them
+    /// (`vendor/zenoh-pico/include/zenoh-pico/link/config/ws.h` @ `#define WS_CONFIG_TOUT_STR "tout"`,
+    /// `vendor/zenoh-pico/include/zenoh-pico/link/config/serial.h` @
+    /// `#define SERIAL_CONFIG_BAUDRATE_STR "baudrate"`). Turned red by either scheme's config
+    /// handed over as written, which the engine refuses for a key pico passes over.
+    #[test]
+    fn a_ws_and_a_serial_endpoint_keep_what_picos_links_read() {
+        for (written, expected) in [
+            ("ws/127.0.0.1:9000#tout=5", "ws/127.0.0.1:9000#tout=5"),
+            ("ws/127.0.0.1:9000#path=x;tout=5", "ws/127.0.0.1:9000"),
+            (
+                "ws/127.0.0.1:9000?prio=1#tout=5",
+                "ws/127.0.0.1:9000#tout=5",
+            ),
+            (
+                "serial//dev/ttyS0#baudrate=9600;exclusive=false",
+                "serial//dev/ttyS0#baudrate=9600",
+            ),
+            (
+                "serial//dev/ttyS0?x=1#baudrate=9600",
+                "serial//dev/ttyS0#baudrate=9600",
+            ),
+        ] {
+            assert_eq!(dialled(written).as_deref(), Ok(expected), "{written}");
+        }
+        assert_eq!(
+            dialled("ws/127.0.0.1:9000#tout"),
+            Err(Z_ERR_CONFIG_INVALID_VALUE)
         );
     }
 

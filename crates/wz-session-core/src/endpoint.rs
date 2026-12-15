@@ -127,8 +127,11 @@ impl Scheme {
     /// TCP's (`vendor/zenoh-pico/include/zenoh-pico/link/config/tcp.h` @
     /// `#define TCP_CONFIG_MAPPING_BUILD`), UDP's, unicast and group alike
     /// (`vendor/zenoh-pico/include/zenoh-pico/link/config/udp.h` @ `#define UDP_CONFIG_MAPPING_BUILD`),
-    /// and the raweth link's (`vendor/zenoh-pico/src/transport/raweth/link.c` @
-    /// `#define RAWETH_CONFIG_MAPPING_BUILD`). `None` for a scheme whose config the pico preset
+    /// the raweth link's (`vendor/zenoh-pico/src/transport/raweth/link.c` @
+    /// `#define RAWETH_CONFIG_MAPPING_BUILD`), the WebSocket link's
+    /// (`vendor/zenoh-pico/include/zenoh-pico/link/config/ws.h` @ `#define WS_CONFIG_MAPPING_BUILD`)
+    /// and the serial link's (`vendor/zenoh-pico/include/zenoh-pico/link/config/serial.h` @
+    /// `#define SERIAL_CONFIG_MAPPING_BUILD`). `None` for a scheme whose config the pico preset
     /// does not read, which a reader of it keeps as it was written.
     pub const fn pico_config_keys(self) -> Option<&'static [&'static str]> {
         match self {
@@ -142,12 +145,15 @@ impl Scheme {
             Scheme::Tcp => Some(&[crate::locator_grammar::TOUT_KEY]),
             Scheme::Udp => Some(&["iface", crate::locator_grammar::TOUT_KEY, "join"]),
             Scheme::Reth => Some(&["iface", "ethtype", "mapping", "whitelist"]),
+            // pico's WebSocket link reads `tout` as its TCP link does
+            // (`vendor/zenoh-pico/src/link/unicast/ws.c` @
+            // `char *tout_as_str = _z_str_intmap_get(&zl->_endpoint._config, WS_CONFIG_TOUT_KEY);`).
+            Scheme::Ws => Some(&[crate::locator_grammar::TOUT_KEY]),
+            Scheme::Serial => Some(&["baudrate"]),
             Scheme::Unnamed
             | Scheme::Other
             | Scheme::Tls
             | Scheme::Quic
-            | Scheme::Ws
-            | Scheme::Serial
             | Scheme::Unixpipe
             | Scheme::UnixsockStream
             | Scheme::Vsock => None,
@@ -511,6 +517,12 @@ mod tests {
                 "reth/eth0#whitelist=a;ethtype=8",
                 "reth/eth0#ethtype=8;whitelist=a",
             ),
+            ("ws/a:1#tout=5", "ws/a:1#tout=5"),
+            ("ws/a:1#path=x;tout=5", "ws/a:1"),
+            (
+                "serial/s#baudrate=9600;exclusive=false",
+                "serial/s#baudrate=9600",
+            ),
         ] {
             assert_eq!(kept(written), expected, "{written}");
         }
@@ -730,7 +742,7 @@ mod tests {
         }
     }
 
-    /// The config keys of zenoh-pico's links are listed for the three schemes whose links read
+    /// The config keys of zenoh-pico's links are listed for the five schemes whose links read
     /// keys, in their mapping's order, and for no other. Turned red by a key moved, added or left
     /// out, or a scheme given keys its pico link does not read.
     #[test]
@@ -744,10 +756,17 @@ mod tests {
             Scheme::Reth.pico_config_keys(),
             Some(&["iface", "ethtype", "mapping", "whitelist"][..])
         );
+        assert_eq!(Scheme::Ws.pico_config_keys(), Some(&["tout"][..]));
+        assert_eq!(Scheme::Serial.pico_config_keys(), Some(&["baudrate"][..]));
         for scheme in Scheme::NAMED
             .into_iter()
             .chain([Scheme::Unnamed, Scheme::Other])
-            .filter(|scheme| !matches!(scheme, Scheme::Tcp | Scheme::Udp | Scheme::Reth))
+            .filter(|scheme| {
+                !matches!(
+                    scheme,
+                    Scheme::Tcp | Scheme::Udp | Scheme::Reth | Scheme::Ws | Scheme::Serial
+                )
+            })
         {
             assert_eq!(scheme.pico_config_keys(), None, "{scheme:?}");
         }
