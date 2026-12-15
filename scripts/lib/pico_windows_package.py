@@ -4789,12 +4789,14 @@ def source_text_findings(stage: pathlib.Path, naming: Naming, licensing: Licensi
     read alike), and, in the headers and the configuration documents, a directory of the source
     tree and a default name the package does not ship under (`renamed_away`); and in every text the
     core writes for a package, zenoh-pico's headers apart (`UPSTREAM_TEXTS`), a word of the core's
-    design (`shipped_names.design_word_path_findings`); and, in the usage and the release notes, a
+    design (`shipped_names.design_word_path_findings`) and a word of its implementation
+    (`shipped_names.implementation_word_path_findings`); and, in the usage and the release notes, a
     pointer at a section of another document (`foreign_section_findings`); and a header cl would
     read in its host's code page (`header_encoding_findings`)."""
     own = package_own_words((naming.library, naming.ext_library), naming.ext_header, naming.crate, licensing.own)
     out = shipped_names.core_name_path_findings(stage, own, stage)
     out += shipped_names.design_word_path_findings(stage, stage, UPSTREAM_TEXTS)
+    out += shipped_names.implementation_word_path_findings(stage, stage, UPSTREAM_TEXTS)
     for directory in SHIPPED_TEXT_DIRS:
         if (stage / directory).is_dir():
             out += shipped_names.text_path_findings(stage / directory, stage, renamed_away(naming))
@@ -9126,6 +9128,10 @@ def selftest() -> int:
             expect(f"a word of the core's design in a text the core writes is a finding in {label}, and in "
                    f"zenoh-pico's headers none ({found})",
                    [f.split(": ")[:2] for f in found] == [["README.md:1", shipped_names.DESIGN_WORD_KIND]])
+            (stage / "README.md").write_text("Each session runs on the coop engine.\n", encoding="utf-8")
+            found = [f.split(": ")[:2] for f in source_text_findings(stage, naming, CHECK_LICENSING)]
+            expect(f"a word of the core's implementation in a text the core writes is a finding in {label} ({found})",
+                   found == [["README.md:1", shipped_names.IMPLEMENTATION_WORD_KIND]] * 2)
             (stage / "README.md").unlink()
             node.write_text(node_red, encoding="utf-8")
             example.write_text(example_red, encoding="utf-8")

@@ -123,6 +123,15 @@ PICO_INCLUDE = Path("vendor/zenoh-pico/include")
 # The C examples a package ships: a name of the library's they define (an environment variable an
 # example reads, say) is one a page may name, as the package carries it.
 EXAMPLES = Path("crates/wz-capi-pico/examples/c")
+# The other texts of a library's contract a package carries beside its headers and EXAMPLES: the
+# program-supplied transport and the single-threaded program it ships as examples, the
+# configuration documents and the usage and release notes it renders (pico_windows_package.py's
+# TRANSPORT_EXAMPLE, SINGLE_THREAD_EXAMPLE, FIXED_FILES and PACKAGE_DOCS), read for the words of the
+# implementation as the headers are.
+CONTRACT_TEXTS = (Path("crates/wz-capi-pico/tests/c/pico_app_transport.c"), Path("deploy/wz-config.schema.json"),
+                  CATALOG_SCHEMA, Path("crates/wz-capi-pico/package/README.md"),
+                  Path("crates/wz-capi-pico/package/RELEASE-NOTES.md"),
+                  Path("crates/wz-capi-pico/tests/c/pico_single_thread.c"))
 SCHEMA = "wz-manual/1"
 LANGS = ("en", "ko")
 ARMS = {"multi": "multi-threaded", "single": "single-threaded"}
@@ -707,15 +716,18 @@ def implementation_findings(text: str, shown: str) -> list[str]:
 
 def implementation_vocabulary_findings(root: Path, headers: list[Header], rel: str) -> list[str]:
     """`implementation_findings` of every text of a library's contract: the shipped headers
-    (`headers`, under `rel`), the examples a package ships (`EXAMPLES`) and the headers of the
-    zenoh-c ABI's library (`abi_register.CAPI_C.headers`)."""
+    (`headers`, under `rel`), every file of the examples a package ships (`EXAMPLES`), the headers
+    of the zenoh-c ABI's library (`abi_register.CAPI_C.headers`) and the texts a package carries
+    beside them (`CONTRACT_TEXTS`, those of a tree that has them)."""
     out = []
     for header in headers:
         out += implementation_findings(header.text, f"{rel}/{header.shown}")
-    for directory in (EXAMPLES, abi_register.CAPI_C.headers):
-        top = root / directory
-        for path in sorted(top.glob("*.[ch]")) if top.is_dir() else []:
-            out += implementation_findings(path.read_text(encoding="utf-8"), path.relative_to(root).as_posix())
+    paths = [path for path in sorted((root / EXAMPLES).iterdir()) if path.is_file()] if (root / EXAMPLES).is_dir() else []
+    top = root / abi_register.CAPI_C.headers
+    paths += sorted(top.glob("*.h")) if top.is_dir() else []
+    paths += [root / text for text in CONTRACT_TEXTS if (root / text).is_file()]
+    for path in paths:
+        out += implementation_findings(path.read_text(encoding="utf-8"), path.relative_to(root).as_posix())
     return out
 
 
@@ -2858,6 +2870,14 @@ def selftest() -> int:
             expect("a comment of a header of the zenoh-c ABI's library is a finding",
                    has(found, f"{c_path.name}:", "says 'coop'") and has(found, f"{c_path.name}:", "says 'engine'")
                    and len(found) == 2, found)
+            schema = root / CATALOG_SCHEMA
+            found = reference_with(schema, '{"title": "Message catalog", "description": "Read by the coop engine"}\n')
+            expect("a configuration document a package carries is read as a header is",
+                   has(found, f"{CATALOG_SCHEMA.as_posix()}:1: says 'coop'")
+                   and has(found, f"{CATALOG_SCHEMA.as_posix()}:1: says 'engine'") and len(found) == 2, found)
+            found = reference_with(demo, demo_text + "/* Its open does it so (src/net/open.c). */\n")
+            expect("a file of a library's sources an example names is a finding",
+                   has(found, f"{demo.name}:", "says 'src/net/open.c'") and len(found) == 1, found)
             found = reference_with(root / BUNDLES, json.dumps({"bundles": [{"id": "x", "package": "wz-x"},
                                                                           {"id": "z", "package": "wz-z"}]}))
             expect("a bundle whose package no crate is is a finding, not a header left unread",

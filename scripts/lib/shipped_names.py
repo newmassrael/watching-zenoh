@@ -71,9 +71,11 @@ checked file by file.
   design (`DESIGN_WORDS`): a rule's id, 'door' for a function, a path of its design documents.
   Another project's text the package carries (zenoh-pico's headers) is not read.
 * In a text of a library's contract, which capi_manual.py reads (its headers and the examples a
-  package ships; `implementation_words`): a word of the core's own implementation
-  (`IMPLEMENTATION_WORDS`): the name of an engine, the core's word for what runs a session, the
-  language the library is written in and a component of the library.
+  package ships; `implementation_words`), and in every text the core writes for a package, which
+  pico_windows_package.py reads (`implementation_word_path_findings`): a word of the core's own
+  implementation (`IMPLEMENTATION_WORDS`): the name of an engine, the core's word for what runs a
+  session, the language the library is written in, a component of the library and a file of a
+  library's sources.
 * The compiler's message for a value of a type that has none (`attempted to instantiate uninhabited
   type`): an unoptimised build keeps it wherever its code declares such a value made, naming the
   type by its crate's path, and no type that has no value may reach such code in any image (owner,
@@ -248,8 +250,9 @@ DESIGN_WORD_KIND = "a word of the core's design"
 #: headers and the examples its package ships are what another implementation of the same contract
 #: is held to and what a program's author reads, so they state a behaviour by the capability, the
 #: policy or the value that states it, and never by the engine that runs a session, the language
-#: the library is written in or a component of it. A name that spells a word inside it (the cargo
-#: feature engine-tokio, a capability) is a name and not the word.
+#: the library is written in, a component of it or a file of its sources, or of another library's
+#: (src/..., which says how that library does it, not what a program sees). A name that spells a
+#: word inside it (the cargo feature engine-tokio, a capability) is a name and not the word.
 IMPLEMENTATION_WORDS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?<![\w-])(?:tokio|cooperative|coop)(?![\w-])", re.I),
      "the name of an engine of the core's; state the behaviour by a capability or a policy"),
@@ -259,6 +262,8 @@ IMPLEMENTATION_WORDS: tuple[tuple[re.Pattern[str], str], ...] = (
      "the language the library is written in; say what a program sees"),
     (re.compile(r"(?<![\w-])(?:sce|statecharts?|scxml)(?![\w-])", re.I),
      "a component of the library; say what it does"),
+    (re.compile(r"(?<![\w./-])(?:src|vendor)/[\w./-]*\w"),
+     "a file of a library's sources; say what that library does"),
 )
 IMPLEMENTATION_WORD_KIND = "a word of the core's implementation"
 BARE_RULE = "the id of a rule of the core's design, named bare; say what the rule asks"
@@ -724,6 +729,29 @@ def implementation_words(text: str) -> list[tuple[int, str, str]]:
     return sorted((text.count("\n", 0, start) + 1, word, why) for start, word, why in found)
 
 
+def implementation_word_path_findings(path: pathlib.Path, root: pathlib.Path | None = None,
+                                      upstream: Iterable[str] = ()) -> list[str]:
+    """`implementation_words` of a text file, or of every text file under a directory (`is_text`),
+    read with each underscore a space so a word of a name is found (zext_engine_t says 'engine'),
+    each named by its path from `root` (the path itself when not given) with the line; a file whose
+    path is in `upstream`, or under a directory of it (one ending in '/'), is another project's
+    words and is not read."""
+    upstream = tuple(upstream)
+    if path.is_dir():
+        out: list[str] = []
+        for child in sorted(p for p in path.rglob("*") if p.is_file()):
+            out += implementation_word_path_findings(child, root or path, upstream)
+        return out
+    name = path.relative_to(root).as_posix() if root is not None else str(path)
+    if any(name == u or (u.endswith("/") and name.startswith(u)) for u in upstream):
+        return []
+    data = path.read_bytes()
+    if not is_text(data):
+        return []
+    return [f"{name}:{line}: {IMPLEMENTATION_WORD_KIND}: {word!r}, {why}"
+            for line, word, why in implementation_words(data.decode("utf-8").replace("_", " "))]
+
+
 def design_word_path_findings(path: pathlib.Path, root: pathlib.Path | None = None,
                               upstream: Iterable[str] = ()) -> list[str]:
     """`design_words` of a text file, or of every text file under a directory (`is_text`), each
@@ -971,6 +999,11 @@ def selftest() -> int:
            == [(1, "engine"), (1, "tokio"), (2, "Cooperative"), (2, "Rust"), (3, "SCE"), (3, "crate"),
                (3, "statecharts")]
            and implementation_words("engine-tokio, switch-engines, trust, crusty, scene, coopt, a sceptic") == [])
+    expect("a file of a library's sources is an implementation word; a public header's path and a word "
+           "that ends in src are not",
+           [w for _, w, _ in implementation_words("as its open does (src/net/primitives.c, _z_query)\n"
+                                                  "see vendor/x.h")] == ["src/net/primitives.c", "vendor/x.h"]
+           and implementation_words("zenoh-pico/utils/result.h, a gsrc/x, include/zenoh-pico.h") == [])
     with tempfile.TemporaryDirectory() as tmp:
         tree = pathlib.Path(tmp)
         (tree / "include" / "upstream").mkdir(parents=True)
