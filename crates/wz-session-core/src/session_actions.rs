@@ -4983,8 +4983,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     // owes.
                     #[cfg(wz_link_keeps)]
                     self.route().offer_kept();
+                    // A link whose peer went quiet past its lease is closed with one attempt
+                    // at what it owes and its Close: the peer reads nothing more, and a wait for
+                    // its room would hold the thread that reads the session's other links.
                     if let Some(link) = self.link.tx.hold() {
-                        link.close_blocking();
+                        if self.end_cause().kind == crate::link::LinkCauseKind::Timeout {
+                            link.close_at_once();
+                        } else {
+                            link.close_blocking();
+                        }
                     }
                 }
             }

@@ -4540,6 +4540,15 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
     }
 
+    // The close of a link whose peer is gone: one turn, its wait for the stream's room let go of
+    // first, so the turn writes what the stream takes now and ends the stream behind it.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn close_at_once(&self) {
+        self.tx.set_close_wait_us(0);
+        self.close_blocking(0);
+    }
+
     // One turn of the close, once the session's Close frame has been handed over behind
     // everything the ring holds: the link writes as far as the stream takes it now, and waits for
     // nothing. Once all is written, or the stream has taken none of it for the close's wait, the

@@ -443,6 +443,15 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         }
     }
 
+    #[inline(always)]
+    fn close_at_once(&self) {
+        match self {
+            LinkBody::Datagram(flow) => flow.close_blocking(),
+            LinkBody::Stream(flow) => flow.close_at_once(),
+            LinkBody::Added(link) => link.close_at_once(),
+        }
+    }
+
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn link_ends(&self) -> Option<LinkEnds<'_>> {
         on_flow!(self, flow => flow.link_ends())
