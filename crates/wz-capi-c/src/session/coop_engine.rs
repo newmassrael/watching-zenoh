@@ -9971,9 +9971,10 @@ mod tests {
     }
 
     /// Material that is read but makes no channel, a listener's key file that holds no key, refuses
-    /// the open by the material's key, a setting the open cannot honour, before anything is bound.
+    /// the open before anything is bound, with the code zenoh-c answers every failed open with
+    /// (`src/session.rs` @ `result::Z_ENETWORK`): its link makes the channel inside its open.
     /// Turned red by an open that drops the channel it could not make and listens without it, or
-    /// that answers the refusal as a network failure.
+    /// that answers the refusal as a setting refused.
     #[cfg(all(feature = "peer", feature = "transport_tls"))]
     #[test]
     fn tls_material_that_makes_no_channel_refuses_the_open() {
@@ -9995,7 +9996,7 @@ mod tests {
             matches!(refused, Some(NotOpened::Read(OpenRefusal::TlsMaterial))),
             "{refused:?}"
         );
-        assert_eq!(refused.map(|refused| refused.code()), Some(Z_EINVAL));
+        assert_eq!(refused.map(|refused| refused.code()), Some(Z_ENETWORK));
     }
 
     /// Read at the link, as zenoh-c's open reads it, a dial whose roots file is not there is
@@ -10343,9 +10344,10 @@ mod tests {
         }
 
         /// Material that is read but makes no QUIC TLS, a listener's key file that holds no key,
-        /// refuses the open by the material's key, a setting the open cannot honour, before anything
-        /// is bound. Turned red by an open that composes the `quic/` links without the TLS it could
-        /// not make, or that answers the refusal as a network failure.
+        /// refuses the open before anything is bound, with the code zenoh-c answers every failed
+        /// open with (`src/session.rs` @ `result::Z_ENETWORK`). Turned red by an open that composes
+        /// the `quic/` links without the TLS it could not make, or that answers the refusal as a
+        /// setting refused.
         #[cfg(all(feature = "peer", feature = "transport_quic"))]
         #[test]
         fn quic_material_that_makes_no_tls_refuses_the_open() {
@@ -10367,7 +10369,7 @@ mod tests {
                 matches!(refused, Some(NotOpened::Read(OpenRefusal::TlsMaterial))),
                 "{refused:?}"
             );
-            assert_eq!(refused.map(|refused| refused.code()), Some(Z_EINVAL));
+            assert_eq!(refused.map(|refused| refused.code()), Some(Z_ENETWORK));
         }
 
         /// A build with `quic/` links and without the link of QUIC datagrams alone

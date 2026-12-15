@@ -11,6 +11,12 @@
 //!   * an access control policy that cannot be compiled, or, in a build without `interceptors`,
 //!     any that is enabled.
 //!
+//! zenoh-c answers every refusal of `zenoh::open` with `Z_ENETWORK` (`src/session.rs` @
+//! `result::Z_ENETWORK`), and its open refuses the material it cannot load and the policy it
+//! cannot compile there, so these do too. What only a build of wz refuses, a mechanism the build
+//! lacks or a credential stated by half, which upstream opens without, is `Z_EINVAL`, a setting
+//! the open cannot honour.
+//!
 //! What a node that DOES hold its credential or identity admits and presents is judged against a
 //! stock zenohd in `listener_auth_zenohd_interop`: the peer on the other end of each leg is
 //! upstream's, so a defect shared by wz's two ends cannot pass.
@@ -22,7 +28,7 @@ use std::ffi::CString;
 
 use wz_capi_c::abi::{z_moved_config_t, z_owned_config_t, z_owned_session_t};
 use wz_capi_c::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
-use wz_capi_c::result::{Z_EINVAL, Z_OK};
+use wz_capi_c::result::{Z_EINVAL, Z_ENETWORK, Z_OK};
 use wz_capi_c::session::{z_close, z_open, z_session_loan_mut};
 use wz_host_test_support::free_port;
 
@@ -67,6 +73,9 @@ fn listener_entries(port: u16, dictionary_path: &str) -> Vec<(&'static str, Stri
     ]
 }
 
+/// Upstream reads the dictionary as its transport manager is built, inside its open
+/// (`io/zenoh-transport/src/unicast/establishment/ext/auth/usrpwd.rs` @
+/// `.map_err(|e| zerror!("{S} Invalid user-password dictionary file: {}.", e))?;`).
 #[test]
 fn a_dictionary_that_cannot_be_read_fails_the_open() {
     let port = free_port();
@@ -76,11 +85,12 @@ fn a_dictionary_that_cannot_be_read_fails_the_open() {
     // SAFETY: a gravestone drops as a no-op, a live session closes.
     unsafe { close_session(session) };
     assert_eq!(
-        rc, Z_EINVAL,
+        rc, Z_ENETWORK,
         "a node told to demand credentials from a dictionary it cannot read opened anyway"
     );
 }
 
+/// Upstream loads the identity as its transport manager is built, inside its open.
 #[test]
 fn a_config_whose_pubkey_identity_cannot_be_held_fails_the_open() {
     let port = free_port();
@@ -102,7 +112,7 @@ fn a_config_whose_pubkey_identity_cannot_be_held_fails_the_open() {
     // SAFETY: a gravestone drops as a no-op, a live session closes.
     unsafe { close_session(session) };
     assert_eq!(
-        rc, Z_EINVAL,
+        rc, Z_ENETWORK,
         "a config stating a pubkey identity that cannot be loaded opened a node without it"
     );
 }
@@ -119,7 +129,9 @@ fn client_entries(port: u16) -> Vec<(&'static str, String)> {
 }
 
 /// A config that states only half of a credential is a mistake, and the open refuses it rather
-/// than dialling with half.
+/// than dialling with half. Upstream opens it and presents no credential
+/// (`io/zenoh-transport/src/unicast/establishment/ext/auth/usrpwd.rs` @
+/// `if let Some(password) = config.password() {`): the refusal is wz's own, by the setting.
 #[test]
 fn a_config_that_states_a_user_without_a_password_fails_the_open() {
     let port = free_port();
@@ -149,6 +161,9 @@ fn access_control_entries(port: u16, policies: &str) -> Vec<(&'static str, Strin
 /// the alternative is a node its operator believes protected and that is not. Whether a policy
 /// that DOES compile is enforced is `tests/interceptors.rs`'s claim; the control here is that it
 /// opens at all, so the refusal is the policy and not every config that mentions the key.
+/// Upstream's open fails as its interceptors are made
+/// (`zenoh/src/net/routing/interceptor/mod.rs` @
+/// `res.extend(acl_interceptor_factories(config.access_control())?);`).
 #[cfg(feature = "interceptors")]
 #[test]
 fn an_access_control_policy_that_cannot_be_compiled_fails_the_open() {
@@ -174,7 +189,7 @@ fn an_access_control_policy_that_cannot_be_compiled_fails_the_open() {
     // SAFETY: a gravestone drops as a no-op, a live session closes.
     unsafe { close_session(session) };
     assert_eq!(
-        rc, Z_EINVAL,
+        rc, Z_ENETWORK,
         "a policy naming a rule that does not exist opened a node that cannot enforce it"
     );
 }
