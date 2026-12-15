@@ -3143,6 +3143,7 @@ pub(super) mod test_faces {
         accept_timeout_ms: 1_000,
         open_retry: wz_session_core::link_life::OpenRetry::Once,
         pace: wz_session_core::link_life::PaceRule::PICO,
+        reconnect: wz_session_core::link_life::Reconnect::IMMEDIATE_BACKOFF,
     };
 
     /// The declaration watches a test's session holds beside its registry.

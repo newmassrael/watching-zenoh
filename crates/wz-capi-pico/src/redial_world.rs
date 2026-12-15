@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //! Sessions of the simulated world (`crate::sim_world`) whose stream the program's stack loses,
-//! by a send that fails, a reset or a close: the session that dialled the stream dials it again on
-//! its reconnect schedule whatever its mode, as `zext/transport.h` promises a dialled session, and
-//! a listener takes that dial as it took the first; under `no-redial` a session dials it no
-//! more, and a session the application drives is not due again at once for want of a link.
+//! by a send that fails, a reset or a close: the session that dialled the stream dials it again as
+//! its reconnect policy says, as `zext/transport.h` promises a dialled session, and a listener
+//! takes that dial as it took the first; a session whose policy dials no lost endpoint again (a
+//! peer by its mode, any session under `none`) dials it no more, and a session the application
+//! drives is not due again at once for want of a link.
+
+use core::ffi::CStr;
 
 use crate::abi::{z_moved_bytes_t, z_owned_bytes_t};
 use crate::result::{ZResult, Z_OK};
@@ -99,40 +102,78 @@ fn next_due_ms(node: &Node) -> u32 {
 }
 
 /// What a step of `node`'s session on the test's thread answers, with no report.
-#[cfg(feature = "config-policy")]
 fn step_answer(node: &Node) -> ZResult {
     // SAFETY: a session of the world's, on the test's thread, which steps it.
     unsafe { zext_session_step(z_session_loan(node.place()), 0, core::ptr::null_mut()) }
 }
 
-/// A peer that dialled the listening session, driven by the library or by the application, loses
-/// its stream to each fault, and the program is asked for a dial again, which comes up on the
-/// listener. The CONTROL is the one dial before the loss. Turned red by a peer that dials a lost
-/// endpoint no more (`pico_redial_ms` answering `None` for a peer by default).
+/// The modes a dialler of these tests is opened in: a client, whose mode dials a lost endpoint
+/// again, and, where the build reads a stated policy, a peer that states it does.
+const DIALLERS: &[bool] = if cfg!(feature = "config-policy") {
+    &[false, true]
+} else {
+    &[false]
+};
+
+/// Have the next session `world` opens state the session policies `stated`, each a key and its
+/// value.
+#[cfg(feature = "config-policy")]
+fn policies_next_open(world: &World, stated: &'static [(&'static CStr, &'static CStr)]) {
+    world.configure_next_open(move |config| {
+        for (key, value) in stated {
+            // SAFETY: the config the open is about to consume, loaned, and C strings.
+            let told = unsafe {
+                crate::config_policy::zext_config_set_policy(config, key.as_ptr(), value.as_ptr())
+            };
+            assert_eq!(told, Z_OK, "a test build's domain holds {key:?} {value:?}");
+        }
+    });
+}
+
+/// Have the next session `world` opens be a peer where `peer`, and dial a lost endpoint again at
+/// once and every reconnect interval after whatever its mode: a client does by its mode
+/// (`as-mode`), and a peer is opened under `at-once-then-interval` (`DIALLERS` holds a peer
+/// only where the build reads it).
+fn dialler_next_open(world: &World, peer: bool) {
+    if peer {
+        world.peer_next_open();
+        #[cfg(feature = "config-policy")]
+        policies_next_open(world, &[(c"reconnect", c"at-once-then-interval")]);
+    }
+}
+
+/// The wait between rounds of dials after a loss with nothing stated (`RECONNECT_INTERVAL_MS`),
+/// zenoh-pico's reopen period.
+fn reconnect_interval_ms() -> u64 {
+    wz_session_core::limits::SessionLimits::defaults().reconnect_interval_ms() as u64
+}
+
+/// A session, a peer under `at-once-then-interval` or a client, that dialled the listening session,
+/// driven by the library or by the application, loses its stream to each fault, and the program is
+/// asked for a dial again, which comes up on the listener. The CONTROL is the one dial before the
+/// loss. Turned red by a dialler that dials a lost endpoint no more.
 #[test]
-fn a_peer_whose_dialled_stream_is_lost_dials_it_again() {
+fn a_dialler_whose_stream_is_lost_dials_it_again() {
     for fault in FAULTS {
-        for (driven, &least) in [true, false]
-            .into_iter()
-            .flat_map(|driven| LEAST_ROOMS.iter().map(move |least| (driven, least)))
-        {
+        for (driven, peer, &least) in [true, false].into_iter().flat_map(|driven| {
+            DIALLERS
+                .iter()
+                .flat_map(move |&peer| LEAST_ROOMS.iter().map(move |least| (driven, peer, least)))
+        }) {
             let world = World::new();
             let listening = world.listening();
-            world.peer_next_open();
+            dialler_next_open(&world, peer);
             least_room(&world, least);
             let dialling = if driven {
                 world.driven()
             } else {
                 world.dialling()
             };
-            world.turns_until("the peer's link to come up", || {
+            world.turns_until("the link to come up", || {
                 faces_up(&dialling) == 1 && faces_up(&listening) == 1
             });
-            assert_eq!(
-                world.dials(),
-                1,
-                "CONTROL: {fault:?}, driven {driven}, least room {least}"
-            );
+            let case = format!("{fault:?}, driven {driven}, peer {peer}, least room {least}");
+            assert_eq!(world.dials(), 1, "CONTROL: {case}");
             world.fault(&dialling, fault);
             // The first put's send would block where the send fails, and each after the loss
             // finds no link.
@@ -142,8 +183,7 @@ fn a_peer_whose_dialled_stream_is_lost_dials_it_again() {
             });
             assert!(
                 again,
-                "{fault:?}, driven {driven}, least room {least}: the peer dialled again ({} dials, {} faces up, next \
-                 due {} ms)",
+                "{case}: the dialler dialled again ({} dials, {} faces up, next due {} ms)",
                 world.dials(),
                 faces_up(&dialling),
                 next_due_ms(&dialling)
@@ -153,28 +193,138 @@ fn a_peer_whose_dialled_stream_is_lost_dials_it_again() {
     }
 }
 
-/// A session, a peer or a client, driven by the library or by the application, whose dialled
+/// When a session dials again after its dialled stream was lost to `fault`, and each round of
+/// dials after: the session, a peer where `peer` and driven by the application where `driven`,
+/// is opened with `open` having its way with the world, and every dial after the loss is refused.
+/// Answers how long after the loss the first dial went, and the waits between the next three.
+fn redial_cadence(
+    fault: Fault,
+    driven: bool,
+    peer: bool,
+    open: impl FnOnce(&World),
+) -> (u64, [u64; 3]) {
+    let world = World::new();
+    let listening = world.listening();
+    if peer {
+        world.peer_next_open();
+    }
+    open(&world);
+    let dialling = if driven {
+        world.driven()
+    } else {
+        world.dialling()
+    };
+    world.turns_until("the link to come up", || {
+        faces_up(&dialling) == 1 && faces_up(&listening) == 1
+    });
+    assert_eq!(
+        world.dials(),
+        1,
+        "CONTROL: {fault:?}, driven {driven}, peer {peer}"
+    );
+    world.refuse_dials();
+    world.fault(&dialling, fault);
+    puts(&world, &dialling);
+    // A send that fails is told at a later pass than the fault, so the loss is timed where the
+    // session holds no link any more.
+    world.turns_until("the loss", || faces_up(&dialling) == 0);
+    let lost_at = world.now_ms();
+    world.turns_until("the first dial after the loss", || world.dials() == 2);
+    let first = world.now_ms() - lost_at;
+    let mut rounds = [0; 3];
+    for (round, wait) in (3..).zip(rounds.iter_mut()) {
+        let refused_at = world.now_ms();
+        world.turns_until("the next round of dials", || world.dials() == round);
+        *wait = world.now_ms() - refused_at;
+    }
+    world.end([dialling, listening]);
+    (first, rounds)
+}
+
+/// A client with nothing stated, driven by the library or by the application, whose dialled
 /// stream is lost to each fault dials it again in the turn it was lost, with the world's time
-/// where the loss left it, and once that dial is refused dials again exactly the reopen period
-/// later, round after round: zenoh-pico's reopen task, spawned at the loss and woken that period
-/// after each failed open, the period read from the constant the sessions are built with. The
-/// CONTROL is the one dial before the loss. Turned red by a loss that waits before it dials, and
-/// by a round that waits another period than `PICO_REOPEN_MS` or grows its wait.
+/// where the loss left it, and once that dial is refused dials again exactly the reconnect
+/// interval later, round after round: zenoh-pico's reopen task, spawned at the loss and woken
+/// that period after each failed open. Turned red by a loss that waits before it dials, and by a
+/// round that waits another period than `RECONNECT_INTERVAL_MS` or grows its wait.
 #[test]
-fn a_lost_stream_is_dialled_in_the_turn_of_the_loss_and_each_reopen_period_after() {
-    let reopen_ms = crate::session::PICO_REOPEN_MS.get();
+fn a_client_dials_a_lost_stream_in_the_turn_of_the_loss_and_each_interval_after() {
+    let interval = reconnect_interval_ms();
     for fault in FAULTS {
         for driven in [true, false] {
-            for (peer, &least) in [true, false]
-                .into_iter()
-                .flat_map(|peer| LEAST_ROOMS.iter().map(move |least| (peer, least)))
-            {
+            assert_eq!(
+                redial_cadence(fault, driven, false, |_| {}),
+                (0, [interval; 3]),
+                "{fault:?}, driven {driven}"
+            );
+        }
+    }
+}
+
+/// Under each reconnect value that dials again, a session of either mode, driven by the library
+/// or by the application, whose dialled stream is lost to each fault dials it first when its
+/// value says (in the turn of the loss under at-once-then-interval and under immediate-backoff,
+/// which this build has no connect schedule to grow; one interval after it under fixed-interval;
+/// the lease the session states after it under after-peer-lease) and then every reconnect
+/// interval. Turned red by a value read as another, or by the mode read past as-mode.
+#[cfg(feature = "config-policy")]
+#[test]
+fn each_reconnect_value_dials_a_lost_stream_at_its_own_waits() {
+    let interval = reconnect_interval_ms();
+    let lease_ms = wz_session_core::limits::SessionLimits::defaults().pico_lease_ms() as u64;
+    let values: [(&'static [(&'static CStr, &'static CStr)], u64); 4] = [
+        (&[(c"reconnect", c"at-once-then-interval")], 0),
+        (&[(c"reconnect", c"immediate-backoff")], 0),
+        (&[(c"reconnect", c"fixed-interval")], interval),
+        (&[(c"reconnect", c"after-peer-lease")], lease_ms),
+    ];
+    assert_ne!(
+        lease_ms, interval,
+        "CONTROL: the lease is told apart from the interval"
+    );
+    for (stated, first) in values {
+        for fault in FAULTS {
+            for (driven, peer) in [(true, true), (false, false), (false, true)] {
+                assert_eq!(
+                    redial_cadence(fault, driven, peer, |world| policies_next_open(
+                        world, stated
+                    )),
+                    (first, [interval; 3]),
+                    "{stated:?}, {fault:?}, driven {driven}, peer {peer}"
+                );
+            }
+        }
+    }
+}
+
+/// A session that dials a lost endpoint no more, a peer with nothing stated and a peer or a client
+/// under reconnect none, that dialled the listening session, driven by the library or by the
+/// application, loses its stream to each fault and dials it no more, past the period a redial
+/// would wait. A peer goes on, and a step of it never reports it due again at once, which would
+/// have an application that drives it spin; a client, left with no link and none to dial, ends its
+/// session, which a step of it then answers. The CONTROL is the one dial before the loss. Turned
+/// red by a peer that dials again by default, by `none` left unread, and by a peer with no link
+/// to dial reporting itself due at once.
+#[test]
+fn a_session_that_does_not_redial_dials_a_lost_stream_no_more_and_is_not_due_at_once() {
+    #[cfg(feature = "config-policy")]
+    const NONE: &[(&CStr, &CStr)] = &[(c"reconnect", c"none")];
+    // Each a peer where it holds, and the policies its open states.
+    #[cfg(feature = "config-policy")]
+    let cases: &[(bool, &'static [(&'static CStr, &'static CStr)])] =
+        &[(true, &[]), (true, NONE), (false, NONE)];
+    #[cfg(not(feature = "config-policy"))]
+    let cases: &[(bool, &'static [(&'static CStr, &'static CStr)])] = &[(true, &[])];
+    for fault in FAULTS {
+        for driven in [true, false] {
+            for &(peer, stated) in cases {
                 let world = World::new();
                 let listening = world.listening();
                 if peer {
                     world.peer_next_open();
                 }
-                least_room(&world, least);
+                #[cfg(feature = "config-policy")]
+                policies_next_open(&world, stated);
                 let dialling = if driven {
                     world.driven()
                 } else {
@@ -183,34 +333,37 @@ fn a_lost_stream_is_dialled_in_the_turn_of_the_loss_and_each_reopen_period_after
                 world.turns_until("the link to come up", || {
                     faces_up(&dialling) == 1 && faces_up(&listening) == 1
                 });
-                assert_eq!(
-                    world.dials(),
-                    1,
-                    "CONTROL: {fault:?}, driven {driven}, peer {peer}, least room {least}"
-                );
-                world.refuse_dials();
+                let case = format!("{fault:?}, driven {driven}, peer {peer}, {stated:?}");
+                assert_eq!(world.dials(), 1, "CONTROL: {case}");
                 world.fault(&dialling, fault);
                 puts(&world, &dialling);
-                // A send that fails is told at a later pass than the fault, so the loss is
-                // timed where the session holds no link any more.
-                world.turns_until("the loss", || faces_up(&dialling) == 0);
-                let lost_at = world.now_ms();
-                world.turns_until("the first dial after the loss", || world.dials() == 2);
-                assert_eq!(
-                    world.now_ms(),
-                    lost_at,
-                    "{fault:?}, driven {driven}, peer {peer}, least room {least}: dialled again in the turn of the loss"
+                assert!(
+                    world.turn_until(|| faces_up(&dialling) == 0),
+                    "{case}: the session saw its link go"
                 );
-                for round in 3..=5 {
-                    let refused_at = world.now_ms();
-                    world.turns_until("the next round of dials", || world.dials() == round);
-                    assert_eq!(
-                        world.now_ms() - refused_at,
-                        reopen_ms,
-                        "{fault:?}, driven {driven}, peer {peer}, least room {least}: dial {round} one reopen period \
-                         after the last was refused"
-                    );
+                // Past the period a redial waits, twice over.
+                for _ in 0..4 {
+                    world.advance_ms(600);
+                    let _ = world.turn_until(|| world.dials() == 2);
+                    if driven && !peer {
+                        assert_eq!(
+                            step_answer(&dialling),
+                            crate::result::Z_ERR_SESSION_CLOSED,
+                            "{case}: a client with no link and none to dial ends its session"
+                        );
+                    } else if driven {
+                        assert_ne!(
+                            next_due_ms(&dialling),
+                            0,
+                            "{case}: a session with nothing to dial is due at once"
+                        );
+                    }
                 }
+                assert_eq!(
+                    (world.dials(), faces_up(&dialling)),
+                    (1, 0),
+                    "{case}: a session that does not redial dialled again"
+                );
                 world.end([dialling, listening]);
             }
         }
@@ -218,7 +371,8 @@ fn a_lost_stream_is_dialled_in_the_turn_of_the_loss_and_each_reopen_period_after
 }
 
 /// The listening session, driven by the library or by the application, loses the stream it
-/// accepted to each fault; the session that dialled it, a client or a peer, dials again, and the
+/// accepted to each fault; the session that dialled it, a client or a peer under
+/// `at-once-then-interval`, dials again, and the
 /// listener takes that dial and its face comes up again. The CONTROL is the one dial before the
 /// loss. Turned red by a peer dialler that dials no more, and by a listener that takes no dial
 /// once a stream it accepted failed.
@@ -226,7 +380,7 @@ fn a_lost_stream_is_dialled_in_the_turn_of_the_loss_and_each_reopen_period_after
 fn a_listener_whose_accepted_stream_is_lost_takes_the_dial_again() {
     for fault in FAULTS {
         for driven in [false, true] {
-            for peer in [false, true] {
+            for &peer in DIALLERS {
                 let world = World::new();
                 let listening = if driven {
                     let listening = world.listening_late();
@@ -235,9 +389,7 @@ fn a_listener_whose_accepted_stream_is_lost_takes_the_dial_again() {
                 } else {
                     world.listening()
                 };
-                if peer {
-                    world.peer_next_open();
-                }
+                dialler_next_open(&world, peer);
                 let dialling = world.dialling();
                 world.turns_until("the dialler's link to come up", || {
                     faces_up(&dialling) == 1 && faces_up(&listening) == 1
@@ -254,83 +406,6 @@ fn a_listener_whose_accepted_stream_is_lost_takes_the_dial_again() {
                     world.dials(),
                     faces_up(&listening),
                     next_due_ms(&listening)
-                );
-                world.end([dialling, listening]);
-            }
-        }
-    }
-}
-
-/// A session under `no-redial`, a peer or a client, that dialled the listening session, driven
-/// by the library or by the application, loses its stream to each fault and dials it no more,
-/// past the period a redial would wait. A peer goes on, and a step of it never reports it due
-/// again at once, which would have an application that drives it spin; a client, left with no
-/// link and none to dial, ends its session, which a step of it then answers. The CONTROL is the
-/// one dial before the loss. Turned red by `pico_redial_ms` leaving the policy unread, and by a
-/// peer with no link to dial reporting itself due at once.
-#[cfg(feature = "config-policy")]
-#[test]
-fn a_session_under_no_redial_dials_a_lost_stream_no_more_and_is_not_due_at_once() {
-    for fault in FAULTS {
-        for driven in [true, false] {
-            for peer in [true, false] {
-                let world = World::new();
-                let listening = world.listening();
-                if peer {
-                    world.peer_next_open();
-                }
-                world.configure_next_open(|config| {
-                    // SAFETY: the config the open is about to consume, loaned, and C strings.
-                    let stated = unsafe {
-                        crate::config_policy::zext_config_set_policy(
-                            config,
-                            c"no-redial".as_ptr(),
-                            c"on".as_ptr(),
-                        )
-                    };
-                    assert_eq!(stated, Z_OK, "a test build's domain holds no-redial on");
-                });
-                let dialling = if driven {
-                    world.driven()
-                } else {
-                    world.dialling()
-                };
-                world.turns_until("the link to come up", || {
-                    faces_up(&dialling) == 1 && faces_up(&listening) == 1
-                });
-                assert_eq!(
-                    world.dials(),
-                    1,
-                    "CONTROL: {fault:?}, driven {driven}, peer {peer}"
-                );
-                world.fault(&dialling, fault);
-                puts(&world, &dialling);
-                assert!(
-                    world.turn_until(|| faces_up(&dialling) == 0),
-                    "{fault:?}, driven {driven}, peer {peer}: the session saw its link go"
-                );
-                // Past the period a redial waits, a second, twice over.
-                for _ in 0..4 {
-                    world.advance_ms(600);
-                    let _ = world.turn_until(|| world.dials() == 2);
-                    if driven && !peer {
-                        assert_eq!(
-                            step_answer(&dialling),
-                            crate::result::Z_ERR_SESSION_CLOSED,
-                            "{fault:?}: a client with no link and none to dial ends its session"
-                        );
-                    } else if driven {
-                        let due = next_due_ms(&dialling);
-                        assert_ne!(
-                            due, 0,
-                            "{fault:?}, peer {peer}: a session with nothing to dial is due at once"
-                        );
-                    }
-                }
-                assert_eq!(
-                    (world.dials(), faces_up(&dialling)),
-                    (1, 0),
-                    "{fault:?}, driven {driven}, peer {peer}: a session under no-redial dialled again"
                 );
                 world.end([dialling, listening]);
             }
@@ -406,9 +481,7 @@ fn heard_again(
             Z_OK
         );
     }
-    if peer {
-        world.peer_next_open();
-    }
+    dialler_next_open(&world, peer);
     before_dial(&world);
     let dialling = world.dialling();
     world.turns_until("the link to come up", || {
@@ -458,7 +531,7 @@ fn heard_again(
 #[test]
 fn a_dialler_whose_stream_is_lost_unheard_by_the_listener_is_heard_again() {
     for fault in FAULTS {
-        for peer in [true, false] {
+        for &peer in DIALLERS {
             let heard = heard_again(
                 peer,
                 |_| {},
@@ -487,7 +560,7 @@ fn a_dialler_whose_stream_is_lost_unheard_by_the_listener_is_heard_again() {
 #[test]
 fn a_dialler_ending_links_at_a_gap_keeps_the_link_a_renumbering_listener_answers() {
     for fault in FAULTS {
-        for peer in [true, false] {
+        for &peer in DIALLERS {
             let heard = heard_again(
                 peer,
                 |world| {
@@ -527,7 +600,7 @@ fn a_dialler_ending_links_at_a_gap_keeps_the_link_a_renumbering_listener_answers
 }
 
 /// The payloads, each of one byte, the subscriber of the test below heard, in order.
-#[cfg(feature = "link-history-gate")]
+#[cfg(all(feature = "link-history-gate", feature = "config-policy"))]
 unsafe extern "C" fn keep_byte(
     sample: *const crate::pubsub::z_loaned_sample_t,
     context: *mut core::ffi::c_void,
@@ -550,7 +623,7 @@ unsafe extern "C" fn keep_byte(
 /// opened its gate. The link that stood at the declarations is gated by neither. Turned red by a
 /// build whose engine refuses the history get of one node alone (`wz-capi-coop/get-to-peer` not
 /// selected by `link-history-gate`): no history comes, and the put after it is sent nowhere.
-#[cfg(feature = "link-history-gate")]
+#[cfg(all(feature = "link-history-gate", feature = "config-policy"))]
 #[test]
 fn a_link_dialled_again_brings_its_history_and_then_the_puts_made_after_it() {
     use crate::advanced::{
@@ -572,7 +645,7 @@ fn a_link_dialled_again_brings_its_history_and_then_the_puts_made_after_it() {
     let heard_are = |wanted: &[u8]| *heard.lock().expect("the list") == wanted;
     let world = World::new();
     let listening = world.listening();
-    world.peer_next_open();
+    dialler_next_open(&world, true);
     let dialling = world.dialling();
     let both_up = || faces_up(&dialling) == 1 && faces_up(&listening) == 1;
     world.turns_until("the link to come up", both_up);

@@ -20150,6 +20150,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionActionsBinding<R, T> {
         self.inner.note_end_cause(cause);
     }
 
+    /// The parameters the session of the bundle this binding acts on was opened with.
+    pub(crate) fn params(&self) -> &crate::session_init_params::SessionInitParams {
+        &self.inner.params
+    }
+
     /// Tell the bundle this binding acts on why the session's link ended, marked as its peer's
     /// Close where `peer_close` ([`SessionLinkActions::note_end`]).
     pub(crate) fn note_end(&self, cause: crate::link::LinkCause, peer_close: bool) {

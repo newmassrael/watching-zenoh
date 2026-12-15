@@ -138,6 +138,14 @@ pub trait FaceSession {
     /// (`SessionLinkActions::close_reason`): a Close its peer sent stages none.
     fn close_reason(&self) -> Option<CloseReason>;
 
+    /// Whether the link's session ended on a Close its peer sent
+    /// (`SessionLinkActions::handshake_loss`), which the life of a face that dials again reads
+    /// for the session's `peer-close-is-final` ([`FaceRead::closed_by_peer`]). The provided
+    /// form says not, as [`Self::end_cause`] tells nothing.
+    fn closed_by_peer(&self) -> bool {
+        false
+    }
+
     /// Why the link's session ended, once it was told why (`SessionLinkActions::end_cause`). The
     /// provided form tells nothing: a handle that reads its link's facts apart from its session
     /// leaves the cause to the read that steps the session.
@@ -1264,6 +1272,8 @@ pub struct ReadFacts {
     /// of it (`CloseReason::word_of`), zero for none: carried on as the word, and read as a reason
     /// only where it is read ([`Self::close_reason`]).
     pub close_word: u64,
+    /// Whether the link's session ended on a Close its peer sent ([`FaceSession::closed_by_peer`]).
+    pub peer_closed: bool,
 }
 
 /// The bit of a read's word that is its link's establishment ([`ReadFacts::established`]).
@@ -1277,6 +1287,8 @@ const READ_WAITS_FOR_BUFFER: u32 = 1 << 2;
 const READ_WAITS_FOR_ROOM: u32 = 1 << 3;
 /// The bit of a read's word that is its link's read stopped ([`ReadFacts::reads_stopped`]).
 const READ_STOPPED: u32 = 1 << 4;
+/// The bit of a read's word that is its peer's Close ([`ReadFacts::peer_closed`]).
+const READ_PEER_CLOSED: u32 = 1 << 5;
 /// Where a read's word holds its link's Close: the session's word of it, in the byte here.
 const READ_CLOSE_SHIFT: u32 = 8;
 /// The byte of a read's word its link's Close is held in.
@@ -1298,6 +1310,7 @@ impl ReadFacts {
             waits_for_room: false,
             reads_stopped: false,
             close_word,
+            peer_closed: false,
         }
     }
 
@@ -1336,6 +1349,9 @@ impl ReadFacts {
         if self.reads_stopped {
             word |= READ_STOPPED;
         }
+        if self.peer_closed {
+            word |= READ_PEER_CLOSED;
+        }
         // The session's words of its reasons fit the byte; one that did not would read as none.
         word |= u32::try_from(self.close_word & READ_CLOSE_MASK).unwrap_or(0) << READ_CLOSE_SHIFT;
         word
@@ -1350,6 +1366,7 @@ impl ReadFacts {
             waits_for_room: word & READ_WAITS_FOR_ROOM != 0,
             reads_stopped: word & READ_STOPPED != 0,
             close_word: u64::from(word >> READ_CLOSE_SHIFT) & READ_CLOSE_MASK,
+            peer_closed: word & READ_PEER_CLOSED != 0,
         }
     }
 }
@@ -1988,6 +2005,10 @@ impl<R: SiteRow> FaceSession for SiteWire<'_, R> {
 
     fn close_reason(&self) -> Option<CloseReason> {
         self.facts().close_reason()
+    }
+
+    fn closed_by_peer(&self) -> bool {
+        self.facts().peer_closed
     }
 
     // What a wait found is not told: a link whose parts lie in a place is stepped by the face's
@@ -2666,6 +2687,9 @@ pub struct FaceRead {
     pub role: LinkRole,
     /// What the face's link came to since it was last read, as its life's input.
     pub input: LinkInput,
+    /// Whether that input is the end of a link its peer closed with a Close, which the owner
+    /// tells the life before the end (`FaceLife::closed_by_peer`).
+    pub closed_by_peer: bool,
 }
 
 /// Why the handshake of a face ended ([`LinkSupervisor::end_handshake`]).
@@ -4335,6 +4359,7 @@ impl<
             return FaceRead {
                 role,
                 input: LinkInput::Tick,
+                closed_by_peer: false,
             };
         };
         #[cfg(not(feature = "connectivity"))]
@@ -4343,6 +4368,7 @@ impl<
             return FaceRead {
                 role,
                 input: LinkInput::Tick,
+                closed_by_peer: false,
             };
         };
         // What the node's reading asks: the face's number, and whether the dial role's face stands
@@ -4353,15 +4379,21 @@ impl<
         // alone can find the node it reached held by another face, and an end at every phase.
         // A face that holds no link reads the departure of the one it lost, which the dial role's
         // face waits for before it dials again where its departures are held for watchers.
-        let read = face
-            .link()
-            .wire()
-            .map(|wire| life.read_link(now_us, || wire.established(), || wire.over()));
+        let mut closed_by_peer = false;
+        let read = face.link().wire().map(|wire| {
+            let read = life.read_link(now_us, || wire.established(), || wire.over());
+            closed_by_peer = read.input == LinkInput::Ended && wire.closed_by_peer();
+            read
+        });
         // A place's row holds a dial only while its face's link is that dial, which has no wire
         // (`Self::put_dial`).
         if read.is_none() {
             if let Some(input) = self.answer_dial(face, face_row, up, dials, texts) {
-                return FaceRead { role, input };
+                return FaceRead {
+                    role,
+                    input,
+                    closed_by_peer: false,
+                };
             }
         }
         let LinkRead { input, over } = match read {
@@ -4378,7 +4410,11 @@ impl<
         let input = self.read_node(faces, at, id, role, phase, LinkRead { input, over });
         #[cfg(not(feature = "listen"))]
         let _ = over;
-        FaceRead { role, input }
+        FaceRead {
+            role,
+            input,
+            closed_by_peer,
+        }
     }
 
     /// Ask the dial under way in `dials`, the row of the dials of the place of `face` (its row
@@ -5614,6 +5650,10 @@ mod tests {
             (**self).close_reason()
         }
 
+        fn closed_by_peer(&self) -> bool {
+            (**self).closed_by_peer()
+        }
+
         fn end_cause(&self) -> wz_session_core::link::LinkCause {
             (**self).end_cause()
         }
@@ -5748,6 +5788,7 @@ mod tests {
             accept_timeout_ms: 1,
             open_retry,
             pace: wz_session_core::link_life::PaceRule::PICO,
+            reconnect: wz_session_core::link_life::Reconnect::IMMEDIATE_BACKOFF,
         };
         let mut life = UnicastLink::new(times, role, 2);
         for input in inputs {
@@ -8667,11 +8708,13 @@ mod tests {
             waits_for_room: false,
             reads_stopped: false,
             close_word: CloseReason::word_of(Some(CloseReason::Expired)),
+            peer_closed: true,
         });
         site.facts().tell_node(&node, false);
         assert!(at.holds_input(), "the input the read told");
         assert!(at.established(), "the establishment the read told");
         assert_eq!(at.close_reason(), Some(CloseReason::Expired));
+        assert!(at.closed_by_peer(), "the peer's Close the read told");
         assert!(at.node() == Some(node), "the node the read told");
         assert!(site.lend(|_| ()).is_some());
         assert_eq!(
@@ -8821,13 +8864,14 @@ mod tests {
         for close_word in 0..=8u64 {
             let reason = CloseReason::of_word(close_word);
             assert_eq!(reason.is_some(), close_word != 0, "word {close_word}");
-            for bits in 0..32u32 {
+            for bits in 0..64u32 {
                 let told = ReadFacts {
                     established: bits & 1 != 0,
                     holds_input: bits & 2 != 0,
                     waits_for_buffer: bits & 4 != 0,
                     waits_for_room: bits & 8 != 0,
                     reads_stopped: bits & 16 != 0,
+                    peer_closed: bits & 32 != 0,
                     close_word,
                 };
                 facts.tell(told);
@@ -8858,6 +8902,7 @@ mod tests {
             waits_for_buffer: true,
             waits_for_room: true,
             reads_stopped: true,
+            peer_closed: true,
             close_word: CloseReason::word_of(Some(CloseReason::Generic)),
         };
         assert_eq!(

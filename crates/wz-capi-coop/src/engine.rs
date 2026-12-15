@@ -208,6 +208,7 @@ use wz_session_core::limits::SessionLimits;
 use wz_session_core::link_admission::{LinkAdmission, LinkBook, LinkRegistry};
 pub use wz_session_core::link_life::OpenRetry;
 pub use wz_session_core::link_life::PaceRule;
+pub use wz_session_core::link_life::Reconnect;
 #[cfg(any(feature = "listen", feature = "group"))]
 use wz_session_core::link_life::RetryPace;
 use wz_session_core::link_life::{
@@ -821,10 +822,18 @@ pub struct CoopConfig<E = Vec<String>> {
     /// How long one endpoint is given to complete the handshake, in milliseconds.
     pub open_timeout_ms: u64,
     /// How long a session whose link was lost waits to dial its endpoints again after a round of
-    /// them failed, in milliseconds; the first round is dialled as soon as the loss is seen.
-    /// `None` for a session that ends with its link. Never zero, so the wait needs no tag beside
-    /// it: the config's reading raises a schedule that states no wait to the smallest one.
+    /// them failed, in milliseconds; when the first round is dialled is `reconnect`'s. `None`
+    /// for a session that ends with its link. Never zero, so the wait needs no tag beside it: the
+    /// config's reading raises a schedule that states no wait to the smallest one.
     pub redial_ms: Option<NonZeroU64>,
+    /// How a session that dials its endpoints again after a loss paces those dials: the wait
+    /// before the first, whether the rounds' waits grow, whether a peer's Close is final, and
+    /// what each dial is given.
+    pub reconnect: Reconnect,
+    /// How long a group lost once joined waits to be joined again, and between the joins after,
+    /// in milliseconds, apart from the unicast redial; `None` for a group that is not joined
+    /// again.
+    pub group_reopen_ms: Option<NonZeroU64>,
     /// Where the dial role's walk takes the endpoints it dials ([`DialFrom`]): those `endpoints`
     /// lists, or those of the node a lookup finds.
     pub dial_from: DialFrom,
@@ -1175,6 +1184,8 @@ impl CoopConfig {
             timeouts,
             open_timeout_ms,
             redial_ms,
+            reconnect,
+            group_reopen_ms,
             dial_from,
             idle_wait_ms,
             listen,
@@ -1223,6 +1234,8 @@ impl CoopConfig {
             timeouts,
             open_timeout_ms,
             redial_ms,
+            reconnect,
+            group_reopen_ms,
             dial_from,
             idle_wait_ms,
             listen: Counted::of(listen.iter().map(String::as_str)),
@@ -8642,17 +8655,20 @@ fn link_times<E>(config: &CoopConfig<E>) -> LinkTimes {
         accept_timeout_ms: config.timeouts.accepting_inactivity_ms,
         open_retry: config.persistence.connect,
         pace: config.persistence.connect_pace,
+        reconnect: config.reconnect,
     }
 }
 
 /// The times the life of a group's row is counted in: a join and its first step by the open's
-/// timeout, a group lost once joined joined again at the redial, and a join refused before any
+/// timeout, a group lost once joined joined again at its own wait (`CoopConfig::group_reopen_ms`),
+/// apart from the unicast redial, and a join refused before any
 /// was joined tried again at the pace of the open's listen persistence, as a port is
 /// (`OpenPersistence::listen`). A group's stack tells its answer to a join, so a join under way
 /// is looked at at its deadline alone, not at the pace a dial under way is asked at.
 #[cfg(feature = "group")]
 fn group_link_times<E>(config: &CoopConfig<E>) -> LinkTimes {
     LinkTimes {
+        redial_ms: config.group_reopen_ms,
         dial_look_ms: u64::MAX,
         open_retry: config.persistence.listen,
         pace: config.persistence.listen_pace,
@@ -8730,6 +8746,11 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
 
     fn closed_whole(&self) -> bool {
         self.actions.closed_whole()
+    }
+
+    fn closed_by_peer(&self) -> bool {
+        self.actions.handshake_loss()
+            == wz_session_core::transport_refusal::HandshakeLoss::ClosedByPeer
     }
 
     // Asked where the runtime asks it, whichever crate of the graph turned the runtime's on.

@@ -89,12 +89,38 @@ pub fn dispatch_link_lost<R: SessionRuntime, T: TimeSource>(
     engine: &mut SessionEngine<R, T>,
     cause: crate::link::LostCause,
 ) -> DriverLoopOutcome {
-    engine.policy().actions().note_end_cause(cause.link_cause());
-    step_session(
-        engine,
+    let actions = engine.policy().actions();
+    actions.note_end_cause(cause.link_cause());
+    let event = failing_event(
+        actions.params(),
+        cause.may_tell_peer(),
         crate::session_fsm_unicast::SessionFsmUnicastEvent::LinkLost,
     );
+    step_session(engine, event);
     DriverLoopOutcome::LinkLost(cause)
+}
+
+/// The one place a failure of the link under a session is told to its machine: the event for a
+/// link this end lets go of, `quiet` being the one that writes nothing (`link.lost`, or
+/// `lease.expired` for the session's own lease). `link.failing` where the session's
+/// `loss-close` policy owes the peer a Close and the link can still take one (`writable`): a
+/// client's session under `client-sessions`, as zenoh-pico's client closes its transport with
+/// EXPIRED on every failure of its lease and read tasks
+/// (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+/// `_z_unicast_transport_close(ztu, _Z_CLOSE_EXPIRED);`) and its peer lets an expired peer go
+/// with nothing sent; `quiet` otherwise, as zenoh ends a failed link
+/// (`io/zenoh-transport/src/unicast/universal/link.rs` @ `self.link.close(None).await`). A build
+/// without `lease-expiry-close` writes no Close on `link.failing` either.
+fn failing_event(
+    params: &crate::session_init_params::SessionInitParams,
+    writable: bool,
+    quiet: crate::session_fsm_unicast::SessionFsmUnicastEvent,
+) -> crate::session_fsm_unicast::SessionFsmUnicastEvent {
+    if writable && params.loss_tells_peer() {
+        crate::session_fsm_unicast::SessionFsmUnicastEvent::LinkFailing
+    } else {
+        quiet
+    }
 }
 
 /// The link under a session is open: the FSM is told, which is what a `LinkEvent::Ready` says.
@@ -2625,11 +2651,14 @@ pub(crate) fn judge_lease<R: SessionRuntime, T: TimeSource>(
         step_session(engine, E::LinkLost);
         return LeaseCheckOutcome::DeclarationsStalled;
     }
-    // Only the watch asks the actions anything here.
-    #[cfg(not(feature = "declaration-sync-watch"))]
-    let _ = actions;
     if now_ms >= deadlines.expiry {
-        step_session(engine, E::LeaseExpired);
+        // Told as the lease's end before the event, which a Close owed may follow.
+        actions.note_end_cause(crate::link::LinkCause::new(
+            crate::link::LinkCauseKind::Timeout,
+            0,
+        ));
+        let event = failing_event(&actions.params, true, E::LeaseExpired);
+        step_session(engine, event);
         LeaseCheckOutcome::Expired
     } else {
         LeaseCheckOutcome::WithinLease

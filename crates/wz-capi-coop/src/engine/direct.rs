@@ -4798,6 +4798,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
             actions.close_reason_word(),
         )
         .after_step(took);
+        told.peer_closed = actions.handshake_loss()
+            == wz_session_core::transport_refusal::HandshakeLoss::ClosedByPeer;
         // Input kept for a chain buffer is not read at once, and the face is stepped each pass
         // until a buffer comes back (`LinkRx::waits_for_chain_buffer`).
         if read.rx().waits_for_chain_buffer() {
@@ -4825,7 +4827,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
             told.reads_stopped = true;
         }
         let before = facts.read();
-        let moved = told.established != before.established || told.close_word != before.close_word;
+        let moved = told.established != before.established
+            || told.close_word != before.close_word
+            || told.peer_closed != before.peer_closed;
         // Told before the link is told established, which a judge of a second link to the node
         // reads first (`LinkSupervisor::read_node`).
         #[cfg(wz_face_joins)]
@@ -5121,10 +5125,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let at = self.at();
         let transport = &mut core.engine.transport;
-        transport
+        let read = transport
             .links
-            .read_face(&mut core.faces, at, now_us, &transport.endpoints)
-            .input
+            .read_face(&mut core.faces, at, now_us, &transport.endpoints);
+        if read.closed_by_peer {
+            if let Some(place) = core.faces.get_mut(at) {
+                place.row.life.closed_by_peer();
+            }
+        }
+        read.input
     }
 
     /// Dial the session's endpoint at `row` for the face, as the life asked: what the dial came to

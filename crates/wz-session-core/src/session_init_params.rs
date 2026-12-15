@@ -997,6 +997,20 @@ impl From<SigningKey> for CookieKey {
 }
 
 impl SessionInitParams {
+    /// Whether a session opened with these parameters owes its peer a Close carrying EXPIRED
+    /// when it lets go of a link it can still write to (its own lease ran out, a send failed, the
+    /// peer's stream ended), as its `loss-close` policy states: a client's session under
+    /// `client-sessions`, as zenoh-pico's client. The Close is code only a build with
+    /// `lease-expiry-close` carries ([`crate::close_reason::LEASE_EXPIRY_CLOSES`]); without it
+    /// the link ends with nothing written whatever this says.
+    pub fn loss_tells_peer(&self) -> bool {
+        self.whatami == WhatAmI::Client
+            && matches!(
+                self.policy.loss_close(),
+                crate::policy::LossClose::ClientSessions
+            )
+    }
+
     /// R311kj — the EFFECTIVE advertised batch budget: `0` is wz's
     /// internal "unset" sentinel and must never reach the wire — a
     /// zenoh-pico peer adopts a literal 0 verbatim

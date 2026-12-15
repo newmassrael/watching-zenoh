@@ -124,9 +124,10 @@ impl CloseReason {
     }
 }
 
-/// Whether this build tells a peer whose lease expired with a Close carrying
-/// [`CloseReason::Expired`] before the link is let go (`lease-expiry-close`, zenoh-pico's
-/// behaviour), or ends the link with nothing on the wire, as zenoh does. The session machine
+/// Whether this build can tell a peer with a Close carrying [`CloseReason::Expired`] that it lets
+/// go of a link it could still write to (`lease-expiry-close`, zenoh-pico's behaviour), or ends
+/// every such link with nothing on the wire, as zenoh does. Which sessions owe that Close is their
+/// `loss-close` policy's (`SessionInitParams::loss_tells_peer`). The session machine
 /// reads the feature itself; this is the answer for a caller outside the crate, whose own
 /// features do not say how this one was built.
 pub const LEASE_EXPIRY_CLOSES: bool = cfg!(feature = "lease-expiry-close");

@@ -518,7 +518,7 @@ pub use engine::{
     CoopLinks, DialFrom, DialSet, EndpointAt, EndpointRefusal, EngineHold, GossipAsk,
     HeldWriteFilter, InitialFinal, InterestTimeout, KeyWireFormRefused, LeaseBesideRead, Life,
     LivelinessToSelf, NodeAsk, NodeClockAsk, OpenError, OpenKeyIds, OpenPersistence, OpenRetry,
-    OpenUntil, PaceRule, Refusal, ScoutAnswerAsk, Session, SessionCompression,
+    OpenUntil, PaceRule, Reconnect, Refusal, ScoutAnswerAsk, Session, SessionCompression,
     SessionHandshakeOffer, SessionMaxLinks, SessionNamespace, SessionPubKey, SessionRegion,
     SessionSampleJudge, SessionShm, SessionStats, SessionTrafficPolicy, SessionTransport,
     SessionUsrPwd, StartRefused, StepReport,

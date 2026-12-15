@@ -5616,9 +5616,9 @@ mod wake_budget_tests {
     /// The session machine the pump makes takes every event a path of the receive, the timers or
     /// the loop tells it through the runtime's one body of the machine (`Engine::process_event`):
     /// the handshake's answers establish a dialled session, an event its state does not take leaves
-    /// it where it is, a lease that expired closes it with that reason staged where the session
-    /// core tells the peer of the expiry (`LEASE_EXPIRY_CLOSES`) and ends it as a lost link does
-    /// elsewhere, and a machine that has ended takes nothing more. Turned red by
+    /// it where it is, a link failing under a session that owes its peer a Close closes it with
+    /// EXPIRED staged where the session core writes that Close (`LEASE_EXPIRY_CLOSES`) and ends it
+    /// as a lost link does elsewhere, and a machine that has ended takes nothing more. Turned red by
     /// `engine.initialize()` left out of `LinkSession::init_in`, whose machine is not running and
     /// refuses every event, and by `set_close_reason_expired` staging another reason.
     #[cfg(feature = "session-unicast-open")]
@@ -5652,11 +5652,11 @@ mod wake_budget_tests {
             engine.get_current_state() == S::Established,
             "an event the state does not take leaves the machine where it is"
         );
-        engine.process_event(E::LeaseExpired);
+        engine.process_event(E::LinkFailing);
         if LEASE_EXPIRY_CLOSES {
             assert!(
                 engine.get_current_state() == S::Closing,
-                "an expired lease closes the session"
+                "a failing link owed a Close closes the session"
             );
             assert_eq!(
                 pump.session.actions.close_reason(),
@@ -5672,7 +5672,7 @@ mod wake_budget_tests {
         } else {
             assert!(
                 engine.is_in_final_state(),
-                "an expired lease ends the session as a lost link does"
+                "a failing link ends the session as a lost link does"
             );
             assert_eq!(
                 pump.session.actions.close_reason(),

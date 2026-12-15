@@ -2312,6 +2312,8 @@ fn client_config() -> CoopConfig {
         timeouts: SessionTimeouts::spec_defaults(),
         open_timeout_ms: 5_000,
         redial_ms: None,
+        reconnect: crate::Reconnect::IMMEDIATE_BACKOFF,
+        group_reopen_ms: None,
         dial_from: crate::DialFrom::Listed,
         idle_wait_ms: 100,
         listen: Vec::new(),

@@ -30,7 +30,7 @@ use wz_session_core::WhatAmI;
 use crate::arena::{admitted_faces, admitted_handshakes, ArenaRefused};
 use crate::{
     ClockMovesWord, CoopConfig, DialSet, InitialFinal, LeaseBesideRead, OpenPersistence, OpenRetry,
-    PaceRule,
+    PaceRule, Reconnect,
 };
 
 /// This engine, as a plan is read for it: what its build carries, stated from its own features.
@@ -274,11 +274,8 @@ impl PlannedOpen {
         // A session that looked its node up dials it no more after a loss, as zenoh's client
         // redials only the endpoints its config states
         // (`zenoh/src/net/runtime/orchestrator.rs` @ `pub(super) fn closed_session(session: &RuntimeSession) {`),
-        // unless it looks again under the session's `lookup-after-loss` policy. A session
-        // re-dials a lost session's endpoints as zenoh's does whatever its mode, unless its
-        // `no-redial` policy drops a lost peer as zenoh-pico's lease task does.
-        let redials = (lookup_of(&plan).is_none() || plan.session_policy.lookup_after_loss())
-            && !plan.session_policy.no_redial();
+        // unless it looks again under the session's `lookup-after-loss` policy.
+        let redials = lookup_of(&plan).is_none() || plan.session_policy.lookup_after_loss();
         let dial_set = dial_set(plan.role);
         let max_faces = faces_beside_dial_role(&plan, dial_set)?;
         let accept_pending = accept_pending_of(&plan)?;
@@ -390,6 +387,19 @@ impl PlannedOpen {
             true,
         )
         .map_err(PlanNotOpened::Refused)?;
+        // Whether and how a lost link's endpoints are dialled again is the session's reconnect
+        // policies'; under `immediate-backoff` the rounds wait from the re-dial schedule's first
+        // period, grown by the connect schedule's rule, as zenoh's runtime re-dials a lost peer.
+        let reconnect = Reconnect::of(
+            &plan.session_policy,
+            &plan.session_limits,
+            plan.role == WhatAmI::Client,
+            plan.lease_ms,
+            connect
+                .redial
+                .map(|schedule| redial_wait(schedule.period_init_ms)),
+        )
+        .filter(|_| redials);
         let config = CoopConfig {
             endpoints: engine_texts(plan.connect),
             dial_set,
@@ -418,13 +428,11 @@ impl PlannedOpen {
                 ..SessionTimeouts::from_build().with_open_timeout(plan.dial.open_timeout)
             },
             open_timeout_ms,
-            // A lost link's endpoints are dialled again from the re-dial schedule's first period,
-            // each round after it grown by the connect schedule's rule, which zenoh's runtime
-            // re-dials a lost peer by.
-            redial_ms: connect
-                .redial
-                .filter(|_| redials)
-                .map(|schedule| redial_wait(schedule.period_init_ms)),
+            redial_ms: reconnect.map(|(wait, _)| wait),
+            reconnect: reconnect.map_or(Reconnect::IMMEDIATE_BACKOFF, |(_, pace)| pace),
+            group_reopen_ms: NonZeroU64::new(
+                plan.session_limits.multicast_reopen_interval_ms() as u64
+            ),
             dial_from,
             idle_wait_ms: choices.idle_wait_ms,
             listen: engine_texts(plan.listen),
@@ -1479,36 +1487,90 @@ mod tests {
         assert!(config.redial_ms.is_some(), "a client redials its endpoints");
     }
 
-    /// A session dials the endpoints it states again after a loss whatever its mode, as zenoh's do,
-    /// and dials a lost one no more under `no-redial`. Turned red by the policy left unread, or
-    /// read for one mode alone.
+    /// A session's reconnect policies decide whether and how it dials the endpoints it states
+    /// again after a loss: with nothing stated as zenoh-c's sessions of either mode do
+    /// (immediate-backoff, this plan's original); under as-mode a client at once and then every reconnect-interval-ms
+    /// and a peer not at all; under every other value a session of either mode alike: none not
+    /// at all, at-once-then-interval as as-mode's client, fixed-interval and after-peer-lease
+    /// first after the interval and after the session's lease, immediate-backoff at once and then
+    /// from the re-dial schedule's first period, grown. Under peer-close-is-final a peer's Close
+    /// is final. Turned red by any value read as another, by the mode read past as-mode, or by
+    /// the Close policy left unread.
     #[cfg(feature = "listen")]
     #[test]
-    fn a_session_redials_its_endpoints_unless_no_redial_drops_them() {
-        let redial_ms = |document: &str, mode: &str| {
-            let plan = plan(document, Some(mode), ROUTER).expect("a document this engine reads");
-            PlannedOpen::of(plan, choices())
+    fn a_sessions_reconnect_policies_pace_its_redials() {
+        let pace = |mode: &str, policies: &str| {
+            let document =
+                format!(r#"{{ mode: "{mode}", zext: {{ policies: {{ {policies} }} }} }}"#);
+            let plan = plan(&document, Some(mode), ROUTER).expect("a document this engine reads");
+            let config = PlannedOpen::of(plan, choices())
                 .expect("a plan this engine opens")
-                .config
-                .redial_ms
+                .config;
+            (
+                config.redial_ms.map(NonZeroU64::get),
+                config.reconnect,
+                config.lease_ms,
+            )
         };
-        let dropped = r#"zext: { policies: { "no-redial": "on" } }"#;
+        // reconnect-interval-ms's default, and zenoh's connect/retry first period.
+        const INTERVAL_MS: u64 = 1000;
         for mode in ["peer", "client"] {
-            assert!(
-                redial_ms(&format!(r#"{{ mode: "{mode}" }}"#), mode).is_some(),
-                "a {mode} redials what it states"
-            );
+            let (wait, unstated, _) = pace(mode, "");
             assert_eq!(
-                redial_ms(&format!(r#"{{ mode: "{mode}", {dropped} }}"#), mode),
-                None,
-                "a {mode} under the policy dials a lost endpoint no more"
+                (wait, unstated.first_ms, unstated.grows),
+                (Some(INTERVAL_MS), 0, true),
+                "{mode}: with nothing stated, zenoh-c's immediate-backoff"
+            );
+            assert!(
+                unstated.after_peer_close,
+                "{mode}: a peer's Close is a loss like any other"
             );
         }
-        #[cfg(feature = "router")]
-        {
-            let router = |extra: &str| redial_ms(&alone("router", extra), "router");
-            assert!(router("").is_some(), "a router redials what it states");
-            assert_eq!(router(dropped), None, "and dials no more under the policy");
+        let (wait, client, _) = pace("client", r#""reconnect": "as-mode""#);
+        assert_eq!(
+            (wait, client.first_ms, client.grows),
+            (Some(INTERVAL_MS), 0, false),
+            "as-mode: a client redials at once, then every interval"
+        );
+        assert_eq!(
+            pace("peer", r#""reconnect": "as-mode""#).0,
+            None,
+            "as-mode: a peer dials a lost endpoint no more"
+        );
+        for mode in ["peer", "client"] {
+            assert_eq!(pace(mode, r#""reconnect": "none""#).0, None, "{mode}: none");
+            let (wait, once, _) = pace(mode, r#""reconnect": "at-once-then-interval""#);
+            assert_eq!(
+                (wait, once.first_ms, once.grows),
+                (Some(INTERVAL_MS), 0, false)
+            );
+            let (wait, fixed, _) = pace(mode, r#""reconnect": "fixed-interval""#);
+            assert_eq!(
+                (wait, fixed.first_ms, fixed.grows),
+                (Some(INTERVAL_MS), INTERVAL_MS, false)
+            );
+            let (wait, leased, lease_ms) = pace(mode, r#""reconnect": "after-peer-lease""#);
+            assert_eq!(
+                (wait, leased.first_ms, leased.grows),
+                (Some(INTERVAL_MS), lease_ms, false)
+            );
+            assert_ne!(
+                lease_ms, INTERVAL_MS,
+                "CONTROL: the lease is told apart from the interval"
+            );
+            let (wait, grown, _) = pace(mode, r#""reconnect": "immediate-backoff""#);
+            assert_eq!(
+                (wait, grown.first_ms, grown.grows),
+                (Some(INTERVAL_MS), 0, true)
+            );
+            let (_, closed, _) = pace(
+                mode,
+                r#""reconnect": "at-once-then-interval", "peer-close-is-final": "on""#,
+            );
+            assert!(
+                !closed.after_peer_close,
+                "{mode}: the peer's Close is final"
+            );
         }
     }
 

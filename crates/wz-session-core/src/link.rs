@@ -3708,6 +3708,23 @@ pub enum LostCause {
 }
 
 impl LostCause {
+    /// Whether this end let go of the link while it could still write to it, so the session's
+    /// `loss-close` policy may have a Close written first: a link the peer ended, whose read or
+    /// send failed, or that the stack said went, and not one the network reset, which takes no
+    /// more bytes, nor one this side tore down for a cause of its own (a certificate's deadline,
+    /// a frame it refused, a close that gave up), which upstream ends with nothing written.
+    pub fn may_tell_peer(self) -> bool {
+        match self {
+            Self::PeerClosed | Self::Timeout | Self::OsError(_) | Self::Stated(_) => {
+                self.link_cause().kind != LinkCauseKind::Reset
+            }
+            Self::CertificateExpired
+            | Self::UnknownPriority
+            | Self::ReliableGap
+            | Self::CloseExpired => false,
+        }
+    }
+
     /// What a face's departure tells a program of the loss: the peer's close, a timeout, the
     /// host's number read by its kind ([`LinkCause::of_os_error`]), what the stack stated, and a
     /// teardown of this side's own (a certificate's deadline, a frame the session refused, a close
