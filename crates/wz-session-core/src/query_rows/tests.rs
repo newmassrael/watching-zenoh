@@ -241,6 +241,26 @@ fn a_rows_answer_is_read_by_any_reply_and_its_raised_hold_once() {
     );
 }
 
+/// A hold a reply raised on its link's replies is marked in its query's row only while a call of
+/// the query runs, so the end of that call lets it go; one raised while none runs (after the
+/// call whose row the reply came by returned, between the calls of the query, or after the last)
+/// marks nothing and is let go of by its own reply. Turned red by a raise that marks the row while
+/// no call runs, which no call's end lets go of, or which the next call's end lets go of instead.
+#[test]
+fn a_raised_hold_is_marked_only_while_a_call_of_its_query_runs() {
+    let mut holds = keeping(2, 2);
+    assert!(holds.arrive(1, 7, 3));
+    let _ = holds.raise(1, 7);
+    assert!(
+        !holds.answer_of(1, 7).expect("the row").raised,
+        "no call of the query runs: the raise marks nothing"
+    );
+    assert!(
+        !holds.take_raised(1, 7),
+        "and leaves nothing for the end of a later call"
+    );
+}
+
 /// A row the column of keeps has no cell for is refused at its arrival, as one the table has no
 /// room for; a keep past the count takes nothing, and a table that keeps no query refuses every
 /// keep. The CONTROL is the first row, whose cell the column holds. Turned red by a `put_row` that

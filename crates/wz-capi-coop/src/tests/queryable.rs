@@ -695,6 +695,98 @@ fn a_hold_a_callbacks_reply_raised_ends_with_the_callback_and_holds_no_other_que
     });
 }
 
+/// A reply made by another thread by the row of a callback that returned, while a later callback
+/// of the same query runs, raises the hold on its link's replies within that callback's turn: the
+/// hold is let go of as that callback returns, the reply leaves before the query's Final, and no
+/// hold is left on the link's replies past the query. The CONTROL is another thread's turn on the
+/// link, which holds its replies as the query arrives. Turned red by a reply whose raised hold is
+/// marked for a call that already ended, which no end lets go of.
+#[cfg(all(
+    feature = "std",
+    feature = "query-replies-with-final",
+    any(feature = "threads", feature = "listen", feature = "group")
+))]
+#[test]
+fn a_reply_by_a_returned_callbacks_row_leaves_no_hold_on_the_links_replies() {
+    let mut policy = wz_session_core::policy::SessionPolicy::defaults();
+    policy
+        .select_query_replies_with_final(wz_session_core::policy::QueryRepliesWithFinal::On)
+        .expect("a build carrying query-replies-with-final admits it on");
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(under(&sim, &policy));
+        let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
+        let slot = Arc::clone(&kept);
+        declare(&engine, "demo/other/**", move |engine, _query, row| {
+            *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
+        });
+        let first: Arc<Mutex<Option<QueryRow>>> = Arc::default();
+        let replied: Arc<Mutex<Option<Result<(), ReplyError>>>> = Arc::default();
+        for keyexpr in ["demo/after/**", "demo/after/*"] {
+            let (first, replied, kept) =
+                (Arc::clone(&first), Arc::clone(&replied), Arc::clone(&kept));
+            declare(&engine, keyexpr, move |engine, query, row| {
+                let mut first = first.lock().unwrap();
+                match *first {
+                    None => {
+                        // The other thread's turn ends here, after this query raised no hold.
+                        let other = kept.lock().unwrap().expect("the kept query");
+                        engine.hold_replies_beside(other, false);
+                        *first = Some(row);
+                    }
+                    Some(returned) => {
+                        let answered = reply_beside(engine, returned, query.keyexpr, b"after");
+                        *replied.lock().unwrap() = Some(answered);
+                    }
+                }
+            });
+        }
+        sim.steps_until(&engine, 0, "the router to see the queryables", || {
+            router.seen(|s| s.declares) >= 3
+        });
+        router.send(Command::Query(62, "demo/other/a"));
+        sim.steps_until(&engine, 0, "the callback to keep the query", || {
+            kept.lock().unwrap().is_some()
+        });
+        let other = kept.lock().unwrap().expect("the kept query");
+        assert!(
+            engine.hold_replies_beside(other, true),
+            "CONTROL: another thread's turn holds the link's replies"
+        );
+        router.send(Command::Query(63, "demo/after/a"));
+        sim.steps_until(&engine, 0, "the query's reply and its final", || {
+            router.seen(|s| s.answer_ids.iter().filter(|id| **id == 63).count()) >= 2
+        });
+        sim.rest(&engine);
+        assert_eq!(
+            *replied.lock().unwrap(),
+            Some(Ok(())),
+            "seed {seed:#x}: the reply by the returned callback's row is taken"
+        );
+        let of = |rid: u32| -> Vec<&'static str> {
+            router.seen(|s| {
+                s.answers
+                    .iter()
+                    .zip(&s.answer_ids)
+                    .filter(|(_, id)| **id == rid)
+                    .map(|(answer, _)| *answer)
+                    .collect()
+            })
+        };
+        assert_eq!(of(63), vec!["reply", "final"]);
+        assert!(
+            engine.hold_replies_beside(other, true),
+            "seed {seed:#x}: no hold is left on the link's replies past the query"
+        );
+        engine.hold_replies_beside(other, false);
+        engine.release_query(other);
+        sim.steps_until(&engine, 0, "the kept query's final", || {
+            of(62) == vec!["final"]
+        });
+    });
+}
+
 /// A query that reaches two queryables, one of which keeps it, sends its Final once, after the
 /// kept query is let go of: the other call's end, and the dispatch's, leave the kept one holding
 /// it. The CONTROL is the wait: with the query kept, only the other queryable's reply reaches the
