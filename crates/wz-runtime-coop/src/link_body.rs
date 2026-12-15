@@ -19,7 +19,7 @@ use wz_session_core::link::RingRecord;
 #[cfg(wz_room_promises)]
 use wz_session_core::link::RoomPermit;
 use wz_session_core::link::{
-    BoxedLinkDriver, LinkEnds, LinkSendOutcome, LostCause, RoomAnswer, RoomWait, TxLent,
+    BoxedLinkDriver, CloseWait, LinkEnds, LinkSendOutcome, LostCause, RoomAnswer, RoomWait, TxLent,
     TxQueueShape, TxSlot,
 };
 #[cfg(any(feature = "alloc", feature = "link-interfaces"))]
@@ -31,7 +31,7 @@ use crate::erased_socket::{PlacedSockets, SocketFault};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::WaitOn;
 use crate::session_drive::{CloseTurn, OnUnit, SessionDatagramLink};
-use crate::stream_link::{StreamFlow, LOOKS_LINGERING};
+use crate::stream_link::StreamFlow;
 
 /// The discriminant of [`LinkBody::Flow`].
 const FLOW: u8 = 1;
@@ -112,7 +112,7 @@ impl BoxedLinkDriver for NoLink {
         match *self {}
     }
 
-    fn close_blocking(&self) {
+    fn close(&self, _: CloseWait) {
         match *self {}
     }
 }
@@ -425,30 +425,13 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         on_flow!(self, flow => flow.open_blocking())
     }
 
-    // Inlined, as `close_lingering` is: each has one caller, `SessionLinkActions`'s carry of the
-    // machine's intents and its end of one link.
+    // Inlined: its callers are `SessionLinkActions`'s carry of the machine's intents and its end
+    // of one link.
     #[inline(always)]
-    fn close_blocking(&self) {
+    fn close(&self, wait: CloseWait) {
         match self {
-            LinkBody::Flow(flow) => flow.close_blocking(0),
-            LinkBody::Added(link) => link.close_blocking(),
-        }
-    }
-
-    #[inline(always)]
-    fn close_lingering(&self) {
-        match self {
-            LinkBody::Flow(flow) => flow.close_blocking(LOOKS_LINGERING),
-            LinkBody::Added(link) => link.close_lingering(),
-        }
-    }
-
-    #[inline(always)]
-    fn close_at_once(&self) {
-        match self {
-            LinkBody::Datagram(flow) => flow.close_blocking(),
-            LinkBody::Stream(flow) => flow.close_at_once(),
-            LinkBody::Added(link) => link.close_at_once(),
+            LinkBody::Flow(flow) => flow.close(wait),
+            LinkBody::Added(link) => link.close(wait),
         }
     }
 

@@ -147,7 +147,7 @@ impl BoxedLinkDriver for LendingLink {
         LinkSendOutcome::Sent
     }
     fn open_blocking(&self) {}
-    fn close_blocking(&self) {}
+    fn close(&self, _: wz_session_core::link::CloseWait) {}
 
     fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
         // `want` is a hint (the codec's worst case, far past any ordinary frame):

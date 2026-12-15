@@ -4987,11 +4987,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     // at what it owes and its Close: the peer reads nothing more, and a wait for
                     // its room would hold the thread that reads the session's other links.
                     if let Some(link) = self.link.tx.hold() {
-                        if self.end_cause().kind == crate::link::LinkCauseKind::Timeout {
-                            link.close_at_once();
-                        } else {
-                            link.close_blocking();
-                        }
+                        link.close(
+                            if self.end_cause().kind == crate::link::LinkCauseKind::Timeout {
+                                crate::link::CloseWait::Nothing
+                            } else {
+                                crate::link::CloseWait::Room
+                            },
+                        );
                     }
                 }
             }
@@ -18700,7 +18702,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// End this link from outside the session machine, on a thread that reads no other link of the
     /// session: the peer is told ([`Self::tell_link_end`]), and the link then writes what it holds,
     /// ends its stream behind it and reads its peer to its end within its linger
-    /// ([`BoxedLinkDriver::close_lingering`]). Upstream's link drains its pipeline onto the wire
+    /// ([`BoxedLinkDriver::close`], [`crate::link::CloseWait::PeerEnd`]). Upstream's link drains its pipeline onto the wire
     /// before it goes (`io/zenoh-transport/src/unicast/universal/link.rs` @
     /// `// Drain the transmission pipeline and write remaining bytes on the wire`).
     pub fn end_link(&self, reason: CloseReason) {
@@ -18710,13 +18712,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(wz_link_keeps)]
         self.route().offer_kept();
         if let Some(link) = self.link.tx.hold() {
-            link.close_lingering();
+            link.close(crate::link::CloseWait::PeerEnd);
         }
     }
 
     /// [`Self::end_link`] for one link among others of its session, whose thread may be the one
     /// that reads them: the link is closed as the machine's own close closes it
-    /// ([`BoxedLinkDriver::close_blocking`], carried as the machine's close intent is), so its
+    /// ([`BoxedLinkDriver::close`], carried as the machine's close intent is), so its
     /// peer's end is not waited for. Whoever ends every link of the session drains their closes
     /// side by side before.
     pub fn end_link_beside_others(&self, reason: CloseReason) {

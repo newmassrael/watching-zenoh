@@ -5004,7 +5004,7 @@ mod wake_budget_tests {
             LinkSendOutcome::Sent
         }
         fn open_blocking(&self) {}
-        fn close_blocking(&self) {}
+        fn close(&self, _: wz_session_core::link::CloseWait) {}
     }
 
     struct Counting(u8);
@@ -6394,7 +6394,7 @@ mod wake_budget_tests {
                 LinkSendOutcome::Sent
             }
             fn open_blocking(&self) {}
-            fn close_blocking(&self) {}
+            fn close(&self, _: wz_session_core::link::CloseWait) {}
         }
 
         /// Step a dialled session, brought to Established, once every `TICK_MS` of its clock up
@@ -6613,7 +6613,7 @@ mod slot_step_tests {
         fn open_blocking(&self) {
             OPENED.fetch_add(1, Ordering::SeqCst);
         }
-        fn close_blocking(&self) {}
+        fn close(&self, _: wz_session_core::link::CloseWait) {}
     }
 
     /// A link that notes how often the session had opened it when the session first asked it for

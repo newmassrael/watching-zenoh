@@ -140,7 +140,7 @@ impl BoxedLinkDriver for RoomLink {
         LinkSendOutcome::Sent
     }
     fn open_blocking(&self) {}
-    fn close_blocking(&self) {}
+    fn close(&self, _: wz_session_core::link::CloseWait) {}
     fn watch_room(&self, waker: Option<Arc<dyn Fn() + Send + Sync>>) {
         *self.waker.lock().expect("waker") = waker;
     }
