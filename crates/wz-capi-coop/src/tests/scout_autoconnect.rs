@@ -95,3 +95,104 @@ fn an_autoconnecting_peer_opens_a_face_to_the_peer_that_answers_it() {
     SessionDrive::close(&*finding);
     SessionDrive::close(&*found);
 }
+
+/// A peer that answers its scouting group and autoconnects on it passes over its own Scouts,
+/// which its autoconnect sends with no zid as zenoh's does, by the socket each left from, as
+/// zenoh's node passes over a datagram its own sockets sent
+/// (`zenoh/src/net/runtime/orchestrator.rs` @ `if local_addrs.contains(&peer) {`). The CONTROL is
+/// another peer's autoconnect on the same group, whose Scouts the session answers. Turned red by
+/// a Scout of the session's own asker answered.
+#[test]
+fn a_peer_that_answers_and_autoconnects_passes_over_its_own_scouts() {
+    let group = IpAddr::from([239, 255, 77, 32]);
+    let port = UdpSocket::bind("127.0.0.1:0")
+        .and_then(|socket| socket.local_addr())
+        .expect("the host lends a port")
+        .port();
+    let ask = ScoutAsk {
+        group,
+        port,
+        what: WhatAmI::Peer.to_api(),
+        zid: None,
+        budget_ms: u64::MAX,
+        on_group: false,
+        rx_verdicts: false,
+        chains: ScoutingExtRule::Refuse,
+        chain_rules: ChainRules::Pico,
+        wildcard: false,
+        multicast_interfaces: false,
+    };
+    let sockets = || AutoconnectSockets {
+        interface: Some("127.0.0.1".to_owned()),
+        ttl: None,
+        loopback: MulticastLoopback::On,
+    };
+    let peer = |zid: u8, answers: bool| {
+        let engine = open_with(CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(zid),
+            listen: vec!["tcp/127.0.0.1:0".to_owned()],
+            scout_answer: answers.then(|| ScoutAnswerAsk {
+                group,
+                port,
+                interface: Some("127.0.0.1".to_owned()),
+                ttl: None,
+            }),
+            ..client_config()
+        });
+        SessionDrive::start_read_task(&*engine).expect("the read task starts");
+        engine
+    };
+    let both = peer(0xa4, true);
+    let own = Connecting::start::<host::UdpSocket, _, _, _, _>(
+        host::Clock,
+        ask,
+        sockets(),
+        |hello| hello.zid.as_slice() != [0xa4u8; 4],
+        Duration::from_secs(5),
+        both.clone(),
+    )
+    .expect("a thread to scout on");
+    let counts = || both.scout_answers().expect("the session answers its group");
+
+    // Two of its own Scouts read, the second a period after the first.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while counts().ignored < 2 {
+        assert!(
+            Instant::now() < deadline,
+            "the session read none of its own Scouts: {:?}",
+            counts()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        counts().answered,
+        0,
+        "the session answered a Scout of its own autoconnect: {:?}",
+        counts()
+    );
+
+    let other = peer(0xa5, false);
+    let other_connecting = Connecting::start::<host::UdpSocket, _, _, _, _>(
+        host::Clock,
+        ask,
+        sockets(),
+        |hello| hello.zid.as_slice() != [0xa5u8; 4],
+        Duration::from_secs(5),
+        other.clone(),
+    )
+    .expect("a thread to scout on");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while counts().answered == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "CONTROL: another peer's Scout was not answered: {:?}",
+            counts()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop(other_connecting);
+    drop(own);
+    SessionDrive::close(&*other);
+    SessionDrive::close(&*both);
+}
