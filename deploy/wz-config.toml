@@ -9365,6 +9365,7 @@ id = "entity-link-restriction"
 kind = "bool"
 kconfig = "WZ_POLICY_ENTITY_LINK_RESTRICTION"
 default = "off"
+capability = "switch-doors"
 upstream = "Lets every entity use every link of the session: a put reaches every link that wants it, a declaration is made to every link, a query goes to every link."
 scope = "entity"
 binding = "open"
@@ -9381,7 +9382,8 @@ goes out on those links only. A link is named by a slot the engine derives:
 the dialling role is one and each listener is one, and the faces a listener
 accepts share its slot. A set is never empty. A restricted entity does not use
 a link that has no slot, and a link that comes up later is used if its slot
-is named.
+is named. A build without the switch-doors capability, whose engine keeps no
+set, has only off.
 '''
 
 [policy.original_default]

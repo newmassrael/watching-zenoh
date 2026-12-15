@@ -570,6 +570,7 @@ switch-doors = [
     "queryable",
     "liveliness",
     "wz-session-core/publish-statements",
+    "wz-session-core/carries-switch-doors",
     "wz-capi-coop?/link-sets",
 ]
 # `key-set-closed`: `zext_config_set_key_set`, the closed key set a program states for the sessions a
