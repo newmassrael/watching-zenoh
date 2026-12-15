@@ -1659,17 +1659,12 @@ pub(crate) fn read_open<'cfg>(
     if let Some(code) = transport_refused(cfg) {
         return Err(OpenRefused::NoTransport(code));
     }
+    let resolved = resolve_open(cfg, stated);
     // R311y406 / R311y534 — the TLS material, RESOLVED here (path or inline
     // base64 -> PEM bytes) because the key numbers are this ABI's knowledge.
     // A malformed value fails the open rather than degrading to a plaintext
     // or trust-free session: a caller that asked for TLS and silently got
     // something else is the one outcome worse than a failed z_open.
-    #[cfg(any(
-        feature = "tls-mbedtls",
-        feature = "transport-link-tls",
-        feature = "transport-link-quic"
-    ))]
-    let resolved = resolve_open(cfg, stated);
     // The rows of the dials beside a listener follow the listener the policy takes; a material
     // the reading refuses is answered before a resolution the build refuses, either way.
     #[cfg(any(
