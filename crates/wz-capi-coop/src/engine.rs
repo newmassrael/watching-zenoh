@@ -2641,6 +2641,43 @@ pub enum OpenError {
     /// refused the socket of its scouting group.
     #[cfg(feature = "scout-answer")]
     ScoutAnswer,
+    /// The session's `datagram-fragment-pacing` policy is on, and this build cannot pace its
+    /// datagram links' fragments: see [`PacingRefused`]. Nothing was reserved, bound, joined or
+    /// dialled.
+    #[cfg(feature = "fragment-pacing")]
+    FragmentPacing(PacingRefused),
+}
+
+/// Why a build of the `fragment-pacing` feature cannot pace a session's fragments.
+#[cfg(feature = "fragment-pacing")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PacingRefused {
+    /// The build sends only from the slots its links lend (`tx-lend-only`): a sender that finds
+    /// a link's paced ring full has no batch kept to send at the due, and its message is lost.
+    LendOnly,
+    /// The build's senders wait in place for their link's room, and a datagram link of its stack
+    /// cannot hold them (`DatagramSocket::hold_for` is the provided one): a full ring would be
+    /// answered with congestion, never with the room its due frees.
+    NoHold,
+}
+
+/// Whether a session under `policy` may pace the fragments of the datagram links of the stack
+/// `L` in this build: refused where the build sends only from lent slots, and where its senders
+/// wait in place over a datagram socket that cannot hold them.
+#[cfg(feature = "fragment-pacing")]
+pub(crate) fn admit_fragment_pacing<L: SessionLinks<LinkCount>>(
+    policy: &SessionPolicy,
+) -> Result<(), OpenError> {
+    if !policy.datagram_fragment_pacing() {
+        return Ok(());
+    }
+    if wz_session_core::tx_buf::TX_LEND_ONLY {
+        return Err(OpenError::FragmentPacing(PacingRefused::LendOnly));
+    }
+    if cfg!(wz_links_wait) && !L::DATAGRAMS_HOLD {
+        return Err(OpenError::FragmentPacing(PacingRefused::NoHold));
+    }
+    Ok(())
 }
 
 /// Why the `key-wire-form` a session was opened under cannot be honoured.
@@ -14916,6 +14953,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         owners::PROCESS
             .configure_from_environment()
             .map_err(OpenError::RuntimeVariable)?;
+        #[cfg(feature = "fragment-pacing")]
+        admit_fragment_pacing::<L>(&policy)?;
         // What the open reads of its config alone, every refusal of it that costs nothing among
         // it, decided before anything is taken.
         let planned = plan_session(

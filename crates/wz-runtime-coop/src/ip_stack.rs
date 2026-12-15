@@ -969,6 +969,10 @@ where
 
     const IPV6: bool = opens_ipv6::<U, D, L>();
 
+    // A stack that carries no datagram socket opens no datagram link to hold a sender on.
+    #[cfg(feature = "fragment-pacing")]
+    const DATAGRAMS_HOLD: bool = !U::CARRIED || U::HOLDS;
+
     // A stream is opened by the plain dial or the secure one; a stack that names neither
     // (`NoDial`) opens datagram links alone.
     const STREAMS: bool = D::CARRIED || L::CARRIED;

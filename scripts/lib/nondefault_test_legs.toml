@@ -931,9 +931,11 @@
 "wz-capi-coop:*:b233b309 wz-session-core/rx-lent-only" = ""
 
 # The declaration watch in the same form: a round of one thread tells a catch-up a declaration a
-# round with the links held, which the watch's tests prove only where they run in it.
+# round with the links held, which the watch's tests prove only where they run in it. The
+# pacing of a UDP link's fragments (`fragment-pacing`, `tests::fragment_pacing::`) rides it.
 "wz-capi-coop:*:b95a81a2" = "wz-capi-coop|hook||"
 "wz-capi-coop:*:b95a81a2 -default" = ""
+"wz-capi-coop:*:b95a81a2 fragment-pacing" = ""
 "wz-capi-coop:*:b95a81a2 liveliness" = ""
 "wz-capi-coop:*:b95a81a2 push" = ""
 "wz-capi-coop:*:b95a81a2 query" = ""
@@ -6181,8 +6183,10 @@
 # A link's buffers its pipeline's (`link-pipeline`, docs/design/link-buffer-supply.md): a stream
 # link's shaped queue and receive pool (`stream_link::`); the lanes of batches and their order are
 # the session core's leg of `link::lanes::`. No filter, so the crate's every test runs in the form.
+# A datagram link's pacing of its fragments (`fragment-pacing`, `udp_link::tests::paced::`) rides it.
 "wz-runtime-coop:*:9cd0d689" = "wz-runtime-coop|hook||"
 "wz-runtime-coop:*:9cd0d689 alloc" = ""
+"wz-runtime-coop:*:9cd0d689 fragment-pacing" = ""
 "wz-runtime-coop:*:9cd0d689 link-pipeline" = ""
 "wz-runtime-coop:*:9cd0d689 session-unicast" = ""
 
