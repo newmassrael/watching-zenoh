@@ -2674,7 +2674,7 @@ section = "4.1"
 status = "not-started"
 families = ["rest", "declare", "links"]
 cases = ["pico-api-coop-nostd"]
-owner = "unowned"
+owner = "ws-conn-1216"
 estimate = [2500, 4000]
 deletes = ["Session::tell_faces", "Session::next_face_change", "Connectivity::declare", "declare_link_listener_row", "declare_transport_listener_row"]
 
