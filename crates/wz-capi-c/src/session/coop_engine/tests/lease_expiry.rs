@@ -9,11 +9,13 @@
 //! `.del_link(Link::new_unicast(&rx.link, priorities, reliability))`. The link is closed with no
 //! reason: `io/zenoh-transport/src/unicast/universal/link.rs` @ `self.link.close(None).await`.
 //! No Close is sent without one: `io/zenoh-transport/src/unicast/link.rs` @
-//! `if let Some(reason) = reason {`. zenoh-c's session is zenoh's, so this library's build that
-//! does not name `lease-expiry-close` does the same. One that names it first tells the peer with a
-//! Close carrying the expiry, as zenoh-pico's lease task does:
-//! `vendor/zenoh-pico/src/transport/unicast/lease.c` @
-//! `_z_unicast_transport_close(ztu, _Z_CLOSE_EXPIRED);`.
+//! `if let Some(reason) = reason {`. zenoh-c's session is zenoh's, so this library does the same.
+//! A peer session writes nothing for an expiry under any `loss-close` value, so a build that
+//! names `lease-expiry-close`, which carries the Close a client's session writes, writes none
+//! here either. zenoh-pico's peer is the same: its lease task drops an expired peer with no Close
+//! (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+//! `_Z_INFO("Deleting peer because it has expired after %zums", ztu->_common._lease);`); only its
+//! client closes its transport with EXPIRED.
 //!
 //! The session under test listens; a client of this engine dials it through a relay that passes
 //! both ways until it is frozen, from when it drops what the client sends and keeps passing what
@@ -29,8 +31,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use wz_codecs::wire_const::T_MID_CLOSE;
-#[cfg(feature = "lease-expiry-close")]
-use wz_session_core::close_reason::CloseReason;
 
 use super::*;
 use crate::abi::z_moved_session_t;
@@ -236,35 +236,14 @@ fn written_after_the_lease() -> Vec<Vec<u8>> {
     }
 }
 
-/// zenoh-c's session lets the link to a peer whose lease expired go with nothing on the wire.
-/// Turned red by a library whose engine closes on an expiry whatever it names (the engine taken
-/// with its defaults, which carry `lease-expiry-close`).
-#[cfg(not(feature = "lease-expiry-close"))]
+/// A peer session lets the link to a client whose lease expired go with nothing on the wire, in
+/// a build that carries `lease-expiry-close` and in one that does not. Turned red by an engine
+/// that writes the Close of a client's loss on a peer's expiry.
 #[test]
 fn a_peer_whose_lease_expired_is_let_go_with_nothing_on_the_wire() {
     let after = written_after_the_lease();
     assert!(
         !after.iter().any(|batch| is_close(batch)),
         "the session sent a Close once the client's lease expired: {after:?}"
-    );
-}
-
-/// A library that names `lease-expiry-close` tells the peer whose lease expired with a Close
-/// carrying the expiry before it lets the link go, as zenoh-pico's lease task does. Turned red by
-/// a feature that does not reach the engine's session machine, or a Close of another reason.
-#[cfg(feature = "lease-expiry-close")]
-#[test]
-fn a_peer_whose_lease_expired_is_told_with_a_close_carrying_the_expiry() {
-    let after = written_after_the_lease();
-    let closes: Vec<&Vec<u8>> = after.iter().filter(|batch| is_close(batch)).collect();
-    assert_eq!(
-        closes.len(),
-        1,
-        "one Close once the client's lease expired: {after:?}"
-    );
-    assert_eq!(
-        closes[0].get(1..),
-        Some(&[CloseReason::Expired as u8][..]),
-        "carrying the expiry and nothing more: {after:?}"
     );
 }
