@@ -6362,6 +6362,53 @@ mod tests {
         );
     }
 
+    /// A pooled buffer that holds several batches (`LINK_RX_BATCHES` past one, here the test pool's
+    /// `POOL_BUFFER_BYTES`) takes every batch that has arrived in one read and hands them over
+    /// without reading again; the part of a batch at its end is read on only to that
+    /// batch's end, the batch behind it left in the stream, so the buffer goes back to the pool
+    /// once its batches are handed over and the other link of the pool reads. Turned red by a
+    /// receive that reads again for a batch its buffer holds whole, or by one that reads a pooled
+    /// buffer to its end for the rest of a batch (`room_end` not bounding it), which keeps the
+    /// buffer held while the other link waits.
+    #[cfg(feature = "session-unicast-accept")]
+    #[test]
+    fn a_pooled_buffer_of_several_batches_takes_them_in_one_read() {
+        let pool = pool(1);
+        let (a, b) = (pooled(pool), pooled(pool));
+        let fourth = batch(b"four");
+        let fifth = batch(b"fifth");
+        queue(
+            &a,
+            &[
+                batch(b"one").as_slice(),
+                &batch(b"two"),
+                &batch(b"three"),
+                &fourth[..3],
+            ]
+            .concat(),
+        );
+        assert_eq!(received(&a).as_deref(), Some(&b"one"[..]));
+        let reads = a.pipe().reads.get();
+        assert_eq!(received(&a).as_deref(), Some(&b"two"[..]));
+        assert_eq!(received(&a).as_deref(), Some(&b"three"[..]));
+        assert_eq!(a.pipe().reads.get(), reads, "three batches of one read");
+        assert_eq!(received(&a), None, "part of the fourth");
+        assert_eq!(pool.in_use(), 1, "the part holds the buffer");
+        queue(&b, &batch(b"other"));
+        assert_eq!(received(&b), None, "no buffer to read into");
+        assert!(b.waits_for_buffer());
+        queue(&a, &[&fourth[3..], fifth.as_slice()].concat());
+        assert_eq!(received(&a).as_deref(), Some(&b"four"[..]));
+        assert_eq!(
+            *a.pipe().pieces.borrow(),
+            [fifth],
+            "the batch behind waits in the stream, whole"
+        );
+        assert_eq!(pool.in_use(), 0, "the buffer is back in the pool");
+        assert_eq!(received(&b).as_deref(), Some(&b"other"[..]));
+        assert_eq!(received(&a).as_deref(), Some(&b"fifth"[..]));
+    }
+
     /// Over a pool of one buffer, a link reads a handshake message longer than the buffer through,
     /// reading no byte past it: the batch behind it waits in the stream, whole, and the buffer goes
     /// back to the pool once the message is handed over. Turned red by a receive that reads a unit

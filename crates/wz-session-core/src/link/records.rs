@@ -1050,6 +1050,9 @@ pub struct LinkRows {
     pub rx_len: usize,
     /// The length of an outbound buffer, and of the longest frame it is written of.
     pub slot_len: usize,
+    /// The length of each link's transmit ring: as many outbound buffers as the ring holds
+    /// batches (`caps::LINK_TX_BATCHES`), one after another.
+    pub ring_len: usize,
     /// How many cells the links' drivers are placed in.
     pub cells: usize,
     /// The bytes of each, `0` where the plan holds no table of them.
@@ -1061,7 +1064,7 @@ impl LinkRows {
     /// a ring for each link, then the cells of their drivers.
     pub fn lent_from<F: CellFlag>(&self, lend: &mut Placer<'_>) -> LinkRecords<F> {
         let rx = lend.counted_cells_of::<F>(self.rx_len, self.rx_buffers);
-        let tx = lend.byte_cells_of::<F>(self.slot_len, self.links);
+        let tx = lend.byte_cells_of::<F>(self.ring_len, self.links);
         LinkRecords {
             tables: LinkTables::new(rx, tx, self.slot_len),
             cells: (self.cell_bytes != 0)
@@ -1513,9 +1516,10 @@ mod tests {
     }
 
     /// The rows of a session's links lend every record they count and nothing else: the receive
-    /// pool, a ring for each link and the drivers' cells, no cell table for a plan of none, and all
-    /// of it in the bytes the three tables' spans come to. Turned red by a table of another count or
-    /// length, or a table of cells lent where the plan holds none.
+    /// pool, a ring of its length for each link and the drivers' cells, no cell table for a plan of
+    /// none, and all of it in the bytes the three tables' spans come to. Turned red by a table of
+    /// another count or length (a ring of one outbound buffer where the rows count two), or a table
+    /// of cells lent where the plan holds none.
     #[test]
     fn a_sessions_rows_lend_its_links_their_records() {
         let rows = LinkRows {
@@ -1523,11 +1527,12 @@ mod tests {
             rx_buffers: 1,
             rx_len: 16,
             slot_len: 8,
+            ring_len: 16,
             cells: 3,
             cell_bytes: 32,
         };
         let buffers = Arena::counted_cells_bytes(16, 1)
-            .zip(Arena::byte_cells_bytes(8, 2))
+            .zip(Arena::byte_cells_bytes(16, 2))
             .map(|(rx, tx)| rx + tx)
             .expect("a test's tables fit");
         let cells = Arena::byte_cells_bytes(32, 3).expect("a test's cells fit");
@@ -1540,7 +1545,7 @@ mod tests {
         let lent = records.cells.expect("a table of cells");
         assert_eq!((lent.capacity(), lent.size()), (3, 32));
         let (_rx, tx) = records.tables.claim().expect("a link's buffers");
-        assert_eq!((tx.slots(), tx.slot_len()), (1, 8));
+        assert_eq!((tx.slots(), tx.slot_len()), (2, 8));
 
         let mut arena = arena_of(buffers);
         let mut lend = Placer::over(&mut arena);
@@ -1551,6 +1556,43 @@ mod tests {
         let records: LinkRecords = none.lent_from(&mut lend);
         lend.whole().expect("no cell is asked of the arena");
         assert!(records.cells.is_none());
+    }
+
+    /// A link's ring lent by the session's rows holds the batches its rows count, so a batch a
+    /// window filled is left there while another fits behind it, as on a ring of the heap. Turned
+    /// red by rows that lend a link one outbound buffer whatever ring they count, whose first
+    /// batch finds no room behind it and is written at once.
+    #[cfg(not(wz_ring_of_batches))]
+    #[test]
+    fn a_ring_the_rows_lend_holds_the_batches_they_count() {
+        let rows = LinkRows {
+            links: 1,
+            rx_buffers: 1,
+            rx_len: 16,
+            slot_len: 16,
+            ring_len: 48,
+            cells: 0,
+            cell_bytes: 0,
+        };
+        let bytes = Arena::counted_cells_bytes(16, 1)
+            .zip(Arena::byte_cells_bytes(48, 1))
+            .map(|(rx, tx)| rx + tx)
+            .expect("a test's tables fit");
+        let mut arena = arena_of(bytes);
+        let mut lend = Placer::over(&mut arena);
+        let records: LinkRecords = rows.lent_from(&mut lend);
+        let (_rx, region) = records.tables.claim().expect("a link's buffers");
+        assert_eq!((region.slots(), region.slot_len()), (3, 16));
+        let mut left = std::vec::Vec::new();
+        for byte in [b'a', b'b', b'c'] {
+            let lent = region.lend(16, 0).expect("room for a batch");
+            // SAFETY: the batch's 16 bytes were lent to this test alone.
+            unsafe { core::ptr::write_bytes(lent.base, byte, 16) };
+            left.push(region.park(lent.grant.slot, 0, 16, 0, |_, from, end| Some((from, end))));
+        }
+        assert_eq!(left, [Some(true), Some(true), Some(false)]);
+        let taken = region.write_published(|parts| parts.iter().map(|part| part.len()).sum());
+        assert_eq!(taken, 48, "the three batches in one write");
     }
 
     /// A counted table of `count` receive buffers of 16 bytes, lent from an arena of its own.
