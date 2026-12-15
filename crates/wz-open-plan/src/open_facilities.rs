@@ -123,7 +123,9 @@ mod tests {
     /// (`zenoh/src/net/runtime/orchestrator.rs` @
     /// `async fn connect_peers_single_link(&self, peers: &[EndPoints]) -> ZResult<()> {`), so its
     /// target's socket is required; a peer's dial that may fail requires nothing of its targets.
-    /// Turned red by the client's requirement read off `exit_on_failure`.
+    /// The peer's target is reached over udp: it listens on tcp by default, and its listener
+    /// requires the tcp socket whatever its dial does. Turned red by the client's requirement
+    /// read off `exit_on_failure`, or a peer's dial that may fail read as one that must succeed.
     #[test]
     fn a_dial_that_may_fail_requires_nothing_of_its_targets_but_a_clients_must_succeed() {
         let may_fail =
@@ -133,12 +135,12 @@ mod tests {
         assert_eq!(client.requires, ["entropy", "sockets-tcp", "threads"]);
         assert_eq!(client.may_require, Some(vec!["interface-list"]));
 
-        let peer = plan(WhatAmI::Peer, &["tcp/192.0.2.1:7447"], &[], may_fail).device_requires();
-        assert!(!peer.requires.contains(&"sockets-tcp"), "{peer:?}");
+        let peer = plan(WhatAmI::Peer, &["udp/192.0.2.1:7447"], &[], may_fail).device_requires();
+        assert!(!peer.requires.contains(&"sockets-udp"), "{peer:?}");
         assert!(
             peer.may_require
                 .as_ref()
-                .is_some_and(|may| may.contains(&"sockets-tcp")),
+                .is_some_and(|may| may.contains(&"sockets-udp")),
             "{peer:?}"
         );
     }
