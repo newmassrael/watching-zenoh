@@ -10,6 +10,7 @@
 //! [`write_serial_address_with_config`], and an engine with no heap reads and writes the same
 //! text with the same two functions, so the two cannot come to disagree on a locator.
 
+use crate::integer_text::read_u32;
 use crate::text_out::TextOut;
 
 /// zenoh's locator separators (`commons/zenoh-protocol/src/core/endpoint.rs`
@@ -457,8 +458,8 @@ fn baudrate(config: &str) -> Result<u32, SerialTextError<'_>> {
 /// @ `parsed == 0 || parsed > UINT32_MAX`) rejects zero — a `0` baud rate or pin
 /// number is invalid — so `0` is a `BadNumber` here too, for parity.
 fn positive_u32(text: &str) -> Result<u32, SerialTextError<'_>> {
-    match text.parse::<u32>() {
-        Ok(value) if value != 0 => Ok(value),
+    match read_u32(text) {
+        Some(value) if value != 0 => Ok(value),
         _ => Err(SerialTextError::BadNumber(text)),
     }
 }
@@ -529,10 +530,9 @@ pub fn read_unixpipe_locator(
 pub fn unixpipe_file_mask(config: &str) -> Result<Option<u32>, UnixpipeTextError<'_>> {
     match config_value(config, UNIXPIPE_FILE_MASK_KEY) {
         None | Some("") => Ok(None),
-        Some(value) => value
-            .parse::<u32>()
+        Some(value) => read_u32(value)
             .map(Some)
-            .map_err(|_| UnixpipeTextError::BadFileMask(value)),
+            .ok_or(UnixpipeTextError::BadFileMask(value)),
     }
 }
 
@@ -653,8 +653,8 @@ impl NumberKey {
     pub fn read(self, config: &str) -> Result<Option<u32>, BadStreamBuffer<'_>> {
         match config_value(config, self.key) {
             None => Ok(None),
-            Some(value) => match value.parse::<u32>() {
-                Ok(number) if self.least <= number && number <= self.most => Ok(Some(number)),
+            Some(value) => match read_u32(value) {
+                Some(number) if self.least <= number && number <= self.most => Ok(Some(number)),
                 _ => Err(BadStreamBuffer {
                     key: self.key,
                     value,
@@ -798,7 +798,7 @@ pub fn parse_dscp_value(value: &str) -> Option<u32> {
         } else if let Some(bin) = ["0xb", "0B"].iter().find_map(|p| s.strip_prefix(p)) {
             u32::from_str_radix(bin, 2).ok()
         } else {
-            s.parse::<u32>().ok()
+            read_u32(s)
         }
     }
     split_byte(value, VALUE_SEPARATOR)

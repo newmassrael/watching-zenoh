@@ -227,8 +227,7 @@ impl UdpGroup {
         let ttl = match first(TTL_KEY).filter(|text| !text.is_empty()) {
             None => None,
             Some(text) => Some(
-                text.parse::<u32>()
-                    .map_err(|_| GroupLocatorError::BadValue(TTL_KEY))?,
+                crate::integer_text::read_u32(text).ok_or(GroupLocatorError::BadValue(TTL_KEY))?,
             ),
         };
         #[cfg(feature = "multicast-locator-keys")]

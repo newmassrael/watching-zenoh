@@ -1903,9 +1903,9 @@ fn parse_vsock_cid(s: &str) -> Result<u32, VsockLocatorError> {
         "VMADDR_CID_HOST" => Ok(VMADDR_CID_HOST),
         "VMADDR_CID_LOCAL" => Ok(VMADDR_CID_LOCAL),
         "VMADDR_CID_ANY" | "-1" => Ok(VMADDR_CID_ANY),
-        _ => s
-            .parse::<u32>()
-            .map_err(|_| VsockLocatorError::BadCid(s.to_string())),
+        _ => {
+            crate::integer_text::read_u32(s).ok_or_else(|| VsockLocatorError::BadCid(s.to_string()))
+        }
     }
 }
 
@@ -1914,9 +1914,8 @@ fn parse_vsock_cid(s: &str) -> Result<u32, VsockLocatorError> {
 fn parse_vsock_port(s: &str) -> Result<u32, VsockLocatorError> {
     match s.to_uppercase().as_str() {
         "VMADDR_PORT_ANY" | "-1" => Ok(VMADDR_PORT_ANY),
-        _ => s
-            .parse::<u32>()
-            .map_err(|_| VsockLocatorError::BadPort(s.to_string())),
+        _ => crate::integer_text::read_u32(s)
+            .ok_or_else(|| VsockLocatorError::BadPort(s.to_string())),
     }
 }
 
