@@ -293,6 +293,31 @@ life in the record) and WW-R2 (the reader the row's only writer). Estimate -2,50
 peers and the read, **R**: half of the placing and the bodies of the layers it removes; the look itself
 is WW-R1's and is not counted here.
 
+### 5.3 WW-L field by field
+
+Read on thr-cpu's ring (`t1-ring-1215` at `b4039b69e1`), which this step is built on: there both flows
+keep their frames in one `TxRegion` and a datagram link of the slot profile publishes into it and
+writes it at its transmit stage (`DatagramFlow::write_owed_now`), as a stream does, so the send halves
+already have one shape. The one flow is `StreamFlow` renamed `Flow`, its framing told by a value:
+
+| part | stream today | datagram today | the one flow |
+|---|---|---|---|
+| socket | `ErasedSocket<P, C, StreamSide>` | `ErasedSocket<P, C, DatagramSide>` | `ErasedSocket<P, C, AnySide>`, each call read through the one socket type the place names for the flow of that call (`P::STREAM` for a write and a read, `P::DATAGRAM` for a send to and a receive from), so neither flow's calls go through the table where today they do not |
+| framing | `StreamFraming` (length, a WebSocket's frame, lean) | none: a datagram is a unit | `StreamFraming` with a `Datagram` arm: no headroom, no seal, the unit the whole datagram |
+| peer | the connection's ends | `PeerBinding` (dialled or accepting) | the binding beside the framing's datagram arm, no field for a stream |
+| receive buffer | `RxHalf` (`held`, `spent`, `behind`, `asked`) | `rx_buf`, `rx_len`, `ahead`, `keeping` | `RxHalf`: a datagram is read only into an empty buffer, so `held` is its length, its unit `Front::Batch` at 0, and a kept datagram is `Asked::Keep` as a stream's kept batch is (`ahead` and `keeping` go) |
+| receive | `receive` (loop over fronts) | `recv_copied`, `recv_lent` chosen by a function pointer | `receive`, whose read of the socket is the framing's: a stream reads what the socket holds behind `held`, a datagram one admitted datagram into the empty buffer; `recv_lent` stays as the arm of a socket that lends in place, chosen by the same constant (`LENT_CAPACITY`) with no pointer |
+| send | `hand_over` into the ring, the stream written as far as it takes | `send_now` (heap) or `post` (slot) into the ring | `hand_over`: a datagram's write of the ring's first record is `send_to` the peer and takes it whole or loses it |
+| waits | `service` writes what is owed | `service`, `service_within` arm a receive timeout and wait | the framing's arm in one `service` |
+| errors | `Lost`, `FirstError<SocketFault>` | `rx_error`, `tx_fault`, `tx_lost` | `Lost` and `FirstError`; a datagram lost alone is counted, a send after which the socket sends no more ends the writes as a stream's failure does |
+
+Deleted with it: `DatagramFlow` and its `ReceiveOf` pointer, `LinkBody::Datagram` (the body is one
+flow and the added kind; with `NoLink` the tag is gone), `Held`'s datagram constructor and
+`Flows::DATAGRAM` (a body that holds no datagram link states it by its place having no datagram
+socket), and `LinkPlace`'s two makers, which become one that takes the framing. The order of the
+commits: the tests of the datagram link restated over the one flow's makers (they compile on both,
+the old makers kept as wrappers); then the flow and the deletes in one commit.
+
 ## 6. The codec
 
 | job (api) | wz | reference | over |
