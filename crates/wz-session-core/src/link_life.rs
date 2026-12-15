@@ -4009,7 +4009,7 @@ mod tests {
     #[cfg(not(feature = "carries-peer-close-final"))]
     #[test]
     fn a_build_without_the_final_close_dials_again_after_a_peers_close() {
-        assert!(!PEER_CLOSE_MAY_BE_FINAL);
+        const { assert!(!PEER_CLOSE_MAY_BE_FINAL) };
         let mut policy = crate::policy::SessionPolicy::defaults();
         assert!(
             policy
