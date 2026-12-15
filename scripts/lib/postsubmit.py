@@ -1535,11 +1535,14 @@ def selftest() -> int:
     small_ledger = ('{\n  "jobs": {\n    "ceilings": {\n      "c": {\n        "date": "2026-12-01",\n'
                     '        "wz_at_most": {"a": 10, "b": 10}\n      }\n    }\n  }\n}\n')
     twin_log = ("  size-ledger: c: something else\n"
-                '  size-ledger-landing: {"case": "c", "date": "2026-12-08", "jobs": {"a": 7, "b": 11}}\n')
+                '  size-ledger-landing: {"case": "c", "date": "2026-12-08", "jobs": {"a": 7, "b": 10}}\n')
     got = twin_ceilings(small_ledger, twin_log)
     expect("the sheriff lowers each ceiling to the twin's reading and raises none",
            got[1] == ["c: job a 10 -> 7"] and json.loads(got[0])["jobs"]["ceilings"]["c"]
            == {"date": "2026-12-08", "wz_at_most": {"a": 7, "b": 10}}, got)
+    red_log = twin_log.replace('"b": 10', '"b": 11')
+    expect("a reading with a job over its ceiling lowers none of its case's ceilings",
+           twin_ceilings(small_ledger, red_log) == (small_ledger, []))
     try:
         twin_ceilings(small_ledger, "no reading here\n")
         expect("a log with no reading lowers nothing", False)
