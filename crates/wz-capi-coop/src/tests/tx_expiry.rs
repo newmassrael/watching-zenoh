@@ -555,6 +555,121 @@ fn a_blocking_chain_whose_second_face_alone_goes_on_is_refused_a_window_after_it
     });
 }
 
+/// A publisher with two faces, the first a stream whose peer reads nothing more, makes blocking
+/// puts until one has waited its whole wait on the first face: each is answered as sent, the
+/// second face's link having taken it, and each reaches the session's own subscriber where the
+/// build carries that delivery. zenoh-pico writes a put to each peer of its transport and answers
+/// it by none of their writes
+/// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+/// `static z_result_t _z_transport_tx_flush_buffer(_z_transport_common_t *ztc, _z_transport_peer_unicast_slist_t *peers) {`),
+/// then hands its own subscribers what it sent
+/// (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `if (ret == _Z_RES_OK && _z_locality_allows_local(allowed_destination)) {`): its put fails only
+/// where it wrote the message to no peer. CONTROL: a put waited the whole wait, and the first
+/// face's peer, reading again, was sent fewer puts than the second's. Turned red by a link's
+/// expiry answered to the caller though another link took the put (`SendWait::answer`), which
+/// the caller reads as a put that went nowhere, and which hands its own subscribers nothing.
+#[cfg(feature = "listen")]
+#[test]
+fn a_blocking_put_one_face_took_is_answered_sent_though_another_faces_wait_was_spent() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use wz_capi_port::SubscriberSink;
+    use wz_session_core::sink::SampleRef;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let stalled = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        let reading = sim.tcp_stand_in(SECOND_AT, 0xc8, CatchAll::Held);
+        let config = CoopConfig {
+            zid: config_zid(0xbe),
+            tx_queue: keeping(None),
+            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+            ..sim.config()
+        };
+        #[cfg(feature = "local-subscriber")]
+        let publisher = {
+            let policy = super::delivering_locally(&config);
+            sim.open_ip_under(config, policy)
+        };
+        #[cfg(not(feature = "local-subscriber"))]
+        let publisher = sim.open_ip(config);
+        let own = Arc::new(AtomicUsize::new(0));
+        let heard = Arc::clone(&own);
+        publisher
+            .declare_entity_on_wire(
+                KEY,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        heard.fetch_add(1, Ordering::SeqCst);
+                    }),
+                ),
+            )
+            .expect("the session declares its own subscriber");
+        publisher
+            .attach_face(&format!("tcp/{SECOND_AT}"))
+            .expect("the second stand-in is dialled");
+        sim.steps_until(&publisher, 0, "both faces to be up", || {
+            publisher.faces_up() == 2
+        });
+        sim.rest(&publisher);
+        sim.withhold_room(STAND_IN_AT);
+        let clock = sim.clock();
+        let mut sent = Vec::new();
+        let mut waited = false;
+        while !waited && sent.len() < PUT_AT_MOST {
+            let payload = format!("one face {}", sent.len()).into_bytes();
+            let started = clock.now_us();
+            let answer = publisher
+                .publish_on_wire_all(
+                    KEY,
+                    &WireKey::literal(),
+                    &payload,
+                    &PublishOptions::put().with_congestion_control(CongestionControl::Block),
+                )
+                .map(drop);
+            waited = clock.now_us() - started >= CLOSE_WAIT_US;
+            assert_eq!(
+                answer,
+                Ok(()),
+                "put {}: the second face's link took it",
+                sent.len()
+            );
+            sent.push(payload);
+        }
+        assert!(
+            waited,
+            "CONTROL: a put waited its whole wait on the first face"
+        );
+        sim.give_room(STAND_IN_AT);
+        sim.rest(&publisher);
+        assert_eq!(
+            received_by(&reading),
+            sent,
+            "the face whose link had room was sent every put"
+        );
+        assert!(
+            received_by(&stalled).len() < sent.len(),
+            "CONTROL: the first face's link was sent fewer"
+        );
+        #[cfg(feature = "local-subscriber")]
+        assert_eq!(
+            own.load(Ordering::SeqCst),
+            sent.len(),
+            "each put answered as sent reached the session's own subscriber"
+        );
+        #[cfg(not(feature = "local-subscriber"))]
+        let _ = own;
+        assert!(
+            !SessionDrive::is_closed(&*publisher),
+            "the policy closed the session"
+        );
+    });
+}
+
 /// How long the first link's statement has a blocking put wait for its room, in milliseconds:
 /// shorter than the session's whole wait.
 #[cfg(feature = "link-times")]
@@ -647,7 +762,7 @@ fn a_links_own_wait_for_room_ends_its_blocking_put() {
 }
 
 /// The payloads of [`KEY`] the stand-in `peer` received.
-#[cfg(all(feature = "link-times", feature = "listen"))]
+#[cfg(feature = "listen")]
 fn received_by(peer: &StandIn) -> Vec<Vec<u8>> {
     peer.seen(|seen| {
         seen.samples
