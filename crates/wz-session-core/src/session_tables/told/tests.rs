@@ -187,13 +187,13 @@ impl<'t> OwedAs<'t> for Said<'t> {
 
 /// What the face at `at` is owed next.
 fn owed_to<F: RowCallbacks, P: Storage>(tables: &SessionTables<F, P>, at: usize) -> Option<Owed> {
-    tables.next_owed::<Said<'_>>(at, LINK, &mut 0, &mut None)
+    tables.next_owed::<Said<'_>>(at, LINK, Telling::AsMade, &mut 0, &mut None)
 }
 
 /// What the face at `at` is told of what it is owed next.
 fn said_to(tables: &Tables, at: usize) -> Option<Said<'_>> {
     let mut said = None;
-    tables.next_owed(at, LINK, &mut 0, &mut said);
+    tables.next_owed(at, LINK, Telling::AsMade, &mut 0, &mut said);
     said
 }
 
@@ -228,7 +228,13 @@ fn the_rows_that_stand_are_walked_by_their_places() {
         DeclaredRow::of(filter.handle),
     ];
     let next = |from: &mut usize, wanted: &dyn Fn(ToldTable) -> bool| {
-        tables.next_declared::<Said<'_>>(from, LINK, |table, _| wanted(table), &mut None)
+        tables.next_declared::<Said<'_>>(
+            from,
+            LINK,
+            Telling::AsMade,
+            |table, _| wanted(table),
+            &mut None,
+        )
     };
     let mut from = 0;
     let mut walked = std::vec::Vec::new();
@@ -968,9 +974,13 @@ fn a_declaration_is_read_alike_by_the_walk_and_off_its_row() {
         let mut from = 0;
         let mut walked = std::vec::Vec::new();
         let mut said = None;
-        while let Some(row) =
-            tables.next_declared::<Said<'_>>(&mut from, LINK, |_, _| true, &mut said)
-        {
+        while let Some(row) = tables.next_declared::<Said<'_>>(
+            &mut from,
+            LINK,
+            Telling::AsMade,
+            |_, _| true,
+            &mut said,
+        ) {
             walked.push((row, said));
             assert!(walked.len() < 64, "a walk that does not end");
         }
@@ -1017,14 +1027,14 @@ fn a_walk_writes_what_it_tells_into_the_writers_place() {
     let stale = Said::Keyexpr(7, "demo/stale");
     let mut said = Some(stale);
     assert_eq!(
-        tables.next_owed(0, LINK, &mut 0, &mut said),
+        tables.next_owed(0, LINK, Telling::AsMade, &mut 0, &mut said),
         Some(Owed::Declared(DeclaredRow::of(key.handle)))
     );
     assert_eq!(said, Some(Said::Keyexpr(key.id, "demo/slot")), "CONTROL");
     tables.settle_owed(0, Owed::Declared(DeclaredRow::of(key.handle)));
     let mut said = Some(stale);
     assert_eq!(
-        tables.next_owed(0, LINK, &mut 0, &mut said),
+        tables.next_owed(0, LINK, Telling::AsMade, &mut 0, &mut said),
         Some(Owed::Declared(sub_row(&sub)))
     );
     assert_eq!(
@@ -1038,12 +1048,15 @@ fn a_walk_writes_what_it_tells_into_the_writers_place() {
     );
     tables.settle_owed(0, Owed::Declared(sub_row(&sub)));
     let mut said = Some(stale);
-    assert_eq!(tables.next_owed(0, LINK, &mut 0, &mut said), None);
+    assert_eq!(
+        tables.next_owed(0, LINK, Telling::AsMade, &mut 0, &mut said),
+        None
+    );
     assert_eq!(said, None, "a face owed nothing is told nothing");
     retract(&mut tables, &sub);
     let mut said = Some(stale);
     assert_eq!(
-        tables.next_owed(0, LINK, &mut 0, &mut said),
+        tables.next_owed(0, LINK, Telling::AsMade, &mut 0, &mut said),
         Some(Owed::Retraction(sub_row(&sub)))
     );
     assert_eq!(
@@ -1053,12 +1066,12 @@ fn a_walk_writes_what_it_tells_into_the_writers_place() {
     let mut from = 0;
     let mut said = Some(stale);
     assert_eq!(
-        tables.next_declared(&mut from, LINK, |_, _| true, &mut said),
+        tables.next_declared(&mut from, LINK, Telling::AsMade, |_, _| true, &mut said),
         Some(DeclaredRow::of(key.handle))
     );
     assert_eq!(said, Some(Said::Keyexpr(key.id, "demo/slot")));
     assert_eq!(
-        tables.next_declared::<Said<'_>>(&mut from, LINK, |_, _| true, &mut said),
+        tables.next_declared::<Said<'_>>(&mut from, LINK, Telling::AsMade, |_, _| true, &mut said),
         None,
         "the entity went"
     );

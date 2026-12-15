@@ -95,7 +95,7 @@ use wz_session_core::wireexpr_resolve::KeyexprBuf;
 use wz_session_core::response_sink::DeclareReplySink;
 use wz_session_core::session_actions::DeclaredKind;
 #[cfg(not(wz_told_at_once))]
-use wz_session_core::session_tables::told::Owed;
+use wz_session_core::session_tables::told::{Owed, Telling};
 use wz_session_core::session_tables::{DeclaredRow, DeclaredTable};
 use wz_session_core::wire_id::EntityId;
 #[cfg(any(
@@ -1240,42 +1240,56 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut sent = 0usize;
         // Whether a stream refused a change with its sends ended: they stay so, so the write stops.
         let mut sends_ended = false;
-        let ended = write_owed(tables, at, link, budget, &mut |read, owed, change| {
-            #[cfg(feature = "interest-answer")]
-            let took = tell_face_by(
-                &mut |delta| reach.send(&wire, delta, push_id, &mut sends_ended),
-                change,
-                asked.as_mut().map(|peer| (peer.reborrow(), read)),
-            );
-            #[cfg(not(feature = "interest-answer"))]
-            let took = {
-                let _ = read;
-                reach.send(&wire, change, push_id, &mut sends_ended)
-            };
-            match took {
-                Some(true) => {
-                    told = true;
-                    if ReplayPacing::FINAL_IN_BURST_REACHABLE {
-                        sent = sent.saturating_add(1);
+        // A turn of the link's replay tells each row again, as zenoh-pico's push to a new peer
+        // does; past it, each declaration is told as it is made.
+        let telling = if turn {
+            Telling::Again
+        } else {
+            Telling::AsMade
+        };
+        let ended = write_owed(
+            tables,
+            at,
+            link,
+            telling,
+            budget,
+            &mut |read, owed, change| {
+                #[cfg(feature = "interest-answer")]
+                let took = tell_face_by(
+                    &mut |delta| reach.send(&wire, delta, push_id, &mut sends_ended),
+                    change,
+                    asked.as_mut().map(|peer| (peer.reborrow(), read)),
+                );
+                #[cfg(not(feature = "interest-answer"))]
+                let took = {
+                    let _ = read;
+                    reach.send(&wire, change, push_id, &mut sends_ended)
+                };
+                match took {
+                    Some(true) => {
+                        told = true;
+                        if ReplayPacing::FINAL_IN_BURST_REACHABLE {
+                            sent = sent.saturating_add(1);
+                        }
+                        return Wrote::Took;
                     }
-                    return Wrote::Took;
+                    None => return Wrote::NoRoom,
+                    Some(false) => {}
                 }
-                None => return Wrote::NoRoom,
-                Some(false) => {}
-            }
-            out.whole_refused = whole.map(Owed::Declared) == Some(owed);
-            // A refusal outside a turn is the refusing face's miss alone, as zenoh-pico's peer
-            // reads no peer's refusal: the face is held to hold it, and told the rest.
-            if sends_ended
-                || cfg!(feature = "declaration-refusal-excludes")
-                || turn
-                || out.whole_refused
-            {
-                Wrote::Refused
-            } else {
-                Wrote::Took
-            }
-        });
+                out.whole_refused = whole.map(Owed::Declared) == Some(owed);
+                // A refusal outside a turn is the refusing face's miss alone, as zenoh-pico's peer
+                // reads no peer's refusal: the face is held to hold it, and told the rest.
+                if sends_ended
+                    || cfg!(feature = "declaration-refusal-excludes")
+                    || turn
+                    || out.whole_refused
+                {
+                    Wrote::Refused
+                } else {
+                    Wrote::Took
+                }
+            },
+        );
         #[cfg(not(wz_initial_final))]
         let _ = sent;
         match ended {

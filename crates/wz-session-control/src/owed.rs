@@ -15,7 +15,7 @@ use wz_session_core::declare_form::DeclaredKind;
 use wz_session_core::link_restriction::FaceLink;
 use wz_session_core::locality::Locality;
 use wz_session_core::named_key::NamedKey;
-use wz_session_core::session_tables::told::{Owed, OwedAs};
+use wz_session_core::session_tables::told::{Owed, OwedAs, Telling};
 use wz_session_core::session_tables::{FilterInterest, RowCallbacks, SessionTables, WireForm};
 use wz_session_core::wire_id::{EntityId, ExprId};
 
@@ -141,8 +141,8 @@ impl<'t> OwedAs<'t> for Change<&'t str, NamedKey<'t>> {
 pub type OwedSink<'s, F, P> =
     dyn FnMut(&SessionTables<F, P>, Owed, &Change<&str, NamedKey<'_>>) -> Wrote + 's;
 
-/// Write the face at `at`, whose link is `link`, what it is owed, in the order the tables owe it,
-/// at most `budget` changes: each handed to `sink` with the tables it was read off, and told to
+/// Write the face at `at`, whose link is `link`, what it is owed, in the order the tables owe it
+/// and told as `telling` says, at most `budget` changes: each handed to `sink` with the tables it was read off, and told to
 /// the face where the sink took it. A thing owed that tells a link nothing,
 /// or names a key the tables name no more, is told to the face with nothing written. The walk ends where the sink had no room or refused, where the budget is
 /// spent, or where the face is owed nothing, which the tables are told.
@@ -150,6 +150,7 @@ pub fn write_owed<F: RowCallbacks, P: Storage>(
     tables: &mut SessionTables<F, P>,
     at: usize,
     link: FaceLink,
+    telling: Telling,
     budget: usize,
     sink: &mut OwedSink<'_, F, P>,
 ) -> WriteEnd {
@@ -159,7 +160,7 @@ pub fn write_owed<F: RowCallbacks, P: Storage>(
         let read: &SessionTables<F, P> = tables;
         // The walk writes each change here, where it is made, and the sink reads it in place.
         let mut change = None;
-        let Some(owed) = read.next_owed(at, link, &mut from, &mut change) else {
+        let Some(owed) = read.next_owed(at, link, telling, &mut from, &mut change) else {
             tables.owes_nothing(at);
             return WriteEnd::Done;
         };

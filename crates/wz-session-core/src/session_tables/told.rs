@@ -1009,6 +1009,18 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
     }
 }
 
+/// How a walk tells a face a declaration: as the declaration is made, or again, to a peer whose
+/// link came up and was told nothing, in that link's replay. An entity is named by the
+/// declaration its row announces it on as it is made, and by its own declaration when told again
+/// (`EntityKey::told_by`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Telling {
+    /// As the declaration is made.
+    AsMade,
+    /// Again, in a link's replay.
+    Again,
+}
+
 /// What a face is owed next ([`SessionTables::next_owed`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Owed {
@@ -1114,8 +1126,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// then the entities, then the write filters' Interests. A retraction is owed where a row the
     /// face was told went; a declaration where its row stands, its links admit the face and the
     /// face was not told it. What it tells the face, in the caller's form of it ([`OwedAs`]), is
-    /// written into `said`, the writer's own place for it, where it is made: a change is carried
-    /// through no step's return. `said` is `None` for a kind the build declares to no peer, which
+    /// written into `said`, the writer's own place for it, where it is made, as `telling` says
+    /// ([`Telling`]): a change is carried through no step's return. `said` is `None` for a kind the build declares to no peer, which
     /// the face takes as told, and where the face is owed nothing, which returns `None`.
     ///
     /// `from` is where one write of the face reads on from: `0` before it was handed anything
@@ -1127,6 +1139,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &'t self,
         at: usize,
         link: FaceLink,
+        telling: Telling,
         from: &mut usize,
         said: &mut Option<X>,
     ) -> Option<Owed> {
@@ -1155,8 +1168,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             has(&self.told.told(table, handle.place(), handle.generation()))
         };
         *from = self.told.owed_from(*from)?;
-        self.next_declared(from, link, |table, handle| !told(table, handle), said)
-            .map(Owed::Declared)
+        self.next_declared(
+            from,
+            link,
+            telling,
+            |table, handle| !told(table, handle),
+            said,
+        )
+        .map(Owed::Declared)
     }
 
     /// The place of the row `row` names in the order a face is told the rows that stand
@@ -1170,12 +1189,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// and is `wanted`, what its declaration tells written into `said`, `from` moved past it. The
     /// places are the key expressions' first, since an entity or an Interest may name one, then the
     /// entities', then the write filters': the one walk of what a face is told of the rows that stand,
-    /// whether it is told each again or the one that was declared. `None` past the last, with
-    /// `said` emptied.
+    /// whether it is told each again or the one that was declared, as `telling` says. `None` past
+    /// the last, with `said` emptied.
     pub fn next_declared<'t, X: OwedAs<'t>>(
         &'t self,
         from: &mut usize,
         link: FaceLink,
+        telling: Telling,
         wanted: impl Fn(ToldTable, RawHandle) -> bool,
         said: &mut Option<X>,
     ) -> Option<DeclaredRow> {
@@ -1210,7 +1230,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     table,
                     row: handle.to_bits(),
                 };
-                *said = self.entity_as(table, row);
+                *said = self.entity_as(table, row, telling);
                 return Some(row_named);
             }
         }
@@ -1233,7 +1253,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// ([`Self::next_declared`]): a key expression the peers are told, an entity told to them
     /// (`told_entity`), or the Interest a write filter holds. `None` for a row that stands no more,
     /// for one told to no peer, and for a kind the build declares to no peer. A destination other
-    /// than a face (a group, an Interest's answer) is told a declaration by this one reader.
+    /// than a face (a group, an Interest's answer) is told a declaration by this one reader, as
+    /// it is made ([`Telling::AsMade`]).
     pub fn declared_as<'t, X: OwedAs<'t>>(&'t self, row: DeclaredRow) -> Option<X> {
         match ToldTable::of(row.table)? {
             ToldTable::Keyexprs => {
@@ -1246,7 +1267,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 if !told_entity(kind, found.origin.get(), untold_entity(found)) {
                     return None;
                 }
-                self.entity_as(DeclaredTable::of_listener(kind), found)
+                self.entity_as(DeclaredTable::of_listener(kind), found, Telling::AsMade)
             }
             ToldTable::Filters => {
                 let filters = self.kept_write_filters()?;
@@ -1385,6 +1406,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &'t self,
         table: DeclaredTable,
         row: &'t Subscriber<F, P>,
+        telling: Telling,
     ) -> Option<X> {
         if let Some(asks) = row.liveliness() {
             let key = asks.key();
@@ -1397,7 +1419,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             feature = "declare-token"
         )))]
         {
-            let _ = table;
+            let _ = (table, telling);
             None
         }
         #[cfg(any(
@@ -1408,7 +1430,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Some(X::entity(
             declared_kind(table)?,
             row.id,
-            self.named(&row.key),
+            self.named(&row.key, telling),
             row.complete.get(),
             row.origin.get(),
         ))
