@@ -43,6 +43,12 @@ pub struct LinkFacts {
     /// once (`wz_session_core::transport_tx::LinkTx::messages_lost_this_life`): a group's member
     /// reports its group's link's. `None` where the engine keeps no such count.
     pub messages_lost_this_life: Option<u64>,
+    /// The messages of [`Self::messages_lost_this_life`] over every life of the link's face,
+    /// summed, saturating: a link the session dials again is the next life of the same face, so
+    /// its count goes on from where the link before it left off, while an accepted link's face
+    /// has its one life. `None` where the engine keeps no such count, and for a group's member,
+    /// whose group's joins it does not follow.
+    pub messages_lost_every_life: Option<u64>,
     /// The samples the dispatch lane of the link's path lost since the session opened: refused,
     /// taken out for a newer one, or left waiting when the session ended, every link of the path
     /// reporting its path's lane. `None` for a link whose path runs no dispatch task, and where
@@ -70,6 +76,7 @@ impl LinkFacts {
             declarations_synced: false,
             lost_frames: None,
             messages_lost_this_life: None,
+            messages_lost_every_life: None,
             dispatch_lost: None,
             #[cfg(feature = "link-loss-detail")]
             framed_data_lost_this_life: None,
@@ -179,6 +186,7 @@ mod tests {
                 declarations_synced: false,
                 lost_frames: None,
                 messages_lost_this_life: None,
+                messages_lost_every_life: None,
                 dispatch_lost: None,
                 #[cfg(feature = "link-loss-detail")]
                 framed_data_lost_this_life: None,
@@ -191,6 +199,7 @@ mod tests {
                 declarations_synced: false,
                 lost_frames: None,
                 messages_lost_this_life: None,
+                messages_lost_every_life: None,
                 dispatch_lost: None,
                 #[cfg(feature = "link-loss-detail")]
                 framed_data_lost_this_life: None,

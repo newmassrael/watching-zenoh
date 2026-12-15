@@ -366,6 +366,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     ),
                     lost_frames: loss.map(|loss| loss.frames),
                     messages_lost_this_life: loss.map(|loss| loss.messages_this_life),
+                    // The lives that ended, the face's, and the one up now, its link's.
+                    messages_lost_every_life: loss
+                        .map(|loss| face.lost_earlier.saturating_add(loss.messages_this_life)),
                     // The session's paths are read past the engine's lock (`Session`).
                     dispatch_lost: None,
                     #[cfg(feature = "link-loss-detail")]

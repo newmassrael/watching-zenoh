@@ -8235,6 +8235,11 @@ struct Face<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbac
     /// begins it (`Session::look_input`).
     #[cfg(wz_place_waits)]
     handshake_owed: bool,
+    /// The messages the face's links lost in the lives that ended (`FaceRecord::life_lost`): a
+    /// face that dials again holds the link of each life in turn, each counting its own from zero
+    /// (`link-facts`).
+    #[cfg(feature = "link-facts")]
+    lost_earlier: u64,
 }
 
 /// What a face's record keeps of the face beside its link: the telling of the session's
@@ -8288,6 +8293,8 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
                 opened: _,
                 #[cfg(wz_place_waits)]
                     handshake_owed: _,
+                #[cfg(feature = "link-facts")]
+                    lost_earlier: _,
             } = face;
         };
         // SAFETY: `at` is valid for writes of a `Self`, and each field is written once through a
@@ -8300,6 +8307,8 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
             core::ptr::addr_of_mut!((*at).opened).write(None);
             #[cfg(wz_place_waits)]
             core::ptr::addr_of_mut!((*at).handshake_owed).write(false);
+            #[cfg(feature = "link-facts")]
+            core::ptr::addr_of_mut!((*at).lost_earlier).write(0);
             &mut *at
         }
     }
@@ -8586,6 +8595,11 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
     #[cfg(feature = "connectivity")]
     fn owes_departure(&self, told: &registry::Told) -> bool {
         told.owes_departure()
+    }
+
+    #[cfg(feature = "link-facts")]
+    fn life_lost(&mut self, loss: wz_runtime_coop::faces::LinkLoss) {
+        self.lost_earlier = self.lost_earlier.saturating_add(loss.messages_this_life);
     }
 }
 
