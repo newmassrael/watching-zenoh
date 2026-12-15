@@ -866,8 +866,10 @@ pub enum OpenRefusal {
     /// A client with no endpoint to dial and no scouting to find one (zenoh's `start_client` bails
     /// "No peer specified and multicast scouting deactivated!").
     NothingToDial,
-    /// A peer or a router is told to dial a multicast group, which upstream refuses
-    /// (`Forbidden multicast endpoint in connect list!`).
+    /// A peer or a router is told to dial a multicast group on an arm that fails the open on it,
+    /// or that retries it in the background, which upstream refuses
+    /// (`Forbidden multicast endpoint in connect list!`). On an arm that tries once and goes on,
+    /// the group is left out, as upstream's unicast open of it fails and the node goes on.
     GroupInConnect,
     /// A client's only endpoints are multicast groups, which no unicast link can dial.
     NoDialableEndpoint,
@@ -2172,11 +2174,15 @@ impl OpenPlan {
         // Open-debt item 913 — the multicast groups among the endpoints, as zenoh's runtime
         // sorts them. A listened group is a multicast transport, in every role
         // (`io/zenoh-transport/src/manager.rs` @ `self.add_listener_multicast(endpoint).await`).
-        // A group to dial is refused by a peer or a router, which fails the open
+        // A peer or a router dials a group on the arm of its endpoint
         // (`zenoh/src/net/runtime/orchestrator.rs` @
-        // `bail!("Forbidden multicast endpoint in connect list!")`), and a client tries it as a
-        // unicast link it never establishes, so it opens only when another endpoint does: a
-        // client with nothing else to dial fails the open, and one with something else dials that.
+        // `async fn connect_peers_multiply_links(&self, peers: &[EndPoints]) -> ZResult<()> {`):
+        // an arm that tries once and goes on opens it as a unicast transport, which fails, and
+        // goes on without it; one that fails the open on its endpoint fails it; one that retries
+        // in the background refuses it (`bail!("Forbidden multicast endpoint in connect list!")`).
+        // A client tries it as a unicast link it never establishes, so it opens only when another
+        // endpoint does: a client with nothing else to dial fails the open, and one with something
+        // else dials that.
         let (listen, group_endpoints): (Vec<String>, Vec<String>) = listen
             .into_iter()
             .partition(|endpoint| !names_a_group(endpoint));
@@ -2190,16 +2196,32 @@ impl OpenPlan {
         }
         let connect = if connect.iter().any(|endpoint| names_a_group(endpoint)) {
             if role != WhatAmI::Client {
-                return Err(OpenRefusal::GroupInConnect);
+                connect
+                    .into_iter()
+                    .filter_map(|endpoint| {
+                        if !names_a_group(&endpoint) {
+                            return Some(Ok(endpoint));
+                        }
+                        let arm =
+                            crate::startup_phase::endpoint_policy(dial.policy, &endpoint).arm(
+                                crate::startup_phase::endpoint_schedule(dial.schedule, &endpoint),
+                            );
+                        match arm {
+                            crate::startup_phase::PhaseArm::OnceThenSkip => None,
+                            _ => Some(Err(OpenRefusal::GroupInConnect)),
+                        }
+                    })
+                    .collect::<Result<Vec<String>, OpenRefusal>>()?
+            } else {
+                let dialable: Vec<String> = connect
+                    .into_iter()
+                    .filter(|endpoint| !names_a_group(endpoint))
+                    .collect();
+                if dialable.is_empty() {
+                    return Err(OpenRefusal::NoDialableEndpoint);
+                }
+                dialable
             }
-            let dialable: Vec<String> = connect
-                .into_iter()
-                .filter(|endpoint| !names_a_group(endpoint))
-                .collect();
-            if dialable.is_empty() {
-                return Err(OpenRefusal::NoDialableEndpoint);
-            }
-            dialable
         } else {
             connect
         };
