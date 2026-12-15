@@ -32,6 +32,11 @@ keyed by, so a manual kept elsewhere reads them at the commit it pins.
   a component of the library. Those texts are the shipped headers, the examples a package ships
   (EXAMPLES) and the headers of the zenoh-c ABI's library: another implementation implements the
   same headers, so a behaviour is stated by the capability, the policy or the value that states it;
+- no comment, literal or word of an identifier of those texts says a word of the core's own
+  verification (shipped_names.VERIFICATION_WORDS): its continuous integration and its runs, a check
+  it runs on itself, a tool of its own, the landing that took a change in, its own record of the ABI,
+  or the library's own tests and their files: a program's author has the package, not the runs
+  that judged it;
 - the register reads;
 - the export holds to its committed schema, and the schema to its version: its digest is the one
   'deploy/capi-reference-versions.json' recorded for that version, and every version recorded at
@@ -131,7 +136,8 @@ EXAMPLES = Path("crates/wz-capi-pico/examples/c")
 CONTRACT_TEXTS = (Path("crates/wz-capi-pico/tests/c/pico_app_transport.c"), Path("deploy/wz-config.schema.json"),
                   CATALOG_SCHEMA, Path("crates/wz-capi-pico/package/README.md"),
                   Path("crates/wz-capi-pico/package/RELEASE-NOTES.md"),
-                  Path("crates/wz-capi-pico/tests/c/pico_single_thread.c"))
+                  Path("crates/wz-capi-pico/tests/c/pico_single_thread.c"),
+                  Path("crates/wz-app-frame/catalog/synthetic.json5"))
 SCHEMA = "wz-manual/1"
 LANGS = ("en", "ko")
 ARMS = {"multi": "multi-threaded", "single": "single-threaded"}
@@ -700,35 +706,54 @@ C_TOKEN = re.compile(r"""(?P<comment>/\*.*?\*/|//[^\n]*)|(?P<literal>"(?:[^"\\\n
                      r"|(?P<name>[A-Za-z_]\w*)", re.S)
 
 
-def implementation_findings(text: str, shown: str) -> list[str]:
-    """Each word of the core's implementation (`shipped_names.implementation_words`) the C text
-    `text` says to a program's author, by the line of the file `shown` names: in a comment, in a
-    string or character literal, or as a word of an identifier of its code or named in its prose,
-    whose words its underscores part (zext_engine_t says 'engine')."""
+def word_findings(text: str, shown: str, words: Callable[[str], list[tuple[int, str, str]]], kind: str) -> list[str]:
+    """Each word `words` finds in what the C text `text` says to a program's author, by the line of
+    the file `shown` names, as `kind`: in a comment, in a string or character literal, or as a word
+    of an identifier of its code or named in its prose, whose words its underscores part
+    (zext_engine_t says 'engine')."""
     out = []
     for token in C_TOKEN.finditer(text):
         said = token.group(0).replace("_", " ")
         first = text.count("\n", 0, token.start())
-        for line, word, why in shipped_names.implementation_words(said):
-            out.append(f"{shown}:{first + line}: says {word!r}, {shipped_names.IMPLEMENTATION_WORD_KIND}: {why}")
+        for line, word, why in words(said):
+            out.append(f"{shown}:{first + line}: says {word!r}, {kind}: {why}")
     return out
 
 
-def implementation_vocabulary_findings(root: Path, headers: list[Header], rel: str) -> list[str]:
-    """`implementation_findings` of every text of a library's contract: the shipped headers
-    (`headers`, under `rel`), every file of the examples a package ships (`EXAMPLES`), the headers
-    of the zenoh-c ABI's library (`abi_register.CAPI_C.headers`) and the texts a package carries
-    beside them (`CONTRACT_TEXTS`, those of a tree that has them)."""
-    out = []
-    for header in headers:
-        out += implementation_findings(header.text, f"{rel}/{header.shown}")
+def implementation_findings(text: str, shown: str) -> list[str]:
+    """Each word of the core's implementation (`shipped_names.implementation_words`) the C text
+    `text` says to a program's author (`word_findings`)."""
+    return word_findings(text, shown, shipped_names.implementation_words, shipped_names.IMPLEMENTATION_WORD_KIND)
+
+
+def verification_findings(text: str, shown: str) -> list[str]:
+    """Each word of the core's verification (`shipped_names.verification_words`) the C text `text`
+    says to a program's author (`word_findings`)."""
+    return word_findings(text, shown, shipped_names.verification_words, shipped_names.VERIFICATION_WORD_KIND)
+
+
+def contract_texts(root: Path, headers: list[Header], rel: str) -> list[tuple[str, str]]:
+    """(text, shown path) of every text of a library's contract: the shipped headers (`headers`,
+    under `rel`), every file of the examples a package ships (`EXAMPLES`), the headers of the
+    zenoh-c ABI's library (`abi_register.CAPI_C.headers`) and the texts a package carries beside
+    them (`CONTRACT_TEXTS`, those of a tree that has them)."""
+    out = [(header.text, f"{rel}/{header.shown}") for header in headers]
     paths = [path for path in sorted((root / EXAMPLES).iterdir()) if path.is_file()] if (root / EXAMPLES).is_dir() else []
     top = root / abi_register.CAPI_C.headers
     paths += sorted(top.glob("*.h")) if top.is_dir() else []
     paths += [root / text for text in CONTRACT_TEXTS if (root / text).is_file()]
-    for path in paths:
-        out += implementation_findings(path.read_text(encoding="utf-8"), path.relative_to(root).as_posix())
+    out += [(path.read_text(encoding="utf-8"), path.relative_to(root).as_posix()) for path in paths]
     return out
+
+
+def implementation_vocabulary_findings(root: Path, headers: list[Header], rel: str) -> list[str]:
+    """`implementation_findings` of every text of a library's contract (`contract_texts`)."""
+    return [found for text, shown in contract_texts(root, headers, rel) for found in implementation_findings(text, shown)]
+
+
+def verification_vocabulary_findings(root: Path, headers: list[Header], rel: str) -> list[str]:
+    """`verification_findings` of every text of a library's contract (`contract_texts`)."""
+    return [found for text, shown in contract_texts(root, headers, rel) for found in verification_findings(text, shown)]
 
 
 def bundle_headers(root: Path) -> tuple[list[Path], list[str]]:
@@ -1992,6 +2017,7 @@ def export_document(root: Path) -> tuple[dict, list[str]]:
     config = config_facts(root)
     findings += vocabulary_findings(headers, config, INCLUDE.as_posix(), rule_ids(root))
     findings += implementation_vocabulary_findings(root, headers, INCLUDE.as_posix())
+    findings += verification_vocabulary_findings(root, headers, INCLUDE.as_posix())
     findings += guard_rule_findings(headers)
     findings += error_rule_findings(root, headers)
     revisions = [] if register is None else [
@@ -2878,6 +2904,22 @@ def selftest() -> int:
             found = reference_with(demo, demo_text + "/* Its open does it so (src/net/open.c). */\n")
             expect("a file of a library's sources an example names is a finding",
                    has(found, f"{demo.name}:", "says 'src/net/open.c'") and len(found) == 1, found)
+            found = reference_with(demo, demo_text + "/* The hosted runs build it, as tests/c/x.c shows. */\n")
+            expect("a word of the core's verification an example says is a finding at its line",
+                   has(found, f"{EXAMPLES.as_posix()}/{demo.name}:{demo_text.count(chr(10)) + 1}: says 'hosted runs', "
+                       f"{shipped_names.VERIFICATION_WORD_KIND}")
+                   and has(found, f"{demo.name}:", "says 'tests/c/x.c'") and len(found) == 2, found)
+            found = reference_with(a_path, FIXTURE_A.replace(
+                "/* How a thing is driven. */", "/* How a thing is driven, past the link-history-gate, a lane. */"))
+            expect("a capability or a lane of the library whose name spells a verification word is no finding",
+                   found == [], found)
+            sample = root / CONTRACT_TEXTS[-1]
+            sample.parent.mkdir(parents=True, exist_ok=True)
+            put(sample, "{}\n")
+            found = reference_with(sample, "// A catalog for the tests of the reader.\n{}\n")
+            expect("the catalog sample a package carries is read as an example is",
+                   has(found, f"{CONTRACT_TEXTS[-1].as_posix()}:1: says 'the tests'") and len(found) == 1, found)
+            sample.unlink()
             found = reference_with(root / BUNDLES, json.dumps({"bundles": [{"id": "x", "package": "wz-x"},
                                                                           {"id": "z", "package": "wz-z"}]}))
             expect("a bundle whose package no crate is is a finding, not a header left unread",

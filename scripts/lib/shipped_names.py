@@ -77,6 +77,11 @@ checked file by file.
   implementation (`IMPLEMENTATION_WORDS`): the name of an engine, the core's word for what runs a
   session, the language the library is written in, a component of the library and a file of a
   library's sources.
+* In the same texts, read by the same two (`verification_words`,
+  `verification_word_path_findings`): a word of the core's own verification
+  (`VERIFICATION_WORDS`): its continuous integration and its runs, a check it runs on itself (a
+  gate, a lane), a tool of its own, the landing that took a change in, its own record of the ABI, and
+  the library's own tests and their files.
 * The compiler's message for a value of a type that has none (`attempted to instantiate uninhabited
   type`): an unoptimised build keeps it wherever its code declares such a value made, naming the
   type by its crate's path, and no type that has no value may reach such code in any image (owner,
@@ -105,7 +110,7 @@ import re
 import struct
 import sys
 import tempfile
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -286,6 +291,35 @@ IMPLEMENTATION_WORDS: tuple[tuple[re.Pattern[str], str], ...] = (
      "a file of a library's sources; say what that library does"),
 )
 IMPLEMENTATION_WORD_KIND = "a word of the core's implementation"
+#: The words of the core's own verification, which no text a package ships says: a program's author
+#: has the package and not the runs that judged it, so a text states what the code does and what a
+#: run of it shows, never the continuous integration and its runs, a check the core runs on itself
+#: (a gate, a lane), a tool of the core's, the landing that took a change in, the core's own record
+#: of its ABI, or the library's own tests and their files. A name that spells a word inside it (the
+#: capability link-history-gate, a delivery lane, a hosted node) is a name and not the word.
+VERIFICATION_WORDS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(?<![\w-])CI(?![\w-])"
+                r"|(?i:(?<![\w-])(?:continuous integration|workflows?|hosted (?:runs?|jobs?|builds?))(?![\w-]))"),
+     "the core's continuous integration and its runs; say what the library does"),
+    (re.compile(r"(?i:(?<![\w-])(?:ABI|layout|CI|landing|release|static|size|push|pre-push|verification|test)"
+                r" (?:gates?|lanes?)(?![\w-]))"),
+     "a check the core runs on itself; say what it holds a program to"),
+    (re.compile(r"(?<![\w./-])(?:bx|verify-once|run-ci|land\.sh|(?i:selftest))(?![\w-])"),
+     "a tool of the core's own; say what the library does"),
+    (re.compile(r"(?i:(?<![\w-])(?:landings?|landed)(?![\w-]))"),
+     "the core's taking in of a change; say what a program sees"),
+    (re.compile(r"(?i:(?<![\w-])register of (?:the|this library's|its) ABI(?![\w-]))"),
+     "the core's own record of its ABI; say what the header states"),
+    (re.compile(r"(?i:(?<![\w-])pinned (?:checkouts?|trees?)(?![\w-]))"),
+     "the core's own checkout of another project; name the release the library is built against"),
+    (re.compile(r"(?i:(?<![\w-])(?:(?:the library's own|our) (?:tests?|checks?)"
+                r"|(?:unit|integration|package|regression|differential) tests?"
+                r"|test (?:programs?|harness(?:es)?|suites?|runners?|runs?|legs?)|the tests?)(?![\w-]))"),
+     "the library's own tests; say what the code does and what a run of it shows"),
+    (re.compile(r"(?<![\w./-])tests/[\w./-]*\w"),
+     "a file of the library's own tests; name it as the package ships it"),
+)
+VERIFICATION_WORD_KIND = "a word of the core's verification"
 BARE_RULE = "the id of a rule of the core's design, named bare; say what the rule asks"
 
 
@@ -764,18 +798,24 @@ def implementation_words(text: str) -> list[tuple[int, str, str]]:
     return sorted((text.count("\n", 0, start) + 1, word, why) for start, word, why in found)
 
 
-def implementation_word_path_findings(path: pathlib.Path, root: pathlib.Path | None = None,
-                                      upstream: Iterable[str] = ()) -> list[str]:
-    """`implementation_words` of a text file, or of every text file under a directory (`is_text`),
-    read with each underscore a space so a word of a name is found (zext_engine_t says 'engine'),
-    each named by its path from `root` (the path itself when not given) with the line; a file whose
-    path is in `upstream`, or under a directory of it (one ending in '/'), is another project's
-    words and is not read."""
-    upstream = tuple(upstream)
+def verification_words(text: str) -> list[tuple[int, str, str]]:
+    """(line, word, why) of each word of `VERIFICATION_WORDS` in `text`, its lines counted from 1."""
+    found = [(match.start(), match.group(0), why)
+             for pattern, why in VERIFICATION_WORDS for match in pattern.finditer(text)]
+    return sorted((text.count("\n", 0, start) + 1, word, why) for start, word, why in found)
+
+
+def _spaced_word_path_findings(path: pathlib.Path, root: pathlib.Path | None, upstream: tuple[str, ...],
+                               words: Callable[[str], list[tuple[int, str, str]]], kind: str) -> list[str]:
+    """`words` of a text file, or of every text file under a directory (`is_text`), read with each
+    underscore a space so a word of a name is found (zext_engine_t says 'engine'), each named by its
+    path from `root` (the path itself when not given) with the line and `kind`; a file whose path
+    is in `upstream`, or under a directory of it (one ending in '/'), is another project's words and
+    is not read."""
     if path.is_dir():
         out: list[str] = []
         for child in sorted(p for p in path.rglob("*") if p.is_file()):
-            out += implementation_word_path_findings(child, root or path, upstream)
+            out += _spaced_word_path_findings(child, root or path, upstream, words, kind)
         return out
     name = path.relative_to(root).as_posix() if root is not None else str(path)
     if any(name == u or (u.endswith("/") and name.startswith(u)) for u in upstream):
@@ -783,8 +823,22 @@ def implementation_word_path_findings(path: pathlib.Path, root: pathlib.Path | N
     data = path.read_bytes()
     if not is_text(data):
         return []
-    return [f"{name}:{line}: {IMPLEMENTATION_WORD_KIND}: {word!r}, {why}"
-            for line, word, why in implementation_words(data.decode("utf-8").replace("_", " "))]
+    return [f"{name}:{line}: {kind}: {word!r}, {why}"
+            for line, word, why in words(data.decode("utf-8").replace("_", " "))]
+
+
+def implementation_word_path_findings(path: pathlib.Path, root: pathlib.Path | None = None,
+                                      upstream: Iterable[str] = ()) -> list[str]:
+    """`implementation_words` of a text file or of every text file under a directory, as
+    `_spaced_word_path_findings` reads them."""
+    return _spaced_word_path_findings(path, root, tuple(upstream), implementation_words, IMPLEMENTATION_WORD_KIND)
+
+
+def verification_word_path_findings(path: pathlib.Path, root: pathlib.Path | None = None,
+                                    upstream: Iterable[str] = ()) -> list[str]:
+    """`verification_words` of a text file or of every text file under a directory, as
+    `_spaced_word_path_findings` reads them."""
+    return _spaced_word_path_findings(path, root, tuple(upstream), verification_words, VERIFICATION_WORD_KIND)
 
 
 def design_word_path_findings(path: pathlib.Path, root: pathlib.Path | None = None,
@@ -1050,6 +1104,35 @@ def selftest() -> int:
                "no text are not read",
                found == ["README.md:2: a word of the core's design: 'door', the core's word for a function; "
                          "say function"])
+    expect("the core's continuous integration, a check it runs on itself, a tool of its own, a landing, its "
+           "record of the ABI and the library's own tests and their files are verification words",
+           [(n, w) for n, w, _ in verification_words(
+               "the hosted runs build it\nCI and its workflow\nthe ABI layout gate, a size lane\n"
+               "bx and verify-once, a selftest\nThe landing of each change\n"
+               "the library's own test, our tests, a unit test\nThe test program tests/c/x.c\n"
+               "the register of the ABI at the pinned checkout")]
+           == [(1, "hosted runs"), (2, "CI"), (2, "workflow"), (3, "layout gate"), (3, "size lane"), (4, "bx"),
+               (4, "selftest"), (4, "verify-once"), (5, "landing"), (6, "our tests"),
+               (6, "the library's own test"), (6, "unit test"), (7, "The test"), (7, "tests/c/x.c"),
+               (8, "pinned checkout"), (8, "register of the ABI")])
+    expect("a name that spells a verification word inside it, a capability's gate, a delivery lane, a "
+           "receipt, a program's test, a hosted node and a longer word are not verification words",
+           verification_words("link-history-gate, the egress gate, a delivery lane, a transfer receipt, a "
+                              "program tests one number, the host's loopback, a hosted node, latest, contest, "
+                              "attests, a CIDR, LCI, abx, landmark, a package check program, gsrc/tests/x, "
+                              "a pinned thread") == [])
+    with tempfile.TemporaryDirectory() as tmp:
+        tree = pathlib.Path(tmp)
+        (tree / "include" / "upstream").mkdir(parents=True)
+        (tree / "examples").mkdir()
+        (tree / "examples" / "a.c").write_text("/* Intro. */\nint the_hosted_runs;\n", encoding="utf-8")
+        (tree / "include" / "upstream" / "u.h").write_text("/* our tests */\n", encoding="utf-8")
+        (tree / "lib.dll").write_bytes(b"\x00our tests\x00")
+        found = verification_word_path_findings(tree, tree, ("include/upstream/",))
+        expect("a shipped text says a verification word at its line, in a name too; another project's text "
+               "and a file that is no text are not read",
+               found == ["examples/a.c:2: a word of the core's verification: 'hosted runs', the core's "
+                         "continuous integration and its runs; say what the library does"])
 
     def one(data: bytes, kind: str) -> bool:
         found = findings(data, rule, "f")

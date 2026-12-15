@@ -4871,14 +4871,16 @@ def source_text_findings(stage: pathlib.Path, naming: Naming, licensing: Licensi
     read alike), and, in the headers and the configuration documents, a directory of the source
     tree and a default name the package does not ship under (`renamed_away`); and in every text the
     core writes for a package, zenoh-pico's headers apart (`UPSTREAM_TEXTS`), a word of the core's
-    design (`shipped_names.design_word_path_findings`) and a word of its implementation
-    (`shipped_names.implementation_word_path_findings`); and, in the usage and the release notes, a
+    design (`shipped_names.design_word_path_findings`), a word of its implementation
+    (`shipped_names.implementation_word_path_findings`) and a word of its verification
+    (`shipped_names.verification_word_path_findings`); and, in the usage and the release notes, a
     pointer at a section of another document (`foreign_section_findings`); and a header cl would
     read in its host's code page (`header_encoding_findings`)."""
     own = package_own_words((naming.library, naming.ext_library), naming.ext_header, naming.crate, licensing.own)
     out = shipped_names.core_name_path_findings(stage, own, stage)
     out += shipped_names.design_word_path_findings(stage, stage, UPSTREAM_TEXTS)
     out += shipped_names.implementation_word_path_findings(stage, stage, UPSTREAM_TEXTS)
+    out += shipped_names.verification_word_path_findings(stage, stage, UPSTREAM_TEXTS)
     for directory in SHIPPED_TEXT_DIRS:
         if (stage / directory).is_dir():
             out += shipped_names.text_path_findings(stage / directory, stage, renamed_away(naming))
