@@ -737,10 +737,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             self.next_entity.give_back(step.entity);
         }
         let own = step.own.and_then(|own| own.row).filter(|_| step.handed);
-        let mut gone = [step.told.evicted, None, None, None];
-        for (at, hold) in [prefix, held, own].into_iter().enumerate() {
-            gone[at + 1] = hold.and_then(|hold| self.let_go_of_keyexpr(hold, KeyGoes::AsRuled));
+        let [prefix, held, own] = [prefix, held, own]
+            .map(|hold| hold.and_then(|hold| self.let_go_of_keyexpr(hold, KeyGoes::AsRuled)));
+        NotDeclared {
+            at,
+            gone: [step.told.evicted, prefix, held, own],
         }
-        NotDeclared { at, gone }
     }
 }
