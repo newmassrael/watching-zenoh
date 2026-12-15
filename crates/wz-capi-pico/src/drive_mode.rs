@@ -710,6 +710,45 @@ mod world_tests {
         world.end([driven]);
     }
 
+    /// An application-driven peer that dials and listens on nothing, whose one dial the program
+    /// answers as under way and then reports refused, after as many steps of the session as each
+    /// round names: the peer's open does not require its endpoints to dial
+    /// (`Z_CONFIG_CONNECT_EXIT_ON_FAILURE_PEER_DEFAULT`), but with the dial refused it holds no
+    /// transport, as zenoh-pico's open of such a peer fails
+    /// (`vendor/zenoh-pico/src/net/session.c` @
+    /// `_Z_ERROR("Failed to establish primary transport via listen or connect locators");`), so the
+    /// step that hears the refusal ends the session and answers zenoh-pico's code for a closed
+    /// session, and the program opens again. The CONTROL is each step before the report. Turned
+    /// red by a refusal heard at one step and not another, which leaves the session stepping with
+    /// nothing due, no link and no dial again.
+    #[test]
+    fn a_peers_one_dial_refused_after_any_number_of_steps_ends_the_session() {
+        for steps in 0..4 {
+            let world = World::new();
+            world.peer_next_open();
+            let driven = world.driven_dial_late();
+            for at in 0..steps {
+                assert_eq!(
+                    step(&driven),
+                    Z_OK,
+                    "CONTROL: step {at} of {steps} with the dial under way"
+                );
+            }
+            world.report_dial_refused();
+            let mut report = zext_session_step_report_t::default();
+            // SAFETY: the test's session, on its drive thread, and a report of this frame.
+            let heard =
+                unsafe { zext_session_step(z_session_loan(driven.place()), 0, &mut report) };
+            assert_eq!(
+                heard, Z_ERR_SESSION_CLOSED,
+                "after {steps} step(s) the refused dial left the peer stepping with nothing: \
+                 {report:?}"
+            );
+            assert_eq!(step(&driven), Z_ERR_SESSION_CLOSED, "after {steps} step(s)");
+            world.end([driven]);
+        }
+    }
+
     /// The most bytes the program takes in one send of a link that would block
     /// (`World::cap_sends`).
     const SEND_CAP: usize = 16 * 1024;
