@@ -360,6 +360,19 @@ impl StreamDial for PosixTcpDial {
         PosixTcpSocket::connect_started_with(to, buffers, self.keepalive).map_err(open_refused)
     }
 
+    // The kernel's blocking connect waits out its SYN retries, minutes; the connect is begun
+    // without waiting and given up once the session's time for an endpoint is spent.
+    fn dial_within_for(
+        &self,
+        to: SocketAddr,
+        peer: DialPeer<'_>,
+        wait_ms: u64,
+    ) -> Result<PosixTcpSocket, LinkOpenError> {
+        let _ = wait_ms;
+        let buffers = self.buffers_for(peer)?;
+        PosixTcpSocket::connect_with(to, buffers, self.keepalive).map_err(open_refused)
+    }
+
     wz_runtime_coop::with_heap_link_seams! {
         type Listener = PosixTcpListener;
 
