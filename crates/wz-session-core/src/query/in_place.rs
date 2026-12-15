@@ -116,32 +116,6 @@ fn arrives_owing(body: &RequestViewVariant<'_>) -> bool {
     matches!(body, RequestViewVariant::CodecZenohQuery(_))
 }
 
-/// `super::publication_outcome` of a publication whose key, read as its view, is `key`, resolved
-/// through `spaces` into `room`: a key past the bounded buffer names what the spaces hold, and
-/// resolves, as the owned path composes it.
-#[cfg(feature = "request-put-del")]
-fn viewed_publication_outcome<PS: crate::bounded::Storage, OS: crate::bounded::Storage>(
-    key: &wz_codecs::wireexpr::WireexprViewVariant<'_>,
-    spaces: MappingSpaces<'_, PS, OS>,
-    room: &mut KeyexprBuf,
-) -> DispatchOutcome {
-    super::publication_outcome(!matches!(
-        resolve_wireexpr_viewed(key, spaces, room),
-        Ok(None)
-    ))
-}
-
-/// `viewed_publication_outcome` with a room of its own, out of line so that the dispatch of a
-/// query holds no room for a publication's key in its frame.
-#[cfg(feature = "request-put-del")]
-#[inline(never)]
-fn lent_publication_outcome<PS: crate::bounded::Storage, OS: crate::bounded::Storage>(
-    key: &wz_codecs::wireexpr::WireexprViewVariant<'_>,
-    spaces: MappingSpaces<'_, PS, OS>,
-) -> DispatchOutcome {
-    viewed_publication_outcome(key, spaces, &mut KeyexprBuf::new())
-}
-
 /// What a queryable is shown of `query` read in place, each field under the
 /// gate the owned projection reads it under. The shareable forms are `None`:
 /// the bytes are the link's, lent for the call, and a queryable that keeps them
@@ -376,42 +350,30 @@ impl QueryPeer {
             return Ok(None);
         };
         let (request, exts) = (&read.view, &read.exts);
-        let RequestViewVariant::CodecZenohQuery(query) = &request.body else {
-            // A publication reaches no queryable: it owes its Final as its key reads, staged here.
-            #[cfg(feature = "request-put-del")]
-            if matches!(
-                request.body,
-                RequestViewVariant::CodecZenohMsgPut(_) | RequestViewVariant::CodecZenohMsgDel(_)
-            ) {
-                let (_, carried) = read_envelope_extensions(exts);
-                let qos = record.effective_qos().unwrap_or(carried);
-                if let Some(arrival) =
-                    Arrival::answering(&mut *pending_final_rids, request.rid, qos)
-                {
-                    let spaces =
-                        MappingSpaces::from_sender(peer_keyexpr_table.into(), record.sender());
-                    let outcome = viewed_publication_outcome(&request.keyexpr.body, spaces, room);
-                    if outcome.owes_final(self.owes_unresolved_final(&spaces)) {
-                        arrival.owe_final(qos);
-                    } else {
-                        arrival.close();
-                    }
-                }
-            }
+        // A Query and a publication arrive owing a Final, by one arrival and one reading of the
+        // key; any other body owes nothing and is pinned to none.
+        if !arrives_owing(&request.body) {
             return Ok(None);
-        };
+        }
         let (target, carried) = read_envelope_extensions(exts);
         let qos = record.effective_qos().unwrap_or(carried);
         let Some(arrival) = Arrival::answering(&mut *pending_final_rids, request.rid, qos) else {
             return Ok(None);
         };
-        if has_sliced_value(exts) {
-            return lent_form_refused(qos, arrival);
-        }
+        let query = match &request.body {
+            RequestViewVariant::CodecZenohQuery(query) => {
+                if has_sliced_value(exts) {
+                    return lent_form_refused(qos, arrival);
+                }
+                Some(query)
+            }
+            // A publication, the one other body that arrives owing.
+            _ => None,
+        };
         let spaces = MappingSpaces::from_sender(peer_keyexpr_table.into(), record.sender());
-        let keyexpr = match resolve_wireexpr_viewed(&request.keyexpr.body, spaces, room) {
-            Ok(Some(keyexpr)) => keyexpr,
-            Ok(None) => {
+        let resolved = resolve_wireexpr_viewed(&request.keyexpr.body, spaces, room);
+        let (query, keyexpr) = match (query, resolved) {
+            (_, Ok(None)) => {
                 if DispatchOutcome::UNRESOLVED.owes_final(self.owes_unresolved_final(&spaces)) {
                     arrival.owe_final(qos);
                 } else {
@@ -419,8 +381,14 @@ impl QueryPeer {
                 }
                 return Ok(None);
             }
-            Err(KeyexprPastBound) => {
-                return lent_form_refused(qos, arrival);
+            (Some(query), Ok(Some(keyexpr))) => (query, keyexpr),
+            (Some(_), Err(KeyexprPastBound)) => return lent_form_refused(qos, arrival),
+            // A publication reaches no queryable: its key reads (one past the bounded buffer names
+            // what the spaces hold), so it is owed its Final whoever subscribes to it, as the owned
+            // path owes it (`super::publication_outcome`).
+            (None, _) => {
+                arrival.owe_final(qos);
+                return Ok(None);
             }
         };
         #[cfg(all(feature = "alloc", feature = "pubsub-ts-stack"))]
@@ -502,32 +470,38 @@ impl QueryPeer {
         L::Sink: QueryDelivered<X, L::RowId>,
     {
         let (request, exts) = (&lent.read.view, &lent.read.exts);
-        // Only the Query body arm reaches the table; a publication is owed its Final as its key
-        // reads, as on the owned path.
+        // Only the Query body arm reaches the table; a publication's key is read as a query's is,
+        // in the same room, and it is owed its Final as its key reads, as on the owned path.
         let query = match &request.body {
-            RequestViewVariant::CodecZenohQuery(query) => query,
+            RequestViewVariant::CodecZenohQuery(query) => {
+                if has_sliced_value(exts) {
+                    return Err(Fallback::SlicedValue);
+                }
+                Some(query)
+            }
             #[cfg(feature = "request-put-del")]
             RequestViewVariant::CodecZenohMsgPut(_) | RequestViewVariant::CodecZenohMsgDel(_) => {
-                return Ok(lent_publication_outcome(&request.keyexpr.body, spaces));
+                None
             }
             _ => return Ok(DispatchOutcome::NOT_DISPATCHED),
         };
-        if has_sliced_value(exts) {
-            return Err(Fallback::SlicedValue);
-        }
+        let mut composed = KeyexprBuf::new();
+        let resolved = resolve_wireexpr_viewed(&request.keyexpr.body, spaces, &mut composed);
+        let (query, keyexpr) = match (query, resolved) {
+            // The empty keyexpr, or an id the space does not hold: the query
+            // never reaches the table, as on the owned path.
+            (_, Ok(None)) => return Ok(DispatchOutcome::UNRESOLVED),
+            (Some(query), Ok(Some(keyexpr))) => (query, keyexpr),
+            (Some(_), Err(KeyexprPastBound)) => return Err(Fallback::KeyexprPastBound),
+            // A publication whose key reads, one past the bounded buffer too, is routed to no
+            // queryable (`super::publication_outcome`).
+            (None, _) => return Ok(DispatchOutcome::routed(0)),
+        };
         // The stack the nodes recorded on the Request, decoded off the entry its reader kept into a
         // value of its own, as the owned path decodes it (`dispatch_request`): a queryable is shown
         // it and its replies carry it back, and nothing else of the Request leaves the frame.
         #[cfg(feature = "pubsub-ts-stack")]
         let ts_stack = crate::ts_stack::read_ts_stack(exts.ts_stack.as_ref());
-        let mut composed = KeyexprBuf::new();
-        let keyexpr = match resolve_wireexpr_viewed(&request.keyexpr.body, spaces, &mut composed) {
-            Ok(Some(keyexpr)) => keyexpr,
-            // The empty keyexpr, or an id the space does not hold: the query
-            // never reaches the table, as on the owned path.
-            Ok(None) => return Ok(DispatchOutcome::UNRESOLVED),
-            Err(KeyexprPastBound) => return Err(Fallback::KeyexprPastBound),
-        };
         let projection = lent_projection(
             query,
             exts,

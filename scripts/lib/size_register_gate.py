@@ -422,8 +422,13 @@ def family_of(families: list[dict], side: str, area: str, name: str) -> str:
 
 def rows_of(families: list[dict], report: dict) -> dict[tuple[str, str], list[int]]:
     """A case's cells from its explain report: (area, family) to the wz and zenoh-pico bytes."""
+    import size_ledger_gate as ledger  # noqa: PLC0415 -- the view's derive reads no ledger module
     cells: dict[tuple[str, str], list[int]] = {}
     for area, sides in report["areas"].items():
+        # The report explains the bytes no owner placed as two areas of its own; the ledger holds
+        # them to its own bound, and a row is a cell of one of its areas.
+        if area in (ledger.UNCLASSIFIED_AREA, ledger.UNATTRIBUTED_AREA):
+            continue
         for index, side in enumerate(SIDES):
             for body in sides[side]["symbols"]:
                 key = (area, family_of(families, side, area, body["name"]))
@@ -1011,7 +1016,9 @@ def fixture_report(declare_wz: int) -> dict:
                 "pico": {"symbols": [{"name": "_z_declare_subscriber", "bytes": 200},
                                      {"name": "_z_open", "bytes": 70}]}},
                 "codec": {"wz": {"symbols": [{"name": "a::encode", "bytes": 30}]},
-                          "pico": {"symbols": [{"name": "_z_encode", "bytes": 40}]}}}}
+                          "pico": {"symbols": [{"name": "_z_encode", "bytes": 40}]}},
+                ledger.UNCLASSIFIED_AREA: {"wz": {"symbols": [{"name": "a::stray", "bytes": 8}]},
+                                           "pico": {"symbols": []}}}}
 
 
 class NoGit(Git):
@@ -1070,7 +1077,7 @@ def selftest() -> int:
         view = render_view(register)
         found, notes = check(text, root, git, {"peer": fixture_report(400)})
         expect("a whole register passes", found == [] and notes == [], found)
-        expect("the rows are the report's, by family",
+        expect("the rows are the report's, by family, and none of the bytes no owner placed",
                [(r["area"], r["family"], r["wz"], r["pico"]) for r in register.all("row")]
                == [("codec", "rest", 30, 40), ("sessions", "declare", 400, 200),
                    ("sessions", "rest", 50, 70)], register.all("row"))
