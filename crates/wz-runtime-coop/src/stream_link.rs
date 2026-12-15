@@ -619,8 +619,9 @@ pub trait StreamDial {
     /// take is, so a host that drops the dial holds whoever dials no longer than its session gives
     /// an endpoint, and not for the stack's own time to give up (minutes, where the stack sends its
     /// SYN again and again). What a stack calls for every stream it dials in the call that begins
-    /// it once its session has told it the bound (`SessionLinks::hold_dials_to`). The provided form
-    /// is [`Self::dial_for`]: a dial whose stack holds its connect to a bound of its own (lwIP's,
+    /// it, `u64::MAX` until its session tells it the bound (`SessionLinks::hold_dials_to`): that
+    /// bound is none, the connection waited for as long as the stack waits. The provided form is
+    /// [`Self::dial_for`]: a dial whose stack holds its connect to a bound of its own (lwIP's,
     /// polled to `DIAL_TIMEOUT_MS`), or whose connect cannot be waited on apart.
     fn dial_within_for(
         &self,

@@ -349,8 +349,10 @@ struct LinkShape<N: CountKind> {
     #[cfg(feature = "dial-address-reader")]
     reads_dial_addresses: bool,
     /// The longest a stream dial made in the call that begins it waits for its connection
-    /// ([`SessionLinks::hold_dials_to`]); `None` where the session told none.
-    dial_wait_ms: Option<u64>,
+    /// ([`SessionLinks::hold_dials_to`]); `u64::MAX`, no bound, where the session told none.
+    /// Every such dial goes through [`StreamDial::dial_within_for`], so an image carries one
+    /// connect of the dial and not a bounded and a blocking one.
+    dial_wait_ms: u64,
 }
 
 // Not derived: a derive would ask `N: Clone`, and `N` names a kind of count, not a value.
@@ -376,7 +378,7 @@ impl<N: CountKind> Default for LinkShape<N> {
             dials_in_flight: true,
             #[cfg(feature = "dial-address-reader")]
             reads_dial_addresses: true,
-            dial_wait_ms: None,
+            dial_wait_ms: u64::MAX,
         }
     }
 }
@@ -917,10 +919,7 @@ where
         at: SocketAddr,
         peer: DialPeer<'_>,
     ) -> Result<S::Stream, LinkOpenError> {
-        match self.shape.dial_wait_ms {
-            Some(wait_ms) => dial.dial_within_for(at, peer, wait_ms),
-            None => dial.dial_for(at, peer),
-        }
+        dial.dial_within_for(at, peer, self.shape.dial_wait_ms)
     }
 }
 
@@ -1043,7 +1042,7 @@ where
     /// Every stream dial these links make in the call that begins it from now on waits at most
     /// `wait_ms` for its connection.
     fn hold_dials_to(&mut self, wait_ms: u64) {
-        self.shape.dial_wait_ms = Some(wait_ms);
+        self.shape.dial_wait_ms = wait_ms;
     }
 
     /// Every stream link these links make from now on, dialled or taken off a port that is
