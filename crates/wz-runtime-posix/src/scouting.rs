@@ -508,7 +508,7 @@ mod tests {
     fn a_window_names_the_addresses_its_scouts_leave_from() {
         let responder = loopback();
         let (a, b) = (asking(responder.local()), asking(responder.local()));
-        let expected = vec![a.socket.local(), b.socket.local()];
+        let expected = [a.socket.local(), b.socket.local()];
         let members = ScoutMembers::asking([a, b]);
         #[cfg(feature = "scout-group-socket")]
         let members = members.listening_on_group(unjudged_group(loopback(), responder.local()));
