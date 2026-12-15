@@ -34,6 +34,7 @@ use wz_runtime_coop::ClockSource;
 use wz_session_core::link::{LinkCause, LinkCauseKind};
 use wz_session_core::link_restriction::RowLinks;
 use wz_session_core::replay_pacing::ReplayPacing;
+use wz_session_core::session_tables::told::Telling;
 use wz_session_core::session_tables::DeclaredRow;
 #[cfg(feature = "liveliness")]
 use wz_session_core::session_tables::DeclaredTable;
@@ -122,6 +123,7 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
     at: usize,
     legs: &Legs<'_, C, L, Abi>,
     change: &Delta<'_>,
+    push_id: Option<u64>,
 ) -> Sent {
     let Some(wire) = core
         .faces
@@ -136,6 +138,7 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
     let waits = true;
     let asked = OwedSend {
         delta: change,
+        push_id,
         waits,
         no_room: Cell::new(false),
         ended: Cell::new(false),
@@ -165,12 +168,14 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
     at: usize,
     legs: &Legs<'_, C, L, Abi>,
     change: &Delta<'_>,
+    push_id: Option<u64>,
 ) -> Sent {
     let Some(wire) = legs.tx.alone_wire() else {
         return Sent::Took;
     };
     let asked = OwedSend {
         delta: change,
+        push_id,
         no_room: Cell::new(false),
         ended: Cell::new(false),
     };
@@ -217,10 +222,35 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
     }
 }
 
+/// How a walk of the rows tells them ([`walk_rows`]): as a declaration is made, or in a turn of
+/// the link's replay, which tells each row again, as zenoh-pico's push to a new peer does, in the
+/// envelope of the push's interest id where the replay names one (`Replay::push_id`).
+#[derive(Clone, Copy)]
+enum Walk {
+    AsMade,
+    Replay(Option<u64>),
+}
+
+impl Walk {
+    fn telling(self) -> Telling {
+        match self {
+            Self::AsMade => Telling::AsMade,
+            Self::Replay(_) => Telling::Again,
+        }
+    }
+
+    fn push_id(self) -> Option<u64> {
+        match self {
+            Self::AsMade => None,
+            Self::Replay(push_id) => push_id,
+        }
+    }
+}
+
 /// Tell the peer of the face at `at`, through `legs`, the rows that stand at the places `rows` in
 /// the order of the tables (`SessionTables::next_declared`), `most` of them at most, but no
-/// liveliness subscriber's ask unless `asks`: how the walk ended, the place it goes on from, and
-/// how many changes the link took ([`tell_rows`] with the count).
+/// liveliness subscriber's ask unless `asks`, each told as `walk` says: how the walk ended, the
+/// place it goes on from, and how many changes the link took ([`tell_rows`] with the count).
 #[inline(always)]
 fn walk_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
     core: &EngineState<L, C, Abi>,
@@ -229,6 +259,7 @@ fn walk_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engi
     rows: Range<usize>,
     most: usize,
     asks: bool,
+    walk: Walk,
 ) -> (usize, Walked, usize) {
     #[cfg(not(feature = "liveliness"))]
     let _ = asks;
@@ -242,7 +273,13 @@ fn walk_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engi
         let mut past = from;
         // The walk writes each change here, where it is made, and the send reads it in place.
         let mut change: Option<Delta<'_>> = None;
-        let next = tables(&core.app).next_declared(&mut past, link, |_, _| true, &mut change);
+        let next = tables(&core.app).next_declared(
+            &mut past,
+            link,
+            walk.telling(),
+            |_, _| true,
+            &mut change,
+        );
         let Some(row) = next.filter(|_| past <= rows.end) else {
             return (rows.end, Walked::Whole, most.saturating_sub(left));
         };
@@ -258,7 +295,7 @@ fn walk_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engi
             if left == 0 {
                 return (from, Walked::Spent, most);
             }
-            match send(core, at, legs, change) {
+            match send(core, at, legs, change, walk.push_id()) {
                 Sent::Took => left = left.saturating_sub(1),
                 Sent::Refused => return (from, Walked::Refused, most.saturating_sub(left)),
                 Sent::SendsEnded => return (from, Walked::SendsEnded, most.saturating_sub(left)),
@@ -279,8 +316,9 @@ fn tell_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engi
     rows: Range<usize>,
     most: usize,
     asks: bool,
+    walk: Walk,
 ) -> (usize, Walked) {
-    let (next, walked, _) = walk_rows(core, at, legs, rows, most, asks);
+    let (next, walked, _) = walk_rows(core, at, legs, rows, most, asks, walk);
     (next, walked)
 }
 
@@ -295,8 +333,9 @@ fn tell_turn<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engi
     rows: Range<usize>,
     most: usize,
     asks: bool,
+    walk: Walk,
 ) -> (usize, Walked, usize) {
-    walk_rows(core, at, legs, rows, most, asks)
+    walk_rows(core, at, legs, rows, most, asks, walk)
 }
 
 /// End the link of the face at `at`, which refused a change: its peer, which holds not what the
@@ -338,7 +377,7 @@ pub(super) fn declared<
     for at in 0..core.faces.places() {
         if told_now(core, at, row) {
             let rows = row..row.saturating_add(1);
-            let (_, walked) = tell_rows(core, at, legs, rows, usize::MAX, true);
+            let (_, walked) = tell_rows(core, at, legs, rows, usize::MAX, true, Walk::AsMade);
             #[cfg(feature = "declaration-refusal-excludes")]
             if matches!(walked, Walked::Refused)
                 // A client's one link refusing fails the declaration whole, which takes it back.
@@ -379,7 +418,7 @@ pub(super) fn retracted<
         });
         if told {
             // The row went: a retraction the link refuses is told by none.
-            let _sent = send(core, at, legs, gone);
+            let _sent = send(core, at, legs, gone, None);
             #[cfg(feature = "declaration-refusal-excludes")]
             if matches!(_sent, Sent::Refused) {
                 excluded(core, at);
@@ -408,6 +447,7 @@ pub(super) fn transfer<
         return TurnEnd::Kept;
     };
     let from = replay.next;
+    let walk = Walk::Replay(replay.push_id());
     #[cfg(feature = "liveliness")]
     let asks = {
         let config = &core.engine.config;
@@ -418,9 +458,9 @@ pub(super) fn transfer<
     #[cfg(not(feature = "liveliness"))]
     let asks = true;
     let (next, walked, sent) = if cfg!(wz_initial_final) && ReplayPacing::FINAL_IN_BURST_REACHABLE {
-        tell_turn(core, at, legs, from..usize::MAX, most, asks)
+        tell_turn(core, at, legs, from..usize::MAX, most, asks, walk)
     } else {
-        let (next, walked) = tell_rows(core, at, legs, from..usize::MAX, most, asks);
+        let (next, walked) = tell_rows(core, at, legs, from..usize::MAX, most, asks, walk);
         (next, walked, 0)
     };
     let Some(face) = core.engine.transport.links.face_mut(&mut core.faces, at) else {
@@ -444,7 +484,7 @@ pub(super) fn transfer<
             // The end of the transfer, its `DeclareFinal` where the link is owed one.
             #[cfg(wz_initial_final)]
             if let Some(end) = replay.take_end() {
-                let _ = send(core, at, legs, &end);
+                let _ = send(core, at, legs, &end, walk.push_id());
             }
         }
         Walked::Spent => replay.goes_on(told, now_ms, pacing),

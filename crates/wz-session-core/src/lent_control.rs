@@ -1348,15 +1348,24 @@ impl LentDeclaration<'_> {
     /// runs, and no second measure of the kind is compiled.
     #[inline(never)]
     pub fn encoded_len(&self, form: DeclareQosExt) -> usize {
+        self.encoded_len_in(form, None)
+    }
+
+    /// [`Self::encoded_len`] of the declaration written in the envelope of `interest`.
+    #[inline(never)]
+    fn encoded_len_in(&self, form: DeclareQosExt, interest: Option<u64>) -> usize {
         let mut out = Layout::count();
-        self.lay(form, &mut out).map_or(0, |()| out.counted())
+        self.lay(form, interest, &mut out)
+            .map_or(0, |()| out.counted())
     }
 
     /// The declaration as a session of `form` writes it to its link
-    /// ([`crate::tx_buf::WireWrite`]).
+    /// ([`crate::tx_buf::WireWrite`]), in an envelope that names no interest
+    /// ([`WrittenDeclaration::in_interest`]).
     pub fn written_as(&self, form: DeclareQosExt) -> WrittenDeclaration<'_, '_> {
         WrittenDeclaration {
             form,
+            interest: None,
             declaration: self,
         }
     }
@@ -1368,10 +1377,20 @@ impl LentDeclaration<'_> {
     ///
     /// Out of line: the count and the store each call it.
     #[inline(never)]
-    fn lay(&self, form: DeclareQosExt, out: &mut Layout<'_>) -> Result<(), CodecError> {
+    /// `interest` is the interest the envelope of a declaration that answers none of its own
+    /// names (`Self::Subscriber`, `Self::Queryable`, `Self::Token`, `Self::Keyexpr`); an
+    /// answer's envelope names its own, and a retraction's none.
+    fn lay(
+        &self,
+        form: DeclareQosExt,
+        interest: Option<u64>,
+        out: &mut Layout<'_>,
+    ) -> Result<(), CodecError> {
         use wz_codecs::declare::{DeclareEnvelopeParts, DeclareWire};
 
         let form = crate::declare_ext_qos::written_form(form);
+        // A build of answers and retractions alone writes no envelope of its own interest.
+        let _ = interest;
         let envelope = |interest_id: Option<u64>| DeclareEnvelopeParts {
             header: envelope_header(form, interest_id),
             interest_id: interest_id.into(),
@@ -1546,8 +1565,11 @@ impl LentDeclaration<'_> {
                     keyexpr,
                     extensions: Maybe::none(),
                 };
-                let Ok(()) =
-                    DeclareWire::encode_codec_zenoh_decl_subscriber(&envelope(None), &body, out);
+                let Ok(()) = DeclareWire::encode_codec_zenoh_decl_subscriber(
+                    &envelope(interest),
+                    &body,
+                    out,
+                );
             }
             #[cfg(all(
                 feature = "declare-queryable",
@@ -1587,7 +1609,7 @@ impl LentDeclaration<'_> {
                     .into(),
                 };
                 let Ok(()) =
-                    DeclareWire::encode_codec_zenoh_decl_queryable(&envelope(None), &body, out);
+                    DeclareWire::encode_codec_zenoh_decl_queryable(&envelope(interest), &body, out);
             }
             #[cfg(any(
                 all(
@@ -1615,7 +1637,7 @@ impl LentDeclaration<'_> {
                     extensions: Maybe::none(),
                 };
                 let Ok(()) =
-                    DeclareWire::encode_codec_zenoh_decl_token(&envelope(None), &body, out);
+                    DeclareWire::encode_codec_zenoh_decl_token(&envelope(interest), &body, out);
             }
             #[cfg(any(
                 all(
@@ -1636,7 +1658,7 @@ impl LentDeclaration<'_> {
                     extensions: Maybe::none(),
                 };
                 let Ok(()) =
-                    DeclareWire::encode_codec_zenoh_decl_kexpr(&envelope(None), &body, out);
+                    DeclareWire::encode_codec_zenoh_decl_kexpr(&envelope(interest), &body, out);
             }
             #[cfg(any(
                 all(
@@ -1749,6 +1771,7 @@ impl LentDeclaration<'_> {
 #[derive(Clone, Copy)]
 pub struct WrittenDeclaration<'d, 'a> {
     form: DeclareQosExt,
+    interest: Option<u64>,
     declaration: &'d LentDeclaration<'a>,
 }
 
@@ -1781,9 +1804,18 @@ impl WrittenDeclaration<'_, '_> {
         QOS_DECLARE
     }
 
-    /// The bytes the declaration encodes to in its form ([`LentDeclaration::encoded_len`]).
+    /// The bytes the declaration encodes to in its form and envelope
+    /// ([`LentDeclaration::encoded_len`]).
     pub fn encoded_len(&self) -> usize {
-        self.declaration.encoded_len(self.form)
+        self.declaration.encoded_len_in(self.form, self.interest)
+    }
+
+    /// The declaration written in the envelope of the interest `interest` names, as the
+    /// session's envelope rule settles it for the declaration's cause
+    /// (`crate::extbound::declaration_interest`). It names the envelope of a declaration that
+    /// answers no interest of its own; an answer's and a retraction's are written as they are.
+    pub fn in_interest(self, interest: Option<u64>) -> Self {
+        Self { interest, ..self }
     }
 }
 
@@ -1811,7 +1843,7 @@ impl crate::tx_buf::WireWrite for WrittenDeclaration<'_, '_> {
         // A buffer that hands out no window (a count of a transmit buffer, the fragment window)
         // is written in turn.
         crate::lent_layout::store_tx(sink, true, &|out: &mut Layout<'_>| {
-            self.declaration.lay(self.form, out)
+            self.declaration.lay(self.form, self.interest, out)
         })
     }
 }
@@ -3332,6 +3364,105 @@ mod tests {
             .written_as(DeclareQosExt::Stamped)
             .write_wire(&mut crate::tx_buf::TxSink::new(&mut sink))
             .is_err());
+    }
+
+    /// An Interest asked on a key expression declaration alone, aggregated over subscribers, is
+    /// zenoh-pico's own four bytes: the id with no suffix and no `N` flag, as zenoh-pico writes it
+    /// (`vendor/zenoh-pico/src/protocol/codec/interest.c` @
+    /// `bool has_kesuffix = _z_wireexpr_has_suffix(&interest->_keyexpr);`); the exact Interest is
+    /// the owned builder's bytes. A key whose rest past its declaration is empty reaches the writer
+    /// with no suffix (`session_tables::InterestName`, whose suffix is a `wire_key::KeyText`).
+    /// Turned red by a writer that sets `N` or writes a suffix length for no suffix.
+    #[cfg(all(
+        feature = "declare-subscriber",
+        any(feature = "session-multicast", feature = "tx-lend-only")
+    ))]
+    #[test]
+    fn an_interest_on_a_declaration_alone_is_zenoh_picos_bytes() {
+        assert_eq!(
+            interest(6, InterestKinds::SUBSCRIBERS, true, true, true, 5, None)
+                .expect("an Interest")
+                .encode_to_vec(),
+            [0x79, 0x06, 0xd3, 0x05],
+            "zenoh-pico's Interest on a declared key"
+        );
+        let kinds = InterestKinds::KEYEXPRS | InterestKinds::SUBSCRIBERS;
+        assert_eq!(
+            interest_exact(6, kinds, true, false, Some((5, None)))
+                .expect("an Interest")
+                .encode_to_vec(),
+            owned_interest(
+                &ibuild::build_interest_exact(6, kinds, true, false, Some((5, None)))
+                    .expect("an Interest")
+            ),
+            "the owned Interest"
+        );
+    }
+
+    /// A declaration written in the envelope of an interest carries its id with the `I` flag, as
+    /// the borrowed form stamped by `answering` and the owned form stamped by
+    /// `declare_build::in_envelope_of` do, its count counting it; an answer's envelope keeps its
+    /// own whatever it is asked. Turned red by a declaration arm of the one writer whose envelope
+    /// is `envelope(None)` again, or a count that leaves the id out.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "declare-subscriber",
+        any(feature = "session-multicast", feature = "tx-lend-only")
+    ))]
+    #[test]
+    fn a_declaration_written_in_an_interest_carries_its_id() {
+        let declaration = LentDeclaration::Subscriber {
+            id: 300,
+            mapping_id: 5,
+            suffix: Some("demo/s"),
+        };
+        let marked = declaration
+            .written_as(DeclareQosExt::Stamped)
+            .in_interest(Some(0));
+        let bytes = written_by(&marked).expect("written");
+        assert_eq!(
+            bytes,
+            answering(
+                declare_subscriber(DeclareQosExt::Stamped, 300, 5, Some("demo/s")).unwrap(),
+                0
+            )
+            .encode_to_vec()
+        );
+        assert_eq!(marked.encoded_len(), bytes.len(), "the count");
+        #[cfg(all(
+            feature = "storage-profile",
+            feature = "session-unicast",
+            any(
+                feature = "declare-keyexpr",
+                not(feature = "tx-lend-only"),
+                feature = "routing-namespace"
+            )
+        ))]
+        assert_eq!(
+            owned_declare(&owned::in_envelope_of(
+                owned::build_declare_subscriber(DeclareQosExt::Stamped, 300, 5, Some("demo/s"))
+                    .unwrap(),
+                Some(0)
+            )),
+            bytes,
+            "the owned form"
+        );
+        assert_ne!(
+            written_by(&declaration.written_as(DeclareQosExt::Stamped)).expect("written"),
+            bytes,
+            "CONTROL: a declaration in no interest's envelope carries none"
+        );
+        let reply = LentDeclaration::FinalReply { interest_id: 42 };
+        assert_eq!(
+            written_by(
+                &reply
+                    .written_as(DeclareQosExt::Stamped)
+                    .in_interest(Some(0))
+            )
+            .expect("written"),
+            written_by(&reply.written_as(DeclareQosExt::Stamped)).expect("written"),
+            "an answer keeps its own interest"
+        );
     }
 
     /// What is written decodes to the message it describes, field by field, and

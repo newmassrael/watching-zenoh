@@ -1217,6 +1217,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "off",
     ),
     (
+        "initial-push-interest-id",
+        "WZ_POLICY_INITIAL_PUSH_INTEREST_ID",
+        &["none", "zero"],
+        "zero",
+    ),
+    (
         "link-refusal",
         "WZ_POLICY_LINK_REFUSAL",
         &["close-with-reason", "fin"],
@@ -1361,6 +1367,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_RETRACTION_NAMING", "zenoh", "none"),
     ("WZ_POLICY_ENTITY_KEY_DECLARATION", "zenoh-c", "zenoh"),
     ("WZ_POLICY_ENTITY_KEY_DECLARATION", "zenoh", "zenoh"),
+    ("WZ_POLICY_INITIAL_PUSH_INTEREST_ID", "zenoh-c", "none"),
+    ("WZ_POLICY_INITIAL_PUSH_INTEREST_ID", "zenoh", "none"),
     ("WZ_POLICY_LINK_REFUSAL", "zenoh-c", "close-with-reason"),
     ("WZ_POLICY_LINK_REFUSAL", "zenoh", "close-with-reason"),
     (

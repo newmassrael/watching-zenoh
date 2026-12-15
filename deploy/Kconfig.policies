@@ -3487,6 +3487,48 @@ config WZ_POLICY_INITIAL_FINAL_EVERY_PEER_LINK_ALLOWS_ON
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+choice WZ_POLICY_INITIAL_PUSH_INTEREST_ID
+	prompt "initial-push-interest-id"
+	default WZ_POLICY_INITIAL_PUSH_INTEREST_ID_ZERO
+	help
+	  What interest id a peer session writes on the declarations it pushes to a
+	  peer it meets, the push the DeclareFinal of the initial interest ends. `zero`,
+	  as zenoh-pico, writes the initial interest's id, 0, on each of them. `none`, as
+	  zenoh's peer, writes none. Either way a declaration sent to a router or to a
+	  node south of the session, and one sent as it is made, carries no interest id,
+	  and an answer to a peer's Interest carries that Interest's id.
+	  Upstream: A peer pushes what it declares to a north-bound peer with no
+	  interest id, the push being no answer to an interest on the wire
+	  (`zenoh/src/net/routing/hat/peer/pubsub.rs` @
+	  `it's not because of initial interest that we push subscribers to north-bound peers.`),
+	  and ends that push with the DeclareFinal of the initial interest alone
+	  (`zenoh/src/net/routing/hat/peer/mod.rs` @
+	  `interest_id: Some(INITIAL_INTEREST_ID),`).
+
+config WZ_POLICY_INITIAL_PUSH_INTEREST_ID_NONE
+	bool "none"
+
+config WZ_POLICY_INITIAL_PUSH_INTEREST_ID_ZERO
+	bool "zero"
+
+endchoice
+
+config WZ_POLICY_INITIAL_PUSH_INTEREST_ID_ALLOWS_NONE
+	bool "initial-push-interest-id allows none" if !WZ_POLICY_INITIAL_PUSH_INTEREST_ID_NONE
+	default y
+	help
+	  Whether `none` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_INITIAL_PUSH_INTEREST_ID_ALLOWS_ZERO
+	bool "initial-push-interest-id allows zero" if !WZ_POLICY_INITIAL_PUSH_INTEREST_ID_ZERO
+	default y
+	help
+	  Whether `zero` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 choice WZ_POLICY_LINK_REFUSAL
 	prompt "link-refusal"
 	default WZ_POLICY_LINK_REFUSAL_FIN

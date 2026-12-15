@@ -115,9 +115,14 @@ impl Link {
 }
 
 fn write(tables: &mut Tables, at: usize, budget: usize, link: &mut Link) -> WriteEnd {
-    write_owed(tables, at, LINK, budget, &mut |_, owed, change| {
-        link.write(owed, change)
-    })
+    write_owed(
+        tables,
+        at,
+        LINK,
+        Telling::AsMade,
+        budget,
+        &mut |_, owed, change| link.write(owed, change),
+    )
 }
 
 /// A face with no room for the rest of what it is owed is written up to that, and the rest once

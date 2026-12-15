@@ -13632,7 +13632,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `Declare` itself is built inside that closure, below the dispatch, and not by the
     /// caller: a caller that held it would carry its size in its own frame. Out of line for the
     /// same reason: each caller is a call to the one dispatch, not a copy of it.
-    #[inline(never)]
+    #[inline]
     #[cfg(all(
         any(not(feature = "alloc"), feature = "tx-lend-only"),
         any(
@@ -13644,7 +13644,26 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         )
     ))]
     fn dispatch_declare_lent(&self, what: &LentDeclaration<'_>) -> Result<(), SendWireError> {
-        let written = what.written_as(self.declare_form());
+        self.dispatch_written(what.written_as(self.declare_form()))
+    }
+
+    /// [`Self::dispatch_declare_lent`] of a declaration written already, its envelope as the
+    /// caller settled it ([`crate::lent_control::WrittenDeclaration::in_interest`]).
+    #[inline(never)]
+    #[cfg(all(
+        any(not(feature = "alloc"), feature = "tx-lend-only"),
+        any(
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "liveliness-token"
+        )
+    ))]
+    fn dispatch_written(
+        &self,
+        written: crate::lent_control::WrittenDeclaration<'_, '_>,
+    ) -> Result<(), SendWireError> {
         self.dispatch_network_message_at(
             DispatchStage::Fresh,
             crate::transport_tx::OutboundMessage::declaration(
@@ -14896,13 +14915,25 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         mapping_id: crate::wire_id::ExprId,
         suffix: &str,
     ) -> Result<(), SendDeclareError> {
+        self.send_declare_keyexpr_in(mapping_id, suffix, None)
+    }
+
+    /// [`Self::send_declare_keyexpr`] in the envelope of the interest `interest` names, as the
+    /// caller settled it once for what it sends (`crate::extbound::declaration_interest`); none
+    /// is a declaration made as it is made.
+    pub fn send_declare_keyexpr_in(
+        &self,
+        mapping_id: crate::wire_id::ExprId,
+        suffix: &str,
+        interest: Option<u64>,
+    ) -> Result<(), SendDeclareError> {
         #[cfg(feature = "declare-keyexpr")]
         {
             // A4 — record for post-reconnect replay (pico `_z_cache_declaration` on
             // `_Z_RES_OK`) and send, as one step: a declaration made while a paced replay is
             // running is replayed in its turn and not sent ahead of what it depends on.
             self.declare_keyexpr_recorded(mapping_id, suffix, || {
-                self.emit_declare_keyexpr(mapping_id, suffix)
+                self.emit_declare_keyexpr(mapping_id, suffix, interest)
             })?;
             // Recorded after the send, so the table never holds a declaration the peer was not
             // sent (zenoh-pico's `_z_register_resource` on the declaration's emit path). A link
@@ -14923,7 +14954,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         #[cfg(not(feature = "declare-keyexpr"))]
         {
-            let _ = (mapping_id, suffix);
+            let _ = (mapping_id, suffix, interest);
             Err(SendDeclareError::FeatureDisabled)
         }
     }
@@ -14953,7 +14984,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> Result<(), SendDeclareError> {
         #[cfg(feature = "declare-keyexpr")]
         {
-            self.emit_declare_keyexpr(mapping_id, suffix)
+            self.emit_declare_keyexpr(mapping_id, suffix, None)
         }
         #[cfg(not(feature = "declare-keyexpr"))]
         {
@@ -15009,6 +15040,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         mapping_id: crate::wire_id::ExprId,
         suffix: &str,
+        interest: Option<u64>,
     ) -> Result<(), SendDeclareError> {
         // R300 — pre-emit gate. Both checks run BEFORE any wire
         // bytes leave or any mapping-table side effect; on Err
@@ -15033,13 +15065,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "tx-lend-only")]
         if !self.rewrites_originated_keys() {
             return self
-                .dispatch_declare_lent(&LentDeclaration::Keyexpr {
-                    mapping_id: declared,
-                    suffix,
-                })
+                .dispatch_written(
+                    LentDeclaration::Keyexpr {
+                        mapping_id: declared,
+                        suffix,
+                    }
+                    .written_as(self.declare_form())
+                    .in_interest(interest),
+                )
                 .map_err(SendDeclareError::from);
         }
-        let declare = build_declare_kexpr(self.declare_form(), declared.get(), suffix)?;
+        let declare = crate::declare_build::in_envelope_of(
+            build_declare_kexpr(self.declare_form(), declared.get(), suffix)?,
+            interest,
+        );
         // §5.21 routing-namespace — bake the namespace into the wire alias
         // DEFINITION (this is a direct `dispatch_declare`, below the egress
         // arm). The peer registers `id -> <ns>/<suffix>`, so a later aliased
@@ -15280,6 +15319,25 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         key: crate::named_key::NamedKey<'_>,
         complete: bool,
     ) -> Result<(), SendDeclareError> {
+        self.send_declare_entity_in(kind, id, key, complete, None)
+    }
+
+    /// [`Self::send_declare_entity`] in the envelope of the interest `interest` names, as the
+    /// caller settled it once for what it sends (`crate::extbound::declaration_interest`); none
+    /// is a declaration made as it is made.
+    #[cfg(any(
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token"
+    ))]
+    pub fn send_declare_entity_in(
+        &self,
+        kind: DeclaredKind,
+        id: crate::wire_id::EntityId,
+        key: crate::named_key::NamedKey<'_>,
+        complete: bool,
+        interest: Option<u64>,
+    ) -> Result<(), SendDeclareError> {
         #[cfg(not(feature = "declare-queryable"))]
         let _ = complete;
         #[cfg(any(not(feature = "alloc"), feature = "tx-lend-only"))]
@@ -15287,7 +15345,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // A namespace decorates the key, which is done to the owned declaration.
             #[cfg(feature = "routing-namespace")]
             if self.rewrites_originated_keys() {
-                return self.send_owned_declaration(kind, id, key, complete);
+                return self.send_owned_declaration(kind, id, key, complete, interest);
             }
             // A declaration the link's egress gate refuses is consumed, and kept for no replay.
             #[cfg(wz_egress_gate)]
@@ -15317,10 +15375,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     suffix,
                 },
             };
+            let written = what.written_as(self.declare_form()).in_interest(interest);
             #[cfg(feature = "alloc")]
             {
                 let send = || {
-                    self.dispatch_declare_lent(&what)
+                    self.dispatch_written(written)
                         .map_err(SendDeclareError::from)
                 };
                 match kind {
@@ -15340,13 +15399,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             }
             #[cfg(not(feature = "alloc"))]
             {
-                self.dispatch_declare_lent(&what)
+                self.dispatch_written(written)
                     .map_err(SendDeclareError::from)
             }
         }
         #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
         {
-            self.send_owned_declaration(kind, id, key, complete)
+            self.send_owned_declaration(kind, id, key, complete, interest)
         }
     }
 
@@ -15373,6 +15432,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         id: crate::wire_id::EntityId,
         key: crate::named_key::NamedKey<'_>,
         complete: bool,
+        interest: Option<u64>,
     ) -> Result<(), SendDeclareError> {
         #[cfg(not(feature = "declare-queryable"))]
         let _ = complete;
@@ -15383,6 +15443,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         let (mapping_id, suffix) = (key.wire().id(), key.wire().suffix());
         let send = |declare: crate::transport_profile::owned::DeclareOwned| -> Result<(), SendDeclareError> {
+            let declare = crate::declare_build::in_envelope_of(declare, interest);
             #[cfg(feature = "routing-namespace")]
             let declare = self.namespace_egress_declare(declare)?;
             self.dispatch_declare(declare, /*reliable=*/ true)
@@ -15567,7 +15628,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // The build half is the shared `prepare_declare_subscriber`, which the seam-routed
             // `Session::declare_subscriber` calls too; the owned send records the declaration
             // for the reconnect replay (pico `_z_cache_declaration` on `_Z_RES_OK`) and sends it.
-            self.send_owned_declaration(DeclaredKind::Subscriber, subscriber_id, key, false)
+            self.send_owned_declaration(DeclaredKind::Subscriber, subscriber_id, key, false, None)
         }
         #[cfg(not(feature = "declare-subscriber"))]
         {
@@ -15621,7 +15682,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         {
             // See `send_declare_subscriber`: the record carries `complete`, so a complete
             // queryable survives the replay.
-            self.send_owned_declaration(DeclaredKind::Queryable, queryable_id, key, complete)
+            self.send_owned_declaration(DeclaredKind::Queryable, queryable_id, key, complete, None)
         }
         #[cfg(not(feature = "declare-queryable"))]
         {
@@ -15677,7 +15738,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             not(feature = "tx-lend-only")
         ))]
         {
-            self.send_owned_declaration(DeclaredKind::Token, token_id, key, false)
+            self.send_owned_declaration(DeclaredKind::Token, token_id, key, false, None)
         }
         #[cfg(not(feature = "declare-token"))]
         {

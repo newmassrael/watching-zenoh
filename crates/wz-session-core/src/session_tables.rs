@@ -104,7 +104,7 @@ use crate::slot_map::{
 use crate::wire_id::{EntityId, ExprId, InterestId, RequestId, SNAPSHOT_INTERESTS};
 use crate::wire_key::MappedId;
 use row_fact::RowFact;
-use told::{Quota, ToldTable};
+use told::{Quota, Telling, ToldTable};
 
 /// The markers that keep one table's handles from being taken by another.
 pub mod kind {
@@ -1037,6 +1037,22 @@ impl<Key> EntityKey<Key> {
         self.named
     }
 
+    /// The declaration the key is named by where it is told as `telling` says: the one the row
+    /// announces it on as it is made, and the entity's own where the row holds one when it is
+    /// told again, as zenoh-pico's push to a new peer names a subscription by its own key
+    /// (`vendor/zenoh-pico/src/session/interest.c` @
+    /// `_z_declared_keyexpr_alias_to_wire(&_Z_RC_IN_VAL(sub)->_key, zn)`) where its declaration
+    /// named the caller's (`vendor/zenoh-pico/src/net/primitives.c` @
+    /// `_z_wireexpr_t wire_expr = _z_declared_keyexpr_alias_to_wire(keyexpr, _Z_RC_IN_VAL(zn));`).
+    /// The two differ only where `entity-key-declaration` announces an entity on the caller's key
+    /// and declares one of its own (`own_key::OwnKeyRule::on_callers_key`).
+    pub fn told_by(&self, telling: Telling) -> Option<KeyexprHandle> {
+        match telling {
+            Telling::AsMade => self.prefix,
+            Telling::Again => self.named.or(self.prefix),
+        }
+    }
+
     /// The declarations the row holds, each once: the one the key is named by, and the one of the
     /// entity's own key when that is another.
     pub fn holds(&self) -> HeldKeyexprs {
@@ -1743,8 +1759,9 @@ pub struct FilterInterest<'a> {
 pub struct InterestName<'a> {
     /// The declaration, `0` for none.
     pub mapping_id: ExprId,
-    /// What follows the declaration's key; the whole key when `mapping_id` is `0`.
-    pub suffix: Option<&'a str>,
+    /// What follows the declaration's key, the whole key when `mapping_id` is `0`: text, never
+    /// empty, since an empty rest is no rest and the wire writes no suffix for it.
+    pub suffix: Option<crate::wire_key::KeyText<'a>>,
     /// Ask the peer to answer aggregated.
     pub aggregate: bool,
 }
@@ -1754,7 +1771,7 @@ impl<'a> InterestName<'a> {
     pub fn whole(key: &'a str) -> Self {
         Self {
             mapping_id: 0,
-            suffix: Some(key),
+            suffix: crate::wire_key::KeyText::new(key),
             aggregate: false,
         }
     }
@@ -1777,6 +1794,7 @@ fn kept_name(key: &str, name: InterestName<'_>) -> Option<KeptName> {
     let Some(rest) = name.suffix else {
         return Some(kept(name.mapping_id, None));
     };
+    let rest = rest.as_str();
     // Searched as bytes: a text search brings the pattern searcher and the panic formatting of a
     // text slice into every image that holds an Interest. A rest is whole UTF-8, so the place it
     // starts at is a character boundary of `key`.
@@ -5787,14 +5805,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         retraction_names::<P>(self.keyexprs(), key).1
     }
 
-    /// The key `key` names as the session sends it: its whole text, named on the wire by the
-    /// declaration its row holds while that declaration stands and the peers were told it
-    /// ([`KeyexprRow::told`]), and whole otherwise
+    /// The key `key` names as the session sends it, told as `telling` says: its whole text, named
+    /// on the wire by the declaration its row names it by so ([`EntityKey::told_by`]) while that
+    /// declaration stands and the peers were told it ([`KeyexprRow::told`]), and whole otherwise
     /// ([`Self::wire_of`]). `None` for an empty key, which no row keeps.
-    pub fn named<'k>(&self, key: &'k EntityKey<P::Key>) -> Option<NamedKey<'k>> {
+    pub fn named<'k>(&self, key: &'k EntityKey<P::Key>, telling: Telling) -> Option<NamedKey<'k>> {
         let whole = text(&key.key);
         let declared = key
-            .prefix
+            .told_by(telling)
             .and_then(|prefix| self.keyexpr(prefix))
             .filter(|row| row.told())
             .and_then(|row| Some(Prefix::of(MappedId::new(row.id())?, text(&row.key))));

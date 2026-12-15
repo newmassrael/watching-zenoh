@@ -6574,7 +6574,7 @@ fn a_key_is_named_as_the_session_sends_it_by_the_declaration_that_stands() {
     };
     let token = tables.declare_token("demo/x", form).unwrap();
     let key = tables.tokens().get(token.handle).unwrap().key();
-    let named = tables.named(key).unwrap();
+    let named = tables.named(key, Telling::AsMade).unwrap();
     assert_eq!(named.text(), "demo/x");
     assert_eq!(named.wire(), WireKey::mapped(id, KeyText::new("x")));
     // A key the program names by a declaration's id is named by it while the key starts with
@@ -6593,10 +6593,57 @@ fn a_key_is_named_as_the_session_sends_it_by_the_declaration_that_stands() {
     // A retracted declaration names no key any more, the token's included.
     assert_eq!(tables.retract_keyexpr(declared.handle), Some(declared.id));
     let key = tables.tokens().get(token.handle).unwrap().key();
-    assert_eq!(tables.named(key), NamedKey::literal("demo/x"));
+    assert_eq!(
+        tables.named(key, Telling::AsMade),
+        NamedKey::literal("demo/x")
+    );
     assert_eq!(
         tables.named_by("demo/y", declared.id),
         NamedKey::literal("demo/y")
+    );
+}
+
+/// An entity announced on one declaration and owning another is named by the one it is announced
+/// on as it is made, and by its own when told again, as zenoh-pico's push to a new peer names a
+/// subscription by its own key; one that owns none is told again as it was made. The CONTROL is
+/// the key as made. Turned red by `EntityKey::told_by` reading the announced declaration when told
+/// again, or the own one as made.
+#[test]
+fn an_entity_told_again_is_named_by_its_own_declaration() {
+    use crate::wire_key::{KeyText, MappedId, WireKey};
+    let mut tables = of_build::<Calls>();
+    let callers = tables.declare_keyexpr("demo/").unwrap();
+    let own = tables.declare_keyexpr("demo/x").unwrap();
+    let form = |own: Option<OwnDeclaration>| KeyForm {
+        prefix: Some(callers.handle),
+        own,
+        retraction: Retraction::ById,
+    };
+    let owning = tables
+        .declare_token("demo/x/y", form(Some(OwnDeclaration::held(own.handle))))
+        .unwrap();
+    let plain = tables.declare_token("demo/z", form(None)).unwrap();
+    let wire = |handle, telling| {
+        let key = tables.tokens().get(handle).unwrap().key();
+        tables.named(key, telling).map(|named| named.wire())
+    };
+    let by = |declared: ExprId, rest| {
+        WireKey::mapped(MappedId::new(declared).unwrap(), KeyText::new(rest))
+    };
+    assert_eq!(
+        wire(owning.handle, Telling::AsMade),
+        Some(by(callers.id, "x/y")),
+        "CONTROL: as made, on the declaration it is announced on"
+    );
+    assert_eq!(
+        wire(owning.handle, Telling::Again),
+        Some(by(own.id, "/y")),
+        "told again, by its own declaration"
+    );
+    assert_eq!(
+        wire(plain.handle, Telling::Again),
+        wire(plain.handle, Telling::AsMade),
+        "an entity that owns no declaration is told again as it was made"
     );
 }
 
@@ -6635,13 +6682,13 @@ fn a_rows_key_carries_the_gate_judgement_made_when_the_row_was() {
     let admitted = tables.declare_token("demo/x", form()).unwrap();
     let refused = tables.declare_token("**/c/*", form()).unwrap();
     let admitted = tables.tokens().get(admitted.handle).unwrap().key();
-    let named = tables.named(admitted).unwrap();
+    let named = tables.named(admitted, Telling::AsMade).unwrap();
     assert!(named.is_proven());
     assert!(named
         .check_outbound(crate::session_init_params::OutboundKeyGate::Canon)
         .is_ok());
     let refused = tables.tokens().get(refused.handle).unwrap().key();
-    let named = tables.named(refused).unwrap();
+    let named = tables.named(refused, Telling::AsMade).unwrap();
     assert!(!named.is_proven());
     assert!(
         named
@@ -6673,7 +6720,7 @@ fn without_the_outbound_gate_a_rows_key_is_sent_as_held() {
     let key = tables.tokens().get(declared.handle).unwrap().key();
     assert_eq!(
         tables
-            .named(key)
+            .named(key, Telling::AsMade)
             .unwrap()
             .check_outbound(crate::session_init_params::OutboundKeyGate::Canon),
         Ok(())
@@ -8723,7 +8770,7 @@ fn an_interest_names_its_rest_by_a_range_of_its_key() {
                 false,
                 Some(InterestName {
                     mapping_id: 5,
-                    suffix: Some(suffix),
+                    suffix: crate::wire_key::KeyText::new(suffix),
                     aggregate: true,
                 }),
                 None,
@@ -8791,6 +8838,76 @@ fn an_interest_names_its_rest_by_a_range_of_its_key() {
         .interest()
         .unwrap();
     assert_eq!((interest.mapping_id, interest.suffix), (9, None), "no rest");
+}
+
+/// A write filter on the very key its own declaration covers asks its Interest by that
+/// declaration with no rest past it, as an empty rest is no rest (`wire_key::KeyText`): the
+/// Interest goes on the wire as the declaration's id alone, with no `N` flag, as zenoh-pico asks
+/// it (`vendor/zenoh-pico/src/protocol/codec/interest.c` @
+/// `bool has_kesuffix = _z_wireexpr_has_suffix(&interest->_keyexpr);`). The CONTROL is a filter on
+/// a key past its declaration, which asks with the rest. Turned red by an Interest name that keeps
+/// an empty rest (`NameAsk::interest_name` making its suffix but by `KeyText::new`).
+#[test]
+fn a_filter_on_its_declarations_own_key_asks_with_no_rest() {
+    use crate::link_restriction::RowLinks;
+    use crate::session_tables::own_key::{OwnKey, RetractAs};
+    let mut tables = of_build::<Calls>();
+    let mut asked = |key: &'static str, prefix: &'static str, rest: &'static str| {
+        let made = declare_in(
+            &mut tables,
+            Asked {
+                key,
+                own: OwnKey::Own {
+                    prefix,
+                    rest,
+                    named: None,
+                    retracts: false,
+                },
+                given: KeyexprRef::default(),
+                given_own: KeyexprRef::default(),
+                given_hands: false,
+                announced: false,
+                links: RowLinks::ANY,
+                restricted: false,
+                gate: None,
+                numbered: true,
+                retract: RetractAs::ById,
+            },
+            Entity::Filter(own_key::RowAsk::WriteFilter {
+                plane: Plane::Subscribers,
+                count_local: false,
+                count_peers: true,
+                ask: Some(InterestName::whole(key)),
+                schema: None,
+            }),
+        )
+        .expect("a filter with room");
+        let mine = made.named.own.expect("its own declaration");
+        let handle: WriteFilterHandle = made.row.row.handle().unwrap();
+        let interest = tables
+            .write_filters()
+            .get(handle)
+            .and_then(|row| row.interest())
+            .map(|interest| {
+                (
+                    interest.mapping_id,
+                    interest.suffix.map(std::string::String::from),
+                )
+            });
+        (mine.id, interest)
+    };
+    let (id, interest) = asked("demo/g/**", "demo/g", "/**");
+    assert_eq!(
+        interest,
+        Some((id, Some(std::string::String::from("/**")))),
+        "CONTROL: the rest past the declaration"
+    );
+    let (id, interest) = asked("demo/h", "demo/h", "");
+    assert_eq!(
+        interest,
+        Some((id, None)),
+        "no rest on the declaration's own key"
+    );
 }
 
 /// A matching listener is reached through its handle while the listener stands, and not through

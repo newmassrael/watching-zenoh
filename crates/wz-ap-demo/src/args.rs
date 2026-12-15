@@ -13396,7 +13396,7 @@ mod opening_policy_tests {
     /// declared default rather than zenoh's, or by a table that lost zenoh's own value of one.
     #[test]
     fn a_node_opens_at_zenohs_own_values_not_the_declared_defaults() {
-        const MOVED: [(&str, &str); 17] = [
+        const MOVED: [(&str, &str); 18] = [
             ("tx-expiry-keeps-session", "off"),
             ("multicast-link-requires-iface", "off"),
             ("crossing-links", "tie-by-zid"),
@@ -13408,6 +13408,7 @@ mod opening_policy_tests {
             ("declare-qos-ext", "stamped"),
             ("held-replies-at-deadline", "deliver"),
             ("redeclared-key-announce", "once"),
+            ("initial-push-interest-id", "none"),
             ("reply-err-key", "query-key"),
             ("retraction-naming", "none"),
             ("entity-key-declaration", "zenoh"),

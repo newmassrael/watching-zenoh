@@ -9358,20 +9358,22 @@ fn key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions.named_on_link(key)
 }
 
-/// Tell the link of `actions` the session's declaration of `key` under `id`: whether the link took
-/// it. A link under `on-use` is told it only before the first message that names a key by it
-/// (`key_on_link`), so it takes the tell and sends nothing.
+/// Tell the link of `actions` the session's declaration of `key` under `id`, in the envelope of the
+/// interest `push_id` names: whether the link took it. A link under `on-use` is told it only before
+/// the first message that names a key by it (`key_on_link`), so it takes the tell and sends
+/// nothing.
 #[inline(always)]
 fn tell_keyexpr<C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
     id: ExprId,
     key: &str,
+    push_id: Option<u64>,
 ) -> bool {
     #[cfg(feature = "keyexpr-declare-on-use")]
     if actions.declares_on_use() {
         return true;
     }
-    actions.send_declare_keyexpr(id, key).is_ok()
+    actions.send_declare_keyexpr_in(id, key, push_id).is_ok()
 }
 
 /// The key of an entity's declaration as the link of `actions` names it (`key_on_link`). A
@@ -12868,14 +12870,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
             // Named as the tokio engine's C ABI names it (`wz-capi-core`'s `filter_ask`): the
             // aggregate's text, on no declaration of a key.
             aggregation::Side::Publishers => tables_mut(&mut self.app)
-                .declare_aggregate_filter(
-                    aggregate,
-                    InterestName {
-                        mapping_id: 0,
-                        suffix: Some(aggregate),
-                        aggregate: false,
-                    },
-                )
+                .declare_aggregate_filter(aggregate, InterestName::whole(aggregate))
                 .map_err(Declined::from)?,
         };
         if self.announce_whole(declared.row, None, legs) {
@@ -19441,7 +19436,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             count_peers: destination.allows_remote(),
                             ask: ask.map(|form| InterestName {
                                 mapping_id: form.mapping_id,
-                                suffix: form.suffix,
+                                suffix: form
+                                    .suffix
+                                    .and_then(wz_session_core::wire_key::KeyText::new),
                                 aggregate: form.aggregate,
                             }),
                             schema: *schema,
@@ -19516,7 +19513,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             &stepped,
                             InterestName {
                                 mapping_id,
-                                suffix,
+                                suffix: suffix.and_then(wz_session_core::wire_key::KeyText::new),
                                 aggregate: false,
                             },
                         );
@@ -19524,7 +19521,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             id: u64::from(declared.id),
                             plane: plane_of(*plane),
                             keyexpr,
-                            names: (name.mapping_id, name.suffix),
+                            names: (
+                                name.mapping_id,
+                                name.suffix.map(wz_session_core::wire_key::KeyText::as_str),
+                            ),
                         })
                     }
                     _ => None,

@@ -11677,6 +11677,38 @@ has only off.
 zenoh-pico = "off"
 
 [[policy]]
+id = "initial-push-interest-id"
+kind = "choice"
+kconfig = "WZ_POLICY_INITIAL_PUSH_INTEREST_ID"
+choices = ["none", "zero"]
+default = "zero"
+upstream = "A peer pushes what it declares to a north-bound peer with no interest id, the push being no answer to an interest on the wire (`zenoh/src/net/routing/hat/peer/pubsub.rs` @ `it's not because of initial interest that we push subscribers to north-bound peers.`), and ends that push with the DeclareFinal of the initial interest alone (`zenoh/src/net/routing/hat/peer/mod.rs` @ `interest_id: Some(INITIAL_INTEREST_ID),`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: each Declare of the push carries the interest id or does not.
+wire = "visible"
+since = 2
+help = '''
+What interest id a peer session writes on the declarations it pushes to a
+peer it meets, the push the DeclareFinal of the initial interest ends. `zero`,
+as zenoh-pico, writes the initial interest's id, 0, on each of them. `none`, as
+zenoh's peer, writes none. Either way a declaration sent to a router or to a
+node south of the session, and one sent as it is made, carries no interest id,
+and an answer to a peer's Interest carries that Interest's id.
+'''
+
+[policy.original_default]
+# zenoh-pico writes the initial interest's id on every declaration it pushes to a peer it adds
+# (`vendor/zenoh-pico/src/session/interest.c` @
+# `_Z_RETURN_IF_ERR(_z_interest_send_decl_subscriber(zn, 0, peer, NULL));`), each made with it
+# (`vendor/zenoh-pico/src/session/interest.c` @
+# `_z_n_msg_make_declare(&n_msg, declaration, _z_optional_id_make_some(interest_id));`).
+zenoh-pico = "zero"
+zenoh-c = "none"
+zenoh = "none"
+
+[[policy]]
 id = "link-refusal"
 kind = "choice"
 kconfig = "WZ_POLICY_LINK_REFUSAL"
@@ -11919,6 +11951,7 @@ tls-material-at-link = "off"
 tls-empty-roots-refused = "on"
 declare-qos-ext = "implied"
 redeclared-key-announce = "again"
+initial-push-interest-id = "zero"
 reply-err-key = "empty"
 liveliness-interest-keyexprs = "ask"
 declared-key-announce = "at-declare"
@@ -12023,6 +12056,7 @@ tls-material-at-link = "off"
 tls-empty-roots-refused = "on"
 declare-qos-ext = "implied"
 redeclared-key-announce = "again"
+initial-push-interest-id = "zero"
 reply-err-key = "empty"
 liveliness-interest-keyexprs = "ask"
 declared-key-announce = "at-declare"
@@ -12123,6 +12157,7 @@ tls-material-at-link = "off"
 tls-empty-roots-refused = "on"
 declare-qos-ext = "implied"
 redeclared-key-announce = "again"
+initial-push-interest-id = "zero"
 reply-err-key = "empty"
 liveliness-interest-keyexprs = "ask"
 declared-key-announce = "at-first-entity"
