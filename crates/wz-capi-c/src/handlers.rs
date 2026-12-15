@@ -425,6 +425,7 @@ pub unsafe extern "C" fn z_ring_handler_sample_drop(this_: *mut z_moved_ring_han
         drop z_owned_ring_handler_sample_t,
         z_moved_ring_handler_sample_t,
         z_internal_ring_handler_sample_null,
+        z_internal_ring_handler_sample_check,
         z_ring_handler_sample_drop,
     );
     let _ = guarded(|| {
@@ -587,6 +588,7 @@ pub unsafe extern "C" fn z_fifo_handler_reply_drop(this_: *mut z_moved_fifo_hand
         drop z_owned_fifo_handler_reply_t,
         z_moved_fifo_handler_reply_t,
         z_internal_fifo_handler_reply_null,
+        z_internal_fifo_handler_reply_check,
         z_fifo_handler_reply_drop,
     );
     let _ = guarded(|| {
@@ -749,6 +751,7 @@ pub unsafe extern "C" fn z_fifo_handler_query_drop(this_: *mut z_moved_fifo_hand
         drop z_owned_fifo_handler_query_t,
         z_moved_fifo_handler_query_t,
         z_internal_fifo_handler_query_null,
+        z_internal_fifo_handler_query_check,
         z_fifo_handler_query_drop,
     );
     let _ = guarded(|| {
@@ -1188,7 +1191,7 @@ macro_rules! channel_family {
         /// `this_` must be null or a valid, writable moved handler.
         #[no_mangle]
         pub unsafe extern "C" fn $drop(this_: *mut $Moved) {
-            $crate::abi::owned_row!(drop $Owned, $Moved, $null, $drop);
+            $crate::abi::owned_row!(drop $Owned, $Moved, $null, $check, $drop);
             guard_val((), || {
                 // SAFETY: the caller's contract; a live handle is a leaked `Box<Arc<Channel>>`.
                 // The drain is what frees values still queued when the C side releases the

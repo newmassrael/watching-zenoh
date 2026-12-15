@@ -268,6 +268,7 @@ pub unsafe extern "C" fn z_liveliness_token_drop(this_: *mut z_moved_liveliness_
         drop z_owned_liveliness_token_t,
         z_moved_liveliness_token_t,
         z_internal_liveliness_token_null,
+        z_internal_liveliness_token_check,
         z_liveliness_token_drop,
     );
     // SAFETY: the caller's contract, delegated — the slot is nulled there, so a
