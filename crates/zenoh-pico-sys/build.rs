@@ -416,6 +416,15 @@ fn main() {
         // discriminant-equal agreement.
         .allowlist_function("_z_keyexpr_canonize")
         .allowlist_type("zp_keyexpr_canon_status_t")
+        // An endpoint's text read as zenoh-pico reads it, and the config it kept written back
+        // through the link's key table, so a reader of wz's is compared with pico's on the
+        // same text: which value of a repeated key stands, where an unknown key ends the
+        // reading, and which metadata and config are refused.
+        .allowlist_type("_z_endpoint_t")
+        .allowlist_function("_z_endpoint_from_string")
+        .allowlist_function("_z_endpoint_config_to_string")
+        .allowlist_function("_z_endpoint_clear")
+        .allowlist_function("z_free")
         // bindgen layout-test surface: pin to `Debug` derivation to
         // unblock test-side equality checks against zenoh-pico's
         // typed shape.

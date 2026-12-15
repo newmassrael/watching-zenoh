@@ -1062,6 +1062,40 @@ mod tests {
         assert_eq!(iface("tcp/224.0.0.224:7446"), None);
     }
 
+    /// A scout reads its locator as a session reads the group it joins: zenoh-pico's scout reads
+    /// its locator by the reader its group link reads one by (`vendor/zenoh-pico/src/session/scout.c`
+    /// @ `_z_endpoint_from_string(&endpoint, &cfg_locator);`), and the group reader is held to that
+    /// reader on the same texts (`wz-integration-tests`, `layer3_udp_endpoint_keys`). Turned red by
+    /// a scout that refuses a locator the group reader takes, takes one it refuses, or names
+    /// another group or interface.
+    #[test]
+    fn a_scout_reads_its_locator_as_a_group_is_read() {
+        use wz_session_core::group_locator::parse_group_locator;
+        let texts = [
+            "udp/224.0.0.224:7446",
+            "udp/224.0.0.224:7446#",
+            "udp/224.0.0.224:7446#iface=lo",
+            "udp/224.0.0.224:7446#iface=eth0;iface=lo",
+            "udp/224.0.0.224:7446#iface=lo;join=224.0.0.1|224.0.0.2",
+            "udp/224.0.0.224:7446#tout=100;iface=lo",
+            "udp/224.0.0.224:7446#other=1;iface=lo",
+            "udp/224.0.0.224:7446#iface=lo;other=1",
+            "udp/224.0.0.224:7446#iface=lo;bare",
+            "udp/224.0.0.224:7446?rel=1#iface=lo",
+            "udp/224.0.0.224:7446?bare#iface=lo",
+            "udp/[ff02::1]:7446#iface=lo",
+            "tcp/224.0.0.224:7446",
+        ];
+        for text in texts {
+            let scout = scouting_locator(text).map(|read| (read.group, read.iface));
+            let group = parse_group_locator(text).ok().map(|group| {
+                let udp = group.udp().expect("a udp text reads as a udp group");
+                ((udp.group().ip(), udp.group().port()), udp.iface())
+            });
+            assert_eq!(scout, group, "{text}: the scout's reading, the group's");
+        }
+    }
+
     /// An open's lookup on a group it cannot scout on finds nobody, and the open answers
     /// zenoh-pico's `_Z_ERR_SCOUT_NO_RESULTS`, which zenoh-pico's open answers when its scout
     /// opened no link and returned no Hello (`vendor/zenoh-pico/src/net/session.c` @

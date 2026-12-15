@@ -141,4 +141,11 @@ bool _z_keyexpr_forward_includes(const char *lbegin, const char *lend, const cha
 #include <stddef.h>
 #include "zenoh-pico/session/keyexpr.h"
 
+/* An endpoint read as zenoh-pico reads one (`_z_endpoint_from_string`, declared in
+ * link/endpoint.h) and the config it kept written back by the link's own key table. The writer
+ * `_z_endpoint_config_to_string` is extern in src/link/endpoint.c with no header declaration, so
+ * it is declared here; the string it returns is freed with `z_free`. */
+#include "zenoh-pico/link/endpoint.h"
+char *_z_endpoint_config_to_string(const _z_str_intmap_t *s, const _z_string_t *proto);
+
 #endif /* WZ_ZENOH_PICO_SYS_WRAPPER_H */
