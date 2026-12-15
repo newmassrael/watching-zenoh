@@ -14731,7 +14731,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
 /// carries its capability: its id, then each of its values after a NUL, as its value type
 /// keeps them (`NAMES`). What a profile the build declares may state for a build that has the
 /// policy (`crate::profile_table::check_when_built`); read as the build compiles.
-pub const STATABLE_POLICY_NAMES: [&str; 89] = [
+pub const STATABLE_POLICY_NAMES: [&str; 90] = [
     MulticastLoopback::NAMES,
     TcpKeepalive::NAMES,
     TxNoProgressDeadline::NAMES,
@@ -14802,6 +14802,7 @@ pub const STATABLE_POLICY_NAMES: [&str; 89] = [
     GroupTxCoalesce::NAMES,
     GovernMulticast::NAMES,
     LinkAdmission::NAMES,
+    LinkTakeover::NAMES,
     HandshakeRegions::NAMES,
     ExtBodyRules::NAMES,
     OutboundKeyCanon::NAMES,
