@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 826a95ce31a2e4aabe0c62a0323c40f0a0cfc1c1782a7e332ab52c2d6e8f6832
+// source-hash: 9c9fa9ffcc31ca079d6998c80b271a8ed54343063dc231c32295f23b63297a05
 // source: session_fsm_unicast.scxml
 
 
@@ -2777,6 +2777,8 @@ compile_error!("feature `query-get` requires `rx-response`, which this build lea
 compile_error!("feature `query-queryable` requires `codec-request`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "query-queryable", not(feature = "codec-response")))]
 compile_error!("feature `query-queryable` requires `codec-response`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "query-queryable", not(feature = "rx-request")))]
+compile_error!("feature `query-queryable` requires `rx-request`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "query-reply", not(feature = "codec-response")))]
 compile_error!("feature `query-reply` requires `codec-response`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "query-target", not(feature = "query-get")))]
@@ -2787,6 +2789,8 @@ compile_error!("feature `query-timeout` requires `query-get`, which this build l
 compile_error!("feature `reassembly` requires `codec-frame`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "reply-egress-gate", not(feature = "alloc")))]
 compile_error!("feature `reply-egress-gate` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "request-put-del", not(feature = "rx-request")))]
+compile_error!("feature `request-put-del` requires `rx-request`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "retry-schedule", not(feature = "session-unicast")))]
 compile_error!("feature `retry-schedule` requires `session-unicast`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "room-promises", not(feature = "transport-tx-lend")))]

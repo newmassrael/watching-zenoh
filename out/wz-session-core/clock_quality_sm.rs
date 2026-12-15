@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: d0289ddfd01cfe09cb4f67332e71d65a47fe798b1c05413c07ca1f890ce6bce4
+// source-hash: 0573a3856f1be9038712bb3914899fdd86adab8c587df80114a3e8dccd9ed3e9
 // source: clock_quality.scxml
 
 
@@ -1364,6 +1364,8 @@ compile_error!("feature `query-get` requires `rx-response`, which this build lea
 compile_error!("feature `query-queryable` requires `codec-request`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "query-queryable", not(feature = "codec-response")))]
 compile_error!("feature `query-queryable` requires `codec-response`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "query-queryable", not(feature = "rx-request")))]
+compile_error!("feature `query-queryable` requires `rx-request`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "query-reply", not(feature = "codec-response")))]
 compile_error!("feature `query-reply` requires `codec-response`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "query-target", not(feature = "query-get")))]
@@ -1374,6 +1376,8 @@ compile_error!("feature `query-timeout` requires `query-get`, which this build l
 compile_error!("feature `reassembly` requires `codec-frame`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "reply-egress-gate", not(feature = "alloc")))]
 compile_error!("feature `reply-egress-gate` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "request-put-del", not(feature = "rx-request")))]
+compile_error!("feature `request-put-del` requires `rx-request`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "retry-schedule", not(feature = "session-unicast")))]
 compile_error!("feature `retry-schedule` requires `session-unicast`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "room-promises", not(feature = "transport-tx-lend")))]
