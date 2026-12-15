@@ -52,7 +52,7 @@ about = "declarations told to the faces, again to a peer that comes up, and the 
 id = "multicast"
 kind = "W"
 areas = ["sessions", "driver", "transport"]
-wz = ["group", "multicast", "Multicast", "GroupStep", "join_group", "leave_group", "GapLost"]
+wz = ["group", "multicast", "Multicast", "GroupStep", "join_group", "leave_group", "GapLost", "answered_join"]
 pico = ["multicast", "_z_join"]
 about = "a group (multicast) session: its join, its members, its step"
 
@@ -60,7 +60,7 @@ about = "a group (multicast) session: its join, its members, its step"
 id = "query"
 kind = "P"
 areas = ["sessions", "driver", "transport"]
-wz = ["query", "get_on", "\\bget_", "::get\\b", "reply", "queryable", "querier", "GetRow", "ask_legs", "begin_issue", "settle_issue", "owe_leg", "settle_get", "answer", "_gets", "get_call", "selector_params", "lent_request"]
+wz = ["query", "get_on", "\\bget_", "::get\\b", "reply", "queryable", "querier", "GetRow", "ask_legs", "begin_issue", "settle_issue", "owe_leg", "settle_get", "answer(?!_dial\\b|_on\\b)", "_gets", "get_call", "selector_params", "lent_request"]
 pico = ["query", "_z_get", "reply", "queryable", "querier", "_z_pending_query"]
 about = "gets, queries, queryables and their replies"
 
@@ -124,7 +124,7 @@ about = "a put decided, placed and sent"
 id = "peers"
 kind = "P"
 areas = ["sessions", "driver", "transport"]
-wz = ["place_link_session", "listen_row", "end_links", "dial_besides", "take_dial_answer", "read_node", "link_to_node", "ports_again", "LinkSupervisor", "faces_added", "face_table", "FaceTable", "FaceRow", "peer_pools", "make_row", "engine_of", "remove_face", "judge_second_link", "close_held", "drop_link", "lend_wire", "OnWire", "SiteWire", "FaceSite", "init_in", "listen_again", "has_router_peer", "place_session_with_router", "walk_ended", "take_held", "face_link_at", "next_face_on", "EngineRows", "LinkPlan", "walk_turn", "walk_column", "::walk\\b", "end_pass"]
+wz = ["place_link_session", "listen_row", "end_links", "dial_besides", "take_dial_answer", "::answer_on\\b", "read_node", "link_to_node", "ports_again", "LinkSupervisor", "faces_added", "face_table", "FaceTable", "FaceRow", "peer_pools", "make_row", "engine_of", "remove_face", "judge_second_link", "close_held", "drop_link", "lend_wire", "OnWire", "SiteWire", "FaceSite", "init_in", "listen_again", "has_router_peer", "place_session_with_router", "walk_ended", "take_held", "face_link_at", "next_face_on", "EngineRows", "LinkPlan", "walk_turn", "walk_column", "::walk\\b", "end_pass"]
 pico = ["_z_transport_peer", "accept_task", "_z_open_connect_locator", "_z_new_peer", "_z_add_peers", "_zp_add_peers", "_z_pending_peers", "_z_open_bind_listener", "reopen", "has_router_peer", "_zp_start_transport_tasks"]
 about = "the faces of a session: accept, the second link to a node, the face table and its rows"
 
@@ -793,7 +793,8 @@ id = "S4-query"
 title = "the driver's query bodies above zenoh-pico's, walked by body past irb-R1"
 design = "docs/size/readings/inlined-runtime-bytes.md"
 section = "6"
-status = "not-started"
+status = "withdrawn"
+reason = "no query body loses in its cases: the cells it reached held a dial's answer (LinkSupervisor::answer_dial, Dial::answer_on), which the query family's answer pattern took before the peers family; the dial's answer is the peers' and the group's answered join the group's, and the cases' query cells win in every area"
 families = ["query"]
 cases = ["pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
 owner = "s4-layerwalk"
