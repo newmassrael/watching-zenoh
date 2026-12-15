@@ -4490,10 +4490,10 @@ mod tests {
 
     /// A message of a window joins the frame its lane holds open asking nothing of what a frame's
     /// opening asks: no room of the link, no number. A message of another lane, an express one,
-    /// one past the frame's room and one behind a kept datagram join nothing and write nothing,
-    /// each left to the push that opens a frame. Turned red by a join that asks the link for room
-    /// or takes a number, by one that writes what the frame has no room for, or by a join of an
-    /// express message, of another lane's or of one behind a kept datagram.
+    /// one past the frame's room and, on a group's place, one behind a kept datagram join nothing
+    /// and write nothing, each left to the push that opens a frame. Turned red by a join that asks
+    /// the link for room or takes a number, by one that writes what the frame has no room for, or
+    /// by a join of an express message, of another lane's or of one behind a kept datagram.
     #[cfg(feature = "transport-batching")]
     #[test]
     fn a_message_of_a_window_joins_the_open_frame_asking_nothing() {
@@ -4555,18 +4555,23 @@ mod tests {
         place.flush(&socket);
         assert_eq!(socket.seen(), [frame(true, 0, &[b"a", b"b"])]);
 
-        let full = Socket::with_room(0);
-        let mut holding = self::place(16, true);
-        assert_eq!(
-            ride(&mut holding, &full, message(true, false), b"a", windowed),
-            Ok(PushOutcome::Pushed)
-        );
-        holding.flush(&full);
-        assert_eq!(
-            join(&mut holding, &full, message(true, false), b"b"),
-            None,
-            "behind the kept datagram"
-        );
+        // A group's place keeps the datagram its socket refused, as the tests of the kept datagram
+        // build it.
+        #[cfg(feature = "session-multicast")]
+        {
+            let full = Socket::with_room(0);
+            let mut holding = self::place(16, true);
+            assert_eq!(
+                ride(&mut holding, &full, message(true, false), b"a", windowed),
+                Ok(PushOutcome::Pushed)
+            );
+            holding.flush(&full);
+            assert_eq!(
+                join(&mut holding, &full, message(true, false), b"b"),
+                None,
+                "behind the kept datagram"
+            );
+        }
     }
 
     /// The frames a place sends whole through one call of its lender
