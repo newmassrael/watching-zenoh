@@ -1643,7 +1643,8 @@ pub(crate) fn read_open<'cfg>(
     // counted, as pico reads it.
     // The tokio engine's runtime opens every endpoint it is handed as it reads it, and reads none
     // of these keys.
-    let persistence = open_persistence(cfg, open.dial_whatami).map_err(OpenRefused::Persistence)?;
+    let persistence =
+        open_persistence(cfg, open.dial_whatami, &policy).map_err(OpenRefused::Persistence)?;
     judged_endpoints(&open, &persistence, group).map_err(OpenRefused::Endpoint)?;
     Ok(OpenReading {
         open,
@@ -2044,15 +2045,20 @@ fn open_retry(timeout_ms: i32) -> wz_capi_coop::OpenRetry {
     }
 }
 
-/// Read [`OpenPersistence`] off `cfg` for a session of `whatami`, refusing a value pico's reading
-/// refuses with `_Z_ERR_CONFIG_INVALID_VALUE`: a timeout that is not a 32-bit integer or is below
-/// `-1`, a flag that is neither `true` nor `false`. The keys are read with the unstable API
-/// alone, as pico reads them only with `Z_FEATURE_UNSTABLE_API`, in its order: the listen
-/// timeout, the listen flag, the connect timeout, the connect flag; a key the config does not
-/// state is its default, which a client's connect flag is `true` of and a peer's `false`
+/// Read [`OpenPersistence`] off `cfg` for a session of `whatami` under `policy`, refusing a value
+/// pico's reading refuses with `_Z_ERR_CONFIG_INVALID_VALUE`: a timeout that is not a 32-bit
+/// integer or is below `-1`, a flag that is neither `true` nor `false`. The keys are read with
+/// the unstable API alone, as pico reads them only with `Z_FEATURE_UNSTABLE_API`, in its order:
+/// the listen timeout, the listen flag, the connect timeout, the connect flag; a key the config
+/// does not state is its default, which a client's connect flag is `true` of and a peer's `false`
 /// (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @
-/// `#define Z_CONFIG_CONNECT_EXIT_ON_FAILURE_CLIENT_DEFAULT "true"`).
-fn open_persistence(cfg: &ConfigState, whatami: WhatAmI) -> Result<OpenPersistence, ZResult> {
+/// `#define Z_CONFIG_CONNECT_EXIT_ON_FAILURE_CLIENT_DEFAULT "true"`), and the connect timeout's is
+/// [`unstated_connect_timeout_ms`].
+fn open_persistence(
+    cfg: &ConfigState,
+    whatami: WhatAmI,
+    policy: &SessionPolicy,
+) -> Result<OpenPersistence, ZResult> {
     #[cfg(feature = "unstable-api")]
     let [listen_timeout, listen_exit, connect_timeout, connect_exit] = {
         use crate::config::{
@@ -2072,9 +2078,12 @@ fn open_persistence(cfg: &ConfigState, whatami: WhatAmI) -> Result<OpenPersisten
         let _ = cfg;
         [None::<&str>; 4]
     };
-    let listen_timeout_ms = open_timeout(listen_timeout)?;
+    let listen_timeout_ms = open_timeout(listen_timeout, 0)?;
     let listen_exit_on_failure = open_flag(listen_exit, true)?;
-    let connect_timeout_ms = open_timeout(connect_timeout)?;
+    let connect_timeout_ms = open_timeout(
+        connect_timeout,
+        unstated_connect_timeout_ms(whatami, policy),
+    )?;
     let connect_exit_on_failure = open_flag(connect_exit, whatami == WhatAmI::Client)?;
     Ok(OpenPersistence {
         listen_timeout_ms,
@@ -2084,13 +2093,31 @@ fn open_persistence(cfg: &ConfigState, whatami: WhatAmI) -> Result<OpenPersisten
     })
 }
 
-/// A timeout of the open as pico reads it: none stated is `0`; one stated is a decimal 32-bit
-/// integer, a sign before it or none, as `_z_str_parse_i32` reads it
+/// The connect timeout of an open whose config states none. zenoh-pico's is `0`, each endpoint
+/// dialled once (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @
+/// `#define Z_CONFIG_CONNECT_TIMEOUT_DEFAULT "0"`). A peer under `listen-in-background` starts
+/// alone where nothing it does not require answers, as zenoh's peer does, so it dials as zenoh's
+/// peer dials too: `-1`, its endpoints dialled again behind the open until one answers
+/// (`commons/zenoh-config/src/defaults.rs` @ `peer: Some(-1),`,
+/// `zenoh/src/net/runtime/orchestrator.rs` @
+/// `if let Err(e) = self.spawn_peer_connector(endpoint.clone()).await {`); without it the peer
+/// would start alone and never dial again. A client's is `0` under both
+/// (`commons/zenoh-config/src/defaults.rs` @ `client: Some(0),`).
+fn unstated_connect_timeout_ms(whatami: WhatAmI, policy: &SessionPolicy) -> i32 {
+    if whatami != WhatAmI::Client && policy.listen_in_background() {
+        -1
+    } else {
+        0
+    }
+}
+
+/// A timeout of the open as pico reads it: none stated is `unstated`; one stated is a decimal
+/// 32-bit integer, a sign before it or none, as `_z_str_parse_i32` reads it
 /// (`vendor/zenoh-pico/src/utils/string.c` @ `bool _z_str_parse_i32(const char *s, int32_t *out) {`),
 /// and at least `-1` (`vendor/zenoh-pico/src/net/session.c` @
 /// `return (timeout_ms >= -1) ? _Z_RES_OK : _Z_ERR_CONFIG_INVALID_VALUE;`).
-fn open_timeout(stated: Option<&str>) -> Result<i32, ZResult> {
-    match stated.map_or(Some(0), |text| {
+fn open_timeout(stated: Option<&str>, unstated: i32) -> Result<i32, ZResult> {
+    match stated.map_or(Some(unstated), |text| {
         wz_session_core::integer_text::read_i32(text)
     }) {
         Some(ms) if ms >= -1 => Ok(ms),
@@ -2245,7 +2272,10 @@ fn endpoint_keys(cfg: &ConfigState) -> (crate::config::KeyValues<'_>, Option<&st
 
 #[cfg(test)]
 mod open_persistence_tests {
-    use super::{open_flag, open_persistence, open_timeout, ConfigState, OpenPersistence, WhatAmI};
+    use super::{
+        open_flag, open_persistence, open_timeout, opening_policy, ConfigState, OpenPersistence,
+        WhatAmI,
+    };
     use crate::result::Z_ERR_CONFIG_INVALID_VALUE;
     // The locators' tests read `tcp/` locators, which only a build with the link takes.
     #[cfg(feature = "link-tcp")]
@@ -2317,7 +2347,8 @@ mod open_persistence_tests {
         );
         assert!(!once.connect_required && !once.listen_required);
         assert_eq!(
-            open_persistence(&ConfigState::default(), WhatAmI::Peer).map(|read| read.engine()),
+            open_persistence(&ConfigState::default(), WhatAmI::Peer, &opening_policy())
+                .map(|read| read.engine()),
             Ok(wz_capi_coop::OpenPersistence::default()),
             "pico's defaults for a peer are the engine's"
         );
@@ -2344,16 +2375,18 @@ mod open_persistence_tests {
     }
 
     /// A timeout is a 32-bit integer, a sign before it or not, and at least `-1`; none stated is
-    /// `0`. Turned red by a reading that takes another form or a value below `-1`.
+    /// the default it is read with, which a stated one replaces. Turned red by a reading that takes
+    /// another form or a value below `-1`, or a default read past a stated value.
     #[test]
     fn a_timeout_is_read_as_pico_reads_it() {
-        assert_eq!(open_timeout(None), Ok(0));
+        assert_eq!(open_timeout(None, 0), Ok(0));
+        assert_eq!(open_timeout(None, -1), Ok(-1));
         for (text, ms) in [("-1", -1), ("0", 0), ("+5", 5), ("2147483647", i32::MAX)] {
-            assert_eq!(open_timeout(Some(text)), Ok(ms), "{text}");
+            assert_eq!(open_timeout(Some(text), -1), Ok(ms), "{text}");
         }
         for text in ["-2", "", "x", "1.5", " 5", "2147483648"] {
             assert_eq!(
-                open_timeout(Some(text)),
+                open_timeout(Some(text), 0),
                 Err(Z_ERR_CONFIG_INVALID_VALUE),
                 "{text}"
             );
@@ -2382,7 +2415,7 @@ mod open_persistence_tests {
     /// role's, or by a timeout other than `0`.
     #[test]
     fn nothing_stated_is_the_roles_defaults() {
-        let client = open_persistence(&ConfigState::default(), WhatAmI::Client);
+        let client = open_persistence(&ConfigState::default(), WhatAmI::Client, &opening_policy());
         assert_eq!(
             client,
             Ok(OpenPersistence {
@@ -2391,7 +2424,7 @@ mod open_persistence_tests {
                 ..PASSING
             })
         );
-        let peer = open_persistence(&ConfigState::default(), WhatAmI::Peer);
+        let peer = open_persistence(&ConfigState::default(), WhatAmI::Peer, &opening_policy());
         assert_eq!(
             peer,
             Ok(OpenPersistence {
@@ -2399,6 +2432,43 @@ mod open_persistence_tests {
                 ..PASSING
             })
         );
+    }
+
+    /// A peer under `listen-in-background` that states no connect timeout dials its endpoints
+    /// again without end, as zenoh's peer does, where under pico's policy it dials them once; a
+    /// client dials once under both, and a stated timeout is read as stated under both. Turned red
+    /// by the policy read past (`unstated_connect_timeout_ms`), by a client given the peer's
+    /// default, or by the default read over a stated `0`.
+    #[cfg(feature = "listen-in-background")]
+    #[test]
+    fn a_peer_starting_alone_dials_without_end_where_nothing_is_stated() {
+        use super::SessionPolicy;
+        use wz_session_core::policy::ListenInBackground;
+        let pico = opening_policy();
+        let mut alone = opening_policy();
+        alone
+            .select_listen_in_background(ListenInBackground::On)
+            .expect("a build with the policy holds on");
+        let connect = |cfg: &ConfigState, whatami, policy: &SessionPolicy| {
+            open_persistence(cfg, whatami, policy).map(|read| read.connect_timeout_ms)
+        };
+        let nothing = ConfigState::default();
+        assert_eq!(
+            connect(&nothing, WhatAmI::Peer, &pico),
+            Ok(0),
+            "CONTROL: pico's peer"
+        );
+        assert_eq!(connect(&nothing, WhatAmI::Peer, &alone), Ok(-1));
+        assert_eq!(
+            open_persistence(&nothing, WhatAmI::Peer, &alone).map(|read| read.engine().connect),
+            Ok(wz_capi_coop::OpenRetry::Endless)
+        );
+        assert_eq!(connect(&nothing, WhatAmI::Client, &alone), Ok(0));
+        #[cfg(feature = "unstable-api")]
+        {
+            let once = config(&[(crate::config::Z_CONFIG_CONNECT_TIMEOUT_KEY, "0")]);
+            assert_eq!(connect(&once, WhatAmI::Peer, &alone), Ok(0));
+        }
     }
 
     /// The four keys are read with the unstable API, and a value pico refuses is refused. Turned
@@ -2417,7 +2487,7 @@ mod open_persistence_tests {
             (Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY, "true"),
         ];
         assert_eq!(
-            open_persistence(&config(&stated), WhatAmI::Peer),
+            open_persistence(&config(&stated), WhatAmI::Peer, &opening_policy()),
             Ok(OpenPersistence {
                 listen_timeout_ms: 250,
                 listen_exit_on_failure: false,
@@ -2432,7 +2502,7 @@ mod open_persistence_tests {
             (Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY, "TRUE"),
         ] {
             assert_eq!(
-                open_persistence(&config(&[refused]), WhatAmI::Client),
+                open_persistence(&config(&[refused]), WhatAmI::Client, &opening_policy()),
                 Err(Z_ERR_CONFIG_INVALID_VALUE),
                 "{refused:?}"
             );
@@ -2446,8 +2516,8 @@ mod open_persistence_tests {
     fn the_stated_keys_are_not_read_without_the_unstable_api() {
         let stated = [(0x57, "-2"), (0x58, "no"), (0x59, "250"), (0x5A, "false")];
         assert_eq!(
-            open_persistence(&config(&stated), WhatAmI::Peer),
-            open_persistence(&ConfigState::default(), WhatAmI::Peer)
+            open_persistence(&config(&stated), WhatAmI::Peer, &opening_policy()),
+            open_persistence(&ConfigState::default(), WhatAmI::Peer, &opening_policy())
         );
     }
 
