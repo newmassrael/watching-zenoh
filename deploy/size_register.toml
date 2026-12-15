@@ -380,26 +380,50 @@ after = ["get-G3"]
 
 [[step]]
 id = "F5-2"
-title = "the issue of a get one call of L3 over columns, its Request sent once to every leg"
+title = "the legs of a get's issue owed and taken back as one column each"
 design = "docs/design/f5-get-one-row.md"
 section = "4"
 status = "not-started"
 families = ["query"]
 cases = ["pico-api-coop-nostd"]
 owner = "sz-get"
-estimate = [3300, 4400]
+estimate = [200, 400]
 after = ["F5-1"]
 
 [[step]]
-id = "F5-3"
-title = "a Request read and its queryables asked under one lookup"
+id = "F5-2t"
+title = "a get's Request written by the one face write a put takes, in the commit of that write"
 design = "docs/design/f5-get-one-row.md"
 section = "4"
 status = "not-started"
 families = ["query"]
 cases = ["pico-api-coop-nostd"]
 owner = "sz-get"
-estimate = [300, 800]
+estimate = [800, 1300]
+after = ["F5-2"]
+
+[[step]]
+id = "F5-2g"
+title = "a get's groups asked in the hold that counts their members, on one member table"
+design = "docs/design/f5-get-one-row.md"
+section = "4"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get"
+estimate = [800, 1500]
+after = ["F5-2"]
+
+[[step]]
+id = "F5-3"
+title = "a peer's query answered at the place its arrival read, with no second lookup"
+design = "docs/design/f5-get-one-row.md"
+section = "4"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get"
+estimate = [100, 250]
 after = ["F5-2"]
 
 [[step]]

@@ -253,7 +253,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             link_peer: from.link_peer,
             ..record
         };
-        if self.ask_queryable(call, &record, from.generation) {
+        if self.ask_queryable(call, &record, from.generation, Some(from.at)) {
             let turn = super::query::Release::Turn;
             self.answer(from.generation, query.rid(), turn, true);
         }
@@ -280,6 +280,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) {
         let from = QueryFrom {
             generation: records.generation(),
+            at: records.face().at(),
             #[cfg(feature = "link-peer")]
             link_peer: link_peer_of(&held.0.faces, records.face()),
         };

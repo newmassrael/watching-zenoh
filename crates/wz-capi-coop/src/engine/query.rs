@@ -545,9 +545,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         write(&mut replying)
     }
 
-    /// The record of the answer to `query`, which came in on the link of `generation`: what each
-    /// reply its callback makes is built from, found once for the call.
-    pub(super) fn answer_of(&self, query: &QueryRef<'_>, generation: u64) -> answering::Answer {
+    /// The record of the answer to `query`, which came in on the link of `generation` and whose row
+    /// lies at the place `at`: what each reply its callback makes is built from, found once for
+    /// the call. The place is the one the query's arrival read, so the answer looks no row up.
+    pub(super) fn answer_of(
+        &self,
+        query: &QueryRef<'_>,
+        generation: u64,
+        at: Option<usize>,
+    ) -> answering::Answer {
         answering::Answer {
             engine: core::ptr::from_ref(self) as usize,
             generation,
@@ -555,9 +561,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             accept: ReplyKeyExpr::from_parameter_bytes_in(self.reply_keys, query.parameters),
             qos: query.qos,
             facts: KeyFacts::of(query.keyexpr),
-            at: self
-                .plane
-                .with_holds(|holds| holds.place_of(generation, query.rid)),
+            at,
             raised: Cell::new(false),
         }
     }

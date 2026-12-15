@@ -18300,20 +18300,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         found
     }
 
-    /// Run the callback `call` was begun for on `query`, answered under `generation`, unless its
-    /// queryable was undeclared since: whether a reply it made raised the hold on its link's
-    /// replies, which the caller lets go of. The caller ends the call.
+    /// Run the callback `call` was begun for on `query`, answered under `generation` to the place
+    /// `at` its row came by (`None` for a query that holds no row), unless its queryable was
+    /// undeclared since: whether a reply it made raised the hold on its link's replies, which the
+    /// caller lets go of. The caller ends the call.
     #[cfg(feature = "queryable")]
     fn ask_queryable(
         &self,
         call: &QueryableCall<Abi>,
         query: &QueryRef<'_>,
         generation: u64,
+        at: Option<usize>,
     ) -> bool {
         // The record of the answer lies in this frame for the call, so every reply the callback
         // makes by its row is built from it and joins one turn.
         !call.retired() && {
-            let answer = self.answer_of(query, generation);
+            let answer = self.answer_of(query, generation, at);
             let row = wz_capi_port::QueryRow {
                 generation,
                 rid: answer.rid,
@@ -18340,7 +18342,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         any(feature = "local-queryable", feature = "router")
     ))]
     fn run_queryable(&self, call: &QueryableCall<Abi>, query: &QueryRef<'_>, generation: u64) {
-        let raised = self.ask_queryable(call, query, generation);
+        let at = self
+            .plane
+            .with_holds(|holds| holds.place_of(generation, query.rid));
+        let raised = self.ask_queryable(call, query, generation, at);
         self.answer(generation, query.rid, query::Release::Hold, raised);
     }
 

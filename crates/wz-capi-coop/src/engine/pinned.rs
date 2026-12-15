@@ -534,11 +534,13 @@ impl HistoryWalk {
 }
 
 /// What a query's walk reads of the face the query came over, read with the query: the
-/// generation it is answered under, and the node at the far end of that face's link.
+/// generation it is answered under, the face's place, where the query's row was made as it
+/// arrived and its replies go, and the node at the far end of that face's link.
 #[cfg(feature = "queryable")]
 #[derive(Clone, Copy)]
 pub(super) struct QueryFrom {
     pub(super) generation: u64,
+    pub(super) at: usize,
     #[cfg(feature = "link-peer")]
     pub(super) link_peer: Option<SessionZid>,
 }
