@@ -1369,17 +1369,19 @@ const TX_BASIS: &CStr = LINK_BASIS;
 #[cfg(not(feature = "listen"))]
 const TX_BASIS: &CStr = c"PICO_UNICAST_BATCH_BYTES";
 
-/// The buffers of the batch each link's transmit ring holds: one, as zenoh-pico keeps one write
-/// buffer for a transport (`vendor/zenoh-pico/src/transport/common/tx.c` @
+/// The buffers of the batch each link's transmit ring holds: the build's `LINK_TX_BATCHES`, one
+/// by default, as zenoh-pico keeps one write buffer for a transport
+/// (`vendor/zenoh-pico/src/transport/common/tx.c` @
 /// `static z_result_t _z_transport_tx_send_t_msg_inner(_z_transport_common_t *ztc, const _z_transport_message_t *t_msg,`).
 /// The frames a session holds lent at once share it, each written from where it was sealed in the
 /// order it was lent, and what a stream took in part stays where it lies until the stream takes
 /// the rest (`wz_session_core::tx_ring::TxRing`), so a link owes its peer nothing outside its
-/// ring and no frame is kept elsewhere.
-pub const LINK_TX_SLOTS: usize = 1;
+/// ring and no frame is kept elsewhere. Past one, the batches a window filled wait there to leave
+/// together in one write of the stream.
+pub const LINK_TX_SLOTS: usize = wz_session_core::caps::LINK_TX_BATCHES;
 
-// The arena lends each link one buffer of the batch (`TransportRows::links_from`).
-const _: () = assert!(LINK_TX_SLOTS == 1);
+// The arena lends each link at least one buffer of the batch (`TransportRows::links_from`).
+const _: () = assert!(LINK_TX_SLOTS >= 1);
 
 /// A limit an arena is sized by, as a refusal names it ([`ArenaRefused::Limit`]): a byte, so
 /// laying a plan out passes no text, and only what reports a refusal reads [`Self::name`].

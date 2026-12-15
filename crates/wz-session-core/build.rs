@@ -292,25 +292,42 @@ fn main() {
     // A link's ring holds one record: the build lends every frame, its arena gives each link one
     // batch, and one conduit writes at a time, so the batch the session writes is the one its link
     // writes out.
+    // A build that names more than one batch for a link's ring (`LINK_TX_BATCHES`) has a ring of
+    // as many, whose records the book of several keeps: read here as `caps` reads it.
     println!("cargo:rustc-check-cfg=cfg(wz_one_record)");
-    let one_record = lend_only
+    println!("cargo:rerun-if-env-changed=WZ_LIMIT_LINK_TX_BATCHES");
+    let link_batches = std::env::var("WZ_LIMIT_LINK_TX_BATCHES")
+        .ok()
+        .and_then(|batches| batches.trim().parse::<usize>().ok())
+        .unwrap_or(1);
+    let one_ring = lend_only
         && on("CARGO_FEATURE_ALLOC")
         && !on("CARGO_FEATURE_SESSION_SLOT")
         && !on("CARGO_FEATURE_TRANSPORT_QOS")
         && !on("CARGO_FEATURE_LINK_PIPELINE");
+    let one_record = one_ring && link_batches <= 1;
     if one_record {
         println!("cargo:rustc-cfg=wz_one_record");
     }
 
-    // Whether a link's send place writes its batch in its link's one ring record
-    // (`transport_tx::RingLend`): a build of one record whose conduits each route to the binding's
+    // Whether a link's send place writes its batch in a record of its link's ring
+    // (`transport_tx::RingLend`): a build of one ring whose conduits each route to the binding's
     // one link, so the record a batch is written in is always that link's.
     let one_link =
         lend_only && data_send && !(on("CARGO_FEATURE_TRANSPORT_MULTILINK") && session_unicast);
-    let ring_place = one_record && one_link;
+    let ring_place = one_ring && one_link;
     println!("cargo:rustc-check-cfg=cfg(wz_ring_place)");
     if ring_place {
         println!("cargo:rustc-cfg=wz_ring_place");
+    }
+
+    // Whether a batch a window filled is left in its link's ring for a later write
+    // (`BatchLend::offer_parked`): a ring place whose ring holds more than one batch, so the
+    // batches a window fills leave together, in one write of the stream, once the ring is full, the
+    // window ends, or a frame that may not wait is handed over behind them.
+    println!("cargo:rustc-check-cfg=cfg(wz_link_parks)");
+    if ring_place && link_batches > 1 {
+        println!("cargo:rustc-cfg=wz_link_parks");
     }
 
     // Whether a Put written from its publisher's head is sent in one step on a conduit at rest
@@ -318,6 +335,7 @@ fn main() {
     // lend their one ring record, which the step writes and hands over in one call.
     println!("cargo:rustc-check-cfg=cfg(wz_rest_puts)");
     if ring_place
+        && one_record
         && unicast_runtime_items
         && on("CARGO_FEATURE_CODEC_PUSH")
         && on("CARGO_FEATURE_REST_PUTS")

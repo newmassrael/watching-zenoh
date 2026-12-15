@@ -244,6 +244,7 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         256,
     ),
     ("MAX_QUERYABLES", "WZ_LIMIT_MAX_QUERYABLES", 100),
+    ("LINK_TX_BATCHES", "WZ_LIMIT_LINK_TX_BATCHES", 1),
     (
         "MAX_HISTORY_QUERYABLES",
         "WZ_LIMIT_MAX_HISTORY_QUERYABLES",

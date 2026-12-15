@@ -4779,6 +4779,41 @@ reason = "No key of upstream's configuration bounds it: a zenoh session holds it
 cite = ["`zenoh/src/api/session.rs` @ `pub(crate) queryables: HashMap<Id, Arc<QueryableState>>,`"]
 
 [[limit]]
+id = "LINK_TX_BATCHES"
+kconfig = "WZ_LIMIT_LINK_TX_BATCHES"
+kind = "parameter"
+range = [1, 64]
+default = 1
+storage = "capacity"
+scope = "link"
+binding_heap = "build"
+binding_fixed = "build"
+# The batches a window filled leave in one write of the stream instead of a write each: the same
+# bytes, in the same order, later by at most the window's end.
+wire = "timing"
+help = '''
+How many batches a stream link's transmit ring holds, in a build whose links
+each lend their session one ring. At 1 the ring is the batch the session
+writes, and a batch a window filled is written to the stream as it fills. Past
+1, a batch a window filled is left in the ring while the ring has room for
+another, and the batches left there are written together, in one write of the
+stream, once the ring is full, the window ends, or a frame that may not wait is
+sent behind them; a larger value writes more batches in one system call and
+costs a batch of RAM per link for each.
+'''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps one write buffer for a transport and writes each batch to its socket as the batch fills."
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration states it: upstream's transmit task writes each batch its queue hands it in a write of its own."
+
+[limit.layers_owed]
+reason = "A constant of the build: how many batches each stream link's ring holds is one number for every link of every session, as the ring is laid out with the link's memory, and a peer sees only when the batches a window filled reach it. The second layer owed is a value a session states at its open, at most the build's, at zenoh-pico's one write buffer where nothing states another; past the build's value it needs ring memory the build did not lay out."
+
+[[limit]]
 id = "MAX_HISTORY_QUERYABLES"
 kconfig = "WZ_LIMIT_MAX_HISTORY_QUERYABLES"
 kind = "bound"

@@ -32,6 +32,7 @@ use core::ptr::NonNull;
 use core::sync::atomic::Ordering;
 
 use crate::byte_cells::CellFlag;
+use crate::caps::LINK_TX_BATCHES;
 use crate::link::SESSION_TX_SLOTS;
 
 #[cfg(not(wz_one_record))]
@@ -47,9 +48,13 @@ use one::Book;
 /// The most records a ring holds at once: the reservations a session holds on its link at once
 /// ([`SESSION_TX_SLOTS`]), and the record a stream link owes the rest of. One where the link is
 /// lent one batch and the session sends on one conduit (`wz_one_record`): the batch the session
-/// writes is the one the link writes out, as zenoh-pico's transport keeps one write buffer.
+/// writes is the one the link writes out, as zenoh-pico's transport keeps one write buffer. Where a
+/// link's ring holds several of the session's batches ([`LINK_TX_BATCHES`]), the batches a window
+/// filled and left there besides.
 pub const RING_RECORDS: usize = if cfg!(wz_one_record) {
     1
+} else if LINK_TX_BATCHES > 1 {
+    SESSION_TX_SLOTS + LINK_TX_BATCHES
 } else {
     SESSION_TX_SLOTS + 1
 };
