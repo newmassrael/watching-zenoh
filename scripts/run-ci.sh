@@ -5681,6 +5681,10 @@ layer_c0_test_discipline() {
     # A library is the same bytes built in two directories (`--run`, two builds a case, run by
     # hand or on a schedule): here its reading of a tree's files, of readelf and of a difference.
     _runci_leg build_path_independence.selftest -- python3 scripts/lib/build_path_independence.py --selftest
+    # What a build reads, from its own records, and the digest a package is keyed by: its readers of
+    # dep-info and of build scripts' declarations, and a build laid out on disk whose digest a
+    # document leaves and every read file moves. Layer C1pd holds it to a real build.
+    _runci_leg build_inputs.selftest -- python3 scripts/lib/build_inputs.py --selftest
     # The key a kept build is filed under, of the tools that made it: the gate's target directories
     # and references are read again only by the tools they were made with.
     _runci_leg build_tools.selftest -- python3 scripts/lib/build_tools.py --selftest
@@ -11927,6 +11931,8 @@ layer_c1pw_pico_windows_release_check() {
 # the headers and out of the DLL is found in the build that has the switch off, which no release
 # profile is. Mbed TLS and its C side, which no C compiler of this host builds for Windows, are stood
 # in for, so what is read is the DLL less their objects; the Windows package job reads the whole.
+# Each link of a release profile also holds the package's input digest to what the link read: a file
+# its units' dep-info or its build scripts name that the digest leaves out fails it (build_inputs.py).
 layer_c1pd_pico_windows_release_dll() {
     bash scripts/provision-kconfiglib.sh || return 1
     python3 scripts/lib/pico_windows_package.py --dll-check-release || {
