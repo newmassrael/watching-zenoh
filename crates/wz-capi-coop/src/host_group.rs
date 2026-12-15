@@ -30,7 +30,7 @@ use wz_runtime_posix::group::MulticastSocket;
 #[cfg(feature = "multicast-locator-keys")]
 use wz_runtime_posix::multicast::mark_traffic_class;
 use wz_runtime_posix::multicast::{
-    bind_link, HostGroupTransport, Loopback, MulticastError, SocketConfig,
+    bind_link, HostGroupTransport, IfaceRule, Loopback, MulticastError, SocketConfig,
 };
 use wz_session_core::group_locator::{GroupLocator, UdpGroup};
 use wz_session_core::policy::{MulticastLoopback, SessionPolicy};
@@ -140,6 +140,8 @@ fn join<S: MulticastSocket + 'static, L: RxBytes>(
         bind: group.bind(),
         loopback,
         link_requires_iface: groups.link_requires_iface,
+        // No door hands a host group a rule yet, so every word of `#iface=` is a name.
+        iface_rule: IfaceRule::NONE,
     };
     let link =
         bind_link::<S>(group.group().ip(), port, &config).map_err(|e| refused::<S>(group, e))?;
