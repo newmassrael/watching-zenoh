@@ -45,6 +45,9 @@ use crate::parse_error::InboundParseError;
 use crate::session_init_params::{cookie_bytes, SessionInitParams};
 use crate::transport_profile::{ExtEntryOwned, ExtEntryOwnedVariant};
 
+// The frames below are laid out by upstream's codec rules with values this file
+// chooses: they are written here, not captured from an upstream peer.
+
 /// The InitAck of `wz-codecs`' `transport_messages` test: a router with zid
 /// `AA BB`, resolution byte `0x0A`, batch size 2048, cookie `01 02 03`, and the
 /// QoS unit and the patch level 1 in its chain.
@@ -55,7 +58,10 @@ const UPSTREAM_INIT_ACK: [u8; 15] = [
 /// The OpenSyn of the same test: lease 10 s, initial SN 0x1234, cookie `C0 FF EE`.
 const UPSTREAM_OPEN_SYN: [u8; 8] = [0x42, 0x0A, 0xB4, 0x24, 0x03, 0xC0, 0xFF, 0xEE];
 
-/// The OpenAck of the same test: lease 1500 ms, initial SN 0, the patch level 1.
+/// The OpenAck of the same test: lease 1500 ms, initial SN 0, and the remote bound
+/// south, the one entry of id 0x7 an Open declares
+/// (`commons/zenoh-protocol/src/transport/open.rs` @ `pub type RemoteBound = zextz64!(0x7, false);`;
+/// an Open carries no patch level).
 const UPSTREAM_OPEN_ACK: [u8; 6] = [0xA2, 0xDC, 0x0B, 0x00, 0x27, 0x01];
 
 /// A link-only Close with reason 0 and an entry of id 0x9 no Close declares.
@@ -455,7 +461,9 @@ fn the_opens_written_here_for_upstreams_values_are_upstreams_frames() {
         &ack_params,
         true,
         None,
-        &[crate::extpatch::encode_patch_ext_at(1)],
+        &[crate::extbound::encode_remote_bound_ext(
+            crate::extbound::Bound::South,
+        )],
     )
     .expect("encodes");
     assert_eq!(ack, UPSTREAM_OPEN_ACK);

@@ -386,6 +386,13 @@ fn encode_init_with_ext_chain_byte_equiv_to_pico() {
 fn encode_init_with_explicit_empty_chain_omits_z_flag_and_trailing_bytes() {
     // An InitSyn that offers no patch leaves the patch at zenoh-pico's `_Z_NO_PATCH`
     // (`if (iam._patch > tmsg._patch) iam._patch = tmsg._patch`), which no extension announces.
+    // The InitAck this session writes then clears Z, as zenoh's codec does
+    // (`commons/zenoh-codec/src/transport/init.rs` @ `if n_exts != 0 {`). zenoh-pico's own
+    // acceptor does not: it sets Z when it makes the InitAck
+    // (`vendor/zenoh-pico/src/protocol/definitions/transport.c` @ `_Z_SET_FLAG(msg._header, _Z_FLAG_T_Z);`)
+    // and lowers the patch after, so its header keeps Z with no extension behind it. What is
+    // compared here is the bytes zenoh-pico's ENCODER writes for this InitAck's own header and
+    // body, not the bytes its acceptor would have sent.
     let ack = init_ack_to(&pico_init_syn(&[]));
     let again = reencoded_by_pico(&ack);
     assert!(again.is_ack, "the answer is an InitAck");
@@ -397,7 +404,7 @@ fn encode_init_with_explicit_empty_chain_omits_z_flag_and_trailing_bytes() {
     assert_eq!(ack[0] & FLAG_T_Z, 0, "Z flag must be clear");
     assert_eq!(
         ack, again.pico,
-        "a chainless InitAck must omit Z and every trailing byte, as zenoh-pico's does"
+        "a chainless InitAck must omit Z and every trailing byte, as zenoh-pico's encoder does"
     );
 }
 
