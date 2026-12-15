@@ -756,7 +756,8 @@ impl Paced {
         if let Some(cell) = self.kept.get(self.first.get()) {
             cell.set(None);
         }
-        self.first.set((self.first.get() + 1) % PACED_FRAMES);
+        self.first
+            .set(self.first.get().wrapping_add(1) % PACED_FRAMES);
         self.count.set(self.count.get().saturating_sub(1));
     }
 
@@ -766,10 +767,13 @@ impl Paced {
         if count >= PACED_FRAMES {
             return false;
         }
-        if let Some(cell) = self.kept.get((self.first.get() + count) % PACED_FRAMES) {
+        if let Some(cell) = self
+            .kept
+            .get(self.first.get().wrapping_add(count) % PACED_FRAMES)
+        {
             cell.set(Some(frame));
         }
-        self.count.set(count + 1);
+        self.count.set(count.saturating_add(1));
         true
     }
 }
