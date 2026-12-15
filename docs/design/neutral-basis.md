@@ -70,9 +70,11 @@ The owed table (below) names the items that have no basis; it never states one.
 A basis is a string that starts with its class:
 
 - `upstream: <text>`, where the text holds at least one anchored citation: a pinned zenoh path
-  and a needle (`` `zenoh/src/api/session.rs` @ `pub(crate) queryables` ``), or a zenoh-pico one
-  (`` `vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_tx_mutex_lock` ``). These are the forms of
-  `scripts/lib/upstream_citation_anchor_gate.py` (`ANCHOR_CITE`, `PICO_ANCHOR_CITE`), and the
+  and a needle (`` `zenoh/src/api/session.rs` @ `pub(crate) queryables` ``), a zenoh-pico one
+  (`` `vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_tx_mutex_lock` ``), or a
+  zenoh-c one (`` `zenoh-c/src/get.rs` @ `pub unsafe extern "C" fn z_get(` ``). These are the forms of
+  `scripts/lib/upstream_citation_anchor_gate.py` (`ANCHOR_CITE`, `PICO_ANCHOR_CITE`,
+  `ZENOH_C_ANCHOR_CITE`), and the
   citation gate (`bash scripts/wz-verify.sh upstream_citation_anchor_gate`) resolves every one at
   the pin: it reads every tracked file, TOML unescaped, so a basis in `deploy/wz-config.toml` or a
   manifest is resolved with no reader of its own. A line form (`<path>:<line>`) is refused here:
@@ -81,9 +83,11 @@ A basis is a string that starts with its class:
 - `use: <sentence>`: one sentence, ending in a full stop, saying what general use the protocol
   permits the value serves.
 
-zenoh-c has no citation form of its own in the citation gate. Its behaviour is zenoh's, which it
-runs, and is cited at zenoh's source; its own switches are `[[upstream_switch]]` rows. A form for
-zenoh-c's own sources is a change of the citation gate.
+A zenoh-c anchor claims the file of that path in zenoh-c's checkout at the version
+`scripts/zenoh-c-oracle.pin` states (the `zenoh-c` test fixture, `scripts/install-zenoh-c.sh`).
+The citation gate counts them on every run and resolves them with `--resolve`, in the oracle lane
+(Layer Z), whose job provisions the checkout; `--resolve` with an anchor and no checkout is a
+refusal, not a skip.
 
 ## The owed table
 
@@ -93,12 +97,33 @@ with no basis, `"<item key>" = "<class>"`. The class is the package's classifica
 - `unclassified`: not classified yet;
 - `upstream`: an upstream basis exists and is owed here;
 - `use`: a general use exists and is owed here;
-- `target`: the item serves one comparison target only and is owed a move to a package.
+- `target`: the item serves one comparison target only and is owed a move to a package;
+- `target-candidate`: the package reads a general use in it and holds it while that is decided
+  (below).
+
+A policy's default is zenoh-pico's own value (`wz_config.py --check` holds it beside
+`[policy.original_default]`), so the default value of a policy is always derived, and the rows
+of a policy are its other values.
 
 The table only shrinks. A row goes when its item gets a basis or leaves wz, in the commit that
 does it; no row is added, so a new item without a basis is refused where it is made. The first
-fill writes every item that has none as `unclassified`; the classification the package sends
-sets the classes, and the `target` rows are the list of what leaves wz.
+fill wrote every item that has none as `unclassified`, and the package's classification set the
+classes: its `B` items are `target`, the list of what leaves wz, and the items it reads as a use
+but holds are `target-candidate`. A row may carry notes above it (what is owed, an anchor that
+already holds part of it), which a merge and `--fill` keep.
+
+### A candidate
+
+A `target-candidate` row is held to two things while it is decided, by the gate on every run:
+
+- it is not on by default where zenoh-pico does not run it: a capability with no `default = "off"`
+  names zenoh-pico in `upstream_on`, an axis option that is its axis's default names zenoh-pico,
+  and a policy value that is the default is zenoh-pico's;
+- its name and words describe a use, not one deployment, by a public rule
+  (`DEPLOYMENT_SHAPES`): no word that names a deployment or its owner (a vehicle, a customer, a
+  plant, `we`, `the deployment`), no ticket's id, no address, no endpoint, no node's id. The
+  protected vocabulary of a package is no part of the rule; it stays out of the repository, and
+  the push hook's gate 0 holds every added line to it.
 
 ## Tables in code
 
@@ -116,6 +141,10 @@ which constants are tables of chosen values, and the code marks none: of the 1,1
 tables in `wz-capture`. A table of chosen values is moved into `deploy/wz-config.toml` as rows,
 generated into the code as the limits are, before it carries a basis per entry.
 
+A constant of a C ABI is reached the same way: `ZEXT_SESSION_REGION_HEAD_BYTES` is a value of
+the door the `object-pool-region` capability builds and no item of its own. Its basis is a size derived from what the head
+holds, written as the build's own expression, or its door moves to a package.
+
 ## The gate
 
 `scripts/lib/neutral_basis_gate.py`:
@@ -126,11 +155,13 @@ generated into the code as the limits are, before it carries a basis per entry.
 - `--range BASE..TIP`: the same on the commit TIP, read from git and not the checkout, and the
   owed table of TIP holds no row the table of BASE lacks. Pre-push gate 1k runs it on what a push
   moves main by, and the landing preflight runs it on an item.
-- `--fill`: writes the owed table from the checkout's items, keeping each row's class; a table
-  that exists keeps only the rows still owed and gains none.
+- `--fill`: prints the owed table the checkout's items make, each row's class and notes kept; an
+  item with no row gets one as `unclassified`, which `--range` refuses as an added row.
 - `--list`: every item, a tab, and where its basis is (`basis`, the key it is derived from, or
   `owed <class>`): the input of the package's classification.
 - `--selftest`: the cases, red first: a row added without a basis is refused, and so is a row
-  added to the owed table.
+  added to the owed table, a copy of a derived basis, and a candidate on by default or describing
+  a deployment.
 
-Hosted CI runs `--selftest` and `--check` as legs of Layer C0 (`scripts/run-ci.sh`).
+Hosted CI runs `--selftest` and `--check` as legs of Layer C0 (`scripts/run-ci.sh`); the
+check reads `deploy/wz-config.toml`, the owed table and the manifests (`ARM_READS`).
