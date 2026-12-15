@@ -1717,7 +1717,7 @@ impl QosLevels {
         destination: Locality,
     ) -> Self {
         Self {
-            congestion_control: push_congestion_from_pico(congestion_control),
+            congestion_control: crate::qos::congestion_from_pico(congestion_control),
             priority: crate::qos::priority_from_pico(priority),
             is_express,
             reliability: reliability_from_pico(reliability),
@@ -4000,9 +4000,8 @@ mod put_options_tests {
     /// states another value.
     #[test]
     fn a_publisher_with_no_options_takes_the_c_defaults() {
-        use super::{
-            push_congestion_from_pico, reliability_from_pico, PublisherQos, Z_RELIABILITY_RELIABLE,
-        };
+        use super::{reliability_from_pico, PublisherQos, Z_RELIABILITY_RELIABLE};
+        use crate::qos::congestion_from_pico;
         // SAFETY: a null options pointer is the default.
         for declared in [PublisherQos::pico_default(), unsafe {
             PublisherQos::declared_by(core::ptr::null())
@@ -4011,7 +4010,7 @@ mod put_options_tests {
             let levels = declared.levels;
             assert_eq!(
                 levels.congestion_control,
-                push_congestion_from_pico(crate::qos::Z_CONGESTION_CONTROL_DROP)
+                congestion_from_pico(crate::qos::Z_CONGESTION_CONTROL_DROP)
             );
             assert_eq!(
                 levels.priority,
@@ -4749,25 +4748,6 @@ pub type z_reliability_t = crate::c_enum::PicoEnum;
 pub const Z_RELIABILITY_RELIABLE: z_reliability_t = 0;
 /// pico `Z_RELIABILITY_BEST_EFFORT`.
 pub const Z_RELIABILITY_BEST_EFFORT: z_reliability_t = 1;
-
-/// A caller's PUSH-side `z_congestion_control_t` as wz's.
-///
-/// Distinct from [`crate::qos::congestion_from_pico`] in ONE way, and it is
-/// the reason this is not a call to that function: the two differ in what an
-/// UNRECOGNISED value degrades to. pico's request-side default is BLOCK
-/// (`z_get_options_default`) and its push-side default is DROP
-/// (`z_put_options_default`), so each fallback has to be the default of the
-/// plane it serves. The two recognised values agree, and the mapping is written
-/// out rather than cast because the SIBLING zenoh-c ABI inverts them —
-/// R311y545 paid for exactly that.
-fn push_congestion_from_pico(
-    c: crate::qos::z_congestion_control_t,
-) -> wz_session_core::qos::CongestionControl {
-    match c {
-        crate::qos::Z_CONGESTION_CONTROL_BLOCK => wz_session_core::qos::CongestionControl::Block,
-        _ => wz_session_core::qos::CongestionControl::Drop,
-    }
-}
 
 /// A caller's `z_reliability_t` as wz's.
 ///
