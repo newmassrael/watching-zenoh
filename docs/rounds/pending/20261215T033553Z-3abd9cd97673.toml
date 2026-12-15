@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The catalog header's sentence that names the schema's place in a package says it is so only for a build with the message-catalog capability, as the packager now ships it.
+'''
+changes = '''
+crates/wz-capi-core/include/zext/catalog.h one comment sentence.
+'''
+verification = '''
+capi_manual --check holds (21 headers). Comment only, no image change.
+'''
+carry = '''
+None.
+'''
