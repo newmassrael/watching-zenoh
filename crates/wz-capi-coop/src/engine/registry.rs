@@ -3224,7 +3224,10 @@ pub(super) mod test_faces {
             let mut place = alloc::boxed::Box::<super::super::FacePlane>::new_uninit();
             // SAFETY: the box's place is valid for writes of a plane, which stays there.
             unsafe {
-                super::super::FacePlane::init_at(core::ptr::NonNull::from(&mut *place).cast())
+                super::super::FacePlane::init_at(
+                    core::ptr::NonNull::from(&mut *place).cast(),
+                    wz_session_core::face_plane::WatchQuotas::UNBOUNDED,
+                )
             };
             let at = core::ptr::NonNull::from(alloc::boxed::Box::leak(place))
                 .cast::<super::super::FacePlane>();

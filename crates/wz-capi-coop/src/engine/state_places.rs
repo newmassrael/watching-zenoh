@@ -57,6 +57,8 @@ use super::{RoomPlace, RoomPlaces};
 use crate::arena::SessionRows;
 #[cfg(feature = "queryable")]
 use crate::StatePolicy;
+#[cfg(feature = "connectivity")]
+use wz_session_core::face_plane::WatchQuotas;
 #[cfg(any(
     feature = "remote-declaration-watch",
     feature = "declarations-synced-event"
@@ -214,19 +216,19 @@ impl<Rec: 'static, Abi: EngineCallbacks> StatePlaces<Rec, Abi> {
     }
 
     /// The plane of the watchers of the faces, made in its field of the places at `at` with its
-    /// locks.
+    /// locks, holding of each rank as many watchers as `quotas` admits.
     ///
     /// # Safety
     /// `at` points at the places of a region that nothing else reaches the faces' field of,
     /// called once for it; the region neither moves nor is given back while the plane placed there
     /// lives.
     #[cfg(feature = "connectivity")]
-    pub(super) unsafe fn faces(at: NonNull<Self>) -> Placed<FacePlane> {
+    pub(super) unsafe fn faces(at: NonNull<Self>, quotas: WatchQuotas) -> Placed<FacePlane> {
         // SAFETY: the caller's contract; the field is aligned for the plane, the owner's alone,
         // and stays where it is.
         unsafe {
             Placed::written_at(value_at(addr_of_mut!((*at.as_ptr()).faces)), |place| {
-                FacePlane::init_at(NonNull::new_unchecked(place))
+                FacePlane::init_at(NonNull::new_unchecked(place), quotas)
             })
         }
     }

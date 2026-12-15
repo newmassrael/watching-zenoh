@@ -15201,7 +15201,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // reached by this write alone; the block is held by the state's held parts after its other parts,
         // which holds the plane's owner, and neither moves nor goes back before it.
         #[cfg(feature = "connectivity")]
-        let watchers = unsafe { StatePlaces::faces(StateLayout::places_at(held.state().as_ptr())) };
+        let watchers = unsafe {
+            StatePlaces::faces(
+                StateLayout::places_at(held.state().as_ptr()),
+                wz_session_core::face_plane::WatchQuotas::of_limits(&config.limits),
+            )
+        };
         // A row for each link the plan holds buffers for, reserved here: a link the session takes
         // after its open is admitted in place. The admission lies in the row the plan laid out for
         // it (`ArenaPlan::lay_admission`); its rows are the heap's, and a heap that refuses them
