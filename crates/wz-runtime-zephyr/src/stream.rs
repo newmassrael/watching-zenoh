@@ -264,7 +264,17 @@ fn set_nonblocking(fd: c_int, on: bool) -> Result<(), ZephyrNetError> {
 /// from several places holds the wait once.
 #[inline(never)]
 fn connect_ended(fd: c_int, wait_ms: u64) -> Result<(), ZephyrNetError> {
-    if !poll_out(fd, c_int::try_from(wait_ms).unwrap_or(c_int::MAX))? {
+    connect_ended_by(fd, wait_ms, poll_out)
+}
+
+/// [`connect_ended`], the wait for room asked of `room` (`fd`, then the wait in milliseconds):
+/// the seam a test reads the wait at, with no clock of the host's.
+fn connect_ended_by(
+    fd: c_int,
+    wait_ms: u64,
+    room: impl FnOnce(c_int, c_int) -> Result<bool, ZephyrNetError>,
+) -> Result<(), ZephyrNetError> {
+    if !room(fd, c_int::try_from(wait_ms).unwrap_or(c_int::MAX))? {
         return Err(ZephyrNetError::ConnectTimedOut);
     }
     let mut error: c_int = 0;
@@ -749,48 +759,41 @@ mod tests {
         );
     }
 
-    /// The wait of a connect begun without waiting is held to the time the dial was given, as the
-    /// stack reports its end: by room to write. A socket with no room within that time (here one
-    /// end of a local stream pair whose queue is full, as a connect not made yet has none) is given
-    /// up after it, no sooner and no later, and one with room ends the wait at once, its
-    /// `SO_ERROR` clear. A local pair, not a TCP connection: its room comes back only when its peer
-    /// reads, so the wait has nothing to end it but its time. Turned red by a `connect_ended` that
-    /// waits other than its `wait_ms` (not at all, or without bound), or that takes no room for a
-    /// connection made.
+    /// The wait of a connect begun without waiting is one poll for room, asked for the time the
+    /// dial was given (`c_int::MAX` ms at most): a poll that finds no room in it gives the connect
+    /// up, a failed poll is the failure, and one that finds room ends it, `SO_ERROR` read clear on
+    /// a connection made. The CONTROL is the host's own poll on a connected socket, which finds
+    /// room. Turned red by a `connect_ended_by` that asks the poll another wait than `wait_ms` (none,
+    /// or no bound), or that takes a poll with no room for a connection made.
     #[test]
-    fn a_connect_begun_without_waiting_is_given_up_once_its_time_is_spent() {
-        use std::io::Write;
-        use std::os::fd::AsRawFd;
-
-        let (mut end, _peer) = std::os::unix::net::UnixStream::pair().expect("a local pair");
-        let fd = end.as_raw_fd();
-        let (done, ended) = mpsc::channel();
-        std::thread::spawn(move || {
-            let started = std::time::Instant::now();
-            let made = connect_ended(fd, 5_000);
-            let at_once = started.elapsed();
-            end.set_nonblocking(true)
-                .expect("a pair that waits in no call");
-            let chunk = [0x5a_u8; 4 * 1024];
-            while end.write(&chunk).is_ok() {}
-            let started = std::time::Instant::now();
-            let given_up = connect_ended(fd, 300);
-            done.send((made, at_once, given_up, started.elapsed(), end))
-                .expect("the test waits");
-        });
-        let (made, at_once, given_up, waited, _end) = ended
-            .recv_timeout(Duration::from_secs(10))
-            .expect("each wait ended within its time");
-        assert_eq!(made, Ok(()), "a connection made");
-        assert!(
-            at_once < Duration::from_secs(1),
-            "ended at once: {at_once:?}"
+    fn a_connect_begun_without_waiting_waits_the_time_its_dial_was_given() {
+        let (socket, _peer) = pair();
+        let asked = Cell::new(None);
+        let none = |fd: c_int, ms: c_int| {
+            asked.set(Some((fd, ms)));
+            Ok(false)
+        };
+        assert_eq!(
+            connect_ended_by(socket.fd, 300, none),
+            Err(ZephyrNetError::ConnectTimedOut)
         );
-        assert_eq!(given_up, Err(ZephyrNetError::ConnectTimedOut));
-        assert!(
-            waited >= Duration::from_millis(250) && waited < Duration::from_secs(5),
-            "waited its 300 ms: {waited:?}"
+        assert_eq!(asked.get(), Some((socket.fd, 300)), "the wait it was given");
+        let room = |fd: c_int, ms: c_int| {
+            asked.set(Some((fd, ms)));
+            Ok(true)
+        };
+        assert_eq!(connect_ended_by(socket.fd, u64::MAX, room), Ok(()));
+        assert_eq!(
+            asked.get(),
+            Some((socket.fd, c_int::MAX)),
+            "a wait past the poll's is held to the longest it takes"
         );
+        let failed = |_: c_int, _: c_int| Err(ZephyrNetError::Poll(-1));
+        assert_eq!(
+            connect_ended_by(socket.fd, 300, failed),
+            Err(ZephyrNetError::Poll(-1))
+        );
+        assert_eq!(connect_ended(socket.fd, 5_000), Ok(()), "CONTROL");
     }
 
     /// A connect not made in its time is refused as one the other end did not take, worth a later
