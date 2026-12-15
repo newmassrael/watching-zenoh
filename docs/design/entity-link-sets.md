@@ -78,7 +78,7 @@ The links one port accepts share the port's slot, so a set can name "every peer 
 cannot name one of them. A deployment that knows its peers by zid names each in a table of the
 config, a row a zid and the slot the program gives it: `zext_config_set_peer_slots(config, rows,
 count)`, rows of `zext_peer_slot_row_t { zid, zid_len, slot }`, lent as
-`zext_config_set_entity_links` lends its rows (kept by pointer and count, readable and unchanged
+`zext_config_set_link_sets` lends its sets (kept by pointer and count, readable and unchanged
 while the config or a session opened from it stands). The table has no document form: a zid is
 known to the program that holds the rows, and a lent table costs no copy, no heap and no limit,
 as the closed key set the program lends does. Several zids may share a slot: the slot is then
@@ -166,11 +166,14 @@ the tokio engine does. A matching listener keeps counting every face, as the tok
   `SessionEngine::limit_write_filter_links`), and every put and delete of it that states no set
   of its own goes by that set into its `Reach`. Such a publisher is not planned: a plan sends to
   every face.
-- **Configuration document.** A deployment that fixes its sets at design time states them by key
-  expression: rows of `{ key, links }` under `zext/entity-links`, beside `zext/key-ids`, read when an entity is declared without a set. The
-  first row whose key expression includes the entity's key gives its set; an entity no row names
-  keeps `Any`. This is how a program written against the upstream API gets the split without a
-  code change.
+- **Configuration document.** A deployment that fixes its sets at design time numbers them
+  (`zext_config_set_link_sets`, or `{ links }` under `zext/link-sets`, beside `zext/key-ids`)
+  and names each entity's set by number in the entity's own row of the closed key set
+  (`zext_key_set_entity_t::link_set`). The set is the entity's, not its key's: an entity declared
+  without a set takes the one its row names, the row of its kind on exactly its key, with no
+  search by key expression, so two entities whose keys overlap keep sets of their own; a row
+  that names none, and an entity the key set does not declare, keep `Any`. This is how a program
+  written against the upstream API gets the split without a code change.
 - The policy's help text loses "Only the tokio engine reads this policy".
 
 ### 4.5 How a set is read

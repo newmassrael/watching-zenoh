@@ -262,46 +262,47 @@ zext_keyexpr_get_link_set(const z_loaned_keyexpr_t *keyexpr,
 
 /* ================================================ a config's table of sets
  *
- * A table of a config that gives an entity its set when the call that
- * declares it states none (its upstream call, or a function whose options
- * state no set): the set of the FIRST row whose key expression includes the
- * entity's key; no such row leaves it with none. A publisher, a subscriber, a
- * queryable, a querier, a liveliness token and a liveliness subscriber; a put,
- * a get and a key expression declaration state their own sets.
+ * A table of a config that numbers sets of links, which the entities of its
+ * closed key set (zext_config_set_key_set) name: set n, from 1, is sets[n - 1],
+ * and an entity's row names its set by that number in
+ * zext_key_set_entity_t::link_set, 0 naming none. The set is a property of the
+ * entity, not of its key: a publisher on a pattern and a publisher on a key the
+ * pattern includes are two rows of the key set and keep sets of their own. An
+ * entity declared by a call that states no set (its upstream call, or a
+ * function whose options state no set) takes the set its own row names, the
+ * row of its kind on exactly its key; an entity whose row names none, and one
+ * the key set does not declare, is declared on every link, as zenoh-pico
+ * declares it. A publisher, a subscriber, a queryable, a querier and a
+ * liveliness token; a liveliness subscriber, which no row of a key set
+ * declares, a put, a get and a key expression declaration state their own
+ * sets. An advanced publisher and an advanced subscriber take their own row's
+ * set, and each part of them takes it too.
  *
- * The rows are borrowed, not copied: they stay readable and unchanged in the
+ * The sets are borrowed, not copied: they stay readable and unchanged in the
  * program's memory while the config or a session opened from it stands (a
  * static const array). A count of 0 takes the table back; a second call
- * replaces the first. Z_OK; ZEXT_ERR_NULL for a NULL config, a NULL rows with a
- * count, or a NULL key; Z_EINVAL for a key that is not a canonical key
- * expression, a set that names no slot and a reserved member set. A refused
- * call leaves the config as it was. z_open refuses with
- * ZEXT_ERR_CONFIG_INVALID_VALUE a config with rows whose session resolves
- * entity-link-restriction off.
+ * replaces the first. Z_OK; ZEXT_ERR_NULL for a NULL config or a NULL sets
+ * with a count; Z_EINVAL for a set that names no slot and for more than 255
+ * sets. A refused call leaves the config as it was. z_open refuses with
+ * ZEXT_ERR_CONFIG_INVALID_VALUE a config whose session resolves
+ * entity-link-restriction off and that states sets or an entity naming one, a
+ * config with an entity naming a set past its table, and a config with sets
+ * and no closed key set.
  *
- * The config's document may state the same rows (zext_config_apply_document, in a
- * build with the config-document capability) as zext/entity-links, a list of
- * { key, links } whose links are the slots of the set as whole numbers:
- * { key: "lab/rig", links: [0, 2] }. A row this call would refuse, a slot past
- * 63 or named twice refuse the document. The config owns the rows it reads;
- * rows this call lends replace them, as a function's statement replaces the
- * document's, and z_open refuses the document's rows under the policy off as
- * it refuses lent ones.
+ * The config's document may state the same sets (zext_config_apply_document,
+ * in a build with the config-document capability) as zext/link-sets, a list of
+ * { links } whose links are the slots of the set as whole numbers, numbered in
+ * the list's order: [ { links: [0, 2] }, { links: [1] } ]. A set this call
+ * would refuse, a slot past 63 or named twice refuse the document. The config
+ * owns the sets it reads; sets this call lends replace them, as a function's
+ * statement replaces the document's, and z_open judges the document's sets as
+ * it judges lent ones.
+ * Since revision @abi-revision(entity-link-sets).
  * Requires: entity-link-table. Stable. */
-typedef struct zext_entity_links_row_t {
-  const char *keyexpr;
-#if UINTPTR_MAX == 0xFFFFFFFFu
-  uint32_t reserved_keyexpr; /* zero; keyexpr takes 8 bytes on every target */
-#endif
-  zext_link_set_t links;
-} zext_entity_links_row_t;
-
-/* Lend config the table of count rows at rows, as stated above: a count of 0
- * takes the table back, a second call replaces the first. */
 #if defined(ZEXT_FEATURE_ENTITY_LINK_TABLE) && ZEXT_FEATURE_ENTITY_LINK_TABLE == 1
 ZEXT_API z_result_t ZEXT_CALL
-zext_config_set_entity_links(z_loaned_config_t *config,
-                             const zext_entity_links_row_t *rows, size_t count);
+zext_config_set_link_sets(z_loaned_config_t *config,
+                          const zext_link_set_t *sets, size_t count);
 #endif
 
 /* ================================================ a config's table of peers
@@ -319,7 +320,7 @@ zext_config_set_entity_links(z_loaned_config_t *config,
  * A row: zid holds the node's zid in its first zid_len bytes (1 to 16, not all
  * zero), compared as the handshake reads it with the rest zero; slot is below
  * 64; reserved is zero. The rows are borrowed, not copied, as
- * zext_config_set_entity_links borrows its rows. A count of 0 takes the table
+ * zext_config_set_link_sets borrows its sets. A count of 0 takes the table
  * back; a second call replaces the first. Z_OK; ZEXT_ERR_NULL for a NULL config
  * or a NULL rows with a count; Z_EINVAL for a row as above that is not one, and
  * for two rows naming one node. A refused call leaves the config as it was.
@@ -1001,9 +1002,8 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_liveliness_token_get_link_set_t)(
     const z_loaned_liveliness_token_t *token, zext_entity_links_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_keyexpr_get_link_set_t)(
     const z_loaned_keyexpr_t *keyexpr, zext_entity_links_t *out);
-typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_entity_links_t)(
-    z_loaned_config_t *config, const zext_entity_links_row_t *rows,
-    size_t count);
+typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_link_sets_t)(
+    z_loaned_config_t *config, const zext_link_set_t *sets, size_t count);
 typedef void (ZEXT_CALL *zext_pfn_link_settings_default_t)(
     zext_link_settings_t *settings);
 typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_link_settings_t)(

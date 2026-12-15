@@ -137,9 +137,10 @@ fn refused(why: OpenRefused) -> Refused {
              entity-link-restriction is off"
         }
         #[cfg(feature = "entity-link-table")]
-        OpenRefused::EntityLinks => {
-            "it gives entities sets of links and its session's \
-             entity-link-restriction is off"
+        OpenRefused::LinkSets => {
+            "its entities name sets of links it cannot give: under \
+             entity-link-restriction off, past its table, or with no \
+             closed key set"
         }
         OpenRefused::UnpinnedGroup => "a group to listen on names no interface (#iface=)",
         #[cfg(feature = "gossip")]

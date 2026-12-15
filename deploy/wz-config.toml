@@ -2993,17 +2993,18 @@ help = "The set of links a publisher, a subscriber, a queryable, a querier or a 
 [[capability]]
 id = "entity-link-table"
 kconfig = "WZ_CAP_ENTITY_LINK_TABLE"
-# Off by default: zenoh-pico's config gives no entity a set of links. The pico ABI's table of a
-# config, lent by the program (zext_config_set_entity_links) or stated by its document
-# (zext/entity-links), that gives an entity declared with no set the set of the first row whose
-# key includes its key; a door over the sets switch-doors states, which it implies. Without it a
-# document that states zext/entity-links is refused by name.
+# Off by default: zenoh-pico's config gives no entity a set of links. The pico ABI's numbered
+# sets of a config, lent by the program (zext_config_set_link_sets) or stated by its document
+# (zext/link-sets), which an entity of the closed key set names in its own row, so an entity
+# declared with no set takes the set its row names; a door over the sets switch-doors states,
+# which it implies. Without it a document that states zext/link-sets, and a key set row that
+# names a set, are refused.
 default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["switch-doors"]
-help = "A config's table of rows that gives an entity declared with no set of links the set of the first row whose key includes its key, lent by the program or stated by the config's document as zext/entity-links (zext_config_set_entity_links, wz-own door)."
+help = "A config's numbered sets of links, which an entity of its closed key set names in its own row, so an entity declared with no set takes the set its row names, lent by the program or stated by the config's document as zext/link-sets (zext_config_set_link_sets, wz-own door)."
 
 [[capability]]
 id = "entity-link-rules"

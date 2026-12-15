@@ -124,22 +124,35 @@ impl EntityId {
     }
 }
 
-/// One row of the entity table: what an entity is and the key it is declared on. Laid out as C
-/// lays out a struct of a `uint8_t` and a `uint16_t`, so a table a program lays out in C is read in
-/// place once its kinds are judged.
+/// One row of the entity table: what an entity is, the set of links it is declared on and the key
+/// it is declared on. Laid out as C lays out a struct of two `uint8_t` and a `uint16_t`, so a table
+/// a program lays out in C is read in place once its kinds are judged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub struct EntityRow {
     /// What the entity is.
     pub kind: EntityKind,
+    /// The number of the set of links the entity is declared on, in the table of sets its session
+    /// holds, from 1; 0 for none, which leaves the entity every link. The set is the entity's own,
+    /// so two entities whose keys overlap keep sets of their own.
+    pub link_set: u8,
     /// The key its pattern is: the entity's pattern is that key's text.
     pub key: KeyId,
 }
 
 impl EntityRow {
-    /// A row for an entity of `kind` declared on `key`.
+    /// A row for an entity of `kind` declared on `key`, on no set of links.
     pub const fn new(kind: EntityKind, key: KeyId) -> Self {
-        Self { kind, key }
+        Self {
+            kind,
+            link_set: 0,
+            key,
+        }
+    }
+
+    /// The row declared on the set numbered `link_set` (0 for none).
+    pub const fn on_link_set(self, link_set: u8) -> Self {
+        Self { link_set, ..self }
     }
 }
 
@@ -544,7 +557,7 @@ pub(crate) mod tests {
     }
 
     /// Each kind is read back from its index and nothing past the last is a kind, and a row is
-    /// laid out as C lays out a `uint8_t` then a `uint16_t`. Turned red by an index that names
+    /// laid out as C lays out two `uint8_t` then a `uint16_t`. Turned red by an index that names
     /// another kind, a byte past 4 read as one, or a row laid out by Rust's own rule.
     #[test]
     fn a_kind_is_read_off_its_index_and_a_row_is_laid_out_as_c_lays_it() {
@@ -558,9 +571,25 @@ pub(crate) mod tests {
         assert_eq!(core::mem::size_of::<EntityRow>(), 4);
         assert_eq!(core::mem::align_of::<EntityRow>(), 2);
         assert_eq!(core::mem::offset_of!(EntityRow, kind), 0);
+        assert_eq!(core::mem::offset_of!(EntityRow, link_set), 1);
         assert_eq!(core::mem::offset_of!(EntityRow, key), 2);
         assert_eq!(core::mem::size_of::<EntityId>(), 2);
         assert_eq!(core::mem::size_of::<KeyId>(), 2);
+    }
+
+    /// A row is made on no set of links and keeps the number it is put on, its kind and key
+    /// unchanged. Turned red by a `new` that names a set, or an `on_link_set` that drops the
+    /// number or moves another field.
+    #[test]
+    fn a_row_names_no_set_until_it_is_put_on_one() {
+        let row = EntityRow::new(EntityKind::Querier, KeyId::new(7));
+        assert_eq!(row.link_set, 0);
+        let on = row.on_link_set(3);
+        assert_eq!(
+            (on.kind, on.link_set, on.key),
+            (EntityKind::Querier, 3, KeyId::new(7))
+        );
+        assert_eq!(on.on_link_set(0), row);
     }
 
     #[test]

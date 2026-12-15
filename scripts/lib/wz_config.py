@@ -6438,8 +6438,8 @@ def emit_config_schema(decl: dict) -> str:
     document is checked against when it is applied, not here. `profile` is the enum of the
     declared profiles' ids, present only where the declaration states one. `key-ids` is the shape
     of the key ids every node shares, present where the declaration has `key-wire-form`, and
-    `entity-links` the rows that give an entity its set of links, where it has
-    `entity-link-restriction`.
+    `link-sets` the sets of links the entities of the closed key set name by number, where it
+    has `entity-link-restriction`.
     `version` is the version of the format the readers read, and `transport` what the links of a
     session open on, both in every schema. `owned-address` is the node's own IPv4 address, which
     a zid the `address-ports` value of `zid-derivation` derives is headed by."""
@@ -6531,20 +6531,21 @@ def emit_config_schema(decl: dict) -> str:
             },
             "additionalProperties": False,
         }
-    # `zext/entity-links`, read by the pico ABI's document door in a build with the
-    # `entity-link-table` capability: the rows `zext_config_set_entity_links` is lent, each a
-    # canonical key expression and the slots of its set, which the reader judges as that door does
-    # (a slot below 64, each once).
+    # `zext/link-sets`, read by the pico ABI's document door in a build with the
+    # `entity-link-table` capability: the sets `zext_config_set_link_sets` is lent, numbered from 1
+    # in the list's order, each the slots of a set, which the reader judges as that door does (a
+    # slot below 64, each once; at most 255 sets).
     if any(pol["id"] == "entity-link-restriction" for pol in decl["policies"]):
-        members["entity-links"] = {
-            "description": ("The set of links an entity declared with none takes: the first row "
-                            "whose key expression includes the entity's key gives its slots "
-                            "(the entity-link-table capability of the pico ABI)."),
+        members["link-sets"] = {
+            "description": ("The sets of links the entities of the closed key set name by number, "
+                            "from 1 in the list's order: an entity declared with none takes the "
+                            "set its own row names (the entity-link-table capability of the pico "
+                            "ABI)."),
             "type": "array",
+            "maxItems": 255,
             "items": {
                 "type": "object",
                 "properties": {
-                    "key": {"type": "string", "minLength": 1},
                     "links": {
                         "type": "array",
                         "items": {"type": "integer", "minimum": 0, "maximum": 63},
@@ -6552,7 +6553,7 @@ def emit_config_schema(decl: dict) -> str:
                         "uniqueItems": True,
                     },
                 },
-                "required": ["key", "links"],
+                "required": ["links"],
                 "additionalProperties": False,
             },
         }

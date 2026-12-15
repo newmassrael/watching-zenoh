@@ -2758,16 +2758,13 @@
           },
           "additionalProperties": false
         },
-        "entity-links": {
-          "description": "The set of links an entity declared with none takes: the first row whose key expression includes the entity's key gives its slots (the entity-link-table capability of the pico ABI).",
+        "link-sets": {
+          "description": "The sets of links the entities of the closed key set name by number, from 1 in the list's order: an entity declared with none takes the set its own row names (the entity-link-table capability of the pico ABI).",
           "type": "array",
+          "maxItems": 255,
           "items": {
             "type": "object",
             "properties": {
-              "key": {
-                "type": "string",
-                "minLength": 1
-              },
               "links": {
                 "type": "array",
                 "items": {
@@ -2780,7 +2777,6 @@
               }
             },
             "required": [
-              "key",
               "links"
             ],
             "additionalProperties": false

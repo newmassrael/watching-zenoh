@@ -58,6 +58,41 @@ use crate::session::EngineHold;
 use crate::session_ext::NodeClockHold;
 use crate::write_filter::PicoSession;
 
+/// The `@adv` key of the publisher of id `eid` on `keyexpr` of the session `engine`, its samples
+/// sequenced by number and with no metadata, as its declaration writes it (`write_own_key`). For
+/// a test whose closed key set must hold the key.
+#[cfg(all(
+    test,
+    feature = "entity-link-table",
+    feature = "key-set-closed",
+    feature = "link-set-reads",
+    feature = "peer",
+    feature = "config-policy",
+    feature = "config-limits",
+    feature = "app-transport",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "time-base"
+))]
+pub(crate) fn sequenced_adv_key(
+    engine: &EngineHold,
+    keyexpr: &str,
+    eid: u32,
+) -> alloc::string::String {
+    let mut key = AdvKey::new();
+    wz_ext_pubsub::advanced_ke::write_entity_adv_ke(
+        &mut key,
+        AdvancedContract::ZenohPico,
+        keyexpr,
+        wz_ext_pubsub::advanced_ke::KE_ADV_PUB,
+        engine.session_zid().as_slice(),
+        Some(eid),
+        None,
+    );
+    key.finish().expect("a key a session stores").into()
+}
+
 /// The sets of links the parts the block of the advanced publisher at `place` declared stand on,
 /// read off `engine`, its session: its token's, its cache's queryable's and its heartbeat's
 /// publisher's, `None` for a part it does not hold. For a test that reads where they were declared.
@@ -67,6 +102,7 @@ use crate::write_filter::PicoSession;
 #[cfg(all(
     test,
     feature = "entity-link-table",
+    feature = "key-set-closed",
     feature = "link-set-reads",
     feature = "peer",
     feature = "config-policy",

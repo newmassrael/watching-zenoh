@@ -622,13 +622,15 @@ pub(crate) unsafe fn declare_advanced_publisher(
             link_history,
             ..advanced_publisher_options(options)
         };
-        // The set its session's config gives the publisher's key, which every part of it takes.
+        // The set the publisher's own row of the closed key set names, which every part of it
+        // takes.
         #[cfg(feature = "entity-link-table")]
         let block_options = BlockOptions {
-            links: handle
-                .ext
-                .entity_links
-                .entity_set(ke, wz_session_core::link_restriction::LinkRestriction::Any),
+            links: handle.ext.entity_sets.entity_set(
+                Some(wz_session_core::key_gate::EntityKind::Publisher),
+                ke,
+                wz_session_core::link_restriction::LinkRestriction::Any,
+            ),
             ..block_options
         };
         match declare_advanced_in(
@@ -1671,9 +1673,14 @@ unsafe fn declare_subscriber_state(
             (*kept).losses
         )))
     };
-    // The set its session's config gives the subscriber's key, which every entity of it takes.
+    // The set the subscriber's own row of the closed key set names, which every entity of it
+    // takes.
     #[cfg(feature = "entity-link-table")]
-    let links = handle.ext.entity_links.entity_set(ke, LinkRestriction::Any);
+    let links = handle.ext.entity_sets.entity_set(
+        Some(wz_session_core::key_gate::EntityKind::Subscriber),
+        ke,
+        LinkRestriction::Any,
+    );
     #[cfg(not(feature = "entity-link-table"))]
     let links = LinkRestriction::Any;
     // pico builds this subscriber from plain entities, each declaring and naming its key the way
@@ -2872,14 +2879,17 @@ mod tests {
         assert!(!cache.is_express);
     }
 
-    /// An advanced publisher declared on a key a row of its session's table includes takes the
-    /// row's set, and so does every part of it, whose `@adv` keys no row includes: its token, its
-    /// cache's queryable and its heartbeat's publisher. A publisher on a key no row includes, and
-    /// each part of it, keeps none (the CONTROL). Turned red by a door that reads no table
-    /// (`ze_declare_advanced_publisher`) or a part declared on every link (`Block::begin`,
-    /// `Block::declare_rest`).
+    /// An advanced publisher whose own row of the closed key set names a set takes it, and so
+    /// does every part of it on its `@adv` key: its token, its cache's queryable and its
+    /// heartbeat's publisher, whatever their own rows name. A publisher whose row names none keeps
+    /// none, and so does each part of it, though their rows name a set (the CONTROL). The `@adv`
+    /// keys hold the session's zid and each publisher's id, so a first session of the same zid
+    /// declares the same publishers in the same order to learn them, for the second's key set.
+    /// Turned red by a door that reads no row (`ze_declare_advanced_publisher`), a part declared
+    /// on every link (`Block::begin`, `Block::declare_rest`) or a part that reads its own row.
     #[cfg(all(
         feature = "entity-link-table",
+        feature = "key-set-closed",
         feature = "link-set-reads",
         feature = "peer",
         feature = "config-policy",
@@ -2891,38 +2901,37 @@ mod tests {
         feature = "time-base"
     ))]
     #[test]
-    fn an_advanced_publisher_and_every_part_of_it_take_the_set_of_its_key() {
+    fn an_advanced_publisher_and_every_part_of_it_take_the_set_of_its_own_row() {
+        use alloc::string::String;
+        use alloc::vec::Vec;
+        use core::ffi::CStr;
+
+        use crate::config::Z_CONFIG_SESSION_ZID_KEY;
+        use crate::entity_kind::{
+            ZEXT_ENTITY_LIVELINESS_TOKEN, ZEXT_ENTITY_PUBLISHER, ZEXT_ENTITY_QUERYABLE,
+        };
         use crate::link_sets::tests::sessions::{key, state, World};
         use crate::link_sets::zext_link_set_t;
-        use crate::link_table::{zext_config_set_entity_links, zext_entity_links_row_t};
-        use crate::session::{engine_held, session_handle};
-        use crate::z_session_loan;
+        use crate::link_table::tests::sessions::configure_with;
+        use crate::session::{engine_held, session_handle, EngineHold};
+        use crate::{z_session_loan, zp_config_insert};
         use wz_session_core::link_restriction::LinkRestriction;
 
-        let rows = [zext_entity_links_row_t {
-            keyexpr: c"demo/adv/table/**".as_ptr(),
-            reserved_keyexpr: Default::default(),
-            links: zext_link_set_t { slots: 1 << 1 },
-        }];
+        static SETS: [zext_link_set_t; 1] = [zext_link_set_t { slots: 1 << 1 }];
+        const ZID: &CStr = c"2d000000-0000-0000-0000-000000000000";
+        const ON_A_SET: &str = "demo/adv/table/p";
+        const ON_NONE: &str = "demo/adv/other";
         let one = LinkRestriction::only([1]).expect("one slot");
-        // SAFETY: every pointer is to a live value of this frame, the rows outliving the session;
+        // SAFETY: the config of a world's next open, loaned mutably.
+        let with_zid = |config: *mut crate::z_loaned_config_t| unsafe {
+            assert_eq!(
+                zp_config_insert(config, Z_CONFIG_SESSION_ZID_KEY, ZID.as_ptr()),
+                Z_OK
+            );
+        };
+        // SAFETY: every pointer is to a live value of this frame, the sets outliving the sessions;
         // each owned block starts null and is let go of once below.
         unsafe {
-            let world = World::new();
-            let (at, len) = (rows.as_ptr() as usize, rows.len());
-            // The statement runs within this block: the config of the world's next open, loaned
-            // mutably, and the rows of this frame, which outlive the session.
-            world.configure_next_open(move |config| {
-                state(config, c"on");
-                assert_eq!(
-                    zext_config_set_entity_links(config, at as *const zext_entity_links_row_t, len),
-                    Z_OK
-                );
-            });
-            let session = world.listening();
-            let zs = z_session_loan(&*session);
-            let engine =
-                engine_held(session_handle(zs).expect("an open session has its handle")).clone();
             let mut options: ze_advanced_publisher_options_t = core::mem::zeroed();
             ze_advanced_publisher_options_default(&mut options);
             options.cache.is_enabled = true;
@@ -2932,33 +2941,79 @@ mod tests {
             options.sample_miss_detection.heartbeat_mode =
                 ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_PERIODIC;
             options.sample_miss_detection.heartbeat_period_ms = 60_000;
-            for (text, expected) in [
-                ("demo/adv/table/p", one),
-                ("demo/adv/other", LinkRestriction::Any),
-            ] {
-                let on = key(text);
-                let mut publisher = ze_owned_advanced_publisher_t::null_value();
+            // Declare each publisher and let it go, in turn, answering what `each` reads of it.
+            let declare_each =
+                |session: &crate::z_owned_session_t,
+                 each: &mut dyn FnMut(&str, *mut AdvPubState, &EngineHold)| {
+                    let zs = z_session_loan(session);
+                    let engine =
+                        engine_held(session_handle(zs).expect("an open session has its handle"))
+                            .clone();
+                    for text in [ON_A_SET, ON_NONE] {
+                        let on = key(text);
+                        let mut publisher = ze_owned_advanced_publisher_t::null_value();
+                        assert_eq!(
+                            ze_declare_advanced_publisher(zs, &mut publisher, &on, &options),
+                            Z_OK,
+                            "the publisher on {text}"
+                        );
+                        each(text, publisher.handle.cast::<AdvPubState>(), &engine);
+                        assert_eq!(
+                            ze_undeclare_advanced_publisher(ze_advanced_publisher_move(
+                                &mut publisher
+                            )),
+                            Z_OK
+                        );
+                    }
+                    drop(engine);
+                };
+
+            let world = World::new();
+            world.configure_next_open(move |config| {
+                state(config, c"on");
+                with_zid(config);
+            });
+            let session = world.listening();
+            let mut adv_keys: Vec<String> = Vec::new();
+            declare_each(&session, &mut |text, state, engine| {
+                let eid = (*state).publisher.entity_id(engine);
+                adv_keys.push(crate::advanced_block::sequenced_adv_key(engine, text, eid));
+            });
+            world.end([session]);
+
+            let mut entities = Vec::from([
+                (ZEXT_ENTITY_PUBLISHER, 1, ON_A_SET),
+                (ZEXT_ENTITY_PUBLISHER, 0, ON_NONE),
+            ]);
+            for (adv_key, named) in adv_keys.iter().zip([0, 1]) {
+                for kind in [
+                    ZEXT_ENTITY_PUBLISHER,
+                    ZEXT_ENTITY_QUERYABLE,
+                    ZEXT_ENTITY_LIVELINESS_TOKEN,
+                ] {
+                    entities.push((kind, named, adv_key.as_str()));
+                }
+            }
+            let world = World::new();
+            configure_with(&world, c"on", &entities, &SETS, with_zid);
+            let session = world.listening();
+            declare_each(&session, &mut |text, state, engine| {
+                let expected = if text == ON_A_SET {
+                    one
+                } else {
+                    LinkRestriction::Any
+                };
                 assert_eq!(
-                    ze_declare_advanced_publisher(zs, &mut publisher, &on, &options),
-                    Z_OK
-                );
-                let state = publisher.handle.cast::<AdvPubState>();
-                assert_eq!(
-                    (*state).publisher.filter_on(&engine).link_set(),
+                    (*state).publisher.filter_on(engine).link_set(),
                     Some(expected),
                     "the publisher on {text}"
                 );
                 assert_eq!(
-                    crate::advanced_block::part_sets(&(*state).block, state, &engine),
+                    crate::advanced_block::part_sets(&(*state).block, state, engine),
                     [Some(expected); 3],
                     "every part of the publisher on {text}"
                 );
-                assert_eq!(
-                    ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher)),
-                    Z_OK
-                );
-            }
-            drop(engine);
+            });
             world.end([session]);
         }
     }

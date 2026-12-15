@@ -1408,11 +1408,13 @@ pub(crate) enum OpenRefused {
     /// A value of the keys of how pico's open goes on past an endpoint it could not open that
     /// pico's reading refuses ([`open_persistence`]).
     Persistence(ZResult),
-    /// A table of entity link sets (`zext_config_set_entity_links`, or `zext/entity-links` of the
-    /// config's document) on a session whose `entity-link-restriction` is off, which would limit
-    /// no entity.
+    /// Sets of links the session could not give its entities (`crate::link_table::refused_at_open`):
+    /// a table of sets (`zext_config_set_link_sets`, or `zext/link-sets` of the config's
+    /// document) or an entity of the closed key set that names one on a session whose
+    /// `entity-link-restriction` is off, which would limit no entity; an entity that names a set
+    /// past the table; and a table with no closed key set, whose entities could name none.
     #[cfg(feature = "entity-link-table")]
-    EntityLinks,
+    LinkSets,
     /// A table of peers (`zext_config_set_peer_slots`) on a session whose
     /// `entity-link-restriction` is off, which no set would read.
     #[cfg(feature = "peer-slots")]
@@ -1466,7 +1468,7 @@ impl OpenRefused {
             Self::Group => crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
             Self::Endpoint(code) => code,
             #[cfg(feature = "entity-link-table")]
-            Self::EntityLinks => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
+            Self::LinkSets => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
             #[cfg(feature = "peer-slots")]
             Self::PeerSlots => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
             Self::UnpinnedGroup => crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
@@ -1556,11 +1558,11 @@ pub(crate) fn read_open<'cfg>(
         feature = "transport-link-quic"
     ))]
     let tls = tls.refusing_empty_roots(policy.tls_empty_roots_refused());
-    // A table that gives entities their sets, lent or stated by the document, asks for the
-    // policy that lets an entity have one.
+    // Every set an entity names is one the session can give it, under the policy that lets an
+    // entity have one.
     #[cfg(feature = "entity-link-table")]
-    if crate::link_table::LinkTable::stated_by(cfg) && !policy.entity_link_restriction() {
-        return Err(OpenRefused::EntityLinks);
+    if crate::link_table::refused_at_open(cfg, policy.entity_link_restriction()) {
+        return Err(OpenRefused::LinkSets);
     }
     // A table of peers names slots only a set reads, which the policy that lets an entity have
     // one admits.
@@ -1788,7 +1790,7 @@ unsafe fn open_request(
     // Read off the config before the cooperative engine's request takes the config over.
     let dial_whatami = open.dial_whatami;
     #[cfg(feature = "entity-link-table")]
-    let entity_links = crate::link_table::LinkTable::of_config(cfg);
+    let entity_sets = crate::link_table::EntitySets::of_config(cfg);
     #[cfg(feature = "key-set-closed")]
     let key_set = cfg.key_set;
     #[cfg(feature = "peer-slots")]
@@ -1833,7 +1835,7 @@ unsafe fn open_request(
         #[cfg(feature = "entropy-source")]
         entropy,
         #[cfg(feature = "entity-link-table")]
-        entity_links,
+        entity_sets,
         #[cfg(feature = "key-set-closed")]
         key_set,
         #[cfg(feature = "peer-slots")]
@@ -3214,10 +3216,10 @@ pub(crate) struct OpenRequest {
     /// of the session reads.
     #[cfg(feature = "entropy-source")]
     entropy: Option<crate::entropy::EntropyHold>,
-    /// The rows that give an entity declared with no set of links its set, which the session keeps
-    /// with its handle.
+    /// The sets of links the entities of the closed key set name, which the session keeps with
+    /// its handle.
     #[cfg(feature = "entity-link-table")]
-    entity_links: crate::link_table::LinkTable,
+    entity_sets: crate::link_table::EntitySets,
     /// What the session runs of the `zext/e2e` its config's document states, made from the
     /// config's statement before anything is dialled or bound.
     #[cfg(feature = "config-e2e")]
@@ -5642,9 +5644,9 @@ unsafe fn place_session(
                         policy,
                         limits,
                         #[cfg(feature = "entity-link-table")]
-                        entity_links: core::mem::replace(
-                            &mut request.entity_links,
-                            crate::link_table::LinkTable::EMPTY,
+                        entity_sets: core::mem::replace(
+                            &mut request.entity_sets,
+                            crate::link_table::EntitySets::EMPTY,
                         ),
                         #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
                         e2e: request.e2e.take(),

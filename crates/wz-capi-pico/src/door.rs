@@ -399,15 +399,19 @@ unsafe fn declare_entity(
             return Err(code);
         }
     };
-    // A door that stated no set takes the one its session's config gives the key, if any, read by
-    // the rule the door stated.
-    #[cfg(feature = "entity-link-table")]
-    let links = links.with_set(handle.ext.entity_links.entity_set(ke, links.set()));
     let engine = crate::session::engine_held(handle);
     // SAFETY: the caller's: the session was found open above, and its handle outlives the hold.
     let then = background.then(|| unsafe { crate::session::session_let_go(zs) });
     // SAFETY: the caller's, for the facts' kind: the closure is adopted here, once.
     let order = unsafe { (facts.order)(callback, options, engine, then) };
+    // A door that stated no set takes the one the entity's own row of the closed key set names,
+    // found by the kind the key set declares the entity as, read by the rule the door stated.
+    #[cfg(feature = "entity-link-table")]
+    let links = links.with_set(handle.ext.entity_sets.entity_set(
+        order.gated_kind(),
+        ke,
+        links.set(),
+    ));
     let keys = handle.ext.entity_keys();
     // The caller's key names the entity by its declaration only where that was told every link
     // the entity is told to.

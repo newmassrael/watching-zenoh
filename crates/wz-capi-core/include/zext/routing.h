@@ -511,7 +511,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_declare_keyexpr(
  * function is in a build with the key-set-closed capability. */
 typedef struct zext_key_set_entity_t {
   zext_entity_kind_t kind;
-  uint8_t reserved; /* zero */
+  uint8_t link_set; /* the number of the entity's set of links
+                       (zext_config_set_link_sets), 0 for none */
   uint16_t key;     /* the key's place in the sorted key table */
 } zext_key_set_entity_t;
 
@@ -538,7 +539,8 @@ typedef struct zext_key_set_t {
  * a NULL config or a NULL array with a count; Z_EINVAL for a struct_size
  * short of the struct; Z_EINVAL for text that is not UTF-8, a kind no
  * ZEXT_ENTITY_* names, or arrays that are no table; ZEXT_ERR_UNSUPPORTED
- * for a row whose reserved byte is set. A refused call leaves the
+ * for a row that names a set of links (link_set) in a build without the
+ * entity-link-table capability. A refused call leaves the
  * config as it was. z_open refuses with ZEXT_ERR_CONFIG_INVALID_VALUE a config
  * with a set whose session resolves key-set open, and with
  * ZEXT_ERR_UNSUPPORTED a config with a set in a library that holds no session

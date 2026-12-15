@@ -921,11 +921,11 @@ pub(crate) struct ConfigState {
     /// How the session opened from this config is driven (`zext_config_set_drive`).
     #[cfg(feature = "multi-thread")]
     pub(crate) drive: crate::drive_mode::Drive,
-    /// The rows that give an entity declared with no set of links its set
-    /// (`zext_config_set_entity_links`), borrowed from the program; they replace the rows the
-    /// config's document states (`crate::link_table::LinkTable::of_config`).
+    /// The sets of links the entities of the closed key set name by number
+    /// (`zext_config_set_link_sets`), borrowed from the program; they replace the sets the
+    /// config's document states (`crate::link_table::LinkSets::of_config`).
     #[cfg(feature = "entity-link-table")]
-    pub(crate) entity_links: crate::link_table::LinkTable,
+    pub(crate) link_sets: crate::link_table::LinkSets,
     /// The closed key set the program states (`zext_config_set_key_set`), its arrays borrowed from
     /// the program and judged whole when they were handed.
     #[cfg(feature = "key-set-closed")]
@@ -1041,7 +1041,7 @@ impl ConfigState {
             #[cfg(feature = "multi-thread")]
             addr_of_mut!((*at).drive).write(Default::default());
             #[cfg(feature = "entity-link-table")]
-            addr_of_mut!((*at).entity_links).write(crate::link_table::LinkTable::EMPTY);
+            addr_of_mut!((*at).link_sets).write(crate::link_table::LinkSets::EMPTY);
             #[cfg(feature = "key-set-closed")]
             addr_of_mut!((*at).key_set).write(None);
             #[cfg(feature = "peer-slots")]
@@ -1070,7 +1070,7 @@ impl ConfigState {
             #[cfg(feature = "multi-thread")]
             drive,
             #[cfg(feature = "entity-link-table")]
-            entity_links,
+            link_sets,
             #[cfg(feature = "key-set-closed")]
             key_set,
             #[cfg(feature = "peer-slots")]
@@ -1095,7 +1095,7 @@ impl ConfigState {
         #[cfg(feature = "multi-thread")]
         addr_of_mut!((*at).drive).write(*drive);
         #[cfg(feature = "entity-link-table")]
-        addr_of_mut!((*at).entity_links).write(entity_links.clone());
+        addr_of_mut!((*at).link_sets).write(link_sets.clone());
         #[cfg(feature = "key-set-closed")]
         addr_of_mut!((*at).key_set).write(*key_set);
         #[cfg(feature = "peer-slots")]
