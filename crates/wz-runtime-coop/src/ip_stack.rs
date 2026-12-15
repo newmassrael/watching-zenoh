@@ -1657,6 +1657,9 @@ pub struct IpStack<U: DatagramSocket, D, L = NoDial, H = core::convert::Infallib
     /// What each datagram link this stack opens is allowed to wait for a datagram when its session
     /// has nothing due sooner ([`DatagramFlow::with_idle_wait_ms`]).
     idle_wait_ms: u32,
+    /// The longest a stream dial waits for its connection ([`Bind::hold_dials_to`]); `u64::MAX`
+    /// until the dialler says, which waits as the stack's dial does.
+    pub(crate) dial_wait_ms: u64,
     datagrams: core::marker::PhantomData<fn() -> U>,
     /// What each session the stack's host admitted holds while it runs ([`SlotStack::Lane`]).
     lanes: core::marker::PhantomData<fn() -> H>,
@@ -1720,6 +1723,7 @@ where
             dial,
             tls: NoDial,
             idle_wait_ms: SERVICE_WAIT_MS as u32,
+            dial_wait_ms: u64::MAX,
             datagrams: core::marker::PhantomData,
             lanes: core::marker::PhantomData,
         }
@@ -1751,6 +1755,7 @@ where
             dial: self.dial,
             tls,
             idle_wait_ms: self.idle_wait_ms,
+            dial_wait_ms: self.dial_wait_ms,
             datagrams: self.datagrams,
             lanes: self.lanes,
         }
@@ -1768,6 +1773,7 @@ where
             dial: self.dial,
             tls: self.tls,
             idle_wait_ms: self.idle_wait_ms,
+            dial_wait_ms: self.dial_wait_ms,
             datagrams: self.datagrams,
             lanes: core::marker::PhantomData,
         }
@@ -1808,8 +1814,9 @@ where
     }
 
     /// [`Self::bind_initiator_in`] of a dial of `peer`'s endpoint, `to` one of its addresses: a
-    /// stream is dialled as an address of `peer` (`StreamDial::dial_for`), as the heap profile
-    /// dials it, so a secure channel knows its server by the name the endpoint writes.
+    /// stream is dialled as an address of `peer` (`StreamDial::dial_within_for`), as the heap
+    /// profile dials it, so a secure channel knows its server by the name the endpoint writes, and
+    /// held to the time its dialler gives a link to open ([`Bind::hold_dials_to`]).
     pub fn bind_initiator_in_for(
         &self,
         to: Locator,
@@ -1838,14 +1845,14 @@ where
             LinkProto::Tcp if !D::CARRIED => return Err(LinkOpenError::Unsupported),
             LinkProto::Tcp => {
                 let (rx, tx) = self.claim()?;
-                let socket = named(self.dial.dial_for(ip.at, peer)?)?;
+                let socket = named(self.dial.dial_within_for(ip.at, peer, self.dial_wait_ms)?)?;
                 LinkBody::try_stream_in(out, |place| link_over_in(place, socket, rx, tx))
                     .ok_or(LinkOpenError::Unsupported)?;
             }
             LinkProto::Tls if !L::CARRIED => return Err(LinkOpenError::Unsupported),
             LinkProto::Tls => {
                 let (rx, tx) = self.claim()?;
-                let channel = named(self.tls.dial_for(ip.at, peer)?)?;
+                let channel = named(self.tls.dial_within_for(ip.at, peer, self.dial_wait_ms)?)?;
                 LinkBody::try_stream_in(out, |place| link_over_in(place, channel, rx, tx))
                     .ok_or(LinkOpenError::Unsupported)?;
             }
@@ -1937,6 +1944,10 @@ where
         out: &mut core::mem::MaybeUninit<IpDriverOf<U, D, L>>,
     ) -> Result<(), LinkOpenError> {
         self.bind_initiator_in_for(to, peer, out)
+    }
+
+    fn hold_dials_to(&mut self, wait_ms: u64) {
+        self.dial_wait_ms = wait_ms;
     }
 }
 

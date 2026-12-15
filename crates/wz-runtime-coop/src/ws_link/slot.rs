@@ -125,7 +125,11 @@ where
         }
         let (key, keys) = client_keys(&self.source)?;
         let (rx, tx) = self.ip.claim()?;
-        let stream = named(self.ip.dial.dial(at)?)?;
+        let stream = named(self.ip.dial.dial_within_for(
+            at,
+            DialPeer::NONE,
+            self.ip.dial_wait_ms,
+        )?)?;
         send_request(&stream, at, &key)?;
         let flow = StreamFlow::framed(
             stream,
@@ -192,6 +196,10 @@ where
         out: &mut MaybeUninit<IpDriverOf<U, D, L>>,
     ) -> Result<(), LinkOpenError> {
         self.bind_initiator_in_for(to, peer, out)
+    }
+
+    fn hold_dials_to(&mut self, wait_ms: u64) {
+        self.ip.hold_dials_to(wait_ms);
     }
 }
 
