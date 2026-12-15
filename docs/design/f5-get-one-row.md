@@ -1,0 +1,168 @@
+# F5: a get is one row of L3 with its legs, issued and ended through one door
+
+Lane `sz-get`, step L3-5 of `docs/design/l3-sessions-1215.md` (fact F5). The coordinator handed
+the step over on 2026-12-15 with this target: the query family of the api case below zenoh-pico's
+query family. This note fixes the reading, the cause, the structure, and each step's acceptance
+before any of their code is written. A step is one replacement. It deletes a whole old path on
+the branch that builds the new one, so a step whose old path still stands has not happened.
+
+## 1. The reading
+
+The source is the explain report of `pico-api-coop-nostd` at pin `6a881c21dad1`, dated 2026-12-14.
+Its bodies are assigned to families by `deploy/size_register.toml` after the commit that gave a
+dial's answer to peers. The api case is compared with the api case only. The client's 1,174 B of
+zenoh-pico query is a different build.
+
+| sessions area, query family | wz | zenoh-pico |
+|---|---:|---:|
+| the get: issue, legs, replies, end | 14,933 | 8,793 |
+| the queryable: a Request, its answers | 6,703 | 5,750 |
+| the querier | 112 | 744 |
+| the selector's parameters | 270 | 0 |
+| **family** | **22,026** | **15,454** |
+
+Nearly all of the excess is in the get. zenoh-pico's get figure includes its liveliness get, about
+1,600 B (`_z_liveliness_query`, its pending query's register, reply, cancel and clear). wz reaches
+the same work through the one get body.
+
+The get's bodies, whole image (every area), with the zenoh-pico functions that do the same job:
+
+| job | wz body | B | zenoh-pico | B |
+|---|---|---:|---|---:|
+| issue | `Session::get_on` (inlines `ask_legs`, `begin_issue`, `settle_issue` and the groups' rounds) | 7,938 | `_z_query`, `_z_liveliness_query` | 1,845 |
+| a leg's write | `RequestLeg::send_on`, `GetSend::send_to` | 1,261 | `_z_send_n_msg` (shared with the put) | 397 |
+| a leg's change | `SessionTables::settle_leg` | 805 | the pending query's register, both kinds | 222 |
+| end | `retire_gets_by` (inlines `hand_held_of`), `next_get_to_end`, `SessionTables::next_get`, `cancel_get`'s mark, `hand_ended_gets`, `note_ended_gets`, `take_ended_gets` | 3,927 | `_z_trigger_query_reply_final`, `_z_pending_query_clear`, the cancel, unregister and clear of both kinds | 1,404 |
+| a reply handed to the program | `make_get_call` | 891 | `_z_trigger_query_reply_partial` | 262 |
+| deadline | `SessionTables::time_out_gets` | 295 | `_z_pending_query_process_timeout` and its task | 180 |
+| a reply read and admitted | `hand_reply` (its read `lend_response` 1,412) | 2,049 | `_z_trigger_query_reply_partial_inner`, `_z_get_keyexpr_from_wireexpr` | 1,126 |
+
+Ranked by excess, the issue comes first (about 6,100 B over its counterpart), then the end (about
+2,500 B). The read of a reply is mostly the decoding of a Response, so it is the codec's question.
+
+## 2. Why the get is large
+
+The data structure is already in L3: `PendingGetRow` holds the key, the consolidation, the
+deadline, the callback, the held replies and the legs (`get_legs::OwedLegs`). What sits in the
+engine is the walk of that row, one primitive at a time, spread over several holds:
+
+1. **Each leg is its own call.** The issue owes one leg per call to `SessionTables::owe_leg`. It
+   does this for the session's own queryables, the session's own tokens, the router, the issue's
+   own place, every face reached, and every group. It takes legs back the same way through
+   `unsent_leg`: once at the leg's refusal, once for each leg no link took, once for each leg an
+   egress gate answered, and once for the issue's own place. Each call runs `settle_leg`, which
+   finds the row again. One fact also has two column types. The engine reads the faces as
+   `registry::LinkLegs` and `DroppedOn` (`planned`, `took`, `ended`, `left`, `answered`,
+   `reached`, `after`), while L3 holds `OwedLegs`, and they are converted bit by bit.
+2. **The row is carried across holds in cells.** `GetSend` holds `took`, `wrote`, `ended`, `left`,
+   `answered`, `refused` and `cut`. A link's write reports each of them through `GetSend::told`
+   while the session is let go of. The hold after the write then reads them back and settles the
+   legs one by one.
+3. **The groups have a send round of their own.** The issue writes each group in a separate hold
+   (`place_turn`, `group_place`, `finals_of`, `GroupSide::ask`). That hold owes the group's count
+   and takes it back when nothing was queued. The put sends the groups through its own writer
+   after its take (`put_on_group_rows`). The get keeps a copy of that write instead of a leg of it.
+4. **The end is assembled in the engine.** `retire_gets_by` walks L3's state from outside. It
+   picks the lock by ender, finds the next get (`next_get_to_end` over `next_get` /
+   `next_claimed`), lends a held reply and gives it back across holds (`lend_held`,
+   `give_held_back`), maps the end to an outcome, begins the timeout's call, and retires the row
+   with a mark (`cancel_get`). Every one of those steps is an L3 entry the engine calls in its own
+   order. L3 cannot state the end itself, so the engine body that states it holds every ender's
+   arms inline.
+
+zenoh-pico does the same jobs with a count (`_remaining_finals`) and one send of the encoded
+message to every peer. wz does more than that: a lost face ends its own leg, groups' members are
+counted, the session answers its own queryables and tokens, there is a router leg, link reports,
+and link rules. That extra work is kept. The excess counted above is the way the work is written:
+leg by leg and hold by hold, from the engine.
+
+## 3. The structure
+
+**L3 issues and ends a get whole.** `SessionTables` gains two entries, and the per-leg entries
+leave the engine's reach:
+
+- `issue(ask, callback, legs: &IssueLegs) -> Result<Issued, Refused>`: the admission (the kind's
+  room, a slot, the key gate, as `begin_get` reads them now), the row, and every leg owed in one
+  column write. The column is the faces reached (one `OwedLegs` word set, the same type the
+  engine's reach is read into), plus the local, router and issue places and the groups' pending
+  counts. The deadline is lowered there too. The answer carries the handle, the request id, and the
+  row's link for a token's registration.
+- `settle_issue(handle, report: &IssueReport) -> Option<LegEnded>`: what came of the writes, as
+  columns. The legs no link took are taken back as a column difference, and so are those an egress
+  gate answered. Each group written is owed its members' Finals, and one not written is taken back.
+  The issue's own place is let go, and the end is read once. This replaces `settle_issue`'s and
+  the untaken loops' `unsent_leg` / `owe_leg` / `settle_get` calls in the engine.
+- `end_next(ender, cursor, lent) -> Option<EndStep>`: the one step of every walk that ends gets
+  (a hold's ends, one get's cancel, an owner's cancel, the close). It gives the lent held reply
+  back, finds the next get the ender picks, and lends its next held reply with a begun call where
+  it hands held replies. Otherwise it maps its outcome, begins its timeout call, and retires it
+  with the ender's mark. `EndStep` is either `Held { call, lent }` or
+  `Retired { handle, outcome, timeout, removal }`. `next_get`, `next_claimed`,
+  `retire_next_get_of`, `timeout_reply_of`, `lend_held` and `give_held_back` become private to
+  it.
+
+**The engine keeps one door per direction:**
+
+- `issue_get` replaces `ask_legs`. It runs the statement checks, reads the reach, and takes the
+  session once to call `tables.issue(..)`. Under that take, the faces reached and the groups'
+  member counts are read into `IssueLegs`, as the put's take reads its reach. The Request is then
+  written through the put's fan-out: the faces by `send_by_passes` / `legs_unheld` with
+  `RequestLeg`, and the groups by the put's group-row writer with a request leg in place of its
+  own round. Each writer reports into one `IssueReport` of two columns (`took`, `refused`) and a
+  group list. That report replaces `GetSend`'s seven cells. One hold then runs
+  `tables.settle_issue(..)` and takes what ended. The session's own queryables and tokens are
+  asked after that, as now.
+- `hand_ends(ender)` replaces `retire_gets_by`, `hand_held_of`, `next_get_to_end`,
+  `hand_ended_gets` and `note_ended_gets`. It is one loop: take the session as the ender says, run
+  `end_next`, let go, make the call or calls, and drop or let go the row as `removal` says.
+
+The send path's own bodies (`decided`, `own_after_take`, `send_by_passes`, `legs_unheld`) belong
+to the send lanes (rtc-stages, thr-cpu). F5-2 calls them and does not change them. Where a change
+to their signature is needed, the coordinator is told before the commit.
+
+## 4. Steps and their acceptance
+
+The coordinator reads each step on its tip against its merge base. The four size images (nostd,
+pdef, api, ship) must each be at or below the base, and the api query family must have fallen by
+the amount stated. A step that does not fall is read by body and fixed before it lands. Estimates
+are whole-image bytes. In the sessions query family they are roughly four fifths of that.
+
+| step | structure | deletes | estimate (api) | accepted when |
+|---|---|---|---:|---|
+| F5-1 | the end in L3: `end_next` and the engine's `hand_ends` | `retire_gets_by`, `hand_held_of`, `next_get_to_end`, `hand_ended_gets`, `note_ended_gets`; `next_get`, `next_claimed`, `retire_next_get_of`, `timeout_reply_of` as engine entries | -1,500 to -2,200 | the end's bodies (row "end" above) at or under 2,300 B; query family -1,200 or more |
+| F5-2 | the issue in L3: `issue` and `settle_issue` over columns; the engine's `issue_get` writes through the put's fan-out | `ask_legs`, `begin_issue`, `settle_issue` (engine), the groups' rounds of the get, `GetSend`'s cells and `GetSend::told`, `owe_leg` / `unsent_leg` / `settle_get` as engine entries, the engine's `LinkLegs` columns of a get | -3,500 to -4,800 | the issue's bodies (rows "issue", "a leg's write", "a leg's change") at or under 5,000 B; query family -3,000 or more |
+| F5-3 | the Request in one pass: the face's lookup, the query's read and its queryables' ask under one hold | the second lookup and the answer's turn of `run_peer_queryable` over `pin_request`'s | -600 to -1,500 | set on F5-2's tip, before its code |
+| F5-4 | a held reply kept as its Response, read by the one reader of a Response | `HeldReply::record`'s rebuild of a reply, the held reply's own projection | -600 to -1,200 | set on F5-3's tip, before its code |
+
+The total estimate is -6,200 to -9,700 B whole image, or about -5,000 to -7,800 in the family, which
+puts the family at 14,200 to 17,000. The target of 14,500 or below is therefore reached only at the
+high end. After each step the figures of the steps after it are fixed again on its tip. Where the
+reading says the target is out of reach, the next structure is named there: the selector's
+parameters read once (`ReplyKeyExpr::from_parameter_bytes_in`, `next_param` and the advanced
+cache's own parameter walk, about 1,070 B), and the queryable side's answer turn.
+
+## 5. What stays, and why
+
+- The read of a Response (`lend_response`) is the codec's, read in place. F5-4 makes the held
+  reply use it rather than adding a second reader.
+- The token's registration on the row stays where the row is begun, because the C ABI's
+  cancellation names the row by its place. It moves into the door, after `issue` answers.
+- The session's own queryables and tokens are still asked after the peers, as zenoh-pico asks its
+  own only once the send succeeded. Their legs are owed in `issue` with the rest.
+- Per-face legs stay. A lost face ends its own leg, where zenoh-pico would wait for the deadline.
+  That is work zenoh-pico does not do, and the column keeps it at one word per 64 faces.
+
+## 6. Tests
+
+Every existing test of the get stays green on each step's tip: `tests::get`, `tests::group::asked`,
+`tests::listen_host::a_gets_leg_*`, the engine's `a_gets_message_*`, the session tables' `get`
+tests, and the liveliness get's. Each step first adds a test that fails on its base, for the
+behaviour it moves:
+
+| step | test | asserts |
+|---|---|---|
+| F5-1 | `SessionTables::end_next` over a claim of two, one owner's cancel, one get's cancel, the close | each get found once; held replies lent before the retirement; a timeout's call begun only for a get told by reply; the outcome per ender |
+| F5-1 | engine: a get that holds two replies ends by its deadline | two calls, then the timeout, then the drop, with no lock held during the calls |
+| F5-2 | `SessionTables::issue` with a column of three faces, the local place and one group | every leg owed in one call; a refused key leaves no slot; a table full refuses with its callback handed back |
+| F5-2 | `settle_issue` with one face untaken and one group written to no member | both taken back; the get ends answered once, in that call |
+| F5-2 | engine: a get whose one link refuses its write and whose group is asked | the face's leg taken back, the group's Final ends it |

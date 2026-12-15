@@ -365,6 +365,54 @@ measured = ["pico-api-coop-nostd=-1180"]
 after = ["get-G2"]
 
 [[step]]
+id = "F5-1"
+title = "the end of a get one step of L3 and one loop of the engine"
+design = "docs/design/f5-get-one-row.md"
+section = "4"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get"
+estimate = [1500, 2200]
+after = ["get-G3"]
+
+[[step]]
+id = "F5-2"
+title = "the issue of a get one call of L3 over columns, written through the put's fan-out"
+design = "docs/design/f5-get-one-row.md"
+section = "4"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get"
+estimate = [3500, 4800]
+after = ["F5-1"]
+
+[[step]]
+id = "F5-3"
+title = "a Request read and its queryables asked under one lookup"
+design = "docs/design/f5-get-one-row.md"
+section = "4"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get"
+estimate = [600, 1500]
+after = ["F5-2"]
+
+[[step]]
+id = "F5-4"
+title = "a held reply kept as its Response, read by the one reader"
+design = "docs/design/f5-get-one-row.md"
+section = "4"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get"
+estimate = [600, 1200]
+after = ["F5-3"]
+
+[[step]]
 id = "rem-P3"
 title = "the send place the link's ring: one record of the open batch"
 design = "docs/design/sessions-remainder.md"
