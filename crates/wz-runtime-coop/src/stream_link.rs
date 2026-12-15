@@ -1194,6 +1194,9 @@ pub enum Front {
     TooLong,
     /// The peer ended the link inside the framing.
     Closed,
+    /// A unit this end cannot read: the link ends by this end's refusal
+    /// ([`LostCause::Unreadable`]), the peer still reading, and not as the peer's end.
+    Refused,
 }
 
 /// A unit longer than the link's receive buffer, read through as a handshake message whose
@@ -1534,16 +1537,16 @@ impl StreamFraming {
     }
 
     /// What a receive answers a unit it cannot read through, of which the framing read `read`
-    /// bytes: the end of the link, and on a serial line, where the line and not the peer decides
-    /// what a frame holds, those bytes passed over, the reading finding the next frame past the
-    /// next end marker as it finds one past a frame the line damaged.
+    /// bytes: the end of the link by this end's refusal, and on a serial line, where the line and
+    /// not the peer decides what a frame holds, those bytes passed over, the reading finding the
+    /// next frame past the next end marker as it finds one past a frame the line damaged.
     fn unreadable(&self, read: usize) -> Front {
         #[cfg(feature = "serial")]
         if let Self::Serial(_) = self {
             return Front::Skip(read.max(1));
         }
         let _ = read;
-        Front::Closed
+        Front::Refused
     }
 
     /// The batch the last consuming [`Self::front`] answered has been passed over: the bytes
@@ -2039,7 +2042,7 @@ impl Behind {
         match last {
             Some(Front::Batch { .. } | Front::Skip(_)) => Self::WHOLE,
             Some(Front::Partial { need }) => Self::part(need),
-            Some(Front::TooLong | Front::Closed) | None => Self::UNREAD,
+            Some(Front::TooLong | Front::Closed | Front::Refused) | None => Self::UNREAD,
         }
     }
 }
@@ -2772,6 +2775,16 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                         self.write_owed(&tx);
                     }
                     self.end(LostCause::PeerClosed);
+                    break None;
+                }
+                // A unit this end cannot read ends the link by this end's refusal, with what the
+                // link owes written first as for the peer's end: the link still carries bytes, so
+                // the session's `loss-close` policy may have a Close tell the peer why.
+                Front::Refused => {
+                    if let Some(tx) = self.tx.try_hold() {
+                        self.write_owed(&tx);
+                    }
+                    self.end(LostCause::Unreadable);
                     break None;
                 }
                 Front::Partial { need } => {
@@ -5758,7 +5771,7 @@ mod tests {
         ] {
             assert_eq!(
                 link.through_step(through, &mut bytes, start, held),
-                Err(Front::Closed),
+                Err(Front::Refused),
                 "start {start}, held {held}"
             );
             assert_eq!(bytes, [0xee; 16], "start {start}, held {held}");
@@ -6307,7 +6320,7 @@ mod tests {
     /// handshake message, are passed over as a frame that fits is, and the frame behind each is
     /// read: the line, not the peer, decides what a frame holds, so the link stands. The CONTROL
     /// is the decoder's verdict on the damaged frame. Turned red by a refusal that ends the link
-    /// (`StreamFraming::unreadable` answering `Front::Closed` for a serial line), or a reading
+    /// (`StreamFraming::unreadable` answering `Front::Refused` for a serial line), or a reading
     /// that hands on a frame whose CRC is not its payload's.
     #[cfg(all(feature = "session-unicast-accept", feature = "serial"))]
     #[test]
@@ -7276,6 +7289,7 @@ mod tests {
         );
         assert_eq!(Behind::after(Some(Front::TooLong)), Behind::UNREAD);
         assert_eq!(Behind::after(Some(Front::Closed)), Behind::UNREAD);
+        assert_eq!(Behind::after(Some(Front::Refused)), Behind::UNREAD);
         assert_eq!(Behind::after(None), Behind::UNREAD);
     }
 
