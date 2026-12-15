@@ -11545,6 +11545,38 @@ only off.
 zenoh-pico = "off"
 
 [[policy]]
+id = "reply-ext-chain"
+kind = "choice"
+kconfig = "WZ_POLICY_REPLY_EXT_CHAIN"
+choices = ["refuse", "read-past"]
+default = "refuse"
+upstream = "Reads past an extension a Reply carries that is not mandatory, as every other zenoh body's reader does, and refuses the Reply only for a mandatory one."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+wire = "none"
+since = 2
+help = '''
+What a node does with a Reply whose own extension chain carries an extension.
+No extension is declared on a Reply. `refuse` refuses the message for any
+extension there, mandatory or not, as zenoh-pico's reader of a Reply does, so
+the query is not handed that reply. `read-past` reads past one that is not
+mandatory, as zenoh does, and refuses the message only for a mandatory one.
+'''
+
+[policy.original_default]
+# zenoh-pico's reader of a Reply's chain has no arm but the refusal, whatever the
+# entry's mandatory bit
+# (`vendor/zenoh-pico/src/protocol/codec/message.c` @
+# `z_result_t _z_reply_decode_extension(_z_msg_ext_t *extension, void *ctx) {`).
+zenoh-pico = "refuse"
+# zenoh reads each entry as an unknown extension and refuses only a mandatory one
+# (`commons/zenoh-codec/src/zenoh/reply.rs` @ `let (u, ext) = extension::read(reader, "Reply", ext)?;`,
+# `commons/zenoh-codec/src/common/extension.rs` @ `if u.is_mandatory() {`).
+zenoh-c = "read-past"
+zenoh = "read-past"
+
+[[policy]]
 id = "outbound-key-canon"
 kind = "bool"
 kconfig = "WZ_POLICY_OUTBOUND_KEY_CANON"
@@ -12289,6 +12321,7 @@ routing-table-sharing = "rwlock"
 reassembly-pool-overflow = "reject"
 fragment-first-after-gap = "drop"
 stale-sn-chain = "end"
+reply-ext-chain = "refuse"
 link-tie-order = "zid-number"
 crossing-links = "keep-each"
 group-tx-coalesce = "off"
@@ -12403,6 +12436,7 @@ routing-table-sharing = "rwlock"
 reassembly-pool-overflow = "reject"
 fragment-first-after-gap = "drop"
 stale-sn-chain = "end"
+reply-ext-chain = "refuse"
 link-tie-order = "zid-bytes"
 crossing-links = "keep-each"
 group-tx-coalesce = "off"
@@ -12513,6 +12547,7 @@ routing-table-sharing = "rwlock"
 reassembly-pool-overflow = "reject"
 fragment-first-after-gap = "drop"
 stale-sn-chain = "end"
+reply-ext-chain = "refuse"
 link-tie-order = "zid-number"
 crossing-links = "keep-each"
 group-tx-coalesce = "off"

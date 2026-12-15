@@ -226,8 +226,9 @@ pub struct MulticastConfig {
     /// `codec-declare` has no member declarations to keep apart.
     pub scope_members: bool,
     /// The rules the records of the group's members are judged by: the group's link's
-    /// (`crate::session_init_params::LinkRxConf::chain_rules`) where the config is a group
-    /// session's (`Self::of_group`), the build's for one built of the lease alone.
+    /// (`crate::session_init_params::LinkRxConf::chain_rules`), a Reply's chain read as the
+    /// group's `reply-ext-chain` policy says, where the config is a group session's
+    /// (`Self::of_group`); the build's for one built of the lease alone.
     pub chain_rules: crate::ext_admit::ChainRules,
     /// How a member's lease runs out (`lease-expiry`, [`MulticastDispatcher::sweep_one`]): the group's
     /// session's where the config is a group session's ([`Self::of_group`]), the build's for one
@@ -341,7 +342,10 @@ impl MulticastConfig {
             lease_ms: params.lease_ms,
             max_sessions: params.max_sessions,
             scope_members,
-            chain_rules: params.link_rx.chain_rules,
+            chain_rules: params
+                .link_rx
+                .chain_rules
+                .reading_replies_by(params.policy.reply_ext_chain()),
             lease_expiry: crate::policy_binding::Bound::inside(params.policy.lease_expiry()),
             link_lease: crate::policy_binding::Bound::inside(params.policy.link_lease()),
             stale_sn_chain: crate::policy_binding::Bound::inside(params.policy.stale_sn_chain()),

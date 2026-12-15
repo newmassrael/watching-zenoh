@@ -212,7 +212,7 @@ mod tests {
                 for m in [0u8, EXT_FLAG_M] {
                     let eid = id | m | EXT_ENC_MASK;
                     for z in [0u8, crate::ext_header::EXT_FLAG_Z] {
-                        let verdict = judge_ext_chain(ChainRules::Body, carrier, [eid | z]);
+                        let verdict = judge_ext_chain(ChainRules::BODY, carrier, [eid | z]);
                         assert_eq!(
                             verdict,
                             ExtAdmission::ReservedEncoding { eid },
@@ -226,7 +226,7 @@ mod tests {
         // Behind an admissible entry it is still the one reported.
         assert_eq!(
             judge_ext_chain(
-                ChainRules::Body,
+                ChainRules::BODY,
                 ExtCarrier::Transport(wire_const::T_MID_INIT),
                 [0x81u8, 0x6F]
             ),
@@ -236,7 +236,7 @@ mod tests {
         for enc in [0x00u8, 0x20, 0x40] {
             assert_eq!(
                 judge_ext_chain(
-                    ChainRules::Body,
+                    ChainRules::BODY,
                     ExtCarrier::Transport(wire_const::T_MID_KEEP_ALIVE),
                     [0x0F | enc]
                 ),
@@ -245,7 +245,7 @@ mod tests {
         }
         // A carrier this build cannot name is still unjudged.
         assert_eq!(
-            judge_ext_chain(ChainRules::Body, ExtCarrier::Transport(0x1F), [0x6F]),
+            judge_ext_chain(ChainRules::BODY, ExtCarrier::Transport(0x1F), [0x6F]),
             ExtAdmission::Unjudged
         );
     }
@@ -330,7 +330,7 @@ mod tests {
                 (false, false) => ExtAdmission::MalformedExt { eid },
             };
             assert_eq!(
-                judge_ext_entries(ChainRules::Body, carrier, [entry]),
+                judge_ext_entries(ChainRules::BODY, carrier, [entry]),
                 want,
                 "{carrier:?}: {eid:#04x}"
             );

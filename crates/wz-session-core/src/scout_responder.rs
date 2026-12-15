@@ -591,21 +591,21 @@ mod tests {
         let refused = ExtAdmission::ReservedEncoding { eid: 0x6F };
         let frame = parse_scouting(&reserved).expect("the Scout decodes");
         assert_eq!(
-            frame.ext_admission(ChainRules::Pico),
+            frame.ext_admission(ChainRules::PICO),
             ExtAdmission::Admissible
         );
-        assert_eq!(frame.ext_admission(ChainRules::Body), refused);
+        assert_eq!(frame.ext_admission(ChainRules::BODY), refused);
         for rule in [ScoutingExtRule::ReadPast, ScoutingExtRule::Refuse] {
             let hello = answered(answer_scout_under(
                 &me,
                 &reserved,
                 None,
                 rule,
-                ChainRules::Pico,
+                ChainRules::PICO,
             ));
             assert!(!hello.is_empty(), "{rule:?}");
             assert_eq!(
-                answer_scout_under(&me, &reserved, None, rule, ChainRules::Body),
+                answer_scout_under(&me, &reserved, None, rule, ChainRules::BODY),
                 ScoutDecision::Ignored(ScoutIgnored::ChainRefused { verdict: refused }),
                 "{rule:?}"
             );

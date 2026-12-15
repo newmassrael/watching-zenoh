@@ -1045,6 +1045,20 @@ mod tests {
             original_default("stale-sn-chain", Original::ZenohC),
             Some("keep")
         );
+        // zenoh-pico refuses a Reply for any extension it carries; zenoh only for a mandatory one,
+        // and zenoh-c opens zenoh's.
+        assert_eq!(
+            original_default("reply-ext-chain", Original::ZenohPico),
+            None
+        );
+        assert_eq!(
+            original_default("reply-ext-chain", Original::Zenoh),
+            Some("read-past")
+        );
+        assert_eq!(
+            original_default("reply-ext-chain", Original::ZenohC),
+            Some("read-past")
+        );
         // zenoh-pico's Open announces 0; zenoh's a hash of the two zids, and zenoh-c opens zenoh's.
         assert_eq!(
             original_default("open-initial-sn", Original::ZenohPico),
@@ -1316,6 +1330,9 @@ mod tests {
             build
                 .select_stale_sn_chain(own_or_build(original, StaleSnChain::STATED))
                 .expect("inside the domain");
+            build
+                .select_reply_ext_chain(own_or_build(original, ReplyExtChain::STATED))
+                .expect("inside the domain");
             assert_eq!(
                 opened,
                 build,
@@ -1369,6 +1386,7 @@ mod tests {
                     "initial-push-remote",
                     "fragment-first-after-gap",
                     "stale-sn-chain",
+                    "reply-ext-chain",
                 ]
                 .contains(policy),
                 "{policy} of {}: an original's value this test does not expect",
@@ -1470,6 +1488,13 @@ mod tests {
                 assert_eq!(
                     SessionPolicy::of_original(pico).fragment_first_after_gap(),
                     FragmentFirstAfterGap::Drop
+                );
+            }
+            if !ReplyExtChain::STATED && !ReplyExtChain::own_allowance_stated(pico) {
+                assert!(ReplyExtChain::DOMAIN.contains(ReplyExtChain::Refuse));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).reply_ext_chain(),
+                    ReplyExtChain::Refuse
                 );
             }
             if !StaleSnChain::STATED && !StaleSnChain::own_allowance_stated(pico) {
@@ -1748,6 +1773,7 @@ mod tests {
         pico!(InitialPushRemote, InitialPushRemote::AnyRole);
         pico!(FragmentFirstAfterGap, FragmentFirstAfterGap::Drop);
         pico!(StaleSnChain, StaleSnChain::End);
+        pico!(ReplyExtChain, ReplyExtChain::Refuse);
         pico!(LinkRefusal, LinkRefusal::Fin);
         pico!(EstablishmentFailure, EstablishmentFailure::Fin);
         let tls = if cfg!(feature = "carries-tls-empty-roots-refused") {

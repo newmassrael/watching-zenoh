@@ -1176,6 +1176,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "off",
     ),
     (
+        "reply-ext-chain",
+        "WZ_POLICY_REPLY_EXT_CHAIN",
+        &["refuse", "read-past"],
+        "refuse",
+    ),
+    (
         "outbound-key-canon",
         "WZ_POLICY_OUTBOUND_KEY_CANON",
         &["off", "on"],
@@ -1419,6 +1425,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_GROUP_TX_COALESCE", "zenoh", "on"),
     ("WZ_POLICY_LINK_ADMISSION", "zenoh-c", "on"),
     ("WZ_POLICY_LINK_ADMISSION", "zenoh", "on"),
+    ("WZ_POLICY_REPLY_EXT_CHAIN", "zenoh-c", "read-past"),
+    ("WZ_POLICY_REPLY_EXT_CHAIN", "zenoh", "read-past"),
     ("WZ_POLICY_TLS_MATERIAL_AT_LINK", "zenoh-c", "on"),
     ("WZ_POLICY_TLS_MATERIAL_AT_LINK", "zenoh", "on"),
     ("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED", "zenoh-c", "off"),

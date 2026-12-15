@@ -73,6 +73,7 @@ mod query_consolidation_wire_byte_divergence;
 mod r300_outbound_keyexpr_gate;
 mod raweth_framing_pico_layout;
 mod reply_err_qos_twice_and_diff;
+mod reply_ext_chain_twice_and_diff;
 mod reply_keyexpr_contract_zenoh_zget;
 mod reply_qos_zenohd_differential;
 mod usrpwd_zenohd_interop;

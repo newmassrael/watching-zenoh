@@ -8153,9 +8153,9 @@ mod build_numbers {
             selected.expect("a build carrying ext-body-rules admits each value");
             let link_rx = pico_link_rx(&policy, &limits);
             // Whether the session core this library links has the rules to turn on.
-            let has_rules = ChainRules::BUILD != ChainRules::Pico;
+            let has_rules = ChainRules::BUILD.adds_body_rules();
             assert_eq!(
-                link_rx.chain_rules == ChainRules::Pico,
+                !link_rx.chain_rules.adds_body_rules(),
                 !(value == ExtBodyRules::On && has_rules),
                 "under {value:?}"
             );

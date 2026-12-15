@@ -1300,9 +1300,9 @@ mod tests {
             }
             selected.expect("a build carrying ext-body-rules admits each value");
             let ask = ScoutAsk::under(at, 3, None, 100, &policy);
-            let has_rules = ChainRules::BUILD != ChainRules::Pico;
+            let has_rules = ChainRules::BUILD.adds_body_rules();
             assert_eq!(
-                ask.chain_rules == ChainRules::Pico,
+                !ask.chain_rules.adds_body_rules(),
                 !(value == ExtBodyRules::On && has_rules),
                 "under {value:?}"
             );

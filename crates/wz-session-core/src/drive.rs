@@ -3752,6 +3752,46 @@ mod mandatory_extension_seam_tests {
         );
     }
 
+    /// A batch whose Response carries a Reply with an extension that is not mandatory is refused
+    /// at the seam under `reply-ext-chain` = `refuse`, as zenoh-pico refuses it, and admitted
+    /// under `read-past`, as zenoh admits it; the same Reply with no extension is admitted under
+    /// both. Turned red by a seam that judges a Reply's chain by the `M` bit alone, or by the
+    /// build's rule and not the one it is handed.
+    #[cfg(all(feature = "alloc", feature = "codec-response"))]
+    #[test]
+    fn a_reply_carrying_an_extension_is_refused_or_read_as_its_rule_says() {
+        use crate::ext_admit::ChainRules;
+        use crate::policy::ReplyExtChain;
+        use crate::policy_binding::PolicyValue as _;
+        // A Response to request 1 on `k`, then its Reply: with the unit extension 0x0E, the last
+        // of its chain, and without, each followed by a Put of one byte.
+        let with_ext = [0x3B, 0x01, 0x00, 0x01, b'k', 0x84, 0x0E, 0x01, 0x01, 0xAA];
+        let without = [0x3B, 0x01, 0x00, 0x01, b'k', 0x04, 0x01, 0x01, 0xAA];
+        let admitted = |rules: ChainRules, bytes: &[u8]| {
+            crate::network_message::admit_frame_payload_in(
+                rules,
+                &crate::link::RxBytes::from(bytes.to_vec()),
+            )
+            .map(|messages| messages.len())
+        };
+        let mut judged = 0;
+        for rule in [ReplyExtChain::Refuse, ReplyExtChain::ReadPast] {
+            if !ReplyExtChain::DOMAIN.contains(rule) {
+                continue;
+            }
+            judged += 1;
+            let rules = ChainRules::BUILD.reading_replies_by(rule);
+            let want = if rule == ReplyExtChain::Refuse {
+                Err(crate::parse_error::InboundParseError::UnknownMandatoryExt { eid: 0x0E })
+            } else {
+                Ok(1)
+            };
+            assert_eq!(admitted(rules, &with_ext), want, "{rule:?}");
+            assert_eq!(admitted(rules, &without), Ok(1), "{rule:?}");
+        }
+        assert!(judged >= 1, "the build's domain holds a value");
+    }
+
     /// The seam and the walk of a link's frame judge a batch by the rules they are handed, not by
     /// the build's: a Put carrying an entry of the reserved encoding with the `M` bit clear passes
     /// zenoh-pico's rules and is refused by C33's, in one build. Turned red by a seam or a walk
@@ -3786,12 +3826,12 @@ mod mandatory_extension_seam_tests {
         reserved[entry] = 0x6F;
         let refusal = crate::parse_error::InboundParseError::ReservedExtEncoding { eid: 0x6F };
         let frame = crate::link::RxBytes::from(reserved.clone());
-        assert!(crate::network_message::admit_frame_payload_in(ChainRules::Pico, &frame).is_ok());
+        assert!(crate::network_message::admit_frame_payload_in(ChainRules::PICO, &frame).is_ok());
         assert_eq!(
-            crate::network_message::admit_frame_payload_in(ChainRules::Body, &frame).unwrap_err(),
+            crate::network_message::admit_frame_payload_in(ChainRules::BODY, &frame).unwrap_err(),
             refusal
         );
-        for (rules, admitted) in [(ChainRules::Pico, true), (ChainRules::Body, false)] {
+        for (rules, admitted) in [(ChainRules::PICO, true), (ChainRules::BODY, false)] {
             let mut host = Lent(0);
             let walked = super::walk_records_in_place(
                 rules,

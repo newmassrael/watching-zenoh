@@ -102,7 +102,7 @@ mod tests {
         assert!(!ask.on_group);
         assert!(!ask.rx_verdicts);
         assert_eq!(ask.chains, ScoutingExtRule::Refuse);
-        assert_eq!(ask.chain_rules, ChainRules::Pico);
+        assert!(!ask.chain_rules.adds_body_rules());
         assert_eq!(ask.wildcard, SessionPolicy::defaults().scout_wildcard_ask());
     }
 }
