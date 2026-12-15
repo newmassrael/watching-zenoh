@@ -754,17 +754,29 @@ pub enum LinkKey {
     BatchSize,
     /// [`BATCHING`].
     Batching,
+    /// `join`: the groups a `udp/` group's endpoint joins, one value its reader splits.
+    Join,
+    /// `ttl` (`crate::group_locator::TTL_KEY`).
+    Ttl,
+    /// `bind` (`crate::group_locator::BIND_KEY`).
+    Bind,
+    /// `dscp` (`crate::group_locator::DSCP_KEY`).
+    Dscp,
 }
 
 impl LinkKey {
     /// Every row, in the order a key is looked up.
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 10] = [
         Self::Tout,
         Self::Iface,
         Self::SoSndbuf,
         Self::SoRcvbuf,
         Self::BatchSize,
         Self::Batching,
+        Self::Join,
+        Self::Ttl,
+        Self::Bind,
+        Self::Dscp,
     ];
 
     /// The key as written in a span.
@@ -776,13 +788,17 @@ impl LinkKey {
             Self::SoRcvbuf => SO_RCVBUF_KEY,
             Self::BatchSize => BATCH_SIZE_KEY,
             Self::Batching => BATCHING_KEY,
+            Self::Join => "join",
+            Self::Ttl => crate::group_locator::TTL_KEY,
+            Self::Bind => crate::group_locator::BIND_KEY,
+            Self::Dscp => crate::group_locator::DSCP_KEY,
         }
     }
 }
 
 /// The keys of [`LinkKey`] a link reads, as one set.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct LinkKeys(u8);
+pub struct LinkKeys(u16);
 
 impl LinkKeys {
     /// No key: a link that reads no `#config` span.
@@ -790,7 +806,7 @@ impl LinkKeys {
 
     /// This set and `key`.
     pub const fn with(self, key: LinkKey) -> Self {
-        Self(self.0 | 1 << key as u8)
+        Self(self.0 | 1 << key as u16)
     }
 
     /// This set and every key of `other`.
@@ -800,7 +816,7 @@ impl LinkKeys {
 
     /// Whether `key` is of this set.
     pub const fn has(self, key: LinkKey) -> bool {
-        self.0 & (1 << key as u8) != 0
+        self.0 & (1 << key as u16) != 0
     }
 }
 
@@ -823,10 +839,16 @@ pub struct LinkConfigRow {
 }
 
 impl LinkConfigRow {
-    /// `value`, the first written for `key`, read into its member by the key's row.
+    /// `value`, the one the walk took for `key`, read into its member by the key's row; a key whose
+    /// word its reader reads by its own rules has none.
     fn take<'a>(&mut self, key: LinkKey, value: &'a str) -> Result<(), BadStreamBuffer<'a>> {
         match key {
-            LinkKey::Tout | LinkKey::Iface => {}
+            LinkKey::Tout
+            | LinkKey::Iface
+            | LinkKey::Join
+            | LinkKey::Ttl
+            | LinkKey::Bind
+            | LinkKey::Dscp => {}
             LinkKey::SoSndbuf => self.buffers.send = Some(SO_SNDBUF.value(value)?),
             LinkKey::SoRcvbuf => self.buffers.receive = Some(SO_RCVBUF.value(value)?),
             LinkKey::BatchSize => self.batch = u16::try_from(BATCH_SIZE.value(value)?).ok(),
@@ -839,46 +861,135 @@ impl LinkConfigRow {
     }
 }
 
+/// Which value of a key written twice in a span a reader takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepeatedKey {
+    /// The first; later ones are passed over unread.
+    First,
+    /// The last; earlier ones are not judged.
+    Last,
+}
+
+/// What a reader does at a pair of a key it does not read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnknownKey {
+    /// Tells it as left and reads on, each pair cut at its `;`, an empty one passed over.
+    PassOver,
+    /// Tells it as left and reads nothing after it; each key is the text up to the next `=` over
+    /// the whole rest of the span, so a pair with no `=` joins the next pair's key, an empty pair
+    /// opens one, and a rest with no `=` at all is malformed.
+    Stop,
+}
+
+/// How a span's pairs are walked: a preset's rule, which the reader of a span is handed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PairRule {
+    /// Which value of a key written twice is taken.
+    pub repeated: RepeatedKey,
+    /// What a pair of a key not read does to the walk.
+    pub unknown: UnknownKey,
+}
+
+impl PairRule {
+    /// Upstream's: `Parameters::get` takes a key's first value and a key no link reads is
+    /// passed over.
+    pub const ZENOH: Self = Self {
+        repeated: RepeatedKey::First,
+        unknown: UnknownKey::PassOver,
+    };
+
+    /// zenoh-pico's (`src/protocol/config.c` @ `z_result_t _z_str_intmap_from_strn(`): the key
+    /// is found by `memchr` of `=` over the rest of the span, a key not in the link's table
+    /// `break`s the loop, and the map's `insert` replaces a key's value.
+    pub const PICO: Self = Self {
+        repeated: RepeatedKey::Last,
+        unknown: UnknownKey::Stop,
+    };
+}
+
+/// The raw value the walk took of each key read, as written: a reader that reads a key by rules of
+/// its own (a group's `join` list, its `bind` address) reads it from here.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LinkWords<'a>([Option<&'a str>; LinkKey::ALL.len()]);
+
+impl<'a> LinkWords<'a> {
+    /// The value taken of `key`, `None` where the span states none or `key` was not read.
+    pub fn get(&self, key: LinkKey) -> Option<&'a str> {
+        self.0[key as usize]
+    }
+}
+
 /// What [`read_link_config`] read of a span.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LinkConfigRead<'a> {
-    /// The values of the keys read.
+    /// The values of the keys read that have a row.
     pub row: LinkConfigRow,
-    /// Whether a pair names no key of the set read, or no key at all (no `=`): a pair a link of
-    /// that set leaves unread, so it opens no link of the text.
+    /// The value taken of each key read.
+    pub words: LinkWords<'a>,
+    /// Whether a pair names no key of the set read, or no key at all (no `=`, under
+    /// [`UnknownKey::PassOver`]): a pair a link of that set leaves unread, so it opens no link of
+    /// the text. Under [`UnknownKey::Stop`] the walk ended there.
     pub left: bool,
-    /// The first value written of a key of the set that its row refuses.
+    /// Whether the rest of the span holds no `=` at all where a key was looked for, under
+    /// [`UnknownKey::Stop`]: zenoh-pico's refusal of the span.
+    pub malformed: bool,
+    /// The first value taken of a key of the set, in the table's order, that its row refuses.
     pub bad: Option<BadStreamBuffer<'a>>,
 }
 
 /// The one reading of a link's `#config` span, for the driver's reading of an endpoint's text,
-/// the open's judgement of it and the statement a link reads of it alike: each pair walked once,
-/// the first value of each key of `keys` read into its member, as upstream's `Parameters::get`
-/// takes the first, and a later one of the key passed over unread. A pair of a key outside `keys`
-/// is told as left, and a value a key's row refuses as bad, and the walk goes on, so a caller
-/// reads the whole span by one walk whatever it asks of it. Out of line: one body for every
-/// caller.
+/// the open's judgement of it, the statement a link reads of it and a group's endpoint alike: each
+/// pair walked once by `rule`, the value it takes of each key of `keys` kept as written and then
+/// read into the key's member, so a value `rule` does not take is not judged. A pair of a key
+/// outside `keys` is told as left, and a value a key's row refuses as bad, so a caller reads the
+/// whole span by one walk whatever it asks of it. Out of line: one body for every caller.
 #[inline(never)]
-pub fn read_link_config(config: &str, keys: LinkKeys) -> LinkConfigRead<'_> {
+pub fn read_link_config(config: &str, keys: LinkKeys, rule: PairRule) -> LinkConfigRead<'_> {
     let mut read = LinkConfigRead::default();
-    let mut seen = LinkKeys::NONE;
-    for pair in pairs(config) {
-        let row = pair.ok().and_then(|(key, value)| {
-            LinkKey::ALL
-                .into_iter()
-                .find(|row| keys.has(*row) && row.name() == key)
-                .map(|row| (row, value))
-        });
-        let Some((key, value)) = row else {
+    let mut rest = config;
+    while !rest.is_empty() {
+        let (key, value) = match rule.unknown {
+            UnknownKey::Stop => {
+                let Some((key, tail)) = rest.split_once('=') else {
+                    read.malformed = true;
+                    break;
+                };
+                let (value, next) = tail.split_once(';').unwrap_or((tail, ""));
+                rest = next;
+                (key, value)
+            }
+            UnknownKey::PassOver => {
+                let (pair, next) = rest.split_once(';').unwrap_or((rest, ""));
+                rest = next;
+                match pair.split_once('=') {
+                    Some(key_value) => key_value,
+                    None => {
+                        read.left |= !pair.is_empty();
+                        continue;
+                    }
+                }
+            }
+        };
+        let Some(row) = LinkKey::ALL
+            .into_iter()
+            .find(|row| keys.has(*row) && row.name() == key)
+        else {
             read.left = true;
+            if rule.unknown == UnknownKey::Stop {
+                break;
+            }
             continue;
         };
-        if seen.has(key) {
-            continue;
+        let word = &mut read.words.0[row as usize];
+        if word.is_none() || rule.repeated == RepeatedKey::Last {
+            *word = Some(value);
         }
-        seen = seen.with(key);
-        if let Err(bad) = read.row.take(key, value) {
-            read.bad.get_or_insert(bad);
+    }
+    for key in LinkKey::ALL {
+        if let Some(value) = read.words.get(key) {
+            if let Err(bad) = read.row.take(key, value) {
+                read.bad.get_or_insert(bad);
+            }
         }
     }
     read
@@ -1163,17 +1274,18 @@ mod tests {
         assert_eq!(own.over(StreamBuffers::NONE), own);
     }
 
-    /// A link's span is read in one walk: the first value of each key of the set into its member,
-    /// a later one passed over unread; empty pairs passed over; a pair of a key outside the set,
-    /// one of a key no row has and one with no `=` told as left; a value its row refuses told as
-    /// bad, the first one written, while the other keys are still read; `tout` and `iface` taken
-    /// whatever their values. Turned red by a reader that takes a later value, refuses a key it was
-    /// not asked for as bad, stops at the first pair left or bad, or reads a key outside its set.
+    /// A link's span is read in one walk by upstream's rule: the first value of each key of the set
+    /// into its member, a later one passed over unread; empty pairs passed over; a pair of a key
+    /// outside the set, one of a key no row has and one with no `=` told as left; a value its row
+    /// refuses told as bad, the first in the table's order, while the other keys are still read;
+    /// `tout` and `iface` taken whatever their values. Turned red by a reader that takes a later
+    /// value, refuses a key it was not asked for as bad, stops at the first pair left or bad, or
+    /// reads a key outside its set.
     #[test]
     fn a_links_span_is_read_in_one_walk_of_its_keys() {
         use super::{
             read_link_config, BadStreamBuffer, LinkConfigRead, LinkConfigRow, LinkKey, LinkKeys,
-            StreamBuffers, BATCH_KEYS,
+            PairRule, StreamBuffers, BATCH_KEYS,
         };
         let every = BATCH_KEYS.with(LinkKey::Tout).with(LinkKey::Iface).and(
             LinkKeys::NONE
@@ -1185,29 +1297,37 @@ mod tests {
             batch,
             unbatched,
         };
-        let read = |row, left, bad| LinkConfigRead { row, left, bad };
-        assert_eq!(
-            read_link_config(
-                ";so_sndbuf=1;;so_rcvbuf=2;batch_size=512;batching=off;tout=x;iface=lo",
-                every
-            ),
-            read(row(Some(1), Some(2), Some(512), true), false, None)
+        let walk = |config, keys| {
+            let read = read_link_config(config, keys, PairRule::ZENOH);
+            assert!(!read.malformed, "{config}");
+            (read.row, read.left, read.bad)
+        };
+        let full = read_link_config(
+            ";so_sndbuf=1;;so_rcvbuf=2;batch_size=512;batching=off;tout=x;iface=lo",
+            every,
+            PairRule::ZENOH,
         );
         assert_eq!(
-            read_link_config("batch_size=512;batch_size=x;so_sndbuf=1", BATCH_KEYS),
-            read(row(None, None, Some(512), false), true, None)
+            (full.row, full.left, full.bad),
+            (row(Some(1), Some(2), Some(512), true), false, None)
+        );
+        assert_eq!(full.words.get(LinkKey::Iface), Some("lo"));
+        assert_eq!(full.words.get(LinkKey::Tout), Some("x"));
+        assert_eq!(
+            walk("batch_size=512;batch_size=x;so_sndbuf=1", BATCH_KEYS),
+            (row(None, None, Some(512), false), true, None)
         );
         assert_eq!(
-            read_link_config("", LinkKeys::NONE),
+            read_link_config("", LinkKeys::NONE, PairRule::ZENOH),
             LinkConfigRead::default()
         );
         for left in ["so_rcvbuf", "so_rcvbufx=2", "dscp=46", "batch_size=1;b"] {
-            assert!(read_link_config(left, every).left, "{left}");
+            assert!(walk(left, every).1, "{left}");
         }
-        assert!(read_link_config("tout=5", LinkKeys::NONE).left);
+        assert!(walk("tout=5", LinkKeys::NONE).1);
         assert_eq!(
-            read_link_config("so_rcvbuf=big;batching=on;so_sndbuf=3;batch_size=0", every),
-            read(
+            walk("so_rcvbuf=big;batching=on;so_sndbuf=3;batch_size=0", every),
+            (
                 row(Some(3), None, None, false),
                 false,
                 Some(BadStreamBuffer {
@@ -1217,13 +1337,81 @@ mod tests {
             )
         );
         assert_eq!(
-            read_link_config("batching=on;iface=eth0", BATCH_KEYS).bad,
+            walk("batching=on;iface=eth0", BATCH_KEYS).2,
             Some(BadStreamBuffer {
                 key: "batching",
                 value: "on"
             })
         );
         assert!(BATCH_KEYS.has(LinkKey::BatchSize) && !BATCH_KEYS.has(LinkKey::Tout));
+    }
+
+    /// zenoh-pico's rule: the last value of a key written twice, so an earlier refused one is not
+    /// judged; the walk ends at a key outside the set, with nothing after it read; a key is the
+    /// text up to the next `=` over the rest, so a pair with no `=` joins the next pair's key and
+    /// an empty pair opens one; a rest with no `=` at all is malformed. A span of no key read (a
+    /// link's metadata) is malformed where it holds no `=` and left at its first pair otherwise.
+    /// Turned red by a walk that takes the first value, reads past an unknown key, cuts a key at
+    /// `;`, passes over an empty pair, or accepts a rest with no `=`.
+    #[test]
+    fn a_span_read_by_zenoh_picos_rule_ends_at_its_first_unknown_key() {
+        use super::{read_link_config, LinkKey, LinkKeys, PairRule, BATCH_KEYS};
+        let group = LinkKeys::NONE
+            .with(LinkKey::Iface)
+            .with(LinkKey::Tout)
+            .with(LinkKey::Join);
+        let pico = |config| read_link_config(config, group, PairRule::PICO);
+        let words = |config| {
+            let read = pico(config);
+            (
+                read.words.get(LinkKey::Iface),
+                read.words.get(LinkKey::Join),
+                read.left,
+                read.malformed,
+            )
+        };
+        for (config, read) in [
+            ("iface=lo;join=a|b", (Some("lo"), Some("a|b"), false, false)),
+            ("iface=lo;", (Some("lo"), None, false, false)),
+            ("join=a;join=b", (None, Some("b"), false, false)),
+            ("iface=lo;bare", (Some("lo"), None, false, true)),
+            ("iface=lo;bare;join=x", (Some("lo"), None, true, false)),
+            (";iface=lo", (None, None, true, false)),
+            ("iface=lo;;join=x", (Some("lo"), None, true, false)),
+            ("iface=lo;ttl=1;join=x", (Some("lo"), None, true, false)),
+            ("iface=a=b", (Some("a=b"), None, false, false)),
+        ] {
+            assert_eq!(words(config), read, "{config}");
+        }
+        let with_ttl = pico_ttl("iface=lo;ttl=1;join=x");
+        assert_eq!(with_ttl, (Some("1"), Some("x"), false));
+        let last = read_link_config("batch_size=0;batch_size=512", BATCH_KEYS, PairRule::PICO);
+        assert_eq!((last.row.batch, last.bad), (Some(512), None));
+        let first = read_link_config("batch_size=0;batch_size=512", BATCH_KEYS, PairRule::ZENOH);
+        assert_eq!(first.row.batch, None);
+        assert!(first.bad.is_some());
+        let metadata = |text| {
+            let read = read_link_config(text, LinkKeys::NONE, PairRule::PICO);
+            (read.left, read.malformed)
+        };
+        assert_eq!(metadata(""), (false, false));
+        assert_eq!(metadata("rel=1;bare"), (true, false));
+        assert_eq!(metadata("bare"), (false, true));
+    }
+
+    /// The group reader's keys with `ttl` among them, read by zenoh-pico's rule.
+    fn pico_ttl(config: &str) -> (Option<&str>, Option<&str>, bool) {
+        use super::{read_link_config, LinkKey, LinkKeys, PairRule};
+        let keys = LinkKeys::NONE
+            .with(LinkKey::Iface)
+            .with(LinkKey::Join)
+            .with(LinkKey::Ttl);
+        let read = read_link_config(config, keys, PairRule::PICO);
+        (
+            read.words.get(LinkKey::Ttl),
+            read.words.get(LinkKey::Join),
+            read.left,
+        )
     }
 
     /// The address and config a locator's parts are written as, after `serial/`.
