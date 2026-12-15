@@ -112,7 +112,7 @@ pub const Z_CONFIG_SCOUTING_WHAT_KEY: u8 = 0x48;
 /// group socket, its verdicts and how it reads a Hello's chain), and the two snapshots of the
 /// scout's config. The tokio engine opens its sockets under its policies; the cooperative engine's
 /// windows read each datagram into the bytes of their table, where the Hello it carries is kept
-/// (`SCOUT_RECORD_BYTES`, by default the multicast batch zenoh-pico reads a scout into).
+/// (`SCOUT_RECORD_BYTES`, by default the unicast batch zenoh-pico reads a scout into).
 mod window {
     use wz_capi_port::ScoutAsk;
 
