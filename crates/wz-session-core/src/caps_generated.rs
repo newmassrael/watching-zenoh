@@ -332,7 +332,7 @@ pub(super) const DECLARATION_SYNC_FINAL_TIMEOUT_MS: usize = limit(
     1000,
 );
 pub(super) const DECLARATION_SYNC_INTERVAL_MS: usize =
-    limit(option_env!("WZ_LIMIT_DECLARATION_SYNC_INTERVAL_MS"), 10);
+    limit(option_env!("WZ_LIMIT_DECLARATION_SYNC_INTERVAL_MS"), 1);
 pub(super) const DECLARATION_SYNC_RX_NO_PROGRESS_MS: usize = limit(
     option_env!("WZ_LIMIT_DECLARATION_SYNC_RX_NO_PROGRESS_MS"),
     0,

@@ -574,7 +574,7 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     (
         "DECLARATION_SYNC_INTERVAL_MS",
         "WZ_LIMIT_DECLARATION_SYNC_INTERVAL_MS",
-        10,
+        1,
     ),
     (
         "DECLARATION_SYNC_RX_NO_PROGRESS_MS",

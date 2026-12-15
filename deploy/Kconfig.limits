@@ -1451,12 +1451,14 @@ config WZ_LIMIT_DECLARATION_SYNC_FINAL_TIMEOUT_MS
 config WZ_LIMIT_DECLARATION_SYNC_INTERVAL_MS
 	int "DECLARATION_SYNC_INTERVAL_MS"
 	range 1 4294967295
-	default 10
+	default 1
 	help
 	  How long, in milliseconds, a paced declaration replay waits between two of its
 	  turns, when the declaration-sync-pacing policy is on. The session keeps being
 	  served during the wait. Waiting for the declarations to be stable steps by it
-	  whether or not that policy is on. Must be at least 1.
+	  whether or not that policy is on. Must be at least 1. The default is that 1: no
+	  upstream paces its declarations, so the step is the shortest wait a clock that
+	  counts in milliseconds makes, the step the engines' own looks take.
 
 config WZ_LIMIT_DECLARATION_SYNC_RX_NO_PROGRESS_MS
 	int "DECLARATION_SYNC_RX_NO_PROGRESS_MS"
