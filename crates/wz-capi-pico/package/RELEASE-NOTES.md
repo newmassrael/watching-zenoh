@@ -18,8 +18,8 @@ SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
   "File name"): the library's, `<name>-<major>.dll` from 1.0 on and `<name>-0_<minor>.dll` before
   it, or the ABI major, `<name>-<major>.dll`; "ABI" states the ABI major and revision apart.
 <!-- build: carries -->
-- A message catalog sample, the usage notes, the licence of the library and the notices of every
-  package it links.
+- The usage notes, the configuration documents of the capabilities this build has (`README.md`
+  lists them), the licence of the library and the notices of every package it links.
 <!-- build: examples -->
 
 ## How it was checked
