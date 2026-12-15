@@ -185,6 +185,13 @@ impl<R: SessionRuntime> TransportTx<R> {
         self.conduits.start_at(initial_sn);
     }
 
+    /// Frame every conduit's place by `frame`, each under its conduit's lock: what a link's
+    /// establishment settled, or a group's terms, for every message after it.
+    #[cfg(wz_data_send)]
+    pub(crate) fn frame(&self, frame: crate::send_place::PlaceFrame) {
+        self.conduits.frame(frame);
+    }
+
     /// Mint the next number of `priority`'s conduit on `reliable`'s channel on the ring of
     /// `mask`, under the conduit's lock: a unicast session's door to its numbers.
     #[cfg(feature = "session-unicast")]
@@ -2218,8 +2225,6 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             false
         };
         let place = &mut batch.place;
-        place.frame_by(emit.mtu, emit.sn_mask);
-        place.numbers_mut().on_ring(emit.sn_mask);
         #[cfg(not(feature = "tx-lend-only"))]
         place.lend_mut().size_next_frame(emit.worst_case_payload);
         // A lean message is a batch of its own, which leaves no frame open behind it.
@@ -2713,12 +2718,20 @@ impl<R: SessionRuntime> GroupTx<R> {
         #[cfg(feature = "transport-compression")]
         link.settle_compression(limits.compresses);
         link.transport_available.open();
+        let tx = TransportTx::new(
+            initial_sn,
+            #[cfg(feature = "transport-stats")]
+            metrics,
+        );
+        // A group's terms are its own from the start: its conduits are framed by them once.
+        #[cfg(wz_data_send)]
+        tx.frame(crate::send_place::PlaceFrame {
+            reliable: limits.frame_budget,
+            best_effort: limits.frame_budget,
+            sn_mask: limits.sn_mask,
+        });
         Self {
-            tx: TransportTx::new(
-                initial_sn,
-                #[cfg(feature = "transport-stats")]
-                metrics,
-            ),
+            tx,
             link,
             limits,
             #[cfg(wz_data_send)]
@@ -2966,8 +2979,6 @@ impl<R: SessionRuntime> GroupTx<R> {
             },
             FrameEmit {
                 reliable: message.conduit.reliable,
-                mtu: self.limits.frame_budget,
-                sn_mask: self.limits.sn_mask,
                 deadline,
                 #[cfg(not(feature = "tx-lend-only"))]
                 worst_case_payload: message.size,
@@ -3086,8 +3097,9 @@ impl Default for BatchTx {
 
 impl BatchTx {
     /// A conduit with nothing staged, whose first frame on either channel is numbered
-    /// `initial_sn`. Its frames are cut by what each sender states (`SendPlace::frame_by`): the
-    /// conduit is the place's own, mapped by the sender, and the link compresses what it is handed.
+    /// `initial_sn`. Its frames are cut by what its link's establishment or its group settles
+    /// (`SendPlace::frame`): the conduit is the place's own, mapped by the sender, and the link
+    /// compresses what it is handed.
     fn numbered_from(initial_sn: u64) -> Self {
         Self {
             #[cfg(wz_data_send)]
@@ -4160,6 +4172,17 @@ impl<R: SessionRuntime> TxConduits<R> {
         }
     }
 
+    /// Every conduit's place framed by `frame`, each under its lock.
+    #[cfg(wz_data_send)]
+    fn frame(&self, frame: crate::send_place::PlaceFrame) {
+        for conduit in &self.conduits {
+            R::with_own_lock(conduit, |batch| {
+                batch.place.frame(frame);
+                batch.numbers_mut().on_ring(frame.sn_mask);
+            });
+        }
+    }
+
     /// Where the conduits' batch frames were staged, summed over them: in a lent slot, or on the
     /// heap and why.
     #[cfg(all(
@@ -4254,8 +4277,8 @@ pub struct ConduitTxSn {
     reliable: u64,
     /// Next count for the best-effort channel (pico `_sn_tx_best_effort`).
     best_effort: u64,
-    /// The ring the conduit's send place numbers its frames on, which its sender states with
-    /// each message; the whole count's low half until one does.
+    /// The ring the conduit's send place numbers its frames on, which its link's establishment
+    /// or its group settles; the whole count's low half until one does.
     ring: crate::sn::Sn,
 }
 
@@ -4521,19 +4544,14 @@ pub(crate) enum Pushed {
 }
 
 /// What a sender states with each message its conduit's place writes ([`TxRoute::write`]): the
-/// channel, the limits its frames are cut and numbered by, the deadline it waits within and the
-/// bound of its body. Resolved together before the conduit's lock is taken, by a link's dispatch
+/// channel, the deadline it waits within and the bound of its body. The limits its frames are cut
+/// and numbered by are the place's, framed once ([`TransportTx::frame`]). Resolved together before the conduit's lock is taken, by a link's dispatch
 /// and a group's send alike. All `Copy`, so the grouping is free.
 #[cfg(wz_data_send)]
 #[derive(Clone, Copy)]
 pub(crate) struct FrameEmit<'c> {
     /// Reliable vs best-effort — selects the channel and the frame's R flag.
     pub(crate) reliable: bool,
-    /// The outbound budget one frame may occupy; over it, the message
-    /// fragments (or is refused where fragmentation is compiled out).
-    pub(crate) mtu: usize,
-    /// The negotiated SN ring the conduit's frames are numbered on.
-    pub(crate) sn_mask: crate::sn::Sn,
     /// R2926 — how the message's congestion deadline is made: what is left of it after the ask
     /// for the first frame's room, which a fragment chain asks again against before each further
     /// fragment. Made where a frame opens or a wait for the conduit begins, not for a message that

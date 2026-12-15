@@ -735,9 +735,11 @@ pub use crate::session_init_params::{
 /// can stand for "not settled".
 ///
 /// A word holds the ring resolution in bits 0-7, the budget in bits 8-23 (at most 65535: the
-/// batch advertisements are `u16`) and the settled bit (`SETTLED`) in bit 24. The three are stored and
-/// loaded as one word, so a reader never sees a budget of one establishment with the ring or
-/// the settled bit of another.
+/// batch advertisements are `u16`), the settled bit (`SETTLED`) in bit 24, and what a send asks
+/// of the link's negotiation, whether it runs QoS and whether it is lean, in bits 25 and 26. They
+/// are stored and loaded as one word, so a reader never sees a budget of one establishment with
+/// the ring, the settled bit or the negotiation of another. A send reads its class's word once,
+/// behind the send gate ([`TxPlan`]).
 #[cfg(wz_data_send)]
 #[derive(Debug)]
 pub struct TxLimits {
@@ -749,6 +751,12 @@ pub struct TxLimits {
 impl TxLimits {
     /// The bit of a word that says the word was settled.
     const SETTLED: u32 = 1 << 24;
+    /// The bit that says the link negotiated QoS.
+    #[cfg(feature = "transport-qos")]
+    const QOS: u32 = 1 << 25;
+    /// The bit that says the link negotiated the lean transport.
+    #[cfg(feature = "transport-lowlatency")]
+    const LEAN: u32 = 1 << 26;
 
     /// Limits not settled yet.
     const fn new() -> Self {
@@ -765,13 +773,38 @@ impl TxLimits {
         }
     }
 
-    /// Settle the limits of `class`.
-    fn settle(&self, class: crate::reliability::Reliability, budget: usize, ring: u8) {
+    /// Settle the limits of `class`, and the negotiation `plan` states.
+    fn settle(
+        &self,
+        class: crate::reliability::Reliability,
+        budget: usize,
+        ring: u8,
+        plan: TxPlan,
+    ) {
         let budget = u32::from(u16::try_from(budget).unwrap_or(u16::MAX));
-        self.word(class).store(
-            Self::SETTLED | (budget << 8) | u32::from(ring),
-            Ordering::Release,
-        );
+        let word = Self::SETTLED | (budget << 8) | u32::from(ring);
+        #[cfg(feature = "transport-qos")]
+        let word = if plan.qos { word | Self::QOS } else { word };
+        #[cfg(feature = "transport-lowlatency")]
+        let word = if plan.lean { word | Self::LEAN } else { word };
+        #[cfg(not(any(feature = "transport-qos", feature = "transport-lowlatency")))]
+        let _ = plan;
+        self.word(class).store(word, Ordering::Release);
+    }
+
+    /// What a send of `class` reads of the link's negotiation, or `None` while the limits are
+    /// unsettled.
+    #[inline]
+    fn plan(&self, class: crate::reliability::Reliability) -> Option<TxPlan> {
+        let word = self.word(class).load(Ordering::Acquire);
+        #[cfg(not(any(feature = "transport-qos", feature = "transport-lowlatency")))]
+        let _ = word;
+        ((word & Self::SETTLED) != 0).then_some(TxPlan {
+            #[cfg(feature = "transport-qos")]
+            qos: word & Self::QOS != 0,
+            #[cfg(feature = "transport-lowlatency")]
+            lean: word & Self::LEAN != 0,
+        })
     }
 
     /// Withdraw the limits of both classes: the link they were settled for is being opened
@@ -792,6 +825,34 @@ impl TxLimits {
         let word = self.word(class).load(Ordering::Acquire);
         ((word & Self::SETTLED) != 0)
             .then_some((((word >> 8) & 0xFFFF) as usize, (word & 0xFF) as u8))
+    }
+}
+
+/// What a send reads of its link's negotiation, settled with the link's limits ([`TxLimits`]) and
+/// read once a send, behind the send gate: the link does not move it while it is established. The
+/// budget and the ring the frames are cut and numbered by are not in it: the conduits' places are
+/// framed by them once, where the limits are settled.
+#[cfg(wz_data_send)]
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TxPlan {
+    /// Whether the link negotiated QoS: a message rides its own priority's conduit, and the
+    /// DEFAULT one otherwise.
+    #[cfg(feature = "transport-qos")]
+    qos: bool,
+    /// Whether the link negotiated the lean transport, whose messages ride no frame.
+    #[cfg(feature = "transport-lowlatency")]
+    lean: bool,
+}
+
+#[cfg(wz_data_send)]
+impl TxPlan {
+    /// The conduit a message of `priority` rides.
+    fn conduit_of(self, priority: Priority) -> Priority {
+        #[cfg(feature = "transport-qos")]
+        if !self.qos {
+            return Priority::DEFAULT;
+        }
+        priority
     }
 }
 
@@ -6307,16 +6368,33 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn settle_tx_limits(&self) -> crate::link::TxQueueShape {
         let peer = self.fact_inbound_peer_init_caps(|slot| *slot);
         let ring = PeerInitCaps::negotiated_seq_num_res(self.params.seq_num_res.wire_code(), peer);
+        let plan = TxPlan {
+            #[cfg(feature = "transport-qos")]
+            qos: self.is_qos(),
+            #[cfg(feature = "transport-lowlatency")]
+            lean: self.is_lowlatency(),
+        };
         let mut batch = 0;
+        let mut budgets = [0; 2];
         // The reliable class last: the batch the loop leaves is the link's negotiated one.
-        for class in [
+        for (class, budget) in [
             crate::reliability::Reliability::BestEffort,
             crate::reliability::Reliability::Reliable,
-        ] {
+        ]
+        .into_iter()
+        .zip(&mut budgets)
+        {
             batch = self.batch_mtu_for(peer, class);
-            let budget = batch.saturating_sub(self.batch_envelope_bytes_for(class));
-            self.link.tx_limits.settle(class, budget, ring);
+            *budget = batch.saturating_sub(self.batch_envelope_bytes_for(class));
+            self.link.tx_limits.settle(class, *budget, ring, plan);
         }
+        // Every conduit's place is framed here, once an establishment, and not by each send.
+        let [best_effort, reliable] = budgets;
+        self.tx.frame(crate::send_place::PlaceFrame {
+            reliable,
+            best_effort,
+            sn_mask: crate::sn::mask_from_res(ring),
+        });
         let shape = self.tx_queue_shape_over(batch);
         // The queue shape a sender that may not wait reads before it begins a fragment chain,
         // the one the established link's queue takes.
@@ -11298,16 +11376,28 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "alloc")]
         let droppable = droppable
             && crate::runtime_cell::FlagCell::load(&self.drops_for_room, Ordering::Relaxed);
+        // The gate and the link's negotiation, read once, here, before any conduit lock is taken
+        // (`TxPlan`): they are settled before the gate opens, and a reopen withdraws them behind
+        // the closed gate, so a plan not settled when it is read is the same refusal as a gate
+        // found closed. The budget and the ring the frames are cut and numbered by are the
+        // conduits' places', framed where the limits were settled.
+        let wire_reliability = crate::reliability::Reliability::from_reliable_bool(reliable);
+        let plan = if self.sends_open() {
+            self.link.tx_limits.plan(wire_reliability)
+        } else {
+            None
+        };
         // R311y215 (transport-qos) — the EFFECTIVE Frame priority: the caller's
         // message priority when this session negotiated QoS, else forced to
         // DEFAULT (a non-QoS session has one PRIORITY conduit and writes no
         // ext_qos, so every Frame is Data — note it still splits by RELIABILITY
         // into two SN rings, the R311y222 batch key). `priority` then selects the
-        // SN conduit at each
-        // mint and (when != DEFAULT) the ext_qos the Frame carries. When
-        // `transport-qos` does not compile, `priority` passes straight to the
-        // single-conduit mint (ignored) — no cfg-skew.
-        let priority = self.conduit_priority(priority);
+        // SN conduit at each mint and (when != DEFAULT) the ext_qos the Frame
+        // carries. A send the gate refuses reads the session's facts, for its count.
+        let priority = match plan {
+            Some(plan) => plan.conduit_of(priority),
+            None => self.conduit_priority(priority),
+        };
         // R2825 — the registry's payload histogram, at the same entry point: upstream observes a
         // payload before a link is chosen. Every count of the message is labelled by the band of
         // the conduit its frame rides, as a group labels its own: the statistics describe the
@@ -11340,23 +11430,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // would wait another `wait_before_close` for a link that has just been found not to
         // take one (zenoh 1.10.2 disables the pipelines when it decides the close).
         //
-        // The gate's answer is the frame budget and SN ring the message's class is sent with
-        // ([`Self::negotiated_tx_limits_for`]): they are settled before the gate opens, and a
-        // reopen withdraws them behind the closed gate, so limits not settled when they are read
-        // are the same refusal as a gate found closed (the gate closed between the two reads).
-        // Read once, here, before any conduit lock is taken.
-        let wire_reliability = crate::reliability::Reliability::from_reliable_bool(reliable);
-        let limits = if self.sends_open() {
-            self.negotiated_tx_limits_for(wire_reliability)
-        } else {
-            None
-        };
-        let Some((mtu, sn_mask)) = limits else {
+        // The gate was read with the link's negotiation, above (`plan`).
+        let Some(plan) = plan else {
             // R2825 — no link can take it: upstream's `no-link` drop.
             #[cfg(feature = "transport-stats")]
             self.drop_for_no_link(priority, _count.class());
             return Err(SendWireError::TransportUnavailable);
         };
+        // Read past the gate only by the lean read.
+        #[cfg(not(feature = "transport-lowlatency"))]
+        let _ = plan;
         // R2825 — the network-message counter, on the link this message's
         // conduit is routed to: the same `(reliability, priority)` choice the
         // frame carrying it will make in `send_wire`, so a message and its
@@ -11404,9 +11487,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // (`io/zenoh-transport/src/unicast/lowlatency/link.rs` @
         // `pub(crate) async fn send_with_link(`). The gate above lets a data send through
         // only once the link is established, by when the capability is final (negotiated
-        // at the Init exchange), so reading `is_lowlatency()` here needs no guard of its own.
+        // at the Init exchange), so the plan the gate answered with states it.
         #[cfg(feature = "transport-lowlatency")]
-        let lean = self.is_lowlatency();
+        let lean = plan.lean;
         // R2952 (open-debt item 835) — a `BlockFirst` message leaves the
         // synchronous path here, once it has a link (upstream schedules it
         // after link selection, and its lowlatency transport has no block-first
@@ -11448,10 +11531,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // the same negotiated batch as the frame.
         //
         // R311kb — and the negotiated SN ring every mint below walks
-        // ([`Self::negotiated_sn_mask`]). Both are `mtu` and `sn_mask`, the
-        // gate's answer above, settled at establishment
-        // ([`Self::negotiated_tx_limits_for`]) and read before any conduit
-        // lock. The budget is the message's class's: a best-effort
+        // ([`Self::negotiated_sn_mask`]). Both are settled at establishment
+        // ([`Self::negotiated_tx_limits_for`]), which frames every conduit's
+        // place by them once. The budget is the message's class's: a best-effort
         // message batches and fragments to what the link's best-effort carriage
         // takes, which a datagram companion bounds below its streams.
 
@@ -11641,8 +11723,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             },
             crate::transport_tx::FrameEmit {
                 reliable,
-                mtu,
-                sn_mask,
                 deadline,
                 #[cfg(not(feature = "tx-lend-only"))]
                 worst_case_payload,

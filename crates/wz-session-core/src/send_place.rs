@@ -614,7 +614,13 @@ pub struct SendPlace<L, N = MulticastTxConduits> {
 struct PlaceState {
     /// Whether the lender's bytes are claimed for the batch.
     claimed: bool,
+    /// The place's limits; `frame_budget` is the reliable channel's.
     limits: GroupTxLimits,
+    /// The bytes a frame of the best-effort channel may fill, which a link that carries those
+    /// frames apart bounds below its streams.
+    best_effort_budget: usize,
+    /// The bytes the batch claimed may fill: the budget of the channel it was claimed for.
+    budget: usize,
     /// Whether a datagram the socket refuses is kept rather than waited on: a group's under the
     /// `multicast-send-hold` policy, and a link's, whose link refuses a batch it cannot begin
     /// yet. A build with neither holds nothing.
@@ -658,6 +664,19 @@ struct PlaceState {
     /// What the batch's loss loses of the messages the place was handed.
     #[cfg(feature = "link-loss-count")]
     loss: BatchLoss,
+}
+
+/// What a link's establishment settles of the frames its conduits' places write
+/// ([`SendPlace::frame`]): the bytes a frame of each channel may fill, and the ring its frames
+/// and chains are numbered on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlaceFrame {
+    /// The bytes a frame of the reliable channel may fill.
+    pub reliable: usize,
+    /// The bytes a frame of the best-effort channel may fill.
+    pub best_effort: usize,
+    /// The sequence number ring.
+    pub sn_mask: Sn,
 }
 
 /// What a batch's loss loses of the messages the place was handed: every message its frame holds,
@@ -1142,6 +1161,8 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
             sns,
             state: PlaceState {
                 claimed: false,
+                best_effort_budget: limits.frame_budget,
+                budget: limits.frame_budget,
                 limits,
                 #[cfg(wz_place_keeps)]
                 keeps_refused,
@@ -1223,10 +1244,25 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
         &mut self.lend
     }
 
-    /// Frame by `frame_budget` and cut chains on the ring of `sn_mask`: the limits of a
-    /// transport whose sender states them with each message, as a link's are its channel's.
-    pub fn frame_by(&mut self, frame_budget: usize, sn_mask: Sn) {
-        self.state.limits.frame_budget = frame_budget;
+    /// What the place is framed by ([`Self::frame`]).
+    #[cfg(test)]
+    pub(crate) fn framed(&self) -> PlaceFrame {
+        PlaceFrame {
+            reliable: self.state.limits.frame_budget,
+            best_effort: self.state.best_effort_budget,
+            sn_mask: self.state.limits.sn_mask,
+        }
+    }
+
+    /// Frame by `frame`: what a link's establishment settled, once for every message after it.
+    pub fn frame(&mut self, frame: PlaceFrame) {
+        let PlaceFrame {
+            reliable,
+            best_effort,
+            sn_mask,
+        } = frame;
+        self.state.limits.frame_budget = reliable;
+        self.state.best_effort_budget = best_effort;
         self.state.limits.sn_mask = sn_mask;
     }
 
@@ -1915,7 +1951,7 @@ impl PlaceState {
         let sn = sns.next(lane.priority, lane.reliable);
         let flags = frame_flags(lane.reliable);
         let ext_qos = ext_qos(lane.priority);
-        let want = self.batch(io);
+        let want = self.batch_of(io, lane);
         let mut frame = |room: &mut [u8]| -> Result<usize, CodecError> {
             let mut storage = crate::tx_buf::SliceTxBuf::new(room);
             let mut buf = EncodeBuf::from(&mut storage);
@@ -1961,10 +1997,24 @@ impl PlaceState {
         }
     }
 
-    /// The bytes the batch may fill: the frame budget, no more than a batch the lender lends
-    /// holds.
+    /// The bytes the batch claimed may fill: its channel's frame budget, no more than a batch the
+    /// lender lends holds.
     fn batch<I: Io + ?Sized>(&self, io: &I) -> usize {
-        core::cmp::min(self.limits.frame_budget, io.capacity())
+        core::cmp::min(self.budget, io.capacity())
+    }
+
+    /// The bytes a batch of `lane` may fill, as [`Self::batch`] once it is claimed.
+    fn batch_of<I: Io + ?Sized>(&self, io: &I, lane: Lane) -> usize {
+        core::cmp::min(self.budget_of(lane), io.capacity())
+    }
+
+    /// The frame budget of `lane`'s channel.
+    fn budget_of(&self, lane: Lane) -> usize {
+        if lane.reliable {
+            self.limits.frame_budget
+        } else {
+            self.best_effort_budget
+        }
     }
 
     /// Whether the bytes claimed hold a whole batch.
@@ -1992,7 +2042,7 @@ impl PlaceState {
         kind: BatchKind,
         room: RoomAsk<'_>,
     ) -> Reserved {
-        let want = self.batch(io);
+        let want = self.batch_of(io, lane);
         self.claim_up_to(io, lane, kind, want, room)
     }
 
@@ -2012,7 +2062,7 @@ impl PlaceState {
         span: &crate::frame_encode::FragmentSpan,
         room: RoomAsk<'_>,
     ) -> Reserved {
-        let want = core::cmp::min(span.wire_bound(), self.batch(io));
+        let want = core::cmp::min(span.wire_bound(), self.batch_of(io, lane));
         self.claim_up_to(io, lane, BatchKind::Fragment, want, room)
     }
 
@@ -2029,6 +2079,7 @@ impl PlaceState {
         if self.claimed {
             return Reserved::Claimed;
         }
+        self.budget = self.budget_of(lane);
         let what = BatchFor {
             priority: lane.priority,
             reliable: lane.reliable,
@@ -2257,7 +2308,7 @@ impl PlaceState {
         body: &dyn WireWrite,
     ) -> Result<PushOutcome, SendWireError> {
         let plan = crate::frame_encode::FragmentPlan::measured_by_first(
-            self.batch(io),
+            self.batch_of(io, lane),
             sns.next(lane.priority, lane.reliable),
             self.limits.sn_mask,
             ext_qos(lane.priority),
@@ -2440,7 +2491,9 @@ impl PlaceState {
             // fragment is written while the plan waits on one. Asked of the span, the test the
             // steps before the write already made would have the write compiled once for each.
             if plan.awaits_measure() {
-                let before_last = span.fragments_after(len).saturating_mul(self.batch(io));
+                let before_last = span
+                    .fragments_after(len)
+                    .saturating_mul(self.batch_of(io, lane));
                 if let Some(answer) = io.admit_chain(lane.priority, before_last, &deadline) {
                     self.release(io);
                     return answer;
@@ -2715,8 +2768,8 @@ mod tests {
     use sce_forge_runtime::codec::{CodecError, SceSink};
 
     use super::{
-        BatchBytes, BatchFor, BatchKind, BatchLend, OwnBatch, PlaceMessage, PlaceOffer, PlaceRide,
-        PlaceWire, RingBatch, SendCell, SendPlace, Waited,
+        BatchBytes, BatchFor, BatchKind, BatchLend, OwnBatch, PlaceFrame, PlaceMessage, PlaceOffer,
+        PlaceRide, PlaceWire, RingBatch, SendCell, SendPlace, Waited,
     };
     use crate::limits::SessionLimits;
     use crate::link::{LinkRoom, RoomAnswer, RoomWait};
@@ -4209,6 +4262,46 @@ mod tests {
             seen.last()
                 .is_some_and(|last| last.ends_with(&OTHER[OTHER.len() - 4..])),
             "the other message's bytes end it"
+        );
+    }
+
+    /// A place framed by a budget for each channel cuts each channel's frames by its own: a message
+    /// the reliable channel's budget holds whole is past the best-effort channel's, and leaves
+    /// there cut into fragments no longer than that budget, or not at all where nothing
+    /// fragments. Turned red by a frame of either channel cut by the other's budget.
+    #[test]
+    fn a_place_cuts_each_channel_by_its_own_budget() {
+        let socket = Socket::with_room(16);
+        let mut place = place(64, false);
+        let frame = PlaceFrame {
+            reliable: 64,
+            best_effort: 10,
+            sn_mask: mask_from_res(0x02),
+        };
+        place.frame(frame);
+        assert_eq!(place.framed(), frame);
+        let bytes = b"0123456789abcdef";
+        assert_eq!(
+            push(&mut place, &socket, message(true, false), bytes),
+            PushOutcome::Pushed
+        );
+        let seen = socket.seen();
+        assert_eq!(seen.len(), 1, "CONTROL: the reliable budget holds it whole");
+        assert!(seen[0].len() > frame.best_effort);
+        // Cut, refused, or past what the build sends: whichever, no frame of it is past its budget.
+        let best_effort = body(bytes);
+        let _ = place.push(
+            &socket,
+            message(false, false),
+            &best_effort as &dyn WireWrite,
+            &waits(0),
+        );
+        assert!(
+            socket.seen()[1..]
+                .iter()
+                .all(|datagram| datagram.len() <= frame.best_effort),
+            "the best-effort frames are cut by their own budget: {:?}",
+            socket.seen()
         );
     }
 

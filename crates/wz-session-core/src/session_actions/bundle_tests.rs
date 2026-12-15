@@ -4638,7 +4638,7 @@ mod lent_frame_refusal {
 
     /// A frame sent whole asks its link for the whole batch budget, as a window does: nothing
     /// measures the message before it is written into the slot. Turned red by a send that asks
-    /// for a size it counted first (a frame's claim asking for anything but `emit.mtu`).
+    /// for a size it counted first (a frame's claim asking for anything but the place's budget).
     #[test]
     fn a_frame_sent_whole_asks_for_the_batch_budget() {
         let link = DryLink::of_width(512, true);
@@ -6893,6 +6893,102 @@ mod facts_lock {
             "established again, the limits are the new capabilities'"
         );
         assert_ne!(actions.negotiated_tx_limits(), settled);
+    }
+
+    /// Every conduit's place is framed where the limits are settled, by the budget of each channel
+    /// and the ring, and by no send: a send after the capabilities moved leaves the places as the
+    /// establishment framed them, until the next establishment frames them again. Turned red by a
+    /// place framed by a send, or left unframed by an establishment.
+    #[cfg(all(feature = "codec-push", not(feature = "tx-lend-only")))]
+    #[test]
+    fn the_conduits_are_framed_where_the_limits_settle_and_by_no_send() {
+        use crate::peer_init_caps::PeerInitCaps;
+        use crate::reliability::Reliability;
+        let caps = |batch_size| PeerInitCaps {
+            seq_num_res: 2,
+            req_id_res: 2,
+            batch_size,
+        };
+        let (actions, _link) = bundle();
+        let framed = || {
+            actions
+                .route()
+                .tx
+                .conduits
+                .with_conduit(crate::qos::Priority::DEFAULT, |batch| batch.place.framed())
+        };
+        actions.set_peer_init_caps(Some(caps(512)));
+        actions.enter_established();
+        let settled = framed();
+        let budget = |class| {
+            actions
+                .negotiated_tx_limits_for(class)
+                .map(|(budget, _)| budget)
+        };
+        assert_eq!(Some(settled.reliable), budget(Reliability::Reliable));
+        assert_eq!(Some(settled.best_effort), budget(Reliability::BestEffort));
+        assert_eq!(settled.sn_mask, actions.negotiated_sn_mask());
+
+        actions.set_peer_init_caps(Some(caps(256)));
+        assert_eq!(actions.send_push_literal("a/b", b"x", true), Ok(()));
+        assert_eq!(framed(), settled, "a send frames nothing");
+        actions.enter_established();
+        assert_eq!(
+            Some(framed().reliable),
+            budget(Reliability::Reliable),
+            "established again, the places are framed by the new capabilities"
+        );
+        assert_ne!(framed(), settled);
+    }
+
+    /// A class's settled word carries what a send reads of the link's negotiation, beside the
+    /// limits, each class its own: whether the link runs QoS, which keeps a message on its own
+    /// priority's conduit or puts it on the DEFAULT one, and whether it is lean. Turned red by a
+    /// bit of the negotiation read off another, or by limits the bits move.
+    #[cfg(wz_data_send)]
+    #[test]
+    fn a_settled_word_carries_the_negotiation_a_send_reads() {
+        use crate::qos::Priority;
+        use crate::reliability::Reliability;
+        use crate::session_actions::{TxLimits, TxPlan};
+        let limits = TxLimits::new();
+        assert!(
+            limits.plan(Reliability::Reliable).is_none(),
+            "nothing settled"
+        );
+        for (qos, lean) in [(false, false), (true, false), (false, true), (true, true)] {
+            limits.settle(
+                Reliability::Reliable,
+                300,
+                2,
+                TxPlan {
+                    #[cfg(feature = "transport-qos")]
+                    qos,
+                    #[cfg(feature = "transport-lowlatency")]
+                    lean,
+                },
+            );
+            let plan = limits.plan(Reliability::Reliable).expect("settled");
+            assert_eq!(limits.get(Reliability::Reliable), Some((300, 2)));
+            let kept = !cfg!(feature = "transport-qos") || qos;
+            assert_eq!(
+                plan.conduit_of(Priority::DataHigh),
+                if kept {
+                    Priority::DataHigh
+                } else {
+                    Priority::DEFAULT
+                },
+                "qos {qos}"
+            );
+            #[cfg(feature = "transport-lowlatency")]
+            assert_eq!(plan.lean, lean);
+            #[cfg(not(feature = "transport-lowlatency"))]
+            let _ = lean;
+        }
+        assert!(
+            limits.plan(Reliability::BestEffort).is_none(),
+            "each class is settled on its own"
+        );
     }
 
     /// A link no handshake runs over takes a data send once it is opened without one, with the
@@ -11178,8 +11274,6 @@ mod group_tx_tests {
                 },
                 FrameEmit {
                     reliable: true,
-                    mtu: limits().frame_budget,
-                    sn_mask: limits().sn_mask,
                     deadline: DeadlineAsk::new(true, &waits()),
                     worst_case_payload: 2,
                 },
@@ -15021,8 +15115,6 @@ mod ring_lend {
             },
             FrameEmit {
                 reliable,
-                mtu: 1024,
-                sn_mask: crate::sn::mask_from_res(2),
                 deadline: crate::tx_deadline::DeadlineAsk::new(false, &tx_queue()),
             },
             &Put { value, from_head },
