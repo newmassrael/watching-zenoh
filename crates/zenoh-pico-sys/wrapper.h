@@ -141,11 +141,15 @@ bool _z_keyexpr_forward_includes(const char *lbegin, const char *lend, const cha
 #include <stddef.h>
 #include "zenoh-pico/session/keyexpr.h"
 
-/* An endpoint read as zenoh-pico reads one (`_z_endpoint_from_string`, declared in
- * link/endpoint.h) and the config it kept written back by the link's own key table. The writer
- * `_z_endpoint_config_to_string` is extern in src/link/endpoint.c with no header declaration, so
- * it is declared here; the string it returns is freed with `z_free`. */
+/* The endpoint parser and the validators pico's open and listen select a link with
+ * (src/link/link.c), for the endpoint link table differential
+ * (wz-integration-tests/tests/it_zenoh_pico_sys/files/endpoint_link_table.rs). */
 #include "zenoh-pico/link/endpoint.h"
+#include "zenoh-pico/link/manager.h"
+
+/* The config an endpoint kept, written back by its link's key table: `_z_endpoint_config_to_string`
+ * is extern in src/link/endpoint.c with no header declaration, so it is declared here; the string
+ * it returns is freed with `z_free`. */
 char *_z_endpoint_config_to_string(const _z_str_intmap_t *s, const _z_string_t *proto);
 
 #endif /* WZ_ZENOH_PICO_SYS_WRAPPER_H */
