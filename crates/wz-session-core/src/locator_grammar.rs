@@ -636,30 +636,24 @@ pub struct NumberKey {
 }
 
 impl NumberKey {
-    /// This key taking values up to `most` alone: a bound only the session knows, as the batch
-    /// a link may offer is (`crate::link_settings::LinkSettings::admit_endpoint_config`).
-    pub const fn up_to(self, most: u32) -> Self {
-        NumberKey {
-            key: self.key,
-            least: self.least,
-            most,
-        }
+    /// The first value `config` gives this key ([`config_value`]), `None` where it gives none,
+    /// read as [`Self::value`] reads it.
+    pub fn read(self, config: &str) -> Result<Option<u32>, BadStreamBuffer<'_>> {
+        config_value(config, self.key)
+            .map(|value| self.value(value))
+            .transpose()
     }
 
-    /// The first value `config` gives this key ([`config_value`]), `None` where it gives none:
-    /// a value that is no `u32` decimal, or one outside `least..=most`, is refused with the key
-    /// and the value. Out of line: one body for every row.
+    /// `value`, written for this key: a value that is no `u32` decimal, or one outside
+    /// `least..=most`, is refused with the key and the value. Out of line: one body for every row.
     #[inline(never)]
-    pub fn read(self, config: &str) -> Result<Option<u32>, BadStreamBuffer<'_>> {
-        match config_value(config, self.key) {
-            None => Ok(None),
-            Some(value) => match read_u32(value) {
-                Some(number) if self.least <= number && number <= self.most => Ok(Some(number)),
-                _ => Err(BadStreamBuffer {
-                    key: self.key,
-                    value,
-                }),
-            },
+    pub fn value(self, value: &str) -> Result<u32, BadStreamBuffer<'_>> {
+        match read_u32(value) {
+            Some(number) if self.least <= number && number <= self.most => Ok(number),
+            _ => Err(BadStreamBuffer {
+                key: self.key,
+                value,
+            }),
         }
     }
 }
@@ -676,13 +670,6 @@ pub const SO_RCVBUF: NumberKey = NumberKey {
     key: SO_RCVBUF_KEY,
     ..SO_SNDBUF
 };
-
-/// Whether every pair of a `key=value;...` span names one of `keys` with its `=`: what a reader of
-/// those keys alone leaves of the span, an empty pair being none. A pair with no `=`, which names
-/// no key ([`config_value`]), is a pair left.
-pub fn names_only(config: &str, keys: &[&str]) -> bool {
-    pairs(config).all(|pair| pair.is_ok_and(|(key, _)| keys.contains(&key)))
-}
 
 /// The key of an endpoint's config that states the batch its links offer in place of the session's
 /// (`link-settings`): a key of wz's own, which no link of either preset reads. The batch both ends
@@ -708,19 +695,23 @@ pub struct WordKey {
 
 impl WordKey {
     /// The place among [`Self::words`] of the first value `config` gives this key
-    /// ([`config_value`]), `None` where it gives none: a value that is none of the words is
-    /// refused with the key and the value. Out of line: one body for every row.
-    #[inline(never)]
+    /// ([`config_value`]), `None` where it gives none, read as [`Self::word`] reads it.
     pub fn read(self, config: &str) -> Result<Option<usize>, BadStreamBuffer<'_>> {
-        match config_value(config, self.key) {
-            None => Ok(None),
-            Some(value) => match self.words.iter().position(|word| *word == value) {
-                Some(at) => Ok(Some(at)),
-                None => Err(BadStreamBuffer {
-                    key: self.key,
-                    value,
-                }),
-            },
+        config_value(config, self.key)
+            .map(|value| self.word(value))
+            .transpose()
+    }
+
+    /// The place among [`Self::words`] of `value`, written for this key: a value that is none of
+    /// the words is refused with the key and the value. Out of line: one body for every row.
+    #[inline(never)]
+    pub fn word(self, value: &str) -> Result<usize, BadStreamBuffer<'_>> {
+        match self.words.iter().position(|word| *word == value) {
+            Some(at) => Ok(at),
+            None => Err(BadStreamBuffer {
+                key: self.key,
+                value,
+            }),
         }
     }
 }
@@ -745,6 +736,153 @@ pub const WRITE_FILTER_SCOPE: WordKey = WordKey {
     key: WRITE_FILTER_SCOPE_KEY,
     words: &["session", "link", "off"],
 };
+
+/// A key a link reads of its endpoint's `#config` span: a row of the one table of them, read by
+/// the one reader of a link's span ([`read_link_config`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkKey {
+    /// [`TOUT_KEY`], taken whatever its value, which no engine here reads.
+    Tout,
+    /// `iface` (`crate::group_locator::IFACE_KEY`): the interface a `udp/` dial's socket is
+    /// placed on, whose value that dial reads where it places the socket.
+    Iface,
+    /// [`SO_SNDBUF`].
+    SoSndbuf,
+    /// [`SO_RCVBUF`].
+    SoRcvbuf,
+    /// [`BATCH_SIZE`].
+    BatchSize,
+    /// [`BATCHING`].
+    Batching,
+}
+
+impl LinkKey {
+    /// Every row, in the order a key is looked up.
+    const ALL: [Self; 6] = [
+        Self::Tout,
+        Self::Iface,
+        Self::SoSndbuf,
+        Self::SoRcvbuf,
+        Self::BatchSize,
+        Self::Batching,
+    ];
+
+    /// The key as written in a span.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Tout => TOUT_KEY,
+            Self::Iface => crate::group_locator::IFACE_KEY,
+            Self::SoSndbuf => SO_SNDBUF_KEY,
+            Self::SoRcvbuf => SO_RCVBUF_KEY,
+            Self::BatchSize => BATCH_SIZE_KEY,
+            Self::Batching => BATCHING_KEY,
+        }
+    }
+}
+
+/// The keys of [`LinkKey`] a link reads, as one set.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LinkKeys(u8);
+
+impl LinkKeys {
+    /// No key: a link that reads no `#config` span.
+    pub const NONE: Self = Self(0);
+
+    /// This set and `key`.
+    pub const fn with(self, key: LinkKey) -> Self {
+        Self(self.0 | 1 << key as u8)
+    }
+
+    /// This set and every key of `other`.
+    pub const fn and(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// Whether `key` is of this set.
+    pub const fn has(self, key: LinkKey) -> bool {
+        self.0 & (1 << key as u8) != 0
+    }
+}
+
+/// The keys a link's statement reads of its endpoint (`link-settings`): its batch and whether it
+/// batches at all.
+pub const BATCH_KEYS: LinkKeys = LinkKeys::NONE
+    .with(LinkKey::BatchSize)
+    .with(LinkKey::Batching);
+
+/// The values a link reads of its endpoint's config, each `None` or `false` where the span
+/// states none.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LinkConfigRow {
+    /// [`SO_SNDBUF`] and [`SO_RCVBUF`].
+    pub buffers: StreamBuffers,
+    /// [`BATCH_SIZE`].
+    pub batch: Option<u16>,
+    /// [`BATCHING`]'s `off`.
+    pub unbatched: bool,
+}
+
+impl LinkConfigRow {
+    /// `value`, the first written for `key`, read into its member by the key's row.
+    fn take<'a>(&mut self, key: LinkKey, value: &'a str) -> Result<(), BadStreamBuffer<'a>> {
+        match key {
+            LinkKey::Tout | LinkKey::Iface => {}
+            LinkKey::SoSndbuf => self.buffers.send = Some(SO_SNDBUF.value(value)?),
+            LinkKey::SoRcvbuf => self.buffers.receive = Some(SO_RCVBUF.value(value)?),
+            LinkKey::BatchSize => self.batch = u16::try_from(BATCH_SIZE.value(value)?).ok(),
+            LinkKey::Batching => {
+                BATCHING.word(value)?;
+                self.unbatched = true;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What [`read_link_config`] read of a span.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LinkConfigRead<'a> {
+    /// The values of the keys read.
+    pub row: LinkConfigRow,
+    /// Whether a pair names no key of the set read, or no key at all (no `=`): a pair a link of
+    /// that set leaves unread, so it opens no link of the text.
+    pub left: bool,
+    /// The first value written of a key of the set that its row refuses.
+    pub bad: Option<BadStreamBuffer<'a>>,
+}
+
+/// The one reading of a link's `#config` span, for the driver's reading of an endpoint's text,
+/// the open's judgement of it and the statement a link reads of it alike: each pair walked once,
+/// the first value of each key of `keys` read into its member, as upstream's `Parameters::get`
+/// takes the first, and a later one of the key passed over unread. A pair of a key outside `keys`
+/// is told as left, and a value a key's row refuses as bad, and the walk goes on, so a caller
+/// reads the whole span by one walk whatever it asks of it. Out of line: one body for every
+/// caller.
+#[inline(never)]
+pub fn read_link_config(config: &str, keys: LinkKeys) -> LinkConfigRead<'_> {
+    let mut read = LinkConfigRead::default();
+    let mut seen = LinkKeys::NONE;
+    for pair in pairs(config) {
+        let row = pair.ok().and_then(|(key, value)| {
+            LinkKey::ALL
+                .into_iter()
+                .find(|row| keys.has(*row) && row.name() == key)
+                .map(|row| (row, value))
+        });
+        let Some((key, value)) = row else {
+            read.left = true;
+            continue;
+        };
+        if seen.has(key) {
+            continue;
+        }
+        seen = seen.with(key);
+        if let Err(bad) = read.row.take(key, value) {
+            read.bad.get_or_insert(bad);
+        }
+    }
+    read
+}
 
 /// The first value a `key=value;...` span gives `key`, as upstream's `Parameters::get` reads it;
 /// `None` when no pair names it. The one reader of a key of a span, for this grammar's leaves and
@@ -832,13 +970,11 @@ mod tests {
             super::pairs("k=v").collect::<std::vec::Vec<_>>(),
             [Ok(("k", "v"))]
         );
-        assert!(super::names_only(";so_sndbuf=1;;", &["so_sndbuf"]));
-        assert!(!super::names_only("so_sndbuf=1;b", &["so_sndbuf"]));
     }
 
     /// An endpoint's batch is the first value its config states for the key; no key, another key
     /// that holds its name, and a pair with no `=` state none; 0, a value that is no `u16` and one
-    /// past the bound a row is lowered to are refused with the key and the value. Turned red by a
+    /// past it are refused with the key and the value. Turned red by a
     /// 0 let through (`self.least <= number`), a value past the row's most let through
     /// (`number <= self.most`), a value read off another key, or a refusal that names another key.
     #[test]
@@ -870,13 +1006,6 @@ mod tests {
             };
             assert_eq!(endpoint_batch(config), Err(refused), "{config}");
         }
-        let lowered = BATCH_SIZE.up_to(2048);
-        assert_eq!(lowered.read("batch_size=2048"), Ok(Some(2048)));
-        let past = BadStreamBuffer {
-            key: BATCH_SIZE_KEY,
-            value: "2049",
-        };
-        assert_eq!(lowered.read("batch_size=2049"), Err(past));
     }
 
     /// A word key reads the place of its first value among its words, none where the key is absent
@@ -1010,12 +1139,11 @@ mod tests {
         );
     }
 
-    /// An endpoint's buffers lie over its kind's key by key, and a span names only the keys given
-    /// when each of its pairs is one of them with its `=`. Turned red by a layer that takes the
-    /// kind's value over the endpoint's, or a pair without `=` read as naming none.
+    /// An endpoint's buffers lie over its kind's key by key. Turned red by a layer that takes the
+    /// kind's value over the endpoint's.
     #[test]
-    fn an_endpoints_buffers_lie_over_its_kinds_and_a_span_names_only_its_keys() {
-        use super::{names_only, StreamBuffers, SO_RCVBUF_KEY, SO_SNDBUF_KEY};
+    fn an_endpoints_buffers_lie_over_its_kinds() {
+        use super::StreamBuffers;
         let own = StreamBuffers {
             send: Some(1),
             receive: None,
@@ -1033,13 +1161,69 @@ mod tests {
         );
         assert_eq!(StreamBuffers::NONE.over(kind), kind);
         assert_eq!(own.over(StreamBuffers::NONE), own);
-        let keys = [SO_SNDBUF_KEY, SO_RCVBUF_KEY];
-        assert!(names_only("so_sndbuf=1;so_rcvbuf=2", &keys));
-        assert!(names_only("so_rcvbuf=2;", &keys));
-        assert!(names_only("", &keys));
-        assert!(!names_only("so_rcvbuf=2;iface=lo", &keys));
-        assert!(!names_only("so_rcvbuf", &keys));
-        assert!(!names_only("so_rcvbufx=2", &keys));
+    }
+
+    /// A link's span is read in one walk: the first value of each key of the set into its member,
+    /// a later one passed over unread; empty pairs passed over; a pair of a key outside the set,
+    /// one of a key no row has and one with no `=` told as left; a value its row refuses told as
+    /// bad, the first one written, while the other keys are still read; `tout` and `iface` taken
+    /// whatever their values. Turned red by a reader that takes a later value, refuses a key it was
+    /// not asked for as bad, stops at the first pair left or bad, or reads a key outside its set.
+    #[test]
+    fn a_links_span_is_read_in_one_walk_of_its_keys() {
+        use super::{
+            read_link_config, BadStreamBuffer, LinkConfigRead, LinkConfigRow, LinkKey, LinkKeys,
+            StreamBuffers, BATCH_KEYS,
+        };
+        let every = BATCH_KEYS.with(LinkKey::Tout).with(LinkKey::Iface).and(
+            LinkKeys::NONE
+                .with(LinkKey::SoSndbuf)
+                .with(LinkKey::SoRcvbuf),
+        );
+        let row = |send, receive, batch, unbatched| LinkConfigRow {
+            buffers: StreamBuffers { send, receive },
+            batch,
+            unbatched,
+        };
+        let read = |row, left, bad| LinkConfigRead { row, left, bad };
+        assert_eq!(
+            read_link_config(
+                ";so_sndbuf=1;;so_rcvbuf=2;batch_size=512;batching=off;tout=x;iface=lo",
+                every
+            ),
+            read(row(Some(1), Some(2), Some(512), true), false, None)
+        );
+        assert_eq!(
+            read_link_config("batch_size=512;batch_size=x;so_sndbuf=1", BATCH_KEYS),
+            read(row(None, None, Some(512), false), true, None)
+        );
+        assert_eq!(
+            read_link_config("", LinkKeys::NONE),
+            LinkConfigRead::default()
+        );
+        for left in ["so_rcvbuf", "so_rcvbufx=2", "dscp=46", "batch_size=1;b"] {
+            assert!(read_link_config(left, every).left, "{left}");
+        }
+        assert!(read_link_config("tout=5", LinkKeys::NONE).left);
+        assert_eq!(
+            read_link_config("so_rcvbuf=big;batching=on;so_sndbuf=3;batch_size=0", every),
+            read(
+                row(Some(3), None, None, false),
+                false,
+                Some(BadStreamBuffer {
+                    key: "so_rcvbuf",
+                    value: "big"
+                })
+            )
+        );
+        assert_eq!(
+            read_link_config("batching=on;iface=eth0", BATCH_KEYS).bad,
+            Some(BadStreamBuffer {
+                key: "batching",
+                value: "on"
+            })
+        );
+        assert!(BATCH_KEYS.has(LinkKey::BatchSize) && !BATCH_KEYS.has(LinkKey::Tout));
     }
 
     /// The address and config a locator's parts are written as, after `serial/`.

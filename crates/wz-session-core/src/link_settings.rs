@@ -645,16 +645,10 @@ impl LinkSettings {
     /// its endpoint; a member the statement made for the endpoint through the door states keeps
     /// the statement's value, and a value the open refused states nothing.
     pub fn with_endpoint_config(self, endpoint: &str) -> Self {
-        use crate::locator_grammar::{endpoint_config, BATCHING, BATCH_SIZE};
-        let config = endpoint_config(endpoint);
-        let written = || {
-            let batch = BATCH_SIZE.read(config).ok().flatten();
-            batch.and_then(|batch| u16::try_from(batch).ok())
-        };
-        let unbatched = matches!(BATCHING.read(config), Ok(Some(_)));
-        let batch = self.batch_size().or_else(written);
-        self.with_batch_size(batch)
-            .with_unbatched(self.unbatched() || unbatched)
+        use crate::locator_grammar::{endpoint_config, read_link_config, BATCH_KEYS};
+        let written = read_link_config(endpoint_config(endpoint), BATCH_KEYS).row;
+        self.with_batch_size(self.batch_size().or(written.batch))
+            .with_unbatched(self.unbatched() || written.unbatched)
     }
 
     /// The first value the config of `endpoint` states that a link of a session whose links are
@@ -666,11 +660,22 @@ impl LinkSettings {
         endpoint: &str,
         session: u16,
     ) -> Result<(), crate::locator_grammar::BadStreamBuffer<'_>> {
-        use crate::locator_grammar::{endpoint_config, BATCHING, BATCH_SIZE};
+        use crate::locator_grammar::{
+            config_value, endpoint_config, read_link_config, BadStreamBuffer, BATCH_KEYS,
+            BATCH_SIZE_KEY,
+        };
         let config = endpoint_config(endpoint);
-        BATCH_SIZE.up_to(u32::from(session)).read(config)?;
-        BATCHING.read(config)?;
-        Ok(())
+        let read = read_link_config(config, BATCH_KEYS);
+        if let Some(bad) = read.bad {
+            return Err(bad);
+        }
+        match (read.row.batch, config_value(config, BATCH_SIZE_KEY)) {
+            (Some(batch), Some(value)) if batch > session => Err(BadStreamBuffer {
+                key: BATCH_SIZE_KEY,
+                value,
+            }),
+            _ => Ok(()),
+        }
     }
 
     /// The lease the link or the group advertises under an outer layer that advertises `outer`.

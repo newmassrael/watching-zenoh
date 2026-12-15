@@ -592,15 +592,17 @@ impl<'a> DialPeer<'a> {
 }
 
 /// The two buffers `endpoint`'s config span states for its stream (`stream-socket-buffers`): what a
-/// dial that sizes its socket lays over its link kind's, and what one that does not refuses. The
-/// reader of an endpoint's text refused a value the grammar refuses as the text naming no link, so
-/// one met here is refused as a key no dial applies.
+/// dial that sizes its socket lays over its link kind's, and what one that does not refuses, as the
+/// one reading of the text read them (`crate::locator_text::link_config`). That reading refused a
+/// value its row refuses as the text naming no link, so one met here is refused as a key no dial
+/// applies.
 #[cfg(feature = "stream-socket-buffers")]
 pub fn endpoint_buffers(
     endpoint: &str,
 ) -> Result<wz_session_core::locator_grammar::StreamBuffers, LinkOpenError> {
-    let config = wz_session_core::endpoint::read_endpoint(endpoint).config;
-    wz_session_core::locator_grammar::stream_buffers(config).map_err(|_| LinkOpenError::Unsupported)
+    crate::locator_text::link_config(endpoint)
+        .map(|row| row.buffers)
+        .map_err(|_| LinkOpenError::Unsupported)
 }
 
 /// [`LinkOpenError::Unsupported`] for `endpoint` where it states a buffer of its stream
