@@ -42,7 +42,9 @@ about = "write filters and matching listeners"
 id = "interest-replay"
 kind = "P"
 areas = ["sessions", "driver", "transport"]
-wz = ["replay::", "Replays", "TransferWalk", "ReplayCursor", "interest", "tell_"]
+# The tells of the declarations by name: a link's end, a face's change and a group's step are
+# told by bodies named tell_ too, which are their own families' work.
+wz = ["replay::", "Replays", "TransferWalk", "ReplayCursor", "interest", "session_tables::told::", "::tell_keyexpr\\b", "::tell_keys\\b", "::tell_owed", "::tell_faces_(?:owed|again|whole)\\b"]
 pico = ["interest"]
 about = "declarations told to the faces, again to a peer that comes up, and the Interests that ask for them"
 
