@@ -3763,22 +3763,23 @@ mod tests {
         assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
         assert_eq!(d.row_of(SRC_A), Some(0));
         d.told_at(0).expect("the first row").0.set(true);
-        assert_eq!(d.sweep(1_000_000), 1, "the member's lease ran out");
+        assert_eq!(d.sweep(0), 0, "the admissions' walk");
+        assert_eq!(d.sweep(5_500), 1, "the member's lease ran out");
         assert!(d.member_at(0).is_none(), "no member stands in the row");
 
         assert_eq!(
-            d.ingest_join(ZID_B, SRC_B, sn0(), 1_000_000),
+            d.ingest_join(ZID_B, SRC_B, sn0(), 5_500),
             JoinOutcome::Admitted
         );
         assert_eq!(d.row_of(SRC_B), Some(1), "past the row kept");
         assert_eq!(
-            d.ingest_join(ZID_C, SRC_C, sn0(), 1_000_000),
+            d.ingest_join(ZID_C, SRC_C, sn0(), 5_500),
             JoinOutcome::Refused(JoinRefuse::PeerTableFull)
         );
 
         d.told_at(0).expect("the first row").0.set(false);
         assert_eq!(
-            d.ingest_join(ZID_C, SRC_C, sn0(), 1_000_000),
+            d.ingest_join(ZID_C, SRC_C, sn0(), 5_500),
             JoinOutcome::Admitted
         );
         assert_eq!(d.row_of(SRC_C), Some(0), "the row let go of is taken");
