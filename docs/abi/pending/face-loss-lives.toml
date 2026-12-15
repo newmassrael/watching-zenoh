@@ -1,9 +1,0 @@
-summary = '''
-zext_link_facts_t appends messages_lost_every_life (the link-facts capability): messages_lost_this_life
-of a link and of each link before it that the same dial of the session brought up, summed and
-saturating, so a link dialled again goes on counting from where the one before it ended while its
-own life's count starts at 0, and an accepted link counts its own life alone. A session that keeps
-no such count, and a group's member, answer ZEXT_LINK_LOST_MESSAGES_UNREAD. A program sized before
-it is written up to dispatch_lost.
-'''
-change = "addition"

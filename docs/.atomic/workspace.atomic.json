@@ -12799,6 +12799,36 @@
       "carry_forward_bullets": [
         "A wz peer does not dial a lost peer again, as zenoh-pico does; a profile that wants upstream zenoh's peer redial turns reconnect-pace on."
       ]
+    },
+    "Round 5979": {
+      "decision_summary": "A dialled face reports the messages it lost over every life of its link, as messages_lost_every_life beside the link's own messages_lost_this_life; an accepted face has one life, a group member reads the unread mark.",
+      "changes_bullets": [
+        "FaceRecord::life_lost handed at the one place a face lets go of a link; Face lost_earlier under link-facts; LinkFacts and zext_link_facts_t grow one member at offset 40 (pending record face-loss-lives, addition)."
+      ],
+      "verification_bullets": [
+        "Red-first a_dialled_face_counts_what_it_lost_over_every_life_of_its_link; capi-coop 10+1, runtime-coop 1, capi-port 1, capi-pico 12+1 tests; clippy per crate; 16 static gates; size at 4c346119c4: nostd, pdef, api +0, ship +280 (link-facts only, the member the package asked for), RAM +0, accepted."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A face of several joined links (wz_face_joins) counts each joined link's own life only; no test of that form yet."
+      ]
+    },
+    "Round 5980": {
+      "decision_summary": "A link's dial is held to the time its session gives it on every stack: a session-slot dial to its dialler's open time, a Zephyr dial by a non-blocking connect polled to that time; a ws/ head the link itself refuses ends the link as unreadable, not as closed by its peer.",
+      "changes_bullets": [
+        "Bind::hold_dials_to and IpStack dial_wait_ms, tcp/tls/ws slot dials through dial_within_for; Zephyr connect_within and connect_ended with the nonblocking board hook; ws Front::Refused to Unreadable; each stack's bounded connect out of line."
+      ],
+      "verification_bullets": [
+        "Red-first tests for the slot dial and the ws refusal; coop session-slot 30 and ws 78 tests, zephyr 3; clippy per crate and form; size at b3e77efc7c against 29a0997e78: nostd +708, pdef +616, api +696, ship -920, RAM +0, the bounded connect a dial needs, accepted as a correctness fix."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The Zephyr non-blocking connect is read from Zephyr's source and tested on a local pair only; a board run of the deploy build is owed."
+      ]
     }
   },
   "inventory_entries": {
