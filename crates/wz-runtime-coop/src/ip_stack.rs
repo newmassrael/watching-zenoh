@@ -2525,6 +2525,63 @@ mod tests {
         );
     }
 
+    /// A dial of `D` that keeps the bound it was last asked to dial within.
+    #[cfg(feature = "session-slot")]
+    struct Bounded<D>(D, core::cell::Cell<Option<u64>>);
+
+    #[cfg(feature = "session-slot")]
+    impl<D: StreamDial> StreamDial for Bounded<D> {
+        type Stream = D::Stream;
+        fn dial(&self, to: SocketAddr) -> Result<D::Stream, LinkOpenError> {
+            self.0.dial(to)
+        }
+        fn dial_within_for(
+            &self,
+            to: SocketAddr,
+            peer: DialPeer<'_>,
+            wait_ms: u64,
+        ) -> Result<D::Stream, LinkOpenError> {
+            self.1.set(Some(wait_ms));
+            self.0.dial_for(to, peer)
+        }
+    }
+
+    #[cfg(feature = "session-slot")]
+    static BOUND_RX: ByteCells<66, 1> = ByteCells::new();
+    #[cfg(feature = "session-slot")]
+    static BOUND_TX: ByteCells<34, 1> = ByteCells::new();
+
+    /// A slot dial of a stream, plain or secure, waits for its connection no longer than its
+    /// dialler gave a link to open (`Bind::hold_dials_to`), and as long as the stack's dial waits
+    /// where it was given none (`u64::MAX`). Turned red by `IpStack::bind_initiator_in_for`
+    /// dialling through `StreamDial::dial_for`, which waits out the stack's own time to give up.
+    #[cfg(feature = "session-slot")]
+    #[test]
+    fn a_slot_dial_is_held_to_the_time_its_dialler_gives() {
+        let mut stack = IpStack::<Datagrams, Bounded<Dial>>::new(
+            NODE,
+            &BOUND_RX,
+            &BOUND_TX,
+            Bounded(Dial, core::cell::Cell::new(None)),
+        )
+        .with_tls(Bounded(ChannelDial, core::cell::Cell::new(None)));
+        drop(stack.bind(Locator::tcp(ROUTER)).expect("a stream link"));
+        assert_eq!(
+            stack.dial.1.get(),
+            Some(u64::MAX),
+            "told nothing: as long as the dial waits"
+        );
+        stack.hold_dials_to(2_500);
+        drop(stack.bind(Locator::tcp(ROUTER)).expect("a stream link"));
+        assert_eq!(stack.dial.1.get(), Some(2_500));
+        drop(
+            stack
+                .bind(Locator::tls(ROUTER))
+                .expect("a secure stream link"),
+        );
+        assert_eq!(stack.tls.1.get(), Some(2_500));
+    }
+
     #[cfg(feature = "session-slot")]
     static IN_PLACE_RX: ByteCells<66, 1> = ByteCells::new();
     #[cfg(feature = "session-slot")]

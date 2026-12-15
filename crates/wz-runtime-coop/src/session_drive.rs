@@ -4346,6 +4346,14 @@ pub trait Bind<D> {
         let _ = peer;
         self.bind_in(to, out)
     }
+
+    /// The longest, in milliseconds, a stream dial the stack makes from now on waits for its
+    /// connection: the time the dialler gives a link to open, told before it dials, as
+    /// [`SessionLinks::hold_dials_to`] tells the heap profile's links. A stack told nothing waits
+    /// as its dial does. The default ignores it, as a stack whose dials do not wait does.
+    fn hold_dials_to(&mut self, wait_ms: u64) {
+        let _ = wait_ms;
+    }
 }
 
 /// How a stack takes the link of a session the other end opened: the listening half of [`Bind`].
