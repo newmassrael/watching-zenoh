@@ -33,17 +33,11 @@ use wz_session_core::query_parts::QueryAsk;
 use super::registry::FaceRow;
 
 /// The link of a face whose walk of the session's connect list reached the endpoint in `row`:
-/// that row's slot, and none for a row past the build's connect rows.
+/// that row's slot, and none for a row past the build's connect rows. Named as the link comes
+/// up, the row being known only then.
+#[cfg(feature = "link-sets")]
 pub(super) fn dialled(row: usize) -> FaceLink {
-    #[cfg(feature = "link-sets")]
-    {
-        FaceLink::of(LinkSlot::dial(row))
-    }
-    #[cfg(not(feature = "link-sets"))]
-    {
-        let _ = row;
-        FaceLink::UNNAMED
-    }
+    FaceLink::of(LinkSlot::dial(row))
 }
 
 /// The link of a face taken off the port in `row` of the list the session listens on: that

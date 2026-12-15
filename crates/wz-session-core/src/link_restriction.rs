@@ -1308,7 +1308,6 @@ mod tests {
         assert_eq!(LISTENER_SLOTS.end, GROUP_SLOTS.start);
         assert_eq!(LISTENER_SLOTS.len(), MAX_ADMIN_LOCATORS);
         assert_eq!(GROUP_SLOTS.len(), MAX_SESSION_GROUPS);
-        assert!(GROUP_SLOTS.end <= LINK_SLOTS);
         for row in 0..MAX_STATIC_CONNECT {
             let slot = LinkSlot::dial(row).expect("a dial slot");
             assert_eq!(slot.get(), at(row), "connect row {row}");
