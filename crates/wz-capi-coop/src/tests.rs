@@ -402,6 +402,14 @@ enum Command {
     Close,
     /// Ask a query of request id `.0` on the key.
     Query(wz_session_core::wire_id::RequestId, &'static str),
+    /// Send a Request of id `.0` on the key `.1` whose body is a Put of `.2`, or a Del where
+    /// there is none: a publication whose sender asks to be answered with a Final.
+    #[cfg(all(feature = "push", feature = "queryable"))]
+    RequestPublication(
+        wz_session_core::wire_id::RequestId,
+        &'static str,
+        Option<&'static [u8]>,
+    ),
     /// Ask a query of request id `.0` on the key `.1`, of the QoS `.2`.
     #[cfg(feature = "queryable")]
     QueryOf(
@@ -1088,6 +1096,36 @@ fn push_on_receivers_id(id: wz_session_core::wire_id::ExprId, value: &[u8]) -> N
         },
     );
     NetworkMessage::Push(Box::new(push))
+}
+
+/// The Request of id `rid` on `key` whose body is a Put of `value`, or a Del where there is
+/// none, written as the Push of that body is, under the Request's kind.
+#[cfg(all(feature = "push", feature = "queryable"))]
+fn request_publication(
+    rid: wz_session_core::wire_id::RequestId,
+    key: &str,
+    value: Option<&[u8]>,
+) -> NetworkMessage {
+    use wz_session_core::push_build::{build_push_del_literal, build_push_literal};
+    use wz_session_core::wire::{PushOwnedVariant, RequestOwned, RequestOwnedVariant};
+    let push = match value {
+        Some(value) => build_push_literal(key, value),
+        None => build_push_del_literal(key),
+    }
+    .expect("a publication");
+    let body = match push.body {
+        PushOwnedVariant::CodecZenohMsgPut(put) => RequestOwnedVariant::CodecZenohMsgPut(put),
+        PushOwnedVariant::CodecZenohMsgDel(del) => RequestOwnedVariant::CodecZenohMsgDel(del),
+        PushOwnedVariant::Default { .. } => unreachable!("the builders write a Put or a Del"),
+    };
+    // The flags of the key and the chain sit where they sit in a Push; the kind is the Request's.
+    NetworkMessage::Request(Box::new(RequestOwned {
+        header: (push.header & !0x1f) | 0x1c,
+        rid,
+        keyexpr: push.keyexpr,
+        extensions: push.extensions,
+        body,
+    }))
 }
 
 /// The token a stand-in answers each Interest with besides those it asks for.
@@ -1902,6 +1940,14 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             }
             Command::Query(rid, key) => {
                 let _ = self.actions.send_request_query(rid, 0, Some(key));
+            }
+            #[cfg(all(feature = "push", feature = "queryable"))]
+            Command::RequestPublication(rid, key, value) => {
+                let _ = self.actions.send_network_message(
+                    request_publication(rid, key, value),
+                    true,
+                    false,
+                );
             }
             #[cfg(feature = "queryable")]
             Command::QueryOf(rid, key, qos) => {

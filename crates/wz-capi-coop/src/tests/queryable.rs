@@ -2900,3 +2900,82 @@ fn a_release_of_a_query_not_kept_takes_no_hold_of_its_callbacks() {
         assert_eq!(router.seen(|s| s.answers.clone()), vec!["final"]);
     });
 }
+
+/// A peer's Request whose body is a Put or a Del is a publication whose sender asks to be answered,
+/// as zenoh-pico's receive takes one: the subscribers its key reaches are handed the sample, of the
+/// body's kind, and the request id is answered with a Final, whether a subscriber was reached or
+/// not, no queryable handed anything. Turned red by a publication's Request dropped unread (no
+/// sample, no Final, the sender left waiting), by one handed to the subscribers with no Final after
+/// it, and by one handed to the queryables as a query.
+#[cfg(feature = "push")]
+#[test]
+fn a_requests_put_and_del_reach_the_subscriber_and_are_answered_with_a_final() {
+    use wz_capi_port::SubscriberSink;
+    use wz_session_core::sample_kind::SampleKind;
+    use wz_session_core::sink::SampleRef;
+
+    type Heard = Arc<Mutex<Vec<(SampleKind, String, Vec<u8>)>>>;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let heard: Heard = Arc::default();
+        let into = heard.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/r/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.lock().unwrap().push((
+                            sample.kind,
+                            sample.keyexpr.to_owned(),
+                            sample.payload.to_vec(),
+                        ));
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        let asked: Arc<Mutex<u8>> = Arc::default();
+        let count = asked.clone();
+        declare(&engine, "demo/r/**", move |_, _, _| {
+            *count.lock().unwrap() += 1;
+        });
+        sim.steps_until(&engine, 0, "the router to see both declarations", || {
+            router.seen(|s| s.declares) >= 2
+        });
+        router.send(Command::RequestPublication(21, "demo/r/a", Some(b"p")));
+        router.send(Command::RequestPublication(22, "demo/r/a", None));
+        // A key no subscriber reaches is answered all the same.
+        router.send(Command::RequestPublication(23, "other/a", Some(b"o")));
+        sim.steps_until(&engine, 0, "the three Finals", || {
+            router.seen(|s| s.answers.len()) >= 3
+        });
+        sim.rest(&engine);
+        assert_eq!(
+            *heard.lock().unwrap(),
+            [
+                (SampleKind::Put, "demo/r/a".to_owned(), b"p".to_vec()),
+                (SampleKind::Del, "demo/r/a".to_owned(), Vec::new()),
+            ],
+            "the subscriber is handed each publication, of its body's kind"
+        );
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            ["final"; 3],
+            "each publication is answered with a Final alone"
+        );
+        assert_eq!(
+            router.seen(|s| s.answer_ids.clone()),
+            [21, 22, 23],
+            "under its own request id, in the order sent"
+        );
+        assert_eq!(
+            *asked.lock().unwrap(),
+            0,
+            "no queryable is handed a publication"
+        );
+    });
+}
