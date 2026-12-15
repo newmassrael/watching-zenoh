@@ -9,9 +9,10 @@
 //! its upstream call with one sized options struct more, whose `links` member is the set, and a
 //! set of no slot, which zeroed options hold, states none, so the call is its upstream twin's. A get
 //! and a put state theirs in the options of `zext_get` and `zext_put`, read here too
-//! (`links_on`). The links are named by slots the engine numbers them by: the dialling role is
-//! slot 0, the port in row `n` of the list the session listens on is slot `n + 1`, and the group in
-//! row `k` of the list of groups it joins is slot `32 + k`.
+//! (`links_on`). The links are named by slots the engine numbers them by
+//! (`wz_session_core::link_restriction`): the endpoint in connect row `r` first, then the port in
+//! each row of the list the session listens on, then the group in each row of the list of groups
+//! it joins, each range as wide as the build's limit on its rows.
 //!
 //! The order of the refusals, as the zenoh-c ABI's doors of the same capability answer them
 //! (`wz_capi_c_*_ext`): options the size rule refuses (`crate::sized_in`), or whose reserved
@@ -1366,10 +1367,10 @@ pub(crate) mod tests {
         }
 
         /// A session that dialled a listening one holds that link as slot 0: its subscriber on
-        /// slot 0 hears the listener's put and its subscriber on slot 1 does not, and its put on
-        /// slot 1 reaches no subscriber of the listener while its put on slot 0 does. The CONTROL
-        /// is the put on slot 0, sent after the one on slot 1 on the one link the two share, so
-        /// the one on slot 1 would have arrived first. Turned red by a door whose set does not
+        /// slot 0 hears the listener's put and its subscriber on a port's slot does not, and its put on
+        /// a port's slot reaches no subscriber of the listener while its put on slot 0 does. The CONTROL
+        /// is the put on slot 0, sent after the one on a port's slot on the one link the two share, so
+        /// the one on a port's slot would have arrived first. Turned red by a door whose set does not
         /// reach the engine (`DeclareRequest::links`, `write_family`'s `opts.links`), or by a
         /// dialled link numbered other than slot 0. A publisher on each slot does the same for every
         /// put of it, turned red by a set its write filter does not keep
@@ -1418,7 +1419,10 @@ pub(crate) mod tests {
                     subscriber
                 };
                 let slot_0 = zext_link_set_t { slots: 1 };
-                let slot_1 = zext_link_set_t { slots: 1 << 1 };
+                // A port's slot: the dialler listens on none.
+                let slot_1 = zext_link_set_t {
+                    slots: 1 << wz_session_core::link_restriction::LISTENER_SLOTS.start,
+                };
                 let heard = key("demo/links/heard");
                 let mut subscribers = [
                     subscribe(
@@ -1463,7 +1467,7 @@ pub(crate) mod tests {
                 assert_eq!(
                     other.load(Ordering::SeqCst),
                     0,
-                    "slot 1 names no link of it"
+                    "a port's slot names no link of it"
                 );
                 world.turns_until("the put on slot 0 to reach the listener", || {
                     for (target, links) in [
@@ -1493,10 +1497,10 @@ pub(crate) mod tests {
                 assert_eq!(
                     to_other.load(Ordering::SeqCst),
                     0,
-                    "the put on slot 1 went nowhere"
+                    "the put on a port's slot went nowhere"
                 );
 
-                // A publisher keeps its set for every put of it: the one on slot 1 reaches no
+                // A publisher keeps its set for every put of it: the one on a port's slot reaches no
                 // subscriber of the listener, the one on slot 0, which puts after it, does.
                 let (from_dialled, from_other) = (AtomicUsize::new(0), AtomicUsize::new(0));
                 let mut listening = [
@@ -1551,7 +1555,7 @@ pub(crate) mod tests {
                 assert_eq!(
                     from_other.load(Ordering::SeqCst),
                     0,
-                    "the publisher on slot 1 reached nobody"
+                    "the publisher on a port's slot reached nobody"
                 );
                 for publisher in &mut publishers {
                     z_publisher_drop(z_publisher_move(publisher));
@@ -1592,7 +1596,7 @@ pub(crate) mod tests {
         }
 
         /// A liveliness get on a set is asked on the links of the set alone: the dialler's
-        /// snapshot on slot 1, which names no link of it, hears none of the listener's token,
+        /// snapshot on a port's slot, which names no link of it, hears none of the listener's token,
         /// and its snapshot on slot 0, asked after it on the one link the dialler has, hears it.
         /// The CONTROL is that second snapshot. Turned red by a door that drops the set
         /// (`zext_liveliness_get`'s `links`, `GetFrom::Liveliness`'s `links`), or by a body
@@ -1670,7 +1674,11 @@ pub(crate) mod tests {
                 world.turns_until("a snapshot on slot 0 to hear the listener's token", || {
                     snapshot(1) > 0
                 });
-                assert_eq!(snapshot(1 << 1), 0, "slot 1 names no link of the dialler");
+                assert_eq!(
+                    snapshot(1 << wz_session_core::link_restriction::LISTENER_SLOTS.start),
+                    0,
+                    "a port's slot names no link of the dialler"
+                );
                 assert!(
                     snapshot(1) > 0,
                     "CONTROL: the snapshot on slot 0, asked after it, hears the token"

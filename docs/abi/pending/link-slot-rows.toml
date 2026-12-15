@@ -1,0 +1,21 @@
+summary = '''
+A session numbers its links by the row each came from, in ranges the build's limits size: the link
+to the endpoint in row `r` of the connect list is slot `r`, the port in row `n` of the listen list
+slot `MAX_STATIC_CONNECT + n`, and the group in row `k` of the session's groups slot
+`MAX_STATIC_CONNECT + MAX_ADMIN_LOCATORS + k`; a build whose three limits sum past the 64 slots
+does not compile. A link that walked the connect list is the slot of the row it reached, named as
+it comes up, so two links to two endpoints of one list are two slots. `zext/links.h` states the
+slots as `ZEXT_LINK_SLOT_DIAL(r)`, `ZEXT_LINK_SLOT_LISTENER(n)` and `ZEXT_LINK_SLOT_GROUP(k)` over
+the `ZEXT_LIMIT_*` a rendered zenoh-pico `config.h` defines. A slot past the three ranges names no
+link of the session's and is free for a table of peers; a session that dials no row numbers no
+connect row.
+'''
+change = "break"
+reason = '''
+One slot for every dialled link could not tell two endpoints of one connect list apart, so an
+entity could not pick one of them, and fixed ranges (a port slot `n + 1`, a group slot `32 + k`)
+left most slots to rows no build holds. Ranges sized by the limits the build already has give each
+row its own slot and keep the kind of a link readable off its number; a program that names slots
+through the macros keeps its meaning when a limit moves, and a composer reads the same constants.
+'''
+approved_by = "the owner's delegate, 2026-12-16"

@@ -1384,9 +1384,9 @@
 "wz-capi-coop:link_sets:::18a66220 filter-links" = ""
 
 # The same with the groups a session joins (`group`, over the program's transport): the groups
-# numbered from slot 32 by their row and a set that reaches the groups whose slots it names
-# (`engine::link_sets::`), and a publish and a subscriber on slot 32 sent on the first group
-# alone (`tests::group::link_slots::`). The row above keeps the build without groups, whose
+# numbered by their row in the group slots and a set that reaches the groups whose slots it names
+# (`engine::link_sets::`), and a publish and a subscriber on the first group's slot sent on that
+# group alone (`tests::group::link_slots::`). The row above keeps the build without groups, whose
 # numbering has no slot past the faces'. One build for the two rows, the lane's: 20 and 2
 # passed in 32 s and 7 s through bx on a 32-core host, the build in the first (2026-12-03).
 "wz-capi-coop:link_sets:::232a6708" = "wz-capi-coop|lane|link_sets::|"

@@ -134,9 +134,11 @@ number says what it is, and the numbering of one kind never moves with the count
 
 | slots | link | engine's derivation |
 |---|---|---|
-| 0 | the dial role | as today (`link_slot_of_face`, `crates/wz-capi-core/src/faces.rs`) |
-| 1 to 31 | listener row `r`, slot `1 + r` | as today, narrowed from 1 to 63 |
-| 32 to 63 | group `k` of the session's groups (section 1.3), slot `32 + k` | new |
+| `DIAL_SLOTS` | connect row `r`, slot `r` | the row the link reached |
+| `LISTENER_SLOTS` | listener row `r`, slot `MAX_STATIC_CONNECT + r` | the listener's row |
+| `GROUP_SLOTS` | group `k` of the session's groups (section 1.3), the `k`-th group slot | the group's row |
+
+Each range is as wide as the build's limit on its rows (`link_restriction.rs`).
 
 A listener's row `r` is its place among the unicast entries of the listen list in the order the
 config writes them, not the order the binds finish in: the tokio engine numbers its listeners so

@@ -615,7 +615,6 @@ pub(crate) mod tests {
             zext: {
               groups: [
                 { id: "cell", endpoint: "udp/239.10.0.3:7452#iface=lo" },
-                { endpoint: "udp/239.10.0.4:7453#iface=lo" },
                 { id: "site", endpoint: "udp/239.10.0.5:7454#iface=lo" },
               ],
               "link-sets": [
@@ -637,21 +636,25 @@ pub(crate) mod tests {
         };
         assert_eq!(added, Z_OK);
         let set = |slots: &[u8]| Some(only(slots));
-        // The key's group is slot 32, then cell 33, the unnamed row 34, site 35 and the door's
-        // edge 36.
+        let group = |at: usize| {
+            wz_session_core::link_restriction::LinkSlot::group(at)
+                .expect("a group of the build")
+                .get()
+        };
+        // The key's group is the first group's slot, then cell, site and the door's edge.
         let table = LinkSets::at_open(config.state(), Some(KEYED_GROUP)).expect("each id a row");
-        assert_eq!(table.set(1), set(&[33, 35]), "two rows");
-        assert_eq!(table.set(2), set(&[0, 1, 35]), "slots and a row");
+        assert_eq!(table.set(1), set(&[group(1), group(2)]), "two rows");
+        assert_eq!(table.set(2), set(&[0, 1, group(2)]), "slots and a row");
         assert_eq!(table.set(3), set(&[2]), "slots alone");
         assert_eq!(
             table.set(4),
-            set(&[36]),
+            set(&[group(3)]),
             "a row the door added after the document's"
         );
         let table = LinkSets::at_open(config.state(), None).expect("each id a row");
         assert_eq!(
             table.set(1),
-            set(&[32, 34]),
+            set(&[group(0), group(1)]),
             "with no group of the key's, the rows' groups start at the first group slot"
         );
     }
@@ -928,14 +931,16 @@ pub(crate) mod tests {
         }
 
         /// Two publishers whose keys overlap are two entities: the key set puts the one on the
-        /// pattern on set 1, slot 1, a slot that names no link of the dialler, and the one on a key
+        /// pattern on set 1, a port's slot, which names no link of the dialler, and the one on a key
         /// the pattern includes on none, so that one's puts go on every link and reach the
         /// listener. The CONTROL is the set the pattern's publisher reads back. Turned red by a set
         /// chosen by key, which hands the concrete key's publisher the pattern's set and sends its
         /// puts on no link, or by a declaration that reads no row (`EntitySets::entity_set`).
         #[test]
         fn a_publisher_on_a_key_a_patterns_row_includes_keeps_every_link() {
-            static SETS: [zext_link_set_t; 1] = [zext_link_set_t { slots: 1 << 1 }];
+            static SETS: [zext_link_set_t; 1] = [zext_link_set_t {
+                slots: 1 << wz_session_core::link_restriction::LISTENER_SLOTS.start,
+            }];
             let world = World::new();
             // SAFETY: every pointer is to a live value of this frame, the sets outliving the
             // sessions; each owned block starts null and is dropped once below.
@@ -1001,7 +1006,7 @@ pub(crate) mod tests {
                 };
                 assert_eq!(
                     read(&on_pattern),
-                    (true, 1 << 1),
+                    (true, SETS[0].slots),
                     "CONTROL: the pattern's set"
                 );
                 assert_eq!(read(&on_key), (false, 0), "the concrete key's: every link");

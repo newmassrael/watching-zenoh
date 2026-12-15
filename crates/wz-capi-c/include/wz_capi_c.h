@@ -1523,9 +1523,10 @@ z_result_t wz_capi_c_identity_make(const char *certificate,
  * Four things a call can state that zenoh-c has no field for:
  *
  *   - the links an entity may use (a subscriber, a queryable, a
- *     publisher, a put, a get): `link_mask`, one bit per link slot;
- *     slot 0 is the link the session dialled and listener n is slot
- *     n + 1. No bit set is no restriction: every link, as zenoh-c does;
+ *     publisher, a put, a get): `link_mask`, one bit per link slot,
+ *     numbered by the row each link came from as wz's zext/links.h
+ *     states (ZEXT_LINK_SLOT_DIAL, _LISTENER, _GROUP). No bit set is no
+ *     restriction: every link, as zenoh-c does;
  *   - a retry for a publish that found no link with room: `attempts`
  *     further passes, `delay_ms` apart (255 and 65535 at most);
  *   - an all-or-none publish: it reaches every link it may use or none;

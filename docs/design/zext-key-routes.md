@@ -9,8 +9,8 @@ it lands.
 
 The links of a session are named as the doors of `switch-doors` name them already
 (`crates/wz-capi-pico/src/link_sets.rs`, `zext/links.h` section "The links an entity may use"): a
-`zext_link_set_t` of 64 slots, the dialled link slot 0, the port in row `n` of the listen list
-slot `n + 1`, the group in row `k` of the list of groups slot `32 + k`
+`zext_link_set_t` of 64 slots, numbered by the row each link came from (`ZEXT_LINK_SLOT_DIAL(r)`,
+`ZEXT_LINK_SLOT_LISTENER(n)`, `ZEXT_LINK_SLOT_GROUP(k)`)
 (`docs/design/entity-link-sets.md` section 3). Nothing here adds a second way to name a link:
 every door below takes or answers that value. The 64 slots are fixed (the type is in the frozen
 baseline of revision 7): a set of more links is a new type with doors of its own, as a stream's

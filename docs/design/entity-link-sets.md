@@ -54,11 +54,20 @@ A set names unicast links and multicast groups together, so both are `LinkSlot`s
 The groups get slots: the rule "a multicast group is a link no slot names" goes, in both engines,
 so that a set means the same on either.
 
-- **Unicast.** The dialling role and each listener keep the tokio numbering: slot 0 and slot n+1.
-  The listener's slot is fixed when the listener is configured (its row in the listen list), not
-  by its index among the ports open now, which shifts when a port breaks.
-- **Groups.** Slots 32 to 63 are the groups': the group in row `k` of the session's configured
-  list of groups is slot `32 + k`, and a group past row 31 names no slot, so only an entity that
+- **The ranges.** The slots are numbered by the row a link came from, one range per kind, each
+  as wide as the build's limit on its rows (`DIAL_SLOTS`, `LISTENER_SLOTS`, `GROUP_SLOTS` in
+  `link_restriction.rs`): connect row `r` is slot `r`, listen row `n` slot
+  `MAX_STATIC_CONNECT + n`, group `k` slot `MAX_STATIC_CONNECT + MAX_ADMIN_LOCATORS + k`. A build
+  whose three limits sum past 64 does not compile. `zext/links.h` states the slots as
+  `ZEXT_LINK_SLOT_DIAL(r)`, `ZEXT_LINK_SLOT_LISTENER(n)`, `ZEXT_LINK_SLOT_GROUP(k)` over the
+  build's `ZEXT_LIMIT_*`, so a program names a slot by its row and kind, never by its number.
+  The slots past the three ranges name no link of the session's and are free for a table of peers.
+- **Unicast.** Each connect row is a slot of its own: a link that walked the connect list is the
+  slot of the row it reached, named as the link comes up, so an entity can pick one of two
+  endpoints of one list. A listener's slot is fixed when the listener is configured (its row in
+  the listen list), not by its index among the ports open now, which shifts when a port breaks.
+- **Groups.** The group in row `k` of the session's configured list of groups is the `k`-th group
+  slot, and a group past the build's `MAX_SESSION_GROUPS` names no slot, so only an entity that
   states no set reaches it. The cooperative engine keeps it in the group face's link
   (`link_sets::group`), which a fan-out's `Reach` tests a group by as it tests a face, before
   the write filter's match of that group under `write-filter-scope = link`. The name of a group in the configuration,

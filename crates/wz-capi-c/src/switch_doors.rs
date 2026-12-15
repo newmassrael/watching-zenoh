@@ -75,8 +75,9 @@ use crate::zid::{z_id_t, Z_ID_SIZE};
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct wz_capi_c_entity_ext_t {
-    /// One bit per link slot: bit `i` set allows slot `i` (slot 0 is the link the session dialled,
-    /// listener `n` is slot `n + 1`). Zero allows every link, which is no restriction.
+    /// One bit per link slot: bit `i` set allows slot `i`, numbered as `zext/links.h` states
+    /// (`ZEXT_LINK_SLOT_DIAL`, `ZEXT_LINK_SLOT_LISTENER`, `ZEXT_LINK_SLOT_GROUP`). Zero allows
+    /// every link, which is no restriction.
     pub link_mask: u64,
 }
 

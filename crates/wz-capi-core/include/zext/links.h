@@ -95,17 +95,37 @@ typedef uint8_t zext_link_role_t;
 /* ================================================ the links an entity may use
  *
  * A set of the session's links, one bit per slot: bit n names slot n. The
- * library numbers the links: the link the session dialled is slot 0, the port
- * in row n of the list the session listens on is slot n + 1 (the links that
- * port takes share it), and the multicast group in row k of the list of
- * groups the session joins is slot 32 + k. A link no slot names (a port past
- * row 30, a group past row 31) is used by an entity that states no set only.
- * The 64 slots are fixed: a set of more links is a new type with functions of
- * its own, as a stream's slot rows are, and this one keeps its size and
- * meaning. */
+ * library numbers the links by the row they came from, the kind of a link
+ * read off its slot: the link to the endpoint in row r of the list the
+ * session connects to is ZEXT_LINK_SLOT_DIAL(r), whichever row of the list a
+ * walk of it reached; the port in row n of the list the session listens on is
+ * ZEXT_LINK_SLOT_LISTENER(n) (the links that port takes share it); and the
+ * multicast group in row k of the list of groups the session joins is
+ * ZEXT_LINK_SLOT_GROUP(k). Each kind's slots are as many as the build's limit
+ * on its rows (MAX_STATIC_CONNECT, MAX_ADMIN_LOCATORS, MAX_SESSION_GROUPS),
+ * one kind after the other from slot 0, so a program names a slot by these
+ * macros and never by its number, which moves with the limits. A link no slot
+ * names (a row past its kind's limit, a link to an endpoint of no row) is used
+ * by an entity that states no set only. The 64 slots are fixed: a set of more
+ * links is a new type with functions of its own, as a stream's slot rows are,
+ * and this one keeps its size and meaning. The macros read the limits a
+ * rendered zenoh-pico config.h states (ZEXT_LIMIT_*).
+ * Since revision @abi-revision(link-slot-rows): the slots by row and the
+ * macros; before it the dialled links shared slot 0, a port was slot n + 1
+ * and a group slot 32 + k. */
 typedef struct zext_link_set_t {
   uint64_t slots;
 } zext_link_set_t;
+
+#if defined(ZEXT_LIMIT_MAX_STATIC_CONNECT) && defined(ZEXT_LIMIT_MAX_ADMIN_LOCATORS)
+/* The slot of connect row r, of listen row n and of group k, as above. */
+#define ZEXT_LINK_SLOT_DIAL(r) ((uint8_t)(r))
+#define ZEXT_LINK_SLOT_LISTENER(n) \
+  ((uint8_t)(ZEXT_LIMIT_MAX_STATIC_CONNECT + (n)))
+#define ZEXT_LINK_SLOT_GROUP(k)                                            \
+  ((uint8_t)(ZEXT_LIMIT_MAX_STATIC_CONNECT + ZEXT_LIMIT_MAX_ADMIN_LOCATORS + \
+             (k)))
+#endif
 
 /* Write into out the set of the count slots slots names; a slot named twice
  * is named once. Z_OK; ZEXT_ERR_NULL for a NULL out, or a NULL slots with a
@@ -633,7 +653,7 @@ zext_config_set_path(z_loaned_config_t *config, const char *name,
  * session joins, in this order, the group the listen key names, the rows of
  * zext/groups (a zext_config_group row with one's id in its place), the other
  * group entries of listen/endpoints, then the other zext_config_group rows;
- * the k-th of them takes the link slot 32 + k. The rows change nothing of
+ * the k-th of them takes the link slot ZEXT_LINK_SLOT_GROUP(k). The rows change nothing of
  * what the keys open: a session
  * that dials or listens joins its rows beside those links, and does not
  * forward between its groups.

@@ -6,10 +6,10 @@
 //! (`token-state`, `crate::token_state`) and the doors that answer a write filter link by link
 //! (`matching-links`, `crate::link_reads`). A build of any of them has it.
 
-/// A set of the session's links, one bit per slot: bit `n` names slot `n`. The dialled link is
-/// slot 0, the port in row `n` of the listen list slot `n + 1`, the group in row `k` of the list
-/// of groups slot `32 + k`. A value that names no slot is no set, and every door that takes one
-/// refuses it. The 64 slots are fixed: a set of more links is a new type.
+/// A set of the session's links, one bit per slot: bit `n` names slot `n`, numbered by the row
+/// each link came from (`wz_session_core::link_restriction`, `ZEXT_LINK_SLOT_*` in
+/// `zext/links.h`). A value that names no slot is no set, and every door that takes one refuses
+/// it. The 64 slots are fixed: a set of more links is a new type.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct zext_link_set_t {
