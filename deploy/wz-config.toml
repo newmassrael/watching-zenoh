@@ -3784,7 +3784,7 @@ upstream_off = ["zenoh", "zenoh-c"]
 abis = ["core", "pico", "c"]
 default_off_abis = ["c"]
 implies = []
-help = "A session whose peer's lease expired tells the peer with a Close carrying EXPIRED before it lets the link go, as zenoh-pico's lease task does. Off, as zenoh's transport ends such a link, the expiry ends the link with nothing on the wire, as a lost link ends."
+help = "A session that lets go of a link it can still write to (its lease expired, a send failed, the peer ended the stream) can tell the peer with a Close carrying EXPIRED first, as zenoh-pico's client does; whether it does is its loss-close policy. Off, as zenoh's transport ends such a link, the link ends with nothing on the wire whatever the policy, as a lost link ends."
 
 [[capability]]
 id = "ext-body-rules"
@@ -8651,6 +8651,90 @@ zenoh = "transport/unicast/open_timeout"
 cite = ["`commons/zenoh-config/src/lib.rs` @ `/// Timeout in milliseconds when opening a link (default: 10000).`", "`io/zenoh-transport/src/unicast/manager.rs` @ `tokio::time::timeout(self.config.unicast.open_timeout, async {`"]
 
 [[limit]]
+id = "RECONNECT_INTERVAL_MS"
+kconfig = "WZ_LIMIT_RECONNECT_INTERVAL_MS"
+kind = "parameter"
+range = [1, 4294967295]
+default = 1000
+storage = "quota"
+scope = "session"
+binding_heap = "open"
+binding_fixed = "none"
+read = "snapshot"
+wire = "timing"
+help = '''
+How long, in milliseconds, a session that dials again a lost endpoint waits
+between rounds of dials while no endpoint answers, and, under the reconnect
+policy fixed-interval, before the first, as zenoh-pico's reopen waits a second
+between its tries. Read by the cooperative engine under every reconnect value
+but none, and immediate-backoff in a build with the retry-schedule capability,
+which waits the connect schedule's.
+'''
+
+[limit.pico]
+bound = "same"
+reason = "zenoh-pico's reopen tries again a second after a try that failed (`vendor/zenoh-pico/src/net/session.c` @ `return _z_fut_fn_result_wake_up_after(1000);`), a constant of its source and no build switch."
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration states one wait between redials: zenoh paces them by its connect schedule, connect/retry, which grows each wait from the first (`commons/zenoh-config/src/connection_retry.rs` @ `self.delay = (self.delay as f64 * self.conf.period_increase_factor) as i64;`)."
+
+[[limit]]
+id = "RECONNECT_ATTEMPT_TIMEOUT_MS"
+kconfig = "WZ_LIMIT_RECONNECT_ATTEMPT_TIMEOUT_MS"
+kind = "parameter"
+range = [0, 4294967295]
+default = 0
+storage = "quota"
+scope = "session"
+binding_heap = "open"
+binding_fixed = "none"
+read = "snapshot"
+wire = "timing"
+help = '''
+How long, in milliseconds, each dial a session makes after a lost link, and
+the handshake that follows it, may take before it is given up and the next
+endpoint dialled. 0, the default, gives each the link's own open timeout, as
+zenoh-pico's reopen runs its whole open again. An endpoint that states its own
+timeout keeps it.
+'''
+
+[limit.pico]
+bound = "same"
+reason = "zenoh-pico's reopen runs its open again (`vendor/zenoh-pico/src/net/session.c` @ `z_result_t ret = _z_open(&zs, &s->_config, &s->_local_zid);`), whose dial is given the open's connect timeout and no wait of its own."
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration states it apart: a redial of zenoh's is an open, bounded by transport/unicast/open_timeout as the first open is (`io/zenoh-transport/src/unicast/manager.rs` @ `tokio::time::timeout(self.config.unicast.open_timeout, async {`)."
+
+[[limit]]
+id = "MULTICAST_REOPEN_INTERVAL_MS"
+kconfig = "WZ_LIMIT_MULTICAST_REOPEN_INTERVAL_MS"
+kind = "parameter"
+range = [1, 4294967295]
+default = 1000
+storage = "quota"
+scope = "session"
+binding_heap = "open"
+binding_fixed = "none"
+read = "snapshot"
+wire = "timing"
+help = '''
+How long, in milliseconds, a session waits to join a multicast group again
+once the group it had joined was lost, and between the tries after, whatever
+its reconnect policy, as zenoh-pico reopens a failed multicast transport a
+second after a try that failed. Read by the cooperative engine.
+'''
+
+[limit.pico]
+bound = "same"
+reason = "zenoh-pico reopens a failed multicast transport with the reopen of its client (`vendor/zenoh-pico/src/transport/multicast/lease.c` @ `f._fut_fn = _z_client_reopen_task_fn;`), which tries again a second after a try that failed (`vendor/zenoh-pico/src/net/session.c` @ `return _z_fut_fn_result_wake_up_after(1000);`)."
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration states it: zenoh's multicast transport is opened once and not opened again once lost."
+
+[[limit]]
 id = "PICO_FRAG_MAX_BYTES"
 kconfig = "WZ_LIMIT_PICO_FRAG_MAX_BYTES"
 kind = "bound"
@@ -10630,29 +10714,110 @@ session starts again after the loss, over sockets its arena holds.
 zenoh-pico = "on"
 
 [[policy]]
-id = "no-redial"
-kind = "bool"
-kconfig = "WZ_POLICY_NO_REDIAL"
-default = "off"
-upstream = "A session whose link to an endpoint its config connects to is lost dials that endpoint again on the `connect/retry` schedule, a peer and a router as a client does (`zenoh/src/net/runtime/orchestrator.rs` @ `.peers_connector_retry(peers, runtime.whatami() == WhatAmI::Client)`). zenoh-pico's lease task drops a lost peer, and its reopen task is spawned for a client's transport (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `f._fut_fn = _z_client_reopen_task_fn;`)."
+id = "reconnect"
+kind = "choice"
+kconfig = "WZ_POLICY_RECONNECT"
+choices = ["as-mode", "none", "at-once-then-interval", "fixed-interval", "after-peer-lease", "immediate-backoff"]
+default = "as-mode"
+upstream = "zenoh's sessions dial a lost session's endpoints again at once and then at the connect/retry periods, the first doubled up to the longest (`commons/zenoh-config/src/connection_retry.rs` @ `self.delay = (self.delay as f64 * self.conf.period_increase_factor) as i64;`), whatever their mode. zenoh-pico's peer adds a connect locator once and dials a lost peer no more (`vendor/zenoh-pico/src/transport/manager.c` @ `peer->_state = _Z_PENDING_PEER_STATE_DONE;`), and its client reopens at once when its lease task reads the loss (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `f._fut_fn = _z_client_reopen_task_fn;`) and every second after while the reopen fails (`vendor/zenoh-pico/src/net/session.c` @ `return _z_fut_fn_result_wake_up_after(1000);`)."
 scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "timing"
 since = 2
 help = '''
-What a session does once its link to an endpoint its config connects to is
-lost, whatever its mode. Off, as zenoh's sessions and zenoh-pico's client, it
-dials the endpoint again on its reconnect schedule until a dial answers, so a
-program's transport is asked to open the stream again. On, as zenoh-pico's
-peer, it dials the lost endpoint no more and goes on with its other links and
-its listener, and a node that comes back reaches it only by dialling it; a
-config states it for a peer that is to behave as zenoh-pico's. The
-cooperative engine reads it; the tokio engine dials again as zenoh does.
+When a session dials again an endpoint its config connects to once the link
+it had established there is lost. A link the session accepted is never dialled;
+a multicast group is joined again at its own interval
+(multicast-reopen-interval-ms) whatever the value. Every dial after a loss, and
+its handshake, is given reconnect-attempt-timeout-ms, or the link's own open
+timeout where that is 0, and the session dials until a link is up again or it
+is closed, with no count of tries.
+none: it dials the endpoint no more and goes on with its other links and its
+listener; a client left with no link ends.
+at-once-then-interval: it dials again at once, then every
+reconnect-interval-ms while no endpoint answers, as zenoh-pico's client.
+fixed-interval: it waits reconnect-interval-ms after the loss before the first
+dial, then every reconnect-interval-ms.
+after-peer-lease: it waits the lease the session states in its handshake
+before the first dial, then every reconnect-interval-ms. The peer ends the old
+link once it has heard nothing for that lease, so the new link never meets the
+old one at the peer where the loss could not be told to it (a reset link).
+Upstream has no such value.
+immediate-backoff: it dials again at once, then after the connect schedule's
+first wait, grown by its factor up to its longest (1, 2 and 4 seconds by
+default), as zenoh's sessions do; a build without the retry-schedule capability
+has no schedule and waits reconnect-interval-ms each round.
+as-mode: a client as at-once-then-interval and a peer or a router as none, as
+zenoh-pico's client and peer behave.
+Values other than as-mode apply to a session of any mode. The cooperative engine
+reads it; the tokio engine dials again as zenoh does.
 '''
 
 [policy.original_default]
+# zenoh and zenoh-c dial a lost session's endpoints again from `Duration::ZERO`, at the connect
+# schedule after it (`zenoh/src/net/runtime/orchestrator.rs` @
+# `.peers_connector_retry(peers, runtime.whatami() == WhatAmI::Client)`).
+zenoh = "immediate-backoff"
+zenoh-c = "immediate-backoff"
+zenoh-pico = "as-mode"
+
+[[policy]]
+id = "peer-close-is-final"
+kind = "bool"
+kconfig = "WZ_POLICY_PEER_CLOSE_IS_FINAL"
+default = "off"
+upstream = "zenoh-pico's client reads its peer's Close as a failure of its read (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `// Peer will be dropped thanks to the error`), which reopens the session as every failure does (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `f._fut_fn = _z_client_reopen_task_fn;`), and zenoh's runtime dials a closed session's endpoints again whatever closed it (`zenoh/src/net/runtime/orchestrator.rs` @ `pub(super) fn closed_session(session: &RuntimeSession) {`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+wire = "timing"
+since = 2
+help = '''
+Whether a Close from the peer ends the session's dials of its endpoint. Off, as
+zenoh and zenoh-pico's client, a Close from the peer is a loss like any other,
+and the endpoint is dialled again as the reconnect policy says. On, the session
+takes the peer's Close as final for that link: it dials the endpoint no more,
+as under reconnect none, and a client left with no link ends. A link the peer
+ended without a Close (its stream's end, a reset, a lease that ran out) is
+dialled again either way.
+'''
+
+[policy.original_default]
+# zenoh-pico's client reopens after its peer's Close as after any failure of its read
+# (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `// Peer will be dropped thanks to the error`).
 zenoh-pico = "off"
+
+[[policy]]
+id = "loss-close"
+kind = "choice"
+kconfig = "WZ_POLICY_LOSS_CLOSE"
+choices = ["client-sessions", "never"]
+default = "client-sessions"
+upstream = "zenoh-pico's client closes its transport with a Close carrying EXPIRED on every failure its lease task reads, the lease's expiry, a keepalive it could not send and a read that failed (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `_z_unicast_transport_close(ztu, _Z_CLOSE_EXPIRED);`), and its peer lets an expired peer go with nothing sent (the same file @ `_Z_INFO(\"Deleting peer because it has expired after %zums\", ztu->_common._lease);`). zenoh closes a failed link with nothing on the wire (`io/zenoh-transport/src/unicast/universal/link.rs` @ `self.link.close(None).await`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: the peer reads a Close, or the stream's end alone.
+wire = "visible"
+since = 2
+help = '''
+What a session writes on a link it lets go of while it can still write to it:
+its own lease ran out, a send failed, or the peer ended the stream.
+client-sessions: a client writes a Close with the reason EXPIRED before it lets
+the link go, as zenoh-pico's client does, so the peer ends the link at once
+rather than at its own lease; a peer or a router writes nothing, as
+zenoh-pico's peer. never: no session writes anything, as zenoh's. A link the
+network reset is let go of with nothing written whatever the value. The Close
+is code a build with the lease-expiry-close capability carries; a build
+without it writes nothing whatever the value.
+'''
+
+[policy.original_default]
+# zenoh's link task ends a failed link with no Close, and zenoh-c's session is zenoh's.
+zenoh = "never"
+zenoh-c = "never"
+zenoh-pico = "client-sessions"
 
 [[policy]]
 id = "listen-in-background"
@@ -11563,7 +11728,9 @@ interest-future = "off"
 interest-answer = "off"
 listen-in-background = "off"
 lookup-after-loss = "off"
-no-redial = "off"
+reconnect = "as-mode"
+peer-close-is-final = "off"
+loss-close = "client-sessions"
 accept-pending-close = "off"
 concurrent-reads = "off"
 query-replies-with-final = "off"
@@ -11660,7 +11827,9 @@ interest-future = "off"
 interest-answer = "off"
 listen-in-background = "off"
 lookup-after-loss = "off"
-no-redial = "off"
+reconnect = "as-mode"
+peer-close-is-final = "off"
+loss-close = "client-sessions"
 accept-pending-close = "off"
 concurrent-reads = "off"
 query-replies-with-final = "off"
@@ -11754,7 +11923,9 @@ interest-future = "on"
 interest-answer = "on"
 listen-in-background = "on"
 lookup-after-loss = "on"
-no-redial = "off"
+reconnect = "as-mode"
+peer-close-is-final = "off"
+loss-close = "client-sessions"
 accept-pending-close = "on"
 concurrent-reads = "on"
 query-replies-with-final = "on"

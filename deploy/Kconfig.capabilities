@@ -1460,7 +1460,7 @@ config WZ_CAP_LEASE_EXPIRY_CLOSE
 	bool "lease-expiry-close"
 	default y
 	help
-	  A session whose peer's lease expired tells the peer with a Close carrying EXPIRED before it lets the link go, as zenoh-pico's lease task does. Off, as zenoh's transport ends such a link, the expiry ends the link with nothing on the wire, as a lost link ends.
+	  A session that lets go of a link it can still write to (its lease expired, a send failed, the peer ended the stream) can tell the peer with a Close carrying EXPIRED first, as zenoh-pico's client does; whether it does is its loss-close policy. Off, as zenoh's transport ends such a link, the link ends with nothing on the wire whatever the policy, as a lost link ends.
 	  Exported by: pico, c.
 
 config WZ_CAP_EXT_BODY_RULES

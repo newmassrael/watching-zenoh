@@ -1220,6 +1220,146 @@ impl Default for AggregateFilterMatch {
     }
 }
 
+/// `reconnect`: When a session dials again an endpoint its config connects to once the link
+/// it had established there is lost. A link the session accepted is never dialled; a
+/// multicast group is joined again at its own interval (multicast-reopen-interval-ms)
+/// whatever the value. Every dial after a loss, and its handshake, is given
+/// reconnect-attempt-timeout-ms, or the link's own open timeout where that is 0, and the
+/// session dials until a link is up again or it is closed, with no count of tries. none: it
+/// dials the endpoint no more and goes on with its other links and its listener; a client
+/// left with no link ends. at-once-then-interval: it dials again at once, then every
+/// reconnect-interval-ms while no endpoint answers, as zenoh-pico's client. fixed-interval:
+/// it waits reconnect-interval-ms after the loss before the first dial, then every
+/// reconnect-interval-ms. after-peer-lease: it waits the lease the session states in its
+/// handshake before the first dial, then every reconnect-interval-ms. The peer ends the old
+/// link once it has heard nothing for that lease, so the new link never meets the old one
+/// at the peer where the loss could not be told to it (a reset link). Upstream has no such
+/// value. immediate-backoff: it dials again at once, then after the connect schedule's
+/// first wait, grown by its factor up to its longest (1, 2 and 4 seconds by default), as
+/// zenoh's sessions do; a build without the retry-schedule capability has no schedule and
+/// waits reconnect-interval-ms each round. as-mode: a client as at-once-then-interval and a
+/// peer or a router as none, as zenoh-pico's client and peer behave. Values other than
+/// as-mode apply to a session of any mode. The cooperative engine reads it; the tokio
+/// engine dials again as zenoh does.
+/// Upstream: zenoh's sessions dial a lost session's endpoints again at once and then at the
+/// connect/retry periods, the first doubled up to the longest
+/// (`commons/zenoh-config/src/connection_retry.rs` @
+/// `self.delay = (self.delay as f64 * self.conf.period_increase_factor) as i64;`), whatever
+/// their mode. zenoh-pico's peer adds a connect locator once and dials a lost peer no more
+/// (`vendor/zenoh-pico/src/transport/manager.c` @
+/// `peer->_state = _Z_PENDING_PEER_STATE_DONE;`), and its client reopens at once when its
+/// lease task reads the loss (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+/// `f._fut_fn = _z_client_reopen_task_fn;`) and every second after while the reopen fails
+/// (`vendor/zenoh-pico/src/net/session.c` @
+/// `return _z_fut_fn_result_wake_up_after(1000);`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reconnect {
+    /// `as-mode`.
+    AsMode,
+    /// `none`.
+    None,
+    /// `at-once-then-interval`.
+    AtOnceThenInterval,
+    /// `fixed-interval`.
+    FixedInterval,
+    /// `after-peer-lease`.
+    AfterPeerLease,
+    /// `immediate-backoff`.
+    ImmediateBackoff,
+}
+
+impl Reconnect {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::AsMode => "as-mode",
+            Self::None => "none",
+            Self::AtOnceThenInterval => "at-once-then-interval",
+            Self::FixedInterval => "fixed-interval",
+            Self::AfterPeerLease => "after-peer-lease",
+            Self::ImmediateBackoff => "immediate-backoff",
+        }
+    }
+
+    const CHOICES: [&str; 6] = [
+        "as-mode",
+        "none",
+        "at-once-then-interval",
+        "fixed-interval",
+        "after-peer-lease",
+        "immediate-backoff",
+    ];
+    const ALL: [Self; 6] = [
+        Self::AsMode,
+        Self::None,
+        Self::AtOnceThenInterval,
+        Self::FixedInterval,
+        Self::AfterPeerLease,
+        Self::ImmediateBackoff,
+    ];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_RECONNECT");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::AsMode)
+    }
+}
+
+impl Default for Reconnect {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// `loss-close`: What a session writes on a link it lets go of while it can still write to
+/// it: its own lease ran out, a send failed, or the peer ended the stream. client-sessions:
+/// a client writes a Close with the reason EXPIRED before it lets the link go, as
+/// zenoh-pico's client does, so the peer ends the link at once rather than at its own
+/// lease; a peer or a router writes nothing, as zenoh-pico's peer. never: no session writes
+/// anything, as zenoh's. A link the network reset is let go of with nothing written
+/// whatever the value. The Close is code a build with the lease-expiry-close capability
+/// carries; a build without it writes nothing whatever the value.
+/// Upstream: zenoh-pico's client closes its transport with a Close carrying EXPIRED on
+/// every failure its lease task reads, the lease's expiry, a keepalive it could not send
+/// and a read that failed (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+/// `_z_unicast_transport_close(ztu, _Z_CLOSE_EXPIRED);`), and its peer lets an expired peer
+/// go with nothing sent (the same file @
+/// `_Z_INFO("Deleting peer because it has expired after %zums", ztu->_common._lease);`).
+/// zenoh closes a failed link with nothing on the wire
+/// (`io/zenoh-transport/src/unicast/universal/link.rs` @ `self.link.close(None).await`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LossClose {
+    /// `client-sessions`.
+    ClientSessions,
+    /// `never`.
+    Never,
+}
+
+impl LossClose {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::ClientSessions => "client-sessions",
+            Self::Never => "never",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["client-sessions", "never"];
+    const ALL: [Self; 2] = [Self::ClientSessions, Self::Never];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_LOSS_CLOSE");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::ClientSessions)
+    }
+}
+
+impl Default for LossClose {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// `declare-qos-ext`: How a session's Declares state their QoS. `stamped` is upstream's:
 /// every Declare the session writes carries the QoS extension of a declaration, control
 /// priority and blocking, and a Declare that arrives without one is read at the default
@@ -1872,6 +2012,10 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("interest-answer", Original::ZenohC, "on"),
     ("interest-answer", Original::Zenoh, "on"),
     ("lookup-after-loss", Original::ZenohPico, "on"),
+    ("reconnect", Original::ZenohC, "immediate-backoff"),
+    ("reconnect", Original::Zenoh, "immediate-backoff"),
+    ("loss-close", Original::ZenohC, "never"),
+    ("loss-close", Original::Zenoh, "never"),
     ("listen-in-background", Original::ZenohC, "on"),
     ("listen-in-background", Original::Zenoh, "on"),
     ("accept-pending-close", Original::ZenohC, "on"),
@@ -2150,14 +2294,38 @@ pub struct SessionPolicy {
     /// `pub(super) fn closed_session(session: &RuntimeSession) {`), so a client that states
     /// none stays without a node.
     lookup_after_loss: LookupAfterLossBound,
-    /// `no-redial`. Upstream: A session whose link to an endpoint its config connects to is
-    /// lost dials that endpoint again on the `connect/retry` schedule, a peer and a router
-    /// as a client does (`zenoh/src/net/runtime/orchestrator.rs` @
-    /// `.peers_connector_retry(peers, runtime.whatami() == WhatAmI::Client)`). zenoh-pico's
-    /// lease task drops a lost peer, and its reopen task is spawned for a client's
-    /// transport (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
-    /// `f._fut_fn = _z_client_reopen_task_fn;`).
-    no_redial: NoRedialBound,
+    /// `reconnect`. Upstream: zenoh's sessions dial a lost session's endpoints again at
+    /// once and then at the connect/retry periods, the first doubled up to the longest
+    /// (`commons/zenoh-config/src/connection_retry.rs` @
+    /// `self.delay = (self.delay as f64 * self.conf.period_increase_factor) as i64;`),
+    /// whatever their mode. zenoh-pico's peer adds a connect locator once and dials a lost
+    /// peer no more (`vendor/zenoh-pico/src/transport/manager.c` @
+    /// `peer->_state = _Z_PENDING_PEER_STATE_DONE;`), and its client reopens at once when
+    /// its lease task reads the loss (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+    /// `f._fut_fn = _z_client_reopen_task_fn;`) and every second after while the reopen
+    /// fails (`vendor/zenoh-pico/src/net/session.c` @
+    /// `return _z_fut_fn_result_wake_up_after(1000);`).
+    reconnect: ReconnectBound,
+    /// `peer-close-is-final`. Upstream: zenoh-pico's client reads its peer's Close as a
+    /// failure of its read (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+    /// `// Peer will be dropped thanks to the error`), which reopens the session as every
+    /// failure does (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+    /// `f._fut_fn = _z_client_reopen_task_fn;`), and zenoh's runtime dials a closed
+    /// session's endpoints again whatever closed it
+    /// (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `pub(super) fn closed_session(session: &RuntimeSession) {`).
+    peer_close_is_final: PeerCloseIsFinalBound,
+    /// `loss-close`. Upstream: zenoh-pico's client closes its transport with a Close
+    /// carrying EXPIRED on every failure its lease task reads, the lease's expiry, a
+    /// keepalive it could not send and a read that failed
+    /// (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+    /// `_z_unicast_transport_close(ztu, _Z_CLOSE_EXPIRED);`), and its peer lets an expired
+    /// peer go with nothing sent (the same file @
+    /// `_Z_INFO("Deleting peer because it has expired after %zums", ztu->_common._lease);`).
+    /// zenoh closes a failed link with nothing on the wire
+    /// (`io/zenoh-transport/src/unicast/universal/link.rs` @
+    /// `self.link.close(None).await`).
+    loss_close: LossCloseBound,
     /// `listen-in-background`. Upstream: zenoh-pico's open retries a listen locator in the
     /// call and fails when it is left with nothing to open
     /// (`vendor/zenoh-pico/src/net/session.c` @
@@ -2363,7 +2531,9 @@ impl SessionPolicy {
             interest_future: Bound::build_default(),
             interest_answer: Bound::build_default(),
             lookup_after_loss: Bound::build_default(),
-            no_redial: Bound::build_default(),
+            reconnect: Bound::build_default(),
+            peer_close_is_final: Bound::build_default(),
+            loss_close: Bound::build_default(),
             listen_in_background: Bound::build_default(),
             accept_pending_close: Bound::build_default(),
             concurrent_reads: Bound::build_default(),
@@ -2423,6 +2593,8 @@ impl SessionPolicy {
             interest_future: Bound::inside(InterestFuture::of_original(original)),
             interest_answer: Bound::inside(InterestAnswer::of_original(original)),
             lookup_after_loss: Bound::inside(LookupAfterLoss::of_original(original)),
+            reconnect: Bound::inside(Reconnect::of_original(original)),
+            loss_close: Bound::inside(LossClose::of_original(original)),
             listen_in_background: Bound::inside(ListenInBackground::of_original(original)),
             accept_pending_close: Bound::inside(AcceptPendingClose::of_original(original)),
             concurrent_reads: Bound::inside(ConcurrentReads::of_original(original)),
@@ -3238,14 +3410,39 @@ impl SessionPolicy {
         Ok(())
     }
 
-    /// `no-redial` as this snapshot holds it: `true` for `on`.
-    pub const fn no_redial(&self) -> bool {
-        self.no_redial.get().is_on()
+    /// `reconnect` as this snapshot holds it.
+    pub const fn reconnect(&self) -> Reconnect {
+        self.reconnect.get()
     }
 
-    /// Selects `no-redial`, when the build's domain holds `value`.
-    pub fn select_no_redial(&mut self, value: NoRedial) -> Result<(), OutsideDomain<NoRedial>> {
-        self.no_redial = Bound::select(value)?;
+    /// Selects `reconnect`, when the build's domain holds `value`.
+    pub fn select_reconnect(&mut self, value: Reconnect) -> Result<(), OutsideDomain<Reconnect>> {
+        self.reconnect = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `peer-close-is-final` as this snapshot holds it: `true` for `on`.
+    pub const fn peer_close_is_final(&self) -> bool {
+        self.peer_close_is_final.get().is_on()
+    }
+
+    /// Selects `peer-close-is-final`, when the build's domain holds `value`.
+    pub fn select_peer_close_is_final(
+        &mut self,
+        value: PeerCloseIsFinal,
+    ) -> Result<(), OutsideDomain<PeerCloseIsFinal>> {
+        self.peer_close_is_final = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `loss-close` as this snapshot holds it.
+    pub const fn loss_close(&self) -> LossClose {
+        self.loss_close.get()
+    }
+
+    /// Selects `loss-close`, when the build's domain holds `value`.
+    pub fn select_loss_close(&mut self, value: LossClose) -> Result<(), OutsideDomain<LossClose>> {
+        self.loss_close = Bound::select(value)?;
         Ok(())
     }
 
@@ -9383,16 +9580,131 @@ impl PolicyField for LookupAfterLoss {
     }
 }
 
-/// `no-redial` as a value; [`SessionPolicy`] reads it as a `bool`.
+/// How `reconnect` is held: in no byte when its domain is one value.
+type ReconnectBound = Bound<Reconnect, { Reconnect::HELD }>;
+
+impl PolicyValue for Reconnect {
+    const POLICY: &'static str = "reconnect";
+    const ALL: &'static [Self] = &[
+        Self::AsMode,
+        Self::None,
+        Self::AtOnceThenInterval,
+        Self::FixedInterval,
+        Self::AfterPeerLease,
+        Self::ImmediateBackoff,
+    ];
+    const IDS: &'static [&'static str] = &[
+        "as-mode",
+        "none",
+        "at-once-then-interval",
+        "fixed-interval",
+        "after-peer-lease",
+        "immediate-backoff",
+    ];
+    const NAMES: &'static str =
+        "reconnect\0as-mode\0none\0at-once-then-interval\0fixed-interval\0after-peer-lease\0immediate-backoff";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_RECONNECT_ALLOWS_AS_MODE"),
+            option_env!("WZ_POLICY_RECONNECT_ALLOWS_NONE"),
+            option_env!("WZ_POLICY_RECONNECT_ALLOWS_AT_ONCE_THEN_INTERVAL"),
+            option_env!("WZ_POLICY_RECONNECT_ALLOWS_FIXED_INTERVAL"),
+            option_env!("WZ_POLICY_RECONNECT_ALLOWS_AFTER_PEER_LEASE"),
+            option_env!("WZ_POLICY_RECONNECT_ALLOWS_IMMEDIATE_BACKOFF"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_RECONNECT_ALLOWS_IMMEDIATE_BACKOFF"),
+        Self::ImmediateBackoff as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_RECONNECT_ALLOWS_IMMEDIATE_BACKOFF"),
+        Self::ImmediateBackoff as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::AsMode,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Timing;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl Reconnect {
+    /// Whether the build's environment states `reconnect` (`WZ_POLICY_RECONNECT`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_RECONNECT").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::ImmediateBackoff,
+            Original::Zenoh => Self::ImmediateBackoff,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_RECONNECT_ALLOWS_IMMEDIATE_BACKOFF"),
+            Original::Zenoh => option_env!("WZ_POLICY_RECONNECT_ALLOWS_IMMEDIATE_BACKOFF"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+}
+
+const _: () = assert!(
+    Reconnect::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<Reconnect>(Reconnect::DEFAULT as usize),
+    "the default of reconnect is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for Reconnect {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::Reconnect);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_reconnect(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.reconnect.get()
+    }
+}
+
+/// `peer-close-is-final` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NoRedial {
+pub enum PeerCloseIsFinal {
     /// `off`, upstream's behaviour.
     Off,
     /// `on`.
     On,
 }
 
-impl NoRedial {
+impl PeerCloseIsFinal {
     /// The value as the declaration, the Kconfig and the environment spell it.
     pub const fn id(self) -> &'static str {
         match self {
@@ -9415,42 +9727,42 @@ impl NoRedial {
     }
 
     const fn stated() -> Option<bool> {
-        let stated = option_env!("WZ_POLICY_NO_REDIAL");
+        let stated = option_env!("WZ_POLICY_PEER_CLOSE_IS_FINAL");
         policy_bool(stated)
     }
 }
 
-impl From<bool> for NoRedial {
+impl From<bool> for PeerCloseIsFinal {
     fn from(on: bool) -> Self {
         Self::from_bool(on)
     }
 }
 
-impl From<NoRedial> for bool {
-    fn from(value: NoRedial) -> Self {
+impl From<PeerCloseIsFinal> for bool {
+    fn from(value: PeerCloseIsFinal) -> Self {
         value.is_on()
     }
 }
 
-impl Default for NoRedial {
+impl Default for PeerCloseIsFinal {
     /// The build default; a machine reads the value of the snapshot it is handed instead.
     fn default() -> Self {
         Self::DEFAULT
     }
 }
 
-/// How `no-redial` is held: in no byte when its domain is one value.
-type NoRedialBound = Bound<NoRedial, { NoRedial::HELD }>;
+/// How `peer-close-is-final` is held: in no byte when its domain is one value.
+type PeerCloseIsFinalBound = Bound<PeerCloseIsFinal, { PeerCloseIsFinal::HELD }>;
 
-impl PolicyValue for NoRedial {
-    const POLICY: &'static str = "no-redial";
+impl PolicyValue for PeerCloseIsFinal {
+    const POLICY: &'static str = "peer-close-is-final";
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
-    const NAMES: &'static str = "no-redial\0off\0on";
+    const NAMES: &'static str = "peer-close-is-final\0off\0on";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
-            option_env!("WZ_POLICY_NO_REDIAL_ALLOWS_OFF"),
-            option_env!("WZ_POLICY_NO_REDIAL_ALLOWS_ON"),
+            option_env!("WZ_POLICY_PEER_CLOSE_IS_FINAL_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_PEER_CLOSE_IS_FINAL_ALLOWS_ON"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
@@ -9471,24 +9783,120 @@ impl PolicyValue for NoRedial {
 }
 
 const _: () = assert!(
-    NoRedial::stated().is_some(),
+    PeerCloseIsFinal::stated().is_some(),
     "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
 );
 
 const _: () = assert!(
-    default_is_allowed::<NoRedial>(NoRedial::DEFAULT as usize),
-    "the default of no-redial is outside its WZ_POLICY_*_ALLOWS_*"
+    default_is_allowed::<PeerCloseIsFinal>(PeerCloseIsFinal::DEFAULT as usize),
+    "the default of peer-close-is-final is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
-impl PolicyField for NoRedial {
-    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::NoRedial);
+impl PolicyField for PeerCloseIsFinal {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::PeerCloseIsFinal);
 
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
-        policy.select_no_redial(value)
+        policy.select_peer_close_is_final(value)
     }
 
     fn held_in(policy: &SessionPolicy) -> Self {
-        policy.no_redial.get()
+        policy.peer_close_is_final.get()
+    }
+}
+
+/// How `loss-close` is held: in no byte when its domain is one value.
+type LossCloseBound = Bound<LossClose, { LossClose::HELD }>;
+
+impl PolicyValue for LossClose {
+    const POLICY: &'static str = "loss-close";
+    const ALL: &'static [Self] = &[Self::ClientSessions, Self::Never];
+    const IDS: &'static [&'static str] = &["client-sessions", "never"];
+    const NAMES: &'static str = "loss-close\0client-sessions\0never";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_LOSS_CLOSE_ALLOWS_CLIENT_SESSIONS"),
+            option_env!("WZ_POLICY_LOSS_CLOSE_ALLOWS_NEVER"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_LOSS_CLOSE_ALLOWS_NEVER"),
+        Self::Never as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_LOSS_CLOSE_ALLOWS_NEVER"),
+        Self::Never as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::ClientSessions,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl LossClose {
+    /// Whether the build's environment states `loss-close` (`WZ_POLICY_LOSS_CLOSE`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_LOSS_CLOSE").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::Never,
+            Original::Zenoh => Self::Never,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_LOSS_CLOSE_ALLOWS_NEVER"),
+            Original::Zenoh => option_env!("WZ_POLICY_LOSS_CLOSE_ALLOWS_NEVER"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+}
+
+const _: () = assert!(
+    LossClose::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<LossClose>(LossClose::DEFAULT as usize),
+    "the default of loss-close is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for LossClose {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::LossClose);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_loss_close(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.loss_close.get()
     }
 }
 
@@ -12778,7 +13186,9 @@ pub enum SnapshotField {
     #[cfg(feature = "carries-interest-answer")]
     InterestAnswer,
     LookupAfterLoss,
-    NoRedial,
+    Reconnect,
+    PeerCloseIsFinal,
+    LossClose,
     #[cfg(feature = "carries-listen-in-background")]
     ListenInBackground,
     #[cfg(feature = "carries-accept-pending-close")]
@@ -12900,7 +13310,9 @@ impl SnapshotField {
             #[cfg(feature = "carries-interest-answer")]
             Self::InterestAnswer => InterestAnswer::NAMES,
             Self::LookupAfterLoss => LookupAfterLoss::NAMES,
-            Self::NoRedial => NoRedial::NAMES,
+            Self::Reconnect => Reconnect::NAMES,
+            Self::PeerCloseIsFinal => PeerCloseIsFinal::NAMES,
+            Self::LossClose => LossClose::NAMES,
             #[cfg(feature = "carries-listen-in-background")]
             Self::ListenInBackground => ListenInBackground::NAMES,
             #[cfg(feature = "carries-accept-pending-close")]
@@ -13027,7 +13439,9 @@ impl SnapshotField {
             #[cfg(feature = "carries-interest-answer")]
             Self::InterestAnswer => select_at::<InterestAnswer>(policy, index),
             Self::LookupAfterLoss => select_at::<LookupAfterLoss>(policy, index),
-            Self::NoRedial => select_at::<NoRedial>(policy, index),
+            Self::Reconnect => select_at::<Reconnect>(policy, index),
+            Self::PeerCloseIsFinal => select_at::<PeerCloseIsFinal>(policy, index),
+            Self::LossClose => select_at::<LossClose>(policy, index),
             #[cfg(feature = "carries-listen-in-background")]
             Self::ListenInBackground => select_at::<ListenInBackground>(policy, index),
             #[cfg(feature = "carries-accept-pending-close")]
@@ -13151,7 +13565,9 @@ impl SnapshotField {
             #[cfg(feature = "carries-interest-answer")]
             Self::InterestAnswer => held_at::<InterestAnswer>(policy),
             Self::LookupAfterLoss => held_at::<LookupAfterLoss>(policy),
-            Self::NoRedial => held_at::<NoRedial>(policy),
+            Self::Reconnect => held_at::<Reconnect>(policy),
+            Self::PeerCloseIsFinal => held_at::<PeerCloseIsFinal>(policy),
+            Self::LossClose => held_at::<LossClose>(policy),
             #[cfg(feature = "carries-listen-in-background")]
             Self::ListenInBackground => held_at::<ListenInBackground>(policy),
             #[cfg(feature = "carries-accept-pending-close")]
@@ -13199,7 +13615,7 @@ impl SnapshotField {
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 54 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 56 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -13278,7 +13694,9 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     #[cfg(feature = "carries-interest-answer")]
     PolicyEntry::of::<InterestAnswer>(),
     PolicyEntry::of::<LookupAfterLoss>(),
-    PolicyEntry::of::<NoRedial>(),
+    PolicyEntry::of::<Reconnect>(),
+    PolicyEntry::of::<PeerCloseIsFinal>(),
+    PolicyEntry::of::<LossClose>(),
     #[cfg(feature = "carries-listen-in-background")]
     PolicyEntry::of::<ListenInBackground>(),
     #[cfg(feature = "carries-accept-pending-close")]
@@ -13403,7 +13821,9 @@ const PROFILE_STANDARD: Profile = Profile {
         #[cfg(feature = "carries-interest-answer")]
         Statement::new("interest-answer", "off"),
         Statement::new("lookup-after-loss", "off"),
-        Statement::new("no-redial", "off"),
+        Statement::new("reconnect", "as-mode"),
+        Statement::new("peer-close-is-final", "off"),
+        Statement::new("loss-close", "client-sessions"),
         #[cfg(feature = "carries-listen-in-background")]
         Statement::new("listen-in-background", "off"),
         #[cfg(feature = "carries-accept-pending-close")]
@@ -13445,7 +13865,7 @@ const PROFILE_STANDARD: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 50 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 52 + count_set(&CARRIED));
 
 /// The profile `fixed-keys`: For a deployment whose nodes share one dictionary of key ids
 /// and send no declarations: keys go on the wire by their id, a peer that echoes no
@@ -13531,7 +13951,9 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         #[cfg(feature = "carries-interest-answer")]
         Statement::new("interest-answer", "off"),
         Statement::new("lookup-after-loss", "off"),
-        Statement::new("no-redial", "off"),
+        Statement::new("reconnect", "as-mode"),
+        Statement::new("peer-close-is-final", "off"),
+        Statement::new("loss-close", "client-sessions"),
         #[cfg(feature = "carries-listen-in-background")]
         Statement::new("listen-in-background", "off"),
         #[cfg(feature = "carries-accept-pending-close")]
@@ -13573,7 +13995,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 50 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 52 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at upstream's behaviour, as in
@@ -13655,7 +14077,9 @@ const PROFILE_EXTENDED: Profile = Profile {
         #[cfg(feature = "carries-interest-answer")]
         Statement::new("interest-answer", "on"),
         Statement::new("lookup-after-loss", "on"),
-        Statement::new("no-redial", "off"),
+        Statement::new("reconnect", "as-mode"),
+        Statement::new("peer-close-is-final", "off"),
+        Statement::new("loss-close", "client-sessions"),
         #[cfg(feature = "carries-listen-in-background")]
         Statement::new("listen-in-background", "on"),
         #[cfg(feature = "carries-accept-pending-close")]
@@ -13697,7 +14121,7 @@ const PROFILE_EXTENDED: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 50 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 52 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub static PROFILES: [Profile; 3] = [PROFILE_STANDARD, PROFILE_FIXED_KEYS, PROFILE_EXTENDED];

@@ -1702,6 +1702,42 @@ pub const PICO_CONNECT_TIMEOUT_MS: LimitBinding = LimitBinding {
     wire: Wire::Timing,
 };
 
+/// Where [`super::RECONNECT_INTERVAL_MS`] is bound.
+pub const RECONNECT_INTERVAL_MS: LimitBinding = LimitBinding {
+    kind: LimitKind::Parameter,
+    driven: None,
+    range: Some((1, 4294967295)),
+    storage: Storage::Quota,
+    scope: &[Scope::Session],
+    binding_heap: Some(Binding::Open),
+    binding_fixed: None,
+    wire: Wire::Timing,
+};
+
+/// Where [`super::RECONNECT_ATTEMPT_TIMEOUT_MS`] is bound.
+pub const RECONNECT_ATTEMPT_TIMEOUT_MS: LimitBinding = LimitBinding {
+    kind: LimitKind::Parameter,
+    driven: None,
+    range: Some((0, 4294967295)),
+    storage: Storage::Quota,
+    scope: &[Scope::Session],
+    binding_heap: Some(Binding::Open),
+    binding_fixed: None,
+    wire: Wire::Timing,
+};
+
+/// Where [`super::MULTICAST_REOPEN_INTERVAL_MS`] is bound.
+pub const MULTICAST_REOPEN_INTERVAL_MS: LimitBinding = LimitBinding {
+    kind: LimitKind::Parameter,
+    driven: None,
+    range: Some((1, 4294967295)),
+    storage: Storage::Quota,
+    scope: &[Scope::Session],
+    binding_heap: Some(Binding::Open),
+    binding_fixed: None,
+    wire: Wire::Timing,
+};
+
 /// Where [`super::PICO_FRAG_MAX_BYTES`] is bound.
 pub const PICO_FRAG_MAX_BYTES: LimitBinding = LimitBinding {
     kind: LimitKind::Bound,

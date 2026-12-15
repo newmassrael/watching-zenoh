@@ -1958,6 +1958,76 @@ const _: LimitDomain = PicoConnectTimeoutMs::DOMAIN;
 /// How `PICO_CONNECT_TIMEOUT_MS` is held: in no byte when its domain is one value.
 pub type PicoConnectTimeoutMsHeld = Limited<PicoConnectTimeoutMs, { PicoConnectTimeoutMs::HELD }>;
 
+/// `RECONNECT_INTERVAL_MS`: How long, in milliseconds, a session that dials again a lost
+/// endpoint waits between rounds of dials while no endpoint answers, and, under the
+/// reconnect policy fixed-interval, before the first, as zenoh-pico's reopen waits a second
+/// between its tries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReconnectIntervalMs;
+
+impl LimitSpec for ReconnectIntervalMs {
+    type Value = usize;
+    const LIMIT: &'static str = "RECONNECT_INTERVAL_MS";
+    const DRIVEN: Option<Driven> = None;
+    const READ_FROM_SNAPSHOT: bool = true;
+    const CAPACITY: Option<usize> = None;
+    const DOMAIN: LimitDomain =
+        LimitDomain::of_parameter(1, 4294967295, Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
+    const DEFAULT: usize = caps::RECONNECT_INTERVAL_MS;
+}
+
+const _: LimitDomain = ReconnectIntervalMs::DOMAIN;
+
+/// How `RECONNECT_INTERVAL_MS` is held: in no byte when its domain is one value.
+pub type ReconnectIntervalMsHeld = Limited<ReconnectIntervalMs, { ReconnectIntervalMs::HELD }>;
+
+/// `RECONNECT_ATTEMPT_TIMEOUT_MS`: How long, in milliseconds, each dial a session makes
+/// after a lost link, and the handshake that follows it, may take before it is given up and
+/// the next endpoint dialled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReconnectAttemptTimeoutMs;
+
+impl LimitSpec for ReconnectAttemptTimeoutMs {
+    type Value = usize;
+    const LIMIT: &'static str = "RECONNECT_ATTEMPT_TIMEOUT_MS";
+    const DRIVEN: Option<Driven> = None;
+    const READ_FROM_SNAPSHOT: bool = true;
+    const CAPACITY: Option<usize> = None;
+    const DOMAIN: LimitDomain =
+        LimitDomain::of_parameter(0, 4294967295, Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
+    const DEFAULT: usize = caps::RECONNECT_ATTEMPT_TIMEOUT_MS;
+}
+
+const _: LimitDomain = ReconnectAttemptTimeoutMs::DOMAIN;
+
+/// How `RECONNECT_ATTEMPT_TIMEOUT_MS` is held: in no byte when its domain is one value.
+pub type ReconnectAttemptTimeoutMsHeld =
+    Limited<ReconnectAttemptTimeoutMs, { ReconnectAttemptTimeoutMs::HELD }>;
+
+/// `MULTICAST_REOPEN_INTERVAL_MS`: How long, in milliseconds, a session waits to join a
+/// multicast group again once the group it had joined was lost, and between the tries
+/// after, whatever its reconnect policy, as zenoh-pico reopens a failed multicast transport
+/// a second after a try that failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MulticastReopenIntervalMs;
+
+impl LimitSpec for MulticastReopenIntervalMs {
+    type Value = usize;
+    const LIMIT: &'static str = "MULTICAST_REOPEN_INTERVAL_MS";
+    const DRIVEN: Option<Driven> = None;
+    const READ_FROM_SNAPSHOT: bool = true;
+    const CAPACITY: Option<usize> = None;
+    const DOMAIN: LimitDomain =
+        LimitDomain::of_parameter(1, 4294967295, Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
+    const DEFAULT: usize = caps::MULTICAST_REOPEN_INTERVAL_MS;
+}
+
+const _: LimitDomain = MulticastReopenIntervalMs::DOMAIN;
+
+/// How `MULTICAST_REOPEN_INTERVAL_MS` is held: in no byte when its domain is one value.
+pub type MulticastReopenIntervalMsHeld =
+    Limited<MulticastReopenIntervalMs, { MulticastReopenIntervalMs::HELD }>;
+
 /// `PICO_FRAG_MAX_BYTES`: The largest message, in bytes, a session of the zenoh-pico
 /// interface rejoins from fragments, unicast and in a multicast group, as zenoh-pico's
 /// FRAG_MAX_SIZE.
@@ -2121,6 +2191,9 @@ impl SessionLimits {
         limits.keep(&PicoLeaseMsHeld::build_default());
         limits.keep(&PicoSocketTimeoutMsHeld::build_default());
         limits.keep(&PicoConnectTimeoutMsHeld::build_default());
+        limits.keep(&ReconnectIntervalMsHeld::build_default());
+        limits.keep(&ReconnectAttemptTimeoutMsHeld::build_default());
+        limits.keep(&MulticastReopenIntervalMsHeld::build_default());
         limits.keep(&PicoFragMaxBytesHeld::build_default());
         limits.keep(&PicoAcceptTimeoutMsHeld::build_default());
         limits.keep(&PicoKeepalivesPerLeaseHeld::build_default());
@@ -3443,6 +3516,63 @@ impl SessionLimits {
         Ok(())
     }
 
+    /// `RECONNECT_INTERVAL_MS` as this snapshot holds it.
+    pub const fn reconnect_interval_ms(&self) -> usize {
+        self.reconnect_interval_ms_held().get()
+    }
+
+    /// `RECONNECT_INTERVAL_MS` as the snapshot keeps it, for a machine that keeps the value beside
+    /// its own state: in no byte where the build allows one value.
+    pub const fn reconnect_interval_ms_held(&self) -> ReconnectIntervalMsHeld {
+        self.limit()
+    }
+
+    /// Selects `RECONNECT_INTERVAL_MS`, when the build's domain holds `value`.
+    pub fn select_reconnect_interval_ms(&mut self, value: usize) -> Result<(), OutsideLimitDomain> {
+        self.keep(&ReconnectIntervalMsHeld::select(value)?);
+        Ok(())
+    }
+
+    /// `RECONNECT_ATTEMPT_TIMEOUT_MS` as this snapshot holds it.
+    pub const fn reconnect_attempt_timeout_ms(&self) -> usize {
+        self.reconnect_attempt_timeout_ms_held().get()
+    }
+
+    /// `RECONNECT_ATTEMPT_TIMEOUT_MS` as the snapshot keeps it, for a machine that keeps the value beside
+    /// its own state: in no byte where the build allows one value.
+    pub const fn reconnect_attempt_timeout_ms_held(&self) -> ReconnectAttemptTimeoutMsHeld {
+        self.limit()
+    }
+
+    /// Selects `RECONNECT_ATTEMPT_TIMEOUT_MS`, when the build's domain holds `value`.
+    pub fn select_reconnect_attempt_timeout_ms(
+        &mut self,
+        value: usize,
+    ) -> Result<(), OutsideLimitDomain> {
+        self.keep(&ReconnectAttemptTimeoutMsHeld::select(value)?);
+        Ok(())
+    }
+
+    /// `MULTICAST_REOPEN_INTERVAL_MS` as this snapshot holds it.
+    pub const fn multicast_reopen_interval_ms(&self) -> usize {
+        self.multicast_reopen_interval_ms_held().get()
+    }
+
+    /// `MULTICAST_REOPEN_INTERVAL_MS` as the snapshot keeps it, for a machine that keeps the value beside
+    /// its own state: in no byte where the build allows one value.
+    pub const fn multicast_reopen_interval_ms_held(&self) -> MulticastReopenIntervalMsHeld {
+        self.limit()
+    }
+
+    /// Selects `MULTICAST_REOPEN_INTERVAL_MS`, when the build's domain holds `value`.
+    pub fn select_multicast_reopen_interval_ms(
+        &mut self,
+        value: usize,
+    ) -> Result<(), OutsideLimitDomain> {
+        self.keep(&MulticastReopenIntervalMsHeld::select(value)?);
+        Ok(())
+    }
+
     /// `PICO_FRAG_MAX_BYTES` as this snapshot holds it.
     pub const fn pico_frag_max_bytes(&self) -> Quota {
         self.pico_frag_max_bytes_held().get()
@@ -3936,8 +4066,26 @@ unsafe impl LimitField<SessionLimits> for PicoConnectTimeoutMs {
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `SESSION_LIMIT_WORDS`.
-unsafe impl LimitField<SessionLimits> for PicoFragMaxBytes {
+unsafe impl LimitField<SessionLimits> for ReconnectIntervalMs {
     const WORD: usize = word_after::<PicoConnectTimeoutMs, SessionLimits>();
+}
+
+// SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
+// those of the limit before it, inside `SESSION_LIMIT_WORDS`.
+unsafe impl LimitField<SessionLimits> for ReconnectAttemptTimeoutMs {
+    const WORD: usize = word_after::<ReconnectIntervalMs, SessionLimits>();
+}
+
+// SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
+// those of the limit before it, inside `SESSION_LIMIT_WORDS`.
+unsafe impl LimitField<SessionLimits> for MulticastReopenIntervalMs {
+    const WORD: usize = word_after::<ReconnectAttemptTimeoutMs, SessionLimits>();
+}
+
+// SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
+// those of the limit before it, inside `SESSION_LIMIT_WORDS`.
+unsafe impl LimitField<SessionLimits> for PicoFragMaxBytes {
+    const WORD: usize = word_after::<MulticastReopenIntervalMs, SessionLimits>();
 }
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
@@ -3953,7 +4101,7 @@ unsafe impl LimitField<SessionLimits> for PicoKeepalivesPerLease {
 }
 
 /// How many limits [`SessionLimits`] holds: the length of [`SESSION_LIMITS`].
-pub const SESSION_LIMIT_COUNT: usize = 73;
+pub const SESSION_LIMIT_COUNT: usize = 76;
 
 /// The id of every limit of [`SessionLimits`], in the order of [`SESSION_LIMITS`]: the text
 /// each row of the table finds its id in is joined from them when the build is compiled, so
@@ -4029,6 +4177,9 @@ pub const SESSION_LIMIT_IDS: [&str; SESSION_LIMIT_COUNT] = [
     "PICO_LEASE_MS",
     "PICO_SOCKET_TIMEOUT_MS",
     "PICO_CONNECT_TIMEOUT_MS",
+    "RECONNECT_INTERVAL_MS",
+    "RECONNECT_ATTEMPT_TIMEOUT_MS",
+    "MULTICAST_REOPEN_INTERVAL_MS",
     "PICO_FRAG_MAX_BYTES",
     "PICO_ACCEPT_TIMEOUT_MS",
     "PICO_KEEPALIVES_PER_LEASE",
@@ -4107,6 +4258,9 @@ pub static SESSION_LIMITS: [LimitEntry<SessionLimits>; SESSION_LIMIT_COUNT] = [
     LimitEntry::of::<PicoLeaseMs>(),
     LimitEntry::of::<PicoSocketTimeoutMs>(),
     LimitEntry::of::<PicoConnectTimeoutMs>(),
+    LimitEntry::of::<ReconnectIntervalMs>(),
+    LimitEntry::of::<ReconnectAttemptTimeoutMs>(),
+    LimitEntry::of::<MulticastReopenIntervalMs>(),
     LimitEntry::of::<PicoFragMaxBytes>(),
     LimitEntry::of::<PicoAcceptTimeoutMs>(),
     LimitEntry::of::<PicoKeepalivesPerLease>(),

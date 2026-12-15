@@ -721,8 +721,24 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "timing"
             },
-            "no-redial": {
-              "description": "What a session does once its link to an endpoint its config connects to is lost, whatever its mode.",
+            "reconnect": {
+              "description": "When a session dials again an endpoint its config connects to once the link it had established there is lost.",
+              "enum": [
+                "as-mode",
+                "none",
+                "at-once-then-interval",
+                "fixed-interval",
+                "after-peer-lease",
+                "immediate-backoff"
+              ],
+              "default": "as-mode",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "timing"
+            },
+            "peer-close-is-final": {
+              "description": "Whether a Close from the peer ends the session's dials of its endpoint.",
               "enum": [
                 "off",
                 "on"
@@ -732,6 +748,18 @@
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
               "x-zext-wire": "timing"
+            },
+            "loss-close": {
+              "description": "What a session writes on a link it lets go of while it can still write to it: its own lease ran out, a send failed, or the peer ended the stream.",
+              "enum": [
+                "client-sessions",
+                "never"
+              ],
+              "default": "client-sessions",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
             },
             "listen-in-background": {
               "description": "Whether the open waits for a listen locator it does not require.",
@@ -2494,6 +2522,45 @@
               "minimum": 1,
               "maximum": 4294967295,
               "default": 10000,
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "none",
+              "x-zext-wire": "timing"
+            },
+            "RECONNECT_INTERVAL_MS": {
+              "description": "How long, in milliseconds, a session that dials again a lost endpoint waits between rounds of dials while no endpoint answers, and, under the reconnect policy fixed-interval, before the first, as zenoh-pico's reopen waits a second between its tries.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295,
+              "default": 1000,
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "none",
+              "x-zext-wire": "timing"
+            },
+            "RECONNECT_ATTEMPT_TIMEOUT_MS": {
+              "description": "How long, in milliseconds, each dial a session makes after a lost link, and the handshake that follows it, may take before it is given up and the next endpoint dialled.",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295,
+              "default": 0,
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "none",
+              "x-zext-wire": "timing"
+            },
+            "MULTICAST_REOPEN_INTERVAL_MS": {
+              "description": "How long, in milliseconds, a session waits to join a multicast group again once the group it had joined was lost, and between the tries after, whatever its reconnect policy, as zenoh-pico reopens a failed multicast transport a second after a try that failed.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295,
+              "default": 1000,
               "x-zext-kind": "parameter",
               "x-zext-storage": "quota",
               "x-zext-scope": "session",

@@ -1593,6 +1593,39 @@ config WZ_LIMIT_PICO_CONNECT_TIMEOUT_MS
 	  waits for the dial and the handshake before it fails, on either engine, as
 	  zenoh-pico's Z_TRANSPORT_CONNECT_TIMEOUT.
 
+config WZ_LIMIT_RECONNECT_INTERVAL_MS
+	int "RECONNECT_INTERVAL_MS"
+	range 1 4294967295
+	default 1000
+	help
+	  How long, in milliseconds, a session that dials again a lost endpoint waits
+	  between rounds of dials while no endpoint answers, and, under the reconnect
+	  policy fixed-interval, before the first, as zenoh-pico's reopen waits a second
+	  between its tries. Read by the cooperative engine under every reconnect value
+	  but none, and immediate-backoff in a build with the retry-schedule capability,
+	  which waits the connect schedule's.
+
+config WZ_LIMIT_RECONNECT_ATTEMPT_TIMEOUT_MS
+	int "RECONNECT_ATTEMPT_TIMEOUT_MS"
+	range 0 4294967295
+	default 0
+	help
+	  How long, in milliseconds, each dial a session makes after a lost link, and
+	  the handshake that follows it, may take before it is given up and the next
+	  endpoint dialled. 0, the default, gives each the link's own open timeout, as
+	  zenoh-pico's reopen runs its whole open again. An endpoint that states its own
+	  timeout keeps it.
+
+config WZ_LIMIT_MULTICAST_REOPEN_INTERVAL_MS
+	int "MULTICAST_REOPEN_INTERVAL_MS"
+	range 1 4294967295
+	default 1000
+	help
+	  How long, in milliseconds, a session waits to join a multicast group again
+	  once the group it had joined was lost, and between the tries after, whatever
+	  its reconnect policy, as zenoh-pico reopens a failed multicast transport a
+	  second after a try that failed. Read by the cooperative engine.
+
 config WZ_LIMIT_PICO_FRAG_MAX_BYTES
 	int "PICO_FRAG_MAX_BYTES"
 	default 4096

@@ -1038,6 +1038,22 @@ pub const PICO_CONNECT_TIMEOUT_MS: usize = generated::PICO_CONNECT_TIMEOUT_MS;
 /// `LinkRxConf` those sessions are given.
 pub const PICO_FRAG_MAX_BYTES: usize = generated::PICO_FRAG_MAX_BYTES;
 
+/// How long, in milliseconds, a session that dials a lost endpoint again waits between rounds of
+/// dials, and before the first under the reconnect policy fixed-interval: zenoh-pico's reopen,
+/// which tries again a second after a try that failed
+/// (`vendor/zenoh-pico/src/net/session.c` @ `return _z_fut_fn_result_wake_up_after(1000);`).
+pub const RECONNECT_INTERVAL_MS: usize = generated::RECONNECT_INTERVAL_MS;
+
+/// How long, in milliseconds, each dial after a lost link is given to complete its dial and
+/// handshake; `0` gives it the link's own open timeout, as zenoh-pico's reopen does, which opens
+/// the endpoint as the first open did.
+pub const RECONNECT_ATTEMPT_TIMEOUT_MS: usize = generated::RECONNECT_ATTEMPT_TIMEOUT_MS;
+
+/// How long, in milliseconds, a session waits between its tries to join again a multicast group
+/// it lost: zenoh-pico's group lease task, which gives the lost group to the same reopen
+/// (`vendor/zenoh-pico/src/transport/multicast/lease.c` @ `f._fut_fn = _z_client_reopen_task_fn;`).
+pub const MULTICAST_REOPEN_INTERVAL_MS: usize = generated::MULTICAST_REOPEN_INTERVAL_MS;
+
 /// How many keepalives a session of the pico ABI sends in one lease: pico's
 /// `Z_TRANSPORT_LEASE_EXPIRE_FACTOR`, the divisor of the adopted lease in its keepalive task
 /// (`vendor/zenoh-pico/src/transport/unicast/lease.c` @

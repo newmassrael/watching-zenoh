@@ -2302,39 +2302,198 @@ config WZ_POLICY_LOOKUP_AFTER_LOSS_ALLOWS_ON
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
-config WZ_POLICY_NO_REDIAL
-	bool "no-redial"
+choice WZ_POLICY_RECONNECT
+	prompt "reconnect"
+	default WZ_POLICY_RECONNECT_AS_MODE
+	help
+	  When a session dials again an endpoint its config connects to once the link
+	  it had established there is lost. A link the session accepted is never dialled;
+	  a multicast group is joined again at its own interval
+	  (multicast-reopen-interval-ms) whatever the value. Every dial after a loss, and
+	  its handshake, is given reconnect-attempt-timeout-ms, or the link's own open
+	  timeout where that is 0, and the session dials until a link is up again or it
+	  is closed, with no count of tries.
+	  none: it dials the endpoint no more and goes on with its other links and its
+	  listener; a client left with no link ends.
+	  at-once-then-interval: it dials again at once, then every
+	  reconnect-interval-ms while no endpoint answers, as zenoh-pico's client.
+	  fixed-interval: it waits reconnect-interval-ms after the loss before the first
+	  dial, then every reconnect-interval-ms.
+	  after-peer-lease: it waits the lease the session states in its handshake
+	  before the first dial, then every reconnect-interval-ms. The peer ends the old
+	  link once it has heard nothing for that lease, so the new link never meets the
+	  old one at the peer where the loss could not be told to it (a reset link).
+	  Upstream has no such value.
+	  immediate-backoff: it dials again at once, then after the connect schedule's
+	  first wait, grown by its factor up to its longest (1, 2 and 4 seconds by
+	  default), as zenoh's sessions do; a build without the retry-schedule capability
+	  has no schedule and waits reconnect-interval-ms each round.
+	  as-mode: a client as at-once-then-interval and a peer or a router as none, as
+	  zenoh-pico's client and peer behave.
+	  Values other than as-mode apply to a session of any mode. The cooperative engine
+	  reads it; the tokio engine dials again as zenoh does.
+	  Upstream: zenoh's sessions dial a lost session's endpoints again at once and
+	  then at the connect/retry periods, the first doubled up to the longest
+	  (`commons/zenoh-config/src/connection_retry.rs` @
+	  `self.delay = (self.delay as f64 * self.conf.period_increase_factor) as i64;`),
+	  whatever their mode. zenoh-pico's peer adds a connect locator once and dials a
+	  lost peer no more (`vendor/zenoh-pico/src/transport/manager.c` @
+	  `peer->_state = _Z_PENDING_PEER_STATE_DONE;`), and its client reopens at once
+	  when its lease task reads the loss
+	  (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+	  `f._fut_fn = _z_client_reopen_task_fn;`) and every second after while the
+	  reopen fails (`vendor/zenoh-pico/src/net/session.c` @
+	  `return _z_fut_fn_result_wake_up_after(1000);`).
+
+config WZ_POLICY_RECONNECT_AS_MODE
+	bool "as-mode"
+
+config WZ_POLICY_RECONNECT_NONE
+	bool "none"
+
+config WZ_POLICY_RECONNECT_AT_ONCE_THEN_INTERVAL
+	bool "at-once-then-interval"
+
+config WZ_POLICY_RECONNECT_FIXED_INTERVAL
+	bool "fixed-interval"
+
+config WZ_POLICY_RECONNECT_AFTER_PEER_LEASE
+	bool "after-peer-lease"
+
+config WZ_POLICY_RECONNECT_IMMEDIATE_BACKOFF
+	bool "immediate-backoff"
+
+endchoice
+
+config WZ_POLICY_RECONNECT_ALLOWS_AS_MODE
+	bool "reconnect allows as-mode" if !WZ_POLICY_RECONNECT_AS_MODE
+	default y
+	help
+	  Whether `as-mode` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_RECONNECT_ALLOWS_NONE
+	bool "reconnect allows none" if !WZ_POLICY_RECONNECT_NONE
+	default y
+	help
+	  Whether `none` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_RECONNECT_ALLOWS_AT_ONCE_THEN_INTERVAL
+	bool "reconnect allows at-once-then-interval" if !WZ_POLICY_RECONNECT_AT_ONCE_THEN_INTERVAL
+	default y
+	help
+	  Whether `at-once-then-interval` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_RECONNECT_ALLOWS_FIXED_INTERVAL
+	bool "reconnect allows fixed-interval" if !WZ_POLICY_RECONNECT_FIXED_INTERVAL
+	default y
+	help
+	  Whether `fixed-interval` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_RECONNECT_ALLOWS_AFTER_PEER_LEASE
+	bool "reconnect allows after-peer-lease" if !WZ_POLICY_RECONNECT_AFTER_PEER_LEASE
+	default y
+	help
+	  Whether `after-peer-lease` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_RECONNECT_ALLOWS_IMMEDIATE_BACKOFF
+	bool "reconnect allows immediate-backoff" if !WZ_POLICY_RECONNECT_IMMEDIATE_BACKOFF
+	default y
+	help
+	  Whether `immediate-backoff` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_PEER_CLOSE_IS_FINAL
+	bool "peer-close-is-final"
 	default n
 	help
-	  What a session does once its link to an endpoint its config connects to is
-	  lost, whatever its mode. Off, as zenoh's sessions and zenoh-pico's client, it
-	  dials the endpoint again on its reconnect schedule until a dial answers, so a
-	  program's transport is asked to open the stream again. On, as zenoh-pico's
-	  peer, it dials the lost endpoint no more and goes on with its other links and
-	  its listener, and a node that comes back reaches it only by dialling it; a
-	  config states it for a peer that is to behave as zenoh-pico's. The
-	  cooperative engine reads it; the tokio engine dials again as zenoh does.
-	  Upstream: A session whose link to an endpoint its config connects to is lost
-	  dials that endpoint again on the `connect/retry` schedule, a peer and a router
-	  as a client does (`zenoh/src/net/runtime/orchestrator.rs` @
-	  `.peers_connector_retry(peers, runtime.whatami() == WhatAmI::Client)`).
-	  zenoh-pico's lease task drops a lost peer, and its reopen task is spawned for
-	  a client's transport (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
-	  `f._fut_fn = _z_client_reopen_task_fn;`).
+	  Whether a Close from the peer ends the session's dials of its endpoint. Off, as
+	  zenoh and zenoh-pico's client, a Close from the peer is a loss like any other,
+	  and the endpoint is dialled again as the reconnect policy says. On, the session
+	  takes the peer's Close as final for that link: it dials the endpoint no more,
+	  as under reconnect none, and a client left with no link ends. A link the peer
+	  ended without a Close (its stream's end, a reset, a lease that ran out) is
+	  dialled again either way.
+	  Upstream: zenoh-pico's client reads its peer's Close as a failure of its read
+	  (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+	  `// Peer will be dropped thanks to the error`), which reopens the session as
+	  every failure does (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+	  `f._fut_fn = _z_client_reopen_task_fn;`), and zenoh's runtime dials a closed
+	  session's endpoints again whatever closed it
+	  (`zenoh/src/net/runtime/orchestrator.rs` @
+	  `pub(super) fn closed_session(session: &RuntimeSession) {`).
 
-config WZ_POLICY_NO_REDIAL_ALLOWS_OFF
-	bool "no-redial allows off" if WZ_POLICY_NO_REDIAL
+config WZ_POLICY_PEER_CLOSE_IS_FINAL_ALLOWS_OFF
+	bool "peer-close-is-final allows off" if WZ_POLICY_PEER_CLOSE_IS_FINAL
 	default y
 	help
 	  Whether `off` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
-config WZ_POLICY_NO_REDIAL_ALLOWS_ON
-	bool "no-redial allows on" if !WZ_POLICY_NO_REDIAL
+config WZ_POLICY_PEER_CLOSE_IS_FINAL_ALLOWS_ON
+	bool "peer-close-is-final allows on" if !WZ_POLICY_PEER_CLOSE_IS_FINAL
 	default y
 	help
 	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+choice WZ_POLICY_LOSS_CLOSE
+	prompt "loss-close"
+	default WZ_POLICY_LOSS_CLOSE_CLIENT_SESSIONS
+	help
+	  What a session writes on a link it lets go of while it can still write to it:
+	  its own lease ran out, a send failed, or the peer ended the stream.
+	  client-sessions: a client writes a Close with the reason EXPIRED before it lets
+	  the link go, as zenoh-pico's client does, so the peer ends the link at once
+	  rather than at its own lease; a peer or a router writes nothing, as
+	  zenoh-pico's peer. never: no session writes anything, as zenoh's. A link the
+	  network reset is let go of with nothing written whatever the value. The Close
+	  is code a build with the lease-expiry-close capability carries; a build
+	  without it writes nothing whatever the value.
+	  Upstream: zenoh-pico's client closes its transport with a Close carrying
+	  EXPIRED on every failure its lease task reads, the lease's expiry, a keepalive
+	  it could not send and a read that failed
+	  (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+	  `_z_unicast_transport_close(ztu, _Z_CLOSE_EXPIRED);`), and its peer lets an
+	  expired peer go with nothing sent (the same file @
+	  `_Z_INFO("Deleting peer because it has expired after %zums", ztu->_common._lease);`).
+	  zenoh closes a failed link with nothing on the wire
+	  (`io/zenoh-transport/src/unicast/universal/link.rs` @
+	  `self.link.close(None).await`).
+
+config WZ_POLICY_LOSS_CLOSE_CLIENT_SESSIONS
+	bool "client-sessions"
+
+config WZ_POLICY_LOSS_CLOSE_NEVER
+	bool "never"
+
+endchoice
+
+config WZ_POLICY_LOSS_CLOSE_ALLOWS_CLIENT_SESSIONS
+	bool "loss-close allows client-sessions" if !WZ_POLICY_LOSS_CLOSE_CLIENT_SESSIONS
+	default y
+	help
+	  Whether `client-sessions` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_LOSS_CLOSE_ALLOWS_NEVER
+	bool "loss-close allows never" if !WZ_POLICY_LOSS_CLOSE_NEVER
+	default y
+	help
+	  Whether `never` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 

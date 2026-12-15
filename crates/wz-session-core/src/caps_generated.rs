@@ -362,6 +362,12 @@ pub(super) const PICO_SOCKET_TIMEOUT_MS: usize =
     limit(option_env!("WZ_LIMIT_PICO_SOCKET_TIMEOUT_MS"), 100);
 pub(super) const PICO_CONNECT_TIMEOUT_MS: usize =
     limit(option_env!("WZ_LIMIT_PICO_CONNECT_TIMEOUT_MS"), 10000);
+pub(super) const RECONNECT_INTERVAL_MS: usize =
+    limit(option_env!("WZ_LIMIT_RECONNECT_INTERVAL_MS"), 1000);
+pub(super) const RECONNECT_ATTEMPT_TIMEOUT_MS: usize =
+    limit(option_env!("WZ_LIMIT_RECONNECT_ATTEMPT_TIMEOUT_MS"), 0);
+pub(super) const MULTICAST_REOPEN_INTERVAL_MS: usize =
+    limit(option_env!("WZ_LIMIT_MULTICAST_REOPEN_INTERVAL_MS"), 1000);
 pub(super) const PICO_FRAG_MAX_BYTES: usize =
     limit(option_env!("WZ_LIMIT_PICO_FRAG_MAX_BYTES"), 4096);
 pub(super) const PICO_ACCEPT_TIMEOUT_MS: usize =
