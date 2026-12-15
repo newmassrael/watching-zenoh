@@ -67,6 +67,7 @@ use wz_session_control::Texts;
 use wz_session_control::{Change, ControlMsg};
 #[cfg(feature = "group")]
 use wz_session_core::declare_form::GroupDeclaration;
+use wz_session_core::extbound::DeclarationCause;
 #[cfg(wz_initial_final)]
 use wz_session_core::extbound::INITIAL_INTEREST_ID;
 #[cfg(not(wz_told_at_once))]
@@ -150,10 +151,12 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
         &self,
         wire: &super::FaceLink<'_, C, L, Abi>,
         delta: &Delta<'_>,
+        cause: DeclarationCause,
         ended: &mut bool,
     ) -> Option<bool> {
         let send = OwedSend {
             delta,
+            cause,
             #[cfg(not(wz_plans))]
             waits: matches!(self, Self::Held { waits: true, .. }),
             no_room: core::cell::Cell::new(false),
@@ -510,6 +513,18 @@ impl Replay {
     /// Whether the peer has been told everything the session owes it as its link came up.
     pub(super) fn finished(&self) -> bool {
         !self.under_way
+    }
+
+    /// Why a turn of this replay tells the peer the declarations it holds: the push the
+    /// `DeclareFinal` of the initial interest ends, while the link owes that Final, and as each
+    /// is made otherwise. The envelope of each declaration is written for it
+    /// (`wz_session_core::extbound::declaration_interest`).
+    pub(super) fn cause(&self) -> DeclarationCause {
+        #[cfg(wz_initial_final)]
+        if self.under_way && self.initial_final {
+            return DeclarationCause::InitialPush;
+        }
+        DeclarationCause::Spontaneous
     }
 
     /// Whether what is still owed over this link waits on a turn the link refused, which the
@@ -1196,6 +1211,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let link = link_sets::face_link(&*held.row);
         let replay = &mut face.up.replay;
         let turn = !replay.finished();
+        let cause = replay.cause();
         let now_ms = replay.paced_at(now_ms, || self.engine.now_us() / 1000);
         let Some(budget) = replay.budget(now_ms, pacing) else {
             return out;
@@ -1213,14 +1229,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let ended = write_owed(tables, at, link, budget, &mut |read, owed, change| {
             #[cfg(feature = "interest-answer")]
             let took = tell_face_by(
-                &mut |delta| reach.send(&wire, delta, &mut sends_ended),
+                &mut |delta| reach.send(&wire, delta, cause, &mut sends_ended),
                 change,
                 asked.as_mut().map(|peer| (peer.reborrow(), read)),
             );
             #[cfg(not(feature = "interest-answer"))]
             let took = {
                 let _ = read;
-                reach.send(&wire, change, &mut sends_ended)
+                reach.send(&wire, change, cause, &mut sends_ended)
             };
             match took {
                 Some(true) => {
@@ -1258,7 +1274,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             WriteEnd::Done => {
                 face.up.replay.finish(&mut self.engine.replays_under_way);
                 if let Some(end) = face.up.replay.take_end() {
-                    if reach.send(&wire, &end, &mut sends_ended) != Some(true) {
+                    if reach.send(&wire, &end, cause, &mut sends_ended) != Some(true) {
                         face.up.replay.owe_end_again();
                     }
                 }
@@ -1495,6 +1511,8 @@ pub(super) type Delta<'t> = Change<&'t str, NamedKey<'t>>;
 /// sent as a message of an operation's own is, waiting for its link's room.
 struct OwedSend<'d, 't> {
     delta: &'d Delta<'t>,
+    /// Why it is sent, which the envelope of a declaration is written for.
+    cause: DeclarationCause,
     #[cfg(any(wz_in_place, not(any(wz_plans, wz_told_at_once))))]
     waits: bool,
     no_room: core::cell::Cell<bool>,
@@ -1515,7 +1533,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for OwedSend<'_
         }
         // A refusal before this send was another send's.
         let _ = actions.take_room_refused();
-        let took = ControlMsg::Change(self.delta).send_to(actions);
+        let took = send_change(self.delta, self.cause, actions);
         // A wait spent in the send is told as no room too, and where the session's expiry ends the
         // link for it, by that end's order.
         let no_room = actions.take_room_refused()
@@ -1556,61 +1574,75 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for ControlMsg<
             ControlMsg::LinkState(_) => return false,
             ControlMsg::KeepAlive => return actions.send_keep_alive().is_ok(),
         };
-        match *change {
-            Delta::Keyexpr(id, key) => super::tell_keyexpr(actions, id, key),
-            #[cfg(not(feature = "group"))]
-            Delta::Interest(interest) => super::send_interest(interest.into(), actions),
-            #[cfg(feature = "group")]
-            Delta::Filter { links, .. } => {
-                links.is_none_or(|interest| super::send_interest(interest.into(), actions))
-            }
-            Delta::Entity {
+        send_change(change, DeclarationCause::Spontaneous, actions)
+    }
+}
+
+/// Send `change` over `actions`, a declaration in the envelope written for `cause`
+/// (`SessionLinkActions::send_declare_entity_as`): whether the link took it, by the session's one
+/// send of each kind. Out of line: a change of the fan-out's and the transfer's alike is sent by
+/// this one body.
+#[inline(never)]
+fn send_change<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    change: &Delta<'_>,
+    cause: DeclarationCause,
+    actions: &LinkActions<C, D>,
+) -> bool {
+    match *change {
+        Delta::Keyexpr(id, key) => super::tell_keyexpr(actions, id, key, cause),
+        #[cfg(not(feature = "group"))]
+        Delta::Interest(interest) => super::send_interest(interest.into(), actions),
+        #[cfg(feature = "group")]
+        Delta::Filter { links, .. } => {
+            links.is_none_or(|interest| super::send_interest(interest.into(), actions))
+        }
+        Delta::Entity {
+            kind,
+            id,
+            key,
+            complete,
+            ..
+        } => actions
+            .send_declare_entity_as(
                 kind,
                 id,
-                key,
+                super::entity_key_on_link(actions, kind, key),
                 complete,
-                ..
-            } => actions
-                .send_declare_entity(
-                    kind,
-                    id,
-                    super::entity_key_on_link(actions, kind, key),
-                    complete,
-                )
-                .is_ok(),
-            #[cfg(feature = "liveliness")]
-            Delta::Ask {
-                id,
-                key,
-                form,
-                history,
-            } => super::liveliness::ask(actions, id, key, form.into(), history),
-            Delta::Unnamed => false,
-            #[cfg(wz_initial_final)]
-            Delta::Final(id) => actions.send_declare_final_reply(id).is_ok(),
-            // A build that owes no face the Final makes none.
-            #[cfg(not(wz_initial_final))]
-            Delta::Final(_) => false,
-            Delta::KeyexprGone(id) => actions.send_undeclare_kexpr(id).is_ok(),
-            Delta::InterestEnds { id, .. } => actions.send_interest_final(id).is_ok(),
-            Delta::EntityGone {
-                kind,
-                id,
-                names,
-                #[cfg(feature = "key-wire-forms")]
-                whole,
-                ..
-            } => {
-                // Named as the link named the declaration, which may be other than the session's.
-                #[cfg(feature = "key-wire-forms")]
-                let names = match (names, whole) {
-                    (Some(named), Some(whole)) => Some(actions.retraction_on_link(named, whole)),
-                    _ => names,
-                };
-                actions
-                    .send_undeclare_entity(kind, u64::from(id), names)
-                    .is_ok()
-            }
+                cause,
+            )
+            .is_ok(),
+        #[cfg(feature = "liveliness")]
+        Delta::Ask {
+            id,
+            key,
+            form,
+            history,
+        } => super::liveliness::ask(actions, id, key, form.into(), history),
+        Delta::Unnamed => false,
+        #[cfg(wz_initial_final)]
+        Delta::Final(id) => actions.send_declare_final_reply(id).is_ok(),
+        // A build that owes no face the Final makes none.
+        #[cfg(not(wz_initial_final))]
+        Delta::Final(_) => false,
+        Delta::KeyexprGone(id) => actions.send_undeclare_kexpr(id).is_ok(),
+        Delta::InterestEnds { id, .. } => actions.send_interest_final(id).is_ok(),
+        Delta::EntityGone {
+            kind,
+            id,
+            names,
+            #[cfg(feature = "key-wire-forms")]
+            whole,
+            ..
+        } => {
+            // Named as the link named the declaration, which may be other than the session's.
+            #[cfg(feature = "key-wire-forms")]
+            let names = match (names, whole) {
+                (Some(named), Some(whole)) => Some(actions.retraction_on_link(named, whole)),
+                _ => names,
+            };
+            actions
+                .send_undeclare_entity(kind, u64::from(id), names)
+                .is_ok()
         }
     }
 }

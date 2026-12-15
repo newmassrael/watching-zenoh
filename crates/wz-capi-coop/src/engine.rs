@@ -9336,20 +9336,21 @@ fn key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions.named_on_link(key)
 }
 
-/// Tell the link of `actions` the session's declaration of `key` under `id`: whether the link took
-/// it. A link under `on-use` is told it only before the first message that names a key by it
+/// Tell the link of `actions` the session's declaration of `key` under `id`, in the envelope written
+/// for `cause`: whether the link took it. A link under `on-use` is told it only before the first message that names a key by it
 /// (`key_on_link`), so it takes the tell and sends nothing.
 #[inline(always)]
 fn tell_keyexpr<C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
     id: ExprId,
     key: &str,
+    cause: wz_session_core::extbound::DeclarationCause,
 ) -> bool {
     #[cfg(feature = "keyexpr-declare-on-use")]
     if actions.declares_on_use() {
         return true;
     }
-    actions.send_declare_keyexpr(id, key).is_ok()
+    actions.send_declare_keyexpr_as(id, key, cause).is_ok()
 }
 
 /// The key of an entity's declaration as the link of `actions` names it (`key_on_link`). A

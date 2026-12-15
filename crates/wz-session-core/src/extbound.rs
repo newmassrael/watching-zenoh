@@ -331,11 +331,88 @@ pub fn sends_initial_interest_final(
     remote: WhatAmI,
     remote_bound: Option<Bound>,
 ) -> bool {
-    mode == WhatAmI::Peer
-        && matches!(
-            region_and_bound_of(mode, remote, remote_bound),
-            Some((Region::North, Bound::North))
-        )
+    DeclaredFace::of(mode, Some(remote), remote_bound) == DeclaredFace::PeerHat
+}
+
+/// Why a session sends a declaration: what the envelope of its `Declare` is written for
+/// ([`declaration_interest`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeclarationCause {
+    /// Sent as the session's program makes it, or told again to a peer outside the push that
+    /// meets it: no answer to an interest.
+    Spontaneous,
+    /// Part of what the session pushes to a peer it meets, which the `DeclareFinal` of the
+    /// initial interest ends ([`INITIAL_INTEREST_ID`]).
+    InitialPush,
+    /// An answer to the Interest of this id.
+    InterestReply(u64),
+}
+
+/// Where the peer of a face stands to this node, as the envelope of a declaration sent over the
+/// face reads it ([`declaration_interest`]): read off the two roles and the bound the peer
+/// announced, by upstream's placing of a face ([`region_and_bound_of`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeclaredFace {
+    /// The peer hat's two north-bound peers, which push what they declare to each other.
+    PeerHat,
+    /// A face this node places in a south region: a router's peer or client, a peer's client.
+    SouthBound,
+    /// A face whose peer holds this node south of it: a client or a peer meeting a router, a
+    /// client meeting a peer. Upstream refuses a token with an interest id that arrives from such
+    /// a face (`zenoh/src/net/routing/dispatcher/token.rs` @
+    /// `Received token with interest id from south-bound face.`).
+    NorthBound,
+    /// Two routers, which meet in the north region by the router hat and push nothing.
+    RouterMesh,
+    /// A face upstream places nowhere (two clients), or one whose peer's role has not arrived.
+    Unplaced,
+}
+
+impl DeclaredFace {
+    /// The face a node of role `mode` meets a peer of role `remote` on, which announced
+    /// `remote_bound`; `remote` is `None` while the handshake has not told it.
+    pub fn of(mode: WhatAmI, remote: Option<WhatAmI>, remote_bound: Option<Bound>) -> Self {
+        let Some(remote) = remote else {
+            return Self::Unplaced;
+        };
+        match region_and_bound_of(mode, remote, remote_bound) {
+            Some((Region::North, Bound::North)) if mode == WhatAmI::Peer => Self::PeerHat,
+            Some((Region::North, Bound::North)) => Self::RouterMesh,
+            Some((Region::North, Bound::South)) => Self::NorthBound,
+            Some((Region::South { .. }, _)) => Self::SouthBound,
+            Some((Region::Local, _)) | None => Self::Unplaced,
+        }
+    }
+}
+
+/// The interest id the envelope of a declaration sent for `cause` over `face` carries, under
+/// the session's `initial-push-interest-id` `policy`: the one rule of it.
+///
+/// An answer carries the id of the Interest it answers, and a declaration sent as it is made
+/// carries none. The push to a peer the session meets carries the initial interest's id where
+/// the policy is `zero` and the face is the peer hat's, as zenoh-pico writes it
+/// (`vendor/zenoh-pico/src/session/interest.c` @
+/// `_Z_RETURN_IF_ERR(_z_interest_send_decl_subscriber(zn, 0, peer, NULL));`), and none under
+/// `none`, as zenoh's peer writes it (`zenoh/src/net/routing/hat/peer/pubsub.rs` @
+/// `it's not because of initial interest that we push subscribers to north-bound peers.`).
+/// On every other face the push carries none whatever the policy: a router refuses a token
+/// with one from a node south of it ([`DeclaredFace::NorthBound`]), and no other face is
+/// ended by the initial interest's `DeclareFinal`.
+pub const fn declaration_interest(
+    cause: DeclarationCause,
+    face: DeclaredFace,
+    policy: crate::policy::InitialPushInterestId,
+) -> Option<u64> {
+    match cause {
+        DeclarationCause::InterestReply(id) => Some(id),
+        DeclarationCause::Spontaneous => None,
+        DeclarationCause::InitialPush => match (face, policy) {
+            (DeclaredFace::PeerHat, crate::policy::InitialPushInterestId::Zero) => {
+                Some(INITIAL_INTEREST_ID)
+            }
+            _ => None,
+        },
+    }
 }
 
 /// The `sessions[].region` string upstream writes: the region, or
@@ -373,6 +450,75 @@ mod tests {
     use super::*;
     use wz_codecs::ext_zint::ExtZint;
     use WhatAmI::{Client, Peer, Router};
+
+    /// Each pair of roles lands on the face its placing gives it, and a peer whose role has not
+    /// arrived on none. Turned red by a router meeting a router read as the peer hat (the guard
+    /// `if mode == WhatAmI::Peer` dropped), or a client meeting a router read as south-bound.
+    #[test]
+    fn each_pair_of_roles_meets_on_its_face() {
+        for (mode, remote, face) in [
+            (Peer, Peer, DeclaredFace::PeerHat),
+            (Router, Peer, DeclaredFace::SouthBound),
+            (Router, Client, DeclaredFace::SouthBound),
+            (Peer, Client, DeclaredFace::SouthBound),
+            (Client, Router, DeclaredFace::NorthBound),
+            (Peer, Router, DeclaredFace::NorthBound),
+            (Client, Peer, DeclaredFace::NorthBound),
+            (Router, Router, DeclaredFace::RouterMesh),
+            (Client, Client, DeclaredFace::Unplaced),
+        ] {
+            assert_eq!(
+                DeclaredFace::of(mode, Some(remote), None),
+                face,
+                "{mode:?} meeting {remote:?}"
+            );
+        }
+        assert_eq!(DeclaredFace::of(Peer, None, None), DeclaredFace::Unplaced);
+        // A peer that announced it holds this node south of it is no peer hat's.
+        assert_eq!(
+            DeclaredFace::of(Peer, Some(Peer), Some(Bound::South)),
+            DeclaredFace::NorthBound
+        );
+    }
+
+    /// The envelope's rule over the policy's two values and the three faces a declaration is
+    /// sent to: the push carries the initial interest's id on the peer hat's face under `zero`
+    /// alone; a router's south-bound face and a client's face to a router carry none under
+    /// either value; an answer carries its Interest's id and a declaration sent as it is made
+    /// none, on every face under every value. Turned red by the arm
+    /// `(DeclaredFace::PeerHat, crate::policy::InitialPushInterestId::Zero)` widened to any
+    /// face or any value, or by an answer written without its id.
+    #[test]
+    fn the_envelope_marks_the_push_to_a_peer_hat_alone_and_under_zero_alone() {
+        use crate::policy::InitialPushInterestId::{None as Unmarked, Zero};
+        for policy in [Unmarked, Zero] {
+            for face in [
+                DeclaredFace::PeerHat,
+                DeclaredFace::SouthBound,
+                DeclaredFace::NorthBound,
+                DeclaredFace::RouterMesh,
+                DeclaredFace::Unplaced,
+            ] {
+                let pushed = declaration_interest(DeclarationCause::InitialPush, face, policy);
+                let marked = face == DeclaredFace::PeerHat && policy == Zero;
+                assert_eq!(
+                    pushed,
+                    marked.then_some(INITIAL_INTEREST_ID),
+                    "the push over {face:?} under {policy:?}"
+                );
+                assert_eq!(
+                    declaration_interest(DeclarationCause::Spontaneous, face, policy),
+                    None,
+                    "a declaration as it is made over {face:?} under {policy:?}"
+                );
+                assert_eq!(
+                    declaration_interest(DeclarationCause::InterestReply(9), face, policy),
+                    Some(9),
+                    "an answer over {face:?} under {policy:?}"
+                );
+            }
+        }
+    }
 
     fn z64(header: u8, value: u64) -> ExtEntryOwned {
         ExtEntryOwned {
