@@ -6478,9 +6478,17 @@ mod coop_open_refusal_tests {
 }
 
 /// Close a session (pico `z_close`): stop the drive loop and join the driver
-/// thread. Does not free the owned struct — that is `z_session_drop`.
+/// thread. Does not free the owned struct — that is `z_session_drop`. A loan of no session (a
+/// dropped one, or one never opened) has nothing to close and answers `Z_OK`, as zenoh-pico's
+/// does (`vendor/zenoh-pico/src/api/api.c` @
+/// `z_result_t z_close(z_loaned_session_t *zs, const z_close_options_t *options) {`); a null pointer, which
+/// zenoh-pico reads through, answers `Z_ERR_NULL`.
 #[no_mangle]
 pub unsafe extern "C" fn z_close(zs: *mut z_loaned_session_t, _options: *const c_void) -> ZResult {
+    // SAFETY: the caller's: `zs` is null or a live loan, whose word is read here alone.
+    if !zs.is_null() && unsafe { (*zs)._val.is_null() } {
+        return Z_OK;
+    }
     // The engine's close lets go of every closure the session held and returns once a call of
     // them still running on another thread finished and their drops ran (`SessionDrive::close`).
     close_by(zs, |drive| {
@@ -8542,7 +8550,9 @@ mod session_place_tests {
     /// A copy of an owned session kept past `z_session_drop`, while the session's memory still
     /// stands (here a hold on the engine the test keeps, as a declared entity keeps one), finds the
     /// handle's place vacant: it is refused by `z_close` and by every door that reads the handle,
-    /// and dropping it again lets go of nothing.
+    /// and dropping it again lets go of nothing. The emptied session itself is closed with `Z_OK`,
+    /// as zenoh-pico closes a loan of no session; turned red by a `z_close` that reads the empty
+    /// loan as a null pointer.
     #[test]
     fn a_session_kept_past_its_drop_is_refused_not_read() {
         // SAFETY: every pointer is to a live owned value of this frame, and the copy is read only
@@ -8560,6 +8570,16 @@ mod session_place_tests {
             z_session_drop(z_session_move(&mut session));
             assert!(session._val.is_null(), "the owned session is emptied");
             assert!(engine.is_closed(), "the drop closed the session");
+            assert_eq!(
+                z_close(z_session_loan_mut(&mut session), core::ptr::null()),
+                Z_OK,
+                "a loan of no session has nothing to close"
+            );
+            assert_eq!(
+                z_close(core::ptr::null_mut(), core::ptr::null()),
+                Z_ERR_NULL,
+                "a null pointer"
+            );
             assert!(
                 session_handle(z_session_loan(&copy)).is_none(),
                 "the copy finds the handle's place vacant"
