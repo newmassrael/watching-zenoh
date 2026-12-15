@@ -2666,6 +2666,78 @@ families = ["sieve", "multicast"]
 cases = ["*"]
 owner = "unowned"
 
+[[step]]
+id = "WS-1"
+title = "a face's change told where it is made, its watchers rows of the declarations"
+design = "docs/size/win-design/win-sessions.md"
+section = "4.1"
+status = "not-started"
+families = ["rest", "declare", "links"]
+cases = ["pico-api-coop-nostd"]
+owner = "unowned"
+estimate = [2500, 4000]
+deletes = ["Session::tell_faces", "Session::next_face_change", "Connectivity::declare", "declare_link_listener_row", "declare_transport_listener_row"]
+
+[[step]]
+id = "WS-2"
+title = "one locator reader, in the driver, for links, groups and scouts"
+design = "docs/size/win-design/win-sessions.md"
+section = "4.2"
+status = "not-started"
+families = ["text", "multicast", "scouting"]
+cases = ["*"]
+owner = "unowned"
+estimate = [2100, 3200]
+deletes = ["read_endpoint", "EndpointView::link_config", "EndpointView::host_port", "parse_group_locator", "parse_multicast_locator", "LinkTexts::copied", "Session::dialled_text"]
+
+[[step]]
+id = "WS-3"
+title = "the scout one stepped body over the stack's datagram sockets"
+design = "docs/size/win-design/win-sessions.md"
+section = "4.3"
+status = "not-started"
+families = ["scouting", "rest"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "unowned"
+estimate = [1200, 1800]
+deletes = ["LookupPort", "PortPlace", "Taker::take", "HelloRecord::stage", "HelloRecord::commit"]
+
+[[step]]
+id = "WS-4"
+title = "the advanced subscriber and publisher rows of the session's tables"
+design = "docs/size/win-design/win-sessions.md"
+section = "4.4"
+status = "not-started"
+families = ["advanced"]
+cases = ["pico-api-coop-nostd"]
+owner = "unowned"
+estimate = [1000, 2100]
+deletes = ["declare_subscriber_state", "AdvSubState::keyexpr", "detect_publishers_on", "Rows::retract"]
+
+[[step]]
+id = "WS-F"
+title = "the session engine no layer: the doors call the core through one guard"
+design = "docs/size/win-design/win-sessions.md"
+section = "4.5"
+status = "not-started"
+families = ["declare", "peers", "interest-replay", "lease", "rest"]
+cases = ["*"]
+owner = "unowned"
+estimate = [4000, 9000]
+deletes = ["EngineHalf", "StateHolds", "CoopSession", "FaceSets"]
+
+[[step]]
+id = "WS-R"
+title = "one relation of the session's rows, the kind a column of static facts"
+design = "docs/size/win-design/win-sessions.md"
+section = "5"
+status = "not-started"
+families = ["declare", "query", "matching", "publish-tx"]
+cases = ["*"]
+owner = "unowned"
+after = ["WS-F"]
+
+
 [[document]]
 path = "docs/size/readings/api-twin-over-peer.md"
 about = "The API twin over the peer: what its planes add, and the excess each adds"
@@ -2897,6 +2969,10 @@ about = "Windows I/O structure: the data path that wins every Windows cell"
 [[document]]
 path = "docs/size/win-budget/windows-verdict-2026-11-25.md"
 about = "what the Windows rows measured, x86 against x64, and the same-feature rows"
+
+[[document]]
+path = "docs/size/win-design/win-sessions.md"
+about = "The sessions area won by structure: every job at or under zenoh-pico's same job"
 
 # ---- readings and rows: written by size_register_gate.py --refresh, never by hand ----
 
