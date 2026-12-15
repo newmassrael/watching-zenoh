@@ -3735,12 +3735,11 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine, C = TablesCell<F, L>> {
     /// handed ([`Self::with_limits`]); the build's until it is stated. The replies a hosted
     /// queryable writes are staged under its reply bounds.
     limits: wz_session_core::limits::SessionLimits,
-    /// The longest message this node originates, in bytes as a receiver stages it: the bound
-    /// each face the node opens is handed for its own sends (`SessionLinkActions::set_max_reassembly_bytes`,
-    /// wired in the tokio engine's `session_glue::new_session_actions` from
-    /// the tokio engine's `reassembly::REASSEMBLY_CHAIN_CAP`), which the node's own publication is held to
-    /// before any face is sent it ([`Self::set_max_reassembly_bytes`]). `usize::MAX` declares
-    /// none, and that is the AP build's.
+    /// The longest message this node originates, in bytes as a receiver stages it, which the
+    /// node's own publication is held to before any face is sent it
+    /// ([`Self::set_max_reassembly_bytes`]): the engine's `RouterEngine::REASSEMBLY_CHAIN_CAP`
+    /// until a host states another. A face refuses no send for it. `usize::MAX` declares none,
+    /// and that is the AP build's.
     #[cfg(feature = "transport-fragmentation")]
     max_reassembly_bytes: std::sync::atomic::AtomicUsize,
     /// R311y450 — THIS router's §5.18 wall-clock HLC, the source of the
@@ -5542,26 +5541,22 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         self.publishing(|on| on.publish_delete(keyexpr))
     }
 
-    /// Declare the longest message this node originates, in bytes as a receiver stages it: the
-    /// node twin of `SessionLinkActions::set_max_reassembly_bytes`, which every face the node
-    /// opens is handed the build's bound through. A publication of the node's own session past it
-    /// is refused before any face is sent it ([`PublishError::ExceedsCapacity`]), which a face
-    /// cannot do for the node: each face refuses on its own, a fragment chain on a thread of its
-    /// own, after the node has answered its caller.
+    /// Declare the longest message this node originates, in bytes as a receiver stages it. A
+    /// publication of the node's own session past it is refused before any face is sent it
+    /// ([`PublishError::ExceedsCapacity`]); a face refuses no send for it, and sends a message
+    /// past its frame budget as a fragment chain.
     ///
-    /// The build's bound is set at construction (the engine's `RouterEngine::REASSEMBLY_CHAIN_CAP`, none
-    /// on the tokio engine), so this is for a host whose faces are built with a smaller one.
+    /// The build's bound is set at construction (the engine's `RouterEngine::REASSEMBLY_CHAIN_CAP`,
+    /// none on the tokio engine), so this is for a host whose peers stage less.
     #[cfg(feature = "transport-fragmentation")]
     pub fn set_max_reassembly_bytes(&self, bytes: usize) {
         self.max_reassembly_bytes
             .store(bytes, std::sync::atomic::Ordering::Release);
     }
 
-    /// Refuse `push` when it is longer than [`Self::set_max_reassembly_bytes`] declared: the
-    /// one refusal a face would make for the message itself, whatever the face, so it is made
-    /// once here, before the node routes the message anywhere. Measured as a receiver stages it,
-    /// the Push's encoded body, which is what each face's own refusal measures
-    /// (`SessionLinkActions`' `emit_fragment_chain`).
+    /// Refuse `push` when it is longer than [`Self::set_max_reassembly_bytes`] declared, once,
+    /// before the node routes the message anywhere. Measured as a receiver stages it: the Push's
+    /// encoded body.
     #[cfg(feature = "transport-fragmentation")]
     fn refuse_past_reassembly_bound(&self, push: &PushOwned) -> Result<(), PublishError> {
         let bound = self

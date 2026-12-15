@@ -28,6 +28,14 @@ use sce_forge_runtime::codec::CodecError;
 /// W3 (SCE pin 7a94d084a) — typed reject from an outbound
 /// payload/keyexpr-carrying wire-emit action. Every variant is a
 /// no-emit reject (no wire bytes leave on `Err`).
+///
+/// No variant refuses a message for what a peer can reassemble: where the build fragments, a
+/// message past the frame budget leaves as a fragment chain, as zenoh's pipeline cuts any message
+/// too large for a batch (`io/zenoh-transport/src/common/pipeline.rs` @
+/// `// too large for the current batch size: we need to fragment.`) and zenoh-pico's send cuts
+/// one that does not fit its buffer (`vendor/zenoh-pico/src/transport/common/tx.c` @
+/// `// Message doesn't fit in buffer, send as fragments`). A peer that cannot stage the chain
+/// drops it on its side.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SendWireError {
     /// The caller data (payload / keyexpr suffix) exceeded the

@@ -414,8 +414,6 @@ wz-session-core	crates/wz-session-core/src/response_sink.rs	2	error: unresolved 
 wz-session-core	crates/wz-session-core/src/response_sink.rs	1	error: unresolved link to `Self::send_declare_token_reply`: the trait `DeclareReplySink` has no associated item named `send_declare_token_reply`
 wz-session-core	crates/wz-session-core/src/send_wire_error.rs	1	error: unresolved link to `crate::session_actions::SessionLinkActions::set_fragment_tx_budget`: no item named `session_actions` in module `wz_session_core`
 wz-session-core	crates/wz-session-core/src/send_wire_error.rs	1	error: unresolved link to `crate::session_actions::SessionLinkActions::set_fragment_tx_budget`: the struct `SessionLinkActions` has no field or associated item named `set_fragment_tx_budget`
-wz-session-core	crates/wz-session-core/src/send_wire_error.rs	1	error: unresolved link to `crate::session_actions::SessionLinkActions::set_max_reassembly_bytes`: no item named `session_actions` in module `wz_session_core`
-wz-session-core	crates/wz-session-core/src/send_wire_error.rs	1	error: unresolved link to `crate::session_actions::SessionLinkActions::set_max_reassembly_bytes`: the struct `SessionLinkActions` has no field or associated item named `set_max_reassembly_bytes`
 wz-session-core	crates/wz-session-core/src/send_wire_error.rs	1	error: unresolved link to `crate::session_actions::SessionLinkActions::tx_refusals`: no item named `session_actions` in module `wz_session_core`
 wz-session-core	crates/wz-session-core/src/send_wire_error.rs	1	error[E0433]: cannot find `link` in `crate`: could not find `link` in the crate root
 wz-session-core	crates/wz-session-core/src/session_actions.rs	2	error: unresolved link to `DeclareOwned`: no item named `DeclareOwned` in scope
