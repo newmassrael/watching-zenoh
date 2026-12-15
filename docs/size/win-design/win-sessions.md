@@ -65,7 +65,7 @@ Estimates are bytes removed from the area, low to high.
 
 | job | wz bodies (largest) | wz | zenoh-pico | elsewhere (zenoh-pico) | bound | owner | steps | estimate | place | left |
 |---|---|---:|---:|---|---:|---|---|---:|---:|---:|
-| DECL own declarations: the row, the key, the admission, the undeclaration | `SessionTables::declare` 3,467, `Session::declare_row` 2,974, `registry::admit_to` 2,151, `undeclare_row` 1,789, `declare_entity` 1,452, `Declarations::remove_row` 1,144, `admit_listener` 954, `declare_keyexpr_on` 710 (core 13,399, engine 10,345) | 24,342 | 5,283 | - | 5,283 | L3-1 (branch `l3-1`, owner to be named by the coordinator) | L3-1 (a) to (c): the engine's half one door each; the core's half in section 4.6 | 15,000 to 19,000 | - | 59 to 4,059 |
+| DECL own declarations: the row, the key, the admission, the undeclaration | `SessionTables::declare` 3,467, `Session::declare_row` 2,974, `registry::admit_to` 2,151, `undeclare_row` 1,789, `declare_entity` 1,452, `Declarations::remove_row` 1,144, `admit_listener` 954, `declare_keyexpr_on` 710 (core 13,399, engine 10,345) | 24,342 | 5,283 | - | 5,283 | l3-decl-1216 (L3-1, branch `l3-decl-a`) | L3-1 (a) to (c): the engine's half one door each, the core's half in (c) (section 4.6) | 15,000 to 19,000 | - | 59 to 4,059 |
 | READ the read's turn, a face's link life, the faces, the dues | `face_link_at` 1,617, `SessionState::look` 1,516, `session_turn` 1,482, `Session::look` 1,247, `link_wait` 792, `open_ports` 635, `place_link_session` 591, `engine_of` 569 (engine 10,441, core 7,549) | 19,368 | 1,782 | transport 13,545, driver 2,579 | 1,782 | readturn (`l3-one-session-body.md`) | S1 to S5 and the standing wait set (its sections 6, 8.4, 9.5) | 9,000 to 12,000 | 5,000 to 7,000 (4.7) | 0 to 3,600 |
 | GROUP a group, its members, its step and join | `StepReads::take` 1,957, `Session::group_step` 1,587, `parse_group_locator` 1,359, `settle_groups` 1,208, `GroupNotes::answer_owed` 1,187, `note_member` 1,029 | 15,873; about 10,618 once `a73668e755` lands | 83 | transport 7,378, driver 4,159 | 83 | l3-group (`f6-group-face.md`) | G1 to G6; the group's tell in L3-2 (held); WS-2's group reader (1,000 to 1,359) | 7,500 to 10,535 | 5,255 (`a73668e755`) | 0 to 3,035 |
 | PUT a put decided and written | `put_on_faces` 2,589, `decide_put` 1,797, `push_within` 1,576, `chain_from` 1,144, `publish_verdicts_at` 987, `send_as` 639, `put_on_links` 568, `send_by_passes` 563 (engine 7,496, core 6,193) | 15,276 | 593 | transport 3,723, driver 254 | 593 | perf-tx (`s3-6-put-lane.md`, L3-3), thr-cpu, RTC | S3-6 1b, 1c, 2, 2b; S3-5b | 3,500 to 6,000 | 5,500 (4.7) | 3,183 to 5,683 |
@@ -224,16 +224,19 @@ build and their moves (instructions and stack). The hot paths keep their lanes' 
 **Held by.** Every engine and door test as it stands; WS-F changes no behaviour. Read after the lanes
 land: its estimate (4,000 to 9,000 B) is what the seam holds today less what the lanes take.
 
-### 4.6 The declarations' core half (pending the owner of L3-1)
+### 4.6 The declarations' core half: L3-1 (c)
 
-L3-1 moves the engine's half of a declaration into one door each. The core's half is 13,399 B
-against zenoh-pico's 5,283 for the whole job. The structure: a declaration is one row written by one
-body over static facts of its kind (the callback's kind, the wire declaration, whether an Interest
-asks for it, the key's policy), so neither the kind nor the storage form makes a copy of
-`SessionTables::declare`, `undeclare_row`, `admit_listener` or `declare_keyexpr_on`
-(`docs/size/steps/size-steps.md` SS-3, read again on the code L3-1 leaves). Whether L3-1's own steps
-(b) and (c) already reach it is the question put to its owner; until it is answered this note neither
-registers it nor counts it beyond the DECL row's estimate.
+L3-1 (lane `l3-decl-1216`) moves the engine's half of a declaration into one door each. The core's
+half is 13,399 B against zenoh-pico's 5,283 for the whole job. The structure: a declaration is one
+row written by one body over static facts of its kind (the callback's kind, the wire declaration,
+whether an Interest asks for it, the key's policy), so neither the kind nor the storage form makes a
+copy of `SessionTables::declare`, `undeclare_row`, `admit_listener` or `declare_keyexpr_on`
+(`docs/size/steps/size-steps.md` SS-3, read again on the code L3-1 leaves). L3-1's owner takes it as
+its step (c): the engine's `registry::admit_to`, `SessionTables::admit_listener` and
+`declare_keyexpr_on` made one body of the tables that reads the kind's facts, after (b) makes
+`Session::declare_row` one door and moves its judgement into `SessionTables::declare`. It is
+registered with L3-1 by that lane, not as a step of this note, and the DECL row's estimate (15,000 to
+19,000) is L3-1's range whole.
 
 ### 4.7 Places: the layer's code counted in its area (not steps)
 
@@ -310,9 +313,9 @@ lanes' (perf-tx, perf-rx, readturn), whose own designs state their instruction t
 ## 8. The register, the overlaps, and what waits
 
 The register holds WS-1, WS-2, WS-3, WS-4, WS-F and WS-R as steps not started, owner `unowned`
-until the coordinator gives each a lane. The steps of other lanes in section 3 are theirs to register;
+until the coordinator gives each a lane; WS-R's owner is `l3-decl-1216`, set on that lane's branch. The steps of other lanes in section 3 are theirs to register;
 this note registers none of them. Overlaps told before any code: WS-1 with readturn (its S3 carries
 the change), WS-2 with open-links (the session's config reading) and l3-group (the group's locator),
-WS-F with every lane of section 3 (it takes only what they leave), 4.6 with L3-1's owner. Waiting: the
-coordinator's reading of the four cases at `2046ddc676`, the owner of L3-1, and the register's rows
-refreshed on the new boundary.
+WS-F with every lane of section 3 (it takes only what they leave), 4.6 with L3-1's owner
+(`l3-decl-1216`, which registers L3-1). Waiting: the coordinator's reading of the four cases at
+`2046ddc676`, and the register's rows refreshed on the new boundary.
