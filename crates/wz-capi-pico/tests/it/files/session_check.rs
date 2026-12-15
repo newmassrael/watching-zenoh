@@ -71,7 +71,13 @@ const TRANSPORT_TX_FAILED: i8 = -100;
 
 #[cfg(feature = "link-tcp")]
 unsafe fn open_role(port: u16, key: u8) -> z_owned_session_t {
-    let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    open_role_on("tcp", port, key)
+}
+
+/// [`open_role`] on the loopback over the link `scheme` names.
+#[cfg(feature = "link-tcp")]
+unsafe fn open_role_on(scheme: &str, port: u16, key: u8) -> z_owned_session_t {
+    let endpoint = CString::new(format!("{scheme}/127.0.0.1:{port}")).unwrap();
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     assert_eq!(
@@ -105,11 +111,16 @@ struct Listening {
 #[cfg(feature = "link-tcp")]
 impl Listening {
     fn on(port: u16) -> Self {
+        Self::on_link("tcp", port)
+    }
+
+    /// [`Self::on`] over the link `scheme` names.
+    fn on_link(scheme: &'static str, port: u16) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = mpsc::channel();
         let stopped = Arc::clone(&stop);
         let thread = std::thread::spawn(move || unsafe {
-            let mut session = open_role(port, Z_CONFIG_LISTEN_KEY);
+            let mut session = open_role_on(scheme, port, Z_CONFIG_LISTEN_KEY);
             let _ = ready_tx.send(());
             while !stopped.load(Ordering::Acquire) {
                 #[cfg(not(feature = "multi-thread"))]
@@ -476,6 +487,35 @@ fn a_diallers_reads_answer_whether_they_took_anything() {
             Z_OK,
             "CONTROL: a KeepAlive on the link"
         );
+        z_session_drop(z_session_move(&mut dialer));
+    }
+}
+
+/// A dialler's single read on a link of datagrams, whose receive found none, answers
+/// `_Z_ERR_TRANSPORT_RX_FAILED`, as zenoh-pico's datagram receive does
+/// (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `ret = _Z_ERR_TRANSPORT_RX_FAILED;`), where a
+/// stream's answers `_Z_ERR_TRANSPORT_NOT_ENOUGH_BYTES`
+/// ([`a_diallers_reads_answer_whether_they_took_anything`]); a whole read still answers
+/// `_Z_NO_DATA_PROCESSED`. Turned red by a single read that answers by the stream's code on
+/// every link.
+#[cfg(not(feature = "multi-thread"))]
+#[test]
+#[cfg(all(feature = "link-tcp", feature = "link-udp"))]
+fn a_datagram_diallers_single_read_answers_a_failed_receive() {
+    let _program = crate::programs::admit();
+    unsafe {
+        let port = free_port();
+        let _listener = Listening::on_link("udp", port);
+        let mut dialer = open_role_on("udp", port, Z_CONFIG_CONNECT_KEY);
+        let session = z_session_loan(&dialer);
+        let drained = |options: *const zp_read_options_t| {
+            (0..80)
+                .map(|_| zp_read(session, options))
+                .find(|&answered| answered != Z_OK)
+        };
+        let single = zp_read_options_t { single_read: true };
+        assert_eq!(drained(&single), Some(TRANSPORT_RX_FAILED), "a single read");
+        assert_eq!(drained(std::ptr::null()), Some(NO_DATA_PROCESSED), "a read");
         z_session_drop(z_session_move(&mut dialer));
     }
 }

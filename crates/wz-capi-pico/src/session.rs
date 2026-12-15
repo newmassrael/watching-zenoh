@@ -6962,8 +6962,10 @@ pub unsafe extern "C" fn zp_read_options_default(options: *mut zp_read_options_t
 ///   `void *_z_slist_value(const _z_slist_t *node) { return _z_slist_node_value(node); }`), and
 ///   zenoh-pico's read goes through it, so upstream defines no answer there;
 /// - a read that took input answers `Z_OK`, and one that found none `_Z_NO_DATA_PROCESSED`, or
-///   `_Z_ERR_TRANSPORT_NOT_ENOUGH_BYTES` for a single read, whose message never came
-///   ([`Z_ERR_TRANSPORT_NOT_ENOUGH_BYTES`], [`Z_NO_DATA_PROCESSED`]).
+///   for a single read, whose message never came, `_Z_ERR_TRANSPORT_NOT_ENOUGH_BYTES` on a
+///   stream and `_Z_ERR_TRANSPORT_RX_FAILED` on a link of datagrams, whose receive found none
+///   (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `ret = _Z_ERR_TRANSPORT_RX_FAILED;`;
+///   [`Z_ERR_TRANSPORT_NOT_ENOUGH_BYTES`], [`Z_NO_DATA_PROCESSED`]).
 ///
 /// A null session answers `_Z_ERR_SESSION_CLOSED`, where zenoh-pico reads through the pointer.
 ///
@@ -6996,6 +6998,7 @@ pub unsafe extern "C" fn zp_read(
         wz_session_core::diag::flush();
         match read {
             Ok(true) => Z_OK,
+            Ok(false) if single && engine.reads_datagrams() => Z_ERR_TRANSPORT_RX_FAILED,
             Ok(false) if single => Z_ERR_TRANSPORT_NOT_ENOUGH_BYTES,
             Ok(false) => Z_NO_DATA_PROCESSED,
             // Closed while it read: its links went with the close.

@@ -287,19 +287,29 @@ fn compile_arm(
     })
 }
 
-/// A listening demo, its endpoint, and its guard; `label` names it in a failure.
-fn listening_demo(label: &str) -> (wz_integration_tests::common::ChildGuard, File, String) {
+/// A demo listening over the link `scheme` names, its endpoint, and its guard; `label` names it
+/// in a failure.
+fn listening_demo(
+    label: &str,
+    scheme: &str,
+) -> (wz_integration_tests::common::ChildGuard, File, String) {
     let demo = wz_ap_demo_binary();
     assert_demo_binary_newer_than_sources(&demo);
     let stderr = tempfile::tempfile().expect("the demo's stderr");
+    // A bare address is the demo's TCP listen, as every other leg of the demo states it.
+    let listen = if scheme == "tcp" {
+        "127.0.0.1:0".to_owned()
+    } else {
+        format!("{scheme}/127.0.0.1:0")
+    };
     let (guard, log, port) = spawn_on_ephemeral_port(
         &demo,
-        &["--listen", "127.0.0.1:0", "--key", "demo/rc/**"],
+        &["--listen", listen.as_str(), "--key", "demo/rc/**"],
         "listening on 127.0.0.1:",
         label,
         stderr,
     );
-    (guard, log, format!("tcp/127.0.0.1:{port}"))
+    (guard, log, format!("{scheme}/127.0.0.1:{port}"))
 }
 
 /// Run `driver` with `args` and return what it printed; `arm` names it in a failure.
@@ -318,9 +328,10 @@ fn run_driver(driver: &Path, args: &[&str], arm: &str) -> String {
     stdout
 }
 
-/// The driver against a demo of its own, the demo stopped once the driver returned.
-fn run_against_demo(driver: &Path, mode: Option<&str>, arm: &str) -> String {
-    let (mut demo, _log, endpoint) = listening_demo(&format!("{arm} demo"));
+/// The driver against a demo of its own listening over `scheme`, the demo stopped once the driver
+/// returned.
+fn run_against_demo(driver: &Path, mode: Option<&str>, scheme: &str, arm: &str) -> String {
+    let (mut demo, _log, endpoint) = listening_demo(&format!("{arm} demo"), scheme);
     let mut args = vec![endpoint.as_str()];
     args.extend(mode);
     let stdout = run_driver(driver, &args, arm);
@@ -375,8 +386,8 @@ fn a_closed_or_unlinked_sessions_doors_answer_as_zenoh_pico_does() {
         "wz_capi_pico",
         false,
     );
-    let reference = run_against_demo(&reference_driver, None, "reference");
-    let wz = run_against_demo(&wz_driver, None, "wz");
+    let reference = run_against_demo(&reference_driver, None, "tcp", "reference");
+    let wz = run_against_demo(&wz_driver, None, "tcp", "wz");
 
     assert_reference_reached(
         &reference,
@@ -392,8 +403,8 @@ fn a_closed_or_unlinked_sessions_doors_answer_as_zenoh_pico_does() {
 
 /// zenoh-pico's program-driven reads answer for a peer that nobody dialled (its join and its
 /// KeepAlive, which it writes on its listening socket; not its read, which upstream does not
-/// define: [`ST_DRIVER_SRC`]), for a client whose link holds nothing more, and for a closed
-/// session without its link, what zenoh-pico answers.
+/// define: [`ST_DRIVER_SRC`]), for a client whose link, a stream or one of datagrams, holds
+/// nothing more, and for a closed session without its link, what zenoh-pico answers.
 // wz-proves: api-compat-pico wz->pico partial
 #[test]
 #[ignore = "cc-compiles a driver against both libraries (wz's single-threaded build) and runs \
@@ -428,8 +439,14 @@ fn the_program_driven_reads_answer_as_zenoh_pico_does() {
     assert_reference_reached(&reference, &["open rc=0", "close rc=0 closed=1", "DONE"]);
     assert_arms_agree(&wz, &reference, "a listener's program-driven reads");
 
-    let reference = run_against_demo(&reference_driver, Some("dial"), "reference");
-    let wz = run_against_demo(&wz_driver, Some("dial"), "wz");
+    let reference = run_against_demo(&reference_driver, Some("dial"), "tcp", "reference");
+    let wz = run_against_demo(&wz_driver, Some("dial"), "tcp", "wz");
     assert_reference_reached(&reference, &["open rc=0", "close rc=0 closed=1", "DONE"]);
     assert_arms_agree(&wz, &reference, "a client's program-driven reads");
+
+    // A link of datagrams: a single read whose receive found none.
+    let reference = run_against_demo(&reference_driver, Some("dial"), "udp", "reference");
+    let wz = run_against_demo(&wz_driver, Some("dial"), "udp", "wz");
+    assert_reference_reached(&reference, &["open rc=0", "close rc=0 closed=1", "DONE"]);
+    assert_arms_agree(&wz, &reference, "a datagram client's program-driven reads");
 }

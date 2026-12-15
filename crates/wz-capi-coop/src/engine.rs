@@ -8391,6 +8391,10 @@ struct UpFacts {
     /// read back as the NICs are.
     #[cfg(feature = "link-accessors")]
     priorities: Option<(u8, u8)>,
+    /// Whether the link carries datagrams and no stream (`LinkKind::is_streamed`), as zenoh-pico
+    /// tells a link's flow: what a single read that found nothing answers by
+    /// ([`Session::reads_datagrams`]).
+    datagrams: bool,
 }
 
 /// The priorities a link serves, as upstream's link reports them (`zenoh/src/api/info.rs` @
@@ -8512,6 +8516,7 @@ impl UpFacts {
             }),
             #[cfg(feature = "link-accessors")]
             priorities: link_priorities(actions),
+            datagrams: actions.link_kind().is_some_and(|kind| !kind.is_streamed()),
         }
     }
 
@@ -16607,6 +16612,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .groups
                     .joins()
                     .all(|group| group.waits_with(&core.0.engine.group_pace))
+        })
+    }
+
+    /// Whether a face of the session stands on a link of datagrams: zenoh-pico's single read of
+    /// such a link receives one datagram, and answers its failed receive where none came. False
+    /// once the session is closed.
+    pub fn reads_datagrams(&self) -> bool {
+        self.live().is_some_and(|core| {
+            core.0
+                .faces
+                .placed()
+                .filter_map(|(_, place)| place.face.facts(place.row))
+                .any(|facts| facts.datagrams)
         })
     }
 
@@ -27009,6 +27027,7 @@ mod up_facts_tests {
             cert_common_name: None,
             #[cfg(feature = "link-accessors")]
             priorities: None,
+            datagrams: false,
         };
         (facts, texts)
     }
