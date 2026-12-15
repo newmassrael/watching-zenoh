@@ -11085,7 +11085,8 @@ wire = "visible"
 since = 2
 help = '''
 What a session writes on a link it lets go of while it can still write to it:
-its own lease ran out, a send failed, or the peer ended the stream.
+its own lease ran out, a send failed, the peer ended the stream, or the peer
+sent a Close.
 client-sessions: a client writes a Close with the reason EXPIRED before it lets
 the link go, as zenoh-pico's client does, so the peer ends the link at once
 rather than at its own lease; a peer or a router writes nothing, as

@@ -1540,13 +1540,13 @@ impl Default for Reconnect {
 }
 
 /// `loss-close`: What a session writes on a link it lets go of while it can still write to
-/// it: its own lease ran out, a send failed, or the peer ended the stream. client-sessions:
-/// a client writes a Close with the reason EXPIRED before it lets the link go, as
-/// zenoh-pico's client does, so the peer ends the link at once rather than at its own
-/// lease; a peer or a router writes nothing, as zenoh-pico's peer. never: no session writes
-/// anything, as zenoh's. A link the network reset is let go of with nothing written
-/// whatever the value. The Close is code a build with the lease-expiry-close capability
-/// carries; a build without it writes nothing whatever the value.
+/// it: its own lease ran out, a send failed, the peer ended the stream, or the peer sent a
+/// Close. client-sessions: a client writes a Close with the reason EXPIRED before it lets
+/// the link go, as zenoh-pico's client does, so the peer ends the link at once rather than
+/// at its own lease; a peer or a router writes nothing, as zenoh-pico's peer. never: no
+/// session writes anything, as zenoh's. A link the network reset is let go of with nothing
+/// written whatever the value. The Close is code a build with the lease-expiry-close
+/// capability carries; a build without it writes nothing whatever the value.
 /// Upstream: zenoh-pico's client closes its transport with a Close carrying EXPIRED on
 /// every failure its lease task reads, the lease's expiry, a keepalive it could not send
 /// and a read that failed (`vendor/zenoh-pico/src/transport/unicast/lease.c` @

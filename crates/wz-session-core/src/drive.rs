@@ -105,7 +105,7 @@ pub fn dispatch_link_lost<R: SessionRuntime, T: TimeSource>(
 
 /// The one place a failure of the link under a session is told to its machine: the event for a
 /// link this end lets go of, `quiet` being the one that writes nothing (`link.lost`, the
-/// session's own lease's end included). `link.failing` where the session's
+/// session's own lease's end included, or `peer.close` for a Close its peer sent). `link.failing` where the session's
 /// `loss-close` policy owes the peer a Close and the link can still take one (`writable`): a
 /// client's session under `client-sessions`, as zenoh-pico's client closes its transport with
 /// EXPIRED on every failure of its lease and read tasks
@@ -836,6 +836,23 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     ) && actions.is_established()
     {
         actions.peer_deleted_transport();
+    }
+    // A client's established session answers its peer's Close where its `loss-close` policy owes
+    // a Close on a link it lets go of: zenoh-pico's client reads the Close as a failed read
+    // (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `ret = _Z_ERR_CONNECTION_CLOSED;`), and
+    // its read task's failure closes its transport with EXPIRED as every other failure does. The
+    // end is still the peer's Close.
+    #[cfg(feature = "codec-close")]
+    if matches!(facts, crate::inbound::ControlFacts::Close { .. }) && actions.is_established() {
+        let answered = failing_event(&actions.params, true, event);
+        if answered != event {
+            actions.note_end(
+                crate::link::LinkCause::new(crate::link::LinkCauseKind::ClosedByPeer, 0),
+                true,
+            );
+            *to_engine = Some(answered);
+            return DriverLoopOutcome::AdvancedFsm;
+        }
     }
     *to_engine = Some(event);
     DriverLoopOutcome::AdvancedFsm
