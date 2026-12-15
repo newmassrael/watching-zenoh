@@ -8793,6 +8793,76 @@ fn an_interest_names_its_rest_by_a_range_of_its_key() {
     assert_eq!((interest.mapping_id, interest.suffix), (9, None), "no rest");
 }
 
+/// A write filter on the very key its own declaration covers asks its Interest by that
+/// declaration with no rest past it, as an empty rest is no rest (`wire_key::KeyText`): the
+/// Interest goes on the wire as the declaration's id alone, with no `N` flag, as zenoh-pico asks
+/// it (`vendor/zenoh-pico/src/protocol/codec/interest.c` @
+/// `bool has_kesuffix = _z_wireexpr_has_suffix(&interest->_keyexpr);`). The CONTROL is a filter on
+/// a key past its declaration, which asks with the rest. Turned red by an Interest name that keeps
+/// an empty rest (`NameAsk::interest_name` making its suffix but by `KeyText::new`).
+#[test]
+fn a_filter_on_its_declarations_own_key_asks_with_no_rest() {
+    use crate::link_restriction::RowLinks;
+    use crate::session_tables::own_key::{OwnKey, RetractAs};
+    let mut tables = of_build::<Calls>();
+    let mut asked = |key: &'static str, prefix: &'static str, rest: &'static str| {
+        let made = declare_in(
+            &mut tables,
+            Asked {
+                key,
+                own: OwnKey::Own {
+                    prefix,
+                    rest,
+                    named: None,
+                    retracts: false,
+                },
+                given: KeyexprRef::default(),
+                given_own: KeyexprRef::default(),
+                given_hands: false,
+                announced: false,
+                links: RowLinks::ANY,
+                restricted: false,
+                gate: None,
+                numbered: true,
+                retract: RetractAs::ById,
+            },
+            Entity::Filter(own_key::RowAsk::WriteFilter {
+                plane: Plane::Subscribers,
+                count_local: false,
+                count_peers: true,
+                ask: Some(InterestName::whole(key)),
+                schema: None,
+            }),
+        )
+        .expect("a filter with room");
+        let mine = made.named.own.expect("its own declaration");
+        let handle: WriteFilterHandle = made.row.row.handle().unwrap();
+        let interest = tables
+            .write_filters()
+            .get(handle)
+            .and_then(|row| row.interest())
+            .map(|interest| {
+                (
+                    interest.mapping_id,
+                    interest.suffix.map(std::string::String::from),
+                )
+            });
+        (mine.id, interest)
+    };
+    let (id, interest) = asked("demo/g/**", "demo/g", "/**");
+    assert_eq!(
+        interest,
+        Some((id, Some(std::string::String::from("/**")))),
+        "CONTROL: the rest past the declaration"
+    );
+    let (id, interest) = asked("demo/h", "demo/h", "");
+    assert_eq!(
+        interest,
+        Some((id, None)),
+        "no rest on the declaration's own key"
+    );
+}
+
 /// A matching listener is reached through its handle while the listener stands, and not through
 /// that handle once the listener is undeclared, even after another took its slot of the one table
 /// of entities. Turned red by a read that finds a retired row or ignores the handle's generation,
