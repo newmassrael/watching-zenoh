@@ -65,6 +65,10 @@ use crate::result::Z_ERR_SYSTEM_GENERIC;
 use crate::result::{
     ZResult, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_ERR_TRANSPORT_NOT_AVAILABLE, Z_OK,
 };
+#[cfg(not(feature = "multi-thread"))]
+use crate::result::{
+    Z_ERR_TRANSPORT_NOT_ENOUGH_BYTES, Z_ERR_TRANSPORT_RX_FAILED, Z_NO_DATA_PROCESSED,
+};
 use wz_capi_port::BatchStep;
 #[cfg(feature = "multi-thread")]
 use wz_capi_port::ReadTaskStartRefused;
@@ -6943,10 +6947,20 @@ pub unsafe extern "C" fn zp_read_options_default(options: *mut zp_read_options_t
     unsafe { write_defaults(options.cast(), &READ_DEFAULTS) };
 }
 
-/// pico `zp_read`: read and process what the session's link holds (one message with
-/// `single_read`). An engine that reads continuously on its own runtime answers `Z_OK` for a
-/// live session; one the program steps reads here. A null or closed session answers
-/// `_Z_ERR_SESSION_CLOSED`, the code pico's session check uses.
+/// pico `zp_read`: read and process what the session's links hold. zenoh-pico's read answers by
+/// its transport (`vendor/zenoh-pico/src/transport/common/read.c` @
+/// `z_result_t _z_read(_z_transport_t *zt, bool single_read) {`), and so does this one:
+///
+/// - a session with no transport, one closed (its close let its links go) or a client's whose
+///   link is gone, answers `_Z_ERR_TRANSPORT_NOT_AVAILABLE`, and reads nothing;
+/// - one whose transport carries no peer and joined no group, a peer that listens and that no
+///   peer dialled, answers `_Z_ERR_TRANSPORT_RX_FAILED` and reads nothing
+///   (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `_Z_ERROR_RETURN(_Z_ERR_TRANSPORT_RX_FAILED);`);
+/// - a read that took input answers `Z_OK`, and one that found none `_Z_NO_DATA_PROCESSED`, or
+///   `_Z_ERR_TRANSPORT_NOT_ENOUGH_BYTES` for a single read, whose message never came
+///   ([`Z_ERR_TRANSPORT_NOT_ENOUGH_BYTES`], [`Z_NO_DATA_PROCESSED`]).
+///
+/// A null session answers `_Z_ERR_SESSION_CLOSED`, where zenoh-pico reads through the pointer.
 ///
 /// A session has one reader at a time. A `zp_read` made while another reads it (a second
 /// program thread's `zp_read` or step, or a read from inside a callback) reads nothing and
@@ -6962,12 +6976,25 @@ pub unsafe extern "C" fn zp_read(
 ) -> ZResult {
     guarded(|| {
         let single = !options.is_null() && (*options).single_read;
-        let read = session_handle(zs).map(|handle| handle.drive.read(single));
+        let Some(handle) = session_handle(zs) else {
+            return Z_ERR_SESSION_CLOSED;
+        };
+        let engine = engine_ref(handle);
+        if !engine.has_transport() {
+            return Z_ERR_TRANSPORT_NOT_AVAILABLE;
+        }
+        if engine.links_up() == 0 {
+            return Z_ERR_TRANSPORT_RX_FAILED;
+        }
+        let read = engine.read_took(single);
         // The read is over: what it told the library's log is handed on, on the program's thread.
         wz_session_core::diag::flush();
         match read {
-            Some(Ok(())) => Z_OK,
-            _ => Z_ERR_SESSION_CLOSED,
+            Ok(true) => Z_OK,
+            Ok(false) if single => Z_ERR_TRANSPORT_NOT_ENOUGH_BYTES,
+            Ok(false) => Z_NO_DATA_PROCESSED,
+            // Closed while it read: its links went with the close.
+            Err(_) => Z_ERR_TRANSPORT_NOT_AVAILABLE,
         }
     })
 }
@@ -6986,20 +7013,34 @@ pub unsafe extern "C" fn zp_send_keep_alive_options_default(
     unsafe { write_defaults(options.cast(), &SEND_KEEP_ALIVE_DEFAULTS) };
 }
 
-/// pico `zp_send_keep_alive`: send a KeepAlive now. An engine that keeps its lease on its own
-/// schedule answers `Z_OK` for a live session; one the program steps sends it here.
+/// pico `zp_send_keep_alive`: send a KeepAlive now, on each link that is up. A session with no
+/// transport, one closed (its close let its links go) or a client's whose link is gone, answers
+/// `_Z_ERR_TRANSPORT_NOT_AVAILABLE`, as zenoh-pico's does on a transport cleared
+/// (`vendor/zenoh-pico/src/transport/common/lease.c` @
+/// `z_result_t _z_send_keep_alive(_z_transport_t *zt) {`). A peer that listens sends its KeepAlive
+/// to the peers that dialled it, to none where none did, and answers `Z_OK`, where zenoh-pico's writes it on its listening socket alone and
+/// answers that send's failure (`vendor/zenoh-pico/src/transport/common/tx.c` @
+/// `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`). A null session answers
+/// `_Z_ERR_SESSION_CLOSED`, where zenoh-pico reads through the pointer.
 #[cfg(not(feature = "multi-thread"))]
 #[no_mangle]
 pub unsafe extern "C" fn zp_send_keep_alive(
     zs: *const z_loaned_session_t,
     _options: *const zp_send_keep_alive_options_t,
 ) -> ZResult {
-    guarded(
-        || match session_handle(zs).map(|handle| handle.drive.send_keep_alive()) {
-            Some(Ok(())) => Z_OK,
-            _ => Z_ERR_SESSION_CLOSED,
-        },
-    )
+    guarded(|| {
+        let Some(handle) = session_handle(zs) else {
+            return Z_ERR_SESSION_CLOSED;
+        };
+        if !engine_ref(handle).has_transport() {
+            return Z_ERR_TRANSPORT_NOT_AVAILABLE;
+        }
+        match handle.drive.send_keep_alive() {
+            Ok(()) => Z_OK,
+            // Closed while it sent: its links went with the close.
+            Err(_) => Z_ERR_TRANSPORT_NOT_AVAILABLE,
+        }
+    })
 }
 
 /// The defaults [`zp_send_join_options_default`] writes.

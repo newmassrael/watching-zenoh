@@ -7,9 +7,10 @@
 //! An entity that outlives its session's `z_close` (a publisher, a querier) is refused with
 //! `_Z_ERR_SESSION_CLOSED` rather than answering success into a session that sends nothing,
 //! and the batch calls answer a null session the same way. In a build of the single-threaded
-//! arm (without `multi-thread`), `zp_read`, `zp_send_keep_alive` and `zp_send_join` answer
-//! `Z_OK` on an open session and `_Z_ERR_SESSION_CLOSED` on a closed one, and `zp_spin_once`
-//! answers `true` and `false`.
+//! arm (without `multi-thread`), `zp_read`, `zp_send_keep_alive` and `zp_send_join` answer by
+//! the session's transport as zenoh-pico's do: a listener's with no peer, a dialler's that
+//! read all it was sent, and none at all once the session is closed; `zp_spin_once` answers
+//! `true` on an open session and `false` on a closed one.
 //!
 //! Before this file the publisher half answered `Z_OK` after a close (measured by reading:
 //! `z_close` dropped every face and kept the session, and the put path asked nothing about
@@ -55,6 +56,15 @@ const SESSION_CLOSED: i8 = -73;
 /// pico `_Z_ERR_TRANSPORT_NOT_AVAILABLE` (`utils/result.h`).
 #[cfg(all(feature = "link-tcp", not(feature = "multi-thread")))]
 const TRANSPORT_NOT_AVAILABLE: i8 = -103;
+/// pico `_Z_ERR_TRANSPORT_RX_FAILED` (`utils/result.h`).
+#[cfg(all(feature = "link-tcp", not(feature = "multi-thread")))]
+const TRANSPORT_RX_FAILED: i8 = -99;
+/// pico `_Z_ERR_TRANSPORT_NOT_ENOUGH_BYTES` (`utils/result.h`).
+#[cfg(all(feature = "link-tcp", not(feature = "multi-thread")))]
+const TRANSPORT_NOT_ENOUGH_BYTES: i8 = -97;
+/// pico `_Z_NO_DATA_PROCESSED` (`utils/result.h`).
+#[cfg(all(feature = "link-tcp", not(feature = "multi-thread")))]
+const NO_DATA_PROCESSED: i8 = 3;
 /// pico `_Z_ERR_TRANSPORT_TX_FAILED` (`utils/result.h`).
 #[cfg(feature = "link-tcp")]
 const TRANSPORT_TX_FAILED: i8 = -100;
@@ -84,7 +94,8 @@ unsafe fn open_role(port: u16, key: u8) -> z_owned_session_t {
 /// when the program spins the session (`vendor/zenoh-pico/src/api/api.c` @
 /// `bool zp_spin_once(`), so a
 /// listener and a dialler on one thread never finish the dialler's handshake there either. Here
-/// the thread steps the listener with `zp_read` in that arm; the read task does in the other.
+/// the thread spins the listener with `zp_spin_once` in that arm, as zenoh-pico's would be; the
+/// read task steps it in the other.
 #[cfg(feature = "link-tcp")]
 struct Listening {
     stop: Arc<AtomicBool>,
@@ -102,9 +113,8 @@ impl Listening {
             let _ = ready_tx.send(());
             while !stopped.load(Ordering::Acquire) {
                 #[cfg(not(feature = "multi-thread"))]
-                assert_eq!(
-                    zp_read(z_session_loan(&session), std::ptr::null()),
-                    Z_OK,
+                assert!(
+                    zp_spin_once(z_session_loan(&session)),
                     "the listener is open"
                 );
                 #[cfg(feature = "multi-thread")]
@@ -325,6 +335,13 @@ fn the_batch_calls_answer_a_null_session_as_a_closed_one() {
     }
 }
 
+/// A listener that no peer dialled reads nothing: zenoh-pico's read finds no peer on its unicast
+/// transport and answers `_Z_ERR_TRANSPORT_RX_FAILED`, a single read too
+/// (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+/// `_Z_ERROR_RETURN(_Z_ERR_TRANSPORT_RX_FAILED);`). Its KeepAlive goes to no peer and answers
+/// `Z_OK`; zenoh-pico's writes it on its listening socket and answers that send's failure, a
+/// difference `zp_send_keep_alive`'s own doc states. Turned red by a read that answers `Z_OK`
+/// for a transport with no peer.
 #[cfg(not(feature = "multi-thread"))]
 #[test]
 #[cfg(feature = "link-tcp")]
@@ -338,8 +355,13 @@ fn the_single_threaded_entry_points_answer_an_open_session() {
         let mut read = zp_read_options_t { single_read: true };
         zp_read_options_default(&mut read);
         assert!(!read.single_read, "pico's default reads the whole buffer");
-        assert_eq!(zp_read(session, &read), Z_OK);
-        assert_eq!(zp_read(session, std::ptr::null()), Z_OK);
+        let single = zp_read_options_t { single_read: true };
+        assert_eq!(
+            zp_read(session, &single),
+            TRANSPORT_RX_FAILED,
+            "a single read"
+        );
+        assert_eq!(zp_read(session, &read), TRANSPORT_RX_FAILED, "a read");
 
         let mut keep_alive = zp_send_keep_alive_options_t { __dummy: 7 };
         zp_send_keep_alive_options_default(&mut keep_alive);
@@ -388,10 +410,19 @@ fn the_single_threaded_entry_points_answer_a_closed_session() {
             Z_OK
         );
         let session = z_session_loan(&listener);
-        assert_eq!(zp_read(session, std::ptr::null()), SESSION_CLOSED);
+        // Its close let its links go, as zenoh-pico's transport is cleared once its link is lost:
+        // a read and a KeepAlive find no transport
+        // (`vendor/zenoh-pico/src/transport/common/read.c` @
+        // `z_result_t _z_read(_z_transport_t *zt, bool single_read) {`).
+        assert_eq!(
+            zp_read(session, std::ptr::null()),
+            TRANSPORT_NOT_AVAILABLE,
+            "a read"
+        );
         assert_eq!(
             zp_send_keep_alive(session, std::ptr::null()),
-            SESSION_CLOSED
+            TRANSPORT_NOT_AVAILABLE,
+            "a KeepAlive"
         );
         assert_eq!(
             zp_send_join(session, std::ptr::null()),
@@ -403,6 +434,45 @@ fn the_single_threaded_entry_points_answer_a_closed_session() {
             "upstream answers false for a closed session (`!z_session_is_closed`)"
         );
         z_session_drop(z_session_move(&mut listener));
+    }
+}
+
+/// A dialler's reads answer whether they took anything, as zenoh-pico's do: once it read all its
+/// peer sent, a read answers `_Z_NO_DATA_PROCESSED`
+/// (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `return _Z_NO_DATA_PROCESSED;`) and a
+/// single read, whose message never came, `_Z_ERR_TRANSPORT_NOT_ENOUGH_BYTES`
+/// (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `ret = _Z_ERR_TRANSPORT_NOT_ENOUGH_BYTES;`).
+/// Each is the first answer other than `Z_OK` of a run of reads, which take what the peer sent
+/// first. The CONTROL is the KeepAlive, sent on the dialler's link. Turned red by a read that
+/// answers `Z_OK` for one that took nothing.
+#[cfg(not(feature = "multi-thread"))]
+#[test]
+#[cfg(feature = "link-tcp")]
+fn a_diallers_reads_answer_whether_they_took_anything() {
+    let _program = crate::programs::admit();
+    unsafe {
+        let port = free_port();
+        let _listener = Listening::on(port);
+        let mut dialer = open_role(port, Z_CONFIG_CONNECT_KEY);
+        let session = z_session_loan(&dialer);
+        let drained = |options: *const zp_read_options_t| {
+            (0..80)
+                .map(|_| zp_read(session, options))
+                .find(|&answered| answered != Z_OK)
+        };
+        let single = zp_read_options_t { single_read: true };
+        assert_eq!(
+            drained(&single),
+            Some(TRANSPORT_NOT_ENOUGH_BYTES),
+            "a single read"
+        );
+        assert_eq!(drained(std::ptr::null()), Some(NO_DATA_PROCESSED), "a read");
+        assert_eq!(
+            zp_send_keep_alive(session, std::ptr::null()),
+            Z_OK,
+            "CONTROL: a KeepAlive on the link"
+        );
+        z_session_drop(z_session_move(&mut dialer));
     }
 }
 

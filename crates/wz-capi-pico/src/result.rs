@@ -163,6 +163,20 @@ pub const Z_ERR_MESSAGE_UNEXPECTED: ZResult = -117;
 /// (`vendor/zenoh-pico/src/transport/common/rx.c` @ `return _Z_ERR_TRANSPORT_RX_FAILED;`).
 pub const Z_ERR_TRANSPORT_RX_FAILED: ZResult = -99;
 
+/// A single read (`zp_read` with `single_read`) that found no message on its link. Matches pico
+/// `_Z_ERR_TRANSPORT_NOT_ENOUGH_BYTES`
+/// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @
+/// `_Z_ERR_TRANSPORT_NOT_ENOUGH_BYTES = -97,`), which its single read of a stream answers for a
+/// receive that brought too few bytes for a message's length
+/// (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `ret = _Z_ERR_TRANSPORT_NOT_ENOUGH_BYTES;`).
+pub const Z_ERR_TRANSPORT_NOT_ENOUGH_BYTES: ZResult = -97;
+
+/// A read (`zp_read`) that found nothing to process: not an error, so positive. Matches pico
+/// `_Z_NO_DATA_PROCESSED` (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @
+/// `_Z_NO_DATA_PROCESSED = 3,`), which its read answers when its link held no whole batch
+/// (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `return _Z_NO_DATA_PROCESSED;`).
+pub const Z_NO_DATA_PROCESSED: ZResult = 3;
+
 /// A `z_open` whose dialled link the far end held and did not answer within the open's bound.
 /// Matches pico `_Z_ERR_TRANSPORT_RX_DURATION_EXPIRED`
 /// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @
