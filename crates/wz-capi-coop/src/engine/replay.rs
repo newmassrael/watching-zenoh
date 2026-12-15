@@ -152,7 +152,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
         &self,
         wire: &super::FaceLink<'_, C, L, Abi>,
         delta: &Delta<'_>,
-        push_id: Option<u64>,
+        push_id: PushId,
         ended: &mut bool,
     ) -> Option<bool> {
         let send = OwedSend {
@@ -247,6 +247,51 @@ impl<
     }
 }
 
+/// The interest id the envelope of each declaration of a link's push carries
+/// ([`Replay::push_id`]): the initial interest's (`INITIAL_INTEREST_ID`, where the build ends a
+/// push with its `DeclareFinal`) or none, as the session's envelope rule settled it once for the
+/// link (`declaration_interest`). One bit where the build ends a push so (`wz_initial_final`), the
+/// one id that envelope names; nothing where it ends none, whose pushes are in no interest's
+/// envelope, so no such build passes an id down the send.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PushId {
+    #[cfg(wz_initial_final)]
+    initial: bool,
+}
+
+impl PushId {
+    /// In no interest's envelope: a declaration told as it is made, a retraction, and every
+    /// declaration of a push the rule settled none for.
+    pub(super) const NONE: Self = Self {
+        #[cfg(wz_initial_final)]
+        initial: false,
+    };
+
+    /// The push's id as the envelope rule settled it for the push to a link
+    /// (`declaration_interest` of `DeclarationCause::InitialPush`), which names the initial
+    /// interest or none.
+    #[cfg(wz_initial_final)]
+    fn settled(id: Option<u64>) -> Self {
+        debug_assert!(
+            id.is_none_or(|id| id == INITIAL_INTEREST_ID),
+            "a push is in the initial interest's envelope or in none"
+        );
+        Self {
+            initial: id.is_some(),
+        }
+    }
+
+    /// The interest id the envelope carries.
+    #[inline(always)]
+    pub(super) fn get(self) -> Option<u64> {
+        #[cfg(wz_initial_final)]
+        if self.initial {
+            return Some(INITIAL_INTEREST_ID);
+        }
+        None
+    }
+}
+
 /// Where the replay of the current link stands; its pace is the session's
 /// (`SessionState::replay_pacing`). What the peer holds is the tables' to say
 /// (`SessionTables::told_to`), so a replay keeps no place in what it tells.
@@ -269,7 +314,7 @@ pub(super) struct Replay {
     /// The interest id the envelope of each declaration of the push carries while the link owes
     /// that `DeclareFinal`, settled once as the link came up (`Replays::start_link_replay`).
     #[cfg(wz_initial_final)]
-    push_id: Option<u64>,
+    push_id: PushId,
     /// Whether the last turn's send was refused and the replay waits to try it again: what holds
     /// back the declarations still owed over this link (`Self::held_back`).
     #[cfg(all(feature = "link-sets", feature = "liveliness"))]
@@ -324,7 +369,7 @@ impl Replay {
             #[cfg(wz_initial_final)]
             initial_final: false,
             #[cfg(wz_initial_final)]
-            push_id: None,
+            push_id: PushId::NONE,
             #[cfg(all(feature = "link-sets", feature = "liveliness"))]
             held_back: false,
             #[cfg(feature = "declaration-refusal-excludes")]
@@ -368,7 +413,7 @@ impl Replay {
     /// interest after its replay, and the interest id the envelope of each declaration of that
     /// push carries.
     #[cfg(wz_initial_final)]
-    fn owe_initial_final(&mut self, owed: bool, push_id: Option<u64>) {
+    fn owe_initial_final(&mut self, owed: bool, push_id: PushId) {
         self.initial_final = owed;
         self.push_id = push_id;
     }
@@ -527,12 +572,12 @@ impl Replay {
     /// The interest id the envelope of each declaration a turn of this replay tells carries: the
     /// push's, settled as the link came up, while the link owes the push's `DeclareFinal`, and none
     /// for a declaration told as it is made.
-    pub(super) fn push_id(&self) -> Option<u64> {
+    pub(super) fn push_id(&self) -> PushId {
         #[cfg(wz_initial_final)]
         if self.under_way && self.initial_final {
             return self.push_id;
         }
-        None
+        PushId::NONE
     }
 
     /// Whether what is still owed over this link waits on a turn the link refused, which the
@@ -1177,11 +1222,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn start_link_replay(&mut self, at: usize, now_ms: u64, peer_hat: Option<bool>) {
         let owed = self.engine.config.initial_final.owes(at) && peer_hat == Some(true);
         // The peer hat's face alone is owed the Final, so the push it ends is to that face.
-        let push_id = declaration_interest(
+        let push_id = PushId::settled(declaration_interest(
             DeclarationCause::InitialPush,
             DeclaredFace::PeerHat,
             self.engine.policy.initial_push_interest_id(),
-        );
+        ));
         #[cfg(not(wz_told_at_once))]
         if owed {
             super::tables_mut(&mut self.app).owe_face(at);
@@ -1540,7 +1585,7 @@ pub(super) type Delta<'t> = Change<&'t str, NamedKey<'t>>;
 struct OwedSend<'d, 't> {
     delta: &'d Delta<'t>,
     /// The interest id the envelope of a declaration carries (`Replay::push_id`).
-    push_id: Option<u64>,
+    push_id: PushId,
     #[cfg(any(wz_in_place, not(any(wz_plans, wz_told_at_once))))]
     waits: bool,
     no_room: core::cell::Cell<bool>,
@@ -1602,7 +1647,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for ControlMsg<
             ControlMsg::LinkState(_) => return false,
             ControlMsg::KeepAlive => return actions.send_keep_alive().is_ok(),
         };
-        send_change(change, None, actions)
+        send_change(change, PushId::NONE, actions)
     }
 }
 
@@ -1613,11 +1658,11 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for ControlMsg<
 #[inline(never)]
 fn send_change<C: ClockSource + 'static, D: ?Sized + DynSink>(
     change: &Delta<'_>,
-    push_id: Option<u64>,
+    push_id: PushId,
     actions: &LinkActions<C, D>,
 ) -> bool {
     match *change {
-        Delta::Keyexpr(id, key) => super::tell_keyexpr(actions, id, key, push_id),
+        Delta::Keyexpr(id, key) => super::tell_keyexpr(actions, id, key, push_id.get()),
         #[cfg(not(feature = "group"))]
         Delta::Interest(interest) => super::send_interest(interest.into(), actions),
         #[cfg(feature = "group")]
@@ -1636,7 +1681,7 @@ fn send_change<C: ClockSource + 'static, D: ?Sized + DynSink>(
                 id,
                 super::entity_key_on_link(actions, kind, key),
                 complete,
-                push_id,
+                push_id.get(),
             )
             .is_ok(),
         #[cfg(feature = "liveliness")]
@@ -4657,10 +4702,10 @@ mod tests {
         };
         let mut replay = Replay::idle();
         let mut under_way = ReplaysUnderWay::NONE;
-        replay.owe_initial_final(false, None);
+        replay.owe_initial_final(false, PushId::NONE);
         replay.start(0, &mut under_way);
         assert!(!takes_final(&mut replay), "CONTROL: none was owed");
-        replay.owe_initial_final(true, None);
+        replay.owe_initial_final(true, PushId::NONE);
         replay.start(0, &mut under_way);
         #[cfg(not(wz_told_at_once))]
         assert!(replay.owes_end(), "a replay begun anew keeps it");
@@ -4673,13 +4718,13 @@ mod tests {
             replay.owe_end_again();
             assert!(takes_final(&mut replay), "one not sent is owed again");
         }
-        replay.owe_initial_final(true, None);
+        replay.owe_initial_final(true, PushId::NONE);
         assert_eq!(
             replay.refused(false, 0, None, &mut under_way),
             TurnEnd::EndsLink
         );
         assert!(!takes_final(&mut replay), "given up with the link");
-        replay.owe_initial_final(true, None);
+        replay.owe_initial_final(true, PushId::NONE);
         replay.discard(&mut under_way);
         assert!(!takes_final(&mut replay), "gone with the link");
     }
@@ -4693,20 +4738,53 @@ mod tests {
     fn the_push_id_marks_the_push_alone() {
         let mut under_way = ReplaysUnderWay::NONE;
         let mut replay = Replay::idle();
-        replay.owe_initial_final(true, Some(INITIAL_INTEREST_ID));
-        assert_eq!(replay.push_id(), None, "before the replay begins");
+        let pushed = PushId::settled(Some(INITIAL_INTEREST_ID));
+        replay.owe_initial_final(true, pushed);
+        assert_eq!(replay.push_id().get(), None, "before the replay begins");
         replay.start(0, &mut under_way);
         assert_eq!(
-            replay.push_id(),
+            replay.push_id().get(),
             Some(INITIAL_INTEREST_ID),
             "CONTROL: the push under way"
         );
         assert!(matches!(replay.take_end(), Some(Delta::Final(_))));
-        assert_eq!(replay.push_id(), None, "once the Final is taken");
+        assert_eq!(replay.push_id().get(), None, "once the Final is taken");
         let mut unowed = Replay::idle();
-        unowed.owe_initial_final(false, Some(INITIAL_INTEREST_ID));
+        unowed.owe_initial_final(false, pushed);
         unowed.start(0, &mut under_way);
-        assert_eq!(unowed.push_id(), None, "a link owing no Final");
+        assert_eq!(unowed.push_id().get(), None, "a link owing no Final");
+    }
+
+    /// The push's id is the one the envelope rule settles for the push to the peer hat's face,
+    /// under either value of the session's `initial-push-interest-id`: the initial interest's
+    /// under `zero`, none under `none`. The CONTROL is `zero`'s. Turned red by a `PushId::settled`
+    /// that drops the id the rule names, or a `PushId::get` that names another.
+    #[cfg(wz_initial_final)]
+    #[test]
+    fn the_push_id_is_the_id_the_envelope_rule_settles() {
+        use wz_session_core::policy::InitialPushInterestId;
+        for policy in [InitialPushInterestId::Zero, InitialPushInterestId::None] {
+            let id =
+                declaration_interest(DeclarationCause::InitialPush, DeclaredFace::PeerHat, policy);
+            assert_eq!(PushId::settled(id).get(), id, "{policy:?}");
+        }
+        assert_eq!(
+            PushId::settled(Some(INITIAL_INTEREST_ID)).get(),
+            Some(INITIAL_INTEREST_ID),
+            "CONTROL: zero's"
+        );
+        assert_eq!(PushId::NONE.get(), None);
+    }
+
+    /// A build that ends no push with the initial interest's `DeclareFinal` passes no push id down
+    /// the send: the id is no bytes and names no interest. Turned red by a `PushId` that holds a
+    /// field in such a build.
+    #[cfg(not(wz_initial_final))]
+    #[test]
+    fn a_build_that_ends_no_push_passes_no_push_id() {
+        assert_eq!(core::mem::size_of::<PushId>(), 0);
+        assert_eq!(PushId::NONE.get(), None);
+        assert_eq!(Replay::idle().push_id(), PushId::NONE);
     }
 
     /// A session that is not paced gives its replay up on the first send the link refuses, even
