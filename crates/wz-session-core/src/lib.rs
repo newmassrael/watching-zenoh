@@ -2652,10 +2652,12 @@ pub mod session_slot;
 #[cfg(all(feature = "alloc", feature = "session-unicast"))]
 pub mod reconnect;
 
-// What a session still waits for from its peer before its declarations are SYNCED:
-// [`declaration_sync::DeclarationSync`], the interests it sent whose final has not arrived, each
-// with a deadline (`DECLARATION_SYNC_FINAL_TIMEOUT_MS`). Pure: it reads no clock.
-#[cfg(all(feature = "alloc", feature = "session-unicast"))]
+// What a session still waits for from its peer before its declarations are SYNCED, and the
+// watch of the peer's own: the read of a lent Declare's final and progress, the watch's expiry
+// and its deadline. Pure: it reads no clock. Gated like its callers (`session_actions`, `drive`),
+// as both profiles read a peer's final; only the list of the node's own interests awaiting
+// theirs (`DeclarationSync`) is made of the heap, and is the heap profile's.
+#[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
 pub mod declaration_sync;
 
 // Stage 3 — runtime-agnostic drive-loop dispatch core. `dispatch_datagram`
