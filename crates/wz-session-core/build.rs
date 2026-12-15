@@ -410,7 +410,9 @@ fn main() {
 /// `WZ_SESSION_PROFILES_FILE` names, written as Rust into `build_profiles.rs` of the output
 /// directory, or none where it names no file. A relative path is read from this crate's directory,
 /// as `WZ_STATIC_KEY_IDS` is. The cfg `wz_profile_limits` says a row states a limit, which a
-/// resolution then reads as a layer of its own, and `wz_build_profiles` that a file was named,
+/// resolution then reads as a layer of its own, `wz_profile_when_built` that a row states a policy
+/// for a build that has it, whose statements this build leaves out a profile reads back, and
+/// `wz_build_profiles` that a file was named,
 /// whose path is handed to the crate as `WZ_SESSION_PROFILES_PATH`, which its test of the rows
 /// reads them back from. A file that cannot be read, or a row that is none, stops the build with
 /// the line it is on.
@@ -419,6 +421,7 @@ fn build_profiles() {
     println!("cargo:rerun-if-env-changed=WZ_SESSION_PROFILES_FILE");
     println!("cargo:rustc-check-cfg=cfg(wz_build_profiles)");
     println!("cargo:rustc-check-cfg=cfg(wz_profile_limits)");
+    println!("cargo:rustc-check-cfg=cfg(wz_profile_when_built)");
     let out_dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default());
     let written = out_dir.join("build_profiles.rs");
     let text = match std::env::var_os("WZ_SESSION_PROFILES_FILE") {
@@ -446,6 +449,9 @@ fn build_profiles() {
             println!("cargo:rustc-cfg=wz_build_profiles");
             if rows.iter().any(|row| !row.limits.is_empty()) {
                 println!("cargo:rustc-cfg=wz_profile_limits");
+            }
+            if rows.iter().any(|row| !row.when_built.is_empty()) {
+                println!("cargo:rustc-cfg=wz_profile_when_built");
             }
             println!("cargo:rustc-env=WZ_SESSION_PROFILES_PATH={source}");
             text

@@ -44,11 +44,15 @@
 //! [`SessionDatagramLink::lost`] says so, after everything that arrived before the end has been
 //! handed over, and the loop tells the session.
 //!
-//! A write the stream fails ends what the link writes and not what it reads: a peer that closes
-//! with bytes of ours unread resets the connection, and what it sent before the reset still waits
-//! in the stream, which hands it over before it reports the reset, as upstream's reader takes it.
-//! So the receive reads on until the stream gives its end or fails a read, and the link is lost
-//! then, for the failure the stream reported first.
+//! A write the stream fails ends what the link writes at once, and what it reads once the receive
+//! has handed over what the stream holds: a peer that closes with bytes of ours unread resets the
+//! connection, and what it sent before the reset still waits in the stream, which hands it over
+//! before it reports the reset, as upstream's reader takes it. So the receive reads on until the
+//! stream gives its end, fails a read, or holds nothing more, and the link is lost then, for the
+//! failure the stream reported first. A link that writes nothing more keeps no peer: no keep-alive
+//! leaves it, so waiting for the stream's end would hold its face until a lease ran out, where
+//! zenoh-pico's client ends its transport at the first keep-alive its link fails to send
+//! (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `_Z_INFO("Send keep alive failed.");`).
 
 use core::cell::{Cell, RefCell};
 use core::ffi::c_int;
@@ -1915,7 +1919,7 @@ pub struct StreamFlow<P, C: CellFlag = Cell<bool>> {
     lost: Lost,
     /// The failure the socket reported first, kept for the deploy to report. Once it holds one,
     /// the link writes nothing more (`Self::unwritable`), while its receive reads what the stream
-    /// still holds.
+    /// still holds, and ends the link once it holds nothing more (`Self::end_for_failed_write`).
     error: FirstError<SocketFault>,
     /// Whether the link's owner waits on its stream ([`Self::wait_by_owner`]), so its loop does
     /// not.
@@ -2852,8 +2856,15 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                                 continue;
                             }
                         }
-                        // Nothing was added to the part of a batch the front found.
-                        Ok(None) => break Some(unit),
+                        // Nothing was added to the part of a batch the front found. A stream that
+                        // failed a write has handed over all it holds, and the link ends.
+                        Ok(None) => {
+                            if self.error.held() {
+                                self.end_for_failed_write();
+                                break None;
+                            }
+                            break Some(unit);
+                        }
                         Err(e) => {
                             self.error.set(e);
                             self.end(e.cause());
@@ -3351,10 +3362,27 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     /// The stream failed a write with `error`: the link writes nothing more and what was published
     /// is dropped unwritten. The failure is kept and REPORTED, not swallowed, as the link's cause
-    /// once its receive has read what the stream still holds and met its end.
+    /// once its receive has read what the stream still holds (`Self::end_for_failed_write`).
     fn fail(&self, tx: &TxHold<'_, C>, error: SocketFault) {
         self.error.set(error);
         self.discard(tx);
+    }
+
+    /// Whether the link's stream failed a write and the link stands: its receive has yet to hand
+    /// over what the stream holds and end it (`Self::end_for_failed_write`). A failed read ends
+    /// the link where it fails, so this is a write's failure.
+    fn owes_its_end(&self) -> bool {
+        self.error.held() && !self.lost.gone()
+    }
+
+    /// End the link for the write its stream failed: asked by the receive once the stream holds
+    /// nothing more for it. Out of line and cold: a link meets it once, at its end.
+    #[cold]
+    #[inline(never)]
+    fn end_for_failed_write(&self) {
+        if let Some(first) = self.error.get() {
+            self.end(first.cause());
+        }
     }
 
     // A sender that asks for room is answered past the frames the link promised
@@ -3887,11 +3915,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         #[cfg(feature = "close-tells-peers")]
         let (tx, wrote) = self.write_kept_close(tx, wrote);
         // A link shaped by no session waits for nothing, and gives up on nothing. The linger runs
-        // from the turn that takes the last byte, or from the first on a closer's clock.
+        // from the turn that takes the last byte, or from the first on a closer's clock. A stream
+        // that failed a write delivers nothing more to its peer, so there is nothing to linger for.
         let wait_us = self.tx.close_wait_us();
         let shaped = wait_us != 0;
         let due_us = if wrote.took || due_us == CLOSE_UNTIMED {
-            now_us.saturating_add(if shaped && wrote.done {
+            now_us.saturating_add(if shaped && wrote.done && !self.error.held() {
                 wait_us.max(CLOSE_LINGER_US)
             } else {
                 wait_us
@@ -4243,12 +4272,19 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // A link that awaits the answer to its opening request writes nothing whatever room the
     // stream has, so what it owes is no reason to wait for room: a wait on room would end at
     // once, and again, until the answer its receive reads (`Self::open`) arrived.
+    //
+    // A link whose stream failed a write owes its session the step that ends it
+    // (`Self::owes_its_end`): a sender told so wakes the reader, and the reader's wait for room
+    // ends at once on a stream that failed.
     pub(crate) fn owes_write(&self) -> bool {
-        !self.framing.opening() && self.owes()
+        self.owes_its_end() || (!self.framing.opening() && self.owes())
     }
 
     // A send half another holder has is that holder's to tell of as it lets go.
     pub(crate) fn owes_write_if_free(&self) -> Option<bool> {
+        if self.owes_its_end() {
+            return Some(true);
+        }
         if self.framing.opening() {
             return Some(false);
         }
@@ -7572,6 +7608,47 @@ mod tests {
         assert_eq!(link.lost(), Some(LostCause::OsError(BROKEN_NUMBER)));
     }
 
+    /// A stream that fails a write while its reads stand ends the link for that failure at the
+    /// next receive that finds nothing more queued, after what was queued is handed over, and the
+    /// sender is told the link owes that end (`owes_write_if_free`), which wakes its reader: a link
+    /// that writes nothing more keeps no peer, whose end the stream may never give. Turned red by a
+    /// receive that keeps a link whose write failed when nothing more is queued (the `Ok(None)` arm
+    /// of `StreamFlow::receive`), and by a failed link that owes nothing, whose reader then waits
+    /// for input that never comes.
+    #[test]
+    fn a_failed_write_ends_the_link_once_its_receive_finds_nothing_more_queued() {
+        let link = trying();
+        assert_eq!(
+            link.owes_write_if_free(),
+            Some(false),
+            "CONTROL: a link with nothing to write owes nothing"
+        );
+        queue(&link, &batch(b"sent before"));
+        link.pipe().write_fails.set(true);
+        assert_eq!(
+            link.send_blocking(b"ours", Reliability::Reliable),
+            LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
+        );
+        assert_eq!(
+            link.owes_write_if_free(),
+            Some(true),
+            "a sender tells the reader the link owes its end"
+        );
+        assert_eq!(
+            link.lost(),
+            None,
+            "CONTROL: the receive has read nothing yet"
+        );
+        assert_eq!(received(&link).as_deref(), Some(&b"sent before"[..]));
+        assert_eq!(received(&link), None);
+        assert_eq!(link.lost(), Some(LostCause::OsError(BROKEN_NUMBER)));
+        assert_eq!(
+            link.owes_write_if_free(),
+            Some(false),
+            "a link that is gone owes nothing"
+        );
+    }
+
     /// A length the buffer cannot hold ends the link by this end's refusal, not as the peer's end
     /// of its stream: the cause a face's departure tells, and the one the session's `loss-close`
     /// policy reads, is the link's own. Turned red by a receive that ends such a link as
@@ -8447,7 +8524,8 @@ mod tests {
 
     /// A stream that fails a write while the link owes it the rest of a frame ends what the link
     /// writes with the failure kept, and what the ring held is dropped; the link is lost for that
-    /// failure once its receive meets the stream's end. Turned red by a failed write that leaves
+    /// failure once its receive meets the stream's end, the failure and not the end being its
+    /// cause. Turned red by a failed write that leaves
     /// the owed frame in the ring (`TxRegion::discard` not reached from `fail`), or a link lost
     /// for the end its receive met rather than the failure first reported.
     #[test]
@@ -9823,6 +9901,42 @@ mod tests {
             pipe(&link).write_fails.set(true);
             assert_eq!(link.close_turn(6), CloseTurn::Reads { due_us });
             assert!(pipe(&link).shut.get(), "the failure ended the sending half");
+            assert_eq!(link.close_turn(due_us), CloseTurn::Ended);
+            assert_eq!(
+                link.lost(),
+                Some(wz_session_core::link::LostCause::OsError(
+                    super::BROKEN_NUMBER
+                ))
+            );
+        }
+
+        /// A close over a stream that failed a write before the close began starts no linger
+        /// either: its first turn reads the peer for the close's wait alone, the stream
+        /// delivering nothing more, and the close lets go there. The CONTROL is the send whose
+        /// write failed, which leaves the link standing. Turned red by a first turn that lingers
+        /// over a stream that failed (`StreamFlow::close_turn`), whose due is then the linger.
+        #[cfg(feature = "codec-close")]
+        #[test]
+        fn a_close_over_a_stream_that_failed_before_it_starts_no_linger() {
+            use crate::session_drive::{CloseTurn, SessionDatagramLink};
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (actions, held) = established(trying_link(), &runtime);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
+            pipe(&link).write_fails.set(true);
+            let _ = actions.send_push_literal_qos("home/first", b"F", true, Priority::Data);
+            assert_eq!(
+                link.lost(),
+                None,
+                "CONTROL: the failed write leaves the link standing"
+            );
+            actions.tell_link_end(wz_session_core::close_reason::CloseReason::Generic);
+            let due_us = 5 + close_wait_us(&actions);
+            assert!(
+                due_us < 5 + close_linger_us(&actions),
+                "PRECONDITION: the close's wait is shorter than its linger"
+            );
+            assert_eq!(link.close_turn(5), CloseTurn::Reads { due_us });
             assert_eq!(link.close_turn(due_us), CloseTurn::Ended);
             assert_eq!(
                 link.lost(),

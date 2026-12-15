@@ -548,54 +548,56 @@ fn a_dialler_whose_stream_is_lost_unheard_by_the_listener_is_heard_again() {
     }
 }
 
-/// A session, a peer or a client, under the `reliable-gap-reconnect` that ends a link at a jump of
-/// its reliable channel until the peer's declarations are settled, dialled to a listener whose
-/// `OpenAck` on every link from the loss on announces an `initial_sn` 40 numbers before the one
-/// its first frame carries, as a listener does that announces a new origin for each link and
-/// numbers its frames on from where its sending stood. It loses its stream to each fault, both
-/// ends told; it is heard again within `HEARD_AGAIN_WITHIN_MS` and holds its link `HELD_FOR_MS`
-/// on, dialled three times at most in all. The CONTROL is a put heard before the loss. Turned red by a
-/// dialler that takes the first frame of each link dialled again for a frame lost, ends the link
-/// at it and dials again, without end (`drive::refuse_frame`).
-#[cfg(feature = "config-policy")]
+/// A session, a peer or a client, dialled to a listener whose `OpenAck` on every link from the loss
+/// on announces an `initial_sn` 40 numbers before the one its first frame carries, as a listener
+/// does that announces a new origin for each link and numbers its frames on from where its sending
+/// stood: under the build's own `reliable-gap-reconnect`, and where a config states policies, under
+/// the `until-declarations-synced` that ends a link at a jump of its reliable channel until the
+/// peer's declarations are settled. It loses its stream to each fault, both ends told; it is heard
+/// again within `HEARD_AGAIN_WITHIN_MS` and holds its link `HELD_FOR_MS` on, dialled three times
+/// at most in all. The CONTROL is an `OpenAck` of a link dialled again carried renumbered. Turned
+/// red by a dialler that takes the first frame of each link dialled again for a frame lost, ends
+/// the link at it and dials again, without end (`drive::refuse_frame`).
 #[test]
-fn a_dialler_ending_links_at_a_gap_keeps_the_link_a_renumbering_listener_answers() {
+fn a_dialler_keeps_the_link_a_renumbering_listener_answers() {
+    // The policies each dialler's open states: none, which leaves the build's own; and, where a
+    // config states policies, the value that ends a link at a gap.
+    #[cfg(feature = "config-policy")]
+    const STATED: &[&[(&CStr, &CStr)]] = &[
+        &[],
+        &[(c"reliable-gap-reconnect", c"until-declarations-synced")],
+    ];
+    #[cfg(not(feature = "config-policy"))]
+    const STATED: &[&[(&CStr, &CStr)]] = &[&[]];
     for fault in FAULTS {
         for &peer in DIALLERS {
-            let heard = heard_again(
-                peer,
-                |world| {
-                    world.configure_next_open(|config| {
-                        // SAFETY: the config the open is about to consume, loaned, and C strings.
-                        let stated = unsafe {
-                            crate::config_policy::zext_config_set_policy(
-                                config,
-                                c"reliable-gap-reconnect".as_ptr(),
-                                c"until-declarations-synced".as_ptr(),
-                            )
-                        };
-                        assert_eq!(
-                            stated, Z_OK,
-                            "a test build's domain holds until-declarations-synced"
-                        );
-                    });
-                },
-                |world, dialling| {
-                    world.renumber_open_acks(40);
-                    world.fault(dialling, fault);
-                },
-            );
-            assert_ne!(
-                heard.renumbered, 0,
-                "CONTROL: {fault:?}, peer {peer}: an OpenAck of a link dialled again was renumbered"
-            );
-            assert!(
-                heard.after_ms.is_some() && heard.up && heard.dials <= 3,
-                "{fault:?}, peer {peer}: heard {:?} ms after the loss, then {} dials, link up {}",
-                heard.after_ms,
-                heard.dials,
-                heard.up
-            );
+            for &stated in STATED {
+                let heard = heard_again(
+                    peer,
+                    |world| {
+                        #[cfg(feature = "config-policy")]
+                        policies_next_open(world, stated);
+                        #[cfg(not(feature = "config-policy"))]
+                        let _ = world;
+                    },
+                    |world, dialling| {
+                        world.renumber_open_acks(40);
+                        world.fault(dialling, fault);
+                    },
+                );
+                let case = format!("{fault:?}, peer {peer}, {stated:?}");
+                assert_ne!(
+                    heard.renumbered, 0,
+                    "CONTROL: {case}: an OpenAck of a link dialled again was renumbered"
+                );
+                assert!(
+                    heard.after_ms.is_some() && heard.up && heard.dials <= 3,
+                    "{case}: heard {:?} ms after the loss, then {} dials, link up {}",
+                    heard.after_ms,
+                    heard.dials,
+                    heard.up
+                );
+            }
         }
     }
 }

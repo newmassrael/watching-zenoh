@@ -34,7 +34,7 @@ use wz_runtime_coop::udp_link::{DatagramSocket, Received, SERVICE_WAIT_MS};
 use crate::group::Arrival;
 
 use super::{
-    close, in6_addr, in_addr, last_error, name_of, open_socket, poll_readable, set_flag,
+    close_as, in6_addr, in_addr, last_error, name_of, open_socket, poll_readable, set_flag,
     set_option, RawAddr, WindowsNetError,
 };
 
@@ -578,9 +578,9 @@ wz_runtime_coop::with_heap_link_seams! {
 
 impl Drop for WindowsUdpSocket {
     fn drop(&mut self) {
-        if self.posted.end() {
-            close(self.socket);
-        }
+        // Out of every wait and the index first: the close may give its value to the next socket.
+        self.posted.end();
+        close_as(self.socket, "a datagram socket's drop");
     }
 }
 

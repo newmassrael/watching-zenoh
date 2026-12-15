@@ -5,8 +5,7 @@
  * wz_capi_c_revision.h -- the revision of the function set this
  * library has beside zenoh-c's, whose meaning wz_capi_c.h states.
  *
- * GENERATED from the register of the ABI; do not edit. The landing of
- * each change numbers it.
+ * GENERATED; do not edit. Each change of the ABI takes the next revision.
  *
  * Part of wz_capi_c.h, which includes it; a program includes wz_capi_c.h.
  */

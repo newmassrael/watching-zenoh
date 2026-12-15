@@ -27,7 +27,7 @@
  * of its own answers ZEXT_ERR_UNSUPPORTED, which fails the run. Built against the library
  * with the time-base capability, as the package profile host-peer-ext-admin has it.
  *
- * The package tests hold the run to the line below as well as to its exit status
+ * A run that shows what this example shows prints the line below and exits 0
  * (example_common.h):
  *
  * expect-line: example-periodic-step: 25 cycles, 25 samples received

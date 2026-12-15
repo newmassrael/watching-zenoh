@@ -197,7 +197,9 @@ committed rows.
         the preset's build (its features, its conformance digest) is refused; with the figures, the
         reasons a cell is not applicable and the rules of a cell the runner applies, so the runner states
         none of its own. A package built from a commit whose inputs of that derivation differ from this
-        tree's is refused. UDP_PACKAGE is arm W's udp build (`windows_udp_plan`): PACKAGE's build with the udp/
+        tree's is refused. The plan is made in a checkout of the package's commit, or on the Windows machine
+        that built the package in a tree with no git, which `WZ_BUILD_SOURCE` states as the packager reads it
+        (`pico_windows_package.tree_source`). UDP_PACKAGE is arm W's udp build (`windows_udp_plan`): PACKAGE's build with the udp/
         listener and nothing else (`pico_windows_package.py --build OUT --preset zenoh-pico --with udp-listen`),
         from the same commit, which arm W's udp cells run on, as Wudp runs them on Linux; PACKAGE itself when
         its build has the listener. BASE and BASE_UDP, given together, are the package before and its udp build
@@ -4231,11 +4233,6 @@ WINDOWS_PLAN_SCHEMA = "wz-pico-perf-windows-plan/9"
 #: width the manifest's `target` names). A 32-bit program runs under the 64-bit system's 32-bit layer, which every
 #: kernel entry crosses as well, so each width's rows are filled and judged by its own runs.
 WINDOWS_PLATFORMS = {"x64": "windows-x64", "x86": "windows-x86"}
-#: The files the reference's switches are derived from besides the package's feature list: the declaration,
-#: the feature table of the crate, the pinned pico and the derivation itself. A package built from a commit
-#: where one of them differs from this tree's would be paired with another build of pico than its own.
-PLAN_INPUTS = ("deploy/wz-config.toml", "crates/wz-capi-pico/Cargo.toml", "vendor/zenoh-pico",
-               "scripts/lib/wz_config.py")
 #: Why a transport is not run on Windows at all. The program transport's stream in perf_probe.c is an AF_UNIX
 #: socket in Linux's abstract namespace, read with poll and woken through pipe2, none of which Windows has.
 WINDOWS_NOT_RUN = {
@@ -4365,7 +4362,7 @@ def windows_base_plan(manifest: dict, statement: dict, base_manifest: dict, base
     its manifest states), the same engine, limits and policies (its statement's engine and digest) and, as cargo
     resolves them, the same features, so the commit's code alone moves between the two arms and arm P, built from
     arm W's features, is the reference of both. Its commit is another by design, so the tree's derivation inputs
-    (PLAN_INPUTS) are not held to it; the package measured itself, given as the one before, is the control, whose
+    (`pico_windows_package.DERIVATION_INPUTS`) are not held to it; the package measured itself, given as the one before, is the control, whose
     rows read the host's own spread. Returns the features its manifest lists (`wz_base_features`); any other
     package, and one that names no commit, is refused (Refused)."""
     import wz_config
@@ -4397,27 +4394,14 @@ def windows_base_plan(manifest: dict, statement: dict, base_manifest: dict, base
     return {"wz_base_features": sorted(base_named)}
 
 
-def plan_input_drift(commit: str) -> list[str]:
-    """The inputs of the reference's derivation (PLAN_INPUTS) that differ between `commit`, the package's,
-    and this tree as it is; a commit git does not know is refused."""
-    if not commit:
-        raise Refused("the package's manifest names no commit it was built from")
-    known = subprocess.run(["git", "-C", str(ROOT), "cat-file", "-e", f"{commit}^{{commit}}"], capture_output=True)
-    if known.returncode != 0:
-        raise Refused(f"this repository does not have the package's commit {commit[:12]}; fetch it first")
-    drift = []
-    for path in PLAN_INPUTS:
-        same = subprocess.run(["git", "-C", str(ROOT), "diff", "--quiet", commit, "--", path], capture_output=True)
-        if same.returncode != 0:
-            drift.append(path)
-    return drift
-
-
 def cmd_windows_plan(package: pathlib.Path, udp_package: pathlib.Path, out: pathlib.Path,
                      base: pathlib.Path | None = None, base_udp: pathlib.Path | None = None) -> int:
     """The plan of a run on Windows, from the package zip `package` and arm W's udp build `udp_package`
     (`windows_udp_plan`), written to `out`; with `base` and `base_udp`, the package before and its udp build,
-    the plan carries arm B beside the two (`windows_base_plan`)."""
+    the plan carries arm B beside the two (`windows_base_plan`). The tree, whether it has changes and the pico it
+    pins are the packager's reading of it (`pico_windows_package.tree_source`), so a plan is made alike in a checkout
+    and in a tree with no git a Windows machine was sent, which `WZ_BUILD_SOURCE` states; the inputs arm P's switches
+    are derived from are held to the package's commit by the packager's own rule (`derivation_drift`)."""
     import pico_windows_package as pwp
     import wz_config
 
@@ -4438,7 +4422,8 @@ def cmd_windows_plan(package: pathlib.Path, udp_package: pathlib.Path, out: path
         if udp_commit != commit:
             raise Refused(f"the udp package was built from {udp_commit[:12]} and the package from {commit[:12]}: "
                           "arm W's two builds are of one commit")
-        drift = plan_input_drift(commit)
+        source = pwp.tree_source()
+        drift = pwp.derivation_drift(commit)
         if drift:
             raise Refused(f"the package was built from {commit[:12]}, and this tree differs from it in "
                           f"{', '.join(drift)}, from which arm P's switches are derived: make the plan in a "
@@ -4477,12 +4462,10 @@ def cmd_windows_plan(package: pathlib.Path, udp_package: pathlib.Path, out: path
     except (OSError, ValueError, KeyError, zipfile.BadZipFile, pwp.Refusal, Refused, wz_config.PresetError) as why:
         print(f"perf-matrix: windows-plan refused: {why}", file=sys.stderr, flush=True)
         return 2
-    status = subprocess.run(["git", "-C", str(ROOT), "status", "--porcelain", "--untracked-files=no"],
-                            capture_output=True, text=True)
     doc = {
         "schema": WINDOWS_PLAN_SCHEMA,
-        "tree": first_line(["git", "-C", str(ROOT), "rev-parse", "HEAD"]),
-        "tree_dirty": bool(status.stdout.strip()) if status.returncode == 0 else None,
+        "tree": source.commit,
+        "tree_dirty": not source.clean,
         "package": {"name": name, "zip": package.name, "sha256": sha256_of(package), "commit": commit,
                     "profile": manifest.get("profile"), "preset": manifest.get("preset"),
                     "form": manifest.get("form"), "libraries": manifest.get("libraries"),
@@ -4492,7 +4475,7 @@ def cmd_windows_plan(package: pathlib.Path, udp_package: pathlib.Path, out: path
                         "commit": udp_commit, "with": udp_manifest.get("with", []),
                         "libraries": udp_manifest.get("libraries"),
                         "statement_digest": udp_manifest.get("statement_digest")},
-        "reference_pin": first_line(["git", "-C", str(ROOT / "vendor" / "zenoh-pico"), "rev-parse", "HEAD"]),
+        "reference_pin": source.pico,
         **plan,
         **udp_plan,
         **base_plan,

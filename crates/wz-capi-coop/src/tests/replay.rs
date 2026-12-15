@@ -1744,8 +1744,8 @@ fn replayed_under(
 /// none. A peer or a client meeting a router names none under either value, as a router refuses a
 /// token with an interest id from a node south of it, and a subscriber declared after the push
 /// names none anywhere. The CONTROL is the Final, which ends the push to the peer alone. Turned
-/// red by a replay whose declarations are sent as they are made (`Replay::push_id` answering
-/// `None` while the link owes the Final), or an envelope rule that marks another face or
+/// red by a replay whose declarations are sent as they are made (`Replay::push_id` naming none
+/// while the link owes the Final), or an envelope rule that marks another face or
 /// value (`wz_session_core::extbound::declaration_interest`).
 #[cfg(wz_initial_final)]
 #[test]

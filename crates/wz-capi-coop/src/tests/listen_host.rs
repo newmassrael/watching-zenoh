@@ -6042,6 +6042,10 @@ fn a_droppable_put_waits_out_the_sessions_own_hold_of_a_faces_place_not_a_sends(
 /// peer has input for it, or that peer ends the link.
 const PEER_BLOCK_BOUND: Duration = Duration::from_secs(5);
 
+/// The puts a subscriber of the tests below was handed, each its payload and when it arrived, shared
+/// between the subscriber's callback and the test that reads them.
+type HeardPuts = Arc<std::sync::Mutex<Vec<(Vec<u8>, Instant)>>>;
+
 /// A client whose peer puts back to back, each put waiting for room, payloads cycling from a few
 /// bytes to a message past its batch, sent in fragments, is handed every put whole and in order,
 /// and its read never leaves the link unread for as long as zenoh's router waits for room before it
@@ -6064,7 +6068,7 @@ fn a_client_drains_a_peers_back_to_back_puts_of_every_size_without_a_silence_a_r
     };
     let (listener, endpoint) = listening(|_| {});
     let reader = client(&endpoint, 0xc6);
-    let heard: Arc<std::sync::Mutex<Vec<(Vec<u8>, Instant)>>> = Arc::default();
+    let heard: HeardPuts = Arc::default();
     let into = heard.clone();
     reader
         .declare_entity_on_wire(
@@ -6151,7 +6155,7 @@ fn two_sessions_putting_to_each_other_at_once_each_drain_their_link_without_a_si
     let (listener, endpoint) = listening(|_| {});
     let dialler = client(&endpoint, 0xc7);
     let sides: [&Engine; 2] = [&listener, &dialler];
-    let heard: [Arc<std::sync::Mutex<Vec<(Vec<u8>, Instant)>>>; 2] = Default::default();
+    let heard: [HeardPuts; 2] = Default::default();
     for (at, side) in sides.iter().enumerate() {
         let into = heard[at].clone();
         side.declare_entity_on_wire(

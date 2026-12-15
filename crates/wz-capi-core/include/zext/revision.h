@@ -6,8 +6,7 @@
  * revision and the id of each capability, whose meaning zext/version.h
  * states.
  *
- * GENERATED from the register of the ABI; do not edit. The landing of
- * each change numbers it.
+ * GENERATED; do not edit. Each change of the ABI takes the next revision.
  *
  * Part of zext.h, whose opening comment states the rules every declaration
  * here follows; a program includes zext.h after zenoh-pico.h.

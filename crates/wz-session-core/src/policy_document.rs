@@ -615,6 +615,22 @@ impl Profile {
         }
     }
 
+    /// The statements the profile makes for a build that has the policy (`[profile.when-built]`)
+    /// that this build does not apply, its policy being one only a build that carries another
+    /// capability has, in the order of the file: none but for a profile the build declares with
+    /// such a statement (`crate::profile_table`). A session opened under the profile runs without
+    /// them; a reader that names the profile reads here what it left out.
+    pub fn unapplied(&self) -> &'static [Statement<'static>] {
+        #[cfg(wz_profile_when_built)]
+        if let Some((_, unapplied)) = crate::profile_table::BUILD_PROFILE_UNAPPLIED
+            .iter()
+            .find(|(id, _)| *id == self.id)
+        {
+            return unapplied;
+        }
+        &[]
+    }
+
     /// The limits the profile states, as a layer of limits, whose values take
     /// [`Origin::Profile`]: none but for a profile the build declares with limits.
     #[cfg(wz_profile_limits)]
@@ -630,13 +646,14 @@ impl Profile {
     }
 
     /// The limits the profile states, by their ids; none but for a profile the build declares
-    /// with limits.
-    #[cfg(wz_profile_limits)]
+    /// with limits. Every build answers it, so a reader of a profile's row needs no cfg of the
+    /// session core's own.
     pub fn limits(&self) -> &'static [LimitStatement<'static>] {
-        match self.limit_layer().1 {
-            StatedLimits::Read(limits) => limits,
-            StatedLimits::Set(_) => &[],
+        #[cfg(wz_profile_limits)]
+        if let StatedLimits::Read(limits) = self.limit_layer().1 {
+            return limits;
         }
+        &[]
     }
 }
 
@@ -2043,6 +2060,34 @@ pub fn resolve_policy_into<'a>(
         statements,
     };
     write_layer(&POLICIES, policy, &api)
+}
+
+/// [`resolve_policy_into`] with the limits the profile states written over `limits`: what a
+/// creator that states no limit of its own resolves, so a session opened under a profile the build
+/// declares with limits (`[profile.limits]`) opens at them whether or not anything else states a
+/// limit. A build none of whose profiles states a limit writes none and links no selection of one.
+// The refusal is held inline because the core has no heap to box it in.
+#[allow(clippy::result_large_err)]
+pub fn resolve_profile_into<'a>(
+    profile: Option<&'a str>,
+    statements: Stated<'_, 'a>,
+    policy: &mut SessionPolicy,
+    limits: &mut SessionLimits,
+) -> Result<(), Refusal<'a>> {
+    resolve_policy_into(profile, statements, policy)?;
+    // An unknown profile was refused above.
+    #[cfg(wz_profile_limits)]
+    if let Some(profile) = profile.and_then(Profile::find) {
+        write_limits(
+            limits,
+            None,
+            Origin::Profile(profile.id),
+            profile.limit_layer().1,
+        )?;
+    }
+    #[cfg(not(wz_profile_limits))]
+    let _ = limits;
+    Ok(())
 }
 
 /// Each statement of `layer` selected in `snapshot` by the policies of `table`, in its order, up
@@ -3997,6 +4042,43 @@ mod tests {
                 Ok(())
             );
             assert_ne!(policy, base, "the statement moved the snapshot");
+        }
+    }
+
+    /// A resolution of a profile and statements with no limit of the creator's own writes what the
+    /// whole resolution writes of the same profile and statements, its limits among them, and
+    /// refuses what it refuses: every profile the build holds, those it declares with limits
+    /// included, and one it does not hold. Turned red by a profile whose limits a creator that
+    /// states no limit of its own does not open at.
+    #[test]
+    fn a_resolution_of_a_profile_alone_writes_its_limits_as_the_whole_one_does() {
+        let base = SessionPolicy::defaults();
+        let ids = PROFILES
+            .iter()
+            .map(|profile| Some(profile.id))
+            .chain([None, Some("no-such-profile")]);
+        for profile in ids {
+            let mut whole = base;
+            let mut whole_limits = SessionLimits::defaults();
+            let answered = resolve_under_into(
+                Overrides {
+                    profile,
+                    statements: Stated::Read(&[]),
+                    limits: StatedLimits::Read(&[]),
+                },
+                &mut whole,
+                &mut whole_limits,
+            );
+            let mut alone = base;
+            let mut alone_limits = SessionLimits::defaults();
+            assert_eq!(
+                resolve_profile_into(profile, Stated::Read(&[]), &mut alone, &mut alone_limits),
+                answered,
+                "{profile:?}"
+            );
+            if answered.is_ok() {
+                assert_eq!((alone, alone_limits), (whole, whole_limits), "{profile:?}");
+            }
         }
     }
 

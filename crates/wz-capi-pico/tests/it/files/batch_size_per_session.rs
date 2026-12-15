@@ -9,7 +9,8 @@
 //! Three pairs of sessions are open at once in this one process, each a listening session and a
 //! dialling one joined through a relay in this test: one pair states `PICO_UNICAST_BATCH_BYTES`
 //! as `SMALL` in the `zext/limits` of both configs' documents, one as `LARGE`, and one states
-//! nothing and runs on the build's value. The relay reads the stream link's framing, two
+//! nothing and runs at what a session opens at: zenoh-pico's CMake default, 2048, or the build's
+//! value where that is less. The relay reads the stream link's framing, two
 //! little-endian length bytes before each batch, so what is held is the bytes on the wire and
 //! not a number a session reports about itself. Each dialling session opens a batching window and
 //! puts a burst of small samples, many batches' worth: every batch the relay carries from it,
@@ -18,14 +19,14 @@
 //! advertisements, so both sides of a pair state the same document.
 //!
 //! One library serves every batch up to its build's ceiling, the largest value the limit's domain
-//! holds, and no more: a document may lower a build limit, never raise it past that. The ceiling is
-//! 65535 (the two bytes the InitSyn carries it in) where the engine sizes a link's buffers from the
-//! session's value, the build's own value where the engine lends them from the session's arena
-//! under it (the cooperative engine, `limits-lent-at-open`), and the build's value alone in a build
-//! that keeps its defaults. A batch at or below the ceiling opens on both sides and frames its link
+//! holds, and no more: a document states a batch above or below what a session opens at, never
+//! past that. The ceiling is 65535 (the two bytes the InitSyn carries it in) where the engine sizes
+//! a link's buffers from the session's value, the build's own value where the engine lends them
+//! from the session's arena under it (the cooperative engine, `limits-lent-at-open`), and what a
+//! session opens at alone in a build that keeps its defaults. A batch at or below the ceiling opens on both sides and frames its link
 //! to that size; one above it is refused by the document door before any open, the reader it
 //! judges with names the limit, and a config handed it opens as if it had not been: its InitSyn
-//! advertises the build's value.
+//! advertises what a session opens at.
 //!
 //! zenoh-pico's half of the comparison, a library built once per size, is
 //! `scripts/pico-compare.sh batch`, which measures both on the wire the same way.
@@ -56,7 +57,7 @@ use wz_capi_pico::{
 use wz_host_test_support::free_port;
 use wz_session_core::caps::PICO_UNICAST_BATCH_BYTES;
 use wz_session_core::json5;
-use wz_session_core::limit_binding::LimitSpec;
+use wz_session_core::limit_binding::{opening_value, LimitSpec};
 use wz_session_core::limits::{PicoUnicastBatchBytes, SessionLimits};
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::policy_document::{self, Reason};
@@ -87,6 +88,13 @@ const FLAG_ACK: u8 = 0x20;
 const FLAG_SIZE: u8 = 0x40;
 /// The batch size an InitSyn without `S` stands for: zenoh's protocol default.
 const PROTOCOL_DEFAULT_BATCH: u16 = 65535;
+
+/// The batch a session opens at where nothing states one: zenoh-pico's CMake default
+/// (`vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(BATCH_UNICAST_SIZE 2048`), or the
+/// build's value, the bound, where that is less.
+fn opened() -> usize {
+    opening_value(2048, PICO_UNICAST_BATCH_BYTES)
+}
 
 /// The document whose `zext/limits` states `batch` as the session's batch size.
 fn document(batch: usize) -> String {
@@ -435,7 +443,7 @@ impl Pair {
 
     /// The batch size both sides advertise, which is the one they take.
     fn batch(&self) -> usize {
-        self.stated.unwrap_or(PICO_UNICAST_BATCH_BYTES)
+        self.stated.unwrap_or_else(opened)
     }
 
     /// The puts of this pair's burst: [`BURST`], or as many as two of its batches hold of their
@@ -513,7 +521,7 @@ impl Pair {
             if self.stated.is_some() {
                 "stated"
             } else {
-                "the build's"
+                "opened"
             },
             seen.batches.len()
         );
@@ -561,8 +569,8 @@ fn each_session_frames_its_link_to_the_batch_its_document_states() {
     }
     unsafe {
         // Every pair is open before the first burst, so each size is a session's and not the
-        // process's. The pair that states nothing runs at the build's value, which is the ceiling
-        // where the engine lends the buffers under it.
+        // process's. The pair that states nothing runs at what a session opens at, under the
+        // ceiling the engine lends the buffers under.
         let mut pairs = Vec::new();
         for stated in taken.into_iter().map(Some).chain([None]) {
             pairs.push(Pair::open(stated));
@@ -608,7 +616,7 @@ fn a_document_stating_a_batch_past_the_builds_ceiling_is_refused_by_name() {
     );
 
     // The door refuses the document and leaves the config as it was, so the session it opens
-    // advertises the build's batch size. The peer is a bare listener that reads the InitSyn and
+    // advertises the batch a session opens at. The peer is a bare listener that reads the InitSyn and
     // closes, so the open fails and what it sent is the subject.
     let peer = TcpListener::bind("127.0.0.1:0").expect("a listener");
     let port = peer.local_addr().expect("its port").port();
@@ -652,8 +660,8 @@ fn a_document_stating_a_batch_past_the_builds_ceiling_is_refused_by_name() {
     opener.join().expect("the opener thread");
     assert_eq!(
         init_syn_batch(&first).map(usize::from),
-        Some(PICO_UNICAST_BATCH_BYTES),
-        "a config whose document was refused opens on the build's batch size: {first:02x?}"
+        Some(opened()),
+        "a config whose document was refused opens at the batch a session opens at: {first:02x?}"
     );
 }
 

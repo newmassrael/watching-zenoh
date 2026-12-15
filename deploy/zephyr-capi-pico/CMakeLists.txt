@@ -91,18 +91,12 @@ else()
   message(FATAL_ERROR "wz: CONFIG_WZ_ZETH needs a pin routing (CONFIG_WZ_CYT4BF_PINS_*).")
 endif()
 
-# What only the Rust half calls, kept through the image link: the sockets of the cooperative
-# engine's links (`wz_runtime_zephyr::net` and `::stream`, both reached from a dial), the board's
-# socket hooks (of no family: the engine binds the unspecified address and reads no board address),
-# and the MAC behind the driver.
+# The Rust half names no symbol to keep: the sockets it calls are the network and POSIX layers'
+# and its board and MAC hooks are the application's, all linked whole, so its calls resolve by
+# themselves, and a name given `--undefined` would be a root of `--gc-sections`, keeping the
+# stream sockets' calls in an image that is built with no TCP.
 wz_zephyr_rust_app(
   RUST_DIR ${CMAKE_CURRENT_SOURCE_DIR}/rust
   LIB      wz_zephyr_capi_pico
   FEATURES ${rust_features}
-  UNDEFINED
-    socket bind getsockname sendto recvfrom poll close
-    connect send recv getpeername shutdown setsockopt
-    ${WZ_SOCKET_HOOKS}
-    wz_board_eth_pins_init wz_board_entropy_fill
-    wz_zeth_open wz_zeth_transmit wz_zeth_receive wz_zeth_poll_link wz_zeth_link_up
 )

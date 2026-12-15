@@ -12604,6 +12604,186 @@
       "carry_forward_bullets": [
         "None for this item; the image's stack bound and text gate are the kit-gates lane's."
       ]
+    },
+    "Round 5966": {
+      "decision_summary": "The C library's shipped texts (examples, headers, release notes, the catalog sample and schema, the generated revision headers) say what the code does, not how this repository checks it: a package's customer reads them. The shipped-names gate gains a third word list, the core's verification vocabulary, held by the C manual check and the package staging check, so the words cannot come back.",
+      "changes_bullets": [
+        "Comments of crates/wz-capi-pico/examples/c/*, zext/version.h and revision.h, wz_capi_c.h and its revision header, package/RELEASE-NOTES.md, the catalog sample and schema; scripts/lib/shipped_names.py VERIFICATION_WORDS, wired in capi_manual.py --check and pico_windows_package.py source_text_findings; abi_register.py generated-header template."
+      ],
+      "verification_bullets": [
+        "The new gate finds 20 on origin/main's texts and 0 after. shipped_names --selftest 93/93, capi_manual --selftest 106, abi_register --selftest 321/321 and --check PASS, pico_windows_package --selftest OK; C files differ from main only in comments; wz-app-frame message_catalog ran=24, wz-capi-pico version_info ran=9; clippy of four crates exit 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5967": {
+      "decision_summary": "A Windows stream let go of while its overlapped send stands is no longer left on the owner's completion port: the system refuses to move a socket with I/O standing (held by a test), so the slot is marked returning and the session's next look moves it home the moment the send completes. A socket's handle is closed only after it leaves the index, and a stuck receive and a stuck send are kept apart. Every close and every send or receive failure of a Windows socket is told on the link target with its handle and thread.",
+      "changes_bullets": [
+        "crates/wz-runtime-posix/src/windows/{posted,stream,mod,completion}.rs (return of a let-go stream, unindex before close, stuck split, close_as instrumentation) and their tests; docs/size/win-budget/win-io-structure.md sections 4.2 and 4.5."
+      ],
+      "verification_bullets": [
+        "pc3-win at b7d8a2fe78 (the fix commit's tree): owner-ports 12/12 and default 8/8 passed, among them T3 red at fb3b6f2cc6 and green after; the move refusal held by a fact test. Windows clippy -D warnings exit 0 in the default and owner-ports forms, with and without wz-session-core/log."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The package's multi-threaded stability run judges the fix and reads the close instrumentation if a link still drops."
+      ]
+    },
+    "Round 5968": {
+      "decision_summary": "Feature combinations that did not compile are repaired at their root, none hidden by allow or a narrower cfg than the code's own: a TLS listener reads its address through the IP locator in every link set; the renumbered-link test runs in every world form under the build's own policy, so its helpers are used; the chain hook's marks compile only with the storage profile their only user needs; the drain tests name their heard-puts type.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/tls.rs (as_ip, new test), crates/wz-capi-pico/src/redial_world.rs (test in every form), crates/wz-session-core/src/ext_admit.rs (storage-profile cfg on the marks and their tests), crates/wz-capi-coop/src/tests/listen_host.rs (HeardPuts alias)."
+      ],
+      "verification_bullets": [
+        "Red before on bx: tls.rs:277 unreachable pattern in the engine-coop+tcp+udp+tls form; sim_world/redial_world dead code in the world form; ext_admit dead code in declare-subscriber,session-unicast; listen_host type_complexity. Green after: those forms check exit 0; tls tests ran=2 and 3, redial test ran=1 in two forms, ext_admit tests ran=30; clippy -D warnings exit 0 in seven forms over three crates."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Package Windows rebuild per lane: kept as is; reuse comes from the content digest of build inputs (lane build-input-digest-1215)."
+      ]
+    },
+    "Round 5969": {
+      "decision_summary": "A peer-visible limit has two layers: the build bound sizes the storage, and the session opens at a value under it. The unicast batch opens at pico's 2048 under any bound; a session may state up to the bound and the two ends take the smaller; the zenoh preset opens at its upstream 65535. Every limit is classified (memory, two, session, owed with a reason) and a gate refuses a peer-visible limit with neither an opening nor an owed reason.",
+      "changes_bullets": [
+        "deploy/wz-config.toml [limit.opening] for the unicast batch and [limit.layers_owed]; scripts/lib/wz_config.py opening_value generation and validate_limit_layers; generated limits; session/config_limits/limits tests; teardown_drain compares the opened batch; pico_windows_package selftest and the host-peer profile comment; docs/design/limit-layers.md."
+      ],
+      "verification_bullets": [
+        "Red before: limits.rs:2862 left 65535 right 2048 at bound 65535; capi-pico it failed to compile at bound 65535 (teardown_drain E0080); wz_config selftest KeyError. Green at e406e64fed: session-core ran=1 at default, 65535 and the zenoh preset; capi-pico lib ran=4 at default and 65535; capi-pico it ran=5 at default and ran=6 at 65535; wz_config selftest 989/989; clippy -D warnings in three forms."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A named comparison session row at 65535 and same-bound memory comparison follow as their own item."
+      ]
+    },
+    "Round 5970": {
+      "decision_summary": "The kit image sizes what it holds from what its program declares: one session, since the program opens one, and each held pool from what the program holds, unused kinds at zero. The kernel heap is sized for what is left on it, and no host layer symbol, socket or hook is kept at link without a user.",
+      "changes_bullets": [
+        "deploy/zephyr-capi-pico/prj.conf (held sessions 1, held pools per kind, kernel heap), Zephyr link roots of the kit image."
+      ],
+      "verification_bullets": [
+        "bx kit-lane build st and mt rc 0: st text 243,864 -> 228,676, bss 383,367 -> 133,171; mt bss 151,827. Static gates rc 0. Kit boot and compare not run: no lab host this round."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Kit compare (boot with zero pools and 4 KB heap, main stack measurement) once a lab host is declared to bx; main stack row follows the measurement."
+      ]
+    },
+    "Round 5971": {
+      "decision_summary": "A request names its interest by value and a declaration's send_change stays one out-of-line body, so the four images shrink. The size register reads from measurement only: interest-replay's family is matched by its own tells, not every tell_, the rows are refreshed from the explain reports at this tree, the refresh never writes an unclassified or unattributed area as a row, the job ceilings drop to what the run measured, and the peer codec growth is owned by the codec steps that fold its bodies.",
+      "changes_bullets": [
+        "wz-session-core request/interest send path; deploy/size_register.toml (family pattern, refreshed rows, step S2-R1, codec-C6/C8 cases); deploy/size_ledger.json job ceilings; scripts/lib/size_register_gate.py rows_of; docs/size/steps/s2-one-declaration-writer.md section 8."
+      ],
+      "verification_bullets": [
+        "size-verdict at 2a8299c24c: nostd -128, pdef -316, api -268, ship -172. size_register_gate --check rc 0 and --selftest rc 0 at addf81f076 (main was red: interest-replay 9 rows); rows_of selftest red before 5d87df74d0, green after. Explain and refresh ran on bx at 1d660da739 and 59a1f16e3d; peer codec bodies diffed between f4a5cf0e13 and 59a1f16e3d."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Peer codec +4,074 B is carried by codec-C6 and codec-C8 (now naming pico-peer-coop); step S2-R1 not started."
+      ]
+    },
+    "Round 5972": {
+      "decision_summary": "The size ledger counts the coop engine's driver and transport modules in those areas, as zenoh-pico counts its read and lease tasks under transport, so the sessions area holds only the session layer's facts. The area rows are restated on the moved boundary from one reading, each case's area sum unchanged.",
+      "changes_bullets": [
+        "deploy/size_ledger.json: rules.wz.owners (27 wz_capi_coop modules to driver/transport), transition rebased, sessions/transport/driver rows restated per case; docs/design/l3-sessions-1215.md map and step acceptance."
+      ],
+      "verification_bullets": [
+        "size_ledger_gate --check and --explain on bx at 0a76673413: the four size-ledger-rebase lines restated as rows; per case the area sums before and after the move are equal (client 182,550, on-use 189,227, peer 231,252, api 489,206). New sessions baseline: client 49,582, on-use 59,365, peer 61,451, api 155,986."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "L3-1 (one declare/undeclare body in the session tables) follows on this ruler; job ceilings over on main (api codec +1,539 and four doors jobs) are main's, not this move's."
+      ]
+    },
+    "Round 5973": {
+      "decision_summary": "A profile file says which build it was written for in a table of its own, so a build refuses a profile written for another build by name instead of reading lines it was not meant for.",
+      "changes_bullets": [
+        "The session profiles file reader takes a [profile.when-built] table and refuses a mismatch by name; docs name the table and its keys."
+      ],
+      "verification_bullets": [
+        "Ten tests red before and green after; size verdict at 6c13dcd107: nostd, pdef, api and ship flash +0, RAM +0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The package's profile writes the table; the per-link batch lane (link-batch-1215) follows."
+      ]
+    },
+    "Round 5974": {
+      "decision_summary": "A stream link whose write failed ends once its receive finds nothing more queued, with no linger, instead of standing until its lease runs out; a listener keeps its accepted faces when its port breaks and does not bind again, as zenoh-pico 1.10.2 does.",
+      "changes_bullets": [
+        "crates/wz-runtime-coop/src/stream_link.rs ends a link on a held write failure (end_for_failed_write, cold) and starts no linger for a close over a failed stream; capi-coop link fault tests for a broken listen port, a framing error, a failed write, a put held by a batch window and fragment order behind a held batch."
+      ],
+      "verification_bullets": [
+        "Failed-write test red before the fix (dialled again 10500 ms after the write failed), green after; no-linger test red (due 10000005 against 3333005), green after; capi-coop link_faults 6 and session-counts 1 passed, runtime-coop 2 passed; clippy per crate; size nostd +128, pdef +192, api +192, ship +176, RAM +0, accepted as the cost of the fix."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A per-face lost count that lasts across link lives is a new ABI field in its own item; binding a listener again after its port breaks is not adopted (zenoh-pico does not)."
+      ]
+    },
+    "Round 5975": {
+      "decision_summary": "A named session profile's limits reach the session that opens with it, on every open path, and a build reads the profiles file a build setting names; a profile's limit is no longer dropped without a word.",
+      "changes_bullets": [
+        "CONFIG_WZ_SESSION_PROFILES_FILE names the profiles file a build reads; the twin is built at 2048; policy_document resolves a named profile's limits into the session's; tests for the limits and for pace limits on a door-only open."
+      ],
+      "verification_bullets": [
+        "Named-profile limit test red (left 2048, right 65535) then green; pace-limit test red (burst 8 against 3) then green, ran=1; size at a01f17f403: nostd, pdef, api +0, ship +608 (profile resolution), RAM +0, accepted as the cost of the fix."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The package's comparison profile carries its declaration-sync limits again; the per-link batch lane (link-batch-1215) follows."
+      ]
+    },
+    "Round 5976": {
+      "decision_summary": "The Windows widths of the pico performance matrix are boards read after each landing like the Linux one: a bx command builds the commit's packages and measures them on a Windows measurement machine, and a run that built an external arm adds W over X rows keyed by its library's digest alone.",
+      "changes_bullets": [
+        "bx.toml declares pico-perf-windows-x64 and -x86; pico_upstream_windows_run.py --run-perf builds, plans and measures; perf_landings.py reads the returned perf.json, chooses the host by WZ_PERF_WINDOWS_HOST, and checks that a declared board has no gap."
+      ],
+      "verification_bullets": [
+        "pico_upstream_windows_run.py --selftest 118/118, perf_landings.py --selftest 114 OK and --check OK, perf_matrix.py --selftest 318/318, perf_landings.py --boards lists both Windows boards as read; static gates rc 0 including prose_feature and facade_forward. No measurement: the fleet has no Windows machine tagged measure yet."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A Windows machine tagged measure is needed before these boards give figures (owner choice); the instrument change starts the Linux boards anew at their next reading."
+      ]
+    },
+    "Round 5977": {
+      "decision_summary": "The Windows package is keyed by the files its build read, as the compiler's dep-info names them; a unit a compiler cache gave back is read where its dep-info lies.",
+      "changes_bullets": [
+        "scripts/lib/build_inputs.py reads each unit's dep-info by the files it names and the cache's relocated dep-info; pico_windows_package.py --dll-check-release records each arm's input digest; tool budget and run-ci lane."
+      ],
+      "verification_bullets": [
+        "C1pd (pico_windows_package.py --dll-check-release) at f41854fac7: exit 0 in 1358 s, every arm's headers match its DLL's exports and each x64 and x86 arm's input digest holds every file its build read. No image source changed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {

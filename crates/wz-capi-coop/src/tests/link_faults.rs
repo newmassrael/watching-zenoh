@@ -1,0 +1,373 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! What a session does when the network fails one of its links under it, end to end: a listener
+//! and a client that dials it, the engine at both ends over a stream of the simulated world
+//! (`tests::sim`), each handed to the world, under each seed of its list. The world breaks a
+//! port, fails a stream's writes while its reads go on, or hands a stream bytes no session wrote;
+//! what is asserted is what each end then does to its faces, its links and its dials.
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::{Arc, Mutex};
+
+use wz_capi_port::{SubscriberSink, WireKey};
+use wz_runtime_coop::ClockSource;
+use wz_session_core::locality::Locality;
+use wz_session_core::publish_options::PublishOptions;
+use wz_session_core::sink::SampleRef;
+use wz_session_core::WhatAmI;
+
+use super::sim::{each_seed, DialCount, HandedSession, IpEngine, Sim, SESSION_HOST};
+use super::{client_config, config_zid};
+use crate::CoopConfig;
+
+/// Where the listener takes its peers.
+const LISTENER_AT: SocketAddr = SocketAddr::new(SESSION_HOST, 7447);
+
+/// The host the client dials from.
+const DIALLER_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+
+/// The key every put here is made on, which each end's subscriber matches.
+const KEY: &str = "demo/fault/x";
+
+/// A peer of the world that listens at [`LISTENER_AT`] and dials nothing, handed to the world.
+fn listening(sim: &Sim) -> HandedSession {
+    let config = CoopConfig {
+        whatami: WhatAmI::Peer,
+        zid: config_zid(0xa1),
+        listen: vec![format!("tcp/{LISTENER_AT}")],
+        ..client_config()
+    };
+    sim.open_handed(SESSION_HOST, config)
+}
+
+/// A client of the world that dials the listener, handed to the world: it dials a lost link
+/// again at once (`client_config`), and again 50 ms after a round no one answered, where without a
+/// redial wait it would end with its link.
+fn dialling(sim: &Sim) -> HandedSession {
+    let config = CoopConfig {
+        endpoints: vec![format!("tcp/{LISTENER_AT}")],
+        zid: config_zid(0xc1),
+        redial_ms: core::num::NonZeroU64::new(50),
+        ..client_config()
+    };
+    sim.open_handed(DIALLER_HOST, config)
+}
+
+/// A subscriber of `session` on every key here, and the payload of each sample it was handed, in
+/// the order it was handed them.
+fn hearing(session: &IpEngine) -> Arc<Mutex<Vec<Vec<u8>>>> {
+    let heard = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+    let into = heard.clone();
+    session
+        .declare_entity_on_wire(
+            "demo/fault/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    into.lock().unwrap().push(sample.payload.to_vec());
+                }),
+            ),
+        )
+        .expect("the session declares the subscriber");
+    heard
+}
+
+/// `session` puts `payload` on [`KEY`], to its peers alone, and what the put answered.
+fn put(session: &IpEngine, payload: &[u8]) -> Result<(), wz_capi_port::FanoutError> {
+    session
+        .publish_on_wire_all(
+            KEY,
+            &WireKey::literal(),
+            payload,
+            &PublishOptions::put().with_locality(Locality::Remote),
+        )
+        .map(|_| ())
+}
+
+/// Whether each end holds its one face.
+fn both_up(listener: &IpEngine, client: &IpEngine) -> bool {
+    listener.faces_up() == 1 && client.faces_up() == 1
+}
+
+/// A listener and a client of a world of `seed`, the client's link up and the world at rest,
+/// each end's subscriber declared to the other before the link came up: the world, the listener
+/// and what it heard, the client and what it heard, and where the client's stream is bound on its
+/// host.
+#[allow(clippy::type_complexity)]
+fn linked(
+    seed: u64,
+) -> (
+    Sim,
+    (HandedSession, Arc<Mutex<Vec<Vec<u8>>>>),
+    (HandedSession, Arc<Mutex<Vec<Vec<u8>>>>),
+    SocketAddr,
+) {
+    let sim = Sim::new(seed);
+    sim.record_writes_from(DIALLER_HOST);
+    let listener = listening(&sim);
+    let listener_heard = hearing(&listener);
+    let client = dialling(&sim);
+    let client_heard = hearing(&client);
+    sim.turns_until("the client's link to come up", || {
+        both_up(&listener, &client)
+    });
+    sim.turns_to_rest();
+    let at = sim
+        .dialled_from(DIALLER_HOST, LISTENER_AT)
+        .expect("the client dialled the listener");
+    (sim, (listener, listener_heard), (client, client_heard), at)
+}
+
+/// The payloads `heard` holds.
+fn heard_of(heard: &Mutex<Vec<Vec<u8>>>) -> Vec<Vec<u8>> {
+    heard.lock().unwrap().clone()
+}
+
+/// The clock of `sim` in milliseconds.
+fn now_ms(sim: &Sim) -> u64 {
+    sim.clock().now_us() / 1_000
+}
+
+/// Turn `sim` with the clock moving 100 ms a turn until three of the client's leases passed.
+fn three_leases(sim: &Sim) {
+    let until = now_ms(sim) + 3 * client_config().lease_ms;
+    sim.turns_with_time(100, "three of the client's leases to pass", || {
+        now_ms(sim) >= until
+    });
+}
+
+/// The Closes the batches of one stream `stream` carried, each batch behind its little-endian
+/// length: how many batches opened with a Close, and whether the stream's last batch is one. A
+/// Close is written in a batch of its own, as a transport message that is no network message's.
+fn closes_in(stream: &[u8]) -> (usize, bool) {
+    let (mut closes, mut last) = (0, false);
+    let mut at = 0;
+    while let Some(head) = stream.get(at..at + 2) {
+        let len = usize::from(u16::from_le_bytes([head[0], head[1]]));
+        let batch = stream.get(at + 2..).unwrap_or_default();
+        last = batch
+            .first()
+            .is_some_and(|&id| id & 0x1f == wz_codecs::wire_const::T_MID_CLOSE);
+        closes += usize::from(last);
+        at += 2 + len;
+    }
+    (closes, last)
+}
+
+/// A listener whose port breaks for good once it took a client keeps the client's face: the
+/// face's link stays the one the client dialled, its lease is kept over three of the client's
+/// leases on the moving clock, and a put after the loss is heard. The CONTROL is the put before
+/// the loss, heard over the same link, and the port listening until it broke. Turned red by a
+/// broken port whose loss ends the session or its faces (`LinkSupervisor::accept_at` answering
+/// `Accepted::Broken`, `TransportState::next_accepted`), or by a face whose lease is no longer
+/// kept once its port went.
+#[test]
+fn an_accepted_face_outlives_the_port_it_came_in_on() {
+    each_seed(|seed| {
+        let (sim, (listener, _), (client, heard), _) = linked(seed);
+        assert_eq!(put(&listener, b"before"), Ok(()));
+        sim.turns_until(
+            "CONTROL: the client to hear the put before the loss",
+            || heard_of(&heard).len() == 1,
+        );
+        assert_eq!(
+            listener.listening().len(),
+            1,
+            "CONTROL: seed {seed:#x}: the port listens"
+        );
+        sim.break_port_at(LISTENER_AT);
+        sim.turns_until("the listener to let its broken port go", || {
+            listener.listening().is_empty()
+        });
+        three_leases(&sim);
+        assert!(
+            both_up(&listener, &client),
+            "seed {seed:#x}: the accepted face and the client's link stand"
+        );
+        assert_eq!(
+            sim.dialled(DIALLER_HOST, LISTENER_AT),
+            DialCount {
+                begun: 1,
+                made: 1,
+                after_made: 0
+            },
+            "seed {seed:#x}: the link was never dialled again"
+        );
+        assert_eq!(put(&listener, b"after"), Ok(()));
+        sim.turns_until("the client to hear the put after the loss", || {
+            heard_of(&heard).len() == 2
+        });
+        assert_eq!(
+            heard_of(&heard),
+            vec![b"before".to_vec(), b"after".to_vec()],
+            "seed {seed:#x}"
+        );
+    });
+}
+
+/// A client whose established link reads a batch that does not decode (a `Frame` with no head)
+/// writes one Close on it, as the last batch of that link, lets the link go and dials it again at
+/// once, as its reconnect says; the link dialled again writes no Close, and over three leases on
+/// the moving clock nothing is dialled again. A put after it is heard. The CONTROL is the put
+/// before the bad batch. Turned red by a framing error that ends the link with no Close or with
+/// two, by a link that stays up past it, or by a dial that is made again and again.
+#[test]
+fn a_dialled_link_that_reads_a_framing_error_closes_once_and_is_dialled_again() {
+    each_seed(|seed| {
+        let (sim, (listener, _), (client, heard), at) = linked(seed);
+        assert_eq!(put(&listener, b"before"), Ok(()));
+        sim.turns_until(
+            "CONTROL: the client to hear the put before the bad batch",
+            || heard_of(&heard).len() == 1,
+        );
+        sim.write_into(at, &[1, 0, wz_codecs::wire_const::T_MID_FRAME]);
+        sim.turns_until("the client to dial its link again", || {
+            sim.dialled(DIALLER_HOST, LISTENER_AT).made == 2 && both_up(&listener, &client)
+        });
+        sim.turns_to_rest();
+        let streams = sim.recorded_writes();
+        assert_eq!(streams.len(), 2, "seed {seed:#x}: two links dialled");
+        assert_eq!(
+            closes_in(&streams[0]),
+            (1, true),
+            "seed {seed:#x}: the link that read the bad batch ends with its one Close"
+        );
+        assert_eq!(
+            closes_in(&streams[1]),
+            (0, false),
+            "seed {seed:#x}: the link dialled again wrote no Close"
+        );
+        three_leases(&sim);
+        assert_eq!(
+            sim.dialled(DIALLER_HOST, LISTENER_AT),
+            DialCount {
+                begun: 2,
+                made: 2,
+                after_made: 1
+            },
+            "seed {seed:#x}: dialled again once and no more"
+        );
+        assert!(both_up(&listener, &client), "seed {seed:#x}");
+        assert_eq!(put(&listener, b"after"), Ok(()));
+        sim.turns_until("the client to hear the put after the bad batch", || {
+            heard_of(&heard).len() == 2
+        });
+    });
+}
+
+/// A client whose link's writes fail while its reads go on loses the link without waiting for a
+/// lease to run out, and dials it again at once, as its reconnect says: the link ends once its
+/// receive finds nothing more queued, and its close, which can deliver nothing more, lingers for
+/// nothing. A put after it reaches the listener; the put whose write failed does not. Turned red by
+/// a failed write that leaves the face up until its lease, or the peer's, ends
+/// (`StreamFlow::receive`, `StreamFlow::owes_write_if_free`), or by a close that lingers over a
+/// stream that failed (`StreamFlow::close_turn`).
+#[test]
+fn a_link_whose_writes_fail_while_it_reads_goes_down_at_once_and_is_dialled_again() {
+    each_seed(|seed| {
+        let (sim, (listener, heard), (client, _), at) = linked(seed);
+        let since = now_ms(&sim);
+        sim.fail_writes_of(at);
+        let _ = put(&client, b"lost");
+        sim.turns_with_time(100, "the client to dial its link again", || {
+            sim.dialled(DIALLER_HOST, LISTENER_AT).made == 2 && both_up(&listener, &client)
+        });
+        let took_ms = now_ms(&sim) - since;
+        assert!(
+            took_ms < client_config().lease_ms,
+            "seed {seed:#x}: the link was dialled again {took_ms} ms after its write failed, \
+             a lease or more"
+        );
+        sim.turns_to_rest();
+        assert_eq!(put(&client, b"after"), Ok(()));
+        sim.turns_until("the listener to hear the put after the loss", || {
+            heard_of(&heard).iter().any(|payload| payload == b"after")
+        });
+        assert_eq!(
+            heard_of(&heard),
+            vec![b"after".to_vec()],
+            "seed {seed:#x}: the put whose write failed is not heard"
+        );
+    });
+}
+
+/// A put the program's batch window holds when the client's link drops is lost with it: the link
+/// dialled again does not carry it, and the put after the window stops is the only one the
+/// listener hears. The CONTROL is the window holding the put unwritten while the link stands.
+#[test]
+fn a_put_a_window_holds_when_its_link_drops_is_lost_with_the_link() {
+    use wz_capi_port::BatchStep;
+    each_seed(|seed| {
+        let (sim, (listener, heard), (client, _), at) = linked(seed);
+        assert_eq!(client.batch_all(BatchStep::Start), 1, "the link's window");
+        assert_eq!(put(&client, b"held"), Ok(()));
+        sim.turns_to_rest();
+        assert!(
+            heard_of(&heard).is_empty(),
+            "CONTROL: seed {seed:#x}: the window holds the put unwritten"
+        );
+        #[cfg(feature = "session-counts")]
+        let lost = wz_capi_port::SessionApi::session_counts(&*client)
+            .expect("an open session reads its counts")
+            .messages_lost;
+        sim.end_stream_at(at);
+        sim.turns_until("the client to dial its link again", || {
+            sim.dialled(DIALLER_HOST, LISTENER_AT).made == 2 && both_up(&listener, &client)
+        });
+        let _ = client.batch_all(BatchStep::Stop);
+        sim.turns_to_rest();
+        #[cfg(feature = "session-counts")]
+        assert_eq!(
+            wz_capi_port::SessionApi::session_counts(&*client)
+                .expect("an open session reads its counts")
+                .messages_lost
+                - lost,
+            1,
+            "seed {seed:#x}: the held put counted lost"
+        );
+        assert_eq!(put(&client, b"after"), Ok(()));
+        sim.turns_until("the listener to hear the put after the window", || {
+            !heard_of(&heard).is_empty()
+        });
+        sim.turns_to_rest();
+        assert_eq!(
+            heard_of(&heard),
+            vec![b"after".to_vec()],
+            "seed {seed:#x}: the held put is not carried by the link dialled again"
+        );
+    });
+}
+
+/// A put too long for a batch, made while the program's batch window holds a put before it, is
+/// heard after that put and before the put made after it: the receiver hands them in the order
+/// they were sent. The CONTROL is the window holding the first put unwritten.
+#[test]
+fn a_chain_of_fragments_behind_a_held_batch_is_heard_in_the_order_it_was_sent() {
+    use wz_capi_port::BatchStep;
+    each_seed(|seed| {
+        let (sim, (listener, heard), (client, _), _) = linked(seed);
+        let long = vec![0x5a; 2 * usize::from(client_config().batch_size) + 100];
+        assert_eq!(client.batch_all(BatchStep::Start), 1, "the link's window");
+        assert_eq!(put(&client, b"first"), Ok(()));
+        sim.turns_to_rest();
+        assert!(
+            heard_of(&heard).is_empty(),
+            "CONTROL: seed {seed:#x}: the window holds the first put unwritten"
+        );
+        assert_eq!(put(&client, &long), Ok(()));
+        assert_eq!(put(&client, b"third"), Ok(()));
+        assert_eq!(client.batch_all(BatchStep::Stop), 1);
+        sim.turns_until("the listener to hear the three puts", || {
+            heard_of(&heard).len() == 3
+        });
+        assert!(both_up(&listener, &client), "seed {seed:#x}");
+        assert_eq!(
+            heard_of(&heard),
+            vec![b"first".to_vec(), long.clone(), b"third".to_vec()],
+            "seed {seed:#x}"
+        );
+    });
+}

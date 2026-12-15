@@ -16,16 +16,14 @@
  *
  *   - The functions below are wz's OWN. They have no upstream
  *     counterpart and no upstream header can declare them. Upstream
- *     zenoh-c has sixteen config functions at the pinned checkout and
- *     not one of them validates anything, which is why the four verdict
+ *     zenoh-c, in the release this library is built against, has
+ *     sixteen config functions and not one of them validates anything, which is why the four verdict
  *     functions carry the wz_capi_c_ prefix rather than a zc_ one: a
  *     zc_ spelling would promise a name a caller could port back to
  *     zenoh-c, and there is nothing there to port to.
  *
- * EVERY wz_capi_c_ SYMBOL THE LIBRARY EXPORTS IS DECLARED HERE. That is
- * a checked property, not an intention: the library's own checks derive
- * the exported set from its sources and refuse a function this file
- * does not declare, and a declaration here that names no function. A
+ * EVERY wz_capi_c_ SYMBOL THE LIBRARY EXPORTS IS DECLARED HERE, and
+ * every declaration here names a function the library exports. A
  * partial header would leave "is this one declared?" as a question a
  * program's author could answer only by reading the library's sources.
  *
@@ -95,15 +93,15 @@ extern "C" {
  * predate the version function as well, and a probe that crashes while
  * diagnosing is worse than the gap it was diagnosing.
  *
- * The library's own checks keep it honest, and they are the worked
- * example of the paragraph above: they read the symbol SET out of the
- * BUILT library and the number by CALLING it, holding the two against
- * each other rather than inferring one from the other. A symbol added
- * without moving this number is refused rather than shipped.
+ * The two move together: no symbol is added to the library without
+ * this number moving. A check of a built library is the worked example
+ * of the paragraph above: read the symbol SET out of the BUILT library
+ * and the number by CALLING it, and hold the two against each other
+ * rather than infer one from the other.
  *
- * The number is generated into wz_capi_c_revision.h from the register
- * of this library's ABI, which holds each revision with what it changed
- * and each function with the revision that brought it.
+ * wz_capi_c_revision.h, which this header includes, defines the number;
+ * a function added after the first revision says the revision that
+ * brought it ("Since revision N").
  * ------------------------------------------------------------------ */
 
 #include "wz_capi_c_revision.h"
@@ -113,13 +111,13 @@ extern "C" {
 int32_t wz_capi_c_abi_version(void);
 
 /* ------------------------------------------------------------------ *
- * The layout report — the drop-in's half of the ABI layout gate.
+ * The layout report — each type's footprint as this build lays it out.
  * ------------------------------------------------------------------ */
 
 /* In builds with the `layout-doors` feature, which is OFF by default
  * (zenoh-c has no such functions; a program reads a type's size from its
- * header): the tools that hold this library's types to upstream's read
- * the report out of a build with it on.
+ * header): a tool that compares this library's types with zenoh-c's
+ * reads the report out of a build with it on.
  *
  * Write at most `cap` footprints through `out` (ignored when NULL) and
  * return how many this build has. A short buffer gets a truncated
@@ -503,8 +501,7 @@ bool wz_capi_c_internal_config_verdict_check(
  * for another layout is refused rather than misjudged. Compare
  * `zenoh_layout` with the release your configs are written for rather than
  * reading a number from this comment: it is taken from the one constant the
- * library states it by, which a gate holds to the zenoh release the tree is
- * pinned to.
+ * library states that release by.
  *
  * THE QUESTIONS. `questions_json` is a NUL-terminated JSON5 (so also
  * JSON) list, one object per message:
@@ -905,10 +902,10 @@ z_result_t wz_capi_c_session_max_message_bytes(const z_loaned_session_t *session
  * has no group surface.
  *
  * WHY wz_capi_c_ AND NOT ze_. Upstream zenoh-c has NO group surface
- * at the pinned checkout, so there is no ze_ name to be a drop-in
- * for, and a ze_ name wz invented would be a guess about a symbol
- * upstream has not defined -- a wrong guess is a drop-in symbol with
- * the wrong meaning, which is worse than none.
+ * in the release this library is built against, so there is no ze_
+ * name to be a drop-in for, and a ze_ name wz invented would be a
+ * guess about a symbol upstream has not defined -- a wrong guess is a
+ * drop-in symbol with the wrong meaning, which is worse than none.
  *
  * THE NAMING RULE. Each name here is what zenoh-c's own convention
  * for its zenoh-ext surface (the ze_advanced_* family) produces for

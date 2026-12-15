@@ -27,6 +27,12 @@
 //!    each fail the build with a sentence that names the row. A build that names no file holds
 //!    none, and nothing of this kind is in its image.
 //!
+//! A row may also state a policy for a build that has it (`[profile.when-built]`), so that one
+//! file serves builds that carry different capabilities. A build that has the policy checks and
+//! applies the statement as any other ([`check_when_built`]); one that does not applies nothing
+//! and records the statement as not applied ([`not_built`], `Profile::unapplied`). A policy no
+//! build lets a profile state, or a value the policy has in no build, fails every build.
+//!
 //! A row of the file states the policies it changes and, unlike a profile of the declaration, the
 //! limits a stage after the build may decide; what it leaves unstated keeps the value the session
 //! starts from. Its limits are a layer of the resolution under the document's
@@ -35,8 +41,8 @@
 use crate::limit_binding::{LimitEntry, LimitIds, LimitValue};
 use crate::limits::{RUNTIME_LIMITS, SESSION_LIMITS};
 use crate::policy::{Original, DECLARED_PROFILES, POLICIES};
-use crate::policy_binding::{Binding, LimitKind, PolicyEntry};
-use crate::policy_document::{PolicySet, Profile};
+use crate::policy_binding::{names_value, Binding, LimitKind, PolicyEntry};
+use crate::policy_document::{PolicySet, Profile, Statement};
 
 /// The variable of the build's environment that names the file of the profiles the build
 /// declares: an absolute path, or one from the directory of this crate. A build where it is unset
@@ -275,6 +281,103 @@ pub const fn check_statement(table: &[PolicyEntry], policy: &str, value: &str) -
     StatementCheck::NoPolicy
 }
 
+/// What the build makes of one statement a profile it declares makes for a build that has the
+/// policy (`[profile.when-built]`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WhenBuiltCheck {
+    /// The build has the policy and its domain holds the value: the profile applies it.
+    Holds,
+    /// The build does not have the policy, which a build that carries its capability has, with
+    /// that value: the profile applies nothing and records the statement as not applied.
+    NotBuilt,
+    /// No build has a policy of that id that a profile may state: none is declared, or only the
+    /// build decides it.
+    Undeclared,
+    /// The policy has no value of that id, in this build or any other.
+    NoValue,
+    /// The build has the policy, and only the build decides it.
+    BuildBound,
+    /// The build has the policy, and its domain leaves the value out.
+    OutsideDomain,
+}
+
+/// What the build makes of `policy` at `value`, stated for a build that has the policy: by the
+/// policies of `table` where it has it, and else by `statable`, the names of every policy a
+/// profile may state in any build (`STATABLE_POLICY_NAMES` of `crate::policy`), so that a
+/// misspelt policy or value is refused in every build, not left out in silence.
+pub const fn check_when_built(
+    table: &[PolicyEntry],
+    statable: &[&str],
+    policy: &str,
+    value: &str,
+) -> WhenBuiltCheck {
+    match check_statement(table, policy, value) {
+        StatementCheck::Holds => WhenBuiltCheck::Holds,
+        StatementCheck::NoValue => WhenBuiltCheck::NoValue,
+        StatementCheck::BuildBound => WhenBuiltCheck::BuildBound,
+        StatementCheck::OutsideDomain => WhenBuiltCheck::OutsideDomain,
+        StatementCheck::NoPolicy => {
+            let mut rest = statable;
+            while let [names, tail @ ..] = rest {
+                match names_value(names, policy, value) {
+                    Some(true) => return WhenBuiltCheck::NotBuilt,
+                    Some(false) => return WhenBuiltCheck::NoValue,
+                    None => rest = tail,
+                }
+            }
+            WhenBuiltCheck::Undeclared
+        }
+    }
+}
+
+/// How many of `statements` the build does not apply: those whose policy `table` does not have.
+pub const fn not_built_count(table: &[PolicyEntry], statements: &[Statement<'_>]) -> usize {
+    let mut count: usize = 0;
+    let mut rest = statements;
+    while let [one, tail @ ..] = rest {
+        if row_of(table, one.policy).is_none() {
+            count = count.saturating_add(1);
+        }
+        rest = tail;
+    }
+    count
+}
+
+/// The statements of `statements` whose policy `table` does not have, in their order: what a
+/// profile the build declares records as not applied. A length other than their count fails the
+/// build.
+pub const fn not_built<const N: usize>(
+    table: &[PolicyEntry],
+    statements: &[Statement<'static>],
+) -> [Statement<'static>; N] {
+    assert!(
+        not_built_count(table, statements) == N,
+        "the statements not applied are not as many as their table holds"
+    );
+    let mut held = [Statement::new("", ""); N];
+    let _ = place_not_built(&mut held, table, statements);
+    held
+}
+
+/// Each of `from` whose policy `table` does not have, written into the first slots of `free`,
+/// as many as it has room for: the slots left.
+const fn place_not_built<'t>(
+    free: &'t mut [Statement<'static>],
+    table: &[PolicyEntry],
+    from: &[Statement<'static>],
+) -> &'t mut [Statement<'static>] {
+    match (from, free) {
+        ([one, tail @ ..], free) if row_of(table, one.policy).is_some() => {
+            place_not_built(free, table, tail)
+        }
+        ([one, tail @ ..], [slot, after @ ..]) => {
+            *slot = *one;
+            place_not_built(after, table, tail)
+        }
+        (_, free) => free,
+    }
+}
+
 /// What the build makes of one statement of a limit a profile it declares states.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LimitCheck {
@@ -335,13 +438,17 @@ mod built {
 pub use built::BUILD_PROFILES;
 #[cfg(wz_profile_limits)]
 pub(crate) use built::BUILD_PROFILE_LIMITS;
+#[cfg(wz_profile_when_built)]
+pub(crate) use built::BUILD_PROFILE_UNAPPLIED;
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::limit_binding::LimitValue;
     use crate::limits::{SessionLimits, CAPACITY_LIMITS};
-    use crate::policy::{original_default, SessionPolicy, ORIGINAL_PROFILES, PROFILES};
+    use crate::policy::{
+        original_default, SessionPolicy, ORIGINAL_PROFILES, PROFILES, STATABLE_POLICY_NAMES,
+    };
     use crate::policy_binding::{
         Bound, Domain, FieldAt, Mutability, OutsideDomain, PolicyField, PolicyValue, Scope, Wire,
     };
@@ -639,6 +746,205 @@ mod tests {
         );
     }
 
+    /// The names of every policy a profile may state in any build, as the fixtures see them:
+    /// `test-pinned`, which the fixtures' build has, and `test-not-in-build`, which it does not;
+    /// not `test-build-only`, which only the build decides.
+    const STATABLE_FIXTURES: [&str; 2] = [Pinned::NAMES, "test-not-in-build\0off\0on"];
+
+    /// Each policy of `STATABLE_POLICY_NAMES` the build does not have, with its values.
+    fn left_out_of_the_build(
+    ) -> impl Iterator<Item = (&'static str, core::str::Split<'static, char>)> {
+        STATABLE_POLICY_NAMES.into_iter().filter_map(|names| {
+            let (policy, values) = names.split_once('\0').expect("a policy has a value");
+            if POLICIES.iter().any(|entry| entry.is_named(policy)) {
+                None
+            } else {
+                Some((policy, values.split('\0')))
+            }
+        })
+    }
+
+    /// A statement for a build that has its policy is applied where the build has it, as one of
+    /// `[profile.policies]` is. Turned red by the arm of `check_when_built` that reads
+    /// `StatementCheck::Holds`, or by `not_built_count` counting a policy the table has.
+    #[test]
+    fn a_when_built_statement_of_a_policy_the_build_has_is_applied() {
+        assert_eq!(
+            check_when_built(&FIXTURES, &STATABLE_FIXTURES, "test-pinned", "on"),
+            WhenBuiltCheck::Holds
+        );
+        let pinned = Statement::new("test-pinned", "on");
+        assert_eq!(not_built_count(&FIXTURES, &[pinned]), 0);
+        let none: [Statement<'static>; 0] = not_built(&FIXTURES, &[pinned]);
+        assert!(none.is_empty());
+        let mut applied = 0;
+        for entry in POLICIES.iter() {
+            if matches!(entry.binding(), Binding::Build) {
+                continue;
+            }
+            let id = entry.id();
+            let value = entry
+                .domain()
+                .iter()
+                .next()
+                .expect("a domain holds a value");
+            let statement = Statement::new(id, value);
+            assert_eq!(
+                check_when_built(&POLICIES, &STATABLE_POLICY_NAMES, id, value),
+                WhenBuiltCheck::Holds,
+                "{id}"
+            );
+            assert_eq!(not_built_count(&POLICIES, &[statement]), 0, "{id}");
+            assert_eq!(
+                PolicySet::declared(&[statement]).value_of(id),
+                Some(value),
+                "{id}"
+            );
+            applied += 1;
+        }
+        assert!(applied > 0);
+    }
+
+    /// A statement for a build that has its policy, made to a build that does not, applies
+    /// nothing and is recorded as not applied, in the order of the row. Turned red by the arm of
+    /// `check_when_built` that answers `NotBuilt`, or by `place_not_built` keeping a statement
+    /// whose policy the table has or dropping one it does not have.
+    #[test]
+    fn a_when_built_statement_of_a_policy_the_build_lacks_is_recorded_not_applied() {
+        assert_eq!(
+            check_when_built(&FIXTURES, &STATABLE_FIXTURES, "test-not-in-build", "on"),
+            WhenBuiltCheck::NotBuilt
+        );
+        let pinned = Statement::new("test-pinned", "on");
+        let missing = Statement::new("test-not-in-build", "on");
+        let other = Statement::new("test-not-in-build", "off");
+        assert_eq!(not_built_count(&FIXTURES, &[pinned, missing, other]), 2);
+        let recorded: [Statement<'static>; 2] = not_built(&FIXTURES, &[missing, pinned, other]);
+        assert_eq!(recorded, [missing, other]);
+        let mut left_out = 0;
+        for (policy, values) in left_out_of_the_build() {
+            for value in values {
+                assert_eq!(
+                    check_when_built(&POLICIES, &STATABLE_POLICY_NAMES, policy, value),
+                    WhenBuiltCheck::NotBuilt,
+                    "{policy}"
+                );
+                let statement = Statement::new(policy, value);
+                assert!(PolicySet::declared(&[statement]).is_empty(), "{policy}");
+                assert_eq!(not_built_count(&POLICIES, &[statement]), 1, "{policy}");
+            }
+            left_out += 1;
+        }
+        // Each policy a profile may state is one the build applies or one it records.
+        let built = POLICIES
+            .iter()
+            .filter(|entry| !matches!(entry.binding(), Binding::Build))
+            .count();
+        assert_eq!(built + left_out, STATABLE_POLICY_NAMES.len());
+    }
+
+    /// The same statement made in `[profile.policies]` is refused where the build lacks the
+    /// policy: the mark alone lets it be recorded rather than refused. Turned red by
+    /// `check_statement` answering anything but `NoPolicy` for a policy the table does not have.
+    #[test]
+    fn without_the_when_built_mark_the_same_statement_is_refused() {
+        assert_eq!(
+            check_statement(&FIXTURES, "test-not-in-build", "on"),
+            StatementCheck::NoPolicy
+        );
+        assert_eq!(
+            check_when_built(&FIXTURES, &STATABLE_FIXTURES, "test-not-in-build", "on"),
+            WhenBuiltCheck::NotBuilt
+        );
+        for (policy, values) in left_out_of_the_build() {
+            for value in values {
+                assert_eq!(
+                    check_statement(&POLICIES, policy, value),
+                    StatementCheck::NoPolicy,
+                    "{policy}"
+                );
+            }
+        }
+    }
+
+    /// A statement for a build that has its policy names a policy some build lets a profile
+    /// state, or it is refused in every build: a misspelt name is not left out in silence. Turned
+    /// red by `check_when_built` answering anything but `Undeclared` once no name of `statable`
+    /// is the policy's.
+    #[test]
+    fn a_when_built_statement_of_a_policy_no_build_has_is_refused() {
+        assert_eq!(
+            check_when_built(&FIXTURES, &STATABLE_FIXTURES, "test-nowhere", "on"),
+            WhenBuiltCheck::Undeclared
+        );
+        // Only the build decides it, so a profile states it in no build, with it or without it.
+        assert_eq!(
+            check_when_built(&FIXTURES[..1], &STATABLE_FIXTURES, "test-build-only", "off"),
+            WhenBuiltCheck::Undeclared
+        );
+        assert_eq!(
+            check_when_built(&POLICIES, &STATABLE_POLICY_NAMES, "no-such-policy", "on"),
+            WhenBuiltCheck::Undeclared
+        );
+        // A name that starts as a declared one does is still another name.
+        let (first, _) = STATABLE_POLICY_NAMES[0]
+            .split_once('\0')
+            .expect("a policy has a value");
+        let longer = std::format!("{first}-x");
+        assert_eq!(
+            check_when_built(&POLICIES, &STATABLE_POLICY_NAMES, &longer, "on"),
+            WhenBuiltCheck::Undeclared
+        );
+    }
+
+    /// A value the policy has in no build is refused with the mark, the build having the policy
+    /// or not; a value the build's domain leaves out, or a policy only the build decides, is
+    /// refused where the build has it. Turned red by the `Some(false)` arm of `check_when_built`,
+    /// or by an arm that reads `NoValue`, `OutsideDomain` or `BuildBound` as applied.
+    #[test]
+    fn a_when_built_value_outside_the_policys_values_is_refused() {
+        for (policy, value, check) in [
+            ("test-not-in-build", "sometimes", WhenBuiltCheck::NoValue),
+            ("test-pinned", "sometimes", WhenBuiltCheck::NoValue),
+            ("test-pinned", "off", WhenBuiltCheck::OutsideDomain),
+            ("test-build-only", "on", WhenBuiltCheck::BuildBound),
+        ] {
+            assert_eq!(
+                check_when_built(&FIXTURES, &STATABLE_FIXTURES, policy, value),
+                check,
+                "{policy} {value}"
+            );
+        }
+        for names in STATABLE_POLICY_NAMES {
+            let (policy, _) = names.split_once('\0').expect("a policy has a value");
+            assert_eq!(
+                check_when_built(&POLICIES, &STATABLE_POLICY_NAMES, policy, "no-such-value"),
+                WhenBuiltCheck::NoValue,
+                "{policy}"
+            );
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "the statements not applied are not as many as their table holds")]
+    fn a_when_built_table_of_another_length_than_its_statements_is_refused() {
+        let _: [Statement<'static>; 1] =
+            not_built(&FIXTURES, &[Statement::new("test-pinned", "on")]);
+    }
+
+    /// A profile of the core states nothing for a build that has the policy, and records nothing
+    /// as not applied. Turned red by `Profile::unapplied` answering a statement of another
+    /// profile.
+    #[test]
+    fn a_core_profile_records_no_when_built_statement_as_not_applied() {
+        for profile in PROFILES.iter() {
+            if BUILD_PROFILES.iter().any(|built| built.id == profile.id) {
+                continue;
+            }
+            assert!(profile.unapplied().is_empty(), "{}", profile.id);
+        }
+    }
+
     #[test]
     fn a_limit_is_judged_as_the_resolution_would_select_it() {
         assert_eq!(
@@ -736,6 +1042,7 @@ mod tests {
                 let stated = row
                     .policies
                     .iter()
+                    .chain(&row.when_built)
                     .find(|(stated, _)| stated.as_str() == policy);
                 match stated {
                     Some((_, value)) => {
@@ -782,6 +1089,17 @@ mod tests {
             }
             #[cfg(not(wz_profile_limits))]
             assert!(row.limits.is_empty());
+            let mut unapplied = profile.unapplied().iter();
+            for (policy, value) in &row.when_built {
+                if !POLICIES.iter().any(|entry| entry.is_named(policy)) {
+                    assert_eq!(
+                        unapplied.next(),
+                        Some(&Statement::new(policy.as_str(), value.as_str())),
+                        "{id}: {policy}"
+                    );
+                }
+            }
+            assert_eq!(unapplied.next(), None, "{id}");
             let (mut policy, mut limits) = (SessionPolicy::defaults(), SessionLimits::defaults());
             resolve_under_into(overrides, &mut policy, &mut limits)
                 .expect("what resolve_under took");

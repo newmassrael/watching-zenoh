@@ -310,6 +310,13 @@ KCONFIG_AXES = ROOT / "deploy" / "Kconfig.axes"
 KCONFIG_CAPS = ROOT / "deploy" / "Kconfig.capabilities"
 CONFIGS = ROOT / "configs"
 PROFILES = CONFIGS / "profiles"
+# The Kconfig string by which a configuration names the file of the session profiles its build
+# declares (`[[profile]]` rows, crates/wz-session-core/src/profile_table.rs): a path from the
+# repository's root, or an absolute one, and empty where the build declares none. `resolved_build`
+# hands it to the session core's build as the variable of the same name, which reads a relative
+# path from the crate's own directory (`SESSION_PROFILES_CRATE`).
+SESSION_PROFILES_SYMBOL = "WZ_SESSION_PROFILES_FILE"
+SESSION_PROFILES_CRATE = pathlib.PurePosixPath("crates", "wz-session-core")
 # The build fleet's declaration of the tools a machine holds, and the entry of the pinned
 # kconfiglib there (`kconfig_tool_prefix`).
 BX_TOML = ROOT / "bx.toml"
@@ -734,6 +741,7 @@ def validate_decl(data: dict, sources: dict[str, str] | None = None) -> list[str
     out += validate_limit_derivations(data)
     out += validate_limit_default_from(data)
     out += validate_limit_openings(data)
+    out += validate_limit_layers(data)
     out += validate_open_counts(data)
     out += validate_limit_readers(data)
     symbols = [c["kconfig"] for c in data["capability"]] + [l["kconfig"] for l in data["limit"]]
@@ -2106,7 +2114,7 @@ LIMIT_KEYS = {"id", "kconfig", "default", "help",
               "read_by_feature", "wire",
               "kind", "driven", "range", "most", "on_heap", "zero_unbounded", "upstream",
               "pico", "pico_preset", "zenoh_preset", "crate", "open_count", "process_open_count",
-              "derived", "opening", "no_os", "default_from"}
+              "derived", "opening", "no_os", "default_from", "layers_owed"}
 # Where the machines of a limit's scope read it (deploy/wz-config.toml, "Limits"): from the
 # snapshot their creator hands them, or still from the build's value. A statement of a limit read
 # from the build would be taken and never read, so a reader of a document refuses it by name.
@@ -2201,14 +2209,31 @@ LIMIT_DERIVED_KEYS = {"max_of", "per", "each", "plus", "reason"}
 # under the other's is a configuration's to state. The other always has a value (it is read by no
 # one capability or feature alone), takes its default by no other rule, and is compiled into the
 # same module, whose constant the Rust names.
-# A parameter whose session value is a term every peer states alike rather than a bound of what a
-# session holds (`[limit.opening]`): `value`, the number a session opens at where its config states
-# none, and `reason`. The build's value is then the capacity: what the build sizes the storage the
-# value reaches by and the most a config may state, so a config raises the session's value up to it
-# as well as lowers it. A build whose value is under `value` opens at its own (`limit_opening`), and
-# a zenoh-pico `config.h` states the number a session opens at, which is what zenoh-pico's macro
-# means on the wire (`pico_config_values`, `pico_reference_values`).
+# A parameter a peer sees whose build value is the most the build holds memory for rather than the
+# value every session runs with (`[limit.opening]`): `value`, the number a session opens at where
+# its config states none, and `reason`. The build's value is then the capacity: what the build sizes
+# the storage the value reaches by and the most a config may state, so a config raises the session's
+# value up to it as well as lowers it, and one past it is refused by name. A build whose value is
+# under `value` opens at its own (`limit_opening`), and a zenoh-pico `config.h` states the number a
+# session opens at, which is what zenoh-pico's macro means on the wire (`pico_config_values`,
+# `pico_reference_values`). A parameter whose upstream key gives a zenoh preset's build its default
+# (`upstream.zenoh_build`) opens at that key's value in such a build, upstream's own session value.
 LIMIT_OPENING_KEYS = {"value", "reason"}
+# A limit a peer sees (`wire` other than `none`) is held in two layers: the build's value bounds
+# what the build holds memory for, and a session's value is chosen at its open under it, at
+# zenoh-pico's number where nothing states another. `limit_layers` reads which layering the
+# declaration gives a limit. One whose build value is still every session's value, or the only value
+# there is, states `[limit.layers_owed]` with its `reason`: the register of the limits still owed
+# the second layer, which `validate_limit_layers` holds both ways, so a limit that gains its second
+# layer leaves the register in the same change.
+LIMIT_LAYERS_OWED_KEYS = {"reason"}
+# How a limit's value is layered (`limit_layers`): a bound of memory a peer sees nothing of; a build
+# bound and an opening under it; a session's value whose build value sizes nothing, so the bound
+# is the declared range; or one value the build decides for every session, which is owed.
+LIMIT_LAYER_MEMORY = "memory"
+LIMIT_LAYER_TWO = "two"
+LIMIT_LAYER_SESSION = "session"
+LIMIT_LAYER_ONE = "one"
 # A session of the pico ABI whose config states no value of a limit opens at the build's bound, its
 # Kconfig value (`SessionLimits::BUILD`), and no session default lowers it: no preset table lives in
 # code, a build that needs fewer (an MCU image) states fewer in its own Kconfig, and a config only
@@ -2353,10 +2378,22 @@ def limit_domain(lim: dict) -> tuple[int, int]:
     return 0, most if isinstance(most, int) and not isinstance(most, bool) else LIMIT_RANGE_MOST
 
 
+def opening_storage_holds(lim: dict) -> bool:
+    """Whether a session of every storage profile may be told a value of `lim` under the build's,
+    which an opening needs: it sizes no storage (`quota`), or the fixed profile lends its bytes from
+    a session's arena at the open (`both`, `binding_fixed = "open"`) and the heap profile reads it
+    at the open too."""
+    if lim.get("storage") == "quota":
+        return True
+    return lim.get("storage") == "both" and lim.get("binding_fixed") == "open" \
+        and lim.get("binding_heap") == "open"
+
+
 def validate_limit_openings(data: dict) -> list[str]:
     """A limit's opening (`[limit.opening]`) is a table of `value` and `reason`, on a parameter
-    read from the snapshot that sizes no storage of the session core (`quota`): its value a number
-    of the parameter's range, which a session opens at under a build's larger value."""
+    read from the snapshot whose value a session is told at its open under the build's
+    (`opening_storage_holds`): its value a number of the parameter's range, which a session opens
+    at under a build's larger value."""
     out: list[str] = []
     for lim in data["limit"]:
         if "opening" not in lim:
@@ -2368,10 +2405,11 @@ def validate_limit_openings(data: dict) -> list[str]:
             continue
         for key in sorted(set(opening) - LIMIT_OPENING_KEYS):
             out.append(f"{where}: `opening.{key}` is not a key an opening has")
-        if lim.get("kind") != "parameter" or lim.get("storage") != "quota" \
+        if lim.get("kind") != "parameter" or not opening_storage_holds(lim) \
                 or lim.get("read") != LIMIT_READ_SNAPSHOT:
             out.append(f"{where}: an opening is a parameter's read from the snapshot whose storage is "
-                       "'quota'; a bound's value is what a session holds, which a config only lowers")
+                       "'quota', or 'both' lent at the open; a bound's value is what a session holds, "
+                       "which a config only lowers")
         value = opening.get("value")
         least, most = (lim.get("range") or [1, LIMIT_RANGE_MOST])[:2]
         if not isinstance(value, int) or isinstance(value, bool) or not least <= value <= most:
@@ -2379,6 +2417,50 @@ def validate_limit_openings(data: dict) -> list[str]:
         reason = opening.get("reason")
         if not isinstance(reason, str) or not reason.strip():
             out.append(f"{where}: its opening states no reason")
+    return out
+
+
+def limit_layers(lim: dict) -> str:
+    """How the declaration layers `lim`'s value (`LIMIT_LAYER_*`): a bound of memory where a peer
+    sees nothing of it (`wire = "none"`); two layers where it has an opening, the build's value its
+    bound and the opening what a session opens at; a session's value where the build's sizes no
+    storage (`quota`) and the machines of its scope read it from the snapshot, so the build's value
+    is only the default a session's starts at and its bound is the declared range; and one value
+    otherwise, which the build decides and every session runs with, or the only value there is."""
+    if lim.get("wire") == "none":
+        return LIMIT_LAYER_MEMORY
+    if "opening" in lim:
+        return LIMIT_LAYER_TWO
+    if lim.get("storage") == "quota" and lim.get("read") == LIMIT_READ_SNAPSHOT:
+        return LIMIT_LAYER_SESSION
+    return LIMIT_LAYER_ONE
+
+
+def validate_limit_layers(data: dict) -> list[str]:
+    """Every limit a peer sees whose build value is still every session's states that it is owed
+    its second layer (`[limit.layers_owed]`, a table of one `reason`), and no other limit states it:
+    one whose layers the declaration already gives, or a bound of memory a peer sees nothing of."""
+    out: list[str] = []
+    for lim in data["limit"]:
+        where = f"limit `{lim.get('id', '?')}`"
+        layered = limit_layers(lim)
+        owed = lim.get("layers_owed")
+        if owed is None:
+            if layered == LIMIT_LAYER_ONE:
+                out.append(f"{where}: a peer sees it (`wire` is {lim.get('wire')!r}) and its build value "
+                           "is every session's value; give it an opening, or state "
+                           "`[limit.layers_owed]` with the reason")
+            continue
+        if layered != LIMIT_LAYER_ONE:
+            out.append(f"{where}: states `layers_owed` but is held as {layered!r}, not owed a layer")
+        if not isinstance(owed, dict):
+            out.append(f"{where}: `layers_owed` is a table of `reason`")
+            continue
+        for key in sorted(set(owed) - LIMIT_LAYERS_OWED_KEYS):
+            out.append(f"{where}: `layers_owed.{key}` is not a key of what is owed")
+        reason = owed.get("reason")
+        if not isinstance(reason, str) or not reason.strip():
+            out.append(f"{where}: its `layers_owed` states no reason")
     return out
 
 
@@ -5936,7 +6018,7 @@ def limit_capacity_rust(lim: dict) -> str:
     engine refuses past it by its storage, and only the domain keeps a document, or a preset laid
     out when the build is compiled, from stating more than the arena lends."""
     value = f"caps::{lim['id']}"
-    if "opening" in lim:
+    if "opening" in lim and lim["storage"] == "quota":
         return f"Some({value})"
     if lim["storage"] == "quota":
         return "None"
@@ -5948,16 +6030,20 @@ def limit_capacity_rust(lim: dict) -> str:
     return f"fixed_capacity({value})"
 
 
-def limit_default_rust(lim: dict) -> str:
+def limit_default_rust(lim: dict, zenoh: int | None = None) -> str:
     """`DEFAULT` of a limit's `LimitSpec`: what the code admits or runs with when no stage after
     the build states a value, which is what the build runs with today. A parameter's is the
-    build's value. A bound's is its capacity where the build sized storage by it; elsewhere the
+    build's value, or its opening under it (`[limit.opening]`), which is `zenoh`, the value a zenoh
+    preset's build defaults it to (`zenoh_build_defaults`), in such a build. A bound's is its capacity where the build sized storage by it; elsewhere the
     build's value, where the code refuses past it (`quota`, or `on_heap = "quota"`), with `0`
     read as no bound where the limit says so, and no bound where the heap's growable table
     refuses nothing (`on_heap = "advisory"`)."""
     value = f"caps::{lim['id']}"
     if "opening" in lim:
-        return f"crate::limit_binding::opening_value({lim['opening']['value']}, {value})"
+        opening = lim["opening"]["value"]
+        if zenoh is not None:
+            opening = f"zenoh_or({zenoh}, {opening})"
+        return f"crate::limit_binding::opening_value({opening}, {value})"
     if lim["kind"] == "parameter":
         return value
     if lim["storage"] == "quota":
@@ -5993,8 +6079,9 @@ def rust_assoc_const(name: str, ty: str, value: str) -> list[str]:
     return [f"    const {name}: {ty} =", f"        {value};"]
 
 
-def limit_spec_rust(lim: dict) -> list[str]:
-    """One limit's type and its `LimitSpec`, and the `Limited` alias a snapshot holds it in."""
+def limit_spec_rust(lim: dict, zenoh: int | None = None) -> list[str]:
+    """One limit's type and its `LimitSpec`, and the `Limited` alias a snapshot holds it in;
+    `zenoh` is the value a zenoh preset's build defaults it to, where it has one."""
     name, lid = camel_limit(lim["id"]), lim["id"]
     bound = lim["kind"] == "bound"
     ty = "Quota" if bound else "usize"
@@ -6029,7 +6116,7 @@ def limit_spec_rust(lim: dict) -> list[str]:
         out += [f"    const DOMAIN: LimitDomain = {domain}", f"        .at_least({lid}_LEAST);"]
     else:
         out += rust_assoc_const("DOMAIN", "LimitDomain", domain)
-    out += rust_assoc_const("DEFAULT", ty, limit_default_rust(lim))
+    out += rust_assoc_const("DEFAULT", ty, limit_default_rust(lim, zenoh))
     out += ["}", ""]
     # An associated constant is evaluated only where it is used, so the domain's own refusal of a
     # build value outside it is forced here, for every build, whether or not a reader names it.
@@ -6271,8 +6358,13 @@ def emit_rust_limit_snapshots(decl: dict) -> str:
             "    }",
             "}",
         ]
+    # A zenoh preset's build opens a parameter with an opening at upstream's own value of it.
+    zenoh = {lid: value for lid, value in zenoh_build_defaults(lims).items()
+             if any(lim["id"] == lid and "opening" in lim for lim in lims)}
+    if zenoh:
+        out += [""] + rust_zenoh_or()[:-1]
     for lim in lims:
-        out += [""] + limit_spec_rust(lim)
+        out += [""] + limit_spec_rust(lim, zenoh.get(lim["id"]))
     out += [""] + limit_snapshot_rust("SessionLimits", session, "a session holds")
     out += [""] + limit_snapshot_rust("RuntimeLimits", runtime, "a node or runtime holds")
     out += [""] + capacity_limits_rust(decl)
@@ -7323,7 +7415,7 @@ def emit_rust_policies(decl: dict) -> str:
             "        Self::from_build()", "    }", "}"]
     for pol in pols:
         out += [""] + policy_value_rust(pol)
-    out += [""] + policy_table_rust(pols) + profiles_rust(pols, profiles)
+    out += [""] + policy_table_rust(pols) + statable_names_rust(pols) + profiles_rust(pols, profiles)
     return "\n".join(out) + "\n"
 
 
@@ -7705,6 +7797,23 @@ def policy_table_rust(pols: list[dict]) -> list[str]:
         out += [f"    {line}" for line in carried_cfg(pol)]
         out.append(f"    PolicyEntry::of::<{camel(pol['id'])}>(),")
     return out + ["];"]
+
+
+def statable_names_rust(pols: list[dict]) -> list[str]:
+    """`STATABLE_POLICY_NAMES`, preceded by a blank line: the names of every policy a profile or a
+    document may state (all but those only the build decides), whether the build carries its
+    capability or not, as its value type keeps them. A profile the build declares states a policy
+    of another build against it (`[profile.when-built]`, `profile_table::check_when_built`): the
+    value type is declared in every build, so a name it holds is one some build has. A constant
+    the build reads as it compiles, so no image holds it."""
+    statable = [pol for pol in pols if pol["binding"] != BUILD_BINDING]
+    return ["",
+            "/// The names of every policy a profile or a document may state, whether or not the build",
+            "/// carries its capability: its id, then each of its values after a NUL, as its value type",
+            "/// keeps them (`NAMES`). What a profile the build declares may state for a build that has the",
+            "/// policy (`crate::profile_table::check_when_built`); read as the build compiles."
+            ] + rust_static_array(f"pub const STATABLE_POLICY_NAMES: [&str; {len(statable)}] =",
+                                  [f"{camel(pol['id'])}::NAMES" for pol in statable])
 
 
 def rust_statement(pid: str, value: str) -> list[str]:
@@ -8153,6 +8262,17 @@ def emit_kconfig_root(decl: dict) -> str:
     ]
     if decl["policies"]:
         out.append('rsource "Kconfig.policies"')
+    out += [
+        "",
+        f"config {SESSION_PROFILES_SYMBOL}",
+        '\tstring "The file of the session profiles the build declares"',
+        '\tdefault ""',
+        "\thelp",
+        "\t  The [[profile]] rows a session opened under one of their names takes its policies and",
+        "\t  limits from (zext_config_set_profile, a document's zext/profile): a path from the",
+        "\t  repository's root, or an absolute one. Empty, the build declares none. A row that states",
+        "\t  a value the build's domain leaves out fails the build by name.",
+    ]
     return "\n".join(out) + "\n"
 
 
@@ -9611,15 +9731,47 @@ def comparison_profile_findings(decl: dict, profile: pathlib.Path | None = None)
             + [f"{name}: builds no `{feat}`, which the build it measures has" for feat in want if feat not in have])
 
 
+def session_profiles_env(value: str) -> list[str]:
+    """The environment that hands the session core's build the file of session profiles a
+    configuration names (`SESSION_PROFILES_SYMBOL`, `value`): none where it names none, an absolute
+    path as it is, and a path from the repository's root as one from the crate's own directory,
+    which is how its build script reads it, on whichever machine the tree is built. A relative path
+    that leaves the repository, or one that is no file, is refused, so a build never declares
+    profiles from a file other than the one its configuration names."""
+    if not value:
+        return []
+    if pathlib.PurePosixPath(value).is_absolute() or pathlib.PureWindowsPath(value).is_absolute():
+        named, found = value, pathlib.Path(value)
+    else:
+        relative = pathlib.PurePosixPath(value)
+        if ".." in relative.parts:
+            raise PresetError(f"{SESSION_PROFILES_SYMBOL} names `{value}`, which leaves the repository")
+        named = str(pathlib.PurePosixPath(*[".."] * len(SESSION_PROFILES_CRATE.parts), relative))
+        found = ROOT / relative
+    if not found.is_file():
+        raise PresetError(f"{SESSION_PROFILES_SYMBOL} names `{value}`, which is no file")
+    return [f"{SESSION_PROFILES_SYMBOL}={named}"]
+
+
+def resolved_session_profiles(kconf) -> str:
+    """The file of session profiles a resolved configuration names: empty where it names none, or
+    where its tree has no such symbol (an image's own Kconfig)."""
+    sym = kconf.syms.get(SESSION_PROFILES_SYMBOL)
+    return sym.str_value if sym is not None else ""
+
+
 def resolved_build(decl: dict, abi: str, kconf) -> tuple[list[str], list[str]]:
     """The whole build a resolved configuration names for `abi`: the cargo arguments of its
     capabilities on the engine it chose, and the `WZ_LIMIT_` and `WZ_POLICY_` environment cargo
-    runs under. The one place a configuration becomes a build: the limits and policies reach the
-    code only through the environment (`option_env!`), so a path that took the arguments alone
-    would build the configuration's capabilities at the host defaults of every build constant."""
+    runs under, with the file of the session profiles it declares (`session_profiles_env`). The
+    one place a configuration becomes a build: the limits, the policies and the profiles reach the
+    code only through the environment (`option_env!`, the session core's build script), so a path
+    that took the arguments alone would build the configuration's capabilities at the host defaults
+    of every build constant."""
     features = resolved_features(decl, abi, kconf)
     return (cargo_args_of(features).split(),
-            resolved_limit_env(decl, kconf) + resolved_policy_env(decl, kconf, abi, features))
+            resolved_limit_env(decl, kconf) + resolved_policy_env(decl, kconf, abi, features)
+            + session_profiles_env(resolved_session_profiles(kconf)))
 
 
 def configuration_of(abi: str, presets: list[pathlib.Path]):
@@ -9797,7 +9949,11 @@ def env_statement(decl: dict, abi: str, features: list[str], env: dict[str, str]
     policies = {pol["kconfig"]: pol for pol in decl["policies"]}
     allowances = {policy_allows_symbol(pol, value) for pol in decl["policies"] for value in policy_values(pol)}
     core = {ZENOH_LIMITS_STATED_BY: "0", PICO_LIMITS_STATED_BY: "1" if abi == "pico" else "0"}
-    unknown = sorted(set(env) - limits.keys() - policies.keys() - allowances - core.keys())
+    # The file of the session profiles the build declares is read by the session core's build and
+    # states no limit or policy of the build itself: a session takes a profile's values only when it
+    # names the profile at its open.
+    unknown = sorted(set(env) - limits.keys() - policies.keys() - allowances - core.keys()
+                     - {SESSION_PROFILES_SYMBOL})
     if unknown:
         raise ValueError(f"{', '.join(unknown)}: not a limit or policy the declaration reads")
     for name, text in env.items():
@@ -11591,13 +11747,19 @@ def cmd_selftest() -> int:
            bool(refused) and all("digest" not in v for v in refused))
     carried_pols = [pol for pol in decl["policies"] if "capability" in pol]
     vector_cases = {v["case"]: v for v in vectors}
-    expect("a carried policy's other value is a build with its capability, and the same value "
-           "without it a refused vector",
+    # The first value of a carried policy runs none of its capability's code, so a build without
+    # the capability takes it, whatever the default: only a value that runs the code is refused
+    # without the capability, and a default that runs it is read with it all the same.
+    expect("a carried policy's value other than its default, and one that runs its capability's "
+           "code, is a build with its capability, and a value that runs the code a refused vector "
+           "without it",
            all("digest" in vector_cases[f"{pol['id']} {value} with {pol['capability']}"]
                and vector_cases[f"{pol['id']} {value} with {pol['capability']}"]["features"]
                == [pol["capability"]]
-               and vector_cases[f"{pol['id']} {value} without {pol['capability']}"].get("refused")
-               for pol in carried_pols for value in policy_values(pol) if value != pol["default"]))
+               and (value == policy_values(pol)[0]
+                    or vector_cases[f"{pol['id']} {value} without {pol['capability']}"].get("refused"))
+               for pol in carried_pols for value in policy_values(pol)
+               if value != pol["default"] or value != policy_values(pol)[0]))
     expect("no stated vector turns a carried policy on without its capability",
            not any(v["env"].get(pol["kconfig"], built_default(pol, False)) != policy_values(pol)[0]
                    and pol["capability"] not in v["features"]
@@ -12080,6 +12242,63 @@ def cmd_selftest() -> int:
            and pico_config_values(group_decl, set(), {}, {"WZ_LIMIT_GROUP": "0x400"})["BATCH_MULTICAST_SIZE"]
            == "1024"
            and pico_config_values(group_decl, set(), {}, {"WZ_LIMIT_GROUP": "N"})["BATCH_MULTICAST_SIZE"] == "N")
+    # A batch a peer reads in each session's handshake, whose bytes the fixed profile lends from the
+    # session's arena at the open: the build's value its bound, the opening what a session opens at.
+    lent_batch = {"id": "LENT", "kind": "parameter", "storage": "both", "on_heap": "quota",
+                  "binding_heap": "open", "binding_fixed": "open", "read": LIMIT_READ_SNAPSHOT,
+                  "range": [1, 65535], "default": 2048, "wire": "negotiated",
+                  "help": "The batch a session advertises.",
+                  "opening": {"value": 2048, "reason": "both sides take the smaller"}}
+    expect("an opening on a parameter lent at the open is held, and one the fixed profile decides at "
+           "the build, or the heap profile does not read at the open, is refused",
+           validate_limit_openings({"limit": [lent_batch]}) == []
+           and all(any("a parameter's read from the snapshot" in p for p in validate_limit_openings(
+               {"limit": [{**lent_batch, key: "build"}]})) for key in ("binding_fixed", "binding_heap")))
+    expect("a lent parameter with an opening keeps the capacity its arena lends under the build's "
+           "value, and opens at the lesser of the opening and the build's value",
+           limit_capacity_rust(lent_batch) == "lent_capacity(caps::LENT)"
+           and limit_default_rust(lent_batch) == "crate::limit_binding::opening_value(2048, caps::LENT)")
+    expect("a zenoh preset's build opens a parameter with an opening at the value its upstream key "
+           "gives that build",
+           limit_default_rust(lent_batch, 65535)
+           == "crate::limit_binding::opening_value(zenoh_or(65535, 2048), caps::LENT)"
+           and "opening_value(zenoh_or(65535, 2048), caps::LENT)" in "\n".join(limit_spec_rust(lent_batch, 65535)))
+    shipped_snapshots = emit_rust_limit_snapshots(load_decl())
+    expect("the unicast batch opens at zenoh-pico's CMake default under the build's bound, and at "
+           "upstream's batch_size in a zenoh preset's build, whose choice the module defines once",
+           "opening_value(zenoh_or(65535, 2048), caps::PICO_UNICAST_BATCH_BYTES);" in shipped_snapshots
+           and "const CAPACITY: Option<usize> = lent_capacity(caps::PICO_UNICAST_BATCH_BYTES);"
+           in shipped_snapshots
+           and shipped_snapshots.count("const fn zenoh_or(") == 1)
+    seen = {"id": "SEEN", "kind": "parameter", "storage": "capacity", "wire": "visible",
+            "range": [1, 8], "default": 4}
+    owed_seen = {**seen, "layers_owed": {"reason": "no session reads it apart from the build"}}
+    expect("a limit's layers are read from its wire, its opening, and whether its build value sizes "
+           "anything a session reads apart",
+           limit_layers({**seen, "wire": "none"}) == LIMIT_LAYER_MEMORY
+           and limit_layers(lent_batch) == LIMIT_LAYER_TWO
+           and limit_layers({**seen, "storage": "quota", "read": LIMIT_READ_SNAPSHOT}) == LIMIT_LAYER_SESSION
+           and limit_layers({**seen, "storage": "quota", "read": LIMIT_READ_BUILD}) == LIMIT_LAYER_ONE
+           and limit_layers(seen) == LIMIT_LAYER_ONE)
+    expect("a limit owed its second layer that states so with a reason is held",
+           validate_limit_layers({"limit": [owed_seen, lent_batch, {**seen, "wire": "none"}]}) == [])
+    for words, lims in (("give it an opening", [seen]),
+                        ("not owed a layer", [{**lent_batch, "layers_owed": owed_seen["layers_owed"]}]),
+                        ("not owed a layer", [{**owed_seen, "wire": "none"}]),
+                        ("not owed a layer", [{**owed_seen, "storage": "quota", "read": LIMIT_READ_SNAPSHOT}]),
+                        ("a table of `reason`", [{**owed_seen, "layers_owed": "later"}]),
+                        ("not a key of what is owed", [{**owed_seen, "layers_owed": {
+                            **owed_seen["layers_owed"], "by": "x"}}]),
+                        ("states no reason", [{**owed_seen, "layers_owed": {"reason": " "}}])):
+        expect(f"the register of layers owed refuses a limit where it is {words!r}",
+               any(words in p for p in validate_limit_layers({"limit": lims})))
+    shipped_layers = {lim["id"]: limit_layers(lim) for lim in read_decl_toml(DECL.read_text())["limit"]}
+    expect("the shipped batches are held in two layers, the fragment ceiling is memory a peer sees "
+           "nothing of, and the lease a session's value",
+           shipped_layers["PICO_UNICAST_BATCH_BYTES"] == LIMIT_LAYER_TWO
+           and shipped_layers["PICO_MULTICAST_BATCH_BYTES"] == LIMIT_LAYER_TWO
+           and shipped_layers["PICO_FRAG_MAX_BYTES"] == LIMIT_LAYER_MEMORY
+           and shipped_layers["PICO_LEASE_MS"] == LIMIT_LAYER_SESSION)
     long_name = "MAX_" + "X" * 80
     expect("a value line past rustfmt's width breaks after `=` as rustfmt does",
            rust_const(long_name, "limit(1)") == [f"pub(super) const {long_name}: usize =", "    limit(1);"])
@@ -12291,6 +12510,13 @@ Close early.
            and _profile_counts({"x": "on", "z": "off"}) == (
                "1 + count_set(&PROFILE_P_CARRIED)", 1,
                'const PROFILE_P_CARRIED: [bool; 1] = [cfg!(feature = "carries-a")];'))
+    expect("every policy a profile may state is named whether or not the build carries it, and "
+           "none only the build decides",
+           "pub const STATABLE_POLICY_NAMES: [&str; 2] = [WireMode::NAMES, EagerFlush::NAMES];\n"
+           in crust
+           and statable_names_rust([{"id": "wire-mode", "binding": BUILD_BINDING},
+                                    {"id": "eager-flush", "binding": "open"}])[-1]
+           == "pub const STATABLE_POLICY_NAMES: [&str; 1] = [EagerFlush::NAMES];")
     expect("a statement of a build without a policy's capability refuses its other value",
            _refuses_env_of(cpdecl, [], {"WZ_POLICY_EAGER_FLUSH": "on"})
            and not _refuses_env_of(cpdecl, [], {"WZ_POLICY_EAGER_FLUSH": "off"})
@@ -12811,6 +13037,7 @@ Close early.
            and "pub const POLICY_COUNT: usize = 0;\n" in nothing
            and "pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [];\n" in nothing
            and "pub const DECLARED_PROFILES: [Profile; 0] = [];\n" in nothing
+           and "pub const STATABLE_POLICY_NAMES: [&str; 0] = [];\n" in nothing
            and "const OWN_ZENOH_C: [OwnValue; 0] = [];\n" in nothing
            and '    id: "zenoh-c",\n    statements: PolicySet::new(),\n};\n' in nothing)
     expect("each policy is reached by its id through its field and has a row of the table",
@@ -15147,6 +15374,43 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                 break
             expect("a policy a preset turns on reaches the build's environment with its limits",
                    carried is True)
+            # The file of the session profiles a configuration names reaches the session core's
+            # build as a path from the crate's directory, beside the limits and policies.
+            profiles_rel = "configs/session-profiles/zenoh-pico-make.toml"
+            profiled = preset(d, "profiled.conf", f'CONFIG_{SESSION_PROFILES_SYMBOL}="{profiles_rel}"\n',
+                              f"# wz-preset: 1\n# catalog: {decl['catalog_version']}\n# base: zenoh-pico\n")
+            _, profiled_env = build_of(decl, "pico", [profiled])
+            expect("a configuration that names a file of session profiles hands the session core's "
+                   "build its path from the crate's directory, and one that names none hands nothing",
+                   f"{SESSION_PROFILES_SYMBOL}=../../{profiles_rel}" in profiled_env
+                   and not any(line.startswith(f"{SESSION_PROFILES_SYMBOL}=") for line in shipped_env))
+            profiled_features = resolved_features(decl, "pico", resolve([profiled]))
+            expect("the file of session profiles states nothing of the build's own statement",
+                   env_statement(decl, "pico", profiled_features, env_of_lines(profiled_env), {})
+                   == env_statement(decl, "pico", profiled_features,
+                                    env_of_lines([line for line in profiled_env
+                                                  if not line.startswith(SESSION_PROFILES_SYMBOL)]), {}))
+            expect("an absolute file of session profiles is handed to the build as it is",
+                   session_profiles_env(str(ROOT / profiles_rel))
+                   == [f"{SESSION_PROFILES_SYMBOL}={ROOT / profiles_rel}"])
+
+            def profiles_refused(value: str) -> bool:
+                try:
+                    session_profiles_env(value)
+                except PresetError as exc:
+                    return value in str(exc)
+                return False
+
+            expect("a file of session profiles that is not there, or that leaves the repository, is "
+                   "refused by name",
+                   profiles_refused("configs/session-profiles/no-such.toml")
+                   and profiles_refused("../session-profiles.toml"))
+            expect("the release library names the session profiles of zenoh-pico's make build, and "
+                   "its like-for-like twin, built at the numbers its sessions open at, names none",
+                   resolved_session_profiles(resolve([PROFILES / "host-peer-ext-admin.conf"])) == profiles_rel
+                   and resolved_session_profiles(resolve([PROFILES / "host-peer-ext-admin-st.conf"]))
+                   == profiles_rel
+                   and resolved_session_profiles(resolve([PROFILES / "host-peer-admin.conf"])) == "")
             resolved_doc = resolved_statement(decl, "c", resolve([first]),
                                               {"kind": "presets", "inputs": ["first.conf"]})
             expect("a preset's statement states the value its preset gives and the features "

@@ -30,6 +30,8 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use wz_session_core::limit_binding::LimitSpec;
+use wz_session_core::limits::PicoUnicastBatchBytes;
 use wz_session_core::session_init_params::WAIT_BEFORE_CLOSE_US;
 
 use wz_capi_pico::{
@@ -46,7 +48,9 @@ use wz_capi_pico::{
 /// One of the payloads published immediately before `z_close`.
 ///
 /// It is sized by what has to be TRUE of it, not by taste. It must be past one
-/// negotiated batch, so each put leaves as fragments and a close that cut it
+/// negotiated batch, the one both sessions open at since neither states one (the
+/// build's value is only the bound a session may state up to), so each put leaves
+/// as fragments and a close that cut it
 /// short could leave a prefix of a chain on the wire. And its message must stay within the
 /// largest one the acceptor rejoins (pico's `FRAG_MAX_SIZE`,
 /// `wz_session_core::caps::PICO_FRAG_MAX_BYTES`), or the acceptor would drop it
@@ -70,7 +74,7 @@ const TAIL_COUNT: usize = TAIL_TOTAL_BYTES / TAIL_BYTES;
 /// states: a tail fragments, and the three kinds of put are told apart by length.
 const _: () = {
     assert!(
-        TAIL_BYTES > wz_session_core::caps::PICO_UNICAST_BATCH_BYTES,
+        TAIL_BYTES > PicoUnicastBatchBytes::DEFAULT,
         "a tail must be past one batch, or no put fragments"
     );
     assert!(STALL_TRIGGER_BYTES != TAIL_BYTES && CALIBRATION_BYTES != TAIL_BYTES);

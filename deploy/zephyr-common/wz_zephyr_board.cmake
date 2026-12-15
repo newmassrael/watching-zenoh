@@ -219,22 +219,13 @@ function(wz_zephyr_rust_app)
     sys_clock_tick_get k_malloc k_free
     wz_log wz_yield_ms wz_delay_us wz_irq_lock wz_irq_unlock
     wzApplicationGetRandom wzApplicationGetTimeSinceEpoch)
-  if(CONFIG_WZ_OS)
-    list(APPEND kept
-      wz_os_mutex_init wz_os_mutex_lock wz_os_mutex_try_lock wz_os_mutex_unlock wz_os_mutex_destroy
-      wz_os_condvar_init wz_os_condvar_wait wz_os_condvar_wait_ms wz_os_condvar_notify_one
-      wz_os_condvar_notify_all wz_os_condvar_destroy
-      wz_os_thread_current wz_os_thread_spawn wz_os_thread_join wz_os_thread_is_finished
-      wz_os_sleep_ms)
-  endif()
-  if(CONFIG_WZ_PICO_OS)
-    list(APPEND kept
-      wz_pico_sleep_us wz_pico_sleep_ms wz_pico_sleep_s wz_pico_random_fill wz_pico_condvar_init
-      clock_gettime localtime strftime
-      pthread_mutex_init pthread_mutex_destroy pthread_mutex_lock pthread_mutex_trylock
-      pthread_mutex_unlock pthread_cond_destroy pthread_cond_signal pthread_cond_wait
-      pthread_cond_timedwait pthread_create pthread_join pthread_detach)
-  endif()
+  # The host layers of CONFIG_WZ_OS and CONFIG_WZ_PICO_OS name nothing here. Their C half
+  # (wz_os_zephyr.c, wz_pico_os_zephyr.c) is in the application's library and the POSIX
+  # functions are in the POSIX layer's, both linked whole, and `localtime` and `strftime`
+  # are the C library's, linked after the staticlib, so every one the Rust half calls
+  # resolves without a name here. A name given `--undefined` is also a root of the
+  # image's `--gc-sections`: naming them kept the C library's time zone and scanf code
+  # and the POSIX thread calls in an image whose program never reaches them.
   # CONFIG_WZ_LIBC_MEMCPY_FIRST: the C library goes BEFORE the staticlib, in addition to where
   # Zephyr puts it (last), so that its strong `memcpy` family is the image's and not the
   # staticlib's weak generic one (see the symbol's help for the measurement, which says when it

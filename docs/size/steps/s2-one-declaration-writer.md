@@ -268,3 +268,41 @@ call, then over `declare`).
   declare unit of the peer and client images by `size_ledger_gate.py --explain ... --lines .`
   (the coordinator's); no rise in the receive's and the put's instructions (`opprofile` of the
   receive and the put on pc5, the coordinator's): the put meets this lane at the verdicts alone.
+
+## 8. The replay's declarations through the core's one send
+
+The reading of 2026-12-15 (`size_ledger_gate.py --explain` of the four cases at `1d660da739`,
+the register's rows of that commit) leaves the interest-replay family losing in two areas where
+zenoh-pico counts none of it:
+
+| case | transport | driver |
+|---|---:|---:|
+| `pico-client-coop-nostd` | 574 | 0 |
+| `pico-client-coop-nostd-on-use` | 574 | 0 |
+| `pico-peer-coop` | 708 | 0 |
+| `pico-api-coop-nostd` | 1,268 | 208 |
+
+These are the bytes of the session's declaration send (`SessionLinkActions::send_declare_entity_in`,
+`send_declare_keyexpr_in` and the link write under them, whose files the ledger's owner rules give
+the transport and the driver) inlined into the replay's send, `engine::replay::send_change`, and so
+counted under its name: in the client image 226 B of `send_change` alone are transport lines. The
+replay is zenoh-pico's `_z_interest_send_decl_subscriber` and its siblings
+(`vendor/zenoh-pico/src/session/interest.c` @
+`_z_n_msg_make_declare(&n_msg, declaration, _z_optional_id_make_some(interest_id));`), each of which
+hands its message to `_z_send_n_msg` (`vendor/zenoh-pico/src/transport/common/tx.c` @
+`z_result_t _z_send_n_msg(_z_session_t *zn, const _z_network_message_t *z_msg,`), a body of its own
+that the transport's rows count.
+
+The same inlining keeps a second copy of the send. The size verdict of `2a8299c24c` against
+`29a0997e78` reads `send_declare_entity_in` out of line in the pdef and api images (434 B) while
+`send_change` (1,316 B in pdef) keeps the copy inlined into it: the session's own declarations
+call the one body, the replay its own.
+
+The step: the core's declaration sends are one body each, held out of line
+(`send_declare_entity_in`, `send_declare_keyexpr_in`), and the replay's `send_change` and the
+session's own declaration call them, so a replayed declaration is told by the send every
+declaration is told by. What the replay keeps is what only it does: the walk of what a face is
+owed and the push's envelope (`PushId`), passed to the send as a value. The bytes the rows above
+count move to the transport family of their own areas, and the images that inline the send twice
+lose one copy. Measured at the tip by the size verdict of the four images and by the rows of the
+four cases; a build with one caller of the send pays a call, which the verdict reads.

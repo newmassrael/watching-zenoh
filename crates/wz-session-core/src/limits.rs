@@ -2844,6 +2844,38 @@ mod tests {
         }
     }
 
+    /// The unicast batch is held in two layers: the build's value is the bound a session's arena
+    /// lends under, and a session that states nothing opens at zenoh-pico's CMake default, 2048, or
+    /// at the build's value where that is less; a zenoh preset's build opens at upstream's own
+    /// `transport/link/tx/batch_size`, 65535. A session states up to the bound. Turned red, in a
+    /// build whose value is past 2048 (a host's 65535), by a session that opens at the build's
+    /// value, which advertises a batch zenoh-pico's own default build does not.
+    #[test]
+    fn the_unicast_batch_opens_at_picos_default_under_the_builds_bound() {
+        let bound = caps::PICO_UNICAST_BATCH_BYTES;
+        let opening = if cfg!(feature = "limits-zenoh") {
+            65535
+        } else {
+            2048
+        };
+        let opened = crate::limit_binding::opening_value(opening, bound);
+        assert_eq!(PicoUnicastBatchBytes::DEFAULT, opened);
+        assert_eq!(SessionLimits::BUILD.pico_unicast_batch_bytes(), opened);
+        assert!(
+            opened <= bound,
+            "a session opens at no more than the build's bound"
+        );
+        if PicoUnicastBatchBytes::DOMAIN.is_singleton() {
+            return;
+        }
+        let mut stated = SessionLimits::defaults();
+        assert!(
+            stated.select_pico_unicast_batch_bytes(bound).is_ok(),
+            "a session states the build's bound"
+        );
+        assert_eq!(stated.pico_unicast_batch_bytes(), bound);
+    }
+
     /// A bound that counts what a session's open reserves (`open_count`: an entity table, the
     /// faces, the pending gets) has the build's value as its capacity where the build's tables are
     /// fixed or its engine lends from an arena, as a parameter lent at the open has: the domain
