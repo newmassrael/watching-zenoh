@@ -170,6 +170,8 @@ capabilities! {
     165 "link-loss-detail"
     166 "task-attributes"
     167 "task-deadlines"
+    168 "reconnect-pace"
+    169 "peer-close-final"
 }
 
 retired_capabilities! {

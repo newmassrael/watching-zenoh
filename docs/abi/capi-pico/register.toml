@@ -1777,6 +1777,35 @@ fact no function of the contract stated. Every library of this family ran one va
 member told a program nothing it could act on.
 '''
 
+[[revision]]
+revision = 106
+major = 1
+records = ["reconnect-pace-capabilities", "reconnect-policy"]
+summary = '''
+Two capabilities a build may carry: reconnect-pace, the reconnect values other than as-mode, and
+peer-close-final, the peer-close-is-final policy's on. Off, as in the zenoh-pico preset, a session
+redials as its mode does and a peer's Close ends no dial; a policy that states another value is
+refused. The zenoh and zenoh-c presets carry both.
+
+What a session does once the established link to an endpoint it dialled is lost is its reconnect
+policy (zext_config_set_policy, or the zext policies of a config document), in place of the
+no-redial policy, which is gone. as-mode, the default, has a client dial the endpoint again at
+once and then every RECONNECT_INTERVAL_MS (1000 by default) and a peer or a router dial it no
+more, as zenoh-pico's client and peer do; none, at-once-then-interval, fixed-interval,
+after-peer-lease and immediate-backoff apply to a session of any mode where the build has the
+reconnect-pace capability. peer-close-is-final (off by default) makes a Close from the peer final
+for that link where the build has the peer-close-final capability. RECONNECT_ATTEMPT_TIMEOUT_MS bounds each
+dial after a loss (0, the default, gives it the link's own open timeout), and a multicast group
+lost once joined is joined again every MULTICAST_REOPEN_INTERVAL_MS (1000 by default) whatever the
+reconnect policy. A client that lets go of a link it can still write to (its lease ran out, a send
+failed, the peer ended the stream) writes a Close carrying EXPIRED first under the loss-close
+policy client-sessions, the default; a peer writes none.
+A change of meaning, approved by the owner, 2026-12-15: A peer or a router dialled a lost endpoint again every second at the revision before, which
+zenoh-pico's peer never does; a program that depends on zenoh-pico's behaviour met a peer that
+dialled a node the program had let go. The behaviour of each mode is zenoh-pico's again by
+default, and every other cadence a program may want is a value it states for any mode.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -3305,3 +3334,13 @@ since = 103
 id = 167
 name = "task-deadlines"
 since = 103
+
+[[capability]]
+id = 168
+name = "reconnect-pace"
+since = 106
+
+[[capability]]
+id = 169
+name = "peer-close-final"
+since = 106
