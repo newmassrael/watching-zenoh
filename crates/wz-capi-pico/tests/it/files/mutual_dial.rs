@@ -460,8 +460,9 @@ fn a_session_opens_on_the_zid_its_config_names_and_refuses_text_that_is_not_one(
 
 /// A peer whose dialled link ends with no Close, its stream cut under it as a node that goes
 /// without a word cuts it, dials the node no more with nothing stated of its redial, as
-/// zenoh-pico's peer: its read task ends on the error and drops the peer
-/// (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `_z_unicast_transport_drop_peer(ztu, peer);`)
+/// zenoh-pico's peer: its read task drops a peer whose socket failed from its list
+/// (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+/// `ztu->_peers = _z_transport_peer_unicast_slist_drop_element(ztu->_peers, prev_drop);`)
 /// and only a client reopens (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
 /// `f._fut_fn = _z_client_reopen_task_fn;`). Under zenoh's own value, `immediate-backoff`, the
 /// same peer dials the node again at once. A relay between the two counts the dials and cuts.
