@@ -11533,8 +11533,8 @@ zenoh = "after-last-receipt"
 # declared later is stated in each profile in the change that declares it. `standard` states each
 # at its `default`, zenoh-pico's own value, so a document that names it behaves as the core's
 # default build; `wz_config.py --check` holds every profile to every policy and `standard` to
-# every default. `fixed-keys` and `extended` keep zenoh's value of each policy they do not set
-# apart, so what a document that names one opens does not move with the core's defaults.
+# every default; every other profile states `standard`'s value of each policy it does not set
+# apart, so it moves with the core's defaults.
 [[profile]]
 id = "standard"
 help = '''
@@ -11637,18 +11637,18 @@ declarations: keys go on the wire by their id, a peer that echoes no handshake
 cookie can open, a node's zid starts with its own address and decides crossing
 dials by it, the write filter asks no peer, a query on an id nobody declared is
 answered at once, and a reconnect replays this node's declarations in turns.
-Every other policy is at zenoh's behaviour. A document that
+Every other policy is at its default, as in standard. A document that
 names it also states the key ids and the node's own address.
 '''
 
 [profile.policies]
 multicast-loopback = "os-default"
 tx-no-progress-deadline = "off"
-tx-expiry-keeps-session = "off"
+tx-expiry-keeps-session = "on"
 declaration-sync-pacing = "on"
 declaration-sync-final-in-burst = "off"
 datagram-fragment-pacing = "off"
-multicast-link-requires-iface = "off"
+multicast-link-requires-iface = "on"
 reliable-gap-reconnect = "off"
 entity-link-restriction = "off"
 targeted-query = "off"
@@ -11671,17 +11671,17 @@ routing-face-drive = "task-per-face"
 routing-table-sharing = "rwlock"
 reassembly-pool-overflow = "reject"
 link-tie-order = "zid-bytes"
-crossing-links = "tie-by-zid"
+crossing-links = "keep-each"
 group-tx-coalesce = "off"
 query-unanswerable-final = "empty-final"
 zid-derivation = "address-ports"
 handshake-stray-message = "fail"
 handshake-cookie = "fixed"
 key-wire-form = "shared"
-held-publish-drop = "held-faces"
+held-publish-drop = "every-face"
 write-filter-scope = "off"
 querier-matching-includes = "off"
-aggregate-filter-match = "intersects"
+aggregate-filter-match = "equals"
 multicast-declarations = "off"
 local-subscriber = "off"
 local-queryable = "off"
@@ -11700,7 +11700,7 @@ handshake-sieve = "off"
 interest-future = "off"
 interest-answer = "off"
 listen-in-background = "off"
-lookup-after-loss = "off"
+lookup-after-loss = "on"
 no-redial = "off"
 accept-pending-close = "off"
 concurrent-reads = "off"
@@ -11713,15 +11713,15 @@ handshake-regions = "off"
 ext-body-rules = "off"
 outbound-key-canon = "off"
 tls-material-at-link = "off"
-tls-empty-roots-refused = "off"
-declare-qos-ext = "stamped"
-redeclared-key-announce = "once"
-reply-err-key = "query-key"
+tls-empty-roots-refused = "on"
+declare-qos-ext = "implied"
+redeclared-key-announce = "again"
+reply-err-key = "empty"
 liveliness-interest-keyexprs = "ask"
 declared-key-announce = "at-declare"
 declared-key-retire = "at-undeclare"
-link-refusal = "close-with-reason"
-establishment-failure = "close-with-reason"
+link-refusal = "fin"
+establishment-failure = "fin"
 link-activation = "at-open"
 
 # `extended` is `standard` but for every behaviour a capability carries, each on, so a document turns
@@ -11731,17 +11731,17 @@ link-activation = "at-open"
 id = "extended"
 help = '''
 Every behaviour of wz's own that a capability carries turned on, each as its
-policy's help says, and every other policy at zenoh's behaviour. A build without one of those capabilities refuses the profile.
+policy's help says, and every other policy at its default, as in standard. A build without one of those capabilities refuses the profile.
 '''
 
 [profile.policies]
 multicast-loopback = "os-default"
 tx-no-progress-deadline = "off"
-tx-expiry-keeps-session = "off"
+tx-expiry-keeps-session = "on"
 declaration-sync-pacing = "off"
 declaration-sync-final-in-burst = "off"
 datagram-fragment-pacing = "off"
-multicast-link-requires-iface = "off"
+multicast-link-requires-iface = "on"
 reliable-gap-reconnect = "off"
 entity-link-restriction = "off"
 targeted-query = "off"
@@ -11764,17 +11764,17 @@ routing-face-drive = "task-per-face"
 routing-table-sharing = "rwlock"
 reassembly-pool-overflow = "reject"
 link-tie-order = "zid-number"
-crossing-links = "tie-by-zid"
+crossing-links = "keep-each"
 group-tx-coalesce = "off"
 query-unanswerable-final = "none"
 zid-derivation = "random"
 handshake-stray-message = "fail"
-handshake-cookie = "stateless"
+handshake-cookie = "fixed"
 key-wire-form = "declared"
-held-publish-drop = "held-faces"
+held-publish-drop = "every-face"
 write-filter-scope = "session"
 querier-matching-includes = "off"
-aggregate-filter-match = "intersects"
+aggregate-filter-match = "equals"
 multicast-declarations = "on"
 local-subscriber = "on"
 local-queryable = "on"
@@ -11806,15 +11806,15 @@ handshake-regions = "on"
 ext-body-rules = "on"
 outbound-key-canon = "on"
 tls-material-at-link = "off"
-tls-empty-roots-refused = "off"
-declare-qos-ext = "stamped"
-redeclared-key-announce = "once"
-reply-err-key = "query-key"
+tls-empty-roots-refused = "on"
+declare-qos-ext = "implied"
+redeclared-key-announce = "again"
+reply-err-key = "empty"
 liveliness-interest-keyexprs = "ask"
 declared-key-announce = "at-first-entity"
 declared-key-retire = "at-close"
-link-refusal = "close-with-reason"
-establishment-failure = "close-with-reason"
+link-refusal = "fin"
+establishment-failure = "fin"
 link-activation = "at-open"
 
 # ─── Protocol facts (part of the conformance statement a build gives of itself) ───────────────

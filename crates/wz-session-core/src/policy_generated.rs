@@ -13609,18 +13609,18 @@ const _: () = assert!(PROFILE_STANDARD.statements.len() == 50 + count_set(&CARRI
 /// handshake cookie can open, a node's zid starts with its own address and decides crossing
 /// dials by it, the write filter asks no peer, a query on an id nobody declared is answered
 /// at once, and a reconnect replays this node's declarations in turns. Every other policy
-/// is at zenoh's behaviour. A document that names it also states the key ids and the node's
-/// own address.
+/// is at its default, as in standard. A document that names it also states the key ids and
+/// the node's own address.
 const PROFILE_FIXED_KEYS: Profile = Profile {
     id: "fixed-keys",
     statements: PolicySet::declared(&[
         Statement::new("multicast-loopback", "os-default"),
         Statement::new("tx-no-progress-deadline", "off"),
-        Statement::new("tx-expiry-keeps-session", "off"),
+        Statement::new("tx-expiry-keeps-session", "on"),
         Statement::new("declaration-sync-pacing", "on"),
         Statement::new("declaration-sync-final-in-burst", "off"),
         Statement::new("datagram-fragment-pacing", "off"),
-        Statement::new("multicast-link-requires-iface", "off"),
+        Statement::new("multicast-link-requires-iface", "on"),
         Statement::new("reliable-gap-reconnect", "off"),
         Statement::new("entity-link-restriction", "off"),
         Statement::new("targeted-query", "off"),
@@ -13643,16 +13643,16 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("routing-table-sharing", "rwlock"),
         Statement::new("reassembly-pool-overflow", "reject"),
         Statement::new("link-tie-order", "zid-bytes"),
-        Statement::new("crossing-links", "tie-by-zid"),
+        Statement::new("crossing-links", "keep-each"),
         Statement::new("query-unanswerable-final", "empty-final"),
         Statement::new("zid-derivation", "address-ports"),
         Statement::new("handshake-stray-message", "fail"),
         Statement::new("handshake-cookie", "fixed"),
         Statement::new("key-wire-form", "shared"),
-        Statement::new("held-publish-drop", "held-faces"),
+        Statement::new("held-publish-drop", "every-face"),
         Statement::new("write-filter-scope", "off"),
         Statement::new("querier-matching-includes", "off"),
-        Statement::new("aggregate-filter-match", "intersects"),
+        Statement::new("aggregate-filter-match", "equals"),
         #[cfg(feature = "carries-multicast-declarations")]
         Statement::new("multicast-declarations", "off"),
         #[cfg(feature = "carries-local-subscriber")]
@@ -13687,7 +13687,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("interest-future", "off"),
         #[cfg(feature = "carries-interest-answer")]
         Statement::new("interest-answer", "off"),
-        Statement::new("lookup-after-loss", "off"),
+        Statement::new("lookup-after-loss", "on"),
         Statement::new("no-redial", "off"),
         #[cfg(feature = "carries-listen-in-background")]
         Statement::new("listen-in-background", "off"),
@@ -13716,15 +13716,15 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         #[cfg(feature = "carries-tls-material-at-link")]
         Statement::new("tls-material-at-link", "off"),
         #[cfg(feature = "carries-tls-empty-roots-refused")]
-        Statement::new("tls-empty-roots-refused", "off"),
-        Statement::new("declare-qos-ext", "stamped"),
-        Statement::new("redeclared-key-announce", "once"),
-        Statement::new("reply-err-key", "query-key"),
+        Statement::new("tls-empty-roots-refused", "on"),
+        Statement::new("declare-qos-ext", "implied"),
+        Statement::new("redeclared-key-announce", "again"),
+        Statement::new("reply-err-key", "empty"),
         Statement::new("liveliness-interest-keyexprs", "ask"),
         Statement::new("declared-key-announce", "at-declare"),
         Statement::new("declared-key-retire", "at-undeclare"),
-        Statement::new("link-refusal", "close-with-reason"),
-        Statement::new("establishment-failure", "close-with-reason"),
+        Statement::new("link-refusal", "fin"),
+        Statement::new("establishment-failure", "fin"),
         Statement::new("link-activation", "at-open"),
     ]),
 };
@@ -13733,18 +13733,18 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
 const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 50 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
-/// each as its policy's help says, and every other policy at zenoh's behaviour. A build
-/// without one of those capabilities refuses the profile.
+/// each as its policy's help says, and every other policy at its default, as in standard. A
+/// build without one of those capabilities refuses the profile.
 const PROFILE_EXTENDED: Profile = Profile {
     id: "extended",
     statements: PolicySet::declared(&[
         Statement::new("multicast-loopback", "os-default"),
         Statement::new("tx-no-progress-deadline", "off"),
-        Statement::new("tx-expiry-keeps-session", "off"),
+        Statement::new("tx-expiry-keeps-session", "on"),
         Statement::new("declaration-sync-pacing", "off"),
         Statement::new("declaration-sync-final-in-burst", "off"),
         Statement::new("datagram-fragment-pacing", "off"),
-        Statement::new("multicast-link-requires-iface", "off"),
+        Statement::new("multicast-link-requires-iface", "on"),
         Statement::new("reliable-gap-reconnect", "off"),
         Statement::new("entity-link-restriction", "off"),
         Statement::new("targeted-query", "off"),
@@ -13767,16 +13767,16 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("routing-table-sharing", "rwlock"),
         Statement::new("reassembly-pool-overflow", "reject"),
         Statement::new("link-tie-order", "zid-number"),
-        Statement::new("crossing-links", "tie-by-zid"),
+        Statement::new("crossing-links", "keep-each"),
         Statement::new("query-unanswerable-final", "none"),
         Statement::new("zid-derivation", "random"),
         Statement::new("handshake-stray-message", "fail"),
-        Statement::new("handshake-cookie", "stateless"),
+        Statement::new("handshake-cookie", "fixed"),
         Statement::new("key-wire-form", "declared"),
-        Statement::new("held-publish-drop", "held-faces"),
+        Statement::new("held-publish-drop", "every-face"),
         Statement::new("write-filter-scope", "session"),
         Statement::new("querier-matching-includes", "off"),
-        Statement::new("aggregate-filter-match", "intersects"),
+        Statement::new("aggregate-filter-match", "equals"),
         #[cfg(feature = "carries-multicast-declarations")]
         Statement::new("multicast-declarations", "on"),
         #[cfg(feature = "carries-local-subscriber")]
@@ -13840,15 +13840,15 @@ const PROFILE_EXTENDED: Profile = Profile {
         #[cfg(feature = "carries-tls-material-at-link")]
         Statement::new("tls-material-at-link", "off"),
         #[cfg(feature = "carries-tls-empty-roots-refused")]
-        Statement::new("tls-empty-roots-refused", "off"),
-        Statement::new("declare-qos-ext", "stamped"),
-        Statement::new("redeclared-key-announce", "once"),
-        Statement::new("reply-err-key", "query-key"),
+        Statement::new("tls-empty-roots-refused", "on"),
+        Statement::new("declare-qos-ext", "implied"),
+        Statement::new("redeclared-key-announce", "again"),
+        Statement::new("reply-err-key", "empty"),
         Statement::new("liveliness-interest-keyexprs", "ask"),
         Statement::new("declared-key-announce", "at-first-entity"),
         Statement::new("declared-key-retire", "at-close"),
-        Statement::new("link-refusal", "close-with-reason"),
-        Statement::new("establishment-failure", "close-with-reason"),
+        Statement::new("link-refusal", "fin"),
+        Statement::new("establishment-failure", "fin"),
         Statement::new("link-activation", "at-open"),
     ]),
 };
