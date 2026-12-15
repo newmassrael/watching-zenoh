@@ -3251,6 +3251,43 @@ config WZ_POLICY_REPLY_ERR_KEY_ALLOWS_EMPTY
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+choice WZ_POLICY_REPLY_ERR_QOS
+	prompt "reply-err-qos"
+	default WZ_POLICY_REPLY_ERR_QOS_DATA_BLOCK
+	help
+	  The QoS a session sends an Err at, in the Response that carries it and on the
+	  link. `query` is zenoh's: the priority, congestion control and express of the
+	  query it answers, as a reply goes. `data-block`, as zenoh-pico does, sends
+	  every Err at the data priority, blocking and not express, whatever the query
+	  asked: an Err waits for room on a full link rather than being dropped. A reply
+	  that is not an Err goes at the query's QoS under either value.
+	  Upstream: Sends an Err at the QoS of the query it answers
+	  (`zenoh/src/api/builders/reply.rs` @ `ext_qos: self.query.inner.qos.into(),`).
+
+config WZ_POLICY_REPLY_ERR_QOS_QUERY
+	bool "query"
+
+config WZ_POLICY_REPLY_ERR_QOS_DATA_BLOCK
+	bool "data-block"
+
+endchoice
+
+config WZ_POLICY_REPLY_ERR_QOS_ALLOWS_QUERY
+	bool "reply-err-qos allows query" if !WZ_POLICY_REPLY_ERR_QOS_QUERY
+	default y
+	help
+	  Whether `query` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_REPLY_ERR_QOS_ALLOWS_DATA_BLOCK
+	bool "reply-err-qos allows data-block" if !WZ_POLICY_REPLY_ERR_QOS_DATA_BLOCK
+	default y
+	help
+	  Whether `data-block` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 choice WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS
 	prompt "liveliness-interest-keyexprs"
 	default WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS_ASK

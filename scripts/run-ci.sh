@@ -28591,6 +28591,13 @@ layer_c1cc_api_compat_c() {
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_zenoh_peer_that_dials_a_pico_listener_is_not_left_waiting_on_wz_and_zenoh_pico"
+    # `reply-err-qos`: an Err-answering queryable on each original and on wz in its place, asked
+    # by a real zenoh-c peer; each wz arm is held to its original's recording.
+    wz_test_args wz-integration-tests reply_err_qos_twice_and_diff
+    _runci_leg an-err-goes-at-its-originals-qos --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc an Err goes at its original's QoS" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}an_err_goes_at_the_qos_its_original_gives_it_on_wz_and_on_the_original"
     # R2281 (open-debt item 617) — the SHARED-MEMORY legs, which lived on Layer
     # C1ce while that lane was believed to hold the only SHM header. It does not
     # and never did: `install-zenoh-c.sh` unpacks upstream's published archive

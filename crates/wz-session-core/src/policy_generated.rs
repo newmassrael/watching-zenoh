@@ -1639,6 +1639,47 @@ impl Default for ReplyErrKey {
     }
 }
 
+/// `reply-err-qos`: The QoS a session sends an Err at, in the Response that carries it and
+/// on the link. `query` is zenoh's: the priority, congestion control and express of the
+/// query it answers, as a reply goes. `data-block`, as zenoh-pico does, sends every Err at
+/// the data priority, blocking and not express, whatever the query asked: an Err waits for
+/// room on a full link rather than being dropped. A reply that is not an Err goes at the
+/// query's QoS under either value.
+/// Upstream: Sends an Err at the QoS of the query it answers
+/// (`zenoh/src/api/builders/reply.rs` @ `ext_qos: self.query.inner.qos.into(),`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReplyErrQos {
+    /// `query`.
+    Query,
+    /// `data-block`.
+    DataBlock,
+}
+
+impl ReplyErrQos {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Query => "query",
+            Self::DataBlock => "data-block",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["query", "data-block"];
+    const ALL: [Self; 2] = [Self::Query, Self::DataBlock];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_REPLY_ERR_QOS");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::DataBlock)
+    }
+}
+
+impl Default for ReplyErrQos {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// `liveliness-interest-keyexprs`: What the Interest of a liveliness subscriber and of a
 /// liveliness get asks the peer for besides its tokens. `ask` is upstream's, and
 /// zenoh-pico's: the peer's key expression declarations too, so the peer may declare an id
@@ -2201,6 +2242,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("redeclared-key-announce", Original::Zenoh, "once"),
     ("reply-err-key", Original::ZenohC, "query-key"),
     ("reply-err-key", Original::Zenoh, "query-key"),
+    ("reply-err-qos", Original::ZenohC, "query"),
+    ("reply-err-qos", Original::Zenoh, "query"),
     ("retraction-naming", Original::ZenohC, "none"),
     ("retraction-naming", Original::Zenoh, "none"),
     ("entity-key-declaration", Original::ZenohC, "zenoh"),
@@ -2620,6 +2663,9 @@ pub struct SessionPolicy {
     /// Err (`zenoh/src/api/builders/reply.rs` @
     /// `suffix: std::borrow::Cow::Owned(self.query.key_expr().as_str().to_owned()),`).
     reply_err_key: ReplyErrKeyBound,
+    /// `reply-err-qos`. Upstream: Sends an Err at the QoS of the query it answers
+    /// (`zenoh/src/api/builders/reply.rs` @ `ext_qos: self.query.inner.qos.into(),`).
+    reply_err_qos: ReplyErrQosBound,
     /// `liveliness-interest-keyexprs`. Upstream: Asks the peer for its key expression
     /// declarations with its tokens in the Interest of a liveliness subscriber and of a
     /// liveliness get (`zenoh/src/api/session.rs` @
@@ -2770,6 +2816,7 @@ impl SessionPolicy {
             held_replies_at_deadline: Bound::build_default(),
             redeclared_key_announce: Bound::build_default(),
             reply_err_key: Bound::build_default(),
+            reply_err_qos: Bound::build_default(),
             liveliness_interest_keyexprs: Bound::build_default(),
             declared_key_announce: Bound::build_default(),
             declared_key_retire: Bound::build_default(),
@@ -2828,6 +2875,7 @@ impl SessionPolicy {
             held_replies_at_deadline: Bound::inside(HeldRepliesAtDeadline::of_original(original)),
             redeclared_key_announce: Bound::inside(RedeclaredKeyAnnounce::of_original(original)),
             reply_err_key: Bound::inside(ReplyErrKey::of_original(original)),
+            reply_err_qos: Bound::inside(ReplyErrQos::of_original(original)),
             retraction_naming: Bound::inside(RetractionNaming::of_original(original)),
             entity_key_declaration: Bound::inside(EntityKeyDeclaration::of_original(original)),
             initial_push_interest_id: Bound::inside(InitialPushInterestId::of_original(original)),
@@ -3946,6 +3994,20 @@ impl SessionPolicy {
         value: ReplyErrKey,
     ) -> Result<(), OutsideDomain<ReplyErrKey>> {
         self.reply_err_key = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `reply-err-qos` as this snapshot holds it.
+    pub const fn reply_err_qos(&self) -> ReplyErrQos {
+        self.reply_err_qos.get()
+    }
+
+    /// Selects `reply-err-qos`, when the build's domain holds `value`.
+    pub fn select_reply_err_qos(
+        &mut self,
+        value: ReplyErrQos,
+    ) -> Result<(), OutsideDomain<ReplyErrQos>> {
+        self.reply_err_qos = Bound::select(value)?;
         Ok(())
     }
 
@@ -12922,6 +12984,102 @@ impl PolicyField for ReplyErrKey {
     }
 }
 
+/// How `reply-err-qos` is held: in no byte when its domain is one value.
+type ReplyErrQosBound = Bound<ReplyErrQos, { ReplyErrQos::HELD }>;
+
+impl PolicyValue for ReplyErrQos {
+    const POLICY: &'static str = "reply-err-qos";
+    const ALL: &'static [Self] = &[Self::Query, Self::DataBlock];
+    const IDS: &'static [&'static str] = &["query", "data-block"];
+    const NAMES: &'static str = "reply-err-qos\0query\0data-block";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_REPLY_ERR_QOS_ALLOWS_QUERY"),
+            option_env!("WZ_POLICY_REPLY_ERR_QOS_ALLOWS_DATA_BLOCK"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_REPLY_ERR_QOS_ALLOWS_QUERY"),
+        Self::Query as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_REPLY_ERR_QOS_ALLOWS_QUERY"),
+        Self::Query as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::DataBlock,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl ReplyErrQos {
+    /// Whether the build's environment states `reply-err-qos` (`WZ_POLICY_REPLY_ERR_QOS`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_REPLY_ERR_QOS").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::Query,
+            Original::Zenoh => Self::Query,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_REPLY_ERR_QOS_ALLOWS_QUERY"),
+            Original::Zenoh => option_env!("WZ_POLICY_REPLY_ERR_QOS_ALLOWS_QUERY"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+}
+
+const _: () = assert!(
+    ReplyErrQos::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<ReplyErrQos>(ReplyErrQos::DEFAULT as usize),
+    "the default of reply-err-qos is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for ReplyErrQos {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::ReplyErrQos);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_reply_err_qos(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.reply_err_qos.get()
+    }
+}
+
 /// How `liveliness-interest-keyexprs` is held: in no byte when its domain is one value.
 type LivelinessInterestKeyexprsBound =
     Bound<LivelinessInterestKeyexprs, { LivelinessInterestKeyexprs::HELD }>;
@@ -14161,6 +14319,7 @@ pub enum SnapshotField {
     HeldRepliesAtDeadline,
     RedeclaredKeyAnnounce,
     ReplyErrKey,
+    ReplyErrQos,
     LivelinessInterestKeyexprs,
     DeclaredKeyAnnounce,
     DeclaredKeyRetire,
@@ -14295,6 +14454,7 @@ impl SnapshotField {
             Self::HeldRepliesAtDeadline => HeldRepliesAtDeadline::NAMES,
             Self::RedeclaredKeyAnnounce => RedeclaredKeyAnnounce::NAMES,
             Self::ReplyErrKey => ReplyErrKey::NAMES,
+            Self::ReplyErrQos => ReplyErrQos::NAMES,
             Self::LivelinessInterestKeyexprs => LivelinessInterestKeyexprs::NAMES,
             Self::DeclaredKeyAnnounce => DeclaredKeyAnnounce::NAMES,
             Self::DeclaredKeyRetire => DeclaredKeyRetire::NAMES,
@@ -14434,6 +14594,7 @@ impl SnapshotField {
             Self::HeldRepliesAtDeadline => select_at::<HeldRepliesAtDeadline>(policy, index),
             Self::RedeclaredKeyAnnounce => select_at::<RedeclaredKeyAnnounce>(policy, index),
             Self::ReplyErrKey => select_at::<ReplyErrKey>(policy, index),
+            Self::ReplyErrQos => select_at::<ReplyErrQos>(policy, index),
             Self::LivelinessInterestKeyexprs => {
                 select_at::<LivelinessInterestKeyexprs>(policy, index)
             }
@@ -14572,6 +14733,7 @@ impl SnapshotField {
             Self::HeldRepliesAtDeadline => held_at::<HeldRepliesAtDeadline>(policy),
             Self::RedeclaredKeyAnnounce => held_at::<RedeclaredKeyAnnounce>(policy),
             Self::ReplyErrKey => held_at::<ReplyErrKey>(policy),
+            Self::ReplyErrQos => held_at::<ReplyErrQos>(policy),
             Self::LivelinessInterestKeyexprs => held_at::<LivelinessInterestKeyexprs>(policy),
             Self::DeclaredKeyAnnounce => held_at::<DeclaredKeyAnnounce>(policy),
             Self::DeclaredKeyRetire => held_at::<DeclaredKeyRetire>(policy),
@@ -14592,7 +14754,7 @@ impl SnapshotField {
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 56 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 57 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -14711,6 +14873,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<HeldRepliesAtDeadline>(),
     PolicyEntry::of::<RedeclaredKeyAnnounce>(),
     PolicyEntry::of::<ReplyErrKey>(),
+    PolicyEntry::of::<ReplyErrQos>(),
     PolicyEntry::of::<LivelinessInterestKeyexprs>(),
     PolicyEntry::of::<DeclaredKeyAnnounce>(),
     PolicyEntry::of::<DeclaredKeyRetire>(),
@@ -14731,7 +14894,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
 /// carries its capability: its id, then each of its values after a NUL, as its value type
 /// keeps them (`NAMES`). What a profile the build declares may state for a build that has the
 /// policy (`crate::profile_table::check_when_built`); read as the build compiles.
-pub const STATABLE_POLICY_NAMES: [&str; 90] = [
+pub const STATABLE_POLICY_NAMES: [&str; 91] = [
     MulticastLoopback::NAMES,
     TcpKeepalive::NAMES,
     TxNoProgressDeadline::NAMES,
@@ -14811,6 +14974,7 @@ pub const STATABLE_POLICY_NAMES: [&str; 90] = [
     DeclareQosExt::NAMES,
     RedeclaredKeyAnnounce::NAMES,
     ReplyErrKey::NAMES,
+    ReplyErrQos::NAMES,
     LivelinessInterestKeyexprs::NAMES,
     DeclaredKeyAnnounce::NAMES,
     DeclaredKeyRetire::NAMES,
@@ -14944,6 +15108,7 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("declare-qos-ext", "implied"),
         Statement::new("redeclared-key-announce", "again"),
         Statement::new("reply-err-key", "empty"),
+        Statement::new("reply-err-qos", "data-block"),
         Statement::new("liveliness-interest-keyexprs", "ask"),
         Statement::new("declared-key-announce", "at-declare"),
         Statement::new("declared-key-retire", "at-undeclare"),
@@ -14961,7 +15126,7 @@ const PROFILE_STANDARD: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 54 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 55 + count_set(&CARRIED));
 
 /// The profile `fixed-keys`: For a deployment whose nodes share one dictionary of key ids
 /// and send no declarations: keys go on the wire by their id, a peer that echoes no
@@ -15086,6 +15251,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("declare-qos-ext", "implied"),
         Statement::new("redeclared-key-announce", "again"),
         Statement::new("reply-err-key", "empty"),
+        Statement::new("reply-err-qos", "data-block"),
         Statement::new("liveliness-interest-keyexprs", "ask"),
         Statement::new("declared-key-announce", "at-declare"),
         Statement::new("declared-key-retire", "at-undeclare"),
@@ -15103,7 +15269,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 54 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 55 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at its default, as in standard. A
@@ -15224,6 +15390,7 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("declare-qos-ext", "implied"),
         Statement::new("redeclared-key-announce", "again"),
         Statement::new("reply-err-key", "empty"),
+        Statement::new("reply-err-qos", "data-block"),
         Statement::new("liveliness-interest-keyexprs", "ask"),
         Statement::new("declared-key-announce", "at-first-entity"),
         Statement::new("declared-key-retire", "at-close"),
@@ -15241,7 +15408,7 @@ const PROFILE_EXTENDED: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 54 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 55 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub const DECLARED_PROFILES: [Profile; 3] =
@@ -15249,7 +15416,7 @@ pub const DECLARED_PROFILES: [Profile; 3] =
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 92] = [
+const OWN_ZENOH_PICO: [OwnValue; 93] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -15647,6 +15814,11 @@ const OWN_ZENOH_PICO: [OwnValue; 92] = [
         <ReplyErrKey as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "reply-err-qos",
+        "data-block",
+        <ReplyErrQos as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "liveliness-interest-keyexprs",
         "ask",
         <LivelinessInterestKeyexprs as PolicyValue>::DEFAULT as usize,
@@ -15792,6 +15964,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
         Statement::new("declare-qos-ext", "implied"),
         Statement::new("redeclared-key-announce", "again"),
         Statement::new("reply-err-key", "empty"),
+        Statement::new("reply-err-qos", "data-block"),
         Statement::new("liveliness-interest-keyexprs", "ask"),
         Statement::new("declared-key-announce", "at-declare"),
         Statement::new("declared-key-retire", "at-undeclare"),
@@ -15808,7 +15981,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 92] = [
+const OWN_ZENOH_C: [OwnValue; 93] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -16204,6 +16377,11 @@ const OWN_ZENOH_C: [OwnValue; 92] = [
         "reply-err-key",
         "query-key",
         <ReplyErrKey as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "reply-err-qos",
+        "query",
+        <ReplyErrQos as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "liveliness-interest-keyexprs",
@@ -16351,6 +16529,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
         Statement::new("declare-qos-ext", "stamped"),
         Statement::new("redeclared-key-announce", "once"),
         Statement::new("reply-err-key", "query-key"),
+        Statement::new("reply-err-qos", "query"),
         Statement::new("liveliness-interest-keyexprs", "ask"),
         Statement::new("declared-key-announce", "at-declare"),
         Statement::new("declared-key-retire", "at-undeclare"),
@@ -16367,7 +16546,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 92] = [
+const OWN_ZENOH: [OwnValue; 93] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -16765,6 +16944,11 @@ const OWN_ZENOH: [OwnValue; 92] = [
         <ReplyErrKey as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "reply-err-qos",
+        "query",
+        <ReplyErrQos as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "liveliness-interest-keyexprs",
         "ask",
         <LivelinessInterestKeyexprs as PolicyValue>::DEFAULT as usize,
@@ -16910,6 +17094,7 @@ const PROFILE_OF_ZENOH: Profile = Profile {
         Statement::new("declare-qos-ext", "stamped"),
         Statement::new("redeclared-key-announce", "once"),
         Statement::new("reply-err-key", "query-key"),
+        Statement::new("reply-err-qos", "query"),
         Statement::new("liveliness-interest-keyexprs", "ask"),
         Statement::new("declared-key-announce", "at-declare"),
         Statement::new("declared-key-retire", "at-undeclare"),

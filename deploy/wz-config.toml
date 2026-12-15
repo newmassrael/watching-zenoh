@@ -11551,6 +11551,36 @@ zenoh-c = "query-key"
 zenoh = "query-key"
 
 [[policy]]
+id = "reply-err-qos"
+kind = "choice"
+kconfig = "WZ_POLICY_REPLY_ERR_QOS"
+choices = ["query", "data-block"]
+default = "data-block"
+upstream = "Sends an Err at the QoS of the query it answers (`zenoh/src/api/builders/reply.rs` @ `ext_qos: self.query.inner.qos.into(),`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: the Response that carries an Err states the QoS it goes at.
+wire = "visible"
+since = 2
+help = '''
+The QoS a session sends an Err at, in the Response that carries it and on the
+link. `query` is zenoh's: the priority, congestion control and express of the
+query it answers, as a reply goes. `data-block`, as zenoh-pico does, sends
+every Err at the data priority, blocking and not express, whatever the query
+asked: an Err waits for room on a full link rather than being dropped. A reply
+that is not an Err goes at the query's QoS under either value.
+'''
+
+[policy.original_default]
+# zenoh-pico makes the QoS of every Err it sends of its own and sends it blocking
+# (`vendor/zenoh-pico/src/net/primitives.c` @
+# `_z_n_qos_t qos = _z_n_qos_make(false, true, Z_PRIORITY_DEFAULT);`).
+zenoh-pico = "data-block"
+zenoh-c = "query"
+zenoh = "query"
+
+[[policy]]
 id = "liveliness-interest-keyexprs"
 kind = "choice"
 kconfig = "WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS"
@@ -12056,6 +12086,7 @@ declare-qos-ext = "implied"
 redeclared-key-announce = "again"
 initial-push-interest-id = "zero"
 reply-err-key = "empty"
+reply-err-qos = "data-block"
 liveliness-interest-keyexprs = "ask"
 declared-key-announce = "at-declare"
 declared-key-retire = "at-undeclare"
@@ -12162,6 +12193,7 @@ declare-qos-ext = "implied"
 redeclared-key-announce = "again"
 initial-push-interest-id = "zero"
 reply-err-key = "empty"
+reply-err-qos = "data-block"
 liveliness-interest-keyexprs = "ask"
 declared-key-announce = "at-declare"
 declared-key-retire = "at-undeclare"
@@ -12264,6 +12296,7 @@ declare-qos-ext = "implied"
 redeclared-key-announce = "again"
 initial-push-interest-id = "zero"
 reply-err-key = "empty"
+reply-err-qos = "data-block"
 liveliness-interest-keyexprs = "ask"
 declared-key-announce = "at-first-entity"
 declared-key-retire = "at-close"

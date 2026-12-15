@@ -47,6 +47,27 @@ mod generated;
 
 pub use generated::*;
 
+/// How a session writes an Err, read off its policy where its writer is made: the key the Err
+/// names (`reply-err-key`) and the QoS it goes at (`reply-err-qos`). A build of one value of
+/// each holds no byte of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ErrForm {
+    /// The key an Err names.
+    pub key: ReplyErrKey,
+    /// The QoS an Err goes at.
+    pub qos: ReplyErrQos,
+}
+
+impl ErrForm {
+    /// The form `policy` states.
+    pub const fn of(policy: &SessionPolicy) -> Self {
+        Self {
+            key: policy.reply_err_key(),
+            qos: policy.reply_err_qos(),
+        }
+    }
+}
+
 impl SnResolution {
     /// The two-bit code the width has in an InitSyn and a Join (`seq_num_res`): zenoh's
     /// `Resolution` for a frame's sequence number, and zenoh-pico's `Z_SN_RESOLUTION`, which it
@@ -855,6 +876,17 @@ mod tests {
             original_default("reply-err-key", Original::ZenohC),
             Some("query-key")
         );
+        // zenoh-pico sends an Err at a QoS of its own; zenoh at the query's, and zenoh-c's Err is
+        // zenoh's.
+        assert_eq!(original_default("reply-err-qos", Original::ZenohPico), None);
+        assert_eq!(
+            original_default("reply-err-qos", Original::Zenoh),
+            Some("query")
+        );
+        assert_eq!(
+            original_default("reply-err-qos", Original::ZenohC),
+            Some("query")
+        );
         // zenoh-pico's accept task closes a connection it has no room for unread; zenoh writes a
         // Close that says why, and zenoh-c's listener is zenoh's.
         assert_eq!(original_default("link-refusal", Original::ZenohPico), None);
@@ -1043,6 +1075,9 @@ mod tests {
                 .select_reply_err_key(own_or_build(original, ReplyErrKey::STATED))
                 .expect("inside the domain");
             build
+                .select_reply_err_qos(own_or_build(original, ReplyErrQos::STATED))
+                .expect("inside the domain");
+            build
                 .select_retraction_naming(own_or_build(original, RetractionNaming::STATED))
                 .expect("inside the domain");
             build
@@ -1108,6 +1143,7 @@ mod tests {
                     "redeclared-key-announce",
                     "initial-push-interest-id",
                     "reply-err-key",
+                    "reply-err-qos",
                     "retraction-naming",
                     "entity-key-declaration",
                     "close-tells-peers",
@@ -1185,6 +1221,13 @@ mod tests {
                 assert_eq!(
                     SessionPolicy::of_original(pico).reply_err_key(),
                     ReplyErrKey::Empty
+                );
+            }
+            if !ReplyErrQos::STATED && !ReplyErrQos::own_allowance_stated(pico) {
+                assert!(ReplyErrQos::DOMAIN.contains(ReplyErrQos::DataBlock));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).reply_err_qos(),
+                    ReplyErrQos::DataBlock
                 );
             }
             if !RetractionNaming::STATED && !RetractionNaming::own_allowance_stated(pico) {
@@ -1434,6 +1477,7 @@ mod tests {
         pico!(RedeclaredKeyAnnounce, RedeclaredKeyAnnounce::Again);
         pico!(InitialPushInterestId, InitialPushInterestId::Zero);
         pico!(ReplyErrKey, ReplyErrKey::Empty);
+        pico!(ReplyErrQos, ReplyErrQos::DataBlock);
         pico!(LinkRefusal, LinkRefusal::Fin);
         pico!(EstablishmentFailure, EstablishmentFailure::Fin);
         let tls = if cfg!(feature = "carries-tls-empty-roots-refused") {

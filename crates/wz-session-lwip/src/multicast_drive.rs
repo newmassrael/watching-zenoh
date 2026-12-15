@@ -1236,7 +1236,7 @@ mod tests {
         let sink = MulticastReplySink::new(
             queue.clone(),
             wz_session_core::policy::DeclareQosExt::Stamped,
-            wz_session_core::policy::ReplyErrKey::default(),
+            wz_session_core::policy::ErrForm::default(),
         );
         let drain = queue.clone();
 
@@ -1372,7 +1372,7 @@ mod tests {
         let sink = MulticastReplySink::new(
             queue.clone(),
             wz_session_core::policy::DeclareQosExt::Stamped,
-            wz_session_core::policy::ReplyErrKey::default(),
+            wz_session_core::policy::ErrForm::default(),
         );
         let drain = queue.clone();
 

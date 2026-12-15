@@ -1182,6 +1182,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "empty",
     ),
     (
+        "reply-err-qos",
+        "WZ_POLICY_REPLY_ERR_QOS",
+        &["query", "data-block"],
+        "data-block",
+    ),
+    (
         "liveliness-interest-keyexprs",
         "WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS",
         &["ask", "omit"],
@@ -1371,6 +1377,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_REDECLARED_KEY_ANNOUNCE", "zenoh", "once"),
     ("WZ_POLICY_REPLY_ERR_KEY", "zenoh-c", "query-key"),
     ("WZ_POLICY_REPLY_ERR_KEY", "zenoh", "query-key"),
+    ("WZ_POLICY_REPLY_ERR_QOS", "zenoh-c", "query"),
+    ("WZ_POLICY_REPLY_ERR_QOS", "zenoh", "query"),
     ("WZ_POLICY_RETRACTION_NAMING", "zenoh-c", "none"),
     ("WZ_POLICY_RETRACTION_NAMING", "zenoh", "none"),
     ("WZ_POLICY_ENTITY_KEY_DECLARATION", "zenoh-c", "zenoh"),

@@ -3661,8 +3661,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if self.send_reply_as_descriptor(parts) {
             return Ok(());
         }
-        // The parts as the wire carries them: an Err under `reply-err-key` = `empty` names no key.
-        let wire = parts.with_err_key(self.params.policy.reply_err_key());
+        // The parts as the wire carries them: an Err in the form the session's policy states.
+        let wire = parts.with_err_form(crate::policy::ErrForm::of(&self.params.policy));
         #[cfg(feature = "alloc")]
         if !self.reply_can_be_written_from_parts() {
             let response = crate::query::QueryReply::from_parts(&wire)
@@ -18164,7 +18164,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         parts: &crate::reply_stage::ReplyParts<'_>,
         out: &mut [u8],
     ) -> Result<Option<WrittenReply>, UnwritableReply> {
-        let wire = parts.with_err_key(self.params.policy.reply_err_key());
+        let wire = parts.with_err_form(crate::policy::ErrForm::of(&self.params.policy));
         let writer =
             crate::lent_response::ResponseWriter::new(wire).map_err(|_| UnwritableReply)?;
         #[cfg(feature = "shared-key-ids")]

@@ -3723,7 +3723,7 @@ mod tests {
                 &MulticastReplySink::new(
                     &link_written,
                     wz_session_core::policy::DeclareQosExt::Stamped,
-                    wz_session_core::policy::ReplyErrKey::default(),
+                    wz_session_core::policy::ErrForm::default(),
                 ),
             );
             let member_written = Written::default();

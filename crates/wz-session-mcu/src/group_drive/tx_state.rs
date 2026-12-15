@@ -645,9 +645,10 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
         self.params.policy.declare_qos_ext()
     }
 
-    /// The key the group's session names on an Err: its params' `reply-err-key`.
-    pub fn reply_err_key(&self) -> wz_session_core::policy::ReplyErrKey {
-        self.params.policy.reply_err_key()
+    /// The form the group's session writes an Err in: its params' `reply-err-key` and
+    /// `reply-err-qos`.
+    pub fn err_form(&self) -> wz_session_core::policy::ErrForm {
+        wz_session_core::policy::ErrForm::of(&self.params.policy)
     }
 
     /// Send `message`, a reply lent for the call, at once: admitted by the quota, or dropped and

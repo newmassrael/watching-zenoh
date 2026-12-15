@@ -992,6 +992,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
+            "reply-err-qos": {
+              "description": "The QoS a session sends an Err at, in the Response that carries it and on the link.",
+              "enum": [
+                "query",
+                "data-block"
+              ],
+              "default": "data-block",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
             "liveliness-interest-keyexprs": {
               "description": "What the Interest of a liveliness subscriber and of a liveliness get asks the peer for besides its tokens.",
               "enum": [

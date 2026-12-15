@@ -218,21 +218,35 @@ impl<'a> ReplyParts<'a> {
         }
     }
 
-    /// The parts as the wire carries them under `reply-err-key` = `key`: an Err names no key under
-    /// `empty` (an empty `keyexpr`, which every writer of a reply writes as id 0 and no text), and
-    /// every other reply, and every reply under `query-key`, is as it is.
-    // The key is cleared where the parts lie, so the parts are moved once, not once for each arm.
-    pub fn with_err_key(self, key: crate::policy::ReplyErrKey) -> Self {
+    /// The parts as the wire carries them under `form`: an Err names no key under
+    /// `reply-err-key` = `empty` (an empty `keyexpr`, which every writer of a reply writes as id 0
+    /// and no text), and goes at [`Self::DATA_BLOCK_ERR_QOS`] under `reply-err-qos` = `data-block`;
+    /// every other reply, and an Err under `query-key` and `query`, is as it is.
+    // The fields are set where the parts lie, so the parts are moved once, not once for each arm.
+    pub fn with_err_form(self, form: crate::policy::ErrForm) -> Self {
         #[cfg(feature = "query-reply-err")]
         let mut parts = self;
         #[cfg(feature = "query-reply-err")]
-        if key == crate::policy::ReplyErrKey::Empty && matches!(parts.kind, PartsKind::Err { .. }) {
-            parts.keyexpr = "";
+        if matches!(parts.kind, PartsKind::Err { .. }) {
+            if form.key == crate::policy::ReplyErrKey::Empty {
+                parts.keyexpr = "";
+            }
+            if form.qos == crate::policy::ReplyErrQos::DataBlock {
+                parts.qos = Self::DATA_BLOCK_ERR_QOS;
+            }
         }
         #[cfg(not(feature = "query-reply-err"))]
-        let (parts, _) = (self, key);
+        let (parts, _) = (self, form);
         parts
     }
+
+    /// The QoS every Err goes at under `reply-err-qos` = `data-block`: the data priority,
+    /// blocking, not express.
+    pub const DATA_BLOCK_ERR_QOS: QosLevel = QosLevel::from_parts(
+        crate::qos::Priority::DEFAULT,
+        crate::qos::CongestionControl::Block,
+        false,
+    );
 
     /// The payload of the Err a session sends in the place of a reply whose own bytes it could not
     /// write ([`Self::err_in_place`]).
@@ -260,7 +274,7 @@ impl<'a> ReplyParts<'a> {
         None
     }
 
-    /// Whether the parts are an Err that names no key ([`Self::with_err_key`]): the one reply a
+    /// Whether the parts are an Err that names no key ([`Self::with_err_form`]): the one reply a
     /// writer writes with no key.
     pub fn is_keyless_err(&self) -> bool {
         #[cfg(feature = "query-reply-err")]
@@ -532,6 +546,42 @@ mod tests {
                 source_info: None,
             },
         )
+    }
+
+    /// An Err goes at the QoS its form states: under `data-block` at the data priority, blocking
+    /// and not express whatever the query asked, under `query` at the query's; a reply that is not
+    /// an Err goes at the query's under either. Turned red by `with_err_form` leaving an Err's QoS
+    /// under `data-block`, or setting it on a reply.
+    #[cfg(feature = "query-reply-err")]
+    #[test]
+    fn an_err_goes_at_the_qos_its_form_states() {
+        use crate::policy::{ErrForm, ReplyErrKey, ReplyErrQos};
+        use crate::qos::{CongestionControl, Priority};
+        let asked = QosLevel::from_parts(Priority::RealTime, CongestionControl::Drop, true);
+        let err = ReplyParts::new(
+            1,
+            "a/b",
+            None,
+            asked,
+            PartsKind::Err {
+                encoding: None,
+                payload: b"no",
+            },
+        );
+        let form = |qos| ErrForm {
+            key: ReplyErrKey::QueryKey,
+            qos,
+        };
+        let pinned = err.with_err_form(form(ReplyErrQos::DataBlock)).qos;
+        assert_eq!(pinned.priority(), Priority::DEFAULT);
+        assert_eq!(pinned.congestion(), CongestionControl::Block);
+        assert!(!pinned.is_express());
+        assert_eq!(err.with_err_form(form(ReplyErrQos::Query)).qos, asked);
+        let reply = ReplyParts {
+            qos: asked,
+            ..put(b"ok", None)
+        };
+        assert_eq!(reply.with_err_form(form(ReplyErrQos::DataBlock)).qos, asked);
     }
 
     /// What a keeper of Finals was told of each Request, in order.

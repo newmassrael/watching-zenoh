@@ -2924,7 +2924,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         f(&MulticastReplySink::new(
             StageReplies(self),
             self.stage.declare_form(),
-            self.stage.reply_err_key(),
+            self.stage.err_form(),
         ));
     }
 
