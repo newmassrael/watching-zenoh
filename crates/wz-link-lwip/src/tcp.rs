@@ -42,7 +42,8 @@ use lwip_sys::{
     err_enum_t_ERR_MEM, err_enum_t_ERR_OK, err_enum_t_ERR_VAL, err_t, ip_addr_t, pbuf,
     pbuf_copy_partial, pbuf_free, tcp_abort, tcp_accept, tcp_arg, tcp_bind, tcp_close, tcp_connect,
     tcp_err, tcp_listen_with_backlog, tcp_new, tcp_output, tcp_pcb, tcp_recv, tcp_recved, tcp_sent,
-    tcp_write, wz_lwip_now_ms, wz_lwip_tcp_remote_ip, wz_lwip_tcp_remote_port, wz_lwip_tcp_sndbuf,
+    tcp_write, wz_lwip_now_ms, wz_lwip_tcp_keepalive, wz_lwip_tcp_remote_ip,
+    wz_lwip_tcp_remote_port, wz_lwip_tcp_set_keepalive, wz_lwip_tcp_sndbuf,
     wz_lwip_tcp_tmr_interval, wz_lwip_tcp_window, wz_lwip_tcp_write_room,
 };
 
@@ -364,6 +365,26 @@ impl<const RX: usize> LwipTcpSocket<RX> {
             tcp_err(pcb, Some(err_thunk::<RX>));
         }
         Self { inner }
+    }
+
+    /// Have lwIP probe the connection while it idles (`SOF_KEEPALIVE`, a BSD socket's
+    /// `SO_KEEPALIVE`), or not; nothing once the control block is gone. A connection is made
+    /// without it, so the caller states it: the session tier sets the value its `tcp-keepalive`
+    /// states.
+    pub fn set_keep_alive(&self, on: bool) {
+        let pcb = self.inner.pcb;
+        if pcb.is_null() {
+            return;
+        }
+        // SAFETY: `pcb` is the live control block of this connection.
+        unsafe { wz_lwip_tcp_set_keepalive(pcb, core::ffi::c_int::from(on)) }
+    }
+
+    /// Whether lwIP probes the connection while it idles; `false` once the control block is gone.
+    pub fn keeps_alive(&self) -> bool {
+        let pcb = self.inner.pcb;
+        // SAFETY: `pcb` is the live control block of this connection.
+        !pcb.is_null() && unsafe { wz_lwip_tcp_keepalive(pcb) } != 0
     }
 
     /// The other end of the connection: its address and port. Zeros once the control block is
@@ -744,6 +765,9 @@ pub struct LwipTcpListener<const RX: usize, const Q: usize, const S: usize = 0> 
     pcb: Cell<*mut tcp_pcb>,
     ready: UnsafeCell<heapless::Deque<LwipTcpSocket<RX>, Q>>,
     refused: Cell<u32>,
+    /// Whether the port, and so each connection it accepts, is kept alive
+    /// ([`set_keep_alive`](Self::set_keep_alive)).
+    keep_alive: Cell<bool>,
     /// `static-link-storage`: the cells an accepted connection is made in.
     #[cfg(feature = "static-link-storage")]
     pool: Cell<Option<&'static TcpSocketPool<RX, S>>>,
@@ -767,9 +791,31 @@ impl<const RX: usize, const Q: usize, const S: usize> LwipTcpListener<RX, Q, S> 
             pcb: Cell::new(ptr::null_mut()),
             ready: UnsafeCell::new(heapless::Deque::new()),
             refused: Cell::new(0),
+            keep_alive: Cell::new(false),
             #[cfg(feature = "static-link-storage")]
             pool: Cell::new(None),
         }
+    }
+
+    /// Have lwIP keep the port and each connection it accepts alive (`SOF_KEEPALIVE`), or not:
+    /// the port's control block hands the option to every connection it accepts, so a connection
+    /// is kept alive from its handshake on. Taken now by a listener that listens and when it
+    /// starts by one that does not yet; a listener is made without it.
+    pub fn set_keep_alive(&self, on: bool) {
+        self.keep_alive.set(on);
+        let pcb = self.pcb.get();
+        if !pcb.is_null() {
+            // SAFETY: `pcb` is the live listening block.
+            unsafe { wz_lwip_tcp_set_keepalive(pcb, core::ffi::c_int::from(on)) }
+        }
+    }
+
+    /// Whether the port's control block keeps alive the connections it accepts; `false` until it
+    /// listens.
+    pub fn keeps_alive(&self) -> bool {
+        let pcb = self.pcb.get();
+        // SAFETY: `pcb` is the live listening block.
+        !pcb.is_null() && unsafe { wz_lwip_tcp_keepalive(pcb) } != 0
     }
 
     /// Listen on `port` (0: the stack picks one, read back with
@@ -814,6 +860,9 @@ impl<const RX: usize, const Q: usize, const S: usize> LwipTcpListener<RX, Q, S> 
         if pcb.is_null() {
             return Err(TcpError::PcbExhausted);
         }
+        // SAFETY: `pcb` is valid. `tcp_listen_with_backlog` copies its options to the listening
+        // block, which hands them on to each connection.
+        unsafe { wz_lwip_tcp_set_keepalive(pcb, core::ffi::c_int::from(self.keep_alive.get())) };
         // SAFETY: `pcb` is valid; a null address is "any".
         let bound = unsafe { tcp_bind(pcb, ptr::null(), port) };
         if bound as core::ffi::c_int != err_enum_t_ERR_OK as core::ffi::c_int {
@@ -1151,6 +1200,35 @@ mod tests {
     static LISTENER: LwipTcpListener<RX, 2, 2> = LwipTcpListener::new();
     static NARROW: LwipTcpListener<RX, 1, 2> = LwipTcpListener::new();
     static QUIET: LwipTcpListener<RX, 2, 2> = LwipTcpListener::new();
+    static KEPT: LwipTcpListener<RX, 2, 2> = LwipTcpListener::new();
+
+    /// A listener told to keep connections alive before it listens hands the option to the
+    /// connection it accepts, through lwIP's own inheritance, and a connection made without it
+    /// takes and drops it when told. Neither keeps alive unless told: a listener and a connection
+    /// are made without it. Turned red by a `start` that drops the option the listener was told,
+    /// a setter that writes nothing (`wz_lwip_tcp_set_keepalive`) or a reading of another bit.
+    #[test]
+    fn a_listener_hands_keep_alive_to_the_connections_it_accepts() {
+        let (_gate, link) = lwip_test_link();
+        assert!(
+            !KEPT.keeps_alive(),
+            "a listener that does not listen keeps nothing"
+        );
+        KEPT.set_keep_alive(true);
+        tcp_listen(&KEPT, 47_450).unwrap();
+        assert!(KEPT.keeps_alive(), "the port took it as it started");
+        let client = tcp_connect::<RX>(&link, [127, 0, 0, 1], 47_450).unwrap();
+        assert!(!client.keeps_alive(), "a connection is made without it");
+        until(&link, || KEPT.waiting() == 1);
+        let accepted = KEPT.accept().expect("the connection that arrived");
+        assert!(accepted.keeps_alive(), "inherited from the port");
+        client.set_keep_alive(true);
+        assert!(client.keeps_alive());
+        client.set_keep_alive(false);
+        assert!(!client.keeps_alive());
+        KEPT.set_keep_alive(false);
+        assert!(!KEPT.keeps_alive(), "a listening port takes it now");
+    }
 
     /// A write of the stream takes what the connection has room for and no more: against a peer
     /// that reads nothing the room runs out, a write then queues nothing and says so, and nothing

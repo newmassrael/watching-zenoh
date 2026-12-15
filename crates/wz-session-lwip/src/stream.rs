@@ -38,6 +38,8 @@ use wz_link_lwip::tcp::{LwipTcpListener, LwipTcpSocket, TcpError, TcpState};
 use wz_link_lwip::{ipv4_addr_from_octets, ipv4_octets, netif_names_of, route_source, LwipLink};
 use wz_runtime_coop::session_drive::LinkProto;
 use wz_runtime_coop::stream_link::{StreamDial, StreamEnds, StreamListen, StreamSocket};
+use wz_session_core::policy::TcpKeepalive;
+use wz_session_core::policy_binding::PolicyValue;
 use wz_session_core::session_init_params::{TcpConnection, TcpMss};
 use wz_session_core::transport_refusal::LinkOpenError;
 
@@ -202,6 +204,8 @@ where
 {
     link: L,
     service: Service,
+    /// Whether each connection it makes is kept alive.
+    keepalive: TcpKeepalive,
     /// `static-link-storage`: the cells a connection is made in.
     #[cfg(feature = "static-link-storage")]
     pool: &'static TcpSocketPool<RX, S>,
@@ -211,23 +215,35 @@ impl<L, const RX: usize, const S: usize> LwipTcpDial<L, RX, S>
 where
     L: Deref<Target = LwipLink> + Clone,
 {
-    /// A dial over `link`, making each connection on the heap.
+    /// A dial over `link`, making each connection on the heap, kept alive as the build's
+    /// `tcp-keepalive` states.
     #[cfg(not(feature = "static-link-storage"))]
     pub fn new(link: L) -> Self {
         Self {
             link,
             service: None,
+            keepalive: TcpKeepalive::DEFAULT,
         }
     }
 
-    /// A dial over `link`, making each connection in a cell of `pool`.
+    /// A dial over `link`, making each connection in a cell of `pool`, kept alive as the build's
+    /// `tcp-keepalive` states.
     #[cfg(feature = "static-link-storage")]
     pub fn new(link: L, pool: &'static TcpSocketPool<RX, S>) -> Self {
         Self {
             link,
             service: None,
+            keepalive: TcpKeepalive::DEFAULT,
             pool,
         }
+    }
+
+    /// The same dial, each connection of which is kept alive as `keepalive` says: the value of
+    /// `tcp-keepalive` in the snapshot of the session that dials.
+    #[must_use]
+    pub const fn keeping_alive(mut self, keepalive: TcpKeepalive) -> Self {
+        self.keepalive = keepalive;
+        self
     }
 
     /// The same dial, whose polls (and those of the streams it yields) run `service` first: how an
@@ -251,6 +267,7 @@ where
         #[cfg(feature = "static-link-storage")]
         let socket = LwipTcpSocket::<RX>::connect_in(&self.link, addr, port, self.pool);
         let socket = socket.map_err(open_error)?;
+        socket.set_keep_alive(keeps_alive(self.keepalive));
         Ok(LwipTcpStream {
             socket: RefCell::new(socket),
             link: self.link.clone(),
@@ -258,6 +275,15 @@ where
             peer: to,
         })
     }
+}
+
+/// Whether lwIP is to probe a connection while it idles under `keepalive`: at `on`, as zenoh-pico's
+/// lwIP port sets `SO_KEEPALIVE` on the socket it dials, the one it listens on and each it accepts
+/// (`vendor/zenoh-pico/src/link/transport/tcp/tcp_lwip.c` @
+/// `if (setsockopt(con_socket, SOL_SOCKET, SO_KEEPALIVE, (void *)&flags, sizeof(flags)) < 0) {`),
+/// and not at `os-default`, where lwIP's own is none, as zenoh's TCP link sets none.
+fn keeps_alive(keepalive: TcpKeepalive) -> bool {
+    keepalive == TcpKeepalive::On
 }
 
 /// What a failed connect means to the stack: a table without room is worth a retry, a receive
@@ -341,19 +367,33 @@ where
     link: L,
     service: Service,
     listener: &'static LwipTcpListener<RX, Q, S>,
+    /// Whether the port and each connection it yields are kept alive.
+    keepalive: TcpKeepalive,
 }
 
 impl<L, const RX: usize, const Q: usize, const S: usize> LwipTcpListen<L, RX, Q, S>
 where
     L: Deref<Target = LwipLink> + Clone,
 {
-    /// Take the connections of `listener`, polling lwIP through `link`.
+    /// Take the connections of `listener`, polling lwIP through `link`, the port and each
+    /// connection kept alive as the build's `tcp-keepalive` states.
     pub fn new(link: L, listener: &'static LwipTcpListener<RX, Q, S>) -> Self {
         Self {
             link,
             service: None,
             listener,
+            keepalive: TcpKeepalive::DEFAULT,
         }
+        .keeping_alive(TcpKeepalive::DEFAULT)
+    }
+
+    /// The same listener, the port and each connection of which are kept alive as `keepalive`
+    /// says: the value of `tcp-keepalive` in the snapshot of the session that listens.
+    #[must_use]
+    pub fn keeping_alive(mut self, keepalive: TcpKeepalive) -> Self {
+        self.keepalive = keepalive;
+        self.listener.set_keep_alive(keeps_alive(keepalive));
+        self
     }
 
     /// The same listener, whose polls (and those of the streams it yields) run `service` first.
@@ -382,6 +422,8 @@ where
         // A connection arrives as its handshake is processed.
         pump(&self.link, self.service);
         Ok(self.listener.accept().map(|socket| {
+            // Inherited from the port already; set again as zenoh-pico sets it on each accept.
+            socket.set_keep_alive(keeps_alive(self.keepalive));
             let (addr, port) = socket.peer();
             let peer = SocketAddrV4::new(Ipv4Addr::from(addr), port);
             LwipTcpStream {
@@ -712,6 +754,68 @@ mod tests {
             "the batch came back whole"
         );
         assert_eq!(driver.lost(), None);
+    }
+
+    #[cfg(all(not(feature = "static-link-storage"), not(feature = "session-slot")))]
+    static KEPT_LISTENER: LwipTcpListener<RX, 2> = LwipTcpListener::new();
+
+    #[cfg(all(not(feature = "static-link-storage"), not(feature = "session-slot")))]
+    static UNKEPT_LISTENER: LwipTcpListener<RX, 2> = LwipTcpListener::new();
+
+    /// `tcp-keepalive` at each of its values: `on` has lwIP keep a dialled connection, the port
+    /// and the connection it accepts alive, as zenoh-pico's lwIP port sets `SO_KEEPALIVE` on the
+    /// three, and `os-default` leaves the three as lwIP makes a control block, with none. The dial
+    /// and the port built without a value keep the build's. Turned red by a dial or a listen that
+    /// sets nothing (`LwipTcpDial::begin`, `LwipTcpListen::keeping_alive`), or by an accept that
+    /// does not apply its listen's (`LwipTcpListen::accept`).
+    #[cfg(all(not(feature = "static-link-storage"), not(feature = "session-slot")))]
+    #[test]
+    fn a_dialled_and_an_accepted_stream_keep_alive_as_the_value_they_were_given() {
+        let (_gate, link) = lwip_test_link();
+        let link: &'static LwipLink = std::boxed::Box::leak(std::boxed::Box::new(link));
+        let build = TcpKeepalive::DEFAULT == TcpKeepalive::On;
+        for (keepalive, on, listener, port) in [
+            (TcpKeepalive::On, true, &KEPT_LISTENER, 47_521),
+            (TcpKeepalive::OsDefault, false, &UNKEPT_LISTENER, 47_522),
+        ] {
+            listener.listen(port).unwrap();
+            let listen = LwipTcpListen::new(link, listener);
+            assert_eq!(listener.keeps_alive(), build, "a port of the build's value");
+            let listen = listen.keeping_alive(keepalive);
+            assert_eq!(listener.keeps_alive(), on, "{keepalive:?}: the port");
+            let built = dial(link)
+                .dial(SocketAddr::from(([127, 0, 0, 1], port)))
+                .expect("dial");
+            assert_eq!(
+                built.socket.borrow().keeps_alive(),
+                build,
+                "the build's dial"
+            );
+            let dialled = dial(link)
+                .keeping_alive(keepalive)
+                .dial(SocketAddr::from(([127, 0, 0, 1], port)))
+                .expect("dial");
+            assert_eq!(
+                dialled.socket.borrow().keeps_alive(),
+                on,
+                "{keepalive:?}: a dial"
+            );
+            let mut accepted = 0;
+            for _ in 0..4_000 {
+                if let Some(stream) = listen.accept().expect("the listener is sound") {
+                    assert_eq!(
+                        stream.socket.borrow().keeps_alive(),
+                        on,
+                        "{keepalive:?}: accepted"
+                    );
+                    accepted += 1;
+                    if accepted == 2 {
+                        break;
+                    }
+                }
+            }
+            assert_eq!(accepted, 2, "both connections arrived");
+        }
     }
 
     #[cfg(all(not(feature = "static-link-storage"), not(feature = "session-slot")))]
