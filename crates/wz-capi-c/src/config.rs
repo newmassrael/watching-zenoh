@@ -2138,6 +2138,66 @@ mod tests {
         }
     }
 
+    /// `scouting/multicast/address` is a socket address in zenoh's config
+    /// (`commons/zenoh-config/src/lib.rs` @ `address: Option<SocketAddr>,`), so each door refuses
+    /// a value that is not one, a zenoh-pico locator or a group with no port among them, as it
+    /// refuses an id zenoh cannot type, and takes one that is, or `null`. Turned red by a door that
+    /// stores the value and leaves its refusal to the scout and the open (`ConfigState::refuses`).
+    #[test]
+    fn a_group_address_zenoh_cannot_type_is_refused_at_each_door() {
+        let refused = [
+            "\"udp/224.0.0.231:7493\"",
+            "\"224.0.0.231\"",
+            "\"\"",
+            "7446",
+            "true",
+        ];
+        let accepted = ["\"224.0.0.231:7493\"", "\"[ff05::231]:7493\"", "null"];
+        let key = std::ffi::CString::new(MULTICAST_ADDRESS_KEY).expect("no NUL");
+        let parent = std::ffi::CString::new("scouting/multicast").expect("no NUL");
+        for value in refused {
+            let v = std::ffi::CString::new(value).expect("no NUL");
+            // SAFETY: a config built through the C doors, and NUL-terminated strings.
+            let mut cfg = unsafe { config_of(&[]) };
+            let before = unsafe { get_text(&cfg, MULTICAST_ADDRESS_KEY) };
+            let rc = unsafe {
+                zc_config_insert_json5(z_config_loan_mut(&mut cfg), key.as_ptr(), v.as_ptr())
+            };
+            assert_eq!(rc, Z_EGENERIC, "insert `{value}`");
+            let object =
+                std::ffi::CString::new(format!("{{\"address\":{value}}}")).expect("no NUL");
+            let rc = unsafe {
+                zc_config_insert_json5(
+                    z_config_loan_mut(&mut cfg),
+                    parent.as_ptr(),
+                    object.as_ptr(),
+                )
+            };
+            assert_eq!(rc, Z_EGENERIC, "insert of an object holding `{value}`");
+            assert_eq!(
+                unsafe { get_text(&cfg, MULTICAST_ADDRESS_KEY) },
+                before,
+                "the inserts of `{value}` were refused and must have stored nothing"
+            );
+            let document = std::ffi::CString::new(format!(
+                "{{\"scouting\":{{\"multicast\":{{\"address\":{value}}}}}}}"
+            ))
+            .expect("no NUL");
+            let mut owned: z_owned_config_t = unsafe { std::mem::zeroed() };
+            let rc = unsafe { zc_config_from_str(&mut owned, document.as_ptr()) };
+            assert_eq!(rc, Z_EPARSE, "document holding `{value}`");
+        }
+        for value in accepted {
+            let v = std::ffi::CString::new(value).expect("no NUL");
+            // SAFETY: as above.
+            let mut cfg = unsafe { config_of(&[]) };
+            let rc = unsafe {
+                zc_config_insert_json5(z_config_loan_mut(&mut cfg), key.as_ptr(), v.as_ptr())
+            };
+            assert_eq!(rc, Z_OK, "insert `{value}`");
+        }
+    }
+
     /// `null` is how zenoh's own config spells an `id` it was never given: the
     /// default document opens `{"id":null,"metadata":null,...}`, and measured on
     /// `libzenohc.so` 1.10.0 both `zc_config_insert_json5(cfg, "id", "null")` and
