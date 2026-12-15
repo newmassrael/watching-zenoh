@@ -7,7 +7,7 @@
 //! (`zext_link_set_from_slots`, the `links` of each door's options), each set read back
 //! (`zext_*_get_link_set`) and
 //! each write filter read link by link (`zext_*_get_matching_links`); writes retried for links with
-//! no room (the `retry` of each write's options); a config's table of the links an entity is declared on
+//! no room (the `retry` of each write's options); a config's table of the sets of links its entities name
 //! (`zext_config_set_link_sets`); a link the program says failed, and why
 //! (`zext_transport_failed`), told to a link events listener that reads the cause
 //! (`zext_declare_link_events_listener`, `zext_link_event_get_cause`, `zext_link_event_with_cause_*`);
@@ -31,7 +31,7 @@
 //! | 4       | a put, or a get into a closure or a placed channel, on a set the next bytes state |
 //! | 5       | every entity's set read back, and every publisher's and querier's matching links |
 //! | 6       | a put or a delete, of the session or of a publisher, with a retry the next bytes state |
-//! | 7       | a table of rows the next bytes state handed to a config of its own |
+//! | 7       | a table of sets the next bytes state handed to a config of its own |
 //! | 8       | the link fails, for a cause the next bytes state |
 //! | 9       | a link events listener declared, or the one held undeclared |
 //! | 10      | a placed channel of samples or queries made and declared, drained, or closed |
@@ -43,7 +43,7 @@
 //! reads none; every answer is one the door's header states for that call and what has become of
 //! the session, judged in one table (`wz_fuzz_pico_ext::contract`); a struct short of
 //! its first version is refused with nothing written; a write filter's links are the one link the
-//! session dials; a table with a row of no key or no slot is refused; a link event's
+//! session dials; a table with a set of no slot is refused; a link event's
 //! cause is a kind the header names, unstated for a link that came, and a copy of the
 //! event reads the same cause; a listener's `drop(context)` runs once; a get's closure is dropped
 //! once, before the door returns on a refusal; a channel holds no more than its capacity, answers
