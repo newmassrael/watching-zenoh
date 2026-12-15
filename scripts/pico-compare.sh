@@ -10,7 +10,11 @@
 #                                             side (rtt_tool below). Left under target/pico-compare/rtt-runs/host-<time>/
 #   scripts/pico-compare.sh thr [reps] [sizes...]
 #                                             delivered messages per second of the upstream z_pub_thr / z_sub_thr
-#                                             examples, send side and receive side, per payload size
+#                                             examples, send side and receive side, per payload size; with
+#                                             PICO_CMP_THR_TOOL=perfstat or strace, what one delivered message costs
+#                                             the publisher putting back to back instead, by system call and event,
+#                                             the two libraries side by side (thr_tool below). Left under
+#                                             target/pico-compare/thr-runs/host-<time>/
 #   scripts/pico-compare.sh nodrop [reps] [sizes]
 #                                             the highest rate OFFERED at which nothing is lost (RFC 2544), with
 #                                             scripts/host-bench's paced publisher and counting subscriber, which
@@ -190,7 +194,9 @@
 # core: a process pinned to a single CPU measured a 2 ms scheduler tick in BOTH libraries.
 #
 # Environment: PICO_CMP_RTT_TOOL, PICO_CMP_RTT_EVENTS, PICO_CMP_RTT_BASE and PICO_CMP_RTT_PINGS (`rtt`, rtt_tool
-# below), PICO_CMP_PING_CPUS / PICO_CMP_PONG_CPUS (`rtt`) and PICO_CMP_PUB_CPUS / PICO_CMP_SUB_CPUS
+# below), PICO_CMP_THR_TOOL, PICO_CMP_THR_EVENTS, PICO_CMP_THR_BASE, PICO_CMP_THR_COUNT, PICO_CMP_THR_BLOCK and
+# PICO_CMP_THR_SLACK_S (`thr`, thr_tool below), PICO_CMP_PING_CPUS / PICO_CMP_PONG_CPUS (`rtt`) and
+# PICO_CMP_PUB_CPUS / PICO_CMP_SUB_CPUS
 # (`thr`, `nodrop`, `nodrop-c`, `profile`, `tids`, `subprofile`, `opprofile`), each unset one from the topology,
 # PICO_CMP_WZ_ENV (extra `VAR=value` words put in front of every wz process,
 # for example WZ_CAPI_RX_BUSY_POLL_US=10), PICO_CMP_NO_BUILD=1 (use the libraries already built), PICO_CMP_ENGINE
@@ -898,6 +904,10 @@ case "${1:-}" in
         ;;
     rtt | thr)
         bench_build programs-examples build_programs build_example z_ping z_pong z_pub_thr z_sub_thr
+        # thr under a counter (thr_tool) runs profile's programs, against the same library.
+        if [ "${1:-}" = thr ] && [ -n "${PICO_CMP_THR_TOOL:-}" ]; then
+            bench_build programs-profile build_programs build_bench paced_pub count_sub
+        fi
         ;;
     *)
         # selftest builds nothing (its helpers are read on no build), and a mode not named above is refused below.
@@ -1022,8 +1032,11 @@ rtt() {
 # its rows are calls. [reps] does not apply. Left under target/pico-compare/rtt-runs/host-<time>/ (report.txt,
 # record.txt, each run's output and tables); exit 0 when both libraries' four processes were counted, 2 when one was
 # not. The syscalls a wait takes differ by C library and architecture (select may enter as pselect6, and an arm64
-# kernel has neither poll nor select), so the default events name each; a host that lacks one refuses the list.
-rtt_events="${PICO_CMP_RTT_EVENTS:-context-switches,syscalls:sys_enter_futex,syscalls:sys_enter_poll,syscalls:sys_enter_ppoll,syscalls:sys_enter_select,syscalls:sys_enter_pselect6,syscalls:sys_enter_sendto,syscalls:sys_enter_recvfrom,raw_syscalls:sys_enter,instructions}"
+# kernel has neither poll nor select), so the default events (tool_events, which thr_tool counts too) name each; a
+# host that lacks one refuses the list. A send is a sendto of one buffer or a sendmsg of several, and a library may
+# write a socket instead, so each is named.
+tool_events="context-switches,syscalls:sys_enter_futex,syscalls:sys_enter_poll,syscalls:sys_enter_ppoll,syscalls:sys_enter_select,syscalls:sys_enter_pselect6,syscalls:sys_enter_sendto,syscalls:sys_enter_sendmsg,syscalls:sys_enter_write,syscalls:sys_enter_writev,syscalls:sys_enter_recvfrom,raw_syscalls:sys_enter,instructions"
+rtt_events="${PICO_CMP_RTT_EVENTS:-$tool_events}"
 
 # rtt_tool_end <pid>: ends a process the tool of <pid> runs (its child, timeout(1), which hands the signal to the
 # program it bounds) and waits for the tool, which writes its table once its child has ended. The tool is not the
@@ -1059,39 +1072,52 @@ rtt_tool_trial() {
     rtt_tool_end "$pong"
 }
 
-# rtt_tool_rows <tool> <side> <variant> <base> <count> <run>: subprofile_table's rows of one side of one library, the
-# larger run past the smaller over the round trips between them, on standard output; fails, why on standard error,
-# when a ping did not make its round trips or a process left no table.
+# tool_rows <tool> <lower table> <upper table> <units> <what>: subprofile_table's rows of the upper run past the
+# lower over the <units> (round trips, messages) between them, on standard output; fails, why on standard error
+# with <what> (the side and library read), when a run left no table, counted nothing or made no unit past the other.
+tool_rows() {
+    local tool="$1" lower="$2" upper="$3" units="$4" what="$5" table rows
+    for table in "$lower" "$upper"; do
+        if [ ! -s "$table" ]; then
+            echo "  $what: NOT-MEASURED, $tool left no table $table" >&2
+            return 2
+        fi
+    done
+    if ! [ "$units" -gt 0 ] 2>/dev/null; then
+        echo "  $what: NOT-MEASURED, the larger run made $units past the smaller, nothing to divide by" >&2
+        return 2
+    fi
+    rows="$(subprofile_table "$tool" "$lower" "$upper" "$units")"
+    if [ -z "$rows" ]; then
+        echo "  $what: NOT-MEASURED, $tool counted nothing in $lower and $upper" >&2
+        return 2
+    fi
+    echo "$rows"
+}
+
+# rtt_tool_rows <tool> <side> <variant> <base> <count> <run>: tool_rows of one side of one library, the larger run past
+# the smaller over the round trips between them; fails when a ping did not make its round trips.
 rtt_tool_rows() {
-    local tool="$1" side="$2" variant="$3" base="$4" count="$5" run="$6" n made rows
+    local tool="$1" side="$2" variant="$3" base="$4" count="$5" run="$6" n made
     for n in "$base" "$count"; do
         made="$(grep -c -E '^[0-9]+$' "$run/$variant-$n.ping" 2>/dev/null)"
         if [ "${made:-0}" != "$n" ]; then
             echo "  $side $variant: NOT-MEASURED, the ping of n=$n printed ${made:-0} round trips; it said: $(tail -n 2 "$run/$variant-$n.ping" 2>/dev/null | tr '\n' '|')" >&2
             return 2
         fi
-        if [ ! -s "$run/$variant-$n.$side.$tool" ]; then
-            echo "  $side $variant: NOT-MEASURED, $tool left no table of the $side of n=$n (see $run/$variant-$n.$side)" >&2
-            return 2
-        fi
     done
-    rows="$(subprofile_table "$tool" "$run/$variant-$base.$side.$tool" "$run/$variant-$count.$side.$tool" \
-        $((count - base)))"
-    if [ -z "$rows" ]; then
-        echo "  $side $variant: NOT-MEASURED, $tool counted nothing in the $side's tables" >&2
-        return 2
-    fi
-    echo "$rows"
+    tool_rows "$tool" "$run/$variant-$base.$side.$tool" "$run/$variant-$count.$side.$tool" $((count - base)) \
+        "$side $variant"
 }
 
-# rtt_tool_join <P rows> <W rows>: two files of subprofile_table's rows ("<per message> <name>") joined by name, one
-# line a name: P's figure, W's and W past P. P's order first, then the names W alone has; a name a side lacks is 0
-# there.
-rtt_tool_join() {
-    awk 'FILENAME == ARGV[1] { if (!($2 in p)) order[++n] = $2; p[$2] = $1; next }
+# tool_join <P rows> <W rows> <unit>: two files of subprofile_table's rows ("<per unit> <name>") joined by name, one
+# line a name under a head naming <unit>: P's figure, W's and W past P. P's order first, then the names W alone has;
+# a name a side lacks is 0 there.
+tool_join() {
+    awk -v unit="$3" 'FILENAME == ARGV[1] { if (!($2 in p)) order[++n] = $2; p[$2] = $1; next }
         { if (!($2 in p) && !($2 in w)) order[++n] = $2; w[$2] = $1 }
         END {
-            printf "    %-32s %14s %14s %14s\n", "per round trip", "P", "W", "W-P"
+            printf "    %-32s %14s %14s %14s\n", unit, "P", "W", "W-P"
             for (i = 1; i <= n; i++) {
                 k = order[i]
                 printf "    %-32s %14.3f %14.3f %14.3f\n", k, p[k] + 0, w[k] + 0, w[k] - p[k]
@@ -1099,47 +1125,63 @@ rtt_tool_join() {
         }' "$1" "$2"
 }
 
+# tool_refusal <variable> <tool> <base variable> <base> <count variable> <count>: why a run under a counter named by
+# <variable> cannot be made, or nothing: a tool that is not perfstat or strace, a run length that is no whole number,
+# or a larger run that is not larger.
+tool_refusal() {
+    case "$2" in
+        strace | perfstat) ;;
+        *) echo "$1=$2 is not perfstat or strace"; return 0 ;;
+    esac
+    [[ "$4" =~ ^[0-9]+$ ]] || { echo "$3=$4 is not a whole number"; return 0; }
+    [[ "$6" =~ ^[0-9]+$ ]] || { echo "$5=$6 is not a whole number"; return 0; }
+    [ "$6" -gt "$4" ] || echo "$5 $6 is not above $3 $4"
+}
+
+# tool_record <tool> <events>: the lines a run under a counter records first: the tree, the host and the tools.
+tool_record() {
+    echo "tree=$(git rev-parse HEAD)"
+    echo "host=$(hostname)"
+    echo "kernel=$(uname -r)"
+    echo "cpu=$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -1)"
+    echo "perf_event_paranoid=$(cat /proc/sys/kernel/perf_event_paranoid 2>/dev/null)"
+    echo "perf=$(perf --version 2>/dev/null)"
+    echo "strace=$(strace -V 2>/dev/null | head -1)"
+    echo "tool=$1 events=$2"
+    echo "wz_limits=${wz_limits_said:-none}"
+}
+
+# tool_usable <tool> <run> <events>: whether this host runs <tool> over <events>; says why not into the run's report,
+# and fails.
+tool_usable() {
+    local why
+    if ! subprofile_has "$1" || ! command -v pkill >/dev/null 2>&1; then
+        echo "  $1: NOT-MEASURED, the program it runs or pkill is not on PATH" | tee -a "$2/report.txt"
+        return 1
+    fi
+    if ! why="$(subprofile_refusal "$1" "$2/probe-$1" "$3")"; then
+        echo "  $1: NOT-MEASURED, this host refused it: $why" | tee -a "$2/report.txt"
+        return 1
+    fi
+}
+
 rtt_tool() {
     local tool="$1" base="${PICO_CMP_RTT_BASE:-2000}" count="${PICO_CMP_RTT_PINGS:-20000}" run variant side n
     local why status=0 measured
-    case "$tool" in
-        strace | perfstat) ;;
-        *)
-            echo "pico-compare: NOT-MEASURED, PICO_CMP_RTT_TOOL=$tool is not perfstat or strace"
-            exit 2
-            ;;
-    esac
-    for n in "$base" "$count"; do
-        [[ "$n" =~ ^[0-9]+$ ]] || { echo "pico-compare: NOT-MEASURED, $n is not a whole number"; exit 2; }
-    done
-    [ "$count" -gt "$base" ] \
-        || { echo "pico-compare: NOT-MEASURED, PICO_CMP_RTT_PINGS $count is not above PICO_CMP_RTT_BASE $base"; exit 2; }
+    why="$(tool_refusal PICO_CMP_RTT_TOOL "$tool" PICO_CMP_RTT_BASE "$base" PICO_CMP_RTT_PINGS "$count")"
+    [ -z "$why" ] || { echo "pico-compare: NOT-MEASURED, $why"; exit 2; }
     run="$(bench_run_dir rtt)"
     bench_keep_last rtt "$run"
     mkdir -p "$run"
     {
-        echo "tree=$(git rev-parse HEAD)"
-        echo "host=$(hostname)"
-        echo "kernel=$(uname -r)"
-        echo "cpu=$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -1)"
-        echo "perf_event_paranoid=$(cat /proc/sys/kernel/perf_event_paranoid 2>/dev/null)"
-        echo "perf=$(perf --version 2>/dev/null)"
-        echo "strace=$(strace -V 2>/dev/null | head -1)"
-        echo "tool=$tool events=$rtt_events"
+        tool_record "$tool" "$rtt_events"
         echo "size=8 base=$base count=$count warmup_ms=0 transport=tcp mode=peer"
         echo "ping_cpus=$ping_cpus pong_cpus=$pong_cpus wz_env=${wz_env:-none} wz_engine=$wz_engine"
         echo "layout=$layout_json"
     } >"$run/record.txt"
     echo "round trip under $tool, 8 B, n=$base and n=$count round trips, no warm-up; ping on $ping_cpus, pong on $pong_cpus; wz env: ${wz_env:-none}; wz engine: $wz_engine" \
         | tee -a "$run/report.txt"
-    if ! subprofile_has "$tool" || ! command -v pkill >/dev/null 2>&1; then
-        echo "  $tool: NOT-MEASURED, the program it runs or pkill is not on PATH" | tee -a "$run/report.txt"
-        return 2
-    fi
-    if ! why="$(subprofile_refusal "$tool" "$run/probe-$tool" "$rtt_events")"; then
-        echo "  $tool: NOT-MEASURED, this host refused it: $why" | tee -a "$run/report.txt"
-        return 2
-    fi
+    tool_usable "$tool" "$run" "$rtt_events" || return 2
     for variant in P W; do
         for n in "$base" "$count"; do
             rtt_tool_trial "$tool" "$variant" "$n" "$run/$variant-$n" || status=2
@@ -1159,7 +1201,7 @@ rtt_tool() {
         done
         echo "  $side: per round trip (n=$count past n=$base, over $((count - base)) round trips):" | tee -a "$run/report.txt"
         if [ "$measured" = 2 ]; then
-            rtt_tool_join "$run/$side-P.rows" "$run/$side-W.rows" | tee -a "$run/report.txt"
+            tool_join "$run/$side-P.rows" "$run/$side-W.rows" "per round trip" | tee -a "$run/report.txt"
         else
             for variant in P W; do
                 [ -s "$run/$side-$variant.rows" ] || continue
@@ -1204,6 +1246,10 @@ one_thr() {
 
 thr() {
     local reps="${1:-2}" size rep
+    if [ -n "${PICO_CMP_THR_TOOL:-}" ]; then
+        thr_tool "$PICO_CMP_THR_TOOL" "${@:2}"
+        return
+    fi
     shift
     local sizes="${*:-8 64 1024 8192}"
     echo "delivered msg/s counted by the subscriber; publisher on $pub_cpus, subscriber on $sub_cpus; wz env: ${wz_env:-none}; wz engine: $wz_engine"
@@ -1218,6 +1264,88 @@ thr() {
             one_thr CONTROL P P "$size" "$rep"
         done
     done
+}
+
+# ── thr under a counter: what one delivered message costs the publisher ──────────────────────────────────────────
+#
+# PICO_CMP_THR_TOOL=perfstat|strace thr [reps] [sizes...]: the publisher of each library putting as fast as it can,
+# under the tool as rtt_tool runs its sides (tool_events, PICO_CMP_THR_EVENTS names others), to count_sub of the same
+# library, which is not counted. The publisher is paced_pub given its whole count in one second's slots, which no
+# library puts in a second, so every slot is late and its puts run back to back, as z_pub_thr's do; it drops what the
+# link cannot take (Z_CONGESTION_CONTROL_DROP, z_pub_thr's) unless PICO_CMP_THR_BLOCK=1, and batches its slots with
+# PICO_CMP_BATCH=1 (thr's cells `on`). A counter charges the run's start and end to whatever the run counted, so each
+# library runs twice, PICO_CMP_THR_BASE (100000) and PICO_CMP_THR_COUNT (1000000) messages: what the larger run counted
+# past the smaller, over the messages its subscriber received past the smaller's (the count a thr reading is of), is
+# what one delivered message costs the publisher (subprofile_table, tool_join). Each run is subprofile_trial's, the
+# tool on the publisher's side. [sizes] default 8 64 1024; [reps] does not apply. Left under
+# target/pico-compare/thr-runs/host-<time>/ (report.txt, record.txt, each run's output and tables); exit 0 when both
+# libraries were counted at every size, 2 when one was not.
+thr_events="${PICO_CMP_THR_EVENTS:-$tool_events}"
+
+thr_tool() {
+    local tool="$1" base="${PICO_CMP_THR_BASE:-100000}" count="${PICO_CMP_THR_COUNT:-1000000}" run variant size n
+    local why status=0 measured stem lo hi recv_lo recv_hi units sizes cc=(-d) congestion=drop batched=no said
+    shift
+    sizes="${*:-8 64 1024}"
+    why="$(tool_refusal PICO_CMP_THR_TOOL "$tool" PICO_CMP_THR_BASE "$base" PICO_CMP_THR_COUNT "$count")"
+    [ -z "$why" ] || { echo "pico-compare: NOT-MEASURED, $why"; exit 2; }
+    if [ "${PICO_CMP_THR_BLOCK:-0}" = 1 ]; then
+        cc=()
+        congestion=block
+    fi
+    [ "${PICO_CMP_BATCH:-0}" != 1 ] || batched=yes
+    bench_transport_ok || exit 2
+    run="$(bench_run_dir thr)"
+    bench_keep_last thr "$run"
+    mkdir -p "$run"
+    said="publisher under $tool, congestion $congestion, batched $batched, n=$base and n=$count messages put back to back, sizes $sizes"
+    {
+        tool_record "$tool" "$thr_events"
+        echo "sizes=$sizes base=$base count=$count congestion=$congestion batched=$batched transport=$bench_transport mode=peer"
+        echo "pub_cpus=$pub_cpus sub_cpus=$sub_cpus wz_env=${wz_env:-none} wz_engine=$wz_engine"
+        echo "layout=$layout_json"
+    } >"$run/record.txt"
+    echo "$said; publisher on $pub_cpus, subscriber on $sub_cpus; wz env: ${wz_env:-none}; wz engine: $wz_engine" \
+        | tee -a "$run/report.txt"
+    tool_usable "$tool" "$run" "$thr_events" || return 2
+    for size in $sizes; do
+        [[ "$size" =~ ^[0-9]+$ ]] || { echo "pico-compare: NOT-MEASURED, size $size is not a whole number"; exit 2; }
+        measured=0
+        for variant in P W; do
+            for n in "$base" "$count"; do
+                stem="$run/$variant-$size-$n"
+                subprofile_trial "$tool" "$variant" "$n" 1 "$size" "${PICO_CMP_THR_SLACK_S:-5}" "$stem" pub \
+                    "$thr_events" ${cc[@]+"${cc[@]}"}
+                echo "  $variant size=$size n=$n: $(tail -n 1 "$stem.pub" 2>/dev/null); $(tail -n 1 "$stem.sub" 2>/dev/null)" \
+                    | tee -a "$run/report.txt"
+            done
+            lo="$run/$variant-$size-$base"
+            hi="$run/$variant-$size-$count"
+            recv_lo="$(subprofile_number "$lo.sub" received)"
+            recv_hi="$(subprofile_number "$hi.sub" received)"
+            units=$((${recv_hi:-0} - ${recv_lo:-0}))
+            if tool_rows "$tool" "$lo.pub.$tool" "$hi.pub.$tool" "$units" "pub $variant size=$size" \
+                >"$run/$size-$variant.rows" 2>>"$run/report.txt"; then
+                measured=$((measured + 1))
+                echo "  $variant size=$size: $units messages delivered past the smaller run" | tee -a "$run/report.txt"
+            else
+                status=2
+                tail -n 1 "$run/report.txt"
+            fi
+        done
+        echo "  size=$size: per delivered message, the publisher (n=$count past n=$base):" | tee -a "$run/report.txt"
+        if [ "$measured" = 2 ]; then
+            tool_join "$run/$size-P.rows" "$run/$size-W.rows" "per delivered message" | tee -a "$run/report.txt"
+        else
+            for variant in P W; do
+                [ -s "$run/$size-$variant.rows" ] || continue
+                echo "    $variant alone:" | tee -a "$run/report.txt"
+                tee -a "$run/report.txt" <"$run/$size-$variant.rows"
+            done
+        fi
+    done
+    echo "pico-compare: thr run $run (report.txt, record.txt, each run's output and tables)"
+    return "$status"
 }
 
 # nodrop [reps] [sizes]: the highest rate OFFERED at which nothing is lost (RFC 2544), for the four pairs of
@@ -1701,25 +1829,34 @@ subprofile_pace() {
 #   * once the publisher has ended the subscriber is written its end line, and leaves once the publisher's session
 #     has left it.
 # A step that fails ends the run, and why is added to <stem>.pub. Leaves <stem>.sub, <stem>.pub and the tool's files.
+# [side] is the process under the tool: sub (the default), its files under <stem>, or pub (thr_tool), its files under
+# <stem>.pub; perf stat counts [events] (subprofile_words), and [pub words...] are the publisher's own besides.
 subprofile_trial() {
-    local tool="$1" variant="$2" count="$3" seconds="$4" size="$5" slack="$6" stem="$7"
+    local tool="$1" variant="$2" count="$3" seconds="$4" size="$5" slack="$6" stem="$7" side="${8:-sub}" events="${9:-}"
     local ready="${PICO_CMP_SUBPROF_READY_S:-60}" life sub sub_gate pub="" pub_gate="" why="" batch=()
+    local sub_tool=() pub_tool=() pub_words=("${@:10}")
     [ "${PICO_CMP_BATCH:-0}" = 1 ] && batch=(-b)
-    subprofile_words "$tool" "$stem"
+    if [ "$side" = pub ]; then
+        subprofile_words "$tool" "$stem.pub" "$events"
+        pub_tool=("${SUBPROF_WORDS[@]}")
+    else
+        subprofile_words "$tool" "$stem" "$events"
+        sub_tool=("${SUBPROF_WORDS[@]}")
+    fi
     bench_ends "$(bench_port)"
     rm -f "$stem.sub" "$stem.pub"
     # What a process of the run may live at most, the readiness bounds and count_sub's leave bound included: a bound
     # for timeout(1) only.
     life=$((3 * ready + seconds + slack + 120))
-    compose "$variant" "$sub_cpus" timeout "$life" "${SUBPROF_WORDS[@]}" "$subprofile_bin/count_sub_$variant" \
+    compose "$variant" "$sub_cpus" timeout "$life" ${sub_tool[@]+"${sub_tool[@]}"} "$subprofile_bin/count_sub_$variant" \
         -m peer "${LISTEN_END[@]}" "${KEYS_SUB[@]}"
     bench_launch_ready "the subscriber on ${LISTEN_END[1]}" "$stem.sub" "$ready" || why="$BENCH_WHY"
     sub="$BENCH_PID"
     sub_gate="$BENCH_GATE_FD"
     if [ -z "$why" ]; then
-        compose "$variant" "$pub_cpus" timeout "$life" "$subprofile_bin/paced_pub_$variant" -m peer \
-            "${SEND_END[@]}" -s "$size" -r "$(subprofile_pace "$count" "$seconds")" -t "$seconds" -a - -M "$ready" \
-            "${batch[@]}" "${KEYS_PUB[@]}"
+        compose "$variant" "$pub_cpus" timeout "$life" ${pub_tool[@]+"${pub_tool[@]}"} "$subprofile_bin/paced_pub_$variant" \
+            -m peer "${SEND_END[@]}" -s "$size" -r "$(subprofile_pace "$count" "$seconds")" -t "$seconds" -a - \
+            -M "$ready" "${batch[@]}" "${KEYS_PUB[@]}" ${pub_words[@]+"${pub_words[@]}"}
         bench_launch_ready paced_pub "$stem.pub" "$ready" || why="$BENCH_WHY"
         pub="$BENCH_PID"
         pub_gate="$BENCH_GATE_FD"
@@ -4828,13 +4965,35 @@ time.sleep(30)' "$port" &
         "2000.000 instructions 200.000 syscalls:sys_enter_futex 100.000 syscalls:sys_enter_sendto "
     printf '%s\n' '      200.000  syscalls:sys_enter_futex' '        1.000  a' >"$dir/P.rows"
     printf '%s\n' '      300.000  syscalls:sys_enter_futex' '        2.000  b' >"$dir/W.rows"
-    selftest_check "rtt_tool_join: one line a name, P's then W's then W past P, a name a side lacks is 0 there" \
-        "$(rtt_tool_join "$dir/P.rows" "$dir/W.rows" | awk 'NR > 1 { printf "%s %s %s %s ", $1, $2, $3, $4 }')" \
+    selftest_check "tool_join: one line a name, P's then W's then W past P, a name a side lacks is 0 there" \
+        "$(tool_join "$dir/P.rows" "$dir/W.rows" "per round trip" | awk 'NR > 1 { printf "%s %s %s %s ", $1, $2, $3, $4 }')" \
         "syscalls:sys_enter_futex 200.000 300.000 100.000 a 1.000 0.000 -1.000 b 0.000 2.000 2.000 "
     : >"$dir/none.rows"
-    selftest_check "rtt_tool_join: a side with no rows is 0 in every line, not the other side's rows" \
-        "$(rtt_tool_join "$dir/none.rows" "$dir/W.rows" | awk 'NR > 1 { printf "%s %s %s %s ", $1, $2, $3, $4 }')" \
+    selftest_check "tool_join: a side with no rows is 0 in every line, not the other side's rows" \
+        "$(tool_join "$dir/none.rows" "$dir/W.rows" "per round trip" | awk 'NR > 1 { printf "%s %s %s %s ", $1, $2, $3, $4 }')" \
         "syscalls:sys_enter_futex 0.000 300.000 300.000 b 0.000 2.000 2.000 "
+    selftest_check "tool_join: the head names the unit the rows are per" \
+        "$(tool_join "$dir/P.rows" "$dir/W.rows" "per delivered message" | awk 'NR == 1 { print $1, $2, $3 }')" \
+        "per delivered message"
+    selftest_check "tool_rows: the upper table past the lower over the units between them" \
+        "$(tool_rows perfstat "$dir/lo.perfstat" "$dir/hi.perfstat" 10 "pub W" | awk '{ printf "%s %s ", $1, $2 }')" \
+        "2000.000 instructions 200.000 syscalls:sys_enter_futex 100.000 syscalls:sys_enter_sendto "
+    selftest_check "tool_rows: a run with no table, or no unit past the smaller run, is refused" \
+        "$(tool_rows perfstat "$dir/lo.perfstat" "$dir/absent.perfstat" 10 "pub W" 2>&1; echo "rc=$?")/$(tool_rows perfstat "$dir/lo.perfstat" "$dir/hi.perfstat" 0 "pub W" 2>&1; echo "rc=$?")" \
+        "  pub W: NOT-MEASURED, perfstat left no table $dir/absent.perfstat
+rc=2/  pub W: NOT-MEASURED, the larger run made 0 past the smaller, nothing to divide by
+rc=2"
+    held=""
+    for p in "strace 1 2:" "perfstat 0 5:" "perf 1 2:is not perfstat or strace" "strace x 2:is not a whole number" \
+        "strace 1 y:is not a whole number" "strace 5 5:is not above" "strace 6 5:is not above"; do
+        read -r -a w <<<"${p%%:*}"
+        case "$(tool_refusal T "${w[0]}" B "${w[1]}" C "${w[2]}")" in
+            *"${p#*:}"*) [ -n "${p#*:}" ] || [ -z "$(tool_refusal T "${w[0]}" B "${w[1]}" C "${w[2]}")" ] || held="$held ${p%%:*}" ;;
+            *) held="$held ${p%%:*}" ;;
+        esac
+    done
+    selftest_check "tool_refusal: a tool that is not perfstat or strace, a length that is no whole number, and a larger run that is not larger are refused" \
+        "$held" ""
     if command -v pkill >/dev/null 2>&1 && command -v pgrep >/dev/null 2>&1; then
         sh -c 'sleep 30; echo "table written"' >"$dir/tool" &
         p=$!
