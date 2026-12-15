@@ -1061,12 +1061,34 @@ EXT_DIR = EXT_HEADER.parent / "zext"
 # under its own name for an extension library to include; EXT_HEADER does not include it.
 SPI_HEADER = EXT_HEADER.parent / "zext_spi.h"
 PICO_TREE = ROOT / "vendor" / "zenoh-pico"
-# Files copied as they are: (path in the package, source).
+# The capabilities a program reads a configuration document through: the message catalog's
+# (`zext_message_catalog_new`) and the run-time configuration's (`zext_config_apply_document`,
+# `zext_config_apply_file`, `zext_runtime_limits_apply_document`).
+CATALOG_DOOR = "message-catalog"
+CONFIG_DOCUMENT_DOOR = "config-document"
+# The catalog sample, which the check program is handed (`run_programs`).
+CATALOG_SAMPLE = "config/message-catalog.sample.json5"
+
+
+@dataclass(frozen=True)
+class FixedFile:
+    """A file a package copies as it is: its path in the package, its source, the capability a
+    program reads it through and what the usage notes call it. A build without that capability
+    has no door that reads the file, so its package does not carry it (`fixed_files_of`)."""
+    rel: str
+    src: pathlib.Path
+    capability: str
+    what: str
+
+
 # The licence files are not among them: a package ships the licence its maker gives it (`Licensing`).
 FIXED_FILES = (
-    ("config/message-catalog.sample.json5", CRATES / "wz-app-frame" / "catalog" / "synthetic.json5"),
-    ("config/message-catalog.schema.json", ROOT / "deploy" / "message-catalog.schema.json"),
-    ("config/config.schema.json", ROOT / "deploy" / "wz-config.schema.json"),
+    FixedFile(CATALOG_SAMPLE, CRATES / "wz-app-frame" / "catalog" / "synthetic.json5", CATALOG_DOOR,
+              "a message catalog sample"),
+    FixedFile("config/message-catalog.schema.json", ROOT / "deploy" / "message-catalog.schema.json", CATALOG_DOOR,
+              "the schema of the message catalog"),
+    FixedFile("config/config.schema.json", ROOT / "deploy" / "wz-config.schema.json", CONFIG_DOCUMENT_DOOR,
+              "the schema of the run-time configuration"),
 )
 # The directories of the files a program or a tool reads besides the binaries: the headers and the
 # configuration documents, read as text by `shipped_text_findings`.
@@ -1081,7 +1103,6 @@ HISTORY_WORDS = 8
 # The texts a package carries that are zenoh-pico's words and not the core's, as `stage_pico_headers`
 # lays them out: the design words of the core are not looked for there.
 UPSTREAM_TEXTS = ("include/zenoh-pico.h", "include/zenoh-pico/")
-CATALOG_SAMPLE = "config/message-catalog.sample.json5"
 
 # A file a package ships that states its licence, copyright or notices, by its name.
 LICENSE_FILE_RE = re.compile(r"^(licen[cs]e|copying|copyright|notice|unlicense)([-._].*)?$", re.IGNORECASE)
@@ -1342,6 +1363,9 @@ LICENCE_MARKS = ("<!-- licence: files -->", "<!-- licence: spdx -->", "<!-- lice
 # as (`dll_notes`, `package_dll`), which a text in wz's default names cannot say: it is of the
 # product version the package's maker gives.
 DLL_MARK = "<!-- library: dll -->"
+# The row of the usage notes' table of the package's files that its configuration documents take:
+# one row a document the package carries, none when it carries none (`config_rows`).
+CONFIG_ROWS_MARK = "| <!-- config: files --> |\n"
 
 
 @dataclass(frozen=True)
@@ -1632,6 +1656,23 @@ def dll_notes(text: str, dll: str) -> str:
     out = text.replace(DLL_MARK, dll)
     if "<!-- library:" in out:
         raise Refusal("the notes keep a mark of the library that names nothing the package gives")
+    return out
+
+
+def config_rows(text: str, statement: object) -> str:
+    """The usage notes `text` with their row marked `CONFIG_ROWS_MARK` written as one row a
+    configuration document the build of `statement` carries (`fixed_files_of`), each with the
+    capability a program reads it through, and none where it carries none. Notes that mark the row
+    other than once, or keep a mark of another kind, are refused."""
+    marked = text.count(CONFIG_ROWS_MARK)
+    if marked != 1:
+        raise Refusal(f"the notes mark the row of the configuration documents {marked} times, not once "
+                      f"({CONFIG_ROWS_MARK.strip()})")
+    out = text.replace(CONFIG_ROWS_MARK, "".join(
+        f"| `{fixed.rel}` | {fixed.what}, which a program reads through the `{fixed.capability}` capability |\n"
+        for fixed in fixed_files_of(statement)))
+    if "<!-- config:" in out:
+        raise Refusal("the notes keep a mark of the configuration documents that names nothing the package gives")
     return out
 
 
@@ -2326,6 +2367,33 @@ def statement_multi_threaded(statement: object) -> bool:
     return statement_capability(statement, THREAD_SWITCH)
 
 
+def fixed_files_of(statement: object) -> list[FixedFile]:
+    """The files of `FIXED_FILES` a package of the build of `statement` carries: those whose
+    capability the statement states the build has (`statement_capability`), every one of them where
+    it is None, as `--check` stages every text a package may ship. The one judgement of whether a
+    package carries a document, what its notes list and whether its check program reads it."""
+    return [fixed for fixed in FIXED_FILES if statement is None or statement_capability(statement, fixed.capability)]
+
+
+def fixed_file_findings(directory: pathlib.Path, statement: object) -> list[str]:
+    """The files of `FIXED_FILES` the package `directory` carries and the build of `statement` has
+    no door to read, and those it does not carry that the build reads (`fixed_files_of`)."""
+    try:
+        carried = fixed_files_of(statement)
+    except Refusal as err:
+        return [str(err)]
+    out = []
+    for fixed in FIXED_FILES:
+        present = (directory / fixed.rel).is_file()
+        if fixed in carried and not present:
+            out.append(f"no {fixed.rel}, which a program of this build reads through its {fixed.capability} "
+                       "capability")
+        elif fixed not in carried and present:
+            out.append(f"{fixed.rel} is read through the {fixed.capability} capability, which the build statement "
+                       "states the build lacks: a package of this build does not carry it")
+    return out
+
+
 def thread_arm_findings(statement: object, header: str, exports: dict[str, list[str]]) -> list[str]:
     """What keeps a package from being, in every file a program reads, the threading arm its build
     statement states (`statement_multi_threaded`): its config.h defines `THREAD_MACRO` once, as the
@@ -2420,8 +2488,9 @@ def package_findings(directory: pathlib.Path, grants: Grants | None = None) -> l
     (`package_statement`), then one threading arm in that statement, its
     config.h and the exports of each build's first library (`thread_arm_findings`), since a
     library of either arm has one file name, an example of a capability the build lacks
-    (`example_findings`) or of a function its `config.h` has off (`config_off_findings`), a file
-    its notes name that it does not carry (`reference_findings`), the core's names in what it ships
+    (`example_findings`) or of a function its `config.h` has off (`config_off_findings`), a
+    configuration document of a capability the build lacks or one missing of a capability it has
+    (`fixed_file_findings`), a file its notes name that it does not carry (`reference_findings`), the core's names in what it ships
     (`package_core_name_findings`), a library of a build no package ships
     (`unshipped_library_findings`), and its licence grants as its build judged them, against
     `grants` when given (`grant_findings`)."""
@@ -2454,6 +2523,7 @@ def package_findings(directory: pathlib.Path, grants: Grants | None = None) -> l
         return [f"its threading arm cannot be read: {err}"]
     return (thread_arm_findings(statement, header_path.read_text(encoding="utf-8"), exports)
             + example_findings(directory, statement)
+            + fixed_file_findings(directory, statement)
             + config_off_findings(directory)
             + reference_findings(directory)
             + grant_findings(directory, manifest, grants)
@@ -2617,8 +2687,6 @@ BUILD_PARTS = ("carries", "examples", "checked", "limits")
 # quoted section): the notes of a package say what they say themselves, so they read whole in a
 # package whose maker ships other documents than the usage notes (`foreign_section_findings`).
 FOREIGN_SECTION_RE = re.compile(r"(?:`[^`\s]+\.md`|\bmanual(?:'s)?)[,:]?\s+\"[^\"]+\"")
-# The capability whose door reads the catalog sample (`CATALOG_SAMPLE`) the check program is handed.
-CATALOG_DOOR = "message-catalog"
 # The capabilities the notes of a build read to say how its sessions find their peers.
 GOSSIP_CAPABILITY = "gossip"
 SCOUT_CAPABILITY = "scout"
@@ -2750,11 +2818,11 @@ def carries_lines(statement: dict, decl: dict) -> list[str]:
 
 def checked_lines(statement: dict) -> list[str]:
     """What the notes of a build say its check program held: the conformance digest where the build
-    answers it, and the catalog sample where it reads a catalog."""
+    answers it, and the catalog sample where the package carries it (`fixed_files_of`)."""
     held = []
     if statement_capability(statement, DIGEST_DOOR):
         held.append(f"holds the library to the conformance digest of `{STATEMENT}`")
-    if statement_capability(statement, CATALOG_DOOR):
+    if any(fixed.rel == CATALOG_SAMPLE for fixed in fixed_files_of(statement)):
         sample = CATALOG_SAMPLE.replace("/", "\\")
         held.append(f"reads `{sample}` through it")
     return [f"The check program {' and '.join(held)}."] if held else []
@@ -4772,16 +4840,17 @@ def stage_source_texts(stage: pathlib.Path, naming: Naming, licensing: Licensing
     """The texts a package ships that are its source's and no build's, written under `stage` as
     the package ships them, in `naming`'s names and with `licensing`'s licence tags: zenoh-pico's
     headers, wz's own (`EXT_HEADER`, `SPI_HEADER`, the headers of `EXT_DIR`), the configuration
-    documents (`FIXED_FILES`), and the usage notes and the examples of the threading arm `multi`
-    the build of `statement` carries (`build_examples`), every one of them where it is None.
+    documents (`fixed_files_of`), the usage notes, which list them (`config_rows`), and the examples
+    of the threading arm `multi` the build of `statement` carries (`build_examples`), every one of
+    them where it is None.
     What a build adds (its `config.h`, the libraries, the notices, the facts of the release notes)
     is `build`'s; `--check` stages these alone, with no build."""
     stage_headers(stage, naming, licensing)
-    for rel, src in FIXED_FILES:
-        copy(src, stage / rel)
+    for fixed in fixed_files_of(statement):
+        copy(fixed.src, stage / fixed.rel)
+    notes = config_rows(arm_text(README.read_text(encoding="utf-8"), multi), statement)
     (stage / "README.md").write_text(
-        licensed_notes(dll_notes(named_text(arm_text(README.read_text(encoding="utf-8"), multi), naming),
-                                 package_dll(naming)), licensing),
+        licensed_notes(dll_notes(named_text(notes, naming), package_dll(naming)), licensing),
         encoding="utf-8", newline="\n")
     for src in package_examples(multi) if statement is None else build_examples(multi, statement)[0]:
         copy_named(src, stage / "examples" / src.name, naming.ext_header, licensing)
@@ -9409,6 +9478,65 @@ def selftest() -> int:
         expect("the notes' names of files the package does not carry are found, and the rest are not",
                reference_findings(shipped_tree) == ["README.md names `manual.md`, which the package does not carry",
                                                     "README.md names `docs/`, which the package does not carry"])
+    # A package carries a configuration document only where its build has the capability a program
+    # reads it through, so a build without the catalog ships no catalog sample nor its schema; its
+    # notes list what it carries and its own check refuses a document its build has no door for.
+    everything = ["config/config.schema.json", "config/message-catalog.sample.json5",
+                  "config/message-catalog.schema.json"]
+    with tempfile.TemporaryDirectory() as tmp:
+        stated_as = {"bare": built_statement([THREAD_SWITCH]),
+                     "catalog": built_statement([THREAD_SWITCH, CATALOG_DOOR]),
+                     "documents": built_statement([THREAD_SWITCH, CATALOG_DOOR, CONFIG_DOCUMENT_DOOR]),
+                     "check": None}
+        documents_of = {}
+        for label, stated in stated_as.items():
+            stage = pathlib.Path(tmp) / label
+            stage_source_texts(stage, Naming(), CHECK_LICENSING, True, stated)
+            documents_of[label] = sorted(p.relative_to(stage).as_posix() for p in stage.glob("config/*"))
+        expect(f"a package carries the configuration documents of the capabilities its build has, every one "
+               f"where no build is named ({documents_of})",
+               documents_of == {"bare": [], "catalog": everything[1:], "documents": everything, "check": everything})
+        bare_notes = (pathlib.Path(tmp) / "bare" / "README.md").read_text(encoding="utf-8")
+        catalog_notes = (pathlib.Path(tmp) / "catalog" / "README.md").read_text(encoding="utf-8")
+        expect("the usage notes list each configuration document the package carries with the capability it is "
+               "read through, and none it does not carry",
+               "config/" not in bare_notes and "<!-- config:" not in bare_notes
+               and f"| `{CATALOG_SAMPLE}` | a message catalog sample, which a program reads through the "
+                   f"`{CATALOG_DOOR}` capability |" in catalog_notes
+               and "config/config.schema.json" not in catalog_notes)
+        for label in ("bare", "catalog"):
+            stage = pathlib.Path(tmp) / label
+            for rel in build_added_files(Naming(), CHECK_LICENSING):
+                (stage / rel).parent.mkdir(parents=True, exist_ok=True)
+                (stage / rel).touch()
+        expect("the usage notes of a build with fewer documents name no file its package does not carry",
+               reference_findings(pathlib.Path(tmp) / "bare") == []
+               and reference_findings(pathlib.Path(tmp) / "catalog") == [])
+        carrying = fixed_file_findings(pathlib.Path(tmp) / "documents", stated_as["bare"])
+        expect(f"a package that carries a configuration document its build has no capability to read is refused, "
+               f"by the file and the capability ({carrying})",
+               carrying == [f"{fixed.rel} is read through the {fixed.capability} capability, which the build "
+                            "statement states the build lacks: a package of this build does not carry it"
+                            for fixed in FIXED_FILES]
+               and sorted(fixed.rel for fixed in FIXED_FILES) == everything)
+        missing = fixed_file_findings(pathlib.Path(tmp) / "bare", stated_as["documents"])
+        expect(f"a package that lacks a configuration document its build reads is refused ({missing})",
+               missing == [f"no {fixed.rel}, which a program of this build reads through its {fixed.capability} "
+                           "capability" for fixed in FIXED_FILES])
+        expect("a package that carries the configuration documents of its build's capabilities and no other is not "
+               "refused",
+               all(fixed_file_findings(pathlib.Path(tmp) / label, stated_as[label]) == []
+                   for label in ("bare", "catalog", "documents")))
+    expect("the check program is said to read the catalog sample only where the package carries it",
+           any(CATALOG_SAMPLE.replace("/", "\\") in line for line in checked_lines(built_statement([CATALOG_DOOR])))
+           and checked_lines(built_statement([CONFIG_DOCUMENT_DOOR])) == [])
+    for rows_marked, why in (("| a |\n", "0 times"), (CONFIG_ROWS_MARK * 2, "2 times"),
+                             (CONFIG_ROWS_MARK + "<!-- config: other -->\n", "names nothing")):
+        try:
+            config_rows(rows_marked, None)
+            expect(f"notes {rows_marked!r} are refused", False)
+        except Refusal as err:
+            expect(f"notes {rows_marked!r} are refused, saying why ({err})", why in str(err))
     single_source = SINGLE_THREAD_EXAMPLE.read_text(encoding="utf-8")
     expect("the roles the single-threaded example is run in are the ones its source takes, and it is "
            "a program of that arm",
