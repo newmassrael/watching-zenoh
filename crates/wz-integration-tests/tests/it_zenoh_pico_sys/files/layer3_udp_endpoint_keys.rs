@@ -33,10 +33,15 @@ const TEXTS: &[&str] = &[
     "udp/224.0.0.224:7447#other=1;iface=lo",
     "udp/224.0.0.224:7447#iface=lo;other=1;join=224.0.0.1",
     "udp/224.0.0.224:7447#iface=lo;bare",
+    "udp/224.0.0.224:7447#iface=lo;bare;join=224.0.0.1",
+    "udp/224.0.0.224:7447#;iface=lo",
+    "udp/224.0.0.224:7447#iface=lo;;join=224.0.0.1",
+    "udp/224.0.0.224:7447#iface=lo=eth0",
     "udp/224.0.0.224:7447?rel=0#iface=lo",
     "udp/224.0.0.224:7447?rel=1#iface=lo",
     "udp/224.0.0.224:7447?bare#iface=lo",
     "udp/224.0.0.224:7447?bare;rel=1#iface=lo",
+    "udp/224.0.0.224:7447?;#iface=lo",
     "udp/[ff02::1]:7447#iface=lo;join=ff02::2|ff02::3",
 ];
 

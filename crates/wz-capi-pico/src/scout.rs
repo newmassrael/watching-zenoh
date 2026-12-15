@@ -1081,16 +1081,22 @@ mod tests {
             "udp/224.0.0.224:7446#other=1;iface=lo",
             "udp/224.0.0.224:7446#iface=lo;other=1",
             "udp/224.0.0.224:7446#iface=lo;bare",
+            "udp/224.0.0.224:7446#iface=lo;bare;join=224.0.0.1",
+            "udp/224.0.0.224:7446#;iface=lo",
             "udp/224.0.0.224:7446?rel=1#iface=lo",
             "udp/224.0.0.224:7446?bare#iface=lo",
             "udp/[ff02::1]:7446#iface=lo",
             "tcp/224.0.0.224:7446",
         ];
         for text in texts {
-            let scout = scouting_locator(text).map(|read| (read.group, read.iface));
+            let scout =
+                scouting_locator(text).map(|read| (read.group, read.iface.map(String::from)));
             let group = parse_group_locator(text).ok().map(|group| {
                 let udp = group.udp().expect("a udp text reads as a udp group");
-                ((udp.group().ip(), udp.group().port()), udp.iface())
+                (
+                    (udp.group().ip(), udp.group().port()),
+                    udp.iface().map(String::from),
+                )
             });
             assert_eq!(scout, group, "{text}: the scout's reading, the group's");
         }
