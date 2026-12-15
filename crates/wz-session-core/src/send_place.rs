@@ -618,8 +618,10 @@ struct PlaceState {
     limits: GroupTxLimits,
     /// The bytes a frame of the best-effort channel may fill, which a link that carries those
     /// frames apart bounds below its streams.
+    #[cfg(wz_data_send)]
     best_effort_budget: usize,
     /// The bytes the batch claimed may fill: the budget of the channel it was claimed for.
+    #[cfg(wz_data_send)]
     budget: usize,
     /// Whether a datagram the socket refuses is kept rather than waited on: a group's under the
     /// `multicast-send-hold` policy, and a link's, whose link refuses a batch it cannot begin
@@ -1161,7 +1163,9 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
             sns,
             state: PlaceState {
                 claimed: false,
+                #[cfg(wz_data_send)]
                 best_effort_budget: limits.frame_budget,
+                #[cfg(wz_data_send)]
                 budget: limits.frame_budget,
                 limits,
                 #[cfg(wz_place_keeps)]
@@ -1245,7 +1249,7 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
     }
 
     /// What the place is framed by ([`Self::frame`]).
-    #[cfg(test)]
+    #[cfg(all(test, wz_data_send))]
     pub(crate) fn framed(&self) -> PlaceFrame {
         PlaceFrame {
             reliable: self.state.limits.frame_budget,
@@ -1255,6 +1259,8 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
     }
 
     /// Frame by `frame`: what a link's establishment settled, once for every message after it.
+    /// A build that sends no data frames nothing after the place is made.
+    #[cfg(wz_data_send)]
     pub fn frame(&mut self, frame: PlaceFrame) {
         let PlaceFrame {
             reliable,
