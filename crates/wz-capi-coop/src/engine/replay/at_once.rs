@@ -484,7 +484,7 @@ pub(super) fn transfer<
             // The end of the transfer, its `DeclareFinal` where the link is owed one.
             #[cfg(wz_initial_final)]
             if let Some(end) = replay.take_end() {
-                let _ = send(core, at, legs, &end, push_id);
+                let _ = send(core, at, legs, &end, walk.push_id());
             }
         }
         Walked::Spent => replay.goes_on(told, now_ms, pacing),
