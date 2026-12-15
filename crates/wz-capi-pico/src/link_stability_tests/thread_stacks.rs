@@ -7,7 +7,7 @@
 //! frames are named, so a thread suspended in the process heap holds up no naming.
 
 use core::mem::{offset_of, size_of, zeroed};
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
 use std::fmt::Write as _;
 
 use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, INVALID_HANDLE_VALUE};
@@ -20,6 +20,7 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
 };
+use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows_sys::Win32::System::SystemInformation::IMAGE_FILE_MACHINE_AMD64;
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, GetThreadDescription, OpenThread,
@@ -54,8 +55,19 @@ pub(super) fn every_other(why: &str) -> String {
     unsafe {
         let process = GetCurrentProcess();
         SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_LINES);
-        // A second initialize of the process is refused and leaves the first's symbols.
-        let _ = SymInitialize(process, core::ptr::null(), 1);
+        // The test's own symbols lie beside its executable, wherever the build put it. A second
+        // initialize of the process is refused and leaves the first's symbols.
+        let beside = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|dir| dir.display().to_string()))
+            .and_then(|dir| CString::new(dir).ok());
+        let _ = SymInitialize(
+            process,
+            beside
+                .as_ref()
+                .map_or(core::ptr::null(), |dir| dir.as_ptr().cast()),
+            1,
+        );
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
         if snapshot == INVALID_HANDLE_VALUE {
             out.push_str("  the threads could not be listed\n");
@@ -156,6 +168,27 @@ unsafe fn description(thread: HANDLE) -> String {
     }
 }
 
+/// The file name of the module loaded at `base`.
+///
+/// # Safety
+/// `base` is the base of a module of this process.
+unsafe fn module_name(base: u64) -> String {
+    let mut path = [0u16; 520];
+    // SAFETY: the buffer is this frame's, its length the one passed.
+    let len = unsafe {
+        GetModuleFileNameW(
+            base as usize as *mut core::ffi::c_void,
+            path.as_mut_ptr(),
+            u32::try_from(path.len()).unwrap_or(0),
+        )
+    };
+    let path = String::from_utf16_lossy(path.get(..len as usize).unwrap_or_default());
+    path.rsplit(['\\', '/'])
+        .next()
+        .unwrap_or_default()
+        .to_owned()
+}
+
 /// The function and the line of the code at `at`, or the address where the symbols say neither.
 ///
 /// # Safety
@@ -180,8 +213,15 @@ unsafe fn named(process: HANDLE, at: u64) -> String {
                 String::from_utf8_lossy(core::slice::from_raw_parts(name, len))
             )
         } else {
-            format!("{at:#x}")
+            "?".to_owned()
         };
+        // The module and the offset in it, which the module's symbols name where these did not.
+        let base = SymGetModuleBase64(process, at);
+        if base != 0 {
+            let _ = write!(text, " [{}+{:#x}]", module_name(base), at - base);
+        } else {
+            let _ = write!(text, " [{at:#x}]");
+        }
         let mut line: IMAGEHLP_LINE64 = zeroed();
         line.SizeOfStruct = u32::try_from(size_of::<IMAGEHLP_LINE64>()).unwrap_or(0);
         let mut column = 0u32;
