@@ -663,10 +663,12 @@ LIKE_PROFILE = "host-peer-admin"
 # 2026-12-03), since within one ABI major an arm's layout only grows (rule R0 of
 # docs/design/zext-conventions.md): the baselines have held `host-peer` and `host-peer-ext` since
 # 2026-12-02 without the admin space, whose `auto_start_admin_space` grows the open options, so
-# the release and its twin are those two and the admin space, at the numbers zenoh-pico's build for
-# a host states (owner's delegated ruling, 2026-12-03; configs/profiles/host-peer-ext-admin.conf),
-# where the base two keep zenoh-pico's CMake defaults. The selftest holds each pair to those
-# differences.
+# the release and its twin are those two and the admin space, the release at the numbers zenoh-pico's
+# build for a host states (owner's delegated ruling, 2026-12-03; configs/profiles/host-peer-ext-admin.conf)
+# and the twin at the numbers the zenoh-pico it is compared with is built at, which are the release's
+# but for the batches, a session's terms that open at zenoh-pico's CMake defaults whatever bound a
+# build holds (docs/design/limit-layers.md), where the base two keep zenoh-pico's CMake defaults. The
+# selftest holds each pair to those differences.
 LAYOUT_ARMS = {
     "host-peer-admin": ("host-peer", "admin-space"),
     "host-peer-ext-admin": ("host-peer-ext", "admin-space"),
@@ -11920,16 +11922,29 @@ def selftest() -> int:
             added = set(arm_plan["features"]) - set(base_plan["features"])
             differ = {key for key in set(arm_plan["env"]) | set(base_plan["env"])
                       if arm_plan["env"].get(key) != base_plan["env"].get(key)}
-            arm_values[arm] = {key: arm_plan["env"].get(key) for key in value_symbols}
+            arm_values[arm] = wz_config.pico_reference_values(
+                twin_decl, {lid: int(arm_plan["env"][symbols[lid]]) for lid in value_ids
+                            if symbols[lid] in arm_plan["env"]})
+            # The file of the session profiles a build declares goes with its numbers: a profile
+            # that opens a session at a bound past the defaults is declared where the bound is.
+            numbers = value_symbols | {wz_config.SESSION_PROFILES_SYMBOL}
             expect(f"{arm} is {base_profile} and {switch}, and nothing else but the numbers of zenoh-pico's "
-                   f"value switches ({sorted(differ - value_symbols)} differ otherwise)",
+                   f"value switches ({sorted(differ - numbers)} differ otherwise)",
                    switch in added
                    and added <= wz_config.closure(twin_decl["caps"], {switch})
                    and set(base_plan["features"]) <= set(arm_plan["features"])
-                   and differ <= value_symbols)
-        expect("the release and its twin state zenoh-pico's value switches at the same numbers, so the "
-               "zenoh-pico each is compared with is one build",
+                   and differ <= numbers)
+        # The release may hold more than its twin of a limit a session opens under: what it
+        # declares past the number a session opens at is its capacity, and the zenoh-pico each is
+        # compared with is built at what their sessions open at.
+        expect("the release and its twin ask zenoh-pico for its value switches at the same numbers, so "
+               "the zenoh-pico each is compared with is one build",
                arm_values[LIKE_PROFILE] == arm_values[wz_config.PACKAGE_PICO_PROFILE.stem])
+        twin_env = resolve_profile(twin_decl, LIKE_PROFILE)["env"]
+        expect("the twin holds no more of a batch than the number its sessions open at, so it holds what "
+               "the zenoh-pico it is compared with holds",
+               all(int(twin_env.get(lim["kconfig"], lim["default"])) <= wz_config.limit_opening(lim, lim["default"])
+                   for lim in twin_decl["limits"] if lim["id"] in value_ids and "opening" in lim))
         expect("the release and its twin are layout arms of the base pair",
                {LIKE_PROFILE, wz_config.PACKAGE_PICO_PROFILE.stem} <= set(LAYOUT_ARMS))
         # Each single-threaded arm is its multi-threaded profile with the threading switch off and
