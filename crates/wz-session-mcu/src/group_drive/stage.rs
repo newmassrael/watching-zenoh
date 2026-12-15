@@ -501,6 +501,11 @@ mod tests {
         down: bool,
         /// The host's clock, in microseconds.
         now_us: u64,
+        /// Whether the host holds a sender for a time it is asked, and the holds it made.
+        #[cfg(feature = "fragment-pacing")]
+        can_hold: bool,
+        #[cfg(feature = "fragment-pacing")]
+        held: Vec<u64>,
     }
 
     /// A transport of the stack: it holds one of the stack's group tables until it is dropped.
@@ -628,6 +633,18 @@ mod tests {
         fn wait_writable(&self, _wait_us: u64) -> bool {
             self.wire.borrow_mut().room += 1;
             true
+        }
+
+        // A hold takes on the host's clock what it is asked, where the host can hold.
+        #[cfg(feature = "fragment-pacing")]
+        fn hold_for(&self, wait_us: u64) -> (bool, u64) {
+            let mut wire = self.wire.borrow_mut();
+            if !wire.can_hold {
+                return (false, 0);
+            }
+            wire.held.push(wait_us);
+            wire.now_us += wait_us;
+            (true, wait_us)
         }
 
         fn ended(&self) -> bool {
@@ -1203,23 +1220,23 @@ mod tests {
         assert_eq!(stage.counts().paced_due_us(), None, "nothing kept");
     }
 
-    /// Without the hold, a fragment the pacer refuses is waited for in the host's hold; a host
-    /// that cannot hold leaves the chain cut there, nothing kept, and the counts tell no due a
-    /// holder would wake to at every step once it passed. Turned red by counts told the due of a
-    /// refusal the place kept nothing of (`GroupTxCore::with_place`).
+    /// Without the hold, a fragment the pacer refuses is waited out inside the send, in the host's
+    /// hold, as a full socket is waited on: the chain leaves in the call, its second fragment after
+    /// the host held for the gap, and nothing is kept, so the counts tell no due a holder would
+    /// wake to at every step once it passed. Turned red by a send that waits on the socket for a
+    /// gap (`GroupLinkDriver::wait_room`), or counts told the due of a refusal the place kept
+    /// nothing of (`GroupTxCore::with_place`).
     #[cfg(all(feature = "fragment-pacing", not(feature = "multicast-send-hold")))]
     #[test]
-    fn a_paced_fragment_nothing_kept_tells_no_due() {
+    fn a_paced_fragment_is_waited_out_in_the_hosts_hold_and_tells_no_due() {
         let wire = wire(8);
+        wire.borrow_mut().can_hold = true;
         let stage_placed = joined_paced(&wire);
         let stage = &stage_placed.core;
         let long = "x".repeat(3_000);
-        let _ = push_put(stage, &long);
-        assert_eq!(
-            fragments_taken(&wire),
-            1,
-            "CONTROL: the second was refused its gap"
-        );
+        assert_eq!(push_put(stage, &long), PushOutcome::Pushed);
+        assert_eq!(fragments_taken(&wire), 2, "the chain left in the call");
+        assert_eq!(wire.borrow().held, [1_000], "the gap, held once");
         assert!(!stage.holds());
         assert_eq!(stage.counts().paced_due_us(), None);
     }

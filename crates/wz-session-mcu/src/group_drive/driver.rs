@@ -267,8 +267,20 @@ impl<L: GroupPort, P: GroupTxPace> PlaceWire for GroupLinkDriver<L, P> {
                 };
             }
             let (held, took_us) = self.pace.hold_for(left_us.min(wait_us));
+            if !held {
+                // A host that cannot hold has no wait for a gap, and a send that blocks would
+                // spin on a socket that has room. Such a host paces nothing from here on: the
+                // open refuses the policy over groups that cannot hold (`GroupJoiner::HOLDS`),
+                // so only a holder the open did not judge comes here.
+                self.pacer.set(None);
+                self.due_us.set(None);
+                return Waited {
+                    room: true,
+                    waited_us: 0,
+                };
+            }
             return Waited {
-                room: held && took_us >= left_us,
+                room: took_us >= left_us,
                 waited_us: took_us.min(wait_us),
             };
         }
@@ -552,9 +564,11 @@ mod tests {
 
     /// A wait for room behind a fragment refused for its gap is the host's hold to the due, not a
     /// wait on the socket: answered with room once the hold took the rest of the gap, without
-    /// room past the wait allowed, and without room or time over a host that cannot hold; once
-    /// the gap has passed it answers room at once. Turned red by a wait on the socket's room for
-    /// a gap (`PlaceWire::wait_room`), or one that answers room before the due.
+    /// room past the wait allowed; once the gap has passed it answers room at once. A host that
+    /// cannot hold is answered room at once and paced no more, the fragment leaving at its next
+    /// offer, so a send that blocks does not spin. Turned red by a wait on the socket's room for
+    /// a gap (`PlaceWire::wait_room`), one that answers room before the due, or a host that
+    /// cannot hold left refused.
     #[cfg(feature = "fragment-pacing")]
     #[test]
     fn a_paced_driver_waits_out_the_gap_in_the_hosts_hold() {
@@ -600,8 +614,17 @@ mod tests {
         let none = driver.wait_room(5_000);
         assert_eq!(
             (none.room, none.waited_us),
-            (false, 0),
+            (true, 0),
             "a host that cannot hold"
         );
+        assert_eq!(driver.paced_due_us(), None);
+        let mut wire = Wire::default();
+        for tag in [2, 3] {
+            let got = driver.port().lend(&mut wire, || {
+                driver.offer(&[FRAGMENT, tag], Priority::DEFAULT, true)
+            });
+            assert_eq!(got, PlaceOffer::Sent, "paced no more");
+        }
+        assert_eq!(driver.pace().waits.get(), 0, "the socket was not waited on");
     }
 }
