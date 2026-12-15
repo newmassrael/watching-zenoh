@@ -878,6 +878,45 @@ mod tests {
         meet_and_carry_over("tls", &material);
     }
 
+    /// A `tls/` endpoint whose `#` config states material of its own is made of it, laid over the
+    /// document's as zenoh lays an endpoint's keys over its link's
+    /// (`io/zenoh-transport/src/unicast/manager.rs` @
+    /// `config.extend_from_iter(endpoint.config().iter());`): the listener presents the chain its
+    /// endpoint names and the dial verifies it by the root its endpoint names, each over a
+    /// document that names another issuer's, so the two meet only where each endpoint's own
+    /// material wins. Turned red by an open that refuses the keys (`crate::endpoint_tails`), or
+    /// links made of the document's material alone.
+    #[cfg(feature = "transport_tls")]
+    #[test]
+    fn a_tls_link_is_made_of_the_material_its_endpoint_states() {
+        let own = Material::issued("endpoint-own");
+        let other = Material::issued("endpoint-other");
+        let port = free_port();
+        let listen = format!(
+            r#""tls/127.0.0.1:{port}#listen_certificate_file={};listen_private_key_file={}""#,
+            own.path("chain.pem"),
+            own.path("key.pem"),
+        );
+        let connect = format!(
+            r#""tls/127.0.0.1:{port}#root_ca_certificate_file={}""#,
+            own.path("root.pem"),
+        );
+        let listener = crate::open(peer(&listen, "", &whole(&other)))
+            .wait()
+            .expect("the listening peer opens");
+        let dialler = crate::open(peer("", &connect, &whole(&other)))
+            .wait()
+            .expect("the dialling peer opens");
+        assert_eq!(peers_of(&dialler), vec![listener.zid().to_string()]);
+        let payload = "over the endpoint's own material";
+        assert_eq!(
+            put_reaches(&dialler, &listener, payload).as_deref(),
+            Some(payload)
+        );
+        dialler.close().wait().expect("closes");
+        listener.close().wait().expect("closes");
+    }
+
     /// The same over a `quic/` link, whose TLS is made of the one `transport/link/tls` block.
     /// Turned red by links made without the QUIC connections beside them (`made`'s
     /// `with_quic`), or a QUIC TLS made of no material.
