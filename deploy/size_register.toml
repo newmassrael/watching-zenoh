@@ -2457,7 +2457,7 @@ section = "11"
 status = "not-started"
 families = ["doors"]
 cases = ["pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
-owner = "unowned"
+owner = "edge-doors"
 
 [[step]]
 id = "left-advanced"
@@ -2644,7 +2644,7 @@ section = "3"
 status = "not-started"
 families = ["heap"]
 cases = ["*"]
-owner = "unowned"
+owner = "ww-heap"
 
 [[step]]
 id = "left-text"
@@ -2654,7 +2654,7 @@ section = "3"
 status = "not-started"
 families = ["text"]
 cases = ["*"]
-owner = "unowned"
+owner = "ws-text-scout"
 
 [[step]]
 id = "left-reread"
@@ -2698,7 +2698,7 @@ section = "5.3"
 status = "not-started"
 families = ["declare", "rest"]
 cases = ["pico-peer-coop"]
-owner = "unowned"
+owner = "pp-wait"
 estimate = [1500, 4000]
 
 [[step]]
@@ -2733,7 +2733,7 @@ section = "5.7"
 status = "not-started"
 families = ["text"]
 cases = ["pico-peer-coop"]
-owner = "unowned"
+owner = "link-words"
 estimate = [400, 900]
 deletes = ["address_text::read_socket_addr", "Session::dialled_text"]
 
@@ -2745,7 +2745,7 @@ section = "6"
 status = "not-started"
 families = ["read-turn"]
 cases = ["pico-peer-coop"]
-owner = "unowned"
+owner = "pp-wait"
 estimate = [0, 500]
 after = ["WP-1"]
 deletes = ["net::poll_on"]

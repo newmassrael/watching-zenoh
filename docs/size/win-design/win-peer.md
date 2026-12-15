@@ -66,7 +66,7 @@ image.
 
 | job | wz | zenoh-pico | over | step wz | step zenoh-pico | owner |
 |---|---:|---:|---:|---:|---:|---|
-| doors | 33,942 | 19,616 | +14,326 | +3,245 | +582 | none (`left-doors-small`) |
+| doors | 33,942 | 19,616 | +14,326 | +3,245 | +582 | edge-doors (`left-doors-small`) |
 | rest | 13,285 | 784 | +12,501 | +7,050 | +12 | none (`S4-rest` reads it) |
 | read-turn | 15,614 | 3,343 | +12,271 | +7,802 | +1,109 | l3-readturn-1215 |
 | declare | 16,224 | 4,763 | +11,461 | +432 | 0 | l3-sessions-1215 |
@@ -77,9 +77,9 @@ image.
 | inbound | 5,126 | 2,542 | +2,584 | +204 | 0 | perf-rx-struct-1215 |
 | links | 8,698 | 6,273 | +2,425 | +912 | 0 | perf-rx-struct-1215, link-widths-1215 |
 | codec | 37,248 | 35,547 | +1,701 | +4,113 | +107 | sz-codec-1215 |
-| heap | 3,117 | 1,521 | +1,596 | +185 | 0 | none (`left-heap`) |
+| heap | 3,117 | 1,521 | +1,596 | +185 | 0 | ww-heap (`left-heap`) |
 | lease | 2,480 | 1,352 | +1,128 | +488 | +426 | l3-readturn-1215, drv-wait-1216 |
-| text | 4,592 | 3,788 | +804 | +865 | 0 | none (`left-text`) |
+| text | 4,592 | 3,788 | +804 | +865 | 0 | ws-text-scout (`left-text`); link-words (WP-6) |
 | residue | 690 | 0 | +690 | +129 | 0 | none |
 | interfaces | 947 | 388 | +559 | +947 | 0 | none (`left-scouting`) |
 | multicast | 318 | 220 | +98 | +283 | 0 | l3-group-1215 |
@@ -97,7 +97,9 @@ Two readings the register's families give wrongly, said here so no step is desig
 - `wz_capi_coop::scout_port` (`open`, `Scouting::step`, `Scouting::begin`: 2,371 B in the api
   image) is the stepped scout `z_scout` and the open's lookup use: scouting work. The family
   `scouting` names `scout::` and not `scout_port::`, so the register files it under `rest`.
-  Counted with it, scouting is about +2,400 over in the peer image, not +25.
+  Counted with it, scouting is over its bound in the peer image by about the port's bytes, not by
+  +25 (the api image moves 3,286 B from `rest` and 46 from `open-close`). The family names `scout_port::` from this lane's
+  next commit on; the rows follow at the register's next refresh.
 - The step's `codec` (+4,113 against +107) is the accepting handshake's readers and writers
   (`InitSyn` and `OpenSyn` read, `InitAck` and `OpenAck` written). zenoh-pico's client build
   compiles its acceptor (`_z_unicast_handshake_listen`), so its step counts none of them; in the
@@ -198,8 +200,8 @@ Step **WP-2**.
 
 ### 5.3 What a face's peer declared, held by the session's relations (declare, rest)
 
-Owner: none yet; the pp-wait lane asked to take it (2026-12-16). Design: `docs/size/steps/peer-rows.md`
-section 7.6, its R3b. Step **WP-3**.
+Owner: pp-wait (2026-12-16). Design: `docs/size/steps/peer-rows.md` section 7.6, its R3b. Step
+**WP-3**.
 
 - **Goes**: the per-face sets of tables lent at each face's attach (the registry's sets, the spare
   sets built when a place is first taken, the per-set lends of `PeerTables`, `ReplyStage`,
@@ -242,7 +244,7 @@ Step **WP-5**.
 
 ### 5.6 The doors of the peer image counted by the work (doors)
 
-Owner: none (`left-doors-small`, `docs/c-abi-migration/doors-l4.md` section 11). The step for the
+Owner: edge-doors (`left-doors-small`, `docs/c-abi-migration/doors-l4.md` section 11). The step for the
 peer is +3,245 against +582: the listen endpoints in the config, the peers' info doors. The
 14,326 B by area are first counted by the work, as doors-l4 section 11 counted the api image's
 (zenoh-pico's doors call its collections, counted in its language area: 46,653 B against wz's
@@ -251,7 +253,7 @@ this note is registered for it: `left-doors-small` is the row.
 
 ### 5.7 An endpoint read once into its row (text)
 
-Owner: none. Step **WP-6**.
+Owner: link-words, which does the same work on its lane. Step **WP-6**.
 
 - **Goes**: the endpoint's text read again where each reader needs it: `address_text::read_socket_addr`
   and `read_ip_addr` at each dial and listen, `EndpointView::link_config` per link, the dialled
@@ -271,8 +273,9 @@ Owner: none. Step **WP-6**.
   effects write the row directly. It needs an SCE change and a pin move; no lane holds it.
 - **rest** (+12,501, step +7,050): after section 3's scouting correction, the peer's part is the
   read's and the put's bodies of 5.1 and 5.4; the client's part is `S4-rest`'s reading.
-- **heap** (+1,596), **residue** (+690), **interfaces** (+559): the `left-*` readings; the interface
-  walk is the listener's expansion of an unspecified address, zenoh-pico's 388 B.
+- **heap** (+1,596): ww-heap (`left-heap`). **text** beyond WP-6: ws-text-scout (`left-text`).
+- **residue** (+690), **interfaces** (+559): the `left-*` readings; the interface walk is the
+  listener's expansion of an unspecified address, zenoh-pico's 388 B.
 
 ## 6. The wait of many faces: performance
 
@@ -291,7 +294,8 @@ The structure, three parts:
    it waits for changes; the wait reads it with nothing held.
 2. **The joined wake written once a wait** (pp-wait-1216's branch): a sender rings the session's
    wake only where its mark was clear.
-3. **The set kept by the host where the host keeps one** (step **WP-7**, no owner): on Linux the
+3. **The set kept by the host where the host keeps one** (step **WP-7**, owner pp-wait, as the
+   host's realisation of the readturn lane's section 9 contract, which bounds it): on Linux the
    standing set is an `epoll` set registered at the row's edges, so a pass is one `epoll_wait` and
    a receive per ready row, O(ready) instructions, no array rebuilt and no descriptor bound; on a
    stack with only `select` (lwIP) the set is the stack's `select` over the rows' entries in row
@@ -305,33 +309,33 @@ on the stack, no allocation on the read; per message unchanged.
 
 | job | over | owner | the owner's target | covered |
 |---|---:|---|---|---|
-| read-turn, peers, lease | 20,240 | l3-readturn-1215 | each family at zenoh-pico's (`l3-one-session-body.md` 4) | yes, by bound |
-| declare | 11,461 | l3-sessions-1215 | peer sessions -5,000 or more at L3-1, the family at zenoh-pico's after L3-2 | yes, by bound |
-| publish-tx, matching | 10,378 | perf-tx-struct-1215 | L3-3, set on L3-2's tip | yes, by bound |
-| open-close | 7,099 | session-open-1215 | the family at zenoh-pico's | yes, by bound |
-| inbound, links | 5,009 | perf-rx-struct-1215, link-widths-1215 | L3-4; the link's buffers | yes, by bound |
-| codec | 1,701 | sz-codec-1215 | `codec-parity.md` | yes, by bound |
-| multicast | 98 | l3-group-1215 | the family at zenoh-pico's | yes |
-| **owned** | **55,986** | | | |
-| doors | 14,326 | none | | no: `left-doors-small` |
-| rest | 12,501 | none (a reading, `S4-rest`) | | in part: 5.1 and 5.4 take the peer's share |
+| read-turn, peers, lease | 20,240 | l3-readturn-1215 | each family at zenoh-pico's (`l3-one-session-body.md` 4) | by bound |
+| doors | 14,326 | edge-doors | the work paired first (`left-doors-small`) | by bound, once paired |
+| declare | 11,461 | l3-sessions-1215 | peer sessions -5,000 or more at L3-1, the family at zenoh-pico's after L3-2 | by bound |
+| publish-tx, matching | 10,378 | perf-tx-struct-1215 | L3-3, set on L3-2's tip | by bound |
+| open-close | 7,099 | session-open-1215 | the family at zenoh-pico's | by bound |
+| inbound, links | 5,009 | perf-rx-struct-1215, link-widths-1215 | L3-4; the link's buffers | by bound |
+| codec | 1,701 | sz-codec-1215 | `codec-parity.md` | by bound |
+| heap | 1,596 | ww-heap | `left-heap` | by bound |
+| text | 804 | link-words, ws-text-scout | WP-6, `left-text` | by bound |
+| multicast | 98 | l3-group-1215 | the family at zenoh-pico's | by bound |
+| **owned** | **72,712** | | | |
+| rest | 12,501 | none (a reading, `S4-rest`) | | in part: 5.1 and 5.4 take the peer's share, section 3's correction moves the scout's port to scouting |
 | transport | 3,423 | none (a reading, `left-read`) | | no |
-| heap | 1,596 | none | | no |
-| text | 804 | none | | WP-6 |
 | residue, interfaces, scouting | 1,274 | none | | no |
-| **left with no owner** | **33,924** | | | |
+| **left with no owner** | **17,198** | | | |
 
-What is left with no owner is 33,924 B, of which the doors are 14,326 and `rest` 12,501. The
-structures that cover it, the largest first:
+What is left with no owner is 17,198 B, of which `rest` is 12,501. The structures that cover it,
+the largest first:
 
-1. **The doors counted by the work, then the doors as rows** (`doors-l4.md` sections 4 and 11): the
-   api image's count says most of the doors' area excess is zenoh-pico's door work counted in its
-   language area; what is left goes by the five rules of section 11.2. It needs an owner.
-2. **The rest read by work**: the scouting correction of section 3 (about 2,400 B to scouting, where
-   its bound is zenoh-pico's 2,601), the peer's read and put bodies to 5.1 and 5.4; what is left
-   after both is `S4-rest`'s.
-3. **The handshake's binding as the row's** (5.8): the larger structure for transport, an SCE
-   request.
+1. **The rest read by work**: the scout's port to scouting (3,332 B in the api image), where
+   scouting's bound is zenoh-pico's, the peer's read and put bodies to 5.1 and 5.4; what is left
+   after both is `S4-rest`'s reading, and wants a structure once it is read by body.
+2. **The handshake's binding as the row's** (5.8): the larger structure for transport, an SCE
+   request (host context lent to a turn) and a pin move.
+3. **The doors counted by the work** (edge-doors): the api and client images' doors were already
+   under zenoh-pico's by the work; the peer's are paired the same way before any step is designed
+   on the area's figure.
 
 ## 8. Steps registered, and steps with no owner
 
@@ -339,13 +343,15 @@ structures that cover it, the largest first:
 |---|---|---|---|---:|---|
 | WP-1 | 5.1 | l3-readturn-1215 | read-turn, peers, lease, rest | 9,000 to 15,000 | `Session::session_turn`, `PumpRows::hold_face`, `PumpRows::any_awake`, `Session::walk_dues`, `AddedFaces::dial_besides`, `DirectFace::step_look`, `DirectFace::begin_look` |
 | WP-2 | 5.2 | session-open-1215 | open-close, peers | 1,500 to 2,500 | `LinkPlan::open_ports`, `LinkPlan::port_refused`, `TransportState::listen_row`, `Session::open_besides` |
-| WP-3 | 5.3 | none (pp-wait-1216 asked) | declare, rest | 1,500 to 4,000 | |
+| WP-3 | 5.3 | pp-wait | declare, rest | 1,500 to 4,000 | |
 | WP-4 | 5.4 | perf-tx-struct-1215 | publish-tx, rest | 1,500 to 2,900 | `Session::put_on_links`, `Session::wait_links_room`, `Session::send_by_passes` |
 | WP-5 | 5.5 | l3-sessions-1215 | declare, interest-replay | 400 to 900 | `at_once::tell_rows` |
-| WP-6 | 5.7 | none | text | 400 to 900 | `address_text::read_socket_addr`, `Session::dialled_text` |
-| WP-7 | 6 | none | read-turn | 0 to 500 | `net::poll_on`, after WP-1 |
+| WP-6 | 5.7 | link-words | text | 400 to 900 | `address_text::read_socket_addr`, `Session::dialled_text` |
+| WP-7 | 6 | pp-wait | read-turn | 0 to 500 | `net::poll_on`, after WP-1 |
 
-Steps with no owner: WP-3, WP-6, WP-7, and the register's `left-doors-small` for the doors.
+Owners given by the coordinator on 2026-12-16: WP-3 and WP-7 to pp-wait, WP-6 to link-words,
+`left-doors-small` to edge-doors, `left-heap` to ww-heap, `left-text` to ws-text-scout. What has
+no owner is section 5.8's: the handshake's binding (transport) and the client's share of `rest`.
 
 Each step is accepted as `docs/design/l3-sessions-1215.md` section 4 accepts its: on its tip
 against its merge base, the four images (nostd, pdef, api, ship) each at or below the base, and the
