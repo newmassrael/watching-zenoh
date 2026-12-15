@@ -95,8 +95,12 @@ mod os_host {
     /// many opening requests at once as `handshakes`, the session's `accept_pending`.
     #[cfg(feature = "transport-link-ws")]
     pub(crate) fn with_ws<S>(links: S, handshakes: usize) -> WithWs<S> {
-        wz_runtime_posix::host::WsLinks::<()>::new((), wz_runtime_posix::host::WsOpen, handshakes)
-            .counted_by::<wz_capi_coop::LinkCount, S>(links)
+        wz_runtime_posix::host::WsLinks::<()>::new(
+            (),
+            wz_runtime_posix::host::WsOpen::DEFAULT,
+            handshakes,
+        )
+        .counted_by::<wz_capi_coop::LinkCount, S>(links)
     }
 
     /// The links `S` with links over the host's named FIFOs beside them, which `unixpipe/`

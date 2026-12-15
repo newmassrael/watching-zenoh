@@ -16,8 +16,28 @@ wz_runtime_coop::with_heap_link_seams! {
 
     /// Winsock's TCP connections, the performance counter and the system's generator as a
     /// stack's WebSocket links open them.
-    #[derive(Debug, Clone, Copy, Default)]
-    pub struct WindowsWsOpen;
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct WindowsWsOpen {
+        /// The dial each `ws/` connection and port is opened with.
+        dial: WindowsTcpDial,
+    }
+
+    impl WindowsWsOpen {
+        /// An opener whose connections and ports keep the build's `tcp-keepalive`.
+        pub const DEFAULT: Self = Self {
+            dial: WindowsTcpDial::DEFAULT,
+        };
+
+        /// This opener with its connections and ports kept alive as `keepalive` says: the value
+        /// of `tcp-keepalive` in the snapshot of the session that opens them.
+        pub const fn keeping_alive(
+            mut self,
+            keepalive: wz_session_core::policy::TcpKeepalive,
+        ) -> Self {
+            self.dial = self.dial.keeping_alive(keepalive);
+            self
+        }
+    }
 
     impl WsOpen for WindowsWsOpen {
         type Dial = WindowsTcpDial;
@@ -39,7 +59,7 @@ wz_runtime_coop::with_heap_link_seams! {
 
     /// The links of a stack `S` with WebSocket links over Winsock's TCP connections beside them:
     /// what a cooperative engine on this host dials and listens on `ws/` locators with
-    /// (`WindowsWsLinks::<S>::new(links, WindowsWsOpen, handshakes)`).
+    /// (`WindowsWsLinks::<S>::new(links, WindowsWsOpen::DEFAULT, handshakes)`).
     pub type WindowsWsLinks<S, N = wz_runtime_coop::link_cells::OneTask> =
         WsLinks<S, WindowsWsOpen, N>;
 }
@@ -60,6 +80,22 @@ wz_runtime_coop::with_heap_link_seams! {
 
         const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 
+        /// The opener hands each `ws/` dial and listen the TCP dial it was given, so a session's
+        /// `tcp-keepalive` reaches the connections and ports its WebSocket links run over, at each
+        /// of its values. Turned red by an opener that hands the build's dial whatever it holds.
+        #[test]
+        fn an_opener_dials_and_listens_kept_alive_as_it_was_given() {
+            use wz_session_core::policy::TcpKeepalive;
+            for keepalive in [TcpKeepalive::On, TcpKeepalive::OsDefault] {
+                let open = WindowsWsOpen::DEFAULT.keeping_alive(keepalive);
+                assert_eq!(
+                    open.stream_dial(),
+                    &WindowsTcpDial::DEFAULT.keeping_alive(keepalive),
+                    "{keepalive:?}"
+                );
+            }
+        }
+
         /// A dial and a listener of the host's links on its loopback upgrade one connection between
         /// them, each link names itself a WebSocket, and a batch the client sends arrives whole at
         /// the server. Turned red by an opener that dials no connection, draws no entropy, or keeps
@@ -67,7 +103,7 @@ wz_runtime_coop::with_heap_link_seams! {
         #[test]
         fn a_dial_and_a_listener_upgrade_a_loopback_connection() {
             let links =
-                WindowsWsLinks::new(WindowsLinks::new(LOOPBACK, WindowsTcpDial::DEFAULT), WindowsWsOpen, 1);
+                WindowsWsLinks::new(WindowsLinks::new(LOOPBACK, WindowsTcpDial::DEFAULT), WindowsWsOpen::DEFAULT, 1);
             let listener = links
                 .open_listener(Locator::ws(SocketAddr::new(LOOPBACK, 0)))
                 .expect("a listener");

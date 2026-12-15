@@ -142,8 +142,12 @@ mod host {
     /// many opening requests at once as `handshakes`, the session's `accept_pending`.
     #[cfg(feature = "transport_ws")]
     pub(super) fn with_ws<S>(links: S, handshakes: usize) -> WithWs<S> {
-        wz_runtime_posix::host::WsLinks::<()>::new((), wz_runtime_posix::host::WsOpen, handshakes)
-            .counted_by::<wz_capi_coop::LinkCount, S>(links)
+        wz_runtime_posix::host::WsLinks::<()>::new(
+            (),
+            wz_runtime_posix::host::WsOpen::DEFAULT,
+            handshakes,
+        )
+        .counted_by::<wz_capi_coop::LinkCount, S>(links)
     }
 
     /// The links `S` with `quic/` links over the host's UDP sockets beside them: QUIC
