@@ -33,6 +33,18 @@ kinds:
 
 A board whose run cannot yet be made by bx says why (its gap) and is not read.
 
+The Windows widths are boards of one commit each (pico-windows-x64, pico-windows-x86): their commands
+(bx.toml `[commands.pico-perf-windows-<width>]`) build the commit's package of zenoh-pico's preset on a Windows
+measurement machine, run the matrix there as a measured lane and bring its run directory back, whose perf.json is
+read here (`read_perf_run`). A Windows machine is sent the files and no .git, so a commit's run is told the tree
+by `WZ_BUILD_SOURCE`, which the checkout that asks states (`stated_source`).
+
+A run that measured arm X, an external library of the pico API, which the matrix measures only when the
+environment names one (perf_matrix.py, `WZ_PERF_EXTERNAL_LIB`), has W over X as rows of its own beside W over
+P (`external_rows`), each named by the digest of the library and by no name of it, so a row is compared with a
+reading of the same library alone and the register holds no library's name. Their target, W over X below 1, is
+the table of W over X outside the repository (`WZ_PERF_EXTERNAL_TABLE`).
+
 ## What is read
 
 The landings are main's first parents. A board reads a landing that changed something the measured
@@ -85,8 +97,9 @@ waits for the item's end. What was read last is `landings.jsonl` beside the read
 a run says what it would write and keeps nothing. `--at` reads main at COMMIT. The first run reads the
 newest landing against main before it; `--since` reads from the landing that brought COMMIT. A commit is
 measured in `$WZ_PERF_BASE_WT` (made once: `bx-wt new perf-base`), moved to it under a lock, with
-`bx --command`. A sampled board's command goes to a measurement machine alone (`only_on` in bx.toml);
-`$WZ_PERF_HOST` chooses among them (with its reason in `$BX_HOST_REASON`).
+`bx --command`. A sampled board's command goes to a measurement machine alone (`only_on` in bx.toml), of the
+platform its command runs on; `$WZ_PERF_HOST` chooses among the Linux ones and `$WZ_PERF_WINDOWS_HOST` among the
+Windows ones (HOST_VARIABLES, with its reason in `$BX_HOST_REASON`), and with neither bx places the run on any.
 
 Exit status: 0 read, or nothing to read; 1 the queue returned the item; 2 the checkout or the register
 cannot be used; 3 a board's newest landing could not be measured.
@@ -109,7 +122,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import NamedTuple
 
@@ -261,7 +274,8 @@ class Board:
     """One measurement of the tree: `command` of bx.toml makes it, `read` reads what its run leaves,
     `instrument` are the files whose change begins the board anew, `sampled` whether its run takes the
     measurement machine, `artifacts` what its run leaves that bx brings back (bx RFC 0008 4.7), and `gap`, when
-    set, what bx cannot yet do that the run needs. `goals` is the committed file that holds each row's baseline
+    set, what bx cannot yet do that the run needs. `platform` is the bx platform its command runs on, and
+    `built_from` the files beyond BUILT_FROM the measured build is made from. `goals` is the committed file that holds each row's baseline
     and target (deploy/perf_goals.json, or the table a board's own gate judges by). A paired board reads its runs with `pair` and has no `read`:
     `command` is then the check set whose one unit measures a commit beside the one before it (module doc, The
     paired boards), and that unit's plan line says what comes back."""
@@ -277,6 +291,8 @@ class Board:
     gap: str = ""
     pair: PairReader | None = None
     goals: str = GOALS
+    platform: str = "linux"
+    built_from: tuple[str, ...] = ()
 
 
 def digest(fields: dict[str, object]) -> str:
@@ -371,27 +387,72 @@ def read_fanin_stock(log: str, files: Path, commit: str) -> tuple[str, dict[str,
     return digest({"shape": shape, "reference": said.get("reference", "")}), rows
 
 
-def read_perf_reading(platform: str) -> Reader:
-    """A board of the pico ABI performance matrix: the reading line its gate printed in the run's log
-    (perf_matrix.py, `perf-gate reading: `), of `platform`, of the commit, of a tree without changes. Each
-    row is the matrix's row, its cost ratio of W over P with its interval, or the state it was read in. The
-    instrument is the build arm W was measured as: the platform, the engine, the standard library and the
-    preset."""
+#: The name of the pair of W over arm X, which starts each of its rows (`external_rows`).
+EXTERNAL_ROW = pm.PAIR_NAMES["X"]
+
+
+def run_instrument(platform: str, record: dict) -> str:
+    """The instrument of a run of the pico ABI performance matrix: the build arm W was measured as, the platform, the
+    engine, the standard library and the preset."""
+    return digest({"platform": platform, **{k: record.get(k) for k in ("engine", "stdlib", "preset")}})
+
+
+def run_result(files: Path, last: str, platform: str) -> tuple[Path, dict, list[dict]]:
+    """The one result (perf.json) a run of the pico ABI performance matrix left under `last` among the files bx
+    brought back, of `platform`, its probes untraced, a measured lane's: its path, its record and the cells a verdict
+    stands on, so a cell its sequential test left undecided has no row (perf_matrix.py measured_lane_cells)."""
+    found = sorted(p for p in files.rglob("perf.json") if f"/{last}/" in p.as_posix())
+    if len(found) != 1:
+        raise Unread(f"the run left {len(found)} result(s) under {last}, and a reading is one run's")
+    try:
+        doc = json.loads(found[0].read_text(encoding="utf-8"))
+    except (OSError, ValueError) as why:
+        raise Unread(f"{found[0]} does not read: {why}") from None
+    record = doc.get("record") if isinstance(doc, dict) else None
+    if not isinstance(record, dict) or doc.get("schema") != pm.SCHEMA or not isinstance(doc.get("cells"), list):
+        raise Unread(f"{found[0]} is not a result of schema {pm.SCHEMA}")
+    if pm.traced_record(record):
+        raise Unread("the run's probes ran under a tracer, so its figures are the tracer's")
+    if record.get("platform", pm.DEFAULT_PLATFORM) != platform:
+        raise Unread(f"the run is of the platform {record.get('platform')}, and the board's is {platform}")
+    try:
+        cells, _ = pm.measured_lane_cells(record, doc["cells"], platform, str(found[0]))
+    except (pm.Refused, KeyError, TypeError, ValueError) as why:
+        raise Unread(f"the run is no measured lane's: {why}") from None
+    return found[0], record, cells
+
+
+def external_rows(record: dict, cells: list[dict]) -> dict[str, Row]:
+    """The rows of W over arm X of a run whose record says arm X was built (perf_matrix.py external_record), each
+    `W/X:<the first 12 of its library's digest>:<row>`, so a row is read against a reading of the same library alone
+    and names none; none where the run measured no arm X. A run that says it built arm X and names no digest of its
+    library is unread: its rows could not be told from another library's."""
+    external = record.get("external")
+    if not isinstance(external, dict) or external.get("status") != "built":
+        return {}
+    library = external.get("library_sha256")
+    if not isinstance(library, str) or not re.fullmatch(r"[0-9a-f]{64}", library):
+        raise Unread("the run says it built arm X and names no digest of its library")
+    return {f"{EXTERNAL_ROW}:{library[:12]}:{key}": row
+            for key, row in ratio_rows(pm.readings(cells, "X", "arm X")).items()}
+
+
+def read_perf_run(platform: str, last: str) -> Reader:
+    """A board of the pico ABI performance matrix of one commit: the one result its run left under `last`
+    (`run_result`), of `platform`, of the commit, of a tree without changes. Each row is the matrix's row, its cost
+    ratio of W over P with its interval, or the state it was read in, and W over X where the run measured arm X
+    (`external_rows`). The instrument is the build arm W was measured as (`run_instrument`)."""
 
     def read(log: str, files: Path, commit: str) -> tuple[str, dict[str, Row]]:
-        try:
-            doc = pm.reading_of_log(log.splitlines())
-            found = pm.readings_of(doc)
-        except pm.Refused as why:
-            raise Unread(str(why)) from None
-        run = doc.get("run") if isinstance(doc.get("run"), dict) else {}
-        if doc.get("platform") != platform:
-            raise Unread(f"the reading is of the platform {doc.get('platform')}, and the board's is {platform}")
-        if run.get("tree") != commit or run.get("tree_dirty") is not False:
-            raise Unread(f"the reading is of the tree {run.get('tree')} (changes: {run.get('tree_dirty')}), "
+        path, record, cells = run_result(files, last, platform)
+        if record.get("tree") != commit or record.get("tree_dirty") is not False:
+            raise Unread(f"the run is of the tree {record.get('tree')} (changes: {record.get('tree_dirty')}), "
                          f"not of {commit}")
-        rows = ratio_rows(found)
-        return digest({k: doc.get(k) for k in ("platform", "engine", "stdlib", "preset")}), rows
+        try:
+            rows = {**ratio_rows(pm.readings(cells, "P")), **external_rows(record, cells)}
+        except (KeyError, TypeError, ValueError) as why:
+            raise Unread(f"{path} holds a cell that does not read: {why!r}") from None
+        return run_instrument(platform, record), rows
 
     return read
 
@@ -401,29 +462,16 @@ PERF_PAIR_LAST = "target/pico-compare/last/perf-pair"
 
 
 def read_perf_pair(platform: str) -> PairReader:
-    """A paired board of the pico ABI performance matrix: the one result (perf.json) a run left under PERF_PAIR_LAST
-    among the files bx brought back, of `platform`, whose arm W was built from the commit and arm B from the one
-    before (the records of the two builds name them) on one engine and standard library (perf_matrix.py
-    base_refusal). `after` is W over P and `before` B over P, each the matrix's row with its interval, and `step` W
-    over B, read by the rule the gate reports it by (perf_matrix.py base_report). The instrument is the build arm W
-    was measured as, as `read_perf_reading` names it."""
+    """A paired board of the pico ABI performance matrix: the one result a run left under PERF_PAIR_LAST
+    (`run_result`), of `platform`, whose arm W was built from the commit and arm B from the one before (the records
+    of the two builds name them) on one engine and standard library (perf_matrix.py base_refusal). `after` is W over
+    P and `before` B over P, each the matrix's row with its interval, and `step` W over B, read by the rule the gate
+    reports it by (perf_matrix.py base_report). The instrument is the build arm W was measured as, as a run of the
+    commit alone names it (`run_instrument`)."""
 
     def read(log: str, files: Path, start: str, end: str) -> tuple[str, dict[str, Row], dict[str, Row],
                                                                   dict[str, Row]]:
-        found = sorted(p for p in files.rglob("perf.json") if f"/{PERF_PAIR_LAST}/" in p.as_posix())
-        if len(found) != 1:
-            raise Unread(f"the run left {len(found)} result(s) under {PERF_PAIR_LAST}, and a pair is one run's")
-        try:
-            doc = json.loads(found[0].read_text(encoding="utf-8"))
-        except (OSError, ValueError) as why:
-            raise Unread(f"{found[0]} does not read: {why}") from None
-        record = doc.get("record") if isinstance(doc, dict) else None
-        if not isinstance(record, dict) or doc.get("schema") != pm.SCHEMA or not isinstance(doc.get("cells"), list):
-            raise Unread(f"{found[0]} is not a result of schema {pm.SCHEMA}")
-        if pm.traced_record(record):
-            raise Unread("the run's probes ran under a tracer, so its figures are the tracer's")
-        if record.get("platform", pm.DEFAULT_PLATFORM) != platform:
-            raise Unread(f"the run is of the platform {record.get('platform')}, and the board's is {platform}")
+        path, record, cells = run_result(files, PERF_PAIR_LAST, platform)
         builds, before = record.get("builds"), record.get("base_package")
         head = builds.get("commit") if isinstance(builds, dict) else None
         base = before.get("commit") if isinstance(before, dict) else None
@@ -432,20 +480,14 @@ def read_perf_pair(platform: str) -> PairReader:
         refusal = pm.base_refusal(before, record)
         if refusal:
             raise Unread(f"the build before {refusal}")
-        # The run is a measured lane's: a cell its sequential test left undecided has no row.
-        try:
-            cells, _ = pm.measured_lane_cells(record, doc["cells"], platform, str(found[0]))
-        except (pm.Refused, KeyError, TypeError, ValueError) as why:
-            raise Unread(f"the run is no measured lane's: {why}") from None
         # B over P is read as W over P is, B standing in W's place.
         as_w = [dict(c, arm="W") if c.get("arm") == pm.BASE_ARM else c for c in cells if c.get("arm") != "W"]
         try:
             rows = (ratio_rows(pm.readings(as_w, "P")), ratio_rows(pm.readings(cells, "P")),
                     ratio_rows(pm.readings(cells, pm.BASE_ARM, "the commit before")))
         except (KeyError, TypeError, ValueError) as why:
-            raise Unread(f"{found[0]} holds a cell that does not read: {why!r}") from None
-        instrument = digest({"platform": platform, **{k: record.get(k) for k in ("engine", "stdlib", "preset")}})
-        return (instrument, *rows)
+            raise Unread(f"{path} holds a cell that does not read: {why!r}") from None
+        return (run_instrument(platform, record), *rows)
 
     return read
 
@@ -598,10 +640,13 @@ PERF_MATRIX_INSTRUMENT = (
 )
 #: The files of the AP matrix's instrument: its runner and gate, and the rule of the CPUs it runs on.
 AP_INSTRUMENT = ("scripts/host-bench/ap_matrix.py", "scripts/host-bench/cpu_layout.py", "scripts/lib/kit_compare.py")
-WINDOWS_GAP = ("bx.toml declares the Windows platform (its default platform is Linux, bx RFC 0002 section 7.1) "
-               "and one command of it, zenoh-pico's programs on the release DLL, but no "
-               "command that builds the commit's packages and runs this board's matrix on a Windows measurement "
-               "machine, so the board is not placed")
+#: Where a run of the matrix on Windows leaves its runs (pico_upstream_windows_run.py --run-perf), which its command
+#: brings back, by the width.
+WINDOWS_RUNS = "build/pico-perf-windows-{arch}/work/runs"
+#: The instrument of a run of the matrix on Windows: the matrix's, and the run that builds, plans and measures it there.
+WINDOWS_PERF_INSTRUMENT = (*PERF_MATRIX_INSTRUMENT, "scripts/lib/pico_upstream_windows_run.py")
+#: What the package a run on Windows measures is made by, beyond what every measured build is made from.
+WINDOWS_BUILT_FROM = ("scripts/lib/pico_windows_package.py",)
 
 #: The table the engine swaps' gate judges each swap's cells by, which holds their targets.
 ENGINE_SWAP_GOALS = "deploy/engine_swap_perf.json"
@@ -612,10 +657,12 @@ BOARDS: dict[str, Board] = {board.name: board for board in (
           sampled=False, artifacts=("target/pico-compare/opcount-last", "target/pico-compare/last/opprofile")),
     Board("pico-linux", RATIO, "perf-pair", None, PERF_MATRIX_INSTRUMENT, sampled=True, timeout="8h",
           pair=read_perf_pair("linux"), goals="deploy/pico_perf_ceiling.json"),
-    Board("pico-windows-x64", RATIO, "pico-perf-windows-x64", read_perf_reading("windows-x64"),
-          PERF_MATRIX_INSTRUMENT, sampled=True, gap=WINDOWS_GAP, goals="deploy/pico_perf_ceiling_windows.json"),
-    Board("pico-windows-x86", RATIO, "pico-perf-windows-x86", read_perf_reading("windows-x86"),
-          PERF_MATRIX_INSTRUMENT, sampled=True, gap=WINDOWS_GAP, goals="deploy/pico_perf_ceiling_windows_x86.json"),
+    Board("pico-windows-x64", RATIO, "pico-perf-windows-x64",
+          read_perf_run("windows-x64", WINDOWS_RUNS.format(arch="x64")), WINDOWS_PERF_INSTRUMENT, sampled=True, artifacts=(WINDOWS_RUNS.format(arch="x64"),), timeout="8h",
+          goals="deploy/pico_perf_ceiling_windows.json", platform="windows", built_from=WINDOWS_BUILT_FROM),
+    Board("pico-windows-x86", RATIO, "pico-perf-windows-x86",
+          read_perf_run("windows-x86", WINDOWS_RUNS.format(arch="x86")), WINDOWS_PERF_INSTRUMENT, sampled=True, artifacts=(WINDOWS_RUNS.format(arch="x86"),), timeout="8h",
+          goals="deploy/pico_perf_ceiling_windows_x86.json", platform="windows", built_from=WINDOWS_BUILT_FROM),
     Board("mcu", RATIO, "mcu-speed", read_mcu,
           ("scripts/mcu-speed.sh", "scripts/host-bench/mcu_speed.py", "scripts/host-bench/perf_probe.c",
            "deploy/zephyr-mcu-speed/", "deploy/zephyr-patches/", "scripts/lib/kit_compare.py"),
@@ -1095,8 +1142,13 @@ def base_worktree(root: Path) -> Path:
     return common.parent / ".claude/worktrees/perf-base"
 
 
+#: The variable that names the measurement machine a sampled board's run goes to, by the platform of its command: a
+#: machine of one platform is none of the other's.
+HOST_VARIABLES = {"linux": "WZ_PERF_HOST", "windows": "WZ_PERF_WINDOWS_HOST"}
+
+
 def bx_argv(board: Board) -> list[str]:
-    host = os.environ.get("WZ_PERF_HOST", "") if board.sampled else ""
+    host = os.environ.get(HOST_VARIABLES[board.platform], "") if board.sampled else ""
     brought = [word for path in board.artifacts for word in ("--artifact", path)]
     return ["bx", "--timeout", board.timeout, *(["--host", host] if host else []), *brought, "--command", board.command]
 
@@ -1153,14 +1205,27 @@ def measure(root: Path, store: Path) -> Measure:
         kept = store / tree / f"{board.name}.json"
         if kept.is_file():
             return reading_of(json.loads(kept.read_text(encoding="utf-8")))
-        log = run_in_base(root, store, commit, bx_argv(board), f"{board.name} at {commit[:12]}")
+        log = run_in_base(root, store, commit, bx_argv(board), f"{board.name} at {commit[:12]}",
+                          stated=board.platform != "linux")
         return kept_run(store, board, commit, tree, log)
 
     return read
 
 
-def run_in_base(root: Path, store: Path, commit: str, argv: list[str], what: str) -> Path:
-    """The bx log of `argv` run in the base worktree moved to `commit`, under that worktree's lock."""
+def stated_source(wt: Path) -> str:
+    """What the packager says the tree at `wt` is (`pico_windows_package.py --source --clean`), which a machine sent
+    the files and no .git is told by `WZ_BUILD_SOURCE`; a tree with changes is refused, since a reading is a
+    commit's."""
+    done = subprocess.run([sys.executable, "-I", "scripts/lib/pico_windows_package.py", "--source", "--clean"],
+                          cwd=wt, check=False, capture_output=True, text=True)
+    if done.returncode != 0:
+        raise Unread(f"the packager states no source of {wt}: {(done.stdout + done.stderr).strip()[-300:]!r}")
+    return done.stdout.strip()
+
+
+def run_in_base(root: Path, store: Path, commit: str, argv: list[str], what: str, stated: bool = False) -> Path:
+    """The bx log of `argv` run in the base worktree moved to `commit`, under that worktree's lock; where `stated`, a
+    run on a machine that gets no .git, told the tree (`stated_source`)."""
     wt = base_worktree(root)
     if not wt.is_dir():
         raise Unread(f"no base worktree at {wt} (make it once: bx-wt new perf-base)")
@@ -1169,8 +1234,9 @@ def run_in_base(root: Path, store: Path, commit: str, argv: list[str], what: str
         fcntl.flock(lock, fcntl.LOCK_EX)
         git(wt, "checkout", "-q", "--detach", commit)
         subprocess.run(["bx-wt", "submodules", str(wt)], cwd=root, check=True, capture_output=True)
+        told = {"WZ_BUILD_SOURCE": stated_source(wt)} if stated else {}
         done = subprocess.run(argv, cwd=wt, check=False, capture_output=True, text=True,
-                              env={**os.environ, "BX_CLASS": "background"})
+                              env={**os.environ, "BX_CLASS": "background", **told})
     log = log_of_run(done.stdout + done.stderr)
     if log is None:
         raise Unread(f"{what}: bx named no log (exit {done.returncode}): "
@@ -1267,7 +1333,7 @@ class Read(NamedTuple):
 def read_board(root: Path, board: Board, chain: list[str], journal: Path, read: Measure, owed: list[dict],
                today: dt.date, since: str | None, read_pair: MeasurePair | None = None) -> Read:
     """One board over the landings since its last reading (module doc)."""
-    reaches = BUILT_FROM + board.instrument
+    reaches = BUILT_FROM + board.built_from + board.instrument
     base, unread = last_read(journal, board.name, chain)
     if since is not None:
         base = git(root, "rev-parse", f"{landing_of(root, chain, since)}^1").strip()
@@ -1341,7 +1407,7 @@ def read_pair_board(root: Path, board: Board, base: str, landings: list[str], re
                     today: dt.date) -> Read:
     """A paired board over `landings` since `base` (module doc, The paired boards). Both ends of every pair are
     measured with the instrument of the checkout that measures them, so no landing begins the board anew."""
-    reaches = BUILT_FROM + board.instrument
+    reaches = BUILT_FROM + board.built_from + board.instrument
     tip = landings[-1]
     try:
         whole = read(board, base, tip)
@@ -1443,6 +1509,19 @@ def bx_checks(text: str) -> set[str]:
     return set(re.findall(r"^\[checks\.([A-Za-z0-9_-]+)\]\s*$", text, re.M))
 
 
+def command_findings(board: Board, declared: set[str]) -> list[str]:
+    """What is wrong with a board of one commit's run beside the commands bx.toml `declared`: it is read when its
+    command is declared, and one whose command is not is a finding unless it names its gap, why bx cannot run it yet;
+    one that names its gap while its command is declared is a finding too, since the gap would keep it unread."""
+    if board.pair is not None:
+        return []
+    if not board.gap and board.command not in declared:
+        return [f"{board.name}: bx.toml declares no command {board.command}"]
+    if board.gap and board.command in declared:
+        return [f"{board.name}: bx.toml declares {board.command}, and the board still names its gap"]
+    return []
+
+
 def check(root: Path) -> list[str]:
     """The committed register reads, every board's command is declared in bx.toml unless the board names its
     gap (a paired board's check set, with the units `--pair-units` prints), each board reads one commit's run or
@@ -1470,9 +1549,8 @@ def check(root: Path) -> list[str]:
             if board.command not in sets or board.command not in PAIR_UNITS:
                 found.append(f"{board.name}: bx.toml declares no check set {board.command} whose units "
                              "--pair-units prints")
-        elif not board.gap and board.command not in declared:
-            found.append(f"{board.name}: bx.toml declares no command {board.command}")
-        for path in board.instrument:
+        found += command_findings(board, declared)
+        for path in (*board.built_from, *board.instrument):
             if not (root / path).exists():
                 found.append(f"{board.name}: its instrument {path} is not in the tree")
     return found
@@ -1656,33 +1734,12 @@ def selftest() -> int:
             missing = True
         expect("a commit no run is of is unread", missing)
 
-        # The pico ABI matrix: the reading line its gate printed.
-        found = {"tcp/off/rtt/8/rtt_p50_us": pm.Reading("ratio", point=1.1, lo=1.0, hi=1.2, verdict="TIE"),
-                 "tcp/off/rtt/8/rss_kib": pm.Reading("too-few", "2 repetition(s)")}
-
-        def line(platform: str = "linux", tree: str = "a" * 40, dirty: bool = False) -> str:
-            doc = pm.reading_document(found, platform, "coop", "nostd", "zenoh-pico",
-                                      {"tree": tree, "tree_dirty": dirty, "host": "h", "started": "t"})
-            return "noise\n" + pm.reading_line(doc) + "\n"
-
-        linux = read_perf_reading("linux")
-        said_instrument, said = linux(line(), files, "a" * 40)
-        expect("a matrix run is read as its rows' cost ratios and states",
-               said == {"tcp/off/rtt/8/rtt_p50_us": Row(RATIO, 1.1, 1.0, 1.2),
-                        "tcp/off/rtt/8/rss_kib": Row("too-few", why="2 repetition(s)")}, said)
-
         def unread(call: Callable[[], object]) -> bool:
             try:
                 call()
             except Unread:
                 return True
             return False
-
-        expect("a reading of another platform, tree or a tree with changes is unread",
-               unread(lambda: linux(line("windows-x64"), files, "a" * 40))
-               and unread(lambda: linux(line(tree="b" * 40), files, "a" * 40))
-               and unread(lambda: linux(line(dirty=True), files, "a" * 40))
-               and unread(lambda: linux("no line\n", files, "a" * 40)))
 
         # A reading a run printed whole into its log.
         printed = 'noise {"x": 1}\n{\n "run": "r",\n "swaps": {"s": {"thr": {"ratio": 1.25, "interval": [1.1, 1.4], ' \
@@ -1907,6 +1964,19 @@ def selftest() -> int:
         os.environ["WZ_PERF_HOST"] = "m"
         expect("a sampled board goes to the machine named, a count to any",
                bx_argv(BOARDS["ap"])[3:5] == ["--host", "m"] and "--host" not in bx_argv(BOARDS["pico-ir"]))
+        # Red when a Windows board is sent to the Linux measurement machine named, or to none of its own.
+        stood_windows = os.environ.pop("WZ_PERF_WINDOWS_HOST", None)
+        windows_argv = bx_argv(BOARDS["pico-windows-x86"])
+        expect("a Windows board goes to no machine the Linux boards' variable names",
+               "--host" not in windows_argv and windows_argv[-2:] == ["--command", "pico-perf-windows-x86"]
+               and windows_argv[1:3] == ["--timeout", "8h"]
+               and windows_argv[windows_argv.index("--artifact") + 1] == WINDOWS_RUNS.format(arch="x86"), windows_argv)
+        os.environ["WZ_PERF_WINDOWS_HOST"] = "w"
+        expect("a Windows board goes to the Windows measurement machine named, a Linux board to the Linux one",
+               bx_argv(BOARDS["pico-windows-x64"])[3:5] == ["--host", "w"] and bx_argv(BOARDS["ap"])[3:5] == ["--host", "m"])
+        os.environ.pop("WZ_PERF_WINDOWS_HOST", None)
+        if stood_windows is not None:
+            os.environ["WZ_PERF_WINDOWS_HOST"] = stood_windows
         os.environ.pop("WZ_PERF_HOST", None)
 
         # The sheriff, on a repository whose landings move one count.
@@ -2107,7 +2177,7 @@ def selftest() -> int:
                "other, with the instrument a run of the commit alone is read with",
                p_step[rate_key].state == RATIO and p_step[rate_key].lo > 1.0
                and abs(p_before[rate_key].point - 1.0) < 0.05 and p_after[rate_key].point > 1.5
-               and p_instrument == said_instrument, (p_before.get(rate_key), p_after.get(rate_key), p_step.get(rate_key)))
+               and p_instrument == run_instrument("linux", pair_record), (p_before.get(rate_key), p_after.get(rate_key), p_step.get(rate_key)))
 
         def pair_unread(**change: object) -> bool:
             (pair_dir / "perf.json").write_text(pair_result(**change), encoding="utf-8")
@@ -2146,6 +2216,76 @@ def selftest() -> int:
                bx_pair_argv(BOARDS["pico-linux"], "s" * 40, "e" * 40)
                == ["bx", "--timeout", "8h", "--checks", "perf-pair", "--source", f"head={'e' * 40}",
                    "--source", f"base={'s' * 40}"])
+
+        # A board of the matrix on Windows: the one result its run brought back, with W over X where arm X was built.
+        win_last = WINDOWS_RUNS.format(arch="x64")
+        win_quiet = dict(pair_quiet, limit=pm.FOREIGN_LIMITS["windows-x64"])
+        win_record = {"platform": "windows-x64", "engine": "coop", "stdlib": "nostd", "preset": "zenoh-pico",
+                      "tree": "a" * 40, "tree_dirty": False, "host_quiet": win_quiet, "sequential": pm.sequential_rules(),
+                      "external": {"status": "not-measured", "why": "not run on Windows"}}
+        win_cells = [pcell(arm, rep, rate + rep) for rep in range(1, pair_reps + 1)
+                     for arm, rate in (("P", 1000.0), ("W", 500.0), ("X", 600.0))]
+        library = "ab" * 32
+        built_x = {"status": "built", "library_sha256": library}
+        win_files = base / "win-files"
+        win_dir = win_files / win_last / "windows-20261215T000000"
+        win_dir.mkdir(parents=True)
+
+        def win_result(cells: list[dict] | None = None, **change: object) -> str:
+            return json.dumps({"schema": pm.SCHEMA, "record": {**win_record, **change},
+                               "cells": win_cells if cells is None else cells})
+
+        windows = read_perf_run("windows-x64", win_last)
+        no_x = [c for c in win_cells if c["arm"] != "X"]
+        (win_dir / "perf.json").write_text(win_result(no_x), encoding="utf-8")
+        w_instrument, w_rows = windows("", win_files, "a" * 40)
+        # Red when the board reads another figure than the run's W over P, or a run with no arm X gets rows of it.
+        expect("a run of the matrix on Windows is read as its rows of W over P, with the instrument of its build",
+               w_rows == ratio_rows(pm.readings(no_x, "P")) and w_rows[rate_key].state == RATIO
+               and w_rows[rate_key].lo > 1.0 and not any(key.startswith(EXTERNAL_ROW) for key in w_rows)
+               and w_instrument == run_instrument("windows-x64", win_record)
+               and w_instrument != run_instrument("windows-x86", win_record), (w_instrument, w_rows.get(rate_key)))
+        (win_dir / "perf.json").write_text(win_result(external=built_x), encoding="utf-8")
+        _, x_rows = windows("", win_files, "a" * 40)
+        x_key = f"{EXTERNAL_ROW}:{library[:12]}:{rate_key}"
+        # Red when a run that measured arm X leaves no row of W over X, or names it by anything but its digest.
+        expect("a run that measured arm X has W over X as rows of their own, named by the library's digest",
+               x_rows[x_key] == ratio_rows(pm.readings(win_cells, "X", "arm X"))[rate_key]
+               and x_rows[x_key].state == RATIO and x_rows[x_key].lo > 1.0
+               and {k for k in x_rows if not k.startswith(EXTERNAL_ROW)} == set(w_rows)
+               and len(x_rows) == 2 * len(w_rows), sorted(x_rows))
+        expect("a run of no arm X has none of its rows, and one built with no digest of its library is unread",
+               external_rows(win_record, win_cells) == {}
+               and external_rows(dict(win_record, external=None), win_cells) == {}
+               and unread(lambda: external_rows(dict(win_record, external={"status": "built"}), win_cells))
+               and unread(lambda: external_rows(dict(win_record, external=dict(built_x, library_sha256="x")),
+                                                win_cells)))
+
+        def win_unread(**change: object) -> bool:
+            (win_dir / "perf.json").write_text(win_result(**change), encoding="utf-8")
+            return unread(lambda: windows("", win_files, "a" * 40))
+
+        expect("a run of another tree, a tree with changes, another platform or width, traced, or no measured lane's "
+               "is unread",
+               win_unread(tree="b" * 40) and win_unread(tree_dirty=True) and win_unread(tree_dirty=None)
+               and win_unread(platform="windows-x86") and win_unread(platform="linux") and win_unread(text_trace=True)
+               and win_unread(host_quiet=None) and win_unread(sequential=None))
+        (win_dir / "perf.json").write_text(win_result(), encoding="utf-8")
+        (win_files / win_last / "windows-2").mkdir()
+        (win_files / win_last / "windows-2" / "perf.json").write_text(win_result(), encoding="utf-8")
+        expect("two results are not one run's", unread(lambda: windows("", win_files, "a" * 40)))
+        win_log = base / "logs/win.log"
+        win_log.write_text("x\n", encoding="utf-8")
+        brought_win = Path(f"{win_log}.artifacts") / win_last / "windows-1"
+        brought_win.mkdir(parents=True)
+        (brought_win / "perf.json").write_text(win_result(no_x), encoding="utf-8")
+        win_board = BOARDS["pico-windows-x64"]
+        got_win = kept_run(store, win_board, "a" * 40, "w" * 40, win_log)
+        # Red when the board reads another place than its command brings back, or keeps what it read elsewhere.
+        expect("a Windows board reads its run where its command brings it back, and keeps it by tree",
+               win_board.artifacts == (win_last,) and got_win.rows == w_rows
+               and reading_of(json.loads((store / ("w" * 40) / "pico-windows-x64.json").read_text(encoding="utf-8")))
+               == got_win, got_win.rows.keys())
 
         # The sheriff over a paired board.
         prepo, pjournal = base / "prepo", base / "preceipts" / JOURNAL
@@ -2210,6 +2350,17 @@ def selftest() -> int:
     expect("the committed register reads, every board's command is declared or its gap named, and every "
            "instrument is in the tree", found_here == [], found_here)
     expect("every board reads by a kind this module compares", all(b.kind in (COUNT, RATIO) for b in BOARDS.values()))
+    # Red when a board whose command is declared stays unread, or one whose command is not is taken as read.
+    windows_boards = [BOARDS[name] for name in ("pico-windows-x64", "pico-windows-x86")]
+    gapped_windows = [replace(board, gap="no machine") for board in windows_boards]
+    expect("a Windows board whose command is declared is read; one whose command is not is a finding unless it "
+           "names its gap, and a gap beside a declared command is one too",
+           all(command_findings(board, {board.command}) == [] and not board.gap for board in windows_boards)
+           and all(len(command_findings(board, set())) == 1 and board.name in command_findings(board, set())[0]
+                   for board in windows_boards)
+           and all(command_findings(board, set()) == [] for board in gapped_windows)
+           and all(len(command_findings(board, {board.command})) == 1 for board in gapped_windows)
+           and command_findings(BOARDS["pico-linux"], set()) == [])
     script = (ROOT / "scripts/pico-compare.sh").read_text(encoding="utf-8")
     declared = (ROOT / "bx.toml").read_text(encoding="utf-8")
 
@@ -2229,6 +2380,14 @@ def selftest() -> int:
     expect("what a board asks bx to bring back is what its command declares, and pico-compare.sh leaves its runs there",
            all(f'"{path}"' in block(board.command) for board in BOARDS.values() for path in board.artifacts)
            and "bench_keep_last" in script and all(f"last/{mode}" in declared for mode in ("perf", "opprofile", "fanin")))
+
+    # Red when a Windows board's command runs on Linux, measures the other width, or leaves its runs elsewhere.
+    expect("each Windows board's command runs on the Windows platform, measures the board's width and brings back "
+           "the runs the board reads",
+           all('platform = "windows"' in block(board.command)
+               and f"--run-perf build/pico-perf-windows-{arch} --width {arch}\"" in block(board.command)
+               and board.artifacts == (WINDOWS_RUNS.format(arch=arch),) and board.platform == "windows"
+               for board, arch in zip(windows_boards, ("x64", "x86"))), [block(b.command) for b in windows_boards])
 
     units = PAIR_UNITS["perf-pair"]
     expect("the pair's one unit runs on a measurement machine alone, over the two builds, and brings back its run",
@@ -2291,7 +2450,8 @@ def cmd_keep(board: str, commit: str, log: Path) -> int:
 def cmd_boards() -> int:
     for board in BOARDS.values():
         state = f"NOT READ: {board.gap}" if board.gap else "read"
-        machine = "the measurement machine ($WZ_PERF_HOST)" if board.sampled else "any machine"
+        machine = (f"a {board.platform} measurement machine (${HOST_VARIABLES[board.platform]})" if board.sampled
+                   else "any machine")
         if board.pair is not None:
             print(f"{board.name}: {board.kind}, a landing beside main before it, bx --checks {board.command} on a "
                   f"measurement machine; {state}")
