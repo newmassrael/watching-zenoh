@@ -92,12 +92,17 @@ mod os_host {
     pub(crate) type WithWs<S> = wz_runtime_posix::host::WsLinks<S, wz_capi_coop::LinkCount>;
 
     /// `links`, and WebSocket links over the host's TCP beside them, whose listeners answer as
-    /// many opening requests at once as `handshakes`, the session's `accept_pending`.
+    /// many opening requests at once as `handshakes`, the session's `accept_pending`, and whose
+    /// connections and ports are kept alive as `policy`'s `tcp-keepalive` states.
     #[cfg(feature = "transport-link-ws")]
-    pub(crate) fn with_ws<S>(links: S, handshakes: usize) -> WithWs<S> {
+    pub(crate) fn with_ws<S>(
+        links: S,
+        handshakes: usize,
+        policy: &wz_session_core::policy::SessionPolicy,
+    ) -> WithWs<S> {
         wz_runtime_posix::host::WsLinks::<()>::new(
             (),
-            wz_runtime_posix::host::WsOpen::DEFAULT,
+            wz_runtime_posix::host::WsOpen::DEFAULT.keeping_alive(policy.tcp_keepalive()),
             handshakes,
         )
         .counted_by::<wz_capi_coop::LinkCount, S>(links)

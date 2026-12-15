@@ -41,7 +41,7 @@ wz_runtime_coop::with_heap_link_seams! {
         type Dial = PosixTcpDial;
 
         fn stream_dial(&self) -> &PosixTcpDial {
-            &PosixTcpDial::DEFAULT
+            &self.dial
         }
     }
 

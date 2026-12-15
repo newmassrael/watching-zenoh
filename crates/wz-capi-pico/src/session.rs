@@ -5847,7 +5847,7 @@ fn session_links(stage: LinkStage<'_>) -> Result<PicoLinks, ZResult> {
     // WebSocket links run over the host's TCP beside its sockets, waited for as those are, each
     // listener answering as many opening requests at once as the session admits handshakes.
     #[cfg(feature = "transport-link-ws")]
-    let links = crate::coop_host::with_ws(links, accept_pending).waited_by_owner();
+    let links = crate::coop_host::with_ws(links, accept_pending, policy).waited_by_owner();
     // The host's ttys are links beside its sockets, waited for as those are: a `serial/` locator
     // is dialled and listened on over them, any other over the sockets.
     #[cfg(feature = "transport-link-serial")]

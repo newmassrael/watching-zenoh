@@ -43,7 +43,7 @@ wz_runtime_coop::with_heap_link_seams! {
         type Dial = WindowsTcpDial;
 
         fn stream_dial(&self) -> &WindowsTcpDial {
-            &WindowsTcpDial::DEFAULT
+            &self.dial
         }
     }
 

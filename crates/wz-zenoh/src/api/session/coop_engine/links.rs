@@ -306,9 +306,13 @@ fn host_made(plan: &OpenPlan, clock: &super::SessionClock) -> ZResult<HostLinks>
     .counted_by::<wz_capi_coop::LinkCount, Unixsock>(links)
     .waited_by_owner();
     #[cfg(feature = "transport_ws")]
-    let links: Net = HostWs::<()>::new((), HostWsOpen::DEFAULT, handshakes(plan)?)
-        .counted_by::<wz_capi_coop::LinkCount, Families>(links)
-        .waited_by_owner();
+    let links: Net = HostWs::<()>::new(
+        (),
+        HostWsOpen::DEFAULT.keeping_alive(plan.session_policy.tcp_keepalive()),
+        handshakes(plan)?,
+    )
+    .counted_by::<wz_capi_coop::LinkCount, Families>(links)
+    .waited_by_owner();
     #[cfg(feature = "transport_serial")]
     let links: Tty = wz_capi_coop::host_serial::with_serial(links).waited_by_owner();
     #[cfg(all(

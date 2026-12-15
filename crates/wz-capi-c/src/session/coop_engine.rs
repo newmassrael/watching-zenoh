@@ -139,12 +139,17 @@ mod host {
     pub(super) type WithWs<S> = wz_runtime_posix::host::WsLinks<S, wz_capi_coop::LinkCount>;
 
     /// `links`, and WebSocket links over the host's TCP beside them, whose listeners answer as
-    /// many opening requests at once as `handshakes`, the session's `accept_pending`.
+    /// many opening requests at once as `handshakes`, the session's `accept_pending`, and whose
+    /// connections and ports are kept alive as `policy`'s `tcp-keepalive` states.
     #[cfg(feature = "transport_ws")]
-    pub(super) fn with_ws<S>(links: S, handshakes: usize) -> WithWs<S> {
+    pub(super) fn with_ws<S>(
+        links: S,
+        handshakes: usize,
+        policy: &wz_session_core::policy::SessionPolicy,
+    ) -> WithWs<S> {
         wz_runtime_posix::host::WsLinks::<()>::new(
             (),
-            wz_runtime_posix::host::WsOpen::DEFAULT,
+            wz_runtime_posix::host::WsOpen::DEFAULT.keeping_alive(policy.tcp_keepalive()),
             handshakes,
         )
         .counted_by::<wz_capi_coop::LinkCount, S>(links)
@@ -1369,7 +1374,7 @@ fn open_planned(
     // WebSocket links run over the host's TCP beside its sockets, waited for as those are, each
     // listener answering as many opening requests at once as the session admits handshakes.
     #[cfg(feature = "transport_ws")]
-    let links: NetLinks = host::with_ws(links, config.accept_pending).waited_by_owner();
+    let links: NetLinks = host::with_ws(links, config.accept_pending, &policy).waited_by_owner();
     // The host's serial lines are links beside those, waited for the same way: a `serial/`
     // locator is dialled and listened on over them.
     #[cfg(feature = "transport_serial")]
