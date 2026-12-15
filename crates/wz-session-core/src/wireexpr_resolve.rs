@@ -1086,7 +1086,7 @@ pub const KEYEXPR_BUF_IS_FIXED: bool =
 pub struct KeyexprPastBound;
 
 /// Where a keyexpr is composed: a [`KeyexprBuf`] of whichever storage policy holds it, in the
-/// delivering call's frame or in a row lent at open ([`ComposeRoom`]). The resolvers write
+/// delivering call's frame or in the session's room ([`ComposeRoom`]). The resolvers write
 /// through it, so one resolver serves every buffer, and a buffer whose capacity is fixed refuses
 /// a key past it ([`KeyexprPastBound`]).
 pub trait KeyexprOut {
@@ -1110,109 +1110,101 @@ impl<P: Storage> KeyexprOut for BoundedString<{ caps::MAX_KEYEXPR_BYTES }, P> {
     }
 }
 
-/// A [`KeyexprBuf`] of the static policy whatever the build's profile: the row a peer's side of
-/// the lent policy composes in ([`ComposeRow`]), which refuses a key past
+/// A [`KeyexprBuf`] of the static policy whatever the build's profile: the row a session's peers
+/// compose their keys in ([`ComposeRoom`]), which refuses a key past
 /// [`MAX_KEYEXPR_BYTES`](crate::caps::MAX_KEYEXPR_BYTES).
 pub type KeyexprRow = BoundedString<{ caps::MAX_KEYEXPR_BYTES }, Static>;
 
-/// Where the peer's side of a table of a storage policy composes a key it cannot lend while it
-/// delivers one of the peer's messages ([`Storage::Compose`]).
-pub trait ComposeRoom: Default {
-    /// What the delivering call keeps in its own frame for [`Self::buffer`]: the buffer itself
-    /// where the policy composes there, nothing where it composes in a row lent at open.
-    type Frame: Default;
-
-    /// The buffer a key is composed in: `frame`, or the row lent to this room.
-    fn buffer<'a>(&'a mut self, frame: &'a mut Self::Frame) -> &'a mut dyn KeyexprOut;
+/// The one row the peers of a session compose a key in that they cannot lend while one of their
+/// messages is delivered, on the lent and the region policy
+/// ([`Storage::Room`](crate::bounded::Storage::Room)): kept with the state of the session's key
+/// arena, so a session holds one however many faces it holds, and composing a key takes no
+/// memory after the open. A key past the row is refused and counted where its message is.
+///
+/// One [`ComposeHold`] has it at a time. Every hold is taken where the session's state is held,
+/// which the key arena it lies with is reached under; the read that hands a key out with the
+/// session let go of composes in a row of its own (`SubscriberPeer::lend_in_place_apart`).
+#[cfg(feature = "storage-profile")]
+pub struct ComposeRoom {
+    row: core::cell::UnsafeCell<KeyexprRow>,
+    /// Whether a hold has the row now.
+    taken: core::cell::Cell<bool>,
 }
 
-/// The growable and the static policy compose in the delivering call's frame: a key past
-/// [`KeyexprBuf`] is composed on the growable backing and refused on the fixed one.
-impl ComposeRoom for () {
-    type Frame = KeyexprBuf;
-
-    fn buffer<'a>(&mut self, frame: &'a mut KeyexprBuf) -> &'a mut dyn KeyexprOut {
-        frame
-    }
-}
-
-/// The lent policy's room: one [`KeyexprRow`] lent from the session's arena at open
-/// ([`Self::lent`]), so a key composed after it takes no memory, and one past the row is refused
-/// and counted where its message is. A room lent no row refuses every key it would compose, as a
-/// table lent no row refuses every value; a key that needs no composing never asks it.
-#[derive(Default)]
-pub struct ComposeRow {
-    row: crate::bounded::BoundedVec<KeyexprRow, 1, crate::bounded::Lent>,
-    unlent: Unlent,
-}
-
-// SAFETY: the row is a table of the lent policy, a `LentSeq` (`ZeroEmpty`) lent no row, and the
-// buffer of a room lent none is zero-sized.
-unsafe impl crate::bounded::ZeroEmpty for ComposeRow {}
-
-impl ComposeRow {
-    /// A room whose row is lent from `arena`. Refused as [`Arena::lend`] refuses one row.
-    ///
-    /// [`Arena::lend`]: crate::bounded::Arena::lend
-    pub fn lent(arena: &mut crate::bounded::Arena) -> Result<Self, crate::bounded::LendRefused> {
-        let mut row: crate::bounded::BoundedVec<KeyexprRow, 1, crate::bounded::Lent> =
-            arena.lend(1)?;
-        // A table lent one row takes one value; a room whose row it refused would refuse what it
-        // composes, as a room lent none does.
-        let _ = row.push(KeyexprRow::new_static());
-        Ok(Self {
-            row,
-            unlent: Unlent,
-        })
-    }
-
-    /// The bytes of an arena [`Self::lent`] takes. `None` past the address space.
-    pub const fn arena_bytes() -> Option<usize> {
-        crate::bounded::Arena::table_bytes::<KeyexprRow>(1)
-    }
-}
-
-impl ComposeRoom for ComposeRow {
-    type Frame = ();
-
-    fn buffer(&mut self, _frame: &mut ()) -> &mut dyn KeyexprOut {
-        match self.row.first_mut() {
-            Some(row) => row,
-            None => &mut self.unlent,
+#[cfg(feature = "storage-profile")]
+impl ComposeRoom {
+    /// A room no hold has, its row empty.
+    pub(crate) const fn new() -> Self {
+        Self {
+            row: core::cell::UnsafeCell::new(KeyexprRow::new_static()),
+            taken: core::cell::Cell::new(false),
         }
     }
 }
 
-/// The region policy's room: one [`KeyexprRow`] inline in the table that composes, which the
-/// region holds zeroed with the rest of the table, so composing a key takes no memory after the
-/// open and nothing of the delivering call's frame.
+/// The room one call composes a key in, on the lent and the region policy: the session's
+/// [`ComposeRoom`], or none, which refuses every key it would compose, as a table handed no key
+/// arena refuses every key it would keep. A key that needs no composing never asks it.
+#[cfg(feature = "storage-profile")]
 #[derive(Default)]
-pub struct ComposeInline {
-    row: KeyexprRow,
-}
+pub struct ComposeHold(Option<core::ptr::NonNull<ComposeRoom>>);
 
-impl ComposeRoom for ComposeInline {
-    type Frame = ();
+#[cfg(feature = "storage-profile")]
+impl ComposeHold {
+    /// The hold of `room`; none where another hold has it, which a build with debug assertions
+    /// stops at: two keys composed at once in one row would write over each other.
+    ///
+    /// # Safety
+    /// `room` lives for as long as the hold does and is reached by one thread at a time.
+    pub(crate) unsafe fn take(room: core::ptr::NonNull<ComposeRoom>) -> Self {
+        // SAFETY: the caller's contract.
+        let taken = &unsafe { room.as_ref() }.taken;
+        debug_assert!(!taken.get(), "a session's room composes one key at a time");
+        if taken.replace(true) {
+            return Self(None);
+        }
+        Self(Some(room))
+    }
 
-    fn buffer(&mut self, _frame: &mut ()) -> &mut dyn KeyexprOut {
-        &mut self.row
+    /// The row, while this hold has it.
+    fn row(&self) -> Option<&KeyexprRow> {
+        // SAFETY: `take`'s contract keeps the room alive, and its mark keeps every other hold out
+        // of the row while this one has it.
+        self.0.map(|room| unsafe { &*room.as_ref().row.get() })
+    }
+
+    /// The row to write, while this hold has it.
+    fn row_mut(&mut self) -> Option<&mut KeyexprRow> {
+        // SAFETY: as `Self::row`; the borrow of the hold is exclusive.
+        self.0.map(|room| unsafe { &mut *room.as_ref().row.get() })
     }
 }
 
-// SAFETY: the room is a `KeyexprRow`, a static text whose zero bytes are the empty text.
-unsafe impl crate::bounded::ZeroEmpty for ComposeInline {}
-
-/// The buffer of a room lent no row: it holds nothing and takes nothing.
-#[derive(Default)]
-struct Unlent;
-
-impl KeyexprOut for Unlent {
-    fn push_str(&mut self, _text: &str) -> Result<(), crate::bounded::CapacityFull<()>> {
-        Err(crate::bounded::CapacityFull(()))
+#[cfg(feature = "storage-profile")]
+impl Drop for ComposeHold {
+    fn drop(&mut self) {
+        if let Some(room) = self.0 {
+            // SAFETY: `take`'s contract keeps the room alive while the hold is.
+            unsafe { room.as_ref() }.taken.set(false);
+        }
     }
-    fn clear(&mut self) {}
+}
+
+#[cfg(feature = "storage-profile")]
+impl KeyexprOut for ComposeHold {
+    fn push_str(&mut self, text: &str) -> Result<(), crate::bounded::CapacityFull<()>> {
+        match self.row_mut() {
+            Some(row) => KeyexprOut::push_str(row, text),
+            None => Err(crate::bounded::CapacityFull(())),
+        }
+    }
+    fn clear(&mut self) {
+        if let Some(row) = self.row_mut() {
+            KeyexprOut::clear(row);
+        }
+    }
     fn as_str(&self) -> &str {
-        ""
+        self.row().map_or("", KeyexprOut::as_str)
     }
 }
 

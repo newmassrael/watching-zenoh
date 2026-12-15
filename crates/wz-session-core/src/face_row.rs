@@ -207,9 +207,8 @@ impl<R> FaceRow<crate::bounded::Lent, R> {
     /// Lend the peer's tables of the row at `at`, written over zero bytes
     /// ([`Self::write_set_over_zero`]), their rows where they lie, from `arena`, by one walk of
     /// `lines`, the row's description ([`Self::places`] at `0`): `peer` rows of each, each
-    /// table's keys kept in `keys`, the session's key arena; then the row its peer's side composes
-    /// keys in. Refused when the arena has not the rows; the tables stay whole, with what was lent
-    /// before the refusal.
+    /// table's keys kept in `keys`, the session's key arena. Refused when the arena has not the
+    /// rows; the tables stay whole, with what was lent before the refusal.
     ///
     /// # Safety
     /// `at` points at a row whose peer's tables are whole and hold no row, reached by nothing
@@ -229,11 +228,7 @@ impl<R> FaceRow<crate::bounded::Lent, R> {
         unsafe {
             crate::key_arena::lend_region(at.cast::<u8>(), keys, lines, &peer.counts(), &mut lend);
         }
-        lend.finish()?;
-        // SAFETY: the caller's contract: the peer's tables are whole and reached by this alone.
-        unsafe { Self::peer_at(at.as_ptr()) }
-            .subscribers
-            .lend_compose_row(arena)
+        lend.finish()
     }
 }
 

@@ -524,8 +524,8 @@ impl PeerTables<Lent> {
     /// where they lie, hand them `keys` to keep their rows' keys in, whose directory names the
     /// pools what the peer writes lies in, and hold them to `limits`: what [`Self::lent`] makes,
     /// without the tables being a value of their own. The rows of the queries answered are lent by
-    /// the tables' description, then the row the side composes keys in, which a region keeps inline; the arena is laid out as its plan
-    /// ([`Self::arena_bytes`]) counts it. Refused as `lent` is; the tables stay whole, those lent
+    /// the tables' description; the arena is laid out as its plan ([`Self::arena_bytes`]) counts
+    /// it. Refused as `lent` is; the tables stay whole, those lent
     /// before the refusal holding their rows, which go back with the arena.
     pub fn lend_rows(
         &mut self,
@@ -548,21 +548,14 @@ impl PeerTables<Lent> {
             );
         }
         lend.finish()?;
-        self.subscribers.lend_compose_row(arena)?;
         self.limit_to(limits);
         Ok(())
     }
 
-    /// The bytes of an arena [`Self::lent`] takes for `rows`: its description's lines summed and
-    /// the side's row to compose keys in. `None` past the address space.
+    /// The bytes of an arena [`Self::lent`] takes for `rows`: its description's lines summed.
+    /// `None` past the address space.
     pub const fn arena_bytes(rows: PeerRows) -> Option<usize> {
-        match (
-            crate::bounded::seq_bytes(Self::LINES.seq_lines(), &rows.counts()),
-            SubscriberPeer::<Lent>::compose_bytes(),
-        ) {
-            (Some(lines), Some(compose)) => lines.checked_add(compose),
-            _ => None,
-        }
+        crate::bounded::seq_bytes(Self::LINES.seq_lines(), &rows.counts())
     }
 }
 
@@ -2363,9 +2356,9 @@ mod lent_tests {
     }
 
     /// A peer's lent tables lie where their description counts them: the rows of the queries
-    /// answered at the offset the plan says, holding its count; the lines summed and the side's row
-    /// to compose keys in are what `arena_bytes` counts. Turned red by a line of another count, or
-    /// by the rows left out of the description.
+    /// answered at the offset the plan says, holding its count; the lines summed are what
+    /// `arena_bytes` counts, the tables keeping no room to compose keys in. Turned red by a line of
+    /// another count, or by the rows left out of the description.
     #[test]
     fn lent_peer_tables_lie_where_their_description_counts_them() {
         use crate::bounded::RowCount;
@@ -2390,9 +2383,8 @@ mod lent_tests {
                 &rows.counts(),
             )
         };
-        let compose = SubscriberPeer::<Lent>::compose_bytes().expect("small");
-        assert_eq!(Some(laid + compose), PeerTables::<Lent>::arena_bytes(rows));
-        assert_eq!(memory.high_water(), laid + compose);
+        assert_eq!(Some(laid), PeerTables::<Lent>::arena_bytes(rows));
+        assert_eq!(memory.high_water(), laid);
     }
 
     /// Tables written where they lie and lent their rows there are the tables `lent` makes by
@@ -2437,8 +2429,8 @@ mod lent_tests {
     /// to the session's limits, are the tables `init_in` writes and lends: the same bytes of the
     /// arena, one row of each table that bounds them, and a subscriber the peer declares held in
     /// the session's pools and matched. Turned red by a table of the lent policy whose zero bytes
-    /// are not an empty one (a pooled head that takes no row of its pool, a compose row read as
-    /// lent), or by a bound the session's limits leave unstated.
+    /// are not an empty one (a pooled head that takes no row of its pool), or by a bound the
+    /// session's limits leave unstated.
     #[test]
     fn lent_peer_tables_of_zero_bytes_are_the_tables_init_in_writes() {
         let rows = rows(1);

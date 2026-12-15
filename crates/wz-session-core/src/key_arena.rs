@@ -186,6 +186,10 @@ struct KeyStore {
     /// rows through, so it holds no pointer of its own to them.
     #[cfg(feature = "peer-row-pools")]
     peer_rows: Cell<Option<NonNull<crate::peer_tables::PeerSpaces>>>,
+    /// The row the session's peers compose a key in that they cannot lend
+    /// ([`KeySpace::compose_room`]): one for the session, however many faces hold this arena.
+    #[cfg(feature = "storage-profile")]
+    room: crate::wireexpr_resolve::ComposeRoom,
 }
 
 impl KeyStore {
@@ -435,6 +439,8 @@ impl KeySpace {
                 longest,
                 #[cfg(feature = "peer-row-pools")]
                 peer_rows: Cell::new(None),
+                #[cfg(feature = "storage-profile")]
+                room: crate::wireexpr_resolve::ComposeRoom::new(),
             });
         }
         Self { store }
@@ -606,6 +612,18 @@ impl KeySpace {
         Some(read(unsafe { rows.as_ref() }))
     }
 
+    /// A hold of the session's room to compose a key in, kept with this arena's state
+    /// ([`ComposeRoom`](crate::wireexpr_resolve::ComposeRoom)), for one call: taken, as a key is
+    /// made, by the thread that holds the arena's owner's lock.
+    #[cfg(feature = "storage-profile")]
+    pub fn compose_room(&self) -> crate::wireexpr_resolve::ComposeHold {
+        let store = self.store();
+        store.assert_owner_lock();
+        // SAFETY: the room lies in the arena's state, which lives as long as any copy of this
+        // space (`over`'s contract), and the arena is reached by one thread at a time.
+        unsafe { crate::wireexpr_resolve::ComposeHold::take(NonNull::from(&store.room)) }
+    }
+
     /// What the arena holds now.
     pub fn counts(&self) -> KeyCounts {
         let store = self.store();
@@ -635,6 +653,17 @@ impl LentKeys {
     /// The key arena the table keeps its keys in, if it was handed one.
     pub fn space(&self) -> Option<KeySpace> {
         self.0
+    }
+}
+
+/// Make `room` the hold of the room the session `keys` names composes a key in
+/// ([`KeySpace::compose_room`]), letting go first of what it held: none for a table handed no key
+/// arena, which refuses every key it would compose.
+#[cfg(feature = "storage-profile")]
+pub(crate) fn take_room(keys: &LentKeys, room: &mut crate::wireexpr_resolve::ComposeHold) {
+    *room = crate::wireexpr_resolve::ComposeHold::default();
+    if let Some(space) = keys.0 {
+        *room = space.compose_room();
     }
 }
 
@@ -1339,6 +1368,57 @@ mod tests {
             at = store.word(at, LINK);
         }
         out
+    }
+
+    /// A session's room holds what one hold composes in it, and a hold taken after the last was let
+    /// go of finds the room free again; taking it through a hold that has it lets that hold's go
+    /// first, and a table handed no key arena has none. Turned red by a hold that keeps the room
+    /// taken past its drop, which refuses the next key.
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_sessions_room_is_taken_by_one_hold_after_another() {
+        use crate::wireexpr_resolve::{ComposeHold, KeyexprOut};
+        let keys = keys_of(256);
+        {
+            let mut hold = keys.compose_room();
+            assert!(hold.push_str("demo/first").is_ok());
+            assert_eq!(hold.as_str(), "demo/first");
+        }
+        let mut room = ComposeHold::default();
+        assert!(
+            room.push_str("x").is_err(),
+            "CONTROL: a hold of no room refuses"
+        );
+        take_room(&LentKeys::from(keys), &mut room);
+        room.clear();
+        assert!(
+            room.push_str("demo/second").is_ok(),
+            "the room was let go of"
+        );
+        assert_eq!(room.as_str(), "demo/second");
+        take_room(&LentKeys::from(keys), &mut room);
+        assert!(
+            room.push_str("/more").is_ok(),
+            "taken again through its own hold"
+        );
+        assert_eq!(room.as_str(), "demo/second/more");
+        take_room(&LentKeys::default(), &mut room);
+        assert!(
+            room.push_str("x").is_err(),
+            "a table handed no key arena has no room"
+        );
+        assert_eq!(room.as_str(), "");
+    }
+
+    /// The room is the session's one: a second hold while the first has it is stopped in a build
+    /// with debug assertions, as two keys composed at once in one row would write over each other.
+    #[cfg(all(feature = "storage-profile", debug_assertions))]
+    #[test]
+    #[should_panic(expected = "a session's room composes one key at a time")]
+    fn a_second_hold_of_a_sessions_room_is_stopped() {
+        let keys = keys_of(256);
+        let _first = keys.compose_room();
+        let _second = keys.compose_room();
     }
 
     /// A key reads back as written, compares equal to its text and to an equal key held apart, and

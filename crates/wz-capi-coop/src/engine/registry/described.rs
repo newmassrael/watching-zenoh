@@ -18,8 +18,6 @@ use wz_session_core::bounded::{seq_bytes, RegionLines};
 use wz_session_core::face_row::FACE_ROW_LINES;
 #[cfg(wz_face_spans)]
 use wz_session_core::peer_tables::PeerRows;
-#[cfg(wz_face_spans)]
-use wz_session_core::pubsub::SubscriberPeer;
 
 #[cfg(wz_face_spans)]
 use super::FaceRow;
@@ -30,17 +28,10 @@ use super::FaceRow;
 pub(super) const ROW_LINES: RegionLines<FACE_ROW_LINES> = FaceRow::places(0, false);
 
 /// The bytes of an arena a set's peer's tables take, `peer` rows of them: the set's description's
-/// lines of the peer's counts and the row the peer's side composes keys in, which no line names,
-/// the whole of what a set is lent (`FaceRow::lend_set_at`). What a plan reports as a face's peer
+/// lines of the peer's counts, the whole of what a set is lent (`FaceRow::lend_set_at`). What a plan reports as a face's peer
 /// tables (`crate::arena::ArenaPart::PeerTables`) and the span of each place a face's set is lent
 /// its rows from (`sets::SetSource`). `None` past the address space.
 #[cfg(wz_face_spans)]
 pub(crate) const fn set_peer_bytes(peer: PeerRows) -> Option<usize> {
-    match (
-        seq_bytes(ROW_LINES.seq_lines(), &peer.counts()),
-        SubscriberPeer::<crate::FacePolicy>::compose_bytes(),
-    ) {
-        (Some(lines), Some(compose)) => lines.checked_add(compose),
-        _ => None,
-    }
+    seq_bytes(ROW_LINES.seq_lines(), &peer.counts())
 }
