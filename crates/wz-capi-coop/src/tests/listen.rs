@@ -584,7 +584,7 @@ fn a_link_to_a_node_the_session_holds_is_refused_as_the_link_refusal_policy_says
 }
 
 /// What a liveliness subscriber of `session` on `keyexpr` hears: each sample as its kind and key.
-#[cfg(feature = "liveliness")]
+#[cfg(all(feature = "liveliness", feature = "link-takeover"))]
 type TokensHeard = Arc<
     Mutex<
         Vec<(
@@ -595,7 +595,7 @@ type TokensHeard = Arc<
 >;
 
 /// A liveliness subscriber of `session` on `keyexpr` that asks for no history, and what it hears.
-#[cfg(feature = "liveliness")]
+#[cfg(all(feature = "liveliness", feature = "link-takeover"))]
 fn tokens_heard(session: &IpEngine, keyexpr: &str) -> TokensHeard {
     use wz_session_core::declare::liveliness_sample::LivelinessSample;
     let heard = TokensHeard::default();
@@ -617,7 +617,7 @@ fn tokens_heard(session: &IpEngine, keyexpr: &str) -> TokensHeard {
 }
 
 /// `session` declares a token on `keyexpr`.
-#[cfg(feature = "liveliness")]
+#[cfg(all(feature = "liveliness", feature = "link-takeover"))]
 fn declare_token(session: &IpEngine, keyexpr: &str) {
     session
         .declare_entity_on_wire(
