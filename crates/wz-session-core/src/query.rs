@@ -172,6 +172,7 @@ use crate::wire::ResponseOwned;
 use crate::wireexpr_resolve::MappingSpaces;
 #[cfg(all(
     feature = "alloc",
+    feature = "codec-request",
     any(feature = "request-query", feature = "request-put-del")
 ))]
 use crate::wireexpr_resolve::{

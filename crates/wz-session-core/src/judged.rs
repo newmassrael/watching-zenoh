@@ -778,9 +778,11 @@ fn put_view_attachment(put: &wz_codecs::msg_put::MsgPutView<'_>) -> usize {
 /// as every reader of an attachment takes it; 0 in a build that reads no attachment.
 #[cfg(any(
     feature = "codec-push",
-    feature = "request-query",
-    feature = "request-put-del",
-    feature = "codec-response"
+    feature = "codec-response",
+    all(
+        feature = "codec-request",
+        any(feature = "request-query", feature = "request-put-del")
+    )
 ))]
 fn attachment_len<'c, T: crate::ext_view::ExtEntryBytes<'c>>(
     entries: impl IntoIterator<Item = T>,
