@@ -166,3 +166,25 @@ pub(crate) fn publication_of(
         body,
     })
 }
+
+/// The Request of id `rid` that carries what `push` carries, a Put or a Del, written as a sender
+/// that asks its publication be answered writes it: what a test hands a node.
+#[cfg(all(test, feature = "alloc"))]
+pub(crate) fn request_of(
+    rid: crate::wire_id::RequestId,
+    push: crate::wire::PushOwned,
+) -> crate::wire::RequestOwned {
+    use crate::wire::{PushOwnedVariant, RequestOwnedVariant};
+    let body = match push.body {
+        PushOwnedVariant::CodecZenohMsgPut(put) => RequestOwnedVariant::CodecZenohMsgPut(put),
+        PushOwnedVariant::CodecZenohMsgDel(del) => RequestOwnedVariant::CodecZenohMsgDel(del),
+        PushOwnedVariant::Default { .. } => unreachable!("a test's Push carries a Put or a Del"),
+    };
+    crate::wire::RequestOwned {
+        header: (push.header & !0x1f) | wz_codecs::wire_const::N_MID_REQUEST,
+        rid,
+        keyexpr: push.keyexpr,
+        extensions: push.extensions,
+        body,
+    }
+}

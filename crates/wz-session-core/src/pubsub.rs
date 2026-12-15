@@ -7235,24 +7235,10 @@ mod tests {
     #[cfg(all(feature = "codec-request", feature = "request-put-del"))]
     #[test]
     fn a_publications_request_reaches_the_subscribers_as_its_push_does() {
-        use crate::wire::{RequestOwned, RequestOwnedVariant};
-        let request = |rid, push: PushOwned| {
-            let body = match push.body {
-                PushOwnedVariant::CodecZenohMsgPut(put) => {
-                    RequestOwnedVariant::CodecZenohMsgPut(put)
-                }
-                PushOwnedVariant::CodecZenohMsgDel(del) => {
-                    RequestOwnedVariant::CodecZenohMsgDel(del)
-                }
-                PushOwnedVariant::Default { .. } => unreachable!("a fixture writes a Put or a Del"),
-            };
-            NetworkMessage::Request(Box::new(RequestOwned {
-                header: (push.header & !0x1f) | crate::wire_const::N_MID_REQUEST,
-                rid,
-                keyexpr: push.keyexpr,
-                extensions: push.extensions,
-                body,
-            }))
+        let request = |rid, push| {
+            NetworkMessage::Request(Box::new(
+                crate::network_message::request_publication::request_of(rid, push),
+            ))
         };
         let messages = || {
             vec![

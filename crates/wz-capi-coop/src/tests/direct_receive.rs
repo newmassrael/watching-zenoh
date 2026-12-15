@@ -2975,3 +2975,65 @@ fn a_query_a_build_without_queryables_drops_is_handed_with_the_session_not_taken
         );
     });
 }
+
+/// A build that answers no query still reads a publication's Request, a Put or a Del body, and
+/// hands it to the subscribers its key reaches, as zenoh-pico's read does; the Final its sender is
+/// owed is sent where the build answers queries, so this one leaves the request id unanswered.
+/// Turned red by a read that drops a publication's Request unread, its subscribers handed nothing,
+/// and by one that answers it with a Final this build has no plane to send.
+#[cfg(all(
+    feature = "push",
+    feature = "request-put-del",
+    not(feature = "queryable")
+))]
+#[test]
+fn a_requests_put_and_del_reach_the_subscriber_of_a_build_without_queryables() {
+    use wz_session_core::sample_kind::SampleKind;
+
+    type Heard = Arc<Mutex<Vec<(SampleKind, String, Vec<u8>)>>>;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let heard: Heard = Arc::default();
+        let into = heard.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/r/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.lock().unwrap().push((
+                            sample.kind,
+                            sample.keyexpr.to_owned(),
+                            sample.payload.to_vec(),
+                        ));
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        sim.steps_until(&engine, 0, "the router to see the subscriber", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        router.send(Command::RequestPublication(21, "demo/r/a", Some(b"p")));
+        router.send(Command::RequestPublication(22, "demo/r/a", None));
+        sim.steps_until(&engine, 0, "the two samples", || {
+            heard.lock().unwrap().len() >= 2
+        });
+        sim.rest(&engine);
+        assert_eq!(
+            *heard.lock().unwrap(),
+            [
+                (SampleKind::Put, "demo/r/a".to_owned(), b"p".to_vec()),
+                (SampleKind::Del, "demo/r/a".to_owned(), Vec::new()),
+            ],
+            "the subscriber is handed each publication, of its body's kind"
+        );
+        assert!(
+            router.seen(|s| s.answers.is_empty()),
+            "no Final: a build that answers no query leaves the request id unanswered"
+        );
+    });
+}

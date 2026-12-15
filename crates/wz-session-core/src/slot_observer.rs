@@ -3041,6 +3041,61 @@ mod tests {
         assert_eq!(untaken, 0, "a frame of no Push");
     }
 
+    /// A publication's Request, a Put or a Del body, is handed to the subscribers its key reaches
+    /// as its Push is, and counts as no Push left untaken whoever subscribes to its key: zenoh-pico
+    /// counts none, and the count a node reports moves for the Pushes no subscription took alone.
+    /// Turned red by a subscriber side that answers a publication with the count of the Push it
+    /// reads it as.
+    #[cfg(all(
+        feature = "codec-request",
+        feature = "request-put-del",
+        feature = "rx-push",
+        feature = "storage-profile"
+    ))]
+    #[test]
+    fn the_slot_fan_counts_no_publications_request_as_an_untaken_push() {
+        use crate::network_message::request_publication::request_of;
+        use crate::session_tables::KeyForm;
+        let mut observer =
+            crate::slot_observer::tests::observer_of_build::<super::placed_tests::TableSinks>();
+        let mut peers = PeerTables::new();
+        let mut requesters = Req::new();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let into = seen.clone();
+        observer
+            .tables
+            .declare_subscriber(
+                "topic/a",
+                Locality::Any,
+                KeyForm::default(),
+                BoxedSink::new(move |s: &SampleRef<'_>| {
+                    into.lock().unwrap().push(s.keyexpr.to_string());
+                }),
+            )
+            .expect("a table of the build's bound has room");
+        let outcome = frame(vec![
+            NetworkMessage::Request(Box::new(request_of(1, push_literal("topic/a")))),
+            NetworkMessage::Request(Box::new(request_of(2, push_literal("topic/b")))),
+            NetworkMessage::Push(Box::new(push_literal("topic/c"))),
+        ]);
+        let mut untaken = 0;
+        crate::driver_loop::deliver_frame(&outcome, |event| {
+            untaken += observer.dispatch_event(
+                &mut (),
+                &mut peers,
+                &mut requesters,
+                event,
+                &crate::declare_reply_sink::Unanswered,
+                &crate::declare_reply_sink::Unanswered,
+            );
+        });
+        assert_eq!(*seen.lock().unwrap(), vec!["topic/a".to_string()]);
+        assert_eq!(
+            untaken, 1,
+            "the Push alone, not the publication nobody took"
+        );
+    }
+
     /// A session that asks nothing holds its requesters as [`NoRequesters`], of no size, and the
     /// fan delivers a peer's Push beside them as it does beside real ones: the matching key once,
     /// another key not at all. Nothing is then staged for a drain to send.
