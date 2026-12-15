@@ -1409,6 +1409,68 @@ impl Default for LossClose {
     }
 }
 
+/// `link-takeover`: What a listening session does with a link taken off its port from a
+/// node it holds an established link from that it took off a port too: the node opened a
+/// new session, its end of the held one having gone with no word that reached this end.
+/// `keep-held`, as zenoh-pico, zenoh-c and zenoh, leaves the held link standing until its
+/// lease ends it: the new link is a face of its own beside it, as zenoh-pico's peer keeps
+/// each link, or is refused as link-admission says, as zenoh refuses an inbound link past
+/// its one with MAX_LINKS. `retire-held` and `close-held` have the new link take the node's
+/// place once its handshake is done: each held link goes, its face and what it declared
+/// with it, and the new link is kept, before the held link's lease could end it.
+/// `retire-held` writes nothing more on the held link, so no Close of it reaches whatever
+/// answers at the held link's address now; `close-held` tells the held link's peer a Close.
+/// Under link-admission on, the admission supersedes the held links in place of refusing
+/// the new one. A link this session dialled to the node is no link to take over: two that
+/// went opposite ways are judged by link-admission and crossing-links as before. A node
+/// that dials one listener over two endpoints with no admission of its own would have each
+/// link take the other's place; a wz node's dial role yields to a link that holds its node.
+/// A behaviour of the cooperative engine, which the pico ABI runs on: the tokio engine
+/// keeps the held link whatever is named.
+/// Upstream: A link taken off a port from a node held already keeps the held one standing
+/// until its lease ends it: zenoh hands it to the transport it holds to the node
+/// (`io/zenoh-transport/src/unicast/manager.rs` @ `self.init_existing_transport_unicast(`),
+/// which refuses an inbound link past its one with MAX_LINKS
+/// (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+/// `return Err((e.into(), l, asl, close::reason::MAX_LINKS));`), and zenoh-pico's peer adds
+/// it as a peer of its own beside the held one (`vendor/zenoh-pico/src/transport/peer.c` @
+/// `z_result_t _z_transport_peer_unicast_add(`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkTakeover {
+    /// `keep-held`.
+    KeepHeld,
+    /// `retire-held`.
+    RetireHeld,
+    /// `close-held`.
+    CloseHeld,
+}
+
+impl LinkTakeover {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::KeepHeld => "keep-held",
+            Self::RetireHeld => "retire-held",
+            Self::CloseHeld => "close-held",
+        }
+    }
+
+    const CHOICES: [&str; 3] = ["keep-held", "retire-held", "close-held"];
+    const ALL: [Self; 3] = [Self::KeepHeld, Self::RetireHeld, Self::CloseHeld];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_LINK_TAKEOVER");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::KeepHeld)
+    }
+}
+
+impl Default for LinkTakeover {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// `declare-qos-ext`: How a session's Declares state their QoS. `stamped` is zenoh's: every
 /// Declare the session writes carries the QoS extension of a declaration, control priority
 /// and blocking, and a Declare that arrives without one is read at the default QoS.
@@ -3750,9 +3812,9 @@ impl SessionPolicy {
         Ok(())
     }
 
-    /// `link-takeover` as this snapshot holds it: `true` for `on`.
-    pub const fn link_takeover(&self) -> bool {
-        self.link_takeover.get().is_on()
+    /// `link-takeover` as this snapshot holds it.
+    pub const fn link_takeover(&self) -> LinkTakeover {
+        self.link_takeover.get()
     }
 
     /// Selects `link-takeover`, when the build's domain holds `value`.
@@ -11670,81 +11732,26 @@ impl PolicyField for LinkAdmission {
     }
 }
 
-/// `link-takeover` as a value; [`SessionPolicy`] reads it as a `bool`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LinkTakeover {
-    /// `off`.
-    Off,
-    /// `on`.
-    On,
-}
-
-impl LinkTakeover {
-    /// The value as the declaration, the Kconfig and the environment spell it.
-    pub const fn id(self) -> &'static str {
-        match self {
-            Self::Off => "off",
-            Self::On => "on",
-        }
-    }
-
-    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
-    pub const fn is_on(self) -> bool {
-        matches!(self, Self::On)
-    }
-
-    const fn from_bool(on: bool) -> Self {
-        if on {
-            Self::On
-        } else {
-            Self::Off
-        }
-    }
-
-    const fn stated() -> Option<bool> {
-        let stated = option_env!("WZ_POLICY_LINK_TAKEOVER");
-        policy_bool(stated, false)
-    }
-}
-
-impl From<bool> for LinkTakeover {
-    fn from(on: bool) -> Self {
-        Self::from_bool(on)
-    }
-}
-
-impl From<LinkTakeover> for bool {
-    fn from(value: LinkTakeover) -> Self {
-        value.is_on()
-    }
-}
-
-impl Default for LinkTakeover {
-    /// The build default; a machine reads the value of the snapshot it is handed instead.
-    fn default() -> Self {
-        Self::DEFAULT
-    }
-}
-
 /// How `link-takeover` is held: in no byte when its domain is one value.
 type LinkTakeoverBound = Bound<LinkTakeover, { LinkTakeover::HELD }>;
 
 impl PolicyValue for LinkTakeover {
     const POLICY: &'static str = "link-takeover";
-    const ALL: &'static [Self] = &[Self::Off, Self::On];
-    const IDS: &'static [&'static str] = &["off", "on"];
-    const NAMES: &'static str = "link-takeover\0off\0on";
+    const ALL: &'static [Self] = &[Self::KeepHeld, Self::RetireHeld, Self::CloseHeld];
+    const IDS: &'static [&'static str] = &["keep-held", "retire-held", "close-held"];
+    const NAMES: &'static str = "link-takeover\0keep-held\0retire-held\0close-held";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
-            option_env!("WZ_POLICY_LINK_TAKEOVER_ALLOWS_OFF"),
-            option_env!("WZ_POLICY_LINK_TAKEOVER_ALLOWS_ON"),
+            option_env!("WZ_POLICY_LINK_TAKEOVER_ALLOWS_KEEP_HELD"),
+            option_env!("WZ_POLICY_LINK_TAKEOVER_ALLOWS_RETIRE_HELD"),
+            option_env!("WZ_POLICY_LINK_TAKEOVER_ALLOWS_CLOSE_HELD"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
     );
     const DEFAULT: Self = match Self::stated() {
-        Some(on) => Self::from_bool(on),
-        None => Self::Off,
+        Some(value) => value,
+        None => Self::KeepHeld,
     };
     const SCOPE: Scope = Scope::Session;
     const BINDING: Binding = Binding::Open;
@@ -11759,7 +11766,7 @@ impl PolicyValue for LinkTakeover {
 
 const _: () = assert!(
     LinkTakeover::stated().is_some(),
-    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+    "a WZ_POLICY_* value is not one of its policy's choices"
 );
 
 const _: () = assert!(
@@ -14807,7 +14814,7 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("govern-multicast", "off"),
         #[cfg(feature = "carries-link-admission")]
         Statement::new("link-admission", "off"),
-        Statement::new("link-takeover", "off"),
+        Statement::new("link-takeover", "keep-held"),
         #[cfg(feature = "carries-handshake-regions")]
         Statement::new("handshake-regions", "off"),
         #[cfg(feature = "carries-ext-body-rules")]
@@ -14948,7 +14955,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("govern-multicast", "off"),
         #[cfg(feature = "carries-link-admission")]
         Statement::new("link-admission", "off"),
-        Statement::new("link-takeover", "off"),
+        Statement::new("link-takeover", "keep-held"),
         #[cfg(feature = "carries-handshake-regions")]
         Statement::new("handshake-regions", "off"),
         #[cfg(feature = "carries-ext-body-rules")]
@@ -15085,7 +15092,7 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("govern-multicast", "on"),
         #[cfg(feature = "carries-link-admission")]
         Statement::new("link-admission", "on"),
-        Statement::new("link-takeover", "off"),
+        Statement::new("link-takeover", "keep-held"),
         #[cfg(feature = "carries-handshake-regions")]
         Statement::new("handshake-regions", "on"),
         #[cfg(feature = "carries-ext-body-rules")]
@@ -15473,7 +15480,7 @@ const OWN_ZENOH_PICO: [OwnValue; 92] = [
     ),
     OwnValue::new(
         "link-takeover",
-        "off",
+        "keep-held",
         <LinkTakeover as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -15658,7 +15665,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
         Statement::new("group-tx-coalesce", "off"),
         Statement::new("govern-multicast", "off"),
         Statement::new("link-admission", "off"),
-        Statement::new("link-takeover", "off"),
+        Statement::new("link-takeover", "keep-held"),
         Statement::new("handshake-regions", "off"),
         Statement::new("ext-body-rules", "off"),
         Statement::new("outbound-key-canon", "off"),
@@ -16032,7 +16039,7 @@ const OWN_ZENOH_C: [OwnValue; 92] = [
     ),
     OwnValue::new(
         "link-takeover",
-        "off",
+        "keep-held",
         <LinkTakeover as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -16217,7 +16224,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
         Statement::new("group-tx-coalesce", "off"),
         Statement::new("govern-multicast", "off"),
         Statement::new("link-admission", "on"),
-        Statement::new("link-takeover", "off"),
+        Statement::new("link-takeover", "keep-held"),
         Statement::new("handshake-regions", "off"),
         Statement::new("ext-body-rules", "off"),
         Statement::new("outbound-key-canon", "off"),
@@ -16591,7 +16598,7 @@ const OWN_ZENOH: [OwnValue; 92] = [
     ),
     OwnValue::new(
         "link-takeover",
-        "off",
+        "keep-held",
         <LinkTakeover as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -16776,7 +16783,7 @@ const PROFILE_OF_ZENOH: Profile = Profile {
         Statement::new("group-tx-coalesce", "on"),
         Statement::new("govern-multicast", "off"),
         Statement::new("link-admission", "on"),
-        Statement::new("link-takeover", "off"),
+        Statement::new("link-takeover", "keep-held"),
         Statement::new("handshake-regions", "off"),
         Statement::new("ext-body-rules", "off"),
         Statement::new("outbound-key-canon", "off"),

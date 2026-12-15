@@ -631,15 +631,17 @@ fn declare_token(session: &IpEngine, keyexpr: &str) {
 
 /// A node whose end of its session went with no word that reached the listener, the listener's
 /// end of the link left open and silent, and that opens a new session from the same zid takes the
-/// held session's place at once where the listener's `link-takeover` is `on`: the held link is
-/// ended, the token the held session declared goes with its face, and the new session's own token
-/// and the listener's put are carried over the new link, all with the clock standing still, long
-/// before the held link's lease could end it; with the link admission on as well. Under `off`, the
-/// CONTROL, the listener keeps both links as zenoh-pico's peer keeps each link it takes
-/// (`vendor/zenoh-pico/src/transport/peer.c` @ `z_result_t _z_transport_peer_unicast_add(`): two
-/// faces and the held token, at rest. The node dials as a client and as a peer alike. Turned red
-/// by a listener that judges a link taken off its port by no other it took from the same node (`LinkSupervisor::read_node`), or an admission
-/// that refuses such a link (`LinkBook::reserve`). Run under each seed of `SEEDS`.
+/// held session's place at once where the listener's `link-takeover` is `retire-held` or
+/// `close-held`: the held link goes, the token the held session declared goes with its face, and
+/// the new session's own token and the listener's put are carried over the new link, all with the
+/// clock standing still, long before the held link's lease could end it; with the link admission
+/// on as well. Under `keep-held`, the CONTROL, the listener keeps both links as zenoh-pico's peer
+/// keeps each link it takes (`vendor/zenoh-pico/src/transport/peer.c` @
+/// `z_result_t _z_transport_peer_unicast_add(`): two faces and the held token, at rest. The node
+/// dials as a client and as a peer alike. Turned red by a listener that judges a link taken off
+/// its port by no other it took from the same node (`LinkSupervisor::read_node`), a retired link
+/// whose face and declarations stay (`LinkSupervisor::take_over`), or an admission that refuses
+/// such a link (`LinkBook::reserve`). Run under each seed of `SEEDS`.
 #[cfg(feature = "liveliness")]
 #[test]
 fn a_node_that_opens_again_takes_its_silent_sessions_place_under_link_takeover() {
@@ -647,9 +649,11 @@ fn a_node_that_opens_again_takes_its_silent_sessions_place_under_link_takeover()
     use wz_session_core::policy::{LinkAdmission, LinkTakeover};
     let token = |kind| (kind, "demo/takeover/node".to_owned());
     let cases = [
-        (LinkTakeover::Off, false),
-        (LinkTakeover::On, false),
-        (LinkTakeover::On, true),
+        (LinkTakeover::KeepHeld, false),
+        (LinkTakeover::RetireHeld, false),
+        (LinkTakeover::CloseHeld, false),
+        (LinkTakeover::RetireHeld, true),
+        (LinkTakeover::CloseHeld, true),
     ];
     let runs = cases
         .iter()
@@ -692,7 +696,7 @@ fn a_node_that_opens_again_takes_its_silent_sessions_place_under_link_takeover()
             drop(held_turned);
             let again = sim.open_handed(host(4), node());
             let heard = hearing(&again, "demo/takeover/data");
-            if value == LinkTakeover::Off {
+            if value == LinkTakeover::KeepHeld {
                 sim.turns_until(
                     "CONTROL: the new session's face beside the held one",
                     || listener.faces_up() == 2,
@@ -728,7 +732,8 @@ fn a_node_that_opens_again_takes_its_silent_sessions_place_under_link_takeover()
                     vec![token(Put), token(Delete), token(Put)],
                     vec![b"after".to_vec()]
                 ),
-                "a {whatami:?} again, admission {admits}: the held link ended, the new one carries"
+                "a {whatami:?} again, {value:?}, admission {admits}: the held link ended, the new \
+                 one carries"
             );
         }
     });
@@ -793,13 +798,14 @@ fn a_listener_tells_a_peer_whose_establishment_fails_why_where_the_policy_says()
 /// the stream's end at both ends; its end at the dialler alone, read as an end or failing as a
 /// reset, the listener told nothing until its lease of the dialler ends the old link; and the
 /// dialler's sends lost with nothing told to either end, until that lease ends it. The dialler is
-/// a client and a peer, and the listener's `link-takeover` each of its values: on, the old link
-/// goes when the dialler's new one is up; off, at the lease. The CONTROLs are the same carry
-/// before the fault, and the faces the listener held while the old stream went: two, the old
-/// beside the new, only where the listener was told nothing of the fault and takes no place over;
-/// one wherever it was told, or the link was taken over; and the time the old stream took to go:
-/// half the lease or more only where the listener's lease of the dialler ends it. Run under each seed of `SEEDS`, the clock moved 10 ms a turn while the old link
-/// goes, every session handed to the world.
+/// a client and a peer, and the listener's `link-takeover` each of its values: `retire-held` and
+/// `close-held`, the old link goes when the dialler's new one is up; `keep-held`, at the lease.
+/// The CONTROLs are the same carry before the fault, and the faces the listener held while the old
+/// stream went: two, the old beside the new, only where the listener was told nothing of the fault
+/// and takes no place over; one wherever it was told, or the link was taken over; and the time the
+/// old stream took to go: half the lease or more only where the listener's lease of the dialler
+/// ends it. Run under each seed of `SEEDS`, the clock moved 10 ms a turn while the old link goes,
+/// every session handed to the world.
 #[test]
 fn a_listener_carries_both_ways_again_after_each_fault_on_its_diallers_stream() {
     use super::sim::StreamFault;
@@ -824,7 +830,11 @@ fn a_listener_carries_both_ways_again_after_each_fault_on_its_diallers_stream() 
     each_seed(|seed| {
         for fault in faults {
             for whatami in [WhatAmI::Client, WhatAmI::Peer] {
-                for takeover in [LinkTakeover::Off, LinkTakeover::On] {
+                for takeover in [
+                    LinkTakeover::KeepHeld,
+                    LinkTakeover::RetireHeld,
+                    LinkTakeover::CloseHeld,
+                ] {
                     let run = format!("seed {seed:#x}, {fault:?}, a {whatami:?}, {takeover:?}");
                     let sim = Sim::new(seed);
                     let (listener, endpoint) = world_listener_under(
@@ -884,7 +894,7 @@ fn a_listener_carries_both_ways_again_after_each_fault_on_its_diallers_stream() 
                     let dialler_end_alone =
                         matches!(fault, StreamFault::DiallerEnd | StreamFault::DiallerReset);
                     let lease_bound = fault == StreamFault::DiallerSendsLost
-                        || (dialler_end_alone && takeover == LinkTakeover::Off);
+                        || (dialler_end_alone && takeover == LinkTakeover::KeepHeld);
                     let waited_ms = (looks - 1) * TURN_MS;
                     assert_eq!(
                         waited_ms >= LEASE_MS / 2,
@@ -893,7 +903,7 @@ fn a_listener_carries_both_ways_again_after_each_fault_on_its_diallers_stream() 
                          the listener's lease of the dialler only where the listener was told \
                          nothing and takes no place over"
                     );
-                    if takeover == LinkTakeover::Off {
+                    if takeover == LinkTakeover::KeepHeld {
                         assert_eq!(
                             most,
                             1 + usize::from(dialler_end_alone),

@@ -2862,26 +2862,30 @@ config WZ_POLICY_LINK_ADMISSION_ALLOWS_ON
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
-config WZ_POLICY_LINK_TAKEOVER
-	bool "link-takeover"
-	default n
+choice WZ_POLICY_LINK_TAKEOVER
+	prompt "link-takeover"
+	default WZ_POLICY_LINK_TAKEOVER_KEEP_HELD
 	help
 	  What a listening session does with a link taken off its port from a node it
-	  holds a link from that it took off a port too: the node opened a new session,
-	  its end of the held one having gone with no word that reached this end. Off, as
-	  upstream, the held link stands until its lease ends it: the new link is a face
-	  of its own beside it, as zenoh-pico's peer keeps each link, or is refused as
-	  link-admission says, as zenoh refuses an inbound link past its one with
-	  MAX_LINKS. On, the new link takes the node's place at once, as a broker takes
-	  over the session of a client id that connects again: the held link is ended,
-	  its peer told a Close, its face and what it declared go, and the new link is
-	  kept, before the held link's lease could end it. A link this session dialled to
-	  the node is no link to take over: two that went opposite ways are judged by
-	  link-admission and crossing-links as before. A node that dials one listener over
-	  two endpoints with no admission of its own would have each link take the
-	  other's place; a wz node's dial role yields to a link that holds its node. A
-	  behaviour of the cooperative engine, which the pico ABI runs on: the tokio
-	  engine keeps the held link whatever is named.
+	  holds an established link from that it took off a port too: the node opened a
+	  new session, its end of the held one having gone with no word that reached this
+	  end. `keep-held`, as zenoh-pico, zenoh-c and zenoh, leaves the held link
+	  standing until its lease ends it: the new link is a face of its own beside it,
+	  as zenoh-pico's peer keeps each link, or is refused as link-admission says, as
+	  zenoh refuses an inbound link past its one with MAX_LINKS. `retire-held` and
+	  `close-held` have the new link take the node's place once its handshake is
+	  done: each held link goes, its face and what it declared with it, and the new
+	  link is kept, before the held link's lease could end it. `retire-held` writes
+	  nothing more on the held link, so no Close of it reaches whatever answers at the
+	  held link's address now; `close-held` tells the held link's peer a Close. Under
+	  link-admission on, the admission supersedes the held links in place of refusing
+	  the new one. A link this session dialled to the node is no link to take over:
+	  two that went opposite ways are judged by link-admission and crossing-links as
+	  before. A node that dials one listener over two endpoints with no admission of
+	  its own would have each link take the other's place; a wz node's dial role
+	  yields to a link that holds its node. A behaviour of the cooperative engine,
+	  which the pico ABI runs on: the tokio engine keeps the held link whatever is
+	  named.
 	  Upstream: A link taken off a port from a node held already keeps the held one
 	  standing until its lease ends it: zenoh hands it to the transport it holds to
 	  the node (`io/zenoh-transport/src/unicast/manager.rs` @
@@ -2893,19 +2897,38 @@ config WZ_POLICY_LINK_TAKEOVER
 	  (`vendor/zenoh-pico/src/transport/peer.c` @
 	  `z_result_t _z_transport_peer_unicast_add(`).
 
-config WZ_POLICY_LINK_TAKEOVER_ALLOWS_OFF
-	bool "link-takeover allows off" if WZ_POLICY_LINK_TAKEOVER
+config WZ_POLICY_LINK_TAKEOVER_KEEP_HELD
+	bool "keep-held"
+
+config WZ_POLICY_LINK_TAKEOVER_RETIRE_HELD
+	bool "retire-held"
+
+config WZ_POLICY_LINK_TAKEOVER_CLOSE_HELD
+	bool "close-held"
+
+endchoice
+
+config WZ_POLICY_LINK_TAKEOVER_ALLOWS_KEEP_HELD
+	bool "link-takeover allows keep-held" if !WZ_POLICY_LINK_TAKEOVER_KEEP_HELD
 	default y
 	help
-	  Whether `off` stays selectable after the build; the chosen default always does.
+	  Whether `keep-held` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
-config WZ_POLICY_LINK_TAKEOVER_ALLOWS_ON
-	bool "link-takeover allows on" if !WZ_POLICY_LINK_TAKEOVER
+config WZ_POLICY_LINK_TAKEOVER_ALLOWS_RETIRE_HELD
+	bool "link-takeover allows retire-held" if !WZ_POLICY_LINK_TAKEOVER_RETIRE_HELD
 	default y
 	help
-	  Whether `on` stays selectable after the build; the chosen default always does.
+	  Whether `retire-held` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_LINK_TAKEOVER_ALLOWS_CLOSE_HELD
+	bool "link-takeover allows close-held" if !WZ_POLICY_LINK_TAKEOVER_CLOSE_HELD
+	default y
+	help
+	  Whether `close-held` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 

@@ -29,7 +29,7 @@
 //! it, and the old link ends when the listener's lease of the dialler does.
 //!
 //! The same faults are put between a wz listener and each dialler, the zenoh-pico client and a wz
-//! peer: a wz listener whose `link-takeover` is off, the default, holds the old link as
+//! peer: a wz listener whose `link-takeover` is `keep-held`, the default, holds the old link as
 //! zenoh-pico's does, and owes the dialler the same recovery.
 //!
 //! ## The control

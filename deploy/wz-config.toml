@@ -11218,38 +11218,47 @@ zenoh-pico = "off"
 
 [[policy]]
 id = "link-takeover"
-kind = "bool"
+kind = "choice"
 kconfig = "WZ_POLICY_LINK_TAKEOVER"
-default = "off"
+choices = ["keep-held", "retire-held", "close-held"]
+default = "keep-held"
 upstream = "A link taken off a port from a node held already keeps the held one standing until its lease ends it: zenoh hands it to the transport it holds to the node (`io/zenoh-transport/src/unicast/manager.rs` @ `self.init_existing_transport_unicast(`), which refuses an inbound link past its one with MAX_LINKS (`io/zenoh-transport/src/unicast/universal/transport.rs` @ `return Err((e.into(), l, asl, close::reason::MAX_LINKS));`), and zenoh-pico's peer adds it as a peer of its own beside the held one (`vendor/zenoh-pico/src/transport/peer.c` @ `z_result_t _z_transport_peer_unicast_add(`)."
 scope = "session"
 binding = "open"
 mutability = "fixed"
-# `wire` is visible: the held link's peer is told a Close, and the new link is kept where
-# upstream refuses it or keeps both.
+# `wire` is visible: the new link is kept where upstream refuses it or keeps both, and the held
+# link ends at once, its peer told a Close under `close-held` alone.
 wire = "visible"
 since = 2
 help = '''
 What a listening session does with a link taken off its port from a node it
-holds a link from that it took off a port too: the node opened a new session,
-its end of the held one having gone with no word that reached this end. Off, as
-upstream, the held link stands until its lease ends it: the new link is a face
-of its own beside it, as zenoh-pico's peer keeps each link, or is refused as
-link-admission says, as zenoh refuses an inbound link past its one with
-MAX_LINKS. On, the new link takes the node's place at once, as a broker takes
-over the session of a client id that connects again: the held link is ended,
-its peer told a Close, its face and what it declared go, and the new link is
-kept, before the held link's lease could end it. A link this session dialled to
-the node is no link to take over: two that went opposite ways are judged by
-link-admission and crossing-links as before. A node that dials one listener over
-two endpoints with no admission of its own would have each link take the
-other's place; a wz node's dial role yields to a link that holds its node. A
-behaviour of the cooperative engine, which the pico ABI runs on: the tokio
-engine keeps the held link whatever is named.
+holds an established link from that it took off a port too: the node opened a
+new session, its end of the held one having gone with no word that reached this
+end. `keep-held`, as zenoh-pico, zenoh-c and zenoh, leaves the held link
+standing until its lease ends it: the new link is a face of its own beside it,
+as zenoh-pico's peer keeps each link, or is refused as link-admission says, as
+zenoh refuses an inbound link past its one with MAX_LINKS. `retire-held` and
+`close-held` have the new link take the node's place once its handshake is
+done: each held link goes, its face and what it declared with it, and the new
+link is kept, before the held link's lease could end it. `retire-held` writes
+nothing more on the held link, so no Close of it reaches whatever answers at the
+held link's address now; `close-held` tells the held link's peer a Close. Under
+link-admission on, the admission supersedes the held links in place of refusing
+the new one. A link this session dialled to the node is no link to take over:
+two that went opposite ways are judged by link-admission and crossing-links as
+before. A node that dials one listener over two endpoints with no admission of
+its own would have each link take the other's place; a wz node's dial role
+yields to a link that holds its node. A behaviour of the cooperative engine,
+which the pico ABI runs on: the tokio engine keeps the held link whatever is
+named.
 '''
 
 [policy.original_default]
-zenoh-pico = "off"
+# zenoh-pico adds a peer for each link it takes and checks no zid against the peers it holds
+# (`vendor/zenoh-pico/src/transport/peer.c` @ `z_result_t _z_transport_peer_unicast_add(`), and
+# zenoh hands the link to the transport it holds to the node, which ends no link it holds
+# (`io/zenoh-transport/src/unicast/manager.rs` @ `self.init_existing_transport_unicast(`).
+zenoh-pico = "keep-held"
 
 [[policy]]
 id = "handshake-regions"
@@ -12019,7 +12028,7 @@ multicast-send-hold = "off"
 govern-multicast = "off"
 reassembly-router = "off"
 link-admission = "off"
-link-takeover = "off"
+link-takeover = "keep-held"
 handshake-regions = "off"
 ext-body-rules = "off"
 outbound-key-canon = "off"
@@ -12125,7 +12134,7 @@ multicast-send-hold = "off"
 govern-multicast = "off"
 reassembly-router = "off"
 link-admission = "off"
-link-takeover = "off"
+link-takeover = "keep-held"
 handshake-regions = "off"
 ext-body-rules = "off"
 outbound-key-canon = "off"
@@ -12227,7 +12236,7 @@ multicast-send-hold = "on"
 govern-multicast = "on"
 reassembly-router = "on"
 link-admission = "on"
-link-takeover = "off"
+link-takeover = "keep-held"
 handshake-regions = "on"
 ext-body-rules = "on"
 outbound-key-canon = "on"

@@ -521,9 +521,10 @@ fn rival_says(
 /// established from then on. The initiator's reservation (at the InitAck) is a claim that the
 /// rival acceptor of the same node respects, and it is established at [`LinkBook::confirm`].
 ///
-/// A node whose `link-takeover` is on admits a link taken off a port over the established links
-/// taken off a port from its node, and supersedes them ([`LinkBook::take_over_links`]): the node
-/// opened a new session, its end of the held one gone with no word that reached this one.
+/// A node whose `link-takeover` is not `keep-held` admits a link taken off a port over the
+/// established links taken off a port from its node, and supersedes them
+/// ([`LinkBook::take_over_links`]): the node opened a new session, its end of the held one gone
+/// with no word that reached this one.
 ///
 /// A node whose `link-admission` policy is off judges none of this ([`LinkBook::judge_links`]):
 /// each link is admitted as it comes, but the one its dial role dials, which is refused at its
@@ -561,7 +562,8 @@ pub struct LinkBook {
     /// node alone ([`Self::judge_links`]).
     judges: bool,
     /// Whether a link taken off a port takes the place of the established ones taken from the
-    /// same node, the node's `link-takeover` policy on ([`Self::take_over_links`]).
+    /// same node, the node's `link-takeover` policy other than `keep-held`
+    /// ([`Self::take_over_links`]).
     takes_over: bool,
 }
 
@@ -608,7 +610,9 @@ impl LinkBook {
     }
 
     /// Have a link taken off a port take the place of the established links taken off a port from
-    /// the same node where `takes_over`, the node's `link-takeover`: where the table judges every
+    /// the same node where `takes_over`, the node's `link-takeover` other than `keep-held`
+    /// (`retire-held` and `close-held` alike, which differ only in what the held link's peer is
+    /// told, the engine's to say): where the table judges every
     /// link, those are no rivals of it, and are superseded once it is admitted
     /// ([`Self::reserve`]), their faces ended by the engine as the new link comes up. A table
     /// takes nothing over until told.
@@ -836,8 +840,8 @@ impl<R: Runtime> LinkRegistry<R> {
     }
 
     /// The admission with a link taken off a port taking the place of the established links taken
-    /// off a port from the same node where `takes_over`, the node's `link-takeover`
-    /// ([`LinkBook::take_over_links`]).
+    /// off a port from the same node where `takes_over`, the node's `link-takeover` other than
+    /// `keep-held` ([`LinkBook::take_over_links`]).
     pub fn taking_over(self, takes_over: bool) -> Self {
         R::with_mutex_mut(&self.book, |book| book.take_over_links(takes_over));
         self
