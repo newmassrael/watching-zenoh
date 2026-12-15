@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+What the ABI registers tell a reader never names the library's core: the words of pico revisions 34 and 105 and capi-c revision 31 are corrected (the module and target say what a record is about, the old value is described, not spelled), and abi_register refuses a revision or a correction whose shown words say that name, as it refuses a path or a commit. A package's release notes read these words.
+'''
+changes = '''
+scripts/lib/abi_register.py INTERNAL_WORDS and its selftest case; three correction records under docs/abi/pending.
+'''
+verification = '''
+Red first: with the new word, abi_register --check failed on capi-c revision 31 (and pico 34, 105 before their records); with the three corrections it passes both families; selftest 321 of 321. No library code changes.
+'''
+carry = '''
+None for this item.
+'''
