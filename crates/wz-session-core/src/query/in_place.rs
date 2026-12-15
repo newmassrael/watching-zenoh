@@ -103,6 +103,45 @@ fn has_sliced_value(exts: &RequestExts<'_>) -> bool {
     })
 }
 
+/// Whether a Request whose body is `body` may owe a Final as it arrives, as the owned path reads
+/// it (`super::arrives_owing`): a Query, and a publication, a Put or a Del.
+fn arrives_owing(body: &RequestViewVariant<'_>) -> bool {
+    #[cfg(feature = "request-put-del")]
+    if matches!(
+        body,
+        RequestViewVariant::CodecZenohMsgPut(_) | RequestViewVariant::CodecZenohMsgDel(_)
+    ) {
+        return true;
+    }
+    matches!(body, RequestViewVariant::CodecZenohQuery(_))
+}
+
+/// `super::publication_outcome` of a publication whose key, read as its view, is `key`, resolved
+/// through `spaces` into `room`: a key past the bounded buffer names what the spaces hold, and
+/// resolves, as the owned path composes it.
+#[cfg(feature = "request-put-del")]
+fn viewed_publication_outcome<PS: crate::bounded::Storage, OS: crate::bounded::Storage>(
+    key: &wz_codecs::wireexpr::WireexprViewVariant<'_>,
+    spaces: MappingSpaces<'_, PS, OS>,
+    room: &mut KeyexprBuf,
+) -> DispatchOutcome {
+    super::publication_outcome(!matches!(
+        resolve_wireexpr_viewed(key, spaces, room),
+        Ok(None)
+    ))
+}
+
+/// `viewed_publication_outcome` with a room of its own, out of line so that the dispatch of a
+/// query holds no room for a publication's key in its frame.
+#[cfg(feature = "request-put-del")]
+#[inline(never)]
+fn lent_publication_outcome<PS: crate::bounded::Storage, OS: crate::bounded::Storage>(
+    key: &wz_codecs::wireexpr::WireexprViewVariant<'_>,
+    spaces: MappingSpaces<'_, PS, OS>,
+) -> DispatchOutcome {
+    viewed_publication_outcome(key, spaces, &mut KeyexprBuf::new())
+}
+
 /// What a queryable is shown of `query` read in place, each field under the
 /// gate the owned projection reads it under. The shareable forms are `None`:
 /// the bytes are the link's, lent for the call, and a queryable that keeps them
@@ -253,9 +292,9 @@ impl QueryPeer {
         L::Sink: QueryDelivered<X, L::RowId>,
     {
         let request = &lent.read.view;
-        // As the owned path: a Query that would owe a Final the table cannot
+        // As the owned path: a Query or a publication that would owe a Final the table cannot
         // hold is refused before any queryable runs, and counted.
-        let arrival = if matches!(request.body, RequestViewVariant::CodecZenohQuery(_)) {
+        let arrival = if arrives_owing(&request.body) {
             match Arrival::of(&mut *pending_final_rids, request.rid) {
                 Some(arrival) => arrival,
                 None => return,
@@ -316,8 +355,8 @@ impl QueryPeer {
     /// join; every other part read where the frame lies. The query so borrows the peer's space: a
     /// caller that walks with the session's lock let go of keeps the peer's tables unwritten while
     /// it holds the query. `None`, with what the Request owes staged in `pending_final_rids` as its
-    /// dispatch stages it, for a record that is no Query, one the table has no room to owe a Final
-    /// for, one whose key does not resolve and one past the bounds the face holds queries to. The
+    /// dispatch stages it, for a record that is no Query (a publication's Final staged where its
+    /// key resolves), one the table has no room to owe a Final for, one whose key does not resolve and one past the bounds the face holds queries to. The
     /// query handed back owes its Final once the walk is over, which stages nothing here. Refused
     /// with [`OwedToProjection`] for a Request the lent form does not represent where the build
     /// dispatches its owned projection instead, which the caller then does.
@@ -338,6 +377,27 @@ impl QueryPeer {
         };
         let (request, exts) = (&read.view, &read.exts);
         let RequestViewVariant::CodecZenohQuery(query) = &request.body else {
+            // A publication reaches no queryable: it owes its Final as its key reads, staged here.
+            #[cfg(feature = "request-put-del")]
+            if matches!(
+                request.body,
+                RequestViewVariant::CodecZenohMsgPut(_) | RequestViewVariant::CodecZenohMsgDel(_)
+            ) {
+                let (_, carried) = read_envelope_extensions(exts);
+                let qos = record.effective_qos().unwrap_or(carried);
+                if let Some(arrival) =
+                    Arrival::answering(&mut *pending_final_rids, request.rid, qos)
+                {
+                    let spaces =
+                        MappingSpaces::from_sender(peer_keyexpr_table.into(), record.sender());
+                    let outcome = viewed_publication_outcome(&request.keyexpr.body, spaces, room);
+                    if outcome.owes_final(self.owes_unresolved_final(&spaces)) {
+                        arrival.owe_final(qos);
+                    } else {
+                        arrival.close();
+                    }
+                }
+            }
             return Ok(None);
         };
         let (target, carried) = read_envelope_extensions(exts);
@@ -442,9 +502,15 @@ impl QueryPeer {
         L::Sink: QueryDelivered<X, L::RowId>,
     {
         let (request, exts) = (&lent.read.view, &lent.read.exts);
-        // Only the Query body arm reaches the table.
-        let RequestViewVariant::CodecZenohQuery(query) = &request.body else {
-            return Ok(DispatchOutcome::NOT_DISPATCHED);
+        // Only the Query body arm reaches the table; a publication is owed its Final as its key
+        // reads, as on the owned path.
+        let query = match &request.body {
+            RequestViewVariant::CodecZenohQuery(query) => query,
+            #[cfg(feature = "request-put-del")]
+            RequestViewVariant::CodecZenohMsgPut(_) | RequestViewVariant::CodecZenohMsgDel(_) => {
+                return Ok(lent_publication_outcome(&request.keyexpr.body, spaces));
+            }
+            _ => return Ok(DispatchOutcome::NOT_DISPATCHED),
         };
         if has_sliced_value(exts) {
             return Err(Fallback::SlicedValue);
@@ -1312,6 +1378,123 @@ mod tests {
             }
         }
         assert_eq!(pinned, cases.len() - 1, "every case but the unroutable one");
+    }
+
+    /// A publication's Request, a Put or a Del body, read where its frame lies is dispatched and
+    /// pinned as its owned decode is: no queryable is shown it, and its request id is owed a Final
+    /// where its key reads, whoever subscribes to it, none where it does not. Turned red by the
+    /// lent path and the owned one parting on a publication, by a pin that pins one or stages no
+    /// Final for it, and by either dispatch owing it none.
+    #[cfg(feature = "request-put-del")]
+    #[test]
+    fn a_publications_request_owes_the_same_final_on_either_path() {
+        use wz_codecs::lent::{
+            MsgDel, MsgPut, Request, RequestVariant, Wireexpr, WireexprLocal, WireexprNonlocal,
+            WireexprVariant,
+        };
+        let literal = |suffix: &'static str| {
+            WireexprVariant::WireexprNonlocal(WireexprNonlocal {
+                id: 0,
+                suffix_len: Some(suffix.len() as u64).into(),
+                suffix: Some(sce_forge_runtime::codec::Text::try_from(suffix).unwrap()).into(),
+            })
+        };
+        let aliased = |id, suffix: Option<&'static str>| {
+            WireexprVariant::WireexprLocal(WireexprLocal {
+                id,
+                suffix_len: suffix.map(|s| s.len() as u64).into(),
+                suffix: suffix
+                    .map(|s| sce_forge_runtime::codec::Text::try_from(s).unwrap())
+                    .into(),
+            })
+        };
+        let put = || RequestVariant::CodecZenohMsgPut(MsgPut::default());
+        let answers_unresolved = QueryPeer::default().answers_unresolved_queries();
+        // (rid, key, body, whether its key reads)
+        let cases = [
+            (51, literal("demo/a"), put(), true),
+            (
+                52,
+                literal("demo/a"),
+                RequestVariant::CodecZenohMsgDel(MsgDel::default()),
+                true,
+            ),
+            // No subscriber, no queryable: answered all the same.
+            (53, literal("nobody/x"), put(), true),
+            (54, aliased(5, None), put(), true),
+            // Past the bounded buffer: the key reads, composed apart.
+            (55, aliased(6, Some("/tail")), put(), true),
+            // An id the peer never declared.
+            (56, aliased(77, None), put(), false),
+        ];
+        let peer = peer();
+        for (rid, key, body, reads) in cases {
+            let request = Request {
+                header: 0x1c,
+                rid,
+                keyexpr: Wireexpr { body: key },
+                extensions: Default::default(),
+                body,
+            }
+            .try_into_owned_in::<crate::wire::WireStorage>()
+            .expect("an owned Request");
+            let (owned, lent) = both(&request);
+            assert_eq!(owned, lent, "rid {rid}: the two paths part");
+            assert!(
+                owned.0.is_empty(),
+                "rid {rid}: no queryable is shown a publication"
+            );
+            assert!(owned.1.is_empty(), "rid {rid}: nor replies for it");
+            let expected = if reads || answers_unresolved {
+                alloc::vec![(rid, QosLevel::DEFAULT)]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(owned.2, expected, "rid {rid}: the Final owed");
+            // Pinned, lent and owned: nothing pinned, the same Final staged.
+            let wire = request
+                .try_as_borrowed()
+                .expect("a borrowed view")
+                .encode_to_vec();
+            let decoded = read_of(&wire);
+            let record = InPlaceRecord::of_frame(
+                crate::driver_loop::RecordView::Request(&decoded),
+                true,
+                0,
+                crate::qos::Priority::DEFAULT,
+            );
+            let mut room = KeyexprBuf::new();
+            let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
+            let pinned = QueryPeer::default().pin_request_in_place(
+                &record,
+                &peer,
+                &mut room,
+                &mut finals.of_link(1, 0),
+            );
+            assert!(
+                matches!(pinned, Ok(None)),
+                "rid {rid}: a publication is pinned to none"
+            );
+            assert_eq!(
+                owed(&mut finals),
+                expected,
+                "rid {rid}: the lent pin stages its Final"
+            );
+            let mut room = crate::query::pinned::QueryRoom::default();
+            let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
+            let pinned = QueryPeer::default().pin_request(
+                &request,
+                &peer,
+                &mut room,
+                &mut finals.of_link(1, 0),
+            );
+            assert!(pinned.is_none(), "rid {rid}: nor by the owned pin");
+            assert_eq!(
+                owed(&mut finals),
+                expected,
+                "rid {rid}: the owned pin stages its Final"
+            );
+        }
     }
 
     /// A Request read where its frame lies names its key by the id, the suffix and the space the

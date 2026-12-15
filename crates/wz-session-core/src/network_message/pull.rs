@@ -74,11 +74,11 @@ fn record_at(cursor: &SceCursor<'_>) -> Option<u8> {
 
 /// Whether `mid` names a Request, in a build that reads one.
 fn is_request(mid: u8) -> bool {
-    #[cfg(feature = "codec-request")]
+    #[cfg(all(feature = "codec-request", feature = "rx-request"))]
     {
         mid == wire_const::N_MID_REQUEST
     }
-    #[cfg(not(feature = "codec-request"))]
+    #[cfg(not(all(feature = "codec-request", feature = "rx-request")))]
     {
         let _ = mid;
         false
@@ -114,7 +114,7 @@ fn lend_next<'f, E: EachRecord<'f>>(
     // A build that reads no kind of record judges no chain.
     #[cfg(not(any(
         all(feature = "codec-push", feature = "rx-push"),
-        feature = "codec-request",
+        all(feature = "codec-request", feature = "rx-request"),
         all(feature = "codec-response", feature = "rx-response"),
         all(feature = "codec-response-final", feature = "rx-response"),
         feature = "rx-control"
@@ -125,8 +125,15 @@ fn lend_next<'f, E: EachRecord<'f>>(
         // did not ask for is a MID with no decoder here, and ends the pull of its frame.
         #[cfg(all(feature = "codec-push", feature = "rx-push"))]
         wire_const::N_MID_PUSH => lend_view::<PushRead<'f>, E>(rules, cursor, each),
-        #[cfg(feature = "codec-request")]
+        #[cfg(all(feature = "codec-request", feature = "rx-request"))]
         wire_const::N_MID_REQUEST => lend_view::<super::RequestRead<'f>, E>(rules, cursor, each),
+        // A build that answers no query and hands no publication reads no Request: one that
+        // arrives is refused by name and ends the walk of its frame, as a Put or a Del body is
+        // refused where the build names neither (`CodecError::VariantArmNotBuilt`).
+        #[cfg(all(feature = "codec-request", not(feature = "rx-request")))]
+        wire_const::N_MID_REQUEST => Err(crate::parse_error::InboundParseError::Codec(
+            sce_forge_runtime::codec::CodecError::VariantArmNotBuilt,
+        )),
         #[cfg(all(feature = "codec-response", feature = "rx-response"))]
         wire_const::N_MID_RESPONSE => lend_view::<super::ResponseRead<'f>, E>(rules, cursor, each),
         #[cfg(all(feature = "codec-response-final", feature = "rx-response"))]
@@ -158,7 +165,7 @@ fn lend_next<'f, E: EachRecord<'f>>(
 /// `each`. One body for each kind, out of line, so a kind's frame is as large as its own view.
 #[cfg(any(
     all(feature = "codec-push", feature = "rx-push"),
-    feature = "codec-request",
+    all(feature = "codec-request", feature = "rx-request"),
     all(feature = "codec-response", feature = "rx-response"),
     all(feature = "codec-response-final", feature = "rx-response"),
     feature = "rx-control"
@@ -199,7 +206,7 @@ fn lend_view<'f, V: LentView<'f>, E: EachRecord<'f>>(
 /// One kind of record, read at a cursor and handed on as its view.
 #[cfg(any(
     all(feature = "codec-push", feature = "rx-push"),
-    feature = "codec-request",
+    all(feature = "codec-request", feature = "rx-request"),
     all(feature = "codec-response", feature = "rx-response"),
     all(feature = "codec-response-final", feature = "rx-response"),
     feature = "rx-control"
@@ -294,7 +301,7 @@ impl<'f> LentView<'f> for PushRead<'f> {
     }
 }
 
-#[cfg(feature = "codec-request")]
+#[cfg(all(feature = "codec-request", feature = "rx-request"))]
 impl<'f> LentView<'f> for super::RequestRead<'f> {
     fn lend(
         rules: crate::ext_admit::ChainRules,

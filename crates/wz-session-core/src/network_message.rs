@@ -684,6 +684,7 @@ fn judge_response_chains<E: crate::ext_view::ExtEntryView>(
     test,
     feature = "codec-frame",
     feature = "codec-request",
+    feature = "rx-request",
     any(feature = "alloc", feature = "session-unicast", wz_group_frames)
 ))]
 fn request_view_admission(
@@ -1638,6 +1639,7 @@ pub(crate) struct PushRead<'f> {
     allow(dead_code)
 )]
 #[derive(Debug, Default)]
+#[cfg_attr(test, derive(PartialEq))]
 pub(crate) struct PushExts<'f> {
     /// The QoS entry of the Push's own chain.
     #[cfg(feature = "pubsub-qos")]
@@ -1654,6 +1656,130 @@ pub(crate) struct PushExts<'f> {
     pub(crate) source_info: Option<wz_codecs::ext_entry::ExtEntryView<'f>>,
     /// The frame the entries lie in, which a build that keeps none of them names here alone.
     _frame: core::marker::PhantomData<&'f [u8]>,
+}
+
+/// A publication as the delivery of a Push reads it, borrowed where its reader left it: a Push, or
+/// the Put or the Del a Request carries (`request_publication`). Each source is read through its
+/// own fields, so neither is copied into the other's shape; where a build reads no publication in
+/// a Request, this is the Push's reference alone.
+#[cfg(all(
+    feature = "storage-profile",
+    any(feature = "pubsub-put", feature = "pubsub-delete")
+))]
+#[cfg_attr(not(feature = "rx-push"), allow(dead_code))]
+#[derive(Clone, Copy)]
+pub(crate) enum Publication<'a, 'f> {
+    /// A Push record.
+    Push(&'a PushRead<'f>),
+    /// A Request whose body is a Put or a Del.
+    #[cfg(wz_request_publication)]
+    Request(&'a RequestRead<'f>),
+}
+
+/// The body of a [`Publication`], borrowed: its Put or its Del, or `Other` for a body its
+/// delivery hands no subscriber (an unknown tag, or a kind this build does not deliver).
+#[cfg(all(
+    feature = "storage-profile",
+    any(feature = "pubsub-put", feature = "pubsub-delete")
+))]
+#[derive(Clone, Copy)]
+pub(crate) enum PublicationBody<'a, 'f> {
+    #[cfg(feature = "pubsub-put")]
+    Put(&'a wz_codecs::msg_put::MsgPutView<'f>),
+    #[cfg(feature = "pubsub-delete")]
+    Del(&'a wz_codecs::msg_del::MsgDelView<'f>),
+    Other,
+}
+
+#[cfg(all(
+    feature = "storage-profile",
+    any(feature = "pubsub-put", feature = "pubsub-delete")
+))]
+#[cfg_attr(not(feature = "rx-push"), allow(dead_code))]
+impl<'a, 'f> Publication<'a, 'f> {
+    /// The key the publication is sent on.
+    pub(crate) fn keyexpr(self) -> &'a wz_codecs::wireexpr::WireexprView<'f> {
+        match self {
+            Self::Push(push) => &push.view.keyexpr,
+            #[cfg(wz_request_publication)]
+            Self::Request(request) => &request.view.keyexpr,
+        }
+    }
+
+    /// Its Put or its Del.
+    pub(crate) fn body(self) -> PublicationBody<'a, 'f> {
+        match self {
+            Self::Push(push) => match &push.view.body {
+                #[cfg(feature = "pubsub-put")]
+                wz_codecs::push::PushViewVariant::CodecZenohMsgPut(put) => {
+                    PublicationBody::Put(put)
+                }
+                #[cfg(feature = "pubsub-delete")]
+                wz_codecs::push::PushViewVariant::CodecZenohMsgDel(del) => {
+                    PublicationBody::Del(del)
+                }
+                _ => PublicationBody::Other,
+            },
+            #[cfg(wz_request_publication)]
+            Self::Request(request) => match &request.view.body {
+                #[cfg(feature = "pubsub-put")]
+                wz_codecs::request::RequestViewVariant::CodecZenohMsgPut(put) => {
+                    PublicationBody::Put(put)
+                }
+                #[cfg(feature = "pubsub-delete")]
+                wz_codecs::request::RequestViewVariant::CodecZenohMsgDel(del) => {
+                    PublicationBody::Del(del)
+                }
+                _ => PublicationBody::Other,
+            },
+        }
+    }
+
+    /// The entries its reader kept of its body's chain: the attachment and the source info.
+    #[cfg_attr(
+        not(any(feature = "pubsub-attachment", feature = "pubsub-source-info")),
+        allow(dead_code)
+    )]
+    pub(crate) fn exts(self) -> &'a PushExts<'f> {
+        match self {
+            Self::Push(push) => &push.exts,
+            #[cfg(wz_request_publication)]
+            Self::Request(request) => &request.exts.publication,
+        }
+    }
+
+    /// The QoS entry of its own chain.
+    #[cfg(feature = "pubsub-qos")]
+    pub(crate) fn qos(self) -> Option<&'a wz_codecs::ext_entry::ExtEntryView<'f>> {
+        match self {
+            Self::Push(push) => push.exts.qos.as_ref(),
+            #[cfg(wz_request_publication)]
+            Self::Request(request) => request.exts.qos.as_ref(),
+        }
+    }
+
+    /// Whether its own chain carries a timestamp stack.
+    #[cfg(feature = "pubsub-ts-stack")]
+    pub(crate) fn ts_stack(self) -> bool {
+        match self {
+            Self::Push(push) => push.exts.ts_stack,
+            #[cfg(wz_request_publication)]
+            Self::Request(request) => request.exts.ts_stack.is_some(),
+        }
+    }
+
+    /// The owned Push of the publication, as the copying receive delivers it: what a delivery
+    /// hands for one the lent form does not represent. `None` for one the projection refuses.
+    #[cfg(all(feature = "alloc", not(feature = "rx-lent-only")))]
+    pub(crate) fn owned(self) -> Option<crate::wire::PushOwned> {
+        match self {
+            Self::Push(push) => crate::wire::push_of_view(&push.view).ok(),
+            #[cfg(wz_request_publication)]
+            Self::Request(request) => crate::wire::request_of_view(&request.view)
+                .ok()
+                .and_then(|request| request_publication::publication_of(&request)),
+        }
+    }
 }
 
 /// A Response as its reader read it: the codec's view, and, where the session tier is compiled,
@@ -1813,6 +1939,15 @@ pub(crate) struct RequestExts<'f> {
     /// The value's entry of the Query's chain, read for its shape (a value of slices takes the
     /// owned path) whatever the build delivers of it.
     pub(crate) value: Option<wz_codecs::query_ext_entry::QueryExtEntryView<'f>>,
+    /// The entries of the chain of the Put or the Del the Request carries, kept by the Push's own
+    /// keeper as a Push's body's are (`PushExts::keep_body_entry`): what the Push of that body,
+    /// handed to the subscribers, reads (`request_publication`).
+    #[cfg(all(
+        feature = "request-put-del",
+        feature = "codec-push",
+        feature = "rx-push"
+    ))]
+    pub(crate) publication: PushExts<'f>,
 }
 
 // Built for the reader's tests (`request_read`, which a build without `alloc` compiles where its
@@ -1820,6 +1955,7 @@ pub(crate) struct RequestExts<'f> {
 #[cfg(all(
     test,
     feature = "codec-request",
+    feature = "rx-request",
     feature = "storage-profile",
     any(
         all(
@@ -1859,6 +1995,12 @@ impl<'f> RequestExts<'f> {
             #[cfg(feature = "query-source-info")]
             source_info: last_by_eid_in(body(), body_eid::SOURCE_INFO),
             value: last_by_eid_in(body(), body_eid::QUERY_VALUE),
+            #[cfg(all(
+                feature = "request-put-del",
+                feature = "codec-push",
+                feature = "rx-push"
+            ))]
+            publication: request_publication::walked_publication(view),
         }
     }
 }
@@ -2591,7 +2733,7 @@ mod pull;
     ),
     any(
         all(feature = "codec-push", feature = "rx-push"),
-        feature = "codec-request",
+        all(feature = "codec-request", feature = "rx-request"),
         all(feature = "codec-response", feature = "rx-response"),
         all(feature = "codec-response-final", feature = "rx-response"),
         feature = "rx-control"
@@ -2621,7 +2763,7 @@ pub(crate) mod push_read;
 
 #[cfg(all(
     feature = "codec-frame",
-    feature = "codec-request",
+    all(feature = "codec-request", feature = "rx-request"),
     any(
         all(test, feature = "alloc"),
         feature = "session-unicast",
@@ -2629,6 +2771,14 @@ pub(crate) mod push_read;
     )
 ))]
 mod request_read;
+
+// A Request whose body is a Put or a Del, handed to the subscribers as the Push of that body.
+#[cfg(all(
+    feature = "codec-request",
+    feature = "request-put-del",
+    feature = "codec-push"
+))]
+pub(crate) mod request_publication;
 
 #[cfg(all(
     feature = "codec-frame",
@@ -2696,7 +2846,7 @@ fn read_push<'f>(
 
 #[cfg(all(
     feature = "codec-frame",
-    feature = "codec-request",
+    all(feature = "codec-request", feature = "rx-request"),
     any(
         all(
             test,
@@ -2736,7 +2886,7 @@ fn read_request<'f>(
 /// key past the protocol's bound.
 #[cfg(all(
     feature = "codec-frame",
-    feature = "codec-request",
+    all(feature = "codec-request", feature = "rx-request"),
     feature = "session-unicast"
 ))]
 pub fn lend_kept_request<'f, R>(
@@ -4386,7 +4536,7 @@ impl<'k> RecordClass<'k> {
             WalkedRecord::Never(never, _) => match *never {},
             #[cfg(any(
                 all(feature = "codec-push", feature = "rx-push"),
-                feature = "codec-request",
+                all(feature = "codec-request", feature = "rx-request"),
                 all(feature = "codec-response", feature = "rx-response"),
                 feature = "rx-control",
                 all(feature = "codec-response-final", feature = "rx-response")
@@ -4396,8 +4546,13 @@ impl<'k> RecordClass<'k> {
             WalkedRecord::Lent(crate::driver_loop::RecordView::Push(push)) => {
                 Some(lent_push_class(&push.view))
             }
-            #[cfg(feature = "codec-request")]
+            #[cfg(all(feature = "codec-request", feature = "rx-request"))]
             WalkedRecord::Lent(crate::driver_loop::RecordView::Request(request)) => {
+                Some(lent_request_class(&request.view))
+            }
+            // No walk lends one; the Request it is the publication of is counted as its kind.
+            #[cfg(wz_request_publication)]
+            WalkedRecord::Lent(crate::driver_loop::RecordView::Publication(request)) => {
                 Some(lent_request_class(&request.view))
             }
             #[cfg(all(feature = "codec-response", feature = "rx-response"))]
@@ -5554,7 +5709,7 @@ mod record_walk_tests {
             asked.asked.clear();
             let read = pull::hand_records(crate::ext_admit::ChainRules::BUILD, &two, &mut asked);
             assert_eq!(read.ok(), Some((subscriber(7).len(), true)), "the second");
-            #[cfg(feature = "codec-request")]
+            #[cfg(all(feature = "codec-request", feature = "rx-request"))]
             {
                 asked.asked.clear();
                 let torn = [wire_const::N_MID_REQUEST];
@@ -5563,6 +5718,39 @@ mod record_walk_tests {
                 assert_eq!(read.ok(), Some((0, true)), "left, unread");
                 assert_eq!(asked.asked, vec![(false, true)]);
             }
+        }
+
+        /// A Request in a build that reads none (it writes Requests and neither answers them nor
+        /// hands the publication one carries: `codec-request` without `rx-request`) is refused by
+        /// name, the walk ending at it after the records before it. Turned red by a pull that reads
+        /// the Request, or one that skips it unread.
+        #[cfg(all(feature = "codec-request", not(feature = "rx-request")))]
+        #[test]
+        fn a_request_is_refused_by_name_where_the_build_reads_none() {
+            let request = crate::request_build::RequestQueryBuilder::new(
+                3,
+                crate::wire_key::WireKey::literal("q/1").expect("a literal key"),
+            )
+            .build()
+            .expect("build");
+            let rq = request.try_as_borrowed().expect("a view").encode_to_vec();
+            let payload = [subscriber(7), rq, subscriber(8)].concat();
+            let mut seen = Vec::new();
+            let mut each = |walked: WalkedRecord<'_, '_>| -> Result<(), InboundParseError> {
+                seen.push(tag(walked));
+                Ok(())
+            };
+            let read = pull::hand_records(crate::ext_admit::ChainRules::BUILD, &payload, &mut each);
+            assert!(
+                matches!(
+                    read,
+                    Err(InboundParseError::Codec(
+                        sce_forge_runtime::codec::CodecError::VariantArmNotBuilt
+                    ))
+                ),
+                "{read:?}"
+            );
+            assert_eq!(seen, vec![('s', 7)], "the record before it, and none after");
         }
 
         /// A record that does not decode ends the pull with its error, after the records before it
@@ -5743,7 +5931,7 @@ mod record_walk_tests {
     /// Request or a Response a participant must refuse ends the walk at its record, after the
     /// records before it.
     #[cfg(all(
-        feature = "codec-request",
+        all(feature = "codec-request", feature = "rx-request"),
         feature = "codec-response",
         feature = "rx-response"
     ))]

@@ -52,6 +52,7 @@ routing-peer = [
     # the codec error their builders answer, and the diagnostics of what they drop. A query's
     # end-marker is relayed as its replies are, so the egress holds it as it holds them.
     "wz-session-core/codec-request",
+    "wz-session-core/rx-request",
     "wz-session-core/codec-response",
     "codec-response-final",
     "dep:sce-forge-runtime",
@@ -124,6 +125,7 @@ access-acl = [
     "dep:wz-access-control",
     "wz-session-core/codec-push",
     "wz-session-core/codec-request",
+    "wz-session-core/rx-request",
     "wz-session-core/codec-declare",
     "wz-session-core/codec-response",
     "wz-session-core/reply-egress-gate",
@@ -136,6 +138,7 @@ access-downsampling = [
     "interceptors",
     "wz-session-core/codec-push",
     "wz-session-core/codec-request",
+    "wz-session-core/rx-request",
     "wz-session-core/codec-declare",
     "wz-session-core/codec-response",
 ]
@@ -145,6 +148,7 @@ access-quota = [
     "wz-session-core/keyexpr-includes",
     "wz-session-core/codec-push",
     "wz-session-core/codec-request",
+    "wz-session-core/rx-request",
     "wz-session-core/codec-declare",
     "wz-session-core/codec-response",
     "wz-session-core/attachment-bytes",
@@ -158,6 +162,7 @@ access-qos-overwrite = [
     "dep:sce-forge-runtime",
     "wz-session-core/codec-push",
     "wz-session-core/codec-request",
+    "wz-session-core/rx-request",
     "wz-session-core/codec-declare",
     "wz-session-core/codec-response",
     "wz-session-core/query-value",

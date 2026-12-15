@@ -177,7 +177,7 @@
   <sce:feature name="query-attachment" requires="attachment-bytes"/>
   <sce:feature name="query-consolidation" requires="query-get"/>
   <sce:feature name="query-get" requires="rx-response"/>
-  <sce:feature name="query-queryable" requires="codec-request codec-response"/>
+  <sce:feature name="query-queryable" requires="codec-request codec-response rx-request"/>
   <sce:feature name="query-replies-with-final"/>
   <sce:feature name="query-reply" requires="codec-response"/>
   <sce:feature name="query-reply-err"/>
@@ -190,7 +190,7 @@
   <sce:feature name="replay-cache"/>
   <sce:feature name="reply-egress-gate" requires="alloc"/>
   <sce:feature name="reply-source-info"/>
-  <sce:feature name="request-put-del"/>
+  <sce:feature name="request-put-del" requires="rx-request"/>
   <sce:feature name="resource-snapshot"/>
   <sce:feature name="rest-puts"/>
   <sce:feature name="retry-schedule" requires="session-unicast"/>
@@ -203,6 +203,7 @@
   <sce:feature name="rx-lent-only"/>
   <sce:feature name="rx-path-counts"/>
   <sce:feature name="rx-push"/>
+  <sce:feature name="rx-request"/>
   <sce:feature name="rx-response"/>
   <sce:feature name="rx-shared-bytes" requires="alloc"/>
   <sce:feature name="sample-verdict"/>

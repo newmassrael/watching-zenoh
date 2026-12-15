@@ -173,7 +173,8 @@ impl QueryPeer {
     /// the Request does not hold kept in `room`, an empty one. The query so borrows the peer's
     /// space: a caller that walks with the session's lock let go of keeps the peer's tables
     /// unwritten while it holds the query. `None`, with what the Request owes staged in
-    /// `pending_final_rids` as its dispatch stages it, for a record that is no Query, a value
+    /// `pending_final_rids` as its dispatch stages it, for a record that is no Query (a
+    /// publication's Final staged where its key resolves), a value
     /// that cannot be read (owed nothing), one the table has no room to owe a Final for, one
     /// whose key does not resolve and one past the bounds the face holds queries to. The query
     /// handed back owes its Final once the walk is over, which stages nothing here.
@@ -184,7 +185,24 @@ impl QueryPeer {
         room: &'q mut QueryRoom,
         pending_final_rids: &mut F,
     ) -> Option<PinnedQuery<'q>> {
+        let spaces: MappingSpaces<'q, PS, OS> = peer_keyexpr_table.into();
         let RequestOwnedVariant::CodecZenohQuery(query) = &request.body else {
+            // A publication reaches no queryable: it owes its Final as its key reads, staged here.
+            #[cfg(feature = "request-put-del")]
+            if matches!(
+                request.body,
+                RequestOwnedVariant::CodecZenohMsgPut(_) | RequestOwnedVariant::CodecZenohMsgDel(_)
+            ) {
+                let qos = crate::declare_ext_qos::read_request_qos(request);
+                let arrival = Arrival::answering(&mut *pending_final_rids, request.rid, qos)?;
+                if super::owned_publication_outcome(request, spaces)
+                    .owes_final(self.owes_unresolved_final(&spaces))
+                {
+                    arrival.owe_final(qos);
+                } else {
+                    arrival.close();
+                }
+            }
             return None;
         };
         let qos = crate::declare_ext_qos::read_request_qos(request);
@@ -201,7 +219,6 @@ impl QueryPeer {
         };
         #[cfg(not(feature = "transport-shm"))]
         let unswapped = None;
-        let spaces: MappingSpaces<'q, PS, OS> = peer_keyexpr_table.into();
         let QueryRoom {
             composed,
             long,

@@ -1436,6 +1436,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/network_message.rs` | S1 | |
 | `crates/wz-session-core/src/network_message/pull.rs` | S1 | |
 | `crates/wz-session-core/src/network_message/push_read.rs` | S1 | |
+| `crates/wz-session-core/src/network_message/request_publication.rs` | S1 | |
 | `crates/wz-session-core/src/network_message/request_read.rs` | S1 | |
 | `crates/wz-session-core/src/network_message/response_read.rs` | S1 | |
 | `crates/wz-session-core/src/ntp64.rs` | S1 | |
