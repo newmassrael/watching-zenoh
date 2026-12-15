@@ -13,16 +13,16 @@
  * table, with no stub the linker adds, and a function has one address in every
  * module. It is empty elsewhere, where a program calls a shared library's
  * functions through the PLT whatever their declaration says. The library's
- * own build needs no mark: its functions are written in Rust, whose compiler
- * exports them, and no C file of the library defines one. zenoh-pico
+ * own build needs no mark: no C file of the library defines one of its
+ * functions, so only a program reads these declarations. zenoh-pico
  * marks none of its functions, since its Windows DLL exports every symbol of
  * its build (its CMake build sets CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS) and a
  * program reaches them through the linker's stubs. A program that links the library statically
  * defines ZEXT_API empty before it includes zext.h.
  *
  * ZEXT_CALL is __cdecl on 32-bit x86 Windows, the convention the functions are
- * compiled with and the library calls the program's functions with (Rust's
- * extern "C" there), so a program whose default convention is another (/Gz,
+ * compiled with and the library calls the program's functions with, so a
+ * program whose default convention is another (/Gz,
  * /Gr, /Gv) still calls the functions as they are compiled, and a function of
  * another convention handed to the library, or given to a zext_pfn_X_t, does
  * not compile. Every other target has one C convention, and ZEXT_CALL

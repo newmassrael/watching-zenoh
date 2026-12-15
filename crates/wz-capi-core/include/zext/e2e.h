@@ -153,8 +153,8 @@ typedef uint8_t zext_e2e_has_t;
  * own monotonic clock when the program gives none.
  *
  * THE POLL is the program's to call on its own cadence, which is how a
- * single-threaded program and the cooperative engine drive it; a build with
- * tasks can have the library poll on a task of its own.
+ * single-threaded program and a program that steps its sessions drive it; a
+ * build with tasks can have the library poll on a task of its own.
  *
  * THREADS. One supervisor may be called from several threads, each function
  * under its lock. The time base and the closure run inside that lock on the

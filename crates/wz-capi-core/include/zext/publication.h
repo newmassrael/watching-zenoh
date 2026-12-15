@@ -369,7 +369,7 @@ typedef struct zext_link_outcome_t {
 
 /* What became of each send of one get, link by link, in an array the program
  * owns (link-report): one entry for each face or group a send of it was
- * decided for, in the order the engine decided them, a group once unless
+ * decided for, in the order the session decided them, a group once unless
  * group_entries says otherwise. entries
  * and capacity are the program's, entries NULL only with a capacity of zero.
  * count and past_capacity are written before the function returns, on every
@@ -570,7 +570,7 @@ typedef struct zext_publisher_options_t {
  * entity-link-restriction policy (ZEXT_ERR_POLICY_OFF while it is off); the
  * retry is admitted by the session's publisher-admission-retry policy
  * (ZEXT_ERR_POLICY_OFF while it is off; a publisher keeps its session's from
- * its declaration), an engine that cannot carry one out answers
+ * its declaration), a library that cannot carry one out answers
  * ZEXT_ERR_UNSUPPORTED, and a write no link had room for on any pass is
  * ZEXT_ERR_BUSY; the attachment is the write's (on a put, Z_EINVAL
  * when its options carry one too, both spent, nothing sent); a destination
@@ -601,7 +601,7 @@ typedef struct zext_publisher_options_t {
  * took a write to one node, or for the group it fell back to, by its slot and
  * no node. A report the call cannot fill refuses the write with the code its
  * reading answers, nothing sent, and its counts are written on every path
- * that read it; an engine that cannot say what became of each send apart, or
+ * that read it; a library that cannot say what became of each send apart, or
  * a write sent all or none, with a retry or to a set, answers
  * ZEXT_ERR_UNSUPPORTED, nothing sent. targets_mode
  * (publication-reached-targets): ZEXT_TARGETS_REACHED sends the write to each
@@ -612,7 +612,7 @@ typedef struct zext_publisher_options_t {
  * not begun, ZEXT_SEND_NO_ROUTE and Z_OK. Its refusals are a set's but the two
  * a list allows, no id and an id it repeats; another value is
  * ZEXT_ERR_UNSUPPORTED. It may state a retry and a link_report together, and
- * an engine that cannot say what became of each send apart refuses it with
+ * a library that cannot say what became of each send apart refuses it with
  * ZEXT_ERR_UNSUPPORTED, nothing sent. The write to a set begins once the link
  * of every node of it has room for the write, or for as much of it as the
  * link's queue holds, and is sent to none while one has not: a dropping write
@@ -675,7 +675,7 @@ zext_publisher_delete(const z_loaned_publisher_t *publisher,
  * its allowed_destination reads back as Z_LOCALITY_REMOTE (Z_EINVAL for
  * options declaring it Z_LOCALITY_SESSION_LOCAL). Admitted by the session's
  * targeted-publication policy: ZEXT_ERR_POLICY_OFF while it is off; Z_EINVAL
- * for an all-zero id; ZEXT_ERR_UNSUPPORTED from an engine that addresses no
+ * for an all-zero id; ZEXT_ERR_UNSUPPORTED from a library that addresses no
  * publisher. The capacities are reserved in the session as the publisher is
  * declared, with the publisher-metadata capability (ZEXT_ERR_UNSUPPORTED for
  * one that is not zero without it): ZEXT_ERR_SYSTEM_OUT_OF_MEMORY where the
@@ -809,7 +809,7 @@ zext_publisher_get_settings(const z_loaned_publisher_t *publisher,
  * byte past the struct this library does not have, for
  * Z_LOCALITY_SESSION_LOCAL in a build that delivers to none of the session's
  * own (Z_LOCALITY_ANY is taken there and sends to the peers alone, read back
- * as Z_LOCALITY_REMOTE), and for a retry its engine carries out none of;
+ * as Z_LOCALITY_REMOTE), and for a retry the library carries out none of;
  * ZEXT_ERR_POLICY_OFF for a retry while the
  * session's publisher-admission-retry policy is off;
  * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY where the session has no room to keep one;

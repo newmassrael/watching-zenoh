@@ -35,8 +35,8 @@ extern "C" {
  * query or payload, the bytes writers and serializers, and the configs and
  * kept hellos (z_hello_clone) a program makes before any session. They are taken from fixed pools reserved
  * once, in place of the heap, so that the program makes no allocation for
- * them while it runs. A library without the tokio engine has the pools in
- * every build, reserved by its first object from the build's limits; these
+ * them while it runs. The library has the pools in every build, reserved by
+ * its first object from the build's limits; these
  * functions, which let a program reserve them with counts of its own and read
  * what they hold, are part of the unstable surface and present only in a
  * build with the object-pool capability; zext_object_pool_place also needs
@@ -69,7 +69,7 @@ extern "C" {
  * publisher, a querier, a subscriber, a queryable, a liveliness token, a
  * liveliness subscriber, a matching listener, a declaration watch and a
  * transport and a link events listener take no slot: the handle of one is
- * its engine and its row in its session's table (a publisher's and a
+ * its session and its row in that session's table (a publisher's and a
  * querier's, its write filter's; a transport or a link events listener's,
  * its session's hub's), which MAX_PUBLISHERS, MAX_QUERIERS,
  * MAX_SUBSCRIPTIONS, MAX_QUERYABLES, MAX_LOCAL_TOKENS,
@@ -290,7 +290,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_object_pool_release(void);
  * place; it never waits and calls no code of the program. With every place
  * held, ZEXT_CHANNEL_FULL_REFUSE refuses the newest without copying it and
  * ZEXT_CHANNEL_FULL_DROP_OLDEST drops the oldest held; a copy refused for want
- * of room (on the cooperative engine, a full object pool or payload block)
+ * of room (a full object pool or payload block)
  * leaves the channel as it was. With max_bytes set, an element whose payload
  * would take the payload bytes held past it is handled as a full channel's,
  * the ring dropping its oldest until the newest fits, and one whose payload
@@ -311,7 +311,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_object_pool_release(void);
  * callback) is answered only by its deadline or another thread's put.
  *
  * NO HEAP. new_in, the callback but for its copy, the receives, get_counts
- * and drop allocate nothing, on either engine. */
+ * and drop allocate nothing. */
 typedef uint8_t zext_channel_full_t;
 #define ZEXT_CHANNEL_FULL_REFUSE ((zext_channel_full_t)0) /* the newest
                                                      refused, the held kept */
@@ -542,8 +542,8 @@ typedef struct zext_object_pool_kind_t {
  * those take (bytes), those in use, the most in use at once and the objects
  * it refused. Z_OK; ZEXT_ERR_NULL for a NULL out; Z_EINVAL for a struct_size
  * short of the struct or a number no kind has (a gap, or past the last);
- * ZEXT_ERR_UNSUPPORTED for a kind this build keeps no pool of (a session of
- * the cooperative engine lies in its own arena). A refusal writes nothing.
+ * ZEXT_ERR_UNSUPPORTED for a kind this build keeps no pool of (a session
+ * lies in its own arena). A refusal writes nothing.
  * Requires: the object-pool capability. */
 #if defined(ZEXT_FEATURE_OBJECT_POOL) && ZEXT_FEATURE_OBJECT_POOL == 1
 ZEXT_API z_result_t ZEXT_CALL
@@ -553,8 +553,8 @@ zext_object_pool_get_kind(size_t kind, zext_object_pool_kind_t *out);
 /* ================================================ the TLS library's memory
  *
  * In a library built with the tls-mbedtls capability (ZEXT_FEATURE_TLS_MBEDTLS
- * of the build's config: the tls/ link of the cooperative engine over Mbed
- * TLS), the first tls/ link of the process starts the TLS library on an
+ * of the build's config: the tls/ link over Mbed TLS), the first tls/ link of
+ * the process starts the TLS library on an
  * arena: by default a block of the heap the library sizes (4 MiB on a host),
  * or the memory the program placed before then. Once the library has started
  * on placed memory, the memory is the library's for the process: its
@@ -695,7 +695,7 @@ zext_memory_provide(zext_memory_area_t area, const zext_memory_t *memory);
  * ENFORCED. true when the build also refuses past every row's count and
  * entry size, so that total_bytes is a bound the session cannot pass.
  *
- * What an engine makes beside the tables (its threads, the closures'
+ * What the library makes beside the tables (its threads, the closures'
  * captures) is sized by no limit and is outside the rows, as are the objects
  * behind the handles a program holds, whose pools
  * zext_object_pool_get_kind reports, and, where the tables take their memory
@@ -897,8 +897,8 @@ ZEXT_API void ZEXT_CALL zext_advanced_publisher_options_default(
  * another member set, an unknown overflow, a reserved byte set, bytes off
  * their alignment or too few, or options with no cache, lent bytes or a
  * link_history_ms; ZEXT_ERR_UNSUPPORTED for a longer ext with a member this
- * build lacks, a reserved byte of the gate set, or a gate this build or its
- * engine keeps none of; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for a gate past the
+ * build lacks, a reserved byte of the gate set, or a gate the library keeps
+ * none of; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for a gate past the
  * session's table of gated publishers. publisher is null on every path that
  * declares nothing. The links that stand at the declaration are not gated;
  * while the cache answers a gated link's query that link stays closed past
@@ -1011,7 +1011,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_advanced_subscriber_get_losses(
 
 /* ================================================ a session's region
  *
- * A session on the cooperative engine reserves all its memory at z_open: one
+ * A session reserves all its memory at z_open: one
  * arena laid out by the bounds the session opens under. On a host the arena is
  * the system's fresh pages: z_open takes its whole address space and every
  * bound (on Windows its commit charge too), and nothing is allocated after it.
@@ -1049,7 +1049,8 @@ typedef struct zext_session_region_state_t {
  * config or base; Z_EINVAL for a base not aligned to
  * ZEXT_SESSION_REGION_ALIGN, a len not past the head, or a head that is
  * neither zero nor a record of the library's (left as it is);
- * ZEXT_ERR_UNSUPPORTED on the tokio engine. z_open over a region another
+ * ZEXT_ERR_UNSUPPORTED from a library whose sessions lie in no region the
+ * program places. z_open over a region another
  * open or a session holds, or too short for the arena, answers
  * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY. Requires: the object-pool-region
  * capability. */
