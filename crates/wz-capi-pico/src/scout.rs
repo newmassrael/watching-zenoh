@@ -1029,6 +1029,16 @@ mod tests {
         // reads uninitialised stack.
         assert!(render(0).starts_with("-8:Other") || render(0).ends_with(":Other"));
         assert!(render(99).ends_with(":Other"));
+        // zenoh-pico indexes the map by the value's low byte
+        // (`vendor/zenoh-pico/src/api/api.c` @ `uint8_t idx = (uint8_t)whatami;`): a
+        // value past it renders as that byte does.
+        assert_eq!(render(0x101), "0:Router");
+        assert_eq!(render(0x107), "0:Router|Peer|Client");
+        assert!(render(0x100).ends_with(":Other"));
+        assert!(
+            !render(0x100).starts_with("0:"),
+            "a low byte of 0 is an error"
+        );
     }
 
     /// A scout takes the locator keys zenoh-pico's link reads, `tout` and `join` beside `iface`,
