@@ -97,9 +97,7 @@ use alloc::string::String;
 // a subset no lane built until Layer C1bj. Fully qualifying removes the
 // coupling rather than restating it in a longer cfg.
 
-use crate::bounded::{
-    BoundedString, BoundedVec, KeyMaker, KeyUnkept, Lent, Profile, SeqsGrow, Storage,
-};
+use crate::bounded::{BoundedString, BoundedVec, KeyMaker, KeyUnkept, Profile, SeqsGrow, Storage};
 // Not every build reads a held chain here: the arms that do are gated on the body codecs.
 use crate::caps;
 #[cfg(any(
@@ -3358,7 +3356,9 @@ impl<P: Storage> Default for SubscriberPeer<P> {
 // face's end links no drop of one.
 #[cfg(all(feature = "alloc", feature = "storage-profile", not(test)))]
 const _: () = assert!(!core::mem::needs_drop::<
-    <<Lent as Storage>::OwnHandle as crate::session_tables::Presence>::Table<SharedOwnMappingSpace>,
+    <<crate::bounded::Lent as Storage>::OwnHandle as crate::session_tables::Presence>::Table<
+        SharedOwnMappingSpace,
+    >,
 >());
 
 impl SubscriberPeer<crate::bounded::Static> {
@@ -4995,7 +4995,7 @@ impl<P: Storage> Default for InterestSide<P> {
     feature = "interest-future",
     feature = "peer-row-pools"
 ))]
-type InterestKind = crate::row_pool::Seq<InboundSubInterest<Lent>>;
+type InterestKind = crate::row_pool::Seq<InboundSubInterest<crate::bounded::Lent>>;
 
 /// How the rows of the pool every face of a session keeps the interests its peer asks in are laid
 /// out, as the session's directory of its peers' rows lends that pool
