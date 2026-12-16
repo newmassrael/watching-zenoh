@@ -13103,6 +13103,23 @@
       "carry_forward_bullets": [
         "The steps are owned and built in their lanes; the job tables are re-read on the new four-case explain reading."
       ]
+    },
+    "Round 5999": {
+      "decision_summary": "Every owned type the headers declare is walked by its null, check and drop rules, and a C closure is checked by its call, its drop and its context.",
+      "changes_bullets": [
+        "capi-c: check a closure by its call, its drop and its context",
+        "tests: walk every owned type's null, check and moved gravestone in capi-c, capi-pico and integration",
+        "docs(capi-pico): cite the upstream closes that retract no declared key"
+      ],
+      "verification_bullets": [
+        "size verdict vs 2046ddc676: nostd 0, pdef 0, api 0, ship 0 flash; RAM 0 on all four"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
