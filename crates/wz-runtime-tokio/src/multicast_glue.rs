@@ -4220,7 +4220,13 @@ mod tests {
     /// `zenoh_runtime::ZRuntime::Net.spawn(async move { c_transport.delete().await });`).
     /// Turned red by a loop that runs on, or one that ends with its link still open.
     #[tokio::test]
-    async fn a_members_changed_join_ends_the_group_under_end_transport() {
+    async fn known_peer_mismatch_end_transport_ends_the_group_loop() {
+        use wz_session_core::policy::KnownPeerMismatch;
+        use wz_session_core::policy_binding::PolicyValue;
+        // A build whose domain holds `forget-peer` alone ends no session for a JOIN.
+        if !KnownPeerMismatch::DOMAIN.contains(KnownPeerMismatch::EndTransport) {
+            return;
+        }
         let peer_b = [0x01, 0x02, 0x03, 0x04];
         let good = params(&peer_b);
         let mut changed = params(&peer_b);
@@ -4228,7 +4234,7 @@ mod tests {
         let mut link = FakeDriver::link_with([(join0(&good), src(2)), (join0(&changed), src(2))]);
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig {
             known_peer_mismatch: wz_session_core::policy_binding::Bound::select(
-                wz_session_core::policy::KnownPeerMismatch::EndTransport,
+                KnownPeerMismatch::EndTransport,
             )
             .expect("inside the domain"),
             ..MulticastConfig::new(5_000)

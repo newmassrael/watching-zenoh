@@ -1430,10 +1430,16 @@ mod tests {
     /// none. The JOIN is the member's own of another batch size, which zenoh-pico's rule reads.
     /// Turned red by a release the step leaves owed, or a session that runs on.
     #[test]
-    fn a_session_a_members_join_ended_closes_its_link_at_the_next_step() {
+    fn known_peer_mismatch_end_closes_the_link_at_the_next_step() {
+        use crate::policy::KnownPeerMismatch;
+        use crate::policy_binding::PolicyValue;
+        // A build whose domain holds `forget-peer` alone ends no session for a JOIN.
+        if !KnownPeerMismatch::DOMAIN.contains(KnownPeerMismatch::EndTransport) {
+            return;
+        }
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig {
             known_peer_mismatch: crate::policy_binding::Bound::select(
-                crate::policy::KnownPeerMismatch::EndTransport,
+                KnownPeerMismatch::EndTransport,
             )
             .expect("inside the domain"),
             ..MulticastConfig::new(5_000)

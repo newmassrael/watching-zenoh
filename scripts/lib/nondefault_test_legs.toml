@@ -6840,8 +6840,10 @@
 # of the hosted run of d7dc86a826 named all three unclaimed.
 # Every value of `retraction-naming` is allowed (`WZ_POLICY_RETRACTION_NAMING_ALLOWS_*=on`):
 # the build decides it and the default build holds upstream's `none` alone, so the session's
-# tests of a retraction the declaring ABI hands a key judge `declared` here.
+# tests of a retraction the declaring ABI hands a key judge `declared` here. `end-transport` of
+# `known-peer-mismatch` is allowed too, so the group loop's test of a JOIN that ends it runs here.
 "wz-runtime-tokio:*:50964007" = "wz-runtime-tokio|lane||"
+"wz-runtime-tokio:*:50964007 @env:WZ_POLICY_KNOWN_PEER_MISMATCH_ALLOWS_END_TRANSPORT=on" = ""
 "wz-runtime-tokio:*:50964007 @env:WZ_POLICY_RETRACTION_NAMING_ALLOWS_DECLARED=on" = ""
 "wz-runtime-tokio:*:50964007 @env:WZ_POLICY_RETRACTION_NAMING_ALLOWS_WHOLE=on" = ""
 "wz-runtime-tokio:*:50964007 access-acl" = ""
@@ -7324,8 +7326,11 @@
 
 # Every value of `retraction-naming` is allowed (`WZ_POLICY_RETRACTION_NAMING_ALLOWS_*=on`):
 # the build decides it and the default build holds upstream's `none` alone, so the bundle's
-# tests of what a retraction names judge `declared` and `whole` here.
+# tests of what a retraction names judge `declared` and `whole` here. `end-transport` of
+# `known-peer-mismatch` is allowed too (`WZ_POLICY_KNOWN_PEER_MISMATCH_ALLOWS_END_TRANSPORT=on`),
+# which the default build leaves out, so the group's tests judge a JOIN that ends the session here.
 "wz-session-core:*:991a4e99" = "wz-session-core|hook||"
+"wz-session-core:*:991a4e99 @env:WZ_POLICY_KNOWN_PEER_MISMATCH_ALLOWS_END_TRANSPORT=on" = ""
 "wz-session-core:*:991a4e99 @env:WZ_POLICY_RETRACTION_NAMING_ALLOWS_DECLARED=on" = ""
 "wz-session-core:*:991a4e99 @env:WZ_POLICY_RETRACTION_NAMING_ALLOWS_WHOLE=on" = ""
 "wz-session-core:*:991a4e99 attachment-bytes" = ""

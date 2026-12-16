@@ -5769,115 +5769,155 @@ mod tests {
         );
     }
 
-    /// A running table under `known-peer-mismatch` = `mismatch`, holding the member at `SRC_A`
-    /// admitted by a JOIN of `sn0()` at 0.
-    fn member_under(mismatch: crate::policy::KnownPeerMismatch) -> MulticastDispatcher<4> {
-        let mut d = running_with::<4>(MulticastConfig {
-            known_peer_mismatch: crate::policy_binding::Bound::select(mismatch)
-                .expect("inside the domain"),
-            ..MulticastConfig::new(5_000)
-        });
-        assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
-        d
-    }
+    /// The group's `known-peer-mismatch`, each value the build's domain holds: a leg of the
+    /// non-default tests builds the domain of both (`WZ_POLICY_KNOWN_PEER_MISMATCH_ALLOWS_*`).
+    mod known_peer_mismatch {
+        use super::*;
 
-    /// A member's JOIN of another lease is one it can no longer be read by under zenoh's rule:
-    /// counted, and met by the group's `known-peer-mismatch`. `forget-peer` lets the member go,
-    /// told as `CapabilitiesChanged`, and the group runs on; `end-transport` ends the session,
-    /// every member released and none told, its link's release owed once. Turned red by a
-    /// changed JOIN that keeps the member, by an end that tells a departure or owes no release,
-    /// or by a forget that ends the session.
-    #[test]
-    fn a_members_changed_join_is_met_by_the_groups_mismatch_rule_under_zenohs_rule() {
-        use crate::policy::KnownPeerMismatch;
-        let changed = JoinBaseline {
-            lease_ms: 4_999,
-            ..sn0()
-        };
-        let mut d = member_under(KnownPeerMismatch::ForgetPeer);
-        let row = d.peer_index_by_src(SRC_A);
-        let mut evicted = None;
-        let met = d.meet_join(heard(ZID_A, SRC_A, changed, true, 1), |idx, _| {
-            evicted = Some(idx)
-        });
-        assert_eq!(evicted, row, "the member's row is handed over first");
-        assert_eq!(
-            met.left.map(|lost| lost.reason),
-            Some(MulticastPeerLostReason::CapabilitiesChanged)
-        );
-        assert_eq!(met.outcome, JoinOutcome::Refused(JoinRefuse::TermsChanged));
-        assert_eq!(d.active_peers(), 0);
-        assert_eq!(d.incompatible_joins(), 1);
-        assert!(d.is_running(), "the group runs on");
-        assert_eq!(d.take_owed_duties(), NO_LINK_DUTY);
-
-        let mut d = member_under(KnownPeerMismatch::EndTransport);
-        let met = d.meet_join(heard(ZID_A, SRC_A, changed, true, 1), |_, _| {
-            panic!("an ended session tells no member's departure")
-        });
-        assert_eq!(
-            met,
-            JoinMet {
-                left: None,
-                outcome: JoinOutcome::Refused(JoinRefuse::EndedTransport)
+        /// A running table under `known-peer-mismatch` = `mismatch`, holding the member at `SRC_A`
+        /// admitted by a JOIN of `sn0()` at 0; `None` where the build's domain leaves the value out
+        /// (a build that serves one upstream alone holds that upstream's value alone).
+        fn member_under(
+            mismatch: crate::policy::KnownPeerMismatch,
+        ) -> Option<MulticastDispatcher<4>> {
+            use crate::policy_binding::PolicyValue;
+            if !crate::policy::KnownPeerMismatch::DOMAIN.contains(mismatch) {
+                return None;
             }
-        );
-        assert_eq!(d.incompatible_joins(), 1);
-        assert!(!d.is_running(), "the session ended");
-        assert_eq!(d.active_peers(), 0, "every member released");
-        assert_eq!(d.take_owed_duties(), RELEASE_LINK);
-        assert_eq!(d.take_owed_duties(), NO_LINK_DUTY, "owed once");
-    }
+            let mut d = running_with::<4>(MulticastConfig {
+                known_peer_mismatch: crate::policy_binding::Bound::select(mismatch)
+                    .expect("inside the domain"),
+                ..MulticastConfig::new(5_000)
+            });
+            assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
+            Some(d)
+        }
 
-    /// Under zenoh's rule another node's JOIN at a member's address ends the session under
-    /// `end-transport`, as zenoh's reader fails on a JOIN of another id
-    /// (`io/zenoh-transport/src/multicast/rx.rs` @ `|| join.zid != peer.zid`), and admits that
-    /// node in the member's place under `forget-peer`. Neither is counted incompatible. Turned
-    /// red by a replacement that survives `end-transport`.
-    #[test]
-    fn another_nodes_join_at_a_members_address_ends_the_session_under_end_transport() {
-        use crate::policy::KnownPeerMismatch;
-        let mut d = member_under(KnownPeerMismatch::EndTransport);
-        let met = d.meet_join(heard(ZID_B, SRC_A, sn0(), true, 1), |_, _| {
-            panic!("an ended session tells no member's departure")
-        });
-        assert_eq!(
-            met.outcome,
-            JoinOutcome::Refused(JoinRefuse::EndedTransport)
-        );
-        assert!(!d.is_running());
-        assert_eq!(d.incompatible_joins(), 0);
+        /// A member's JOIN of another lease is one it can no longer be read by under zenoh's rule:
+        /// counted, and met by the group's `known-peer-mismatch`. `forget-peer` lets the member go,
+        /// told as `CapabilitiesChanged`, and the group runs on; `end-transport` ends the session,
+        /// every member released and none told, its link's release owed once. Each value the build's
+        /// domain holds is read. Turned red by a changed JOIN that keeps the member, by an end that
+        /// tells a departure or owes no release, or by a forget that ends the session.
+        #[test]
+        fn meets_a_members_changed_join_under_zenohs_rule() {
+            use crate::policy::KnownPeerMismatch;
+            let changed = JoinBaseline {
+                lease_ms: 4_999,
+                ..sn0()
+            };
+            let mut read = 0;
+            if let Some(mut d) = member_under(KnownPeerMismatch::ForgetPeer) {
+                read += 1;
+                let row = d.peer_index_by_src(SRC_A);
+                let mut evicted = None;
+                let met = d.meet_join(heard(ZID_A, SRC_A, changed, true, 1), |idx, _| {
+                    evicted = Some(idx)
+                });
+                assert_eq!(evicted, row, "the member's row is handed over first");
+                assert_eq!(
+                    met.left.map(|lost| lost.reason),
+                    Some(MulticastPeerLostReason::CapabilitiesChanged)
+                );
+                assert_eq!(met.outcome, JoinOutcome::Refused(JoinRefuse::TermsChanged));
+                assert_eq!(d.active_peers(), 0);
+                assert_eq!(d.incompatible_joins(), 1);
+                assert!(d.is_running(), "the group runs on");
+                assert_eq!(d.take_owed_duties(), NO_LINK_DUTY);
+            }
+            if let Some(mut d) = member_under(KnownPeerMismatch::EndTransport) {
+                read += 1;
+                let met = d.meet_join(heard(ZID_A, SRC_A, changed, true, 1), |_, _| {
+                    panic!("an ended session tells no member's departure")
+                });
+                assert_eq!(
+                    met,
+                    JoinMet {
+                        left: None,
+                        outcome: JoinOutcome::Refused(JoinRefuse::EndedTransport)
+                    }
+                );
+                assert_eq!(d.incompatible_joins(), 1);
+                assert!(!d.is_running(), "the session ended");
+                assert_eq!(d.active_peers(), 0, "every member released");
+                assert_eq!(d.take_owed_duties(), RELEASE_LINK);
+                assert_eq!(d.take_owed_duties(), NO_LINK_DUTY, "owed once");
+            }
+            assert!(read >= 1, "the build's domain holds a value");
+        }
 
-        let mut d = member_under(KnownPeerMismatch::ForgetPeer);
-        let met = d.meet_join(heard(ZID_B, SRC_A, sn0(), true, 1), |_, _| {});
-        assert_eq!(
-            met.left.map(|lost| lost.reason),
-            Some(MulticastPeerLostReason::Replaced)
-        );
-        assert_eq!(met.outcome, JoinOutcome::Admitted);
-        assert_eq!(d.peer_zid_by_src(SRC_A), Some(ZID_B.as_slice()));
-        assert_eq!(d.incompatible_joins(), 0);
-    }
+        /// Under zenoh's rule another node's JOIN at a member's address ends the session under
+        /// `end-transport`, as zenoh's reader fails on a JOIN of another id
+        /// (`io/zenoh-transport/src/multicast/rx.rs` @ `|| join.zid != peer.zid`), and admits that
+        /// node in the member's place under `forget-peer`. Neither is counted incompatible. Each value
+        /// the build's domain holds is read. Turned red by a replacement that survives
+        /// `end-transport`.
+        #[test]
+        fn meets_another_nodes_join_at_a_members_address() {
+            use crate::policy::KnownPeerMismatch;
+            let mut read = 0;
+            if let Some(mut d) = member_under(KnownPeerMismatch::EndTransport) {
+                read += 1;
+                let met = d.meet_join(heard(ZID_B, SRC_A, sn0(), true, 1), |_, _| {
+                    panic!("an ended session tells no member's departure")
+                });
+                assert_eq!(
+                    met.outcome,
+                    JoinOutcome::Refused(JoinRefuse::EndedTransport)
+                );
+                assert!(!d.is_running());
+                assert_eq!(d.incompatible_joins(), 0);
+            }
+            if let Some(mut d) = member_under(KnownPeerMismatch::ForgetPeer) {
+                read += 1;
+                let met = d.meet_join(heard(ZID_B, SRC_A, sn0(), true, 1), |_, _| {});
+                assert_eq!(
+                    met.left.map(|lost| lost.reason),
+                    Some(MulticastPeerLostReason::Replaced)
+                );
+                assert_eq!(met.outcome, JoinOutcome::Admitted);
+                assert_eq!(d.peer_zid_by_src(SRC_A), Some(ZID_B.as_slice()));
+                assert_eq!(d.incompatible_joins(), 0);
+            }
+            assert!(read >= 1, "the build's domain holds a value");
+        }
 
-    /// A JOIN of terms the node does not share, which the rule says its member can no longer be
-    /// read by, ends the session under `end-transport` whichever rule judged it. Turned red by
-    /// a refused JOIN that lets its member go there.
-    #[test]
-    fn a_join_of_unshared_terms_ends_the_session_under_end_transport() {
-        let mut d = member_under(crate::policy::KnownPeerMismatch::EndTransport);
-        let met = d.meet_join(
-            HeardJoin {
+        /// A JOIN of terms the node does not share, which the rule says its member can no longer be
+        /// read by, ends the session under `end-transport` whichever rule judged it, and lets the
+        /// member go under `forget-peer`. Each value the build's domain holds is read. Turned red by
+        /// a refused JOIN that lets its member go under `end-transport`.
+        #[test]
+        fn meets_a_join_of_unshared_terms() {
+            use crate::policy::KnownPeerMismatch;
+            let refused = HeardJoin {
                 terms: JoinTerms::Refused { lets_go: true },
                 ..heard(ZID_A, SRC_A, sn0(), false, 1)
-            },
-            |_, _| panic!("an ended session tells no member's departure"),
-        );
-        assert_eq!(
-            met.outcome,
-            JoinOutcome::Refused(JoinRefuse::EndedTransport)
-        );
-        assert!(!d.is_running());
-        assert_eq!(d.take_owed_duties(), RELEASE_LINK);
+            };
+            let mut read = 0;
+            if let Some(mut d) = member_under(KnownPeerMismatch::EndTransport) {
+                read += 1;
+                let met = d.meet_join(refused, |_, _| {
+                    panic!("an ended session tells no member's departure")
+                });
+                assert_eq!(
+                    met.outcome,
+                    JoinOutcome::Refused(JoinRefuse::EndedTransport)
+                );
+                assert!(!d.is_running());
+                assert_eq!(d.take_owed_duties(), RELEASE_LINK);
+            }
+            if let Some(mut d) = member_under(KnownPeerMismatch::ForgetPeer) {
+                read += 1;
+                let met = d.meet_join(refused, |_, _| {});
+                assert_eq!(
+                    met.left.map(|lost| lost.reason),
+                    Some(MulticastPeerLostReason::CapabilitiesChanged)
+                );
+                assert_eq!(met.outcome, JoinOutcome::Refused(JoinRefuse::Unshared));
+                assert!(d.is_running());
+            }
+            assert!(read >= 1, "the build's domain holds a value");
+        }
     }
 
     /// Terms a member's JOIN is heard by (`JoinTerms::OfMember`): the member's JOIN is heard,
@@ -5893,7 +5933,8 @@ mod tests {
             },
             ..heard(zid, src, sn0(), true, now_ms)
         };
-        let mut d = member_under(crate::policy::KnownPeerMismatch::EndTransport);
+        let mut d = running_dispatcher::<4>(5_000);
+        assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
         let met = d.meet_join(of_member(ZID_A, SRC_A, 1), |_, _| {
             panic!("the member is heard")
         });
