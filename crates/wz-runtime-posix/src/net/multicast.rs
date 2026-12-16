@@ -199,24 +199,30 @@ impl PosixUdpSocket {
             }
             Err(IfaceResolveError::Undetermined) => return Err(LinkOpenError::Exhausted),
         };
-        let (at, interface) = match on.address {
-            IpAddr::V4(address) => (SocketAddr::from((address, 0)), GroupInterface::V4(address)),
+        // The zone is the interface's whatever the address: a bind reads it of a link-local one
+        // alone.
+        let at = match on.address {
+            IpAddr::V4(address) => SocketAddr::from((address, 0)),
             IpAddr::V6(address) => {
-                let zone = if unicast_link_local(&address) {
-                    on.index
-                } else {
-                    0
-                };
-                (
-                    SocketAddr::V6(core::net::SocketAddrV6::new(address, 0, 0, zone)),
-                    GroupInterface::Index(on.index),
-                )
+                SocketAddr::V6(core::net::SocketAddrV6::new(address, 0, 0, on.index))
             }
         };
         let socket = Self::bind(at).map_err(wz_runtime_coop::udp_link::bind_refused::<Self>)?;
-        socket
-            .set_multicast_interface(interface)
-            .map_err(|_| LinkOpenError::Unsupported)?;
+        match on.address {
+            IpAddr::V4(address) => set_option(
+                socket.fd,
+                libc::IPPROTO_IP,
+                libc::IP_MULTICAST_IF,
+                &address.octets(),
+            ),
+            IpAddr::V6(_) => set_option(
+                socket.fd,
+                libc::IPPROTO_IPV6,
+                libc::IPV6_MULTICAST_IF,
+                &(on.index as c_uint),
+            ),
+        }
+        .map_err(|_| LinkOpenError::Unsupported)?;
         Ok(socket)
     }
 }
