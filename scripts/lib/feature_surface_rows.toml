@@ -1122,7 +1122,7 @@
 # `faces::MessageCount` and the faces' `message_reading`: both have module-level sites
 # the derivation reads. `group` gates `transport::GroupHalves`, a module-level site of
 # `pub mod transport` the derivation probes, and the group methods of `TransportState`
-# (`open_group`, `add_group`, `groups_due_ms` and the rest), `queryable` the faces a
+# (`open_group`, `add_group` and the rest), `queryable` the faces a
 # reply is routed over (`write_answers`, `group_answer_sink`), and `key-wire-forms` the key-wire form of a
 # face (`TransportState::key_form_of`): methods of an `impl`, some behind an `any(..)`,
 # which the second clause reads off the sites. `held-sessions` gates `pub mod held_gates`

@@ -88,7 +88,7 @@ pub async fn lease_turns<S: DrivenSession>(session: S) {
         match turns.next(now, owed, false) {
             BesideNext::End => break,
             BesideNext::LeaseTurn => match beside.session.lease_turn() {
-                Some(next_ms) => turns.leased(now_us(), next_ms),
+                Some(next_us) => turns.leased(now_us(), next_us),
                 None => break,
             },
             BesideNext::BatchTurn => {
@@ -610,7 +610,7 @@ mod tests {
     #[test]
     fn a_senders_wake_owes_one_batch_turn_at_the_limit() {
         const LIMIT_MS: u64 = 30;
-        let fake = paced(LIMIT_MS * 1000, &[60_000]);
+        let fake = paced(LIMIT_MS * 1000, &[60_000_000]);
         on_tokio(async {
             let turning = tokio::spawn(lease_turns(fake.clone()));
             until("the turns to pace the windows", || {
@@ -660,7 +660,7 @@ mod tests {
     /// that give the gets no waker, or a wait that the waker does not end.
     #[test]
     fn a_get_due_early_owes_a_keep_alive_turn_at_once() {
-        let fake = paced(1_000, &[60_000, 60_000]);
+        let fake = paced(1_000, &[60_000_000, 60_000_000]);
         on_tokio(async {
             let turning = tokio::spawn(lease_turns(fake.clone()));
             until("the first keep-alive turn", || {
