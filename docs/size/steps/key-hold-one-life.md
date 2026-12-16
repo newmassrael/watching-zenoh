@@ -1,8 +1,8 @@
 # A declared key's life: one count, taken and given back at its row
 
-Status: design, 2026-12-16, lane edge-doors. Step KH-1 (section 5) is designed here and not
-started. Nothing was built, run or measured for this note: every byte figure is a reading of the
-twin explain named in section 1, and the step's figures are estimates, marked so.
+Status: design, 2026-12-16, lane edge-doors. Step KH-1 (section 5) is built on its
+branch. Every byte figure of this note is a reading of the twin explain named in section 1, and
+the step's figures are estimates, marked so.
 
 ## 1. The reading
 
@@ -107,11 +107,11 @@ the port's tests of a hold the session counted read a hold that names no count i
 
 - l3-decl (L3-1) owns the declaration's entry: `SessionTables::declare`, `declare_keyexpr_on`,
   the engine's `acquire_keyexpr_on_links` and the door's `declare_keyexpr_on`. KH-1 owns the
-  life of the hold after it is handed out. KH-1 is built on l3-decl's first structural commit,
-  which moves the same lines of `session_tables.rs`.
+  life of the hold after it is handed out. KH-1 is built on main without l3-decl's
+  commits, which move the same lines of `session_tables.rs`: the one that lands second takes the
+  other's one exit, `let_go_of_keyexpr` told by `KeyGoes`.
 - decl-sync's replay (`ReplayCursor`) is not touched.
 - kxsize's kx-C1, kx-M1 and kx-M2 own the canonical form and the relations. preset-keyexpr owns
   the key expression preset and the judgement of whether a copy still begins with the covered
   bytes (`wz_capi_port::still_covered`, the condition `kept_with` keeps a declaration by). KH-1
-  changes how the hold is taken once that judgement admits it, never the judgement, and is built
-  on preset-keyexpr's tip where both touch `kept_with`.
+  changes how the hold is taken once that judgement admits it, never the judgement.
