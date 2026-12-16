@@ -5059,7 +5059,7 @@ mod outbound_message_tests {
             MessageLabel::Declare,
         );
         control(
-            OutboundMessage::interest(qos, true, none, &body),
+            OutboundMessage::interest(qos, true, false, none, &body),
             MessageLabel::Interest,
         );
         control(
