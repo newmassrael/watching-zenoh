@@ -28,8 +28,13 @@ const WAIT_US: u64 = 2_000_000;
 const FILL_AT_MOST: usize = 4;
 
 /// A client that sends each message as it is made, rested on its link to a stand-in, which has
-/// room still.
+/// room still, its session kept through an expiry.
 fn opened(sim: &Sim) -> (StandIn, EngineHold<IpEngine>) {
+    opened_keeping(sim, true)
+}
+
+/// [`opened`], its session kept through an expiry where `keeps`, closed by one otherwise.
+fn opened_keeping(sim: &Sim, keeps: bool) -> (StandIn, EngineHold<IpEngine>) {
     let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
     let config = sim.config();
     let client = sim.open_ip(CoopConfig {
@@ -37,7 +42,7 @@ fn opened(sim: &Sim) -> (StandIn, EngineHold<IpEngine>) {
         tx_queue: TxQueueConf {
             wait_before_close_us: WAIT_US,
             no_progress_us: None,
-            expiry_keeps_session: true,
+            expiry_keeps_session: keeps,
             batching: false,
             ..config.tx_queue
         },
@@ -169,6 +174,38 @@ fn a_declaration_whose_link_makes_no_room_is_refused_and_ends_the_link() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (_peer, client) = opened(&sim);
+        fill(&sim, &client);
+        let since = sim.clock().now_us();
+        let declared = subscribe(&client, "demo/stall/s");
+        let waited_us = sim.clock().now_us() - since;
+        assert!(
+            waited_us >= WAIT_US,
+            "CONTROL: the declaration waited (seed {seed:#x})"
+        );
+        assert!(
+            waited_us < 2 * WAIT_US,
+            "the wait is made once, for {waited_us} us (seed {seed:#x})"
+        );
+        assert_eq!(
+            declared,
+            Err(Refusal::ExceedsCapacity),
+            "the client's one link refused it (seed {seed:#x})"
+        );
+        sim.reads_until(&client, "the link to end", || {
+            client.peer_identities().is_empty()
+        });
+    });
+}
+
+/// The same on a session its expiry closes: the declaration is refused and its link ends, the wait
+/// made once and its expiry settled by the session's close. CONTROL: the declaration took its whole
+/// wait. Turned red by a wait spent that is waited for again in the send or settled as kept
+/// (`Session::wait_links_room`, `at_once::send`).
+#[test]
+fn a_declaration_whose_link_makes_no_room_on_a_session_its_expiry_closes_is_refused() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_peer, client) = opened_keeping(&sim, false);
         fill(&sim, &client);
         let since = sim.clock().now_us();
         let declared = subscribe(&client, "demo/stall/s");
