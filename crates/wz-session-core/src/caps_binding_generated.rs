@@ -1250,7 +1250,7 @@ pub const TX_EXPIRY_CLOSE_AFTER: LimitBinding = LimitBinding {
 pub const DATAGRAM_FRAGMENT_BURST: LimitBinding = LimitBinding {
     kind: LimitKind::Parameter,
     driven: None,
-    range: Some((1, 4294967295)),
+    range: Some((0, 4294967295)),
     storage: Storage::Quota,
     scope: &[Scope::Link],
     binding_heap: Some(Binding::Live),
@@ -1262,7 +1262,7 @@ pub const DATAGRAM_FRAGMENT_BURST: LimitBinding = LimitBinding {
 pub const DATAGRAM_FRAGMENT_GAP_US: LimitBinding = LimitBinding {
     kind: LimitKind::Parameter,
     driven: None,
-    range: Some((1, 1000000)),
+    range: Some((0, 1000000)),
     storage: Storage::Quota,
     scope: &[Scope::Link],
     binding_heap: Some(Binding::Live),

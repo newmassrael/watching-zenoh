@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# wz-package-face -- the one surface a package implements to hand a wz build its values and its
+# behaviour (docs/design/package-extension-points.md). A package's crate depends on this crate and
+# on nothing else of wz, so it is held to no structure of wz's: no_std, nothing allocated, and no
+# dependency of any kind, so that no public item here can name a type from outside it
+# (scripts/lib/package_face_gate.py).
+
+[package]
+name = "wz-package-face"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "The face a package implements to hand a wz build its values and behaviour: one trait, its types and the numbers of the face."
+publish = false
+
+[lib]
+name = "wz_package_face"
+path = "src/lib.rs"
+
+[lints]
+workspace = true

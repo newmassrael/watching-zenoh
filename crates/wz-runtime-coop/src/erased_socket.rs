@@ -322,6 +322,8 @@ pub struct SocketOps {
     local: unsafe fn(&SocketPlace) -> Option<SocketAddr>,
     send_to: unsafe fn(&SocketPlace, SocketAddr, &[u8]) -> Result<(), SocketFault>,
     times_out: unsafe fn(&SocketPlace) -> bool,
+    #[cfg(feature = "fragment-pacing")]
+    hold_for: unsafe fn(&SocketPlace, u64) -> (bool, u64),
     set_receive_timeout: unsafe fn(&SocketPlace, c_int) -> bool,
     recv_waiting: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<Received>, SocketFault>,
     try_recv: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<Received>, SocketFault>,
@@ -491,6 +493,8 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             local: no_local,
             send_to: no_send_to,
             times_out: no_answer,
+            #[cfg(feature = "fragment-pacing")]
+            hold_for: no_hold,
             set_receive_timeout: no_receive_timeout,
             recv_waiting: no_recv,
             try_recv: no_recv,
@@ -583,6 +587,8 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             local: datagram_local::<S>,
             send_to: datagram_send_to::<S>,
             times_out: datagram_times_out::<S>,
+            #[cfg(feature = "fragment-pacing")]
+            hold_for: datagram_hold_for::<S>,
             set_receive_timeout: datagram_set_receive_timeout::<S>,
             recv_waiting: datagram_recv_waiting::<S>,
             try_recv: datagram_try_recv::<S>,
@@ -683,6 +689,8 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         local: no_local,
         send_to: no_send_to,
         times_out: no_answer,
+        #[cfg(feature = "fragment-pacing")]
+        hold_for: no_hold,
         set_receive_timeout: no_receive_timeout,
         recv_waiting: no_recv,
         try_recv: no_recv,
@@ -1171,6 +1179,14 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
         unsafe { (self.table().times_out)(self.place()) }
     }
 
+    /// Hold the caller up to `timeout_us` microseconds, measured (`DatagramSocket::hold_for`):
+    /// whether the socket could, and what the hold took; `(false, 0)` for a stream.
+    #[cfg(feature = "fragment-pacing")]
+    pub fn hold_for(&self, timeout_us: u64) -> (bool, u64) {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.table().hold_for)(self.place(), timeout_us) }
+    }
+
     /// Whether the socket's receive timeout can be set
     /// (`DatagramSocket::CAN_SET_RECEIVE_TIMEOUT`).
     pub fn can_set_receive_timeout(&self) -> bool {
@@ -1612,6 +1628,15 @@ unsafe fn datagram_times_out<S: DatagramSocket>(place: &SocketPlace) -> bool {
     unsafe { socket::<S>(place) }.times_out()
 }
 
+#[cfg(feature = "fragment-pacing")]
+unsafe fn datagram_hold_for<S: DatagramSocket>(
+    place: &SocketPlace,
+    timeout_us: u64,
+) -> (bool, u64) {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.hold_for(timeout_us)
+}
+
 unsafe fn datagram_set_receive_timeout<S: DatagramSocket>(place: &SocketPlace, ms: c_int) -> bool {
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }.set_receive_timeout(ms)
@@ -1772,6 +1797,11 @@ unsafe fn no_send_to(_: &SocketPlace, _: SocketAddr, _: &[u8]) -> Result<(), Soc
 
 unsafe fn no_answer(_: &SocketPlace) -> bool {
     false
+}
+
+#[cfg(feature = "fragment-pacing")]
+unsafe fn no_hold(_: &SocketPlace, _: u64) -> (bool, u64) {
+    (false, 0)
 }
 
 unsafe fn no_receive_timeout(_: &SocketPlace, _: c_int) -> bool {

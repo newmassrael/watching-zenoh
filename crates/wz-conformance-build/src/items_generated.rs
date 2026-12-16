@@ -478,18 +478,18 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     (
         "TX_NO_PROGRESS_WINDOW_US",
         "WZ_LIMIT_TX_NO_PROGRESS_WINDOW_US",
-        1000000,
+        5000000,
     ),
     ("TX_EXPIRY_CLOSE_AFTER", "WZ_LIMIT_TX_EXPIRY_CLOSE_AFTER", 0),
     (
         "DATAGRAM_FRAGMENT_BURST",
         "WZ_LIMIT_DATAGRAM_FRAGMENT_BURST",
-        8,
+        0,
     ),
     (
         "DATAGRAM_FRAGMENT_GAP_US",
         "WZ_LIMIT_DATAGRAM_FRAGMENT_GAP_US",
-        1000,
+        0,
     ),
     (
         "LINK_CLOSE_LINGER_US",
