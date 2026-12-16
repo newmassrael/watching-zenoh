@@ -164,6 +164,7 @@
 # `pub mod auth`, gated on either, which the second clause reads. `transport-multilink` joins
 # the same way: its site is the crate-root `pub mod peer_links`, gated by the feature alone.
 "axis_reachable wz-runtime-coop auth-usrpwd" = ""
+"axis_reachable wz-runtime-coop dtls" = ""
 "axis_reachable wz-runtime-coop group" = ""
 "axis_reachable wz-runtime-coop growing-chains" = ""
 "axis_reachable wz-runtime-coop held-sessions" = ""
@@ -469,6 +470,7 @@
 "off_axis wz-capi-coop key-wire-forms" = "`key-wire-forms` gates `OpenKeyIds::new`, the key-wire forms of the session's endpoints an open hands the session, which the pico ABI's open hands it from `zext_config_set_key_wire_form` and `tests/shared_key_ids.rs` runs over loopback"
 "off_axis wz-capi-coop lease-beside-read" = "`lease-beside-read` gates `LeaseTurn`, `LeaseTurnRefused` and `Session::lease_turn`, the keep-alives a thread of the ABI's sends beside the read, and `LeaseBesideRead`, what `CoopConfig::lease_beside_read` holds (an empty enum of the same name without it), which the crate's own `tests::lease_turn` runs over the simulated world and the zenoh-c ABI's cooperative session turns on"
 "off_axis wz-capi-coop link-accessors" = "`link-accessors` gates `CoopEngine::with_said_link` and `SaidLink`, the NICs a link said as it came up, the common name of the certificate its peer presented and the priorities its handshake settled, read back by where its row names them, and `EngineHandle::at` and `EngineHandle::at_row`, the two words a value that keeps no count of the engine reaches it by, which the pico ABI's `link-accessors` turns on for its link values and the crate's own `tests::link_accessors` (the simulated world) and `tests::link_accessors_host` (loopback) run"
+"off_axis wz-capi-coop link-dtls" = "`link-dtls` gates `tls::dtls` (`HostDtls`, `DtlsSockets`, `WithDtls`, `with_dtls`), the host's `dtls/` links over its UDP sockets, each made of the pre-shared key its endpoint states, which the pico ABI's `link-dtls` builds the session's links from and the crate's `tls::dtls::tests` and `tests::host_dtls` run over loopback sockets"
 "off_axis wz-capi-coop link-history-gate" = "`link-history-gate` gates `Session::gate_write_filter_links`, a publisher gated on each link by a history queryable of its session, its gates kept in `wz_session_core::link_gate::publishers`' table beside the write filters'; the crate's own `tests::history_gate` tests run it"
 "off_axis wz-capi-coop link-peer" = "`link-peer` gates `LINK_PEER_CARRIED`, whether the engine's messages name the node at the far end of their link, which the pico ABI's link-peer doors read and `tests::link_peer` asserts"
 "off_axis wz-capi-coop link-sets" = "`link-sets` gates `Session::name_peers`, the table of peers handed to an assembled engine that names each face by its peer's slot, and `OpenError::PeerSlots`, its refusal, which the pico ABI's `zext_config_set_peer_slots` hands at the open, and the crate's own `link_sets` world tests run between a node and two peers of its port"
@@ -1154,6 +1156,7 @@
 # now gated on either method. `transport-multilink` joins the same way: the multilink
 # extension of a session's links (`pub mod peer_links`, `TransportState::peer_links`).
 "off_axis wz-runtime-coop auth-usrpwd" = ""
+"off_axis wz-runtime-coop dtls" = ""
 "off_axis wz-runtime-coop group" = ""
 
 # `growing-chains` joins: chains whose buffers grow to the session's bound

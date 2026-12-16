@@ -1523,6 +1523,10 @@
 "wz-capi-coop:open_plan::tests::the_documents_stream_buffers_are_acted_on_where_the_build_sizes_streams:c97c25c6 open-plan" = ""
 "wz-capi-coop:open_plan::tests::the_documents_stream_buffers_are_acted_on_where_the_build_sizes_streams:c97c25c6 stream-socket-buffers" = ""
 
+# A `dtls/` listen binds a datagram port, lent the port's slots as a `udp/` one is (`link-dtls`).
+"wz-capi-coop:open_source::tests::a_dtls_endpoint_is_counted_as_a_datagram_port:0cdc68d1" = "wz-capi-coop|hook|open_source::tests::a_dtls_endpoint_is_counted_as_a_datagram_port|"
+"wz-capi-coop:open_source::tests::a_dtls_endpoint_is_counted_as_a_datagram_port:0cdc68d1 link-dtls" = ""
+
 # The `quic/` link on a host (`quic`, which takes `tls-rustls`): a config's material makes a
 # dial and a listener that meet, and a role it gives no material for is refused.
 "wz-capi-coop:quic::tests:::1ed0b3c0" = "wz-capi-coop|hook|quic::tests::|"
@@ -2345,6 +2349,11 @@
 "wz-capi-coop:tests::host_app::puts_beside_a_group:::df343790 prepared-group-puts" = ""
 "wz-capi-coop:tests::host_app::puts_beside_a_group:::df343790 std" = ""
 "wz-capi-coop:tests::host_app::puts_beside_a_group:::df343790 threads" = ""
+
+# Two sessions over the host's `dtls/` links (`link-dtls`) carry puts both ways, one past a
+# record; a client of another key is heard by no listener.
+"wz-capi-coop:tests::host_dtls:::0cdc68d1" = "wz-capi-coop|hook|tests::host_dtls::|"
+"wz-capi-coop:tests::host_dtls:::0cdc68d1 link-dtls" = ""
 
 # Several joined groups bundled under one path (`link-tasks`, two groups beside the unicast
 # links): the path's task holds both groups' rows.
@@ -3357,6 +3366,11 @@
 # hold of it, and the word wakes the one watch the session keeps.
 "wz-capi-coop:time_base::tests:::0a17fd74" = "wz-capi-coop|hook|time_base::tests::|"
 "wz-capi-coop:time_base::tests:::0a17fd74 time-base" = ""
+
+# The host's `dtls/` sessions (`link-dtls`): a dial and a port of one key meet and carry
+# datagrams, another key is refused, and a key is found for its own endpoint alone.
+"wz-capi-coop:tls::dtls:::0cdc68d1" = "wz-capi-coop|hook|tls::dtls::|"
+"wz-capi-coop:tls::dtls:::0cdc68d1 link-dtls" = ""
 
 # The bounds of a pre-shared key the material holds are the channel's (`link-tls-psk`).
 "wz-capi-coop:tls::mbedtls::tests::a_pre_shared_key_the_material_holds_fits_the_channels_buffers:71cd7497" = "wz-capi-coop|hook|tls::mbedtls::tests::a_pre_shared_key_the_material_holds_fits_the_channels_buffers|"
@@ -4511,6 +4525,10 @@
 "wz-capi-pico:endpoint::tests:::9a7b8d8f os-host" = ""
 "wz-capi-pico:endpoint::tests:::9a7b8d8f transport-link-quic" = ""
 
+# A `dtls/` endpoint is handed to the engine as its locator (`link-dtls`).
+"wz-capi-pico:endpoint::tests::a_dtls_endpoint_is_handed_over_as_its_locator:0cdc68d1" = "wz-capi-pico|hook|endpoint::tests::a_dtls_endpoint_is_handed_over_as_its_locator|"
+"wz-capi-pico:endpoint::tests::a_dtls_endpoint_is_handed_over_as_its_locator:0cdc68d1 link-dtls" = ""
+
 # A standing subscriber's and queryable's settings read and changed through their doors
 # (`entity-settings`), in the module only that feature compiles.
 "wz-capi-pico:entity_settings:::d8f8dde6" = "wz-capi-pico|hook|entity_settings::|"
@@ -4661,6 +4679,12 @@
 "wz-capi-pico:files::decl_watch_doors::each_dialling_peer_of_one_build_ends_its_initial_declarations_as_its_policy_says:62826eb0 object-pool" = ""
 "wz-capi-pico:files::decl_watch_doors::each_dialling_peer_of_one_build_ends_its_initial_declarations_as_its_policy_says:62826eb0 session-step" = ""
 "wz-capi-pico:files::decl_watch_doors::each_dialling_peer_of_one_build_ends_its_initial_declarations_as_its_policy_says:62826eb0 time-base" = ""
+
+# Two sessions through the C symbols over `dtls/` (`link-dtls`): a put each way, another
+# key opens nothing, and an endpoint of no key is refused at the open.
+"wz-capi-pico:files::dtls_coop_roundtrip:::71bb6489" = "wz-capi-pico|hook|files::dtls_coop_roundtrip::|"
+"wz-capi-pico:files::dtls_coop_roundtrip:::71bb6489 link-dtls" = ""
+"wz-capi-pico:files::dtls_coop_roundtrip:::71bb6489 object-pool" = ""
 
 # A reply and a sample with no encoding after one with an encoding, between two sessions of
 # the simulated world of `it` (`files::encoding_absent_reads_as_default::`): the program's
@@ -5644,6 +5668,12 @@
 "wz-capi-pico:time_base::tests::the_opens_of_a_session_on_a_time_base_wait_on_one_sleep_with_no_memory_taken:f217a975 app-transport" = ""
 "wz-capi-pico:time_base::tests::the_opens_of_a_session_on_a_time_base_wait_on_one_sleep_with_no_memory_taken:f217a975 time-base" = ""
 
+# A `dtls/` endpoint's key (`link-dtls`): read as a `tls/` one's, refused when absent or
+# beside a certificate, and naming no file (`device-requires`).
+"wz-capi-pico:tls_config::tests::dtls:::3b26d887" = "wz-capi-pico|hook|tls_config::tests::dtls::|"
+"wz-capi-pico:tls_config::tests::dtls:::3b26d887 device-requires" = ""
+"wz-capi-pico:tls_config::tests::dtls:::3b26d887 link-dtls" = ""
+
 # A `tls/` endpoint's pre-shared key and identity (`link-tls-psk`): read from the locator alone,
 # at their bounds, and every combination no link is made of refused (`tls_config::tests::psk::`).
 "wz-capi-pico:tls_config::tests::psk:::71cd7497" = "wz-capi-pico|hook|tls_config::tests::psk::|"
@@ -6341,6 +6371,12 @@
 "wz-runtime-coop:dial::tests::an_address_without_its_reader_is_the_resolvers_to_read:b2720d1b udp-listen" = ""
 "wz-runtime-coop:dial::tests::an_address_without_its_reader_is_the_resolvers_to_read:b2720d1b unixpipe" = ""
 "wz-runtime-coop:dial::tests::an_address_without_its_reader_is_the_resolvers_to_read:b2720d1b ws" = ""
+
+# The `dtls/` links of the cooperative runtime (`dtls`): a dial stepped to its link, a port
+# listened over the stack's datagram port, and a refused dial.
+"wz-runtime-coop:dtls_link:::8b6e4190" = "wz-runtime-coop|hook|dtls_link::|"
+"wz-runtime-coop:dtls_link:::8b6e4190 dtls" = ""
+"wz-runtime-coop:dtls_link:::8b6e4190 udp-listen" = ""
 
 # Either stack and both at once (`link-settings`: the program's transport beside the system's
 # sockets), each link opened over the stack its endpoint states (`either_links::`).
