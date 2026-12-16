@@ -842,10 +842,14 @@ mod tests {
         for (id, own) in MOVED {
             assert_eq!(original_default(id, STANDS_IN_FOR), Some(own), "{id}");
             let Some(entry) = POLICIES.iter().find(|entry| entry.is_named(id)) else {
-                // The one of them a capability carries has no row in a build without it, which
-                // runs its first value alone, `off`, zenoh-c's own.
-                assert_eq!(id, "tls-empty-roots-refused");
-                assert!(!opened.tls_empty_roots_refused());
+                // A policy a capability carries has no row in a build without it, which runs its
+                // first value alone: `off`, zenoh-c's own, for the refusal of empty TLS roots, and
+                // zenoh-pico's for the rules of zenoh's session.
+                if id == "tls-empty-roots-refused" {
+                    assert!(!opened.tls_empty_roots_refused());
+                } else {
+                    assert!(!cfg!(feature = "zenoh-session-rules"), "{id}");
+                }
                 continue;
             };
             if entry.domain().contains(own) {

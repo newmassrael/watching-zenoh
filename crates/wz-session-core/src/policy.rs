@@ -777,26 +777,50 @@ mod tests {
             InitialFinalEveryPeerLink,
             "carries-initial-final-every-peer-link"
         );
-        // A choice whose first value, `keep-held`, runs none of its capability's code.
-        let carried = cfg!(feature = "carries-link-takeover");
-        assert_eq!(
-            LinkTakeover::DOMAIN.contains(LinkTakeover::RetireHeld),
-            carried && LinkTakeover::STATED_DOMAIN.contains(LinkTakeover::RetireHeld),
-            "carries-link-takeover: retire-held is admitted exactly where the build carries it"
-        );
-        assert_eq!(
-            LinkTakeover::DOMAIN.contains(LinkTakeover::KeepHeld),
-            !carried || LinkTakeover::STATED_DOMAIN.contains(LinkTakeover::KeepHeld),
-            "carries-link-takeover: keep-held is the whole domain where the build does not carry it"
-        );
-        assert_eq!(
-            POLICIES
-                .iter()
-                .any(|entry| entry.id() == <LinkTakeover as PolicyValue>::POLICY),
-            carried,
-            "carries-link-takeover: a reader that names the policy by its id finds it exactly \
-             where the build carries it"
-        );
+        // A choice whose first value runs none of its capability's code.
+        macro_rules! carried_choice {
+            ($policy:ident, $feature:literal, $first:ident, $carried:ident) => {{
+                let carried = cfg!(feature = $feature);
+                let id = <$policy as PolicyValue>::POLICY;
+                assert_eq!(
+                    $policy::DOMAIN.contains($policy::$carried),
+                    carried && $policy::STATED_DOMAIN.contains($policy::$carried),
+                    "{}: the value {} carries is admitted exactly where the build carries it",
+                    id,
+                    $feature
+                );
+                assert_eq!(
+                    $policy::DOMAIN.contains($policy::$first),
+                    !carried || $policy::STATED_DOMAIN.contains($policy::$first),
+                    "{}: the first value is the whole domain where the build does not carry {}",
+                    id,
+                    $feature
+                );
+                assert_eq!(
+                    POLICIES.iter().any(|entry| entry.id() == id),
+                    carried,
+                    "{}: a reader that names the policy by its id finds it exactly where the \
+                     build carries {}",
+                    id,
+                    $feature
+                );
+            }};
+        }
+        carried_choice!(LinkTakeover, "carries-link-takeover", KeepHeld, RetireHeld);
+        macro_rules! zenoh_rule {
+            ($policy:ident, $first:ident, $carried:ident) => {
+                carried_choice!($policy, "carries-zenoh-session-rules", $first, $carried)
+            };
+        }
+        zenoh_rule!(JoinSnResolution, Own, Default);
+        zenoh_rule!(OpenInitialSn, Zero, ZidHash);
+        zenoh_rule!(LinkLease, DiallerAdopts, Peers);
+        zenoh_rule!(Droppable, CongestionControl, BestEffortOrDrop);
+        zenoh_rule!(FragmentFirstAfterGap, Drop, Restart);
+        zenoh_rule!(StaleSnChain, End, Keep);
+        zenoh_rule!(ReplyExtChain, Refuse, ReadPast);
+        zenoh_rule!(ReplyErrQos, DataBlock, Query);
+        zenoh_rule!(InitialPushRemote, AnyRole, NorthBoundPeer);
     }
 
     /// Under `congestion-control` only a message whose congestion control is `Drop` may be
