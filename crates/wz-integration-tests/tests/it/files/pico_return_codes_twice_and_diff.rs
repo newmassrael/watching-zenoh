@@ -21,14 +21,15 @@
 //! lease task leaves when a link is lost: the transport closed and cleared
 //! (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `_z_unicast_transport_close(ztu, _Z_CLOSE_EXPIRED);`).
 //! The reference arm reaches that state after its close by the same two internal calls, which the
-//! library exports, so both arms are asked about a closed session without a link.
+//! library exports, so both arms' program-driven reads are asked about a closed session without a
+//! link. A closed session's own put and delete are not compared: zenoh-pico's take the link its
+//! close left up and answer success for a write the closed session lost, which wz refuses.
 //!
 //! ## The two drivers
 //!
 //! The multi-threaded driver is a client of a listening `wz-ap-demo`: a put, a delete and a
-//! publisher before the close, the declarations and the publisher's writes after it, the session's
-//! put and delete once the link is gone, and a close and the undeclaration of a plain key and of
-//! a declared one through a dropped session. The program-driven reads (`zp_read`, `zp_send_keep_alive`, `zp_send_join`) are built only in
+//! publisher before the close, the declarations and the publisher's writes after it, and a close
+//! and the undeclaration of a plain key and of a declared one through a dropped session. The program-driven reads (`zp_read`, `zp_send_keep_alive`, `zp_send_join`) are built only in
 //! zenoh-pico's single-threaded configuration, and the reference library is the multi-threaded
 //! one: there the driver opens the session with no task and calls the library's own bodies of
 //! those three (`vendor/zenoh-pico/src/net/session.c` @ `z_result_t _zp_read(_z_session_t *zn, bool single_read) {`),
@@ -54,24 +55,8 @@ const MT_DRIVER_SRC: &str = r#"
 #include <stdio.h>
 #include <string.h>
 #include <zenoh-pico.h>
-#ifdef WZ_DRIVER_REFERENCE
-#include "zenoh-pico/protocol/definitions/transport.h"
-#include "zenoh-pico/transport/transport.h"
-#endif
 
 static void row(const char *what, z_result_t rc) { printf("%s rc=%d\n", what, (int)rc); }
-
-/* The closed session without its link (the module doc): the reference arm lets its transport go
-   as its lease task does for a lost link; wz's close let its links go already. */
-static void release_link(z_owned_session_t *s) {
-#ifdef WZ_DRIVER_REFERENCE
-    _z_session_t *zn = _Z_RC_IN_VAL(z_loan(*s));
-    (void)_z_transport_close(&zn->_tp, _Z_CLOSE_GENERIC);
-    _z_transport_clear(&zn->_tp);
-#else
-    (void)s;
-#endif
-}
 
 static z_result_t put_on(const z_loaned_session_t *s, const z_loaned_keyexpr_t *ke) {
     z_owned_bytes_t payload;
@@ -124,10 +109,6 @@ int main(int argc, char **argv) {
         z_declare_publisher(z_loan(s), &on_declared, z_loan(declared), NULL));
     row("publisher-put-closed", publisher_put(&publisher));
     row("publisher-delete-closed", z_publisher_delete(z_loan(publisher), NULL));
-
-    release_link(&s);
-    row("put-closed", put_on(z_loan(s), z_loan(ke)));
-    row("delete-closed", z_delete(z_loan(s), z_loan(ke), NULL));
 
     z_drop(z_move(publisher));
     z_drop(z_move(declared));
@@ -359,13 +340,12 @@ fn assert_arms_agree(wz: &str, reference: &str, what: &str) {
 }
 
 /// A put, a delete, a publisher's declaration and its writes, a close and an undeclaration answer
-/// what zenoh-pico answers for an open session, a closed one, one without its link and a loan of
-/// no session.
+/// what zenoh-pico answers for an open session, a closed one and a loan of no session.
 // wz-proves: api-compat-pico wz->pico partial
 #[test]
 #[ignore = "cc-compiles a driver against both libraries and runs each against a wz-ap-demo \
             listener; run by run-ci Layer E"]
-fn a_closed_or_unlinked_sessions_doors_answer_as_zenoh_pico_does() {
+fn a_closed_sessions_doors_answer_as_zenoh_pico_does() {
     let dir = tempfile::tempdir().expect("tempdir");
     let reference_lib = zenoh_pico_library_dir();
     let includes = PicoHeaderArm::MultiThreaded.include_dirs();
@@ -393,12 +373,7 @@ fn a_closed_or_unlinked_sessions_doors_answer_as_zenoh_pico_does() {
         &reference,
         &["open rc=0", "put-open rc=0", "close rc=0 closed=1", "DONE"],
     );
-    assert!(
-        reference.lines().any(|l| l.starts_with("put-closed rc=-")),
-        "the reference arm's put found a link after the transport was let go of, so the state \
-         this leg compares is not the one it names:\n{reference}"
-    );
-    assert_arms_agree(&wz, &reference, "a closed or unlinked session's doors");
+    assert_arms_agree(&wz, &reference, "a closed session's doors");
 }
 
 /// zenoh-pico's program-driven reads answer for a peer that nobody dialled (its join and its
