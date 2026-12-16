@@ -120,6 +120,12 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
         "adds no door, the engine's leg with it runs the engine's tests over the agreement each "
         "link stamps, and the session core's legs with it run the table and its negotiation",
     ),
+    ("wz-capi-pico", "keyexpr-declare-on-interest"): Exemption(
+        "forward",
+        "the `south-on-interest` value of `key-declaration-demand`, the cooperative engine's and "
+        "the session core's feature of the same name; it adds no door, the engine's leg with it "
+        "runs what a link is told of its keys, and the session core's leg with it runs the forms",
+    ),
     ("wz-capi-pico", "interface-list-no-heap"): Exemption(
         "forward",
         "the host's interface list read from Linux's routing socket, the host runtime's feature of "
