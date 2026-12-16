@@ -8163,6 +8163,13 @@
 "wz-session-core:listener_set::tests:::4e02029c" = "wz-session-core|hook|listener_set::tests::|"
 "wz-session-core:listener_set::tests:::4e02029c listener-sets" = ""
 
+# The keys a link's span is read by where the build reads a stream socket's two buffers
+# (`stream-socket-buffers`) and the batch of its links (`link-settings`): one walk of a span
+# that takes all of them (`locator_grammar::tests::`).
+"wz-session-core:locator_grammar::tests:::08dba2e8" = "wz-session-core|hook|locator_grammar::tests::|"
+"wz-session-core:locator_grammar::tests:::08dba2e8 link-settings" = ""
+"wz-session-core:locator_grammar::tests:::08dba2e8 stream-socket-buffers" = ""
+
 # A group member's declarations scoped by the member (`multicast_member_scope::`), with the
 # read whose sink a walk hands a lent payload through and stops where it says: that test is
 # built only with the in-place receive (`rx-in-place`) beside the multicast session's codecs,
