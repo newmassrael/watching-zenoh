@@ -14,11 +14,11 @@ pico C ABI library.
     pico_upstream_programs.py --package ZIP --zenohd EXE --only IDS --measure N --measure-bound S
                               [--no-control] [--until EPOCH] [--keep-output DIR]
     pico_upstream_programs.py --host-library PROFILE --build-into DIR [--mbedtls PREFIX] [--sets SETS]
-                              [--sanitizer address|thread]                      (on Linux)
+                              [--sanitizer address|thread | --coverage block|branch|condition]  (on Linux)
     pico_upstream_programs.py --package ZIP --build-into DIR [--sets SETS]     (on Windows)
     pico_upstream_programs.py --prebuilt DIR [--zenohd EXE] [--sets SETS] [--only IDS] [--part K/N]
                               [--no-control] [--until EPOCH] [--measure N --measure-bound S] [--keep-output DIR]
-                              [--package ZIP] [--width x64|x86]                (both on Windows alone)
+                              [--profiles DIR] [--package ZIP] [--width x64|x86]                (both on Windows alone)
     pico_upstream_programs.py --list [--host-library PROFILE | --prebuilt DIR] [--sets SETS] [--only IDS]
                               [--part K/N] [--no-control] [--seconds]
     pico_upstream_programs.py --record-seconds LOG... --source TEXT
@@ -233,10 +233,10 @@ program, and the libraries, at the same paths under it, each program loading the
 directory on Linux (`$ORIGIN`, `run_path_words`) and from beside it on Windows, so DIR plays from wherever
 it is moved. `DIR/manifest.json` names every path from DIR and records
 each library as a run reads it (its label, header directory, shared libraries, the switches its
-header states, its arm, its tls/ link, its sanitizer), each build (its executable, or why it did not
+header states, its arm, its tls/ link, what it was instrumented with), each build (its executable, or why it did not
 build), the sets, the digest of every file of DIR, and the inputs it is a build of with their digest: the
-host and the width; on Linux the checkout's tree (`tree_root.identity`), the profile and its sanitizer,
-and what rustc, cargo, cc, c++ and cmake say they are; on Windows the checkout's commit, the package's
+host and the width; on Linux the checkout's tree (`tree_root.identity`), the profile, what the library is
+instrumented with and the flags of that, and what rustc, cargo, cc, c++ and cmake say they are; on Windows the checkout's commit, the package's
 name, commit and digest, and the pinned MSVC toolset and CMake, with which alone such a tree is built.
 DIR must be empty, and on Linux outside the checkout or under a path git ignores. `--prebuilt DIR`
 then plays the scenarios asked (`--sets` else the sets it was built for) as a run plays them, building
@@ -298,6 +298,22 @@ with the same C runtime (`crates/wz-msvc-asan-probe`), whose read one byte past 
 end in the sanitizer's report and whose read inside it must not, or the run is refused. The router is handed to the run
 (`--zenohd`): a Windows host provides nothing itself.
 
+UNDER COVERAGE (`--coverage LEVEL`, a tree built once on Linux, and `--profiles DIR`, its plays): the library is
+the release's build as above, under rustc's source-based coverage at LEVEL (`block`, `branch` or
+`condition`, the ones rustc takes), built by the same pinned nightly in a target directory of its own, the
+flags given to the host's target as a sanitizer's are; its standard library is the toolchain's, which is not
+measured. A library without the map, the counters or the runtime that writes them was not instrumented, and
+the build is refused. The manifest states the level and the flags (`inputs.instrumentation`), the
+toolchain, and the instrumented library's path (`libraries.W.link`), which is what a reader of the profiles
+gives llvm-cov. Every process of a play that has a program built against the library is told to write its
+profile to `DIR/<scenario id>/%c%p-%m.profraw` (`LLVM_PROFILE_FILE`), through the play's sandbox, so the
+profiles of one scenario are one directory; `%c` keeps the counters in the file as they are counted, so a
+program that is stopped leaves them. A play of the library that leaves no profile is a failure of its
+scenario, and a scenario whose directory holds profiles already is refused. The two options are one door:
+a tree under coverage is played with `--profiles` alone, and a tree under none never with it. Such a tree
+is no library to measure: `--measure` and `--record-seconds` refuse it, and the size verdict and both
+packages refuse an instrumented image by what it holds (`instrumentation.marks`).
+
 One verdict line per scenario and library (`pico-upstream on <host> <width>: <id> on <library>:`
 then PASS, FAIL with the reason, or NOT-MEASURED with the reason), and after each scenario's turn
 a line of the seconds it took, which names no library (`Runner.took`), appended to GITHUB_STEP_SUMMARY
@@ -347,7 +363,7 @@ from typing import Callable
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import pico_windows_package as pwp  # noqa: E402  the package's reader and compiler, the library's build pieces
 from artifact_root import artifact, artifact_dir  # noqa: E402  where the checkout's products are
-from instrumentation import NONE, SANITIZERS, WINDOWS_ASAN_GLOBALS, Instrumentation  # noqa: E402  what a build is under
+from instrumentation import COVERAGE_LEVELS, NONE, PROFILE_SUFFIX, SANITIZERS, WINDOWS_ASAN_GLOBALS, Instrumentation  # noqa: E402  what a build is under
 import elf_facts  # noqa: E402  the reader of an ELF, whose test images the selftest reads
 import profile_input  # noqa: E402  the profile a library is built from, registered here or kept outside
 import wz_config  # noqa: E402  the declaration, the feature table and the reference's switches
@@ -5054,8 +5070,13 @@ class Builder:
 class Runner:
     def __init__(self, host, subject: Library, reference: Library, zenohd: pathlib.Path, scratch: pathlib.Path,
                  control: bool, network: Network | None = None, group_batch: int | None = None,
-                 until: float | None = None, prebuilt: Prebuilt | None = None, keep: pathlib.Path | None = None):
+                 until: float | None = None, prebuilt: Prebuilt | None = None, keep: pathlib.Path | None = None,
+                 profiles: pathlib.Path | None = None):
         self.host = host
+        # Where the plays of a library under coverage write their profiles, each scenario's in a directory of
+        # its id (None under no coverage), and those each scenario's plays had left when last read.
+        self.profiles = profiles
+        self.profiled: dict[str, set[str]] = {}
         # Where every output of a play that is not a pass is kept whole (None: nowhere).
         self.keep = keep
         # The wall clock (seconds since the epoch) past which no play may run: a scenario whose plays
@@ -5101,11 +5122,11 @@ class Runner:
             if built.exe is None:
                 return built.why, letters[role] == LIBRARY and built.measured, built.said, []
             exes[role] = built.exe
-        played = self.played(sc, exes, tag, self.told(set(letters.values())))
+        played = self.played(sc, exes, tag, self.told(sc, set(letters.values())))
         if played.unmeasured:
             return played.unmeasured, False, self.shown(sc, tag, played), played.records
         why = judge(sc, played.records, sc.bound_s, played.port) + self.reported(
-            played.records, {role for role, _ in order_of(sc) if letters[role] == LIBRARY})
+            sc, played.records, {role for role, _ in order_of(sc) if letters[role] == LIBRARY})
         return "; ".join(why), True, self.shown(sc, tag, played) if why else "", played.records
 
     def script_attempt(self, case: ScriptCase, letter: str, tag: str) -> tuple[str, bool, str]:
@@ -5117,10 +5138,10 @@ class Runner:
             if built.exe is None:
                 return built.why, letter == LIBRARY and built.measured, built.said
             exes[proc.role] = built.exe
-        played = self.played(case, exes, tag, self.told({letter}))
+        played = self.played(case, exes, tag, self.told(case, {letter}))
         if played.unmeasured:
             return played.unmeasured, False, self.shown(case, tag, played)
-        why = played.findings + self.reported(played.records,
+        why = played.findings + self.reported(case, played.records,
                                               {proc.role for proc in case.procs} if letter == LIBRARY else set())
         return "; ".join(why), True, self.shown(case, tag, played) if why else ""
 
@@ -5142,11 +5163,17 @@ class Runner:
             said = f"the outputs of this play could not be kept whole in {kept}: {err}"
         return "\n".join(part for part in (text, f"--- {said}") if part)
 
-    def told(self, letters: set[str]) -> dict[str, str]:
+    def told(self, sc: Scenario | ScriptCase, letters: set[str]) -> dict[str, str]:
         """What the programs of a play built against the libraries `letters` name are told besides its
         addresses: what the library's instrumentation reads (`Instrumentation.told`), and nothing where
-        none is built against it. A program built against zenoh-pico reads none of it."""
-        return self.libs[LIBRARY].instrumentation.told(os.environ) if LIBRARY in letters else {}
+        none is built against it. A program built against zenoh-pico reads none of it. The directory the
+        scenario's profiles are told to go to is made here."""
+        if LIBRARY not in letters:
+            return {}
+        into = None if self.profiles is None else self.profiles / sc.id
+        if into is not None:
+            into.mkdir(parents=True, exist_ok=True)
+        return self.libs[LIBRARY].instrumentation.told(os.environ, into)
 
     def played(self, sc: Scenario | ScriptCase, exes: dict[str, pathlib.Path], tag: str,
                told: dict[str, str] | None = None) -> PlayResult:
@@ -5166,10 +5193,20 @@ class Runner:
                                   f"up and sends {PICO_GROUP[0]} to name in its place", [], None, None)
         return play_at(sc, exes, self.zenohd, work, True, adapter, self.group_batch, self.network.addresses, told)
 
-    def reported(self, records: list[Record], roles: set[str]) -> list[str]:
-        """The sanitizer's reports among what the processes of `roles`, each built against the library
-        under test, printed (none read when the library was built under no sanitizer)."""
-        return sanitizer_findings(records, roles) if self.libs[LIBRARY].instrumentation.sanitizer else []
+    def reported(self, sc: Scenario | ScriptCase, records: list[Record], roles: set[str]) -> list[str]:
+        """What the library's instrumentation says against a play of the scenario whose processes of
+        `roles` are built against it: a sanitizer's reports among what they printed, and, under coverage, no
+        profile the play left, since what it ran would then be missing from the measurement unsaid."""
+        instrument = self.libs[LIBRARY].instrumentation
+        if instrument.sanitizer:
+            return sanitizer_findings(records, roles)
+        if self.profiles is None or not roles:
+            return []
+        into = self.profiles / sc.id
+        before, left = self.profiled.get(sc.id, set()), profiles_in(into)
+        self.profiled[sc.id] = left
+        return [] if left - before else [f"the library was built under {instrument.title} and the play left no profile "
+                                         f"in {into}"]
 
     def scenario(self, sc: Scenario | ScriptCase, opened: list[Paired] | None = None) -> str | None:
         """PASS, FAIL, NOT-MEASURED or NOT-CARRIED for the scenario or script case on the library under
@@ -5587,14 +5624,59 @@ def cmd_run(args: argparse.Namespace, run: Callable[[str, dict[str, str]], int] 
 
 
 def instrumentation_asked(args: argparse.Namespace) -> Instrumentation:
-    """What the arguments of a run or a build ask its library to be built under."""
+    """What the arguments of a run or a build ask its library to be built under (`arguments_refused` holds
+    them to one)."""
+    level = getattr(args, "coverage", None)
+    if level:
+        return Instrumentation.with_coverage(level)
     return Instrumentation.of_word(getattr(args, "sanitizer", None) or "")
 
 
+def profiles_asked(args: argparse.Namespace, instrument: Instrumentation) -> pathlib.Path | None:
+    """Where the plays of a tree built under `instrument` write their coverage profiles (`--profiles`; None of
+    a tree under no coverage). Refused where a tree under coverage is given no place, whose plays would
+    measure nothing anyone reads, and where any other is given one, which nothing would write into; where
+    the path holds a `%`, which the profile runtime reads as a pattern of its own; and with `--measure`,
+    since what counts its own regions is not what the library takes."""
+    given = getattr(args, "profiles", None)
+    if not instrument.coverage:
+        if given:
+            raise Refusal(f"the tree was built under {instrument.title or 'no instrumentation'}, so no play of it writes "
+                          "a coverage profile into --profiles; build it with --coverage")
+        return None
+    if not given:
+        raise Refusal(f"the tree was built under {instrument.title}: --profiles names the directory its plays write "
+                      "their profiles into")
+    if getattr(args, "measure", None) is not None:
+        raise Refusal(f"--measure times the library's plays, and a library under {instrument.title} counts its own "
+                      "regions as it runs; time a tree built without it")
+    place = pathlib.Path(given).resolve()
+    if "%" in str(place):
+        raise Refusal(f"--profiles {place} holds a %, which the profile runtime reads as a pattern of its own")
+    return place
+
+
+def profiles_refusal(profiles: pathlib.Path | None, scenarios: list[Scenario | ScriptCase]) -> str | None:
+    """Why the scenarios' plays may not write their profiles into `profiles` (None where they may): the
+    directory of one of them holds profiles already, which a reader would merge with this run's."""
+    held = [sc.id for sc in scenarios if profiles is not None and profiles_in(profiles / sc.id)]
+    if not held:
+        return None
+    return (f"{profiles} holds profiles of {', '.join(held[:3])}" + (f" and {len(held) - 3} more" if len(held) > 3 else "")
+            + " already, which would be read with this run's; name a directory without them")
+
+
+def profiles_in(directory: pathlib.Path) -> set[str]:
+    """The names of the coverage profiles in `directory`; none where it is not there."""
+    return {path.name for path in directory.glob(f"*{PROFILE_SUFFIX}")}
+
+
 def say_instrumentation(host, subject: Library) -> None:
+    """What the run's library was instrumented with, in the words its log is told by (`INSTRUMENTED_RE`)."""
     if subject.instrumentation:
-        say(f"pico-upstream on {host.name} {host.width}: {subject.label} and the programs built against "
-            f"it run under {subject.instrumentation.title}; zenoh-pico and its programs under none")
+        programs = " and the programs built against it run" if subject.instrumentation.sanitizer else " runs"
+        say(f"pico-upstream on {host.name} {host.width}: {subject.label}{programs} under "
+            f"{subject.instrumentation.title}; zenoh-pico and its programs under none")
 
 
 def arm_scenarios(host, subject: Library, sets: list[str] | None,
@@ -6016,6 +6098,7 @@ def cmd_replay(args: argparse.Namespace, sets: list[str] | None, only: list[str]
     manifest, libs, prebuilt = read_asked(args)
     top = prebuilt.top
     subject, reference = libs[LIBRARY], libs[REFERENCE]
+    profiles = profiles_asked(args, subject.instrumentation)
     host_name = "windows" if on_windows else "linux"
     sets = sets if sets is not None else list(manifest.get("sets") or HOST_SETS[host_name])
     if on_windows and not args.zenohd:
@@ -6033,7 +6116,7 @@ def cmd_replay(args: argparse.Namespace, sets: list[str] | None, only: list[str]
         scratch = pathlib.Path(tmp)
         say_instrumentation(host, subject)
         scenarios = played_part(args, host, subject, arm_scenarios(host, subject, sets, only))
-        refusal = timing_refusal(args, scenarios)
+        refusal = timing_refusal(args, scenarios) or profiles_refusal(profiles, scenarios)
         if refusal:
             raise Refusal(refusal)
         unheld = [key for key in builds_of(scenarios) if key not in prebuilt.built]
@@ -6049,7 +6132,7 @@ def cmd_replay(args: argparse.Namespace, sets: list[str] | None, only: list[str]
         say_arm(host, subject, network, len(scenarios))
         runner = Runner(host, subject, reference, zenohd, scratch, not args.no_control, network,
                         library_group_batch(wz_config.load_decl(), library_values(subject)), args.until, prebuilt,
-                        output_kept(args))
+                        output_kept(args), profiles)
         return judged(args, runner, host, subject, scenarios)
 
 
@@ -6221,16 +6304,21 @@ def played_part(args: argparse.Namespace, host, subject: Library,
 SECONDS = pathlib.Path(__file__).resolve().with_name("pico_upstream_seconds.json")
 SECONDS_SCHEMA = "pico-upstream-seconds/1"
 TOOK_RE = re.compile(r"pico-upstream on (\w+) (\S+): (\S+): its (?:turn|further pairs) took ([0-9.]+) s")
+INSTRUMENTED_RE = re.compile(r"pico-upstream on \w+ \S+: .* runs? under (.+); zenoh-pico and its programs under none")
 ARM_RE = re.compile(r"pico-upstream on (\w+) (\S+): .* is zenoh-pico's (multi-threaded|single-threaded) arm;")
 
 
 def recorded(record: dict, logs: list[str], source: str) -> dict:
     """`record` with the seconds every scenario took in the `logs` of one run, its parts or the whole of
     it (`Runner.took`), in the place of what it held of the same host, width and arm. Refused where the
-    logs are of more than one of them, or say no scenario's."""
+    logs are of more than one of them, or say no scenario's, and where one is of an instrumented library,
+    whose plays take what its instrumentation makes of them."""
     arms: set[tuple[str, str, str]] = set()
     seconds: dict[str, float] = {}
     for log in logs:
+        under = INSTRUMENTED_RE.search(log)
+        if under:
+            raise Refusal(f"a log is of a library under {under.group(1)}, whose seconds are not the library's")
         arms |= {(m.group(1), m.group(2), m.group(3)) for m in ARM_RE.finditer(log)}
         for m in TOOK_RE.finditer(log):
             seconds[m.group(3)] = round(seconds.get(m.group(3), 0.0) + float(m.group(4)), 1)
@@ -6794,6 +6882,14 @@ def seconds_selftest(expect, refused) -> None:
     expect("a log that says no scenario's seconds, and logs of two widths, are refused",
            refused(lambda: recorded({"runs": []}, ["nothing"], "s"))
            and refused(lambda: recorded({"runs": []}, [log, log.replace("x64", "x86")], "s")))
+    for instrument in (Instrumentation.with_coverage("block"), Instrumentation.under_sanitizer("thread"), NONE):
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            say_instrumentation(Linux(), Library(LIBRARY, "w", [], [], [], instrumentation=instrument))
+        expect("the seconds of a run are no record of its scenarios' where its library was instrumented, which the run "
+               f"says ({instrument.word or 'none'})",
+               refused(lambda said=said: recorded({"runs": []}, [said.getvalue() + log], "s")) == bool(instrument),
+               said.getvalue())
     expect("a scenario's measured seconds are read by host, arm and width",
            measured_seconds(made, "windows", True, "tests/z_a") == {"x64": 11.5}
            and measured_seconds(made, "windows", False, "tests/z_a") == {}
@@ -7125,19 +7221,21 @@ def selftest() -> int:
                              "the other printed a sanitizer's report: SUMMARY: ThreadSanitizer: data race /w/f.c:3 in g"],
            found_reports)
 
+    a_play = SCENARIO_BY_ID["c11/z_pub"]
+
     def instrumented_runner(instrument: Instrumentation) -> Runner:
         return Runner(Linux(), Library(LIBRARY, "w", [], [], [], instrumentation=instrument),
                       Library(REFERENCE, "p", [], [], []),
                       pathlib.Path("zenohd"), pathlib.Path("."), True)
 
     expect("a run reads the reports only of a library built under a sanitizer",
-           instrumented_runner(NONE).reported(reports, {"subject"}) == []
-           and len(instrumented_runner(under_asan).reported(reports, {"subject"})) == 1)
+           instrumented_runner(NONE).reported(a_play, reports, {"subject"}) == []
+           and len(instrumented_runner(under_asan).reported(a_play, reports, {"subject"})) == 1)
     expect("a play of the library is told its sanitizer's options, those the caller states before the runner's, "
            "and a play of zenoh-pico alone is told nothing",
-           set(instrumented_runner(under_asan).told({LIBRARY, REFERENCE})) == {"ASAN_OPTIONS"}
-           and instrumented_runner(under_asan).told({REFERENCE}) == {}
-           and instrumented_runner(NONE).told({LIBRARY}) == {}
+           set(instrumented_runner(under_asan).told(a_play, {LIBRARY, REFERENCE})) == {"ASAN_OPTIONS"}
+           and instrumented_runner(under_asan).told(a_play, {REFERENCE}) == {}
+           and instrumented_runner(NONE).told(a_play, {LIBRARY}) == {}
            and under_tsan.told({"TSAN_OPTIONS": "x=1"}) == {"TSAN_OPTIONS": "x=1"}
            and "halt_on_error=1" in under_tsan.told({})["TSAN_OPTIONS"])
     expect("a library under a sanitizer that names no runtime links no program",
@@ -7170,6 +7268,97 @@ def selftest() -> int:
                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
             expect("a program linked by those words loads its library from the tree moved whole to another path",
                    ran and not built_in.exists(), [step.stdout for step in said])
+    covered_by = Instrumentation.with_coverage("condition")
+    coverage_flags = ["-Cinstrument-coverage", "-Zcoverage-options=condition", "-Csymbol-mangling-version=legacy",
+                      "-Zunstable-options", "-Cllvm-args=-runtime-counter-relocation"]
+    under_coverage = host_build_command(["z"], "x86_64-unknown-linux-gnu", covered_by, {"WZ_ARTIFACT_ROOT": "/t"})
+    expect("a library under coverage gives its flags to the host's target beside the configuration's own, as a "
+           "sanitizer's are given, keeps the toolchain's standard library and builds in a directory of its own; the "
+           "rest of its command is the release's",
+           under_coverage[len(plain_build) - 2:] == [
+               "--config", f"target.x86_64-unknown-linux-gnu.rustflags={json.dumps(coverage_flags)}",
+               "--target-dir", "/t/target/pico-upstream-coverage-condition"]
+           and under_coverage[:len(plain_build) - 2] == plain_build[:-2]
+           and library_toolchain(covered_by) == library_toolchain(under_tsan), under_coverage)
+    levels = [Instrumentation.with_coverage(level) for level in COVERAGE_LEVELS]
+    expect("each level of coverage is an instrumentation of its own, told by its word, and records its level in its "
+           "flags",
+           COVERAGE_LEVELS == ("block", "branch", "condition") and len({level.word for level in levels}) == 3
+           and [Instrumentation.of_word(level.word) for level in levels] == levels
+           and [level.rustflags()[1] for level in levels] == [f"-Zcoverage-options={name}" for name in COVERAGE_LEVELS]
+           and covered_by.record() == {"word": "coverage-condition", "flags": coverage_flags}, levels)
+
+    def unknown(make: Callable[[], object]) -> bool:
+        try:
+            make()
+        except ValueError:
+            return True
+        return False
+
+    expect("a level rustc does not take is no instrumentation, by the option or by a tree's word",
+           unknown(lambda: Instrumentation.with_coverage("mcdc")) and unknown(lambda: Instrumentation.with_coverage(""))
+           and unknown(lambda: Instrumentation.of_word("coverage-mcdc")))
+    plain_so = elf_facts.build_test_elf(soname="libl.so")
+    covered_so = elf_facts.build_test_elf(soname="libl.so", notes_=[
+        (name, "n", 1, b"LLVM_PROFILE_FILE") for name in ("__llvm_covmap", "__llvm_prf_cnts")])
+    expect("a library built under coverage holds its map, its counters and the runtime that writes them, and one "
+           "that lacks any is named for it",
+           covered_by.lacks(covered_so) == []
+           and covered_by.lacks(plain_so) == ["__llvm_covmap section", "__llvm_prf_cnts section", "profile runtime"]
+           and covered_by.lacks(covered_so.replace(b"LLVM_PROFILE_FILE", b"LLVM_PROFILE_NONE")) == ["profile runtime"],
+           (covered_by.lacks(covered_so), covered_by.lacks(plain_so)))
+
+    def asks(**given) -> argparse.Namespace:
+        return argparse.Namespace(**{"package": None, "host_library": None, "zenohd": None, **given})
+
+    expect("coverage is asked of a host library's tree built once and of nothing else, beside no sanitizer, and a "
+           "directory of profiles of a tree's plays alone",
+           not arguments_refused(asks(host_library="p", build_into="d", coverage="branch"))
+           and arguments_refused(asks(host_library="p", coverage="branch"))
+           and arguments_refused(asks(package="z", build_into="d", coverage="branch"))
+           and arguments_refused(asks(package="z", zenohd="r", coverage="branch"))
+           and arguments_refused(asks(prebuilt="d", coverage="branch"))
+           and arguments_refused(asks(host_library="p", build_into="d", coverage="branch", sanitizer="address"))
+           and not arguments_refused(asks(prebuilt="d", profiles="o"))
+           and arguments_refused(asks(host_library="p", profiles="o"))
+           and arguments_refused(asks(host_library="p", build_into="d", coverage="branch", profiles="o")))
+    expect("what is asked is one instrumentation", instrumentation_asked(asks(coverage="condition")) == covered_by
+           and instrumentation_asked(asks(sanitizer="thread")) == under_tsan and instrumentation_asked(asks()) == NONE)
+    with tempfile.TemporaryDirectory(prefix="pico-upstream-selftest-") as tmp:
+        into = pathlib.Path(tmp)
+        expect("a tree under coverage is played with a directory for its profiles and no other is: each way round is "
+               "refused, and so are a directory whose name the profile runtime would read as a pattern and a timing",
+               profiles_asked(asks(profiles=str(into)), covered_by) == into.resolve()
+               and profiles_asked(asks(), NONE) is None and profiles_asked(asks(), under_asan) is None
+               and refused(lambda: profiles_asked(asks(), covered_by))
+               and refused(lambda: profiles_asked(asks(profiles=str(into)), NONE))
+               and refused(lambda: profiles_asked(asks(profiles=str(into)), under_asan))
+               and refused(lambda: profiles_asked(asks(profiles=str(into / "a%pb")), covered_by))
+               and refused(lambda: profiles_asked(asks(profiles=str(into), measure=1), covered_by)))
+        sc_a, sc_b = SCENARIO_BY_ID["c11/z_put"], SCENARIO_BY_ID["tests/z_api_bytes_test"]
+        before_any = profiles_refusal(into, [sc_a, sc_b])
+        covering = Runner(Linux(), Library(LIBRARY, "w", [], [], [], instrumentation=covered_by),
+                          Library(REFERENCE, "p", [], [], []), pathlib.Path("z"), into / "runs", True, profiles=into)
+        told = covering.told(sc_a, {LIBRARY, REFERENCE})
+        expect("the programs of a play of the library are told to write their profiles into their scenario's own "
+               "directory, made for them, whatever the caller's own environment says, and a play of zenoh-pico alone "
+               "is told nothing",
+               told == {"LLVM_PROFILE_FILE": f"{into}/c11/z_put/%c%p-%m.profraw"}
+               and covered_by.told({"LLVM_PROFILE_FILE": "/elsewhere"}, into)["LLVM_PROFILE_FILE"].startswith(f"{into}/")
+               and (into / "c11" / "z_put").is_dir() and covering.told(sc_b, {REFERENCE}) == {}
+               and not (into / "tests").exists(), told)
+        empty = covering.reported(sc_a, reports, {"subject"})
+        (into / "c11" / "z_put" / "7-1_0.profraw").write_bytes(b"p")
+        wrote = covering.reported(sc_a, [reports[1]], {"subject"})
+        again = covering.reported(sc_a, [reports[1]], {"subject"})
+        expect("a play of the library that leaves no profile of its own is no pass, since what it ran would be missing "
+               "from the measurement unsaid; one of zenoh-pico alone leaves none",
+               len(empty) == 1 and "profile" in empty[0] and wrote == [] and len(again) == 1
+               and covering.reported(sc_b, reports, set()) == [], (empty, wrote, again))
+        expect("a scenario whose directory holds profiles of another run is refused before anything plays, as two runs' "
+               "would be read as one",
+               before_any is None and "c11/z_put" in (profiles_refusal(into, [sc_a, sc_b]) or "")
+               and profiles_refusal(into, [sc_b]) is None and profiles_refusal(None, [sc_a]) is None)
     expect("a sanitizer is a host library's: a package's run naming one is refused",
            arguments_refused(argparse.Namespace(package="z", host_library=None, zenohd="d", sanitizer="address"))
            and not arguments_refused(argparse.Namespace(package=None, host_library="p", zenohd=None,
@@ -9030,12 +9219,18 @@ def selftest() -> int:
 def arguments_refused(args: argparse.Namespace) -> bool:
     """Whether a run's arguments name no single library, or a package with no router: a host
     library's run provides its router where it is handed none (`Provisions`); or a sanitizer for
-    a package, whose DLL is run as it ships. A build into a directory (`--build-into`) is of one library
+    a package, whose DLL is run as it ships. Coverage is asked of the build of a host library's tree alone,
+    beside no sanitizer, since the tree's manifest is what tells it from a library to measure; the place of its
+    profiles (`--profiles`) of a replay alone. A build into a directory (`--build-into`) is of one library
     and plays nothing, so it takes no router, no addresses, no ids, no part, no deadline, no timing, no outputs to keep and no `--no-control` (its
     replays split and time the run); a replay (`--prebuilt`) is of the tree it reads, so it names no
     host library, no sanitizer and no Mbed TLS to build over, and a package or a width only to hold the
     tree to (`read_asked`). A width is asked of nothing else."""
     build_into, prebuilt = getattr(args, "build_into", None), getattr(args, "prebuilt", None)
+    if getattr(args, "coverage", None) and (not build_into or bool(args.package) or bool(getattr(args, "sanitizer", None))):
+        return True
+    if getattr(args, "profiles", None) and not prebuilt:
+        return True
     if build_into:
         return (bool(args.host_library) == bool(args.package) or bool(prebuilt) or bool(args.zenohd)
                 or (bool(args.package) and bool(getattr(args, "sanitizer", None)))
@@ -9076,6 +9271,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--keep-output")
     parser.add_argument("--mbedtls")
     parser.add_argument("--sanitizer", choices=sorted(SANITIZERS))
+    parser.add_argument("--coverage", choices=COVERAGE_LEVELS)
+    parser.add_argument("--profiles")
     parser.add_argument("--list", action="store_true")
     parser.add_argument("--seconds", action="store_true")
     parser.add_argument("--host-program-env", action="store_true")
