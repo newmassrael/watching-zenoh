@@ -8089,6 +8089,9 @@ mod listen_host;
     )
 ))]
 mod gap_after_sync;
+// The pacing of a UDP link's fragments (`datagram-fragment-pacing`) on the simulated network.
+#[cfg(all(feature = "fragment-pacing", feature = "push"))]
+mod fragment_pacing;
 // A listening session read by a driver of the program's executor, turn by turn, on the wall clock.
 // The driver polls the host's descriptors itself (`poll(2)`), as a POSIX program's executor does.
 #[cfg(all(
