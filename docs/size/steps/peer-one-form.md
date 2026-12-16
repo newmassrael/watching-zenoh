@@ -44,20 +44,20 @@ images before it is designed further.
 
 | step | deletes | remains | with share, B (low to high) | assumption, and how it is measured |
 |---|---|---|---:|---|
-| O1 pools | the client's inline peer tables or the pools, whichever is larger: one form of the peer's side, a pool of one face for the client | the pools, a core compiled once for every kind of row | 0 to 4,800 | the pools' one untyped core is no larger in the client than its inline tables, each compiled for its kind: the probe `pp-c-probe1b` (the client on pools of one face) reads it. If the client grows, the step is refused. |
+| O1 pools (refused) | none: the client keeps its inline peer tables, the peer its pools | two forms of the peer's side, the client's one peer inline | 0 (measured: the client grows) | the probe `pp-c-probe1b` put the client on pools of one face: `pico-client-coop-nostd` grew by 1,184 B (text 1,024), the observer's declare record (+746), the session's lend (+584) and the chain's lent slot (+208) against the inline table's apply (-519); the other three images did not move. The pools' one untyped core is larger in the client than its inline table, so the step is refused. |
 | O2 one add | the peer's own path of a face dialled beside the others (`dial_face`, `dial_besides`, `besides_dialled`, `note_besides_up`) | the take of a place every face goes through, the dial role's at the open | 1,100 to 2,000 | the take of a face is contract (a client takes one, a peer many) and the client's own place of its dial role stays (`DialRolePlace`, which section 7.16 of `peer-rows.md` measured smaller); only the second path of a dialled face goes |
 | O3 one pass | the look of several faces and its wait (`step_look`, `begin_look`, `session_turn`, `once_rows`, `faces/wait`) | one pass over the standing wait set, a row a face | 3,300 to 5,000 | the read lane's step (`l3-W1`) and the host's set (`WP-7`); the client's pass the same body over its one row |
 | O4 one writer | the fan-out's own decide and legs (`send_on_links`, `put_leg`, `fan_out_unheld`, `decide_alone`), and what they inline into the session's actions (`send_push_at` and `push_as`, 727 B over the client's) | the client's writer of a put, walked over the faces it reaches | 3,200 to 5,100 | the client's put on its one link (`put_on_dial`) becomes the walk of one row; the walk is a loop the client pays once, to be measured |
 | O5 port rows | the listener's own table, retry and refusal paths (`keep_listener`, `port_refused`, `listen_retrying`, `open_ports`, `faces/ports`), the address and endpoint texts the listener alone parses, the accepting role's own records | a port as a row kind of the one table, its step the accept; the accept and the dial one open of a link with the role a value | 3,200 to 5,900 | contract to the floor of zenoh-pico's peer step; the form above it goes |
 | O6 lock | the host lock where the peer's case alone threads | none where the cases thread alike | 0 to 1,600 | the two cases' threading read first: a difference of the cases is not a layer |
 
-Sum of O1 to O6: 10,800 to 24,400 B. Of the scout's bytes, the scout lane deletes the one reader
+Sum of O2 to O6: 10,800 to 19,600 B. Of the scout's bytes, the scout lane deletes the one reader
 of a multicast locator (WS-2a, 256 B of its own here, about 350 B with its share) and the erasure
 of the scout port's step (WS-3, not measured on this pair); the rest is the scout door the peer's
 case alone builds, a difference of the cases' features, which O7 (section 5) reads against
 zenoh-pico's scout. The other
-4,979 B are to read before any is claimed. With every range at its top, about 24,750 B of the
-48,496, against a floor of 8,642 B (zenoh-pico's peer and scout steps) that no form removes: 62 %
+4,979 B are to read before any is claimed. With every range at its top, about 19,950 B of the
+48,496, against a floor of 8,642 B (zenoh-pico's peer and scout steps) that no form removes: 50 %
 of what a form can remove at the top of the ranges, 28 % at their bottom.
 
 ## 3. What is not covered, and why it is said
@@ -78,7 +78,7 @@ session of many faces holds, and the rule that the body kept is the client's.
 
 | step | counted in | the part of it here |
 |---|---|---|
-| O1 pools | OL-2b, the remote job's match and hand-out (perf-rx) | the rows a peer writes, kept as the client keeps its one peer's |
+| O1 pools (refused) | OL-2b, the remote job's match and hand-out (perf-rx) | none: the client's inline table is smaller than the pools in it, measured |
 | O2 one add | OL-3, the open | the second path of a face dialled beside the others |
 | O3 one pass | OL-3, the read (the read lane); `face_read`'s part moves with OL-6 | the look of several faces |
 | O4 one writer | OL-3, the put (perf-tx); `send_place`'s part moves with OL-6 | the fan-out's own decide and legs |
@@ -123,7 +123,7 @@ verdicts of row K2 where the case builds them.
 
 ## 6. Order
 
-O1 first, on its probe: it decides whether the one form of the peer's side holds at no cost to the
-client, which every later step assumes of its own table. O3 is the read lane's and lands with it;
-O2 and O4 follow on the table O1 leaves; O5 after the read lane's port rows; O6 when the cases'
+O1 was first, on its probe, and is refused: the client stays on its inline table, the peer on its
+pools, and no later step assumes one form of the peer's side. O3 is the read lane's and lands with
+it; O2 and O4 follow on the two tables as they are; O5 after the read lane's port rows; O6 when the cases'
 threading is read.
