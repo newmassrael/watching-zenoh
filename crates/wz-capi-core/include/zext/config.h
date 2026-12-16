@@ -145,10 +145,10 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * address-ports in place of the address of a listener, so a session that
  * only dials derives one; text that is no IPv4 address of a node refuses
  * the document. z_open refuses with ZEXT_ERR_NO_OWNED_ADDRESS a config
- * whose zid is derived so (the fixed-keys profile states it) and that states
- * no zext/owned-address, no listener and no zid, before anything is dialled
- * or bound; a listener whose address names no node is refused the same way
- * at z_open. In a build with the switch-doors capability its
+ * whose zid is derived so and that states no zext/owned-address, no
+ * listener and no zid, before anything is dialled or bound; a listener
+ * whose address names no node is refused the same way at z_open. In a
+ * build with the switch-doors capability its
  * zext/entity-links states the rows zext_config_set_entity_links is lent (see
  * there); a build without it refuses the member. In a build with the
  * config-e2e capability (since revision

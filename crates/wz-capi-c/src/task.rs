@@ -223,6 +223,7 @@ pub unsafe extern "C" fn z_task_drop(this_: *mut crate::abi::z_moved_task_t) {
         drop crate::abi::z_owned_task_t,
         crate::abi::z_moved_task_t,
         z_internal_task_null,
+        z_internal_task_check,
         z_task_drop,
     );
     // SAFETY: the caller's contract, delegated.
