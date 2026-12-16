@@ -152,6 +152,8 @@ const CODECS: &[&str] = &[
     "declare",
     "linkstate",
     "linkstate_list",
+    // The message of one of seven kinds, after the seven documents it imports.
+    "network_message",
 ];
 
 /// A part of the regeneration, run on the repository root; `regen` runs each and says how long it

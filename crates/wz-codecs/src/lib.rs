@@ -785,6 +785,16 @@ codec_group!(
     ]
 );
 
+// The network message of any kind, read a record at a time (`NetworkMessageRecords`): each kind's
+// arm is under the feature its codec is, so the module is in every build.
+pub mod network_message {
+    codec_alloc_prelude!();
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../out/wz-codecs/network_message.rs"
+    ));
+}
+
 // R311qm — P4 linkstate-peer topology codecs. `linkstate_link` is the
 // bare-VLE-u64 element wrapper for the `links` repeat (SCE repeats only
 // codec types, not scalars); `linkstate` is one LinkState entry
@@ -1833,6 +1843,86 @@ mod ext_envelope_oracle {
             wire, ORACLE_WIRE,
             "encode(decode(oracle)) must round-trip byte-equivalent"
         );
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "codec-push",
+    feature = "codec-declare",
+    feature = "codec-request",
+    feature = "codec-response",
+    feature = "codec-response-final"
+))]
+mod network_message_records {
+    //! A Frame's payload read as the records `network_message.scxml` names.
+    use crate::network_message::{NetworkMessageRecord, NetworkMessageRecords};
+    use crate::wire_const::*;
+    use sce_forge_runtime::codec::CodecError;
+
+    /// One message of each kind, each the shortest its document allows.
+    const MESSAGES: [(u8, &[u8]); 7] = [
+        (N_MID_INTEREST, &[0x19, 0x03]),
+        (N_MID_RESPONSE_FINAL, &[0x1A, 0x05]),
+        (N_MID_RESPONSE, &[0x1B, 0x05, 0x01, 0x04, 0x01, 0x00]),
+        (N_MID_REQUEST, &[0x1C, 0x05, 0x01, 0x03]),
+        (N_MID_PUSH, &[0x1D, 0x01, 0x01, 0x01, 0x61]),
+        (N_MID_DECLARE, &[0x1E, 0x1A]),
+        (N_MID_OAM, &[0x1F, 0x02]),
+    ];
+
+    /// The kind a record was handed out as, by the id its constant names.
+    fn kind(record: &NetworkMessageRecord<'_, '_>) -> u8 {
+        match record {
+            NetworkMessageRecord::CodecZenohInterest(_) => N_MID_INTEREST,
+            NetworkMessageRecord::CodecZenohResponseFinal(_) => N_MID_RESPONSE_FINAL,
+            NetworkMessageRecord::CodecZenohResponse(_) => N_MID_RESPONSE,
+            NetworkMessageRecord::CodecZenohRequest(_) => N_MID_REQUEST,
+            NetworkMessageRecord::CodecZenohPush(_) => N_MID_PUSH,
+            NetworkMessageRecord::CodecZenohDeclare(_) => N_MID_DECLARE,
+            NetworkMessageRecord::CodecZenohOam(_) => N_MID_OAM,
+        }
+    }
+
+    /// Each kind is handed out by its own id and passed by its own layout when it is not read, and
+    /// a transport id ends the sequence before it with no refusal. Turned red by an arm of
+    /// `network_message.scxml` with another kind's id, and by its default arm taking the id.
+    #[test]
+    fn each_kind_is_handed_out_by_its_id_and_a_transport_id_ends_the_records_before_it() {
+        let mut payload: std::vec::Vec<u8> = MESSAGES
+            .iter()
+            .flat_map(|(_, wire)| wire.iter().copied())
+            .collect();
+        let end = payload.len();
+        payload.push(T_MID_KEEP_ALIVE);
+
+        let mut records = NetworkMessageRecords::new(&payload);
+        let mut at = 0;
+        for (mid, wire) in MESSAGES {
+            assert_eq!(records.next().as_ref().map(kind), Some(mid));
+            at += wire.len();
+            // The next head passes the record, so only a later read tells where it ended.
+            let mut upto = NetworkMessageRecords::new(&payload[..at]);
+            while upto.next().is_some() {}
+            assert_eq!((upto.consumed(), upto.verdict()), (at, Ok(())));
+        }
+        assert!(records.next().is_none());
+        assert_eq!((records.consumed(), records.verdict()), (end, Ok(())));
+    }
+
+    /// A record cut short refuses the sequence where it begins, read or passed by.
+    #[test]
+    fn a_record_cut_short_refuses_the_records_where_it_begins() {
+        let payload = [0x1A, 0x05, 0x1D, 0x01, 0x01, 0x05, 0x61];
+        let mut records = NetworkMessageRecords::new(&payload);
+        assert_eq!(
+            records.next().as_ref().map(kind),
+            Some(N_MID_RESPONSE_FINAL)
+        );
+        assert_eq!(records.next().as_ref().map(kind), Some(N_MID_PUSH));
+        assert!(records.next().is_none());
+        assert_eq!(records.consumed(), 2);
+        assert_eq!(records.verdict(), Err(CodecError::NeedMoreBytes));
     }
 }
 

@@ -118,8 +118,10 @@ pinned SCE holds the runtime (`forge-runtime`'s `records.rs`) and the conformanc
 
 **R.** `sources/codecs/network_message.scxml`: a `<sce:variant tag="peek.mid">` over a
 `<sce:peek-byte>` of five bits, one arm a kind (Interest, ResponseFinal, Response, Request, Push,
-Declare, OAM), each under the build feature its codec is (`codec-*`), no default arm, so a transport
-id ends the walk where it begins. `hand_records` becomes one loop over `NetworkMessageRecords::next`:
+Declare, OAM), each but the Interest and the OAM, which every build has, under the build feature its
+codec is (`codec-*`). The seven ids leave the tag's range open, so the variant states a default arm (SCE
+ADR 0100), the OAM; one message's decode reads it and the records do not (ADR 0130 section 1), so a
+transport id ends the walk where it begins. `hand_records` becomes one loop over `NetworkMessageRecords::next`:
 the bytes the walk read are `consumed()`, the record's span is `consumed()` before and after its
 read (the Request's `wire`, `read_alone`'s bytes), and what the consumer is asked before a read
 (`takes`) it is asked of the handle. Each arm's read is `read_with` with `ChainAdmission`; the
