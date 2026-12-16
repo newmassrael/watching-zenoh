@@ -4720,7 +4720,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // or none, is written from the head its plain way wrote, which the put's decision read:
         // each link's send takes the head where the link names the key by the head's declaration
         // and the put is a plain Put carrying the head's QoS, and the parts otherwise.
-        let named = tables(&core.app).named_at(put.keyexpr, put.wire.get().declared())?;
+        let declared = put.wire.get().declared();
+        // One leg goes to every face, so the key goes whole while a peer has a declaration to be
+        // told still.
+        #[cfg(wz_told_at_once)]
+        let declared = if core.told_every_link() {
+            declared
+        } else {
+            wz_session_core::session_tables::KeyexprRef::by_id(0)
+        };
+        let named = tables(&core.app).named_at(put.keyexpr, declared)?;
         Some(LinkLeg {
             put: &put.body,
             named,

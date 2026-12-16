@@ -17435,8 +17435,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// node's is before a client has come: synced is a statement about established sessions, not
     /// about whether a session exists.
     pub fn declarations_synced(&self) -> bool {
-        self.live()
-            .is_none_or(|core| core.0.faces.faces().all(|face| face.up.replay.finished()))
+        self.live().is_none_or(|core| core.0.told_every_link())
     }
 
     /// Whether a link of the session answers its peer's Interest: in a build with this crate's
@@ -20350,7 +20349,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 // A key the program named by a declaration the session holds back still goes whole
                 // (`declared-key-announce`).
-                if let Some(wire) = sent_wire(tables(&core.app), wire) {
+                let named = sent_wire(tables(&core.app), wire);
+                #[cfg(wz_told_at_once)]
+                let named = named.filter(|_| core.told_every_link());
+                if let Some(wire) = named {
                     send.abi.set(abi_names(wire, keyexpr));
                 }
                 // A face whose link ends under its send is passed over where the session passes over such

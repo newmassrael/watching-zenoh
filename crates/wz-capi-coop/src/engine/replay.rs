@@ -893,6 +893,12 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// Whether no face's replay is under way (`EngineHalf::replays_under_way`).
     fn replays_none(&self) -> bool;
 
+    /// Whether the peer of every face was told every declaration the session holds: no face's
+    /// replay is under way, read off the faces. A session that keeps nothing of what its peers
+    /// were told (`wz_told_at_once`) names the key of a put and of a get by a declaration only
+    /// while it holds, and whole otherwise: a peer not told the id yet cannot read it.
+    fn told_every_link(&self) -> bool;
+
     /// `Self::replay_turn_ms` while a replay is under way: the earliest turn of every face's.
     fn paced_turn_ms(&self) -> Option<u64>;
 }
@@ -1497,10 +1503,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn replays_none(&self) -> bool {
         let none = self.engine.replays_under_way.none();
         debug_assert!(
-            !none || self.faces.faces().all(|face| face.up.replay.finished()),
+            !none || self.told_every_link(),
             "a replay under way the count does not hold"
         );
         none
+    }
+
+    #[inline]
+    fn told_every_link(&self) -> bool {
+        self.faces.faces().all(|face| face.up.replay.finished())
     }
 
     // Out of line: the dues of a read's wait and the settle of the ledger each read it, one body.
