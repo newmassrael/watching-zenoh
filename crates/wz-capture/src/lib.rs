@@ -612,6 +612,9 @@ mod proto_range_tests;
 // Ungated like the rest of this crate: a writer of text over the schema
 // reader of `wz-app-frame`, with no capture and no codec in it.
 pub mod proto_schema;
+pub mod proto_schema_json;
+#[cfg(test)]
+mod proto_schema_many_tests;
 #[cfg(test)]
 mod proto_schema_tests;
 // Open-debt item 811 — the tracked capture of a publish that sets the three

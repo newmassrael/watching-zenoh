@@ -4140,6 +4140,17 @@ pub mod formats {
             Ok(())
         }
 
+        /// Take `set` as the declared schema files read, in place of reading
+        /// them when a rule first names a message.
+        ///
+        /// For the `.proto` door, which linked the same files to write the text
+        /// it is checking here: `set` must be what the files declared so far
+        /// read to, and a file declared after it discards it, as it discards a
+        /// set this map read for itself.
+        pub(crate) fn adopt_schema_set(&mut self, set: crate::proto_decode::SchemaSet) {
+            self.schema_set = Some(alloc::rc::Rc::new(set));
+        }
+
         /// The message `message` in the declared schema files, or `None` when
         /// the declarations carry none (the name is then only carried, as a
         /// profile rule's has always been).
@@ -4165,7 +4176,7 @@ pub mod formats {
                             text: f.text.as_bytes(),
                         })
                         .collect();
-                    let set = crate::proto_decode::SchemaSet::read(&files).map_err(|why| {
+                    let set = crate::proto_schema::read_set(&files).map_err(|why| {
                         FormatMapError::SchemaRefused(token.to_owned(), alloc::boxed::Box::new(why))
                     })?;
                     let set = alloc::rc::Rc::new(set);
