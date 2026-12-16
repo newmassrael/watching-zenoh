@@ -44,7 +44,10 @@ checked file by file.
   library's symbol version (`elf_facts.unbound_imports`): a program that links the library must
   define it, and a linker refuses the program that does not (a Rust crate's link-time hook, such as
   `critical-section`'s `_critical_section_1_0_acquire`, left by a graph that links no
-  implementation of it). Every build of a C library a program links is held to this rule alone,
+  implementation of it). A platform whose C library gives its symbols no versions says nothing this
+  way, so there the caller hands over what each needed library exports, read from the SDK
+  (`Rule.exports`): a symbol none of them exports is the finding, and one that only a library that
+  could not be read might export is said to be not measured (`judged_imports`). Every build of a C library a program links is held to this rule alone,
   a debug one too (`--imports`), against its row of `deploy/library_imports.json`: the symbols it
   leaves to the program on purpose, and a library with no row is refused.
 * In a shipped text a program or a tool reads (a header, a configuration document; `text_findings`),
@@ -333,6 +336,10 @@ class Rule:
     patterns: tuple[str, ...] = INTERNAL_PATTERNS
     #: The toolchain's public sources (`toolchain_library`); the pinned toolchain's when None.
     toolchain: re.Pattern[str] | None = None
+    #: What each library the file needs exports, by SONAME, None for one that could not be read
+    #: (`judged_imports`): for a platform whose C library gives its symbols no versions, and None itself
+    #: for every other, whose files name the version of each symbol they bind.
+    exports: Mapping[str, frozenset[str] | None] | None = None
 
 
 def runs(data: bytes) -> list[str]:
@@ -406,17 +413,37 @@ IMPORT_TABLE = pathlib.Path(__file__).resolve().parents[2] / "deploy" / "library
 IMPORT_SCHEMA = "wz-library-imports/1"
 
 
-def import_findings(data: bytes, left: frozenset[str] = frozenset()) -> list[str]:
-    """Each strong symbol an ELF leaves undefined with no version of a library it needs
-    (`elf_facts.unbound_imports`), but those its library's row leaves to the program (`left`);
-    nothing for another format."""
+def judged_imports(data: bytes, left: frozenset[str] = frozenset(),
+                   exports: Mapping[str, frozenset[str] | None] | None = None) -> tuple[list[str], list[str]]:
+    """The findings of the symbols an ELF leaves to the program that links it, and what could not be
+    measured of them; nothing for another format.
+
+    Each strong symbol it leaves undefined with no version of a library it needs
+    (`elf_facts.unbound_imports`) is a finding, but those its library's row leaves to the program
+    (`left`). With `exports` (`Rule.exports`) such a symbol is held to what the libraries the file needs
+    export: one of them exports it and it is none, every one was read and none does and it is a finding,
+    and otherwise whether one defines it is not measured, which is said and is no pass."""
     if not data.startswith(b"\x7fELF"):
-        return []
+        return [], []
     try:
-        names = elf_facts.unbound_imports(data)
+        names = [name for name in elf_facts.unbound_imports(data) if name not in left]
+        needed = elf_facts.dynamic_facts(data)["needed"] if exports is not None else []
     except elf_facts.ElfError as err:
-        return [f"an ELF that cannot be read: {err}"]
-    return [f"{IMPORT_KIND}: {name!r}" for name in names if name not in left]
+        return [f"an ELF that cannot be read: {err}"], []
+    if exports is not None:
+        read = [exports.get(library) for library in needed]
+        names = [name for name in names if not any(library and name in library for library in read)]
+        unread = [library for library, symbols in zip(needed, read) if symbols is None]
+        if unread:
+            return [], [f"whether a library it needs defines {name!r}: {', '.join(unread)} could not be read"
+                        for name in names]
+    return [f"{IMPORT_KIND}: {name!r}" for name in names], []
+
+
+def import_findings(data: bytes, left: frozenset[str] = frozenset(),
+                    exports: Mapping[str, frozenset[str] | None] | None = None) -> list[str]:
+    """The findings of `judged_imports` alone."""
+    return judged_imports(data, left, exports)[0]
 
 
 def read_import_table(text: str) -> dict[str, frozenset[str]]:
@@ -439,9 +466,9 @@ def read_import_table(text: str) -> dict[str, frozenset[str]]:
     return out
 
 
-def elf_findings(data: bytes) -> list[str]:
+def elf_findings(data: bytes, exports: Mapping[str, frozenset[str] | None] | None = None) -> list[str]:
     """A symbol table or a debug section of an ELF, and each symbol it leaves to the program that
-    links it (`import_findings`); nothing for another format."""
+    links it (`import_findings`, `exports` with it); nothing for another format."""
     if not data.startswith(b"\x7fELF"):
         return []
     try:
@@ -449,12 +476,12 @@ def elf_findings(data: bytes) -> list[str]:
     except elf_facts.ElfError as err:
         return [f"an ELF that cannot be read: {err}"]
     return [f"the section {s.name}, which a shipped library does not keep" for s in secs
-            if s.kind == SHT_SYMTAB or s.name.startswith((".debug", ".zdebug"))] + import_findings(data)
+            if s.kind == SHT_SYMTAB or s.name.startswith((".debug", ".zdebug"))] + import_findings(data, exports=exports)
 
 
 def findings(data: bytes, rule: Rule, what: str) -> list[str]:
     """The findings of the bytes of the shipped file named `what`."""
-    out = [f"{what}: {finding}" for finding in elf_findings(data)]
+    out = [f"{what}: {finding}" for finding in elf_findings(data, rule.exports)]
     # Read once over the bytes, not run by run: the list is thousands of paths.
     out += [f"{what}: a mapped path of the build: {path!r}"
             for path in build_normalization.ship_leaks(data, [(p, "") for p in rule.forbidden if p])]
@@ -1248,6 +1275,48 @@ def selftest() -> int:
            and any(IMPORT_KIND in finding for finding in elf_findings(leaves)))
     expect("a symbol its library's row leaves to the program is no finding",
            import_findings(leaves, frozenset({"_critical_section_1_0_release"})) == [])
+    # A platform whose C library gives its symbols no versions: the file binds the one library that has
+    # them by version, and `malloc` and a hook no library defines look alike in it.
+    plain = elf_facts.build_test_elf(needed=["libsocket.so.4", "libc.so.5"],
+                                     verneed=[("libsocket.so.4", ["libsocket.so.4"])],
+                                     symbols=[("socket", False, True, "libsocket.so.4", False),
+                                              ("malloc", False, True, None, False),
+                                              ("_critical_section_1_0_release", False, False, None, False),
+                                              ("__gmon_start__", False, True, None, True)])
+    hook = IMPORT_KIND + ": '_critical_section_1_0_release'"
+    libc = frozenset({"malloc", "free"})
+    expect("with no versions and no exports given, every unversioned symbol is a finding",
+           import_findings(plain) == [hook, IMPORT_KIND + ": 'malloc'"])
+    expect("a symbol a needed library exports is no finding, and one none of them exports is",
+           judged_imports(plain, exports={"libsocket.so.4": frozenset({"socket"}), "libc.so.5": libc}) == ([hook], []))
+    expect("a symbol a library the file does not need exports is a finding",
+           judged_imports(plain, exports={"libsocket.so.4": frozenset(), "libc.so.5": libc,
+                                          "libhook.so": frozenset({"_critical_section_1_0_release"})}) == ([hook], []))
+    for unread in ({"libsocket.so.4": None, "libc.so.5": libc}, {"libc.so.5": libc}):
+        expect("a symbol only a library that could not be read may define is not measured, and no finding",
+               judged_imports(plain, exports=unread)
+               == ([], ["whether a library it needs defines '_critical_section_1_0_release': "
+                        "libsocket.so.4 could not be read"]))
+    expect("with no library read, each unversioned symbol is not measured",
+           len(judged_imports(plain, exports={})[1]) == 2 and judged_imports(plain, exports={})[0] == [])
+    expect("the rule of a shipped file reads the exports it is given",
+           findings(plain, Rule(exports={"libsocket.so.4": frozenset(), "libc.so.5": libc}), "f") == [f"f: {hook}"]
+           and findings(plain, Rule(exports={"libsocket.so.4": frozenset(), "libc.so.5": libc
+                                             | {"_critical_section_1_0_release"}}), "f") == [])
+    # The name the ship rule gives `core` built from its source is one of the toolchain's, as the
+    # prebuilt one's is, and the same file under the sysroot's own token is not.
+    source = "/t" + build_normalization.STD_SOURCE + "/library/core/src/option.rs"
+    from_source = build_normalization.ship_mappings(
+        [], build_normalization.ship_prefixes({"workspace_root": "/w", "target_directory": "/w/t"},
+                                              {"CARGO_HOME": "/c"}, "/t", "abc123", std_source=True))
+    prebuilt = build_normalization.ship_mappings(
+        [], build_normalization.ship_prefixes({"workspace_root": "/w", "target_directory": "/w/t"},
+                                              {"CARGO_HOME": "/c"}, "/t", "abc123"))
+    expect("a source of the toolchain's library is public as a build from source names it, and a finding "
+           "under the sysroot's token",
+           findings(build_normalization._remapped(source, from_source).encode(), Rule(), "f") == []
+           and findings(build_normalization._remapped(source, prebuilt).encode(), Rule(), "f")
+           == ["f: a source file name: 'option.rs'"])
     good = {"about": "a", "schema": IMPORT_SCHEMA, "libraries": {"liba.so": {"left_to_the_program": ["hook"]}}}
     expect("the table is read into each library's names", read_import_table(json.dumps(good))
            == {"liba.so": frozenset({"hook"})})

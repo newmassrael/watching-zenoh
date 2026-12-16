@@ -107,7 +107,9 @@ compiler joins it, `..` kept, so a package that compiles another package's file 
 spelling of its own and maps it to that file's one name), after the broad prefixes that catch
 what no file names, each to the token of its role (`SHIP_ROLES`: `_checkout`, `_workspace`,
 `_rustc`, ...), which names no host, user or package. So the rule is one to one, and `ShipNames`
-reads a shipped library's paths back as the gate's rule writes them. A remap compares leading
+reads a shipped library's paths back as the gate's rule writes them. A build that compiles the
+standard library itself reads it from `rust-src` in the sysroot (`STD_SOURCE`), which is then the
+directory `_rustc` stands for, so its sources have the names a prebuilt library's have. A remap compares leading
 path components, so a file entry, written last, wins over the prefix that holds it. The list is thousands of flags, more than one environment variable
 carries, so it is an argument file the compiler reads (`@FILE`), named by the digest of its text
 so that cargo, which compares the flag and not the file, rebuilds when the list changes. The size
@@ -436,6 +438,11 @@ SHIP_ROLES = ("checkout", "artifacts", "workspace", "target", "cargo-home", "sys
 #: The role of the toolchain's virtual root `/rustc/<commit>`, under which its library sources keep
 #: their public names (`shipped_names.toolchain_library`).
 SHIP_TOOLCHAIN_ROLE = "rustc"
+#: Where the `rust-src` component keeps, under the sysroot, the tree the toolchain's own build names
+#: `/rustc/<commit>`: `library/core/src/lib.rs` is the same file under either. A build that compiles the
+#: standard library itself (`-Z build-std`) reads it here, so this directory takes that role in it
+#: (`ship_prefixes`).
+STD_SOURCE = "/lib/rustlib/src/rust"
 #: A name the rule gives a source file (`ship_name`), and a token it gives a broad prefix
 #: (`ship_role_token`): no role is twelve hex digits, so the two never meet.
 SHIP_NAME = re.compile(re.escape(SHIP_TO) + r"[0-9a-f]{12}")
@@ -642,18 +649,29 @@ def ship_role_token(role: str, nth: int = 0) -> str:
 
 
 def ship_prefixes(metadata: Mapping, env: Mapping[str, str], sysroot: str | None,
-                  rustc_commit: str | None, target_dir: str | None = None) -> list[tuple[str, str]]:
+                  rustc_commit: str | None, target_dir: str | None = None,
+                  std_source: bool = False) -> list[tuple[str, str]]:
     """The broad prefixes of the ship rule, for what no file entry names, each with its role
     (`SHIP_ROLES`): this checkout, the artifact root, the build's workspace and target directory
     (`target_dir`, the workspace's when not given), the cargo home, the toolchain's sysroot and its
-    virtual root `/rustc/<commit>`. Each directory once, under the first role that names it."""
+    virtual root `/rustc/<commit>`. Each directory once, under the first role that names it.
+
+    With `std_source` the build compiles the standard library from its source, and the directory of
+    those sources (`STD_SOURCE`) is the first of the toolchain's role: they keep the public names a
+    prebuilt library's have. Such a build links no prebuilt library, so no path is under the virtual
+    root; it is the role's second directory and takes a token of its own, one token standing for one
+    directory. A toolchain that states no sysroot then names no such directory, and is refused."""
+    if std_source and not sysroot:
+        raise NormalizationError("the build compiles the standard library from its source, and the compiler "
+                                 "stated no sysroot to find that source in")
     cargo_home = env.get("CARGO_HOME") or os.path.join(
         env.get("HOME") or env.get("USERPROFILE") or os.path.expanduser("~"), ".cargo")
     found = (("checkout", str(CHECKOUT)), ("artifacts", str(artifact_root(dict(env), CHECKOUT))),
              ("workspace", str(metadata["workspace_root"])),
              ("target", str(metadata["target_directory"]) if target_dir is None else target_dir),
              ("cargo-home", cargo_home), ("sysroot", sysroot or ""),
-             ("rustc", f"/rustc/{rustc_commit}" if rustc_commit else ""))
+             (SHIP_TOOLCHAIN_ROLE, sysroot.rstrip("/\\") + STD_SOURCE if std_source and sysroot else ""),
+             (SHIP_TOOLCHAIN_ROLE, f"/rustc/{rustc_commit}" if rustc_commit else ""))
     roles: dict[str, str] = {}
     for role, path in found:
         if path.rstrip("/\\"):
@@ -850,13 +868,13 @@ def ship_config_dir(metadata: Mapping, env: Mapping[str, str], checkout: pathlib
 
 def ship_remap(manifest: pathlib.Path, package: str, target: str,
                directory: pathlib.Path | None = None, env: Mapping[str, str] | None = None,
-               target_dir: pathlib.Path | None = None
+               target_dir: pathlib.Path | None = None, *, std_source: bool = False
                ) -> tuple[pathlib.Path, list[tuple[str, str]], dict]:
     """The ship rule for the library `package` of the workspace of `manifest` built for
     `target` in `target_dir` (the workspace's target directory at its product location when not
     given, where a build under an artifact root writes): the configuration file a build names with
     `--config` (written into `directory`, `ship_config_dir` when not given), the mappings it
-    gives, and the metadata they were read from."""
+    gives, and the metadata they were read from. `std_source` is `ship_prefixes`'."""
     env = os.environ if env is None else env
     proc = subprocess.run(metadata_command(manifest, target),
                           cwd=manifest.parent, capture_output=True, text=True, encoding="utf-8")
@@ -868,7 +886,7 @@ def ship_remap(manifest: pathlib.Path, package: str, target: str,
     built_in = artifact_dir(pathlib.Path(metadata["target_directory"]), dict(env), CHECKOUT) \
         if target_dir is None else target_dir
     maps = ship_mappings(ship_sources(metadata, package),
-                         ship_prefixes(metadata, env, sysroot, commit, str(built_in)))
+                         ship_prefixes(metadata, env, sysroot, commit, str(built_in), std_source))
     where = ship_config_dir(metadata, env) if directory is None else directory
     return write_ship_config(maps, where, target), maps, metadata
 
@@ -1323,6 +1341,26 @@ def selftest() -> int:
         expect("two roles with the same tail map to two names and read back as their own prefixes",
                written == ["_sysroot" + tail, "_rustc" + tail]
                and [back.source(w) for w in written] == ["/opt/rust" + tail, "/rustc/abc123" + tail])
+        # A build that compiles the standard library: its source directory lies inside the sysroot.
+        home = {"CARGO_HOME": "/opt/cargo"}
+        from_source = ship_prefixes(metadata, home, "/opt/rust", "abc123", std_source=True)
+        std_maps = ship_mappings([], from_source)
+        written = [_remapped(root + tail, std_maps) for root in ("/opt/rust" + STD_SOURCE, "/opt/rust", "/rustc/abc123")]
+        expect("the standard library's source of a build that compiles it has the toolchain's public name, and "
+               "the sysroot around it and the virtual root each a token of their own",
+               written == ["_rustc" + tail, "_sysroot" + tail, "_rustc2" + tail])
+        expect("each of them reads back as its own directory",
+               [ShipNames(std_maps, gate).source(w) for w in written]
+               == ["/opt/rust" + STD_SOURCE + tail, "/opt/rust" + tail, "/rustc/abc123" + tail])
+        expect("a build of a prebuilt standard library maps what it did, the source directory not named",
+               [p for p in from_source if not p[1].endswith(STD_SOURCE)]
+               == ship_prefixes(metadata, home, "/opt/rust", "abc123")
+               and len(from_source) == len(ship_prefixes(metadata, home, "/opt/rust", "abc123")) + 1)
+        try:
+            ship_prefixes(metadata, home, None, "abc123", std_source=True)
+            expect("a build of the standard library with no sysroot stated is refused", False)
+        except NormalizationError as e:
+            expect("a build of the standard library with no sysroot stated is refused", "no sysroot" in str(e))
         shipped = ship_mappings(sources, [("checkout", str(top / "ws")), ("workspace", str(crates)),
                                           ("target", str(crates / "target")),
                                           ("cargo-home", str(top / "home" / ".cargo"))])

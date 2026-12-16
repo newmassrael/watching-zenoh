@@ -803,8 +803,9 @@ pub fn bind_joined(
     })
 }
 
-/// The socket as the host names it, for the reading of each datagram's destination.
-#[cfg(unix)]
+/// The socket as the host names it, for the reading of each datagram's destination, on the unix
+/// systems that reading exists for (`told` of `Bound`).
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 fn raw_socket(socket: &Socket) -> wz_dgram_dest::RawSocket {
     use std::os::fd::AsRawFd;
     socket.as_raw_fd()
