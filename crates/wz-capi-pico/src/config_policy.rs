@@ -86,7 +86,7 @@ use wz_session_core::policy_document::Overrides;
 #[cfg(test)]
 use wz_session_core::policy_document::Resolved;
 #[cfg(feature = "config-policy")]
-use wz_session_core::policy_document::{self, PolicySet, Profile, Stated, Statement};
+use wz_session_core::policy_document::{self, PolicySet, Stated, Statement};
 #[cfg(feature = "config-document")]
 use wz_session_core::policy_document::{DocumentLayers, LimitSet, LimitStatement, StatedLimits};
 #[cfg(feature = "config-document")]
@@ -216,18 +216,22 @@ impl PolicyStatements {
         policy: &mut SessionPolicy,
         limits: &mut SessionLimits,
     ) -> Result<(), ZResult> {
+        // A build with the document door resolves every config as a document, one that states
+        // nothing included, which resolves as `resolve_profile_into` does: one resolution, and
+        // one reading of a profile's name, in the build.
         #[cfg(feature = "config-document")]
-        if !self.document.states_nothing() {
+        {
             let overrides = Overrides {
                 profile: self.profile,
                 statements: Stated::Set(&self.api),
                 ..Overrides::default()
             };
-            return self.document.resolve_into(overrides, policy, limits);
+            self.document.resolve_into(overrides, policy, limits)
         }
         // Without a document only the profile a door names states limits, and only where the build
         // declares a profile with limits: elsewhere the policies alone are written, and the build
         // links none of the limits' resolution.
+        #[cfg(not(feature = "config-document"))]
         policy_document::resolve_profile_into(self.profile, Stated::Set(&self.api), policy, limits)
             .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)
     }
@@ -394,7 +398,11 @@ impl PolicyStatements {
     /// the build does not have is `Z_ERR_CONFIG_INVALID_VALUE`, the code the open's resolution
     /// gives it.
     fn state_profile(&mut self, id: &str) -> Result<(), ZResult> {
-        let profile = Profile::find(id).ok_or(Z_ERR_CONFIG_INVALID_VALUE)?;
+        // The resolution's own reading of a name, so the build holds one walk of the profiles.
+        let profile = policy_document::profile_named(Some(id), policy_document::Origin::Api)
+            .ok()
+            .flatten()
+            .ok_or(Z_ERR_CONFIG_INVALID_VALUE)?;
         self.profile = Some(profile.id);
         Ok(())
     }
@@ -1664,9 +1672,9 @@ mod tests {
     #[cfg(feature = "config-document")]
     use wz_session_core::json5::{self, Json5Value};
     use wz_session_core::policy_binding::{Binding, PolicyEntry};
-    use wz_session_core::policy_document::Origin;
     #[cfg(feature = "config-document")]
     use wz_session_core::policy_document::EXT_MEMBER;
+    use wz_session_core::policy_document::{Origin, Profile};
 
     /// A config made by `z_config_default`, which the test drops.
     struct Config(z_owned_config_t);

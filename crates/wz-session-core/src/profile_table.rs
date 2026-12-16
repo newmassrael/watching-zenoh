@@ -1044,7 +1044,7 @@ mod tests {
     #[cfg(wz_build_profiles)]
     #[test]
     fn each_profile_the_build_declares_opens_a_session_at_the_values_of_its_row() {
-        use crate::policy_document::{resolve_under_into, Base};
+        use crate::policy_document::{resolve_layers_into, Base, DocumentLayers};
         use crate::profile_rows::{read, Limit, Row};
 
         let rows: std::vec::Vec<Row> = super::built::BUILD_PROFILE_TEXTS
@@ -1135,8 +1135,14 @@ mod tests {
             }
             assert_eq!(unapplied.next(), None, "{id}");
             let (mut policy, mut limits) = (SessionPolicy::defaults(), SessionLimits::defaults());
-            resolve_under_into(overrides, &mut policy, &mut limits)
-                .expect("what resolve_under took");
+            resolve_layers_into(
+                DocumentLayers::default(),
+                overrides,
+                &mut policy,
+                &mut limits,
+                None,
+            )
+            .expect("what resolve_under took");
             assert_eq!((policy, limits), (resolved.policy, resolved.limits.session));
         }
     }

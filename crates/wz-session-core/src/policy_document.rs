@@ -602,10 +602,8 @@ pub struct Profile {
 }
 
 impl Profile {
-    /// The profile of the build whose id is `id`.
-    // One body for every reader of a profile by its id, rather than the walk copied into each: a
-    // table of a few profiles is short enough that each caller would hold one of its own.
-    #[inline(never)]
+    /// The profile of the build whose id is `id`. A resolution reads a name through
+    /// [`profile_named`], the one place a name becomes a profile or a refusal.
     pub fn find(id: &str) -> Option<&'static Profile> {
         PROFILES.iter().find(|profile| profile.id == id)
     }
@@ -1908,45 +1906,18 @@ fn compose_document<'a>(
     resolved
 }
 
-/// [`resolve_under`] for a creator that keeps no record of where each value came from, written
-/// where its snapshots lie: the profile `overrides` names and then its statements over `policy`,
-/// and its limits over `limits`, the snapshot of a session's, for a creator that holds no
-/// runtime's limits ([`Base::session`]). Over the same snapshots it accepts what `resolve_under`
-/// accepts and writes the snapshots that resolves.
-///
-/// No [`Resolved`] and no [`Refusals`] is made: the origin of every policy and limit and room
-/// for eight refusals are what make a resolution heavy on the stack of an open that is to stay
-/// shallow. The first refusal ends the resolution and is answered; what was written by then is no
-/// resolution, and the caller drops it.
-// The refusal is held inline because the core has no heap to box it in.
-#[allow(clippy::result_large_err)]
-pub fn resolve_under_into<'a>(
-    overrides: Overrides<'_, 'a>,
-    policy: &mut SessionPolicy,
-    limits: &mut SessionLimits,
-) -> Result<(), Refusal<'a>> {
-    resolve_policy_into(overrides.profile, overrides.statements, policy)?;
-    // An unknown profile was refused above.
-    #[cfg(wz_profile_limits)]
-    if let Some(profile) = overrides.profile.and_then(Profile::find) {
-        write_limits(
-            limits,
-            None,
-            Origin::Profile(profile.id),
-            profile.limit_layer().1,
-        )?;
-    }
-    write_limits(limits, None, Origin::Api, overrides.limits)
-}
-
 /// [`resolve_layers_under`] for a creator that keeps no record of where each value came from,
 /// written where its snapshots lie: the profile `overrides` names, else the document's, then the
 /// document's statements and the caller's over `policy`, then the document's limits and the
 /// caller's over `session`, and over `runtime` for a limit of a runtime when the creator holds
 /// one (`Some`). Over the same snapshots it accepts what `resolve_layers_under` accepts, writes
-/// the snapshots that resolves and answers the first refusal that would list, as
-/// [`resolve_under_into`] answers for `resolve_under`; what was written by then is no
-/// resolution, and the caller drops it.
+/// the snapshots that resolves and answers the first refusal that would list; what was written by
+/// then is no resolution, and the caller drops it. A creator that holds no document hands it none
+/// (`DocumentLayers::default()`), and resolves what [`resolve_under`] resolves.
+///
+/// No [`Resolved`] and no [`Refusals`] is made: the origin of every policy and limit and room
+/// for eight refusals are what make a resolution heavy on the stack of an open that is to stay
+/// shallow.
 // The refusal is held inline because the core has no heap to box it in.
 #[allow(clippy::result_large_err)]
 pub fn resolve_layers_into<'a>(
@@ -1957,10 +1928,17 @@ pub fn resolve_layers_into<'a>(
     mut runtime: Option<&mut RuntimeLimits>,
 ) -> Result<(), Refusal<'a>> {
     // Both are looked for, the document's first, as `compose_document` does: a profile either
-    // names that the build has not is refused, whichever is written.
-    let named = profile_named(document.profile, Origin::Document)?;
-    let stated = profile_named(overrides.profile, Origin::Api)?;
-    let chosen = stated.or(named);
+    // names that the build has not is refused, whichever is written, and the caller's is written
+    // over the document's.
+    let mut chosen = None;
+    for (id, layer) in [
+        (document.profile, Origin::Document),
+        (overrides.profile, Origin::Api),
+    ] {
+        if let Some(profile) = profile_named(id, layer)? {
+            chosen = Some(profile);
+        }
+    }
     if let Some(profile) = chosen {
         write_layer(&POLICIES, policy, &profile.layer())?;
     }
@@ -1995,10 +1973,11 @@ pub fn resolve_layers_into<'a>(
 }
 
 /// The profile of the build `id` names, `None` when it names none; an id the build has no
-/// profile for is refused in `layer`, the layer that named it.
+/// profile for is refused in `layer`, the layer that named it. Every resolution and every door
+/// that takes a profile's name reads it here, so a build holds one walk of the table of profiles.
 // The refusal is held inline because the core has no heap to box it in.
 #[allow(clippy::result_large_err)]
-fn profile_named<'a>(
+pub fn profile_named<'a>(
     id: Option<&'a str>,
     layer: Origin,
 ) -> Result<Option<&'static Profile>, Refusal<'a>> {
@@ -2039,36 +2018,12 @@ fn write_limits<'a>(
     }
 }
 
-/// [`resolve_under_into`] for a creator that states no limit: the profile `profile` names and then
-/// `statements`, written over `policy`. No limit is read, so a build whose creators state none
-/// links neither the tables of the limits nor their selection.
-// The refusal is held inline because the core has no heap to box it in.
-#[allow(clippy::result_large_err)]
-pub fn resolve_policy_into<'a>(
-    profile: Option<&'a str>,
-    statements: Stated<'_, 'a>,
-    policy: &mut SessionPolicy,
-) -> Result<(), Refusal<'a>> {
-    if let Some(id) = profile {
-        let Some(profile) = Profile::find(id) else {
-            return Err(Refusal {
-                layer: Origin::Api,
-                reason: Reason::UnknownProfile { profile: id },
-            });
-        };
-        write_layer(&POLICIES, policy, &profile.layer())?;
-    }
-    let api = Layer {
-        origin: Origin::Api,
-        statements,
-    };
-    write_layer(&POLICIES, policy, &api)
-}
-
-/// [`resolve_policy_into`] with the limits the profile states written over `limits`: what a
-/// creator that states no limit of its own resolves, so a session opened under a profile the build
-/// declares with limits (`[profile.limits]`) opens at them whether or not anything else states a
-/// limit. A build none of whose profiles states a limit writes none and links no selection of one.
+/// [`resolve_layers_into`] for a creator that states no limit of its own and holds no document:
+/// the profile `profile` names and then `statements`, written over `policy`, and the limits the
+/// profile states (`[profile.limits]`) over `limits`, so a session opened under a profile the build
+/// declares with limits opens at them whether or not anything else states a limit. No limit of a
+/// creator is read, so a build none of whose profiles states a limit links neither the tables of
+/// the limits nor their selection.
 // The refusal is held inline because the core has no heap to box it in.
 #[allow(clippy::result_large_err)]
 pub fn resolve_profile_into<'a>(
@@ -2077,10 +2032,17 @@ pub fn resolve_profile_into<'a>(
     policy: &mut SessionPolicy,
     limits: &mut SessionLimits,
 ) -> Result<(), Refusal<'a>> {
-    resolve_policy_into(profile, statements, policy)?;
-    // An unknown profile was refused above.
+    let profile = profile_named(profile, Origin::Api)?;
+    if let Some(profile) = profile {
+        write_layer(&POLICIES, policy, &profile.layer())?;
+    }
+    let api = Layer {
+        origin: Origin::Api,
+        statements,
+    };
+    write_layer(&POLICIES, policy, &api)?;
     #[cfg(wz_profile_limits)]
-    if let Some(profile) = profile.and_then(Profile::find) {
+    if let Some(profile) = profile {
         write_limits(
             limits,
             None,
@@ -2126,15 +2088,13 @@ fn find_profile<'a>(
     layer: Origin,
     refusals: &mut Refusals<'a>,
 ) -> Option<&'static Profile> {
-    let id = id?;
-    let found = Profile::find(id);
-    if found.is_none() {
-        refusals.push(Refusal {
-            layer,
-            reason: Reason::UnknownProfile { profile: id },
-        });
+    match profile_named(id, layer) {
+        Ok(found) => found,
+        Err(refused) => {
+            refusals.push(refused);
+            None
+        }
     }
-    found
 }
 
 #[cfg(feature = "alloc")]
@@ -3853,6 +3813,17 @@ mod tests {
         );
     }
 
+    /// What a creator that holds no document writes: [`resolve_layers_into`] handed none.
+    // The refusal is held inline because the core has no heap to box it in.
+    #[allow(clippy::result_large_err)]
+    fn resolve_without_a_document<'a>(
+        overrides: Overrides<'_, 'a>,
+        policy: &mut SessionPolicy,
+        limits: &mut SessionLimits,
+    ) -> Result<(), Refusal<'a>> {
+        resolve_layers_into(DocumentLayers::default(), overrides, policy, limits, None)
+    }
+
     /// The resolution written into the snapshots answers what `resolve_under` answers for a
     /// session's creator: the same snapshots when it accepts, and the first of its refusals when
     /// it refuses, for no statement, a policy, a profile, a profile the build does not have, a
@@ -3916,7 +3887,7 @@ mod tests {
             let recorded = resolve_under(base, overrides);
             let mut policy = base;
             let mut limits = SessionLimits::defaults();
-            let written = resolve_under_into(overrides, &mut policy, &mut limits);
+            let written = resolve_without_a_document(overrides, &mut policy, &mut limits);
             match recorded {
                 Ok(resolved) => {
                     assert_eq!(written, Ok(()), "{overrides:?}");
@@ -3940,19 +3911,19 @@ mod tests {
                 limits: StatedLimits::Read(&[]),
             };
             assert_eq!(
-                resolve_under_into(overrides, &mut policy, &mut limits),
+                resolve_without_a_document(overrides, &mut policy, &mut limits),
                 Ok(())
             );
             assert_ne!(policy, base, "the statement moved the snapshot");
         }
     }
 
-    /// A resolution of the policies alone writes what the whole resolution writes of the same
-    /// profile and statements, and refuses what it refuses, and leaves no limit to read. Turned
-    /// red by a layer `resolve_policy_into` skips, writes in another order, or refuses apart from
-    /// `resolve_under_into`.
+    /// A resolution with no limit of the creator's own writes what the whole resolution writes of
+    /// the same profile and statements, the profile's limits among them, and refuses what it
+    /// refuses. Turned red by a layer `resolve_profile_into` skips, writes in another order, or
+    /// refuses apart from `resolve_layers_into`.
     #[test]
-    fn a_resolution_of_the_policies_alone_writes_what_the_whole_one_writes() {
+    fn a_resolution_with_no_limit_of_its_own_writes_what_the_whole_one_writes() {
         let base = SessionPolicy::defaults();
         let ring = another::<EventRingFull>().unwrap_or(EventRingFull::DEFAULT);
         let stated = [Statement::new("event-ring-full", id_of(ring))];
@@ -3972,7 +3943,7 @@ mod tests {
         for (profile, statements) in cases {
             let mut whole = base;
             let mut limits = SessionLimits::defaults();
-            let answered = resolve_under_into(
+            let answered = resolve_without_a_document(
                 Overrides {
                     profile,
                     statements,
@@ -3982,20 +3953,26 @@ mod tests {
                 &mut limits,
             );
             let mut alone = base;
+            let mut alone_limits = SessionLimits::defaults();
             assert_eq!(
-                resolve_policy_into(profile, statements, &mut alone),
+                resolve_profile_into(profile, statements, &mut alone, &mut alone_limits),
                 answered,
                 "{profile:?} {statements:?}"
             );
             if answered.is_ok() {
-                assert_eq!(alone, whole, "{profile:?} {statements:?}");
+                assert_eq!(
+                    (alone, alone_limits),
+                    (whole, limits),
+                    "{profile:?} {statements:?}"
+                );
             }
         }
         // CONTROL: a value stated over the build default is written into the snapshot.
         if ring != EventRingFull::DEFAULT {
             let mut policy = base;
+            let mut limits = SessionLimits::defaults();
             assert_eq!(
-                resolve_policy_into(None, Stated::Read(&stated), &mut policy),
+                resolve_profile_into(None, Stated::Read(&stated), &mut policy, &mut limits),
                 Ok(())
             );
             assert_ne!(policy, base, "the statement moved the snapshot");
@@ -4017,7 +3994,7 @@ mod tests {
         for profile in ids {
             let mut whole = base;
             let mut whole_limits = SessionLimits::defaults();
-            let answered = resolve_under_into(
+            let answered = resolve_without_a_document(
                 Overrides {
                     profile,
                     statements: Stated::Read(&[]),
