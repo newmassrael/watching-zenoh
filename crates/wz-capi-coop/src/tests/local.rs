@@ -335,6 +335,53 @@ fn the_one_hand_out_tells_each_owed_listener_its_verdict_once() {
     });
 }
 
+/// The close tells no matching listener the end of its match, as zenoh's close takes its matching
+/// listeners out before anything of the session goes (`zenoh/src/api/session.rs` @
+/// `let _matching_listeners = std::mem::take(&mut state.matching_listeners);`): a listener whose
+/// row the close's walk reaches after the subscriber's hears nothing of the subscriber's going.
+/// The CONTROL is the match each listener was told before the close. Turned red by a close that
+/// reads and tells the verdicts as an undeclaration does (`Session::read_matching` in
+/// `Session::let_go_of_rows`).
+#[cfg(feature = "key-matching-listener")]
+#[test]
+fn the_close_tells_no_matching_listener_the_end_of_its_match() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_delivering();
+        let listen = |key: &str| {
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let into = log.clone();
+            engine
+                .declare_matching_listener(
+                    FilterPlane::Subscribers,
+                    key,
+                    wz_capi_port::MatchingSink::shared(move |matching| {
+                        into.lock().unwrap().push(matching)
+                    }),
+                    true,
+                )
+                .expect("a session with rows left declares");
+            log
+        };
+        let heard = |log: &Arc<Mutex<Vec<bool>>>| log.lock().unwrap().clone();
+        let before = listen("demo/l/v");
+        let _ = subscribe(&engine, "demo/l/v", Locality::Any);
+        let after = listen("demo/l/v");
+        assert_eq!(
+            (heard(&before), heard(&after)),
+            (vec![true], vec![true]),
+            "CONTROL: each listener is told the subscriber's match"
+        );
+        wz_capi_port::SessionDrive::close(&*engine);
+        assert_eq!(
+            (heard(&before), heard(&after)),
+            (vec![true], vec![true]),
+            "the close told no listener the match's end"
+        );
+    });
+}
+
 /// A matching listener is named by the word of its own row, and a subscriber stands in a row of
 /// the same table of entities, so a word may name the subscriber's row: retracting a listener by
 /// that word leaves the subscriber's callback where it was, and the subscriber's id, numbered apart
