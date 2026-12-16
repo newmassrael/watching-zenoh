@@ -596,6 +596,14 @@ paths = ["profile-input/*.conf"]
 name = "session-profiles-file"
 paths = ["profile-input/*.toml"]
 
+# THE CRATE A PACKAGE HANDS ITS BUILD IN THE PLACE OF THE SLOT (docs/design/package-extension-points.md,
+# section 2): the package's own crate implementing wz-package-face, which the build patches in over
+# crates/wz-package-slot when the configuration's `CONFIG_WZ_PACKAGE_SLOT` names it. Put in this
+# checkout's git-ignored `profile-input/package-slot/`, and sent by its content to a run that names it.
+[[untracked_input]]
+name = "package-slot"
+paths = ["profile-input/package-slot/**"]
+
 # ZENOH-PICO'S PROGRAMS ON THE RELEASE DLL, ON WINDOWS: what the Platform workflow's `package-windows` and
 # `pico-upstream-windows` jobs make on a hosted runner (the package of host-peer-ext-admin without `std`,
 # its regression test, zenoh-pico's own programs on it through the stock zenohd of the pin), on the

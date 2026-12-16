@@ -44,7 +44,7 @@ measures a library and not itself.
 
 | policy | values measured | acts on | engine reach on the release library |
 |---|---|---|---|
-| `tx-no-progress-deadline` | off, on | a blocking put on a link that takes nothing for `TX_NO_PROGRESS_WINDOW_US` (1 s) | decided in `wz-session-core/src/tx_deadline.rs`; S1 and S2 show the release library honours it (Results) |
+| `tx-no-progress-deadline` | off, on | a blocking put on a link that takes nothing for `TX_NO_PROGRESS_WINDOW_US` (the whole wait unless a deployment states a shorter one; rows R1 and R3 state 1 s) | decided in `wz-session-core/src/tx_deadline.rs`; S1 and S2 show the release library honours it (Results) |
 | `tx-expiry-keeps-session` | off, on | a blocking put that finds no room before its deadline (`wait_before_close`, 5 s, or the window above) | the same module; S2 shows it honoured, with a departure (Results) |
 | `held-publish-drop` | held-faces, every-face | a droppable put while a blocking send on another face holds the session | the cooperative engine only (`wz-capi-coop/src/arena.rs`) |
 | `reliable-gap-reconnect` | off, always | a forward jump of the reliable channel's sequence number | the gate is in the shared drive (`wz-session-core/src/drive.rs` `refuse_frame`). The 2026-12-01 Results show no effect: TCP never jumps, and the group path did not read it then. The group path reads it since `docs/design/publish-retry-and-group-gap.md` (a gap lets the member go and the group admits it again), which the S5 member columns measure |
