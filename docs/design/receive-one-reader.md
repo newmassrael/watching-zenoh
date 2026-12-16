@@ -1131,39 +1131,50 @@ three places:
 
 | where | asks | counted |
 |---|---|---:|
-| between two messages of a stretch | `reads_stop_for_room`, out of line: 16 of its 25 save and restore registers for the walk of the kept Requests it never takes | 25 a message |
+| between two Pushes of a run | `reads_stop_for_room`, out of line: 16 of its 25 save and restore registers for the walk of the kept Requests it does not take | 25 a message |
 | the face's turn, before its input and after | the marks of the replies and the Finals (`owes_of`, `finals_owed_at`) three times, `send_answers_owed` twice, the Requests kept twice, then the link's input, its buffer and its send half, and the facts written again | about 150 a read |
 | the reader's next pass | the facts just written, read again by `pass_on_kept` and by `kept_face`, with the face's row looked up twice | about 45 a read |
 
-The first is the largest body of the receive outside the program's callback that gives a run nothing.
+The first is the largest body of the receive outside the program's callback, and it is a question a
+Push has no part in. The stop it asks for keeps room for the next Request and for the one refused
+Final a link's place holds (`docs/design/reader-stops-for-room.md`, "Where the read stops"). A Push
+takes neither. The walk asks the same before the first Push of a run and before the record after
+its last, so the run's own asking decides nothing a Request would see.
 
-**The structure.** One word of the face says what it owes, a bit a debt: a reply held, a refused
-Request's Final, a Final left in a query's row, declarations not told, a write left on the link, the
-rest of an Interest's answer, a Request kept, a close asked for. Who comes to owe sets its bit after
-it wrote the debt. The read takes the word once before its input and serves the bits it finds; a debt
-its service leaves sets the bit again. Between two messages the word is the one load. The next pass
-reads the same word. There is no second path: a turn with no bit set runs the same body, whose
-services have nothing to do.
+**Step E1, built: a run asks no room.** The walk of the records is the one place that asks
+(`EventSink::takes_another`); `RepeatSink::take_repeats` is told of no stop. What changes is when a
+link that comes to owe under a run stops: at the run's end and not at the next Push, so at most one
+frame later. Deleted: the run's question of the
+room and of the Interest's answer, and the stop handed down to it. Estimated, not measured: 25 a
+message, so a per of about 192 and a net of about 311 in these runs. The images held against
+zenoh-pico name no `push-runs` and do not move.
 
-**Deleted by it**: `Session::reads_stop_for_room` as a question asked of each message, the three
-`owes_of`, `finals_owed_at`, the second `send_answers_owed`, the question of the Requests kept after
-the input, and the facts' bits that say a debt (`ReadFacts::waits_for_room`,
-`ReadFacts::reads_stopped`) with the two counts `written` and `drained`.
+**Step E2, designed: one word of what the face owes.** A bit a debt: a reply held, a refused
+Request's Final, a Final left in a query's row, declarations not told, the rest of an Interest's
+answer, a Request kept, a close asked for. Who comes to owe sets its bit after it wrote the debt. The
+read takes the word once before its input and serves the bits it finds; a debt its service leaves
+sets the bit again; one made while the link is read is found by the next turn, which its maker wakes
+the reader for. The next pass reads the same word. There is no second path: a turn with no bit set
+runs the same body, whose services have nothing to do.
 
-**Estimated, not measured**: 22 to 25 a message and 150 to 200 a read, so a net of 301 to 307 and a per
-of 192 to 195. A stream of one message a frame gains the whole 170 to 225.
+Deleted by E2: two of the three `owes_of`, `finals_owed_at` with the plane's note of unsent Finals
+(`QueryPlane::unsent_noted`, which is the session's where the bit is the face's), the second
+`send_answers_owed`, the second question of the Requests kept, and `DirectFace::told_owed` as a word
+of its own. Estimated, not measured: 100 to 170 a read, so 5 to 8 of the net here and the whole of it
+for a stream of one message a frame.
 
-**Its condition** is K3's: a debt's writers are the sends, the answers and the declarations owed, and
-the last are another lane's. The word is written after that lane's work is in, or the declarations'
-bit is left to it.
+The order a face's send asks the word in is open: `owes_of` is asked by the senders too
+(`Session::passes_over`), under the face's place, and the declarations' bit is another lane's to
+write. E2 begins once both are settled.
 
-**Tests, red before it**: each debt, made from another thread between two messages of a stretch, stops
-the stretch where it stopped it before and is served by the next turn; a debt set while its service
-runs is not lost; a turn with no debt reads the word once before its input.
+**Tests of E2, red before it**: each debt, made from another thread between two reads, is served by
+the next turn; a debt set while its service runs is not lost; a turn with no debt reads the word once
+before its input.
 
-**After it**, in order of what is left a read: the stretch's 468 (the kept sample copied for each
+**After them**, in order of what is left a read: the stretch's 468 (the kept sample copied for each
 stretch, 41; the delivery entered and left), the link's 378 (K4), the wait's 291, where `poll_on` and
-`wait_ready` turn the kept set into the system's form and back on every wait.
+`wait_ready` turn the kept set into the system's form and back on every wait. E1 and E2 reach about
+305; the 300 the receive is held to needs one of these too.
 
 ## 9. Documents it amends, and why
 
