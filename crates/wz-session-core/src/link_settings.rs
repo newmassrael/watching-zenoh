@@ -646,7 +646,12 @@ impl LinkSettings {
     /// the statement's value, and a value the open refused states nothing.
     pub fn with_endpoint_config(self, endpoint: &str) -> Self {
         use crate::locator_grammar::{endpoint_config, read_link_config, PairRule, BATCH_KEYS};
-        let written = read_link_config(endpoint_config(endpoint), BATCH_KEYS, PairRule::ZENOH).row;
+        let written = read_link_config(
+            endpoint_config(endpoint),
+            BATCH_KEYS,
+            PairRule::OF_THE_BUILD,
+        )
+        .row;
         self.with_batch_size(self.batch_size().or(written.batch))
             .with_unbatched(self.unbatched() || written.unbatched)
     }
@@ -661,15 +666,15 @@ impl LinkSettings {
         session: u16,
     ) -> Result<(), crate::locator_grammar::BadStreamBuffer<'_>> {
         use crate::locator_grammar::{
-            config_value, endpoint_config, read_link_config, BadStreamBuffer, PairRule, BATCH_KEYS,
+            endpoint_config, read_link_config, BadStreamBuffer, LinkKey, PairRule, BATCH_KEYS,
             BATCH_SIZE_KEY,
         };
         let config = endpoint_config(endpoint);
-        let read = read_link_config(config, BATCH_KEYS, PairRule::ZENOH);
+        let read = read_link_config(config, BATCH_KEYS, PairRule::OF_THE_BUILD);
         if let Some(bad) = read.bad {
             return Err(bad);
         }
-        match (read.row.batch, config_value(config, BATCH_SIZE_KEY)) {
+        match (read.row.batch, read.words.get(LinkKey::BatchSize)) {
             (Some(batch), Some(value)) if batch > session => Err(BadStreamBuffer {
                 key: BATCH_SIZE_KEY,
                 value,

@@ -905,6 +905,21 @@ impl PairRule {
         repeated: RepeatedKey::Last,
         unknown: UnknownKey::Stop,
     };
+
+    /// The rule of the build's value of `endpoint-pair-rule`, for a reader no session hands its
+    /// own: a session's is its policy's (`crate::policy::SessionPolicy::endpoint_pair_rule`).
+    pub const OF_THE_BUILD: Self =
+        <crate::policy::EndpointPairRule as crate::policy_binding::PolicyValue>::DEFAULT.rule();
+}
+
+impl crate::policy::EndpointPairRule {
+    /// The rule this value of `endpoint-pair-rule` names.
+    pub const fn rule(self) -> PairRule {
+        match self {
+            Self::Pico => PairRule::PICO,
+            Self::Zenoh => PairRule::ZENOH,
+        }
+    }
 }
 
 /// The raw value the walk took of each key read, as written: a reader that reads a key by rules of
@@ -915,7 +930,7 @@ pub struct LinkWords<'a>([Option<&'a str>; LinkKey::ALL.len()]);
 impl<'a> LinkWords<'a> {
     /// The value taken of `key`, `None` where the span states none or `key` was not read.
     pub fn get(&self, key: LinkKey) -> Option<&'a str> {
-        self.0[key as usize]
+        self.0.get(key as usize).copied().flatten()
     }
 }
 
@@ -980,9 +995,10 @@ pub fn read_link_config(config: &str, keys: LinkKeys, rule: PairRule) -> LinkCon
             }
             continue;
         };
-        let word = &mut read.words.0[row as usize];
-        if word.is_none() || rule.repeated == RepeatedKey::Last {
-            *word = Some(value);
+        if let Some(word) = read.words.0.get_mut(row as usize) {
+            if word.is_none() || rule.repeated == RepeatedKey::Last {
+                *word = Some(value);
+            }
         }
     }
     for key in LinkKey::ALL {
@@ -1397,6 +1413,14 @@ mod tests {
         assert_eq!(metadata(""), (false, false));
         assert_eq!(metadata("rel=1;bare"), (true, false));
         assert_eq!(metadata("bare"), (false, true));
+        use crate::policy::EndpointPairRule;
+        use crate::policy_binding::PolicyValue;
+        assert_eq!(EndpointPairRule::Pico.rule(), PairRule::PICO);
+        assert_eq!(EndpointPairRule::Zenoh.rule(), PairRule::ZENOH);
+        assert_eq!(
+            PairRule::OF_THE_BUILD,
+            <EndpointPairRule as PolicyValue>::DEFAULT.rule()
+        );
     }
 
     /// The group reader's keys with `ttl` among them, read by zenoh-pico's rule.
