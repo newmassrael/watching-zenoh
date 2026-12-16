@@ -769,7 +769,7 @@ def manifest_header_findings(decl: dict, manifest: dict) -> list[str]:
     outside INCLUDE_DIR; headers with no pico library to compile against; and for a pico library, no
     headers (a manifest written before them included) or one of REQUIRED_HEADERS not listed. The one
     judgement of both readers: of a package (`header_findings`) and of a measured manifest, which is kept
-    without its files (`fixture_findings`)."""
+    without its files (`measured_findings`)."""
     findings: list[str] = []
     paths = [item["path"] for item in manifest.get("headers") or []]
     picos = pico_libraries(decl, manifest)
@@ -952,39 +952,28 @@ def safe_relpath(path: str) -> bool:
     return bool(path) and not path.startswith("/") and ".." not in path.split("/") and "\\" not in path
 
 
-#: A dynamic loader among a row's `system_assumed`: no file NEEDs it, an executable names it as its
-#: interpreter (PT_INTERP), and a shared library names none.
-LOADER_RE = re.compile(r"^ld-[A-Za-z0-9_.-]*\.so\.\d+$")
-
-
-def assumed_loaders(manifest: dict, row: dict) -> tuple[list[str], list[str]]:
-    """The loaders the row assumes, read from the package's executables alone: (findings, the loaders
-    not measured). An executable's interpreter the row does not assume is a finding, and so is a loader
-    the row assumes that no executable names while some executable names another; a package with no
-    executable measures none, which is said, never passed."""
-    loaders = [n for n in row.get("system_assumed", []) if LOADER_RE.match(n)]
-    named = sorted({pathlib.PurePosixPath(art["elf"]["interpreter"]).name for art in manifest["artifacts"]
-                    if isinstance(art.get("elf"), dict) and art["elf"].get("interpreter")})
-    findings = [f"an executable's interpreter is {name}, which the platform does not assume"
-                for name in named if name not in row.get("system_assumed", [])]
-    unmeasured: list[str] = []
-    for loader in loaders:
-        if not named:
-            unmeasured.append(f"{loader}: no artifact of the package is an executable, and only an "
-                              "executable names its loader (PT_INTERP)")
-        elif loader not in named:
-            findings.append(f"the platform assumes the loader {loader} and the package's executables "
-                            f"name {', '.join(named)}")
-    return findings, unmeasured
+def loader_findings(manifest: dict, row: dict) -> tuple[list[str], list[str]]:
+    """The platform's dynamic loader (the row's `loader`), read from the package's executables alone:
+    (findings, what was not measured). An executable names its loader by path as its interpreter
+    (PT_INTERP) and the kernel starts it by that path, so one that names another is a finding. A shared
+    library names none, so a package with no executable leaves the loader not measured, which is said,
+    never passed."""
+    loader = row["loader"]
+    named = sorted({art["elf"]["interpreter"] for art in manifest["artifacts"] if art["elf"]["interpreter"]})
+    if not named:
+        return [], [f"the loader {loader}: no artifact of the package is an executable, and only an "
+                    "executable names its loader (PT_INTERP)"]
+    return [f"an executable's interpreter is {name}, and the platform's loader is {loader}"
+            for name in named if name != loader], []
 
 
 def unmeasured_assumptions(out: pathlib.Path, decl: dict) -> list[str]:
-    """What `system_assumed` names that the package in `out` cannot measure (`assumed_loaders`); none
-    for a directory `verify_dir` refuses before it reads its platform."""
+    """What the platform row assumes of a device that the package in `out` cannot measure
+    (`loader_findings`); none for a directory `verify_dir` refuses before it reads its platform."""
     try:
         manifest = json.loads((out / MANIFEST_NAME).read_text(encoding="utf-8"))
         row = next((p for p in decl["platforms"] if p["id"] == manifest["platform"]["id"]), None)
-        return [] if row is None else assumed_loaders(manifest, row)[1]
+        return [] if row is None else loader_findings(manifest, row)[1]
     except (OSError, ValueError, KeyError, TypeError):
         return []
 
@@ -1146,7 +1135,7 @@ def verify_dir(out: pathlib.Path, decl: dict, resolver=None) -> list[str]:
         findings.append(f"{name} is needed as bundled and the manifest bundles no {name}")
     for name in sorted(set(names) - asked):
         findings.append(f"{name} is bundled and nothing in the package needs it")
-    findings += assumed_loaders(manifest, row)[0]
+    findings += loader_findings(manifest, row)[0]
     profile = manifest["profile"]
     if profile is not None:
         # A profile is a contract, so it is resolved again from its file, the one the package carries
@@ -2178,7 +2167,7 @@ def _package(decl: dict, platform_id: str, artifact_ids: list[str], out: pathlib
         if findings:
             raise RuntimeError("the manifest just written does not verify: " + "; ".join(findings))
         for line in unmeasured_assumptions(out, decl):
-            print(f"  wz-package NOT MEASURED: system_assumed {line}")
+            print(f"  wz-package NOT MEASURED: {line}")
         if layout.record is not None:
             layout.record.write_text(json.dumps({"layout": "own", "artifacts": shipped}, indent=1, sort_keys=True)
                                      + "\n", encoding="utf-8")
@@ -2432,9 +2421,8 @@ def fixture_findings(decl: dict, root: pathlib.Path = FIXTURES) -> list[str]:
     """What is wrong with the corpus: synthetic cases that are not what this entry makes now (byte for
     byte, none missing, none more), an index that does not describe the corpus, a case this gate does
     not judge as the index says (a valid one with a finding, an invalid one without its words, or one
-    whose level is not where the defect is), and a measured manifest whose shape is not this schema's,
-    whose headers are not what its artifacts need (`manifest_header_findings`, all its files being out of
-    the tree) or that was not built from a committed tree."""
+    whose level is not where the defect is), and what is wrong with a measured manifest
+    (`measured_findings`)."""
     findings: list[str] = []
     cases = fixture_corpus(decl)
     stale = "regenerate with wz_package.py --write-fixtures"
@@ -2476,20 +2464,41 @@ def fixture_findings(decl: dict, root: pathlib.Path = FIXTURES) -> list[str]:
             if in_shape != (expect["level"] == "shape"):
                 findings.append(f"{case['path']} is indexed at level {expect['level']} and its shape is "
                                 f"{'not ' if not in_shape else ''}what breaks")
-    for path in measured:
+    return findings + measured_findings(decl, root)
+
+
+def measured_findings(decl: dict, root: pathlib.Path = FIXTURES) -> list[str]:
+    """What is wrong with the measured manifests of the corpus, each kept without its files: a shape that
+    is not this schema's, headers that are not what its artifacts need (`manifest_header_findings`), a
+    platform that is not declared, an executable that names another loader than the platform's
+    (`loader_findings`), or a build of no committed tree."""
+    findings: list[str] = []
+    platforms = {p["id"]: p for p in decl["platforms"]}
+    for path in sorted((root / "measured").glob("*.json")):
         try:
             manifest = json.loads(path.read_text(encoding="utf-8"))
         except ValueError as err:
             findings.append(f"measured/{path.name} is not JSON: {err}")
             continue
-        for problem in shape_findings(manifest) or manifest_header_findings(decl, manifest):
+        shape = shape_findings(manifest)
+        for problem in shape or manifest_header_findings(decl, manifest):
             findings.append(f"measured/{path.name}: {problem}: record it again from a build "
                             "(wz_package.py --record-measured DIR)")
-        if isinstance(manifest, dict) and manifest.get("schema") != MANIFEST_SCHEMA:
+        if not isinstance(manifest, dict):
+            continue
+        if manifest.get("schema") != MANIFEST_SCHEMA:
             findings.append(f"measured/{path.name} is schema {manifest.get('schema')!r}, this entry writes "
                             f"{MANIFEST_SCHEMA}")
-        if isinstance(manifest, dict) and not (manifest.get("built_from") or {}).get("tree_clean"):
+        if not (manifest.get("built_from") or {}).get("tree_clean"):
             findings.append(f"measured/{path.name} was built from a tree with uncommitted changes")
+        if shape:
+            continue
+        row = platforms.get(manifest["platform"]["id"])
+        if row is None:
+            findings.append(f"measured/{path.name}: the platform `{manifest['platform']['id']}` is not declared")
+        else:
+            findings += [f"measured/{path.name}: {problem} (deploy/wz-config.toml)"
+                         for problem in loader_findings(manifest, row)[0]]
     return findings
 
 
@@ -2637,6 +2646,9 @@ def _selftest_cases() -> int:
         manifest_path.write_text(render(manifest), encoding="utf-8")
         expect("the same inputs give the same bytes", render(manifest) == render(copy.deepcopy(manifest)))
         expect("a clean directory verifies", verify_dir(out, decl) == [])
+        expect("an executable that names another loader than the platform's does not verify",
+               any("an executable's interpreter is" in f for f in verify_dir(out, {**decl, "platforms": [
+                   {**p, "loader": "/other/loader"} if p["id"] == host else p for p in decl["platforms"]]})))
         expect("a manifest an entry wrote before the headers has their shape's every other key, and a header "
                "entry of other keys is a shape finding",
                shape_findings({k: v for k, v in manifest.items() if k != "headers"}) == []
@@ -3523,7 +3535,7 @@ def _selftest_cases() -> int:
             os.environ.pop(v, None)
         os.environ.update(saved_y)
     _selftest_multilib(expect, refuses)
-    _selftest_loaders(expect)
+    _selftest_loaders(decl, expect)
     _selftest_packed_relocs(decl, expect)
 
     _selftest_bundle(decl, expect, refuses)
@@ -3759,26 +3771,44 @@ def _selftest_multilib(expect, refuses) -> None:
                 os.environ[var] = saved
 
 
-def _selftest_loaders(expect) -> None:
-    """A row's loader is measured from an executable's interpreter alone."""
-    row = {"system_assumed": ["libgcc_s.so.1", "libc.so.6", "ld-linux.so.2"]}
+def _selftest_loaders(decl: dict, expect) -> None:
+    """A platform's loader is measured from an executable's interpreter alone, and the row's is the one
+    the executables built for the platform name: read here from the committed records of real builds, so
+    a row or a judgement that would refuse a platform's package is red with no toolchain of it."""
+    row = {"loader": "/lib/ld-linux.so.2"}
 
     def manifest(*interpreters) -> dict:
         return {"artifacts": [{"elf": {"interpreter": i}} for i in interpreters]}
 
     # Red when a package of shared libraries alone reads as having measured its loader.
     expect("a package with no executable leaves the loader not measured, and finds nothing",
-           assumed_loaders(manifest(None, None), row) == ([], [
-               "ld-linux.so.2: no artifact of the package is an executable, and only an executable names its "
-               "loader (PT_INTERP)"]))
-    expect("an executable whose interpreter is the assumed loader measures it",
-           assumed_loaders(manifest(None, "/lib/ld-linux.so.2"), row) == ([], []))
-    found, unmeasured = assumed_loaders(manifest("/lib64/ld-linux-x86-64.so.2"), row)
-    expect("an executable of another loader is a finding of both the loader it names and the one assumed",
-           unmeasured == [] and len(found) == 2 and "ld-linux-x86-64.so.2, which the platform does not assume" in found[0]
-           and "assumes the loader ld-linux.so.2" in found[1])
-    expect("a row that assumes no loader and a package of shared libraries is neither",
-           assumed_loaders(manifest(None), {"system_assumed": ["libc.so"]}) == ([], []))
+           loader_findings(manifest(None, None), row) == ([], [
+               "the loader /lib/ld-linux.so.2: no artifact of the package is an executable, and only an "
+               "executable names its loader (PT_INTERP)"]))
+    expect("an executable whose interpreter is the platform's loader measures it",
+           loader_findings(manifest(None, "/lib/ld-linux.so.2"), row) == ([], []))
+    expect("an executable of another loader is a finding, beside one of the platform's",
+           loader_findings(manifest("/lib/ld-linux.so.2", "/lib64/ld-linux-x86-64.so.2"), row) == ([
+               "an executable's interpreter is /lib64/ld-linux-x86-64.so.2, and the platform's loader is "
+               "/lib/ld-linux.so.2"], []))
+    expect("a loader of the platform's name at another path is another loader",
+           len(loader_findings(manifest("/opt/lib/ld-linux.so.2"), row)[0]) == 1)
+
+    records = [json.loads(path.read_text(encoding="utf-8")) for path in sorted((FIXTURES / "measured").glob("*.json"))]
+    for platform in decl["platforms"]:
+        judged = [loader_findings(record, platform) for record in records
+                  if record["platform"]["id"] == platform["id"]]
+        if platform["lane"] != "none":
+            expect(f"a committed record of a real build measures the loader of {platform['id']}, whose lane is "
+                   f"{platform['lane']}", any(not unmeasured for _, unmeasured in judged))
+        expect(f"the executables built for {platform['id']} name the loader its row states ({judged})",
+               not any(found for found, _ in judged))
+        if judged:
+            other = {**decl, "platforms": [{**p, "loader": "/other/loader"} if p is platform else p
+                                           for p in decl["platforms"]]}
+            expect(f"the corpus check finds a row of {platform['id']} that states another loader",
+                   any(f.startswith(f"measured/{platform['id']}.json: an executable's interpreter is ")
+                       and "/other/loader" in f for f in measured_findings(other)))
 
 
 def _selftest_packed_relocs(decl: dict, expect) -> None:
@@ -4173,7 +4203,7 @@ def by_words(argv: list[str]) -> int:
         if not findings:
             unmeasured = unmeasured_assumptions(pathlib.Path(argv[1]), decl)
             for line in unmeasured:
-                print(f"  wz-package NOT MEASURED: system_assumed {line}")
+                print(f"  wz-package NOT MEASURED: {line}")
             print(f"  wz-package: {argv[1]} verifies"
                   + (f", {len(unmeasured)} assumption(s) not measured" if unmeasured else ""))
         return 1 if findings else 0
