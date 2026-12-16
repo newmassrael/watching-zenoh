@@ -740,7 +740,7 @@ impl StreamSocket for WindowsTcpSocket {
 
     const COMPLETES_FROM_BUFFER: bool = super::Standing::POSTS;
 
-    // What Winsock has room for now is taken in the call (`Self::write`), and the rest is left
+    // As much as Winsock has room for is taken in the call (`Self::write`), and the rest is left
     // standing as an overlapped `WSASend` on the session's port, whose completion is the room a
     // wait for it ends on, so no wait polls for room while it stands
     // (docs/size/win-budget/win-io-structure.md section 4.2). A stack that refuses another
