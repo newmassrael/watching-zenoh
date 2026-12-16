@@ -1718,7 +1718,15 @@ fn a_udp_listeners_peers_are_each_heard_as_their_puts_arrive() {
         config.lease_ms = 240_000;
     });
     let heard = hearing(&listener);
-    let peers = [client(&endpoint, 0xc1), client(&endpoint, 0xc2)];
+    // A peer's KeepAlive would bring the socket ready again: none is due in the run.
+    let peers = [0xc1, 0xc2].map(|id| {
+        Stepped::new(open_with(CoopConfig {
+            endpoints: vec![endpoint.clone()],
+            zid: config_zid(id),
+            lease_ms: 240_000,
+            ..client_config()
+        }))
+    });
     for peer in &peers {
         until_known(peer);
     }
