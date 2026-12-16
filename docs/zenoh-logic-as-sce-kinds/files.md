@@ -1751,6 +1751,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-switchboard-codegen/src/lib.rs` | S10 | |
 | `crates/wz-switchboard-schema/src/lib.rs` | S10 | |
 | `crates/wz-tls-mbedtls/src/channel.rs` | S9 | |
+| `crates/wz-tls-mbedtls/src/datagram.rs` | S9 | |
 | `crates/wz-tls-mbedtls/src/es256.rs` | S9 | |
 | `crates/wz-tls-mbedtls/src/ffi.rs` | S9 | |
 | `crates/wz-tls-mbedtls/src/lib.rs` | S9 | |
