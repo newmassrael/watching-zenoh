@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A config row may now carry a basis key: an upstream anchor citation or one sentence of general use. The design section states where a row, a policy value and a feature carry it, and that a key already bound to the pin derives it.
+'''
+changes = '''
+scripts/lib/wz_config.py accepts and shape-checks the basis key; its selftest gains four tests; docs/design/neutral-basis.md.
+'''
+verification = '''
+Red first: the four new selftests fail at b25be85f80 (995/999); at dad24e2487 999/999 and wz_config --check passes. No crate source changes, so no image moves.
+'''
+carry = '''
+The basis gate, the zenoh-c citation form and the owed ratchet follow in the neutral-gate lane.
+'''
