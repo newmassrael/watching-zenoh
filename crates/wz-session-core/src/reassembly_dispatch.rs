@@ -1694,12 +1694,11 @@ where
                 return Ok(census);
             };
             // Under `FirstAfterGap::Drop` the SN is judged before the marker, so a First that
-            // does not follow the chain's last ends the chain as any gap does and is itself
-            // consumed by that ending.
-            if self.config.first_after_gap == FirstAfterGap::Drop {
-                if let Some(reason) = self.gap_before(idx, frag.sn, ring) {
-                    return Err(Judged::abort(idx, ReassemblySlotEvent::FragmentOoo, reason));
-                }
+            // does not follow the chain's last is left to the judge of a continuation, which ends
+            // the chain for the gap and the fragment with it.
+            if self.config.first_after_gap == FirstAfterGap::Drop && !self.follows(idx, frag, ring)
+            {
+                return Ok(census);
             }
             self.evict_duplicate_first(idx);
             return Ok(census.ended());
@@ -1717,11 +1716,12 @@ where
         Ok(census)
     }
 
-    /// Why `sn` does not follow the last fragment of the chain open in `idx` on `ring`, or
-    /// `None` where it does or no chain is open there.
-    fn gap_before(&self, idx: usize, sn: u64, ring: SnRing) -> Option<AbortReason> {
-        let open = self.slots.get(idx)?.open.as_ref()?;
-        ring.admits(open.last_sn, sn).err()
+    /// Whether `frag` follows the last fragment of the chain open in `idx` on `ring`.
+    fn follows(&self, idx: usize, frag: &Fragment<'_>, ring: SnRing) -> bool {
+        self.slots
+            .get(idx)
+            .and_then(|slot| slot.open.as_ref())
+            .is_some_and(|open| ring.admits(open.last_sn, frag.sn).is_ok())
     }
 
     /// R311y578 — the SINGLE producer of the slot FSM's `fragment.drop`
