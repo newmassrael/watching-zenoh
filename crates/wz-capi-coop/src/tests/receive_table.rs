@@ -541,10 +541,11 @@ fn an_open_this_end_refused_the_handshake_of_is_over_at_once() {
 /// Once a session closes a link itself, here for a batch it cannot read, nothing goes out on the
 /// link behind the Close and nothing that comes in on it reaches the application: a get asked at
 /// once finds no link to ask and is over at once, a put finds none either, and a Put the peer wrote
-/// behind its batch is not handed over. The link's stream ends within the time its Close is given.
-/// The CONTROL is the session up before the batch, whose Put is handed over. Turned red by a send
-/// gate that stays open from the Close to the link's end (`SessionLinkActions::hand_close`), or by a
-/// `Frame` read off a link that is closing.
+/// behind its batch is not handed over. The face is down with no time passed, the clock standing
+/// still, and the link's stream ends within the time its Close is given. The CONTROL is the session
+/// up before the batch, whose Put is handed over. Turned red by a send gate that stays open from
+/// the Close to the link's end (`SessionLinkActions::hand_close`), by a `Frame` read off a link that
+/// is closing, or by a face that stands until its link's end (`stands_of`).
 #[test]
 fn a_link_its_session_closed_sends_and_takes_nothing() {
     each_seed(|seed| {
@@ -569,17 +570,15 @@ fn a_link_its_session_closed_sends_and_takes_nothing() {
             }
             write_all(&stream, &unread);
             read_until(&sim, &stream, &mut read, 0x03, "the session's Close");
-            assert_eq!(
-                listener.faces_up(),
-                0,
-                "{case}: the session is over once its Close is read"
-            );
             let (asked, leg) = ask(&listener, "seq/qry", &remote_get(), None);
             assert!(
                 matches!(asked, Ok(0) | Err(_)),
                 "{case}: a get asked of a closing link issues none: {asked:?}"
             );
             assert!(leg.lock().unwrap().ended, "{case}: the get is over at once");
+            sim.turns_until("the session to be over, no time passed", || {
+                listener.faces_up() == 0
+            });
             if !ahead {
                 write_all(&stream, &put);
             }
