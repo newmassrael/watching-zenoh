@@ -1219,9 +1219,10 @@ mod tests {
         assert!(tailed.config.persistence.connect_required);
     }
 
-    /// Endpoints whose tails give them different failure policies, or different retry schedules,
-    /// are refused by their key, as are listen endpoints that do. Turned red by a factory that
-    /// runs them all under the first one's, or the phase's.
+    /// Endpoints whose tails give them different failure policies are refused by their key, as
+    /// are listen endpoints that do; endpoints whose retry waits differ open, each link reading
+    /// its own from the text it is handed. Turned red by a factory that runs them all under the
+    /// first one's, or the phase's, or refuses waits each link reads itself.
     #[cfg(feature = "listen")]
     #[test]
     fn endpoints_whose_tails_differ_are_refused() {
@@ -1262,7 +1263,7 @@ mod tests {
                 ],
                 &[]
             ),
-            differ
+            None
         );
         assert_eq!(
             refused(

@@ -1367,6 +1367,34 @@ mod tests {
         }
     }
 
+    /// Two links of one session, one whose endpoint states its retry waits and its total send wait
+    /// and one whose endpoint states none, each read its own: the first the endpoint's values and
+    /// the second the session's, so neither is run under the other's. A value upstream's parse
+    /// refuses states nothing (`zparse_default!`), and a member the statement made for the
+    /// endpoint keeps the statement's. Turned red by a link that reads no time of its endpoint's,
+    /// or one read off another endpoint's text.
+    #[cfg(feature = "link-times")]
+    #[test]
+    fn two_links_each_read_the_times_their_own_endpoint_states() {
+        let none = LinkSettings::default();
+        let stated = "tcp/192.0.2.7:7447#retry_period_init_ms=250;retry_period_max_ms=4000;wait_before_close_ms=300";
+        let own = none.with_endpoint_config(stated);
+        assert_eq!(
+            own.retry(),
+            Some(LinkRetry {
+                first_ms: 250,
+                most_ms: 4000,
+            })
+        );
+        assert_eq!(own.send_ms(), Some(300));
+        let plain = none.with_endpoint_config("tcp/192.0.2.7:7448");
+        assert_eq!((plain.retry(), plain.send_ms()), (None, None));
+        let unread = none.with_endpoint_config("tcp/192.0.2.7:7447#retry_period_init_ms=soon");
+        assert_eq!(unread.retry(), None);
+        let made = none.with_send_ms(Some(90));
+        assert_eq!(made.with_endpoint_config(stated).send_ms(), Some(90));
+    }
+
     /// A link whose endpoint's config says `batching=off` is unbatched, beside the batch the same
     /// config states; one whose config says nothing of it, or a word the open refused, batches as
     /// the session does; a statement already unbatched stays so. Turned red by a key read off
