@@ -835,31 +835,33 @@ build_base_arm() {
 }
 
 # opcount_base_build <dir> <standard library>: the library of $OPPROF_BASE in <dir>/lib-B and its build line in
-# <dir>/build.txt, the checkout it was built in gone when this ends. A subshell, so that the trap is its own.
-opcount_base_build() (
-    dir="$1"
-    work="$(mktemp -d "${TMPDIR:-/tmp}/opcount-base.XXXXXX")" \
-        || { echo "pico-compare: NOT-MEASURED, no directory for the checkout of $OPPROF_BASE"; exit 2; }
-    trap 'base_checkout_remove "$root" "$work/tree"; rm -rf -- "$work"' EXIT
-    base_checkout "$root" "$OPPROF_BASE" "$work/tree" \
-        || { echo "pico-compare: NOT-MEASURED, the tree of $OPPROF_BASE was not had (base-checkout said why above)"; exit 2; }
-    cd "$work/tree" || exit 2
-    # Its products stay in it, not in this tree's mirror under an artifact root.
-    unset WZ_ARTIFACT_ROOT
-    python3 -I scripts/host-bench/perf_matrix.py preset-arm --out "$dir" --original zenoh-pico --stdlib "$2" \
-        >"$dir/build.txt" \
-        || { cat "$dir/build.txt"; grep -m 5 -A 12 -E '^error' "$dir/build-wz.log"
-             echo "pico-compare: NOT-MEASURED, the library of $OPPROF_BASE did not build (see $dir/build-wz.log)"; exit 2; }
-    mv "$dir/lib-W" "$dir/lib-B" || exit 2
-    if ! diff -rq vendor/zenoh-pico/include "$root/vendor/zenoh-pico/include" >/dev/null; then
-        mkdir -p "$work/reference"
-        resolve_wz_engine
-        python3 -I scripts/host-bench/perf_matrix.py reference --out "$work/reference" --engine "$wz_engine" \
-            --stdlib "$2" >"$dir/build-reference.log" 2>&1 \
-            || { echo "pico-compare: NOT-MEASURED, the zenoh-pico headers of $OPPROF_BASE were not had (see $dir/build-reference.log)"; exit 2; }
-        mv "$work/reference/include-P" "$dir/include-B" || exit 2
-    fi
-)
+# <dir>/build.txt, the checkout it was built in gone when this ends. The body is a subshell in braces, so that the trap is its own.
+opcount_base_build() {
+    (
+        dir="$1"
+        work="$(mktemp -d "${TMPDIR:-/tmp}/opcount-base.XXXXXX")" \
+            || { echo "pico-compare: NOT-MEASURED, no directory for the checkout of $OPPROF_BASE"; exit 2; }
+        trap 'base_checkout_remove "$root" "$work/tree"; rm -rf -- "$work"' EXIT
+        base_checkout "$root" "$OPPROF_BASE" "$work/tree" \
+            || { echo "pico-compare: NOT-MEASURED, the tree of $OPPROF_BASE was not had (base-checkout said why above)"; exit 2; }
+        cd "$work/tree" || exit 2
+        # Its products stay in it, not in this tree's mirror under an artifact root.
+        unset WZ_ARTIFACT_ROOT
+        python3 -I scripts/host-bench/perf_matrix.py preset-arm --out "$dir" --original zenoh-pico --stdlib "$2" \
+            >"$dir/build.txt" \
+            || { cat "$dir/build.txt"; grep -m 5 -A 12 -E '^error' "$dir/build-wz.log"
+                 echo "pico-compare: NOT-MEASURED, the library of $OPPROF_BASE did not build (see $dir/build-wz.log)"; exit 2; }
+        mv "$dir/lib-W" "$dir/lib-B" || exit 2
+        if ! diff -rq vendor/zenoh-pico/include "$root/vendor/zenoh-pico/include" >/dev/null; then
+            mkdir -p "$work/reference"
+            resolve_wz_engine
+            python3 -I scripts/host-bench/perf_matrix.py reference --out "$work/reference" --engine "$wz_engine" \
+                --stdlib "$2" >"$dir/build-reference.log" 2>&1 \
+                || { echo "pico-compare: NOT-MEASURED, the zenoh-pico headers of $OPPROF_BASE were not had (see $dir/build-reference.log)"; exit 2; }
+            mv "$work/reference/include-P" "$dir/include-B" || exit 2
+        fi
+    )
+}
 
 # build_get_relay: the get's link of opprofile, which uses no zenoh library.
 build_get_relay() {
