@@ -177,10 +177,10 @@ loses zenoh-pico's plays and the library's alike. Where the control failed, it i
 a control that fails at the rate of a machine that cannot carry it is NOT-CARRIED, the library still
 FAILing where it fails more often. Where the library alone failed, the pairs are read for that alone
 (`Runner.carried_once`): FAIL where it fails more often than the control, NOT-CARRIED where it fails no more
-often, NOT-MEASURED where the pairs stop before either is read. Nothing read before a play says which machine is which, so what the machine gives is
-said beside the verdict (`machine_gives`). A declared scenario whose control does not build is read
-from that build, which every pair would make again: NOT-CARRIED where the host's compiler is
-declared to refuse the program (`HOST_CANNOT_COMPILE`), else NOT-MEASURED with the reason, and
+often, NOT-MEASURED where the pairs stop before either is read. Nothing read before a play says which
+machine is which, so what the machine gives is said beside the verdict (`machine_gives`). A declared
+scenario whose control does not build is read from that build, which every pair would make again:
+NOT-CARRIED where the host's compiler is declared to refuse the program (`HOST_CANNOT_COMPILE`), else NOT-MEASURED with the reason, and
 played in neither case. A scenario judged on pairs plays, in its turn, the fewest pairs any outcomes
 can decide it in (`deciding_pairs`), and a declared one is started only where the deadline leaves it
 those pairs, so none is left undecided after fewer for want of time; its further pairs play after
@@ -196,7 +196,8 @@ play and the library's in turn (the library's alone with `--no-control`), and ea
 against its own bound: ended within it, ended late (every process that ends ended, passing, the last
 past it), stalled (one did not end within S), ended failing, or measured nothing, with when each
 process ended (`Runner.timed`). A program a script stops has no end to read, and a restore case, whose
-waits are its script's and whose every program is stopped, says only whether its checks held. Exit 0 when every play was played and measured something, else 1.
+waits are its script's and whose every program is stopped, says only whether its checks held. Exit 0 when
+every play was played and measured something, else 1.
 
 WHAT IS KEPT (`--keep-output DIR`): a line that is not a pass is read with the last `TAIL_LINES` lines of
 each process, which is its end and not its cause; with the option, every output of each play that is
@@ -1787,7 +1788,8 @@ def machine_gives() -> str:
     program asks for none, the CPUs of this run, and how many threads wanted one over the last minute."""
     room = socket_memory()["rmem_default"]
     load = f", {os.getloadavg()[0]:.1f} runnable on average over the last minute" if hasattr(os, "getloadavg") else ""
-    return f"a socket's default receive buffer is {'unread' if room is None else f'{room} bytes'}, {wz_jobs.cpus()} CPU(s){load}"
+    return (f"a socket's default receive buffer is {'unread' if room is None else f'{room} bytes'}, "
+            f"{wz_jobs.cpus()} CPU(s){load}")
 
 
 HOST_CANNOT_CARRY = {
@@ -5270,7 +5272,8 @@ class Runner:
         why, measured, shown, _ = self.play_once(sc, letters, tag)
         return why, measured, shown
 
-    def play_once(self, sc: Scenario | ScriptCase, letters: dict[str, str], tag: str) -> tuple[str, bool, str, list[Record]]:
+    def play_once(self, sc: Scenario | ScriptCase, letters: dict[str, str],
+                  tag: str) -> tuple[str, bool, str, list[Record]]:
         """`attempt`'s play, with what each process did besides. A router
         that did not come up, a scouting scenario beside a router whose scout listener did not, a
         program that names the interface `lo` on a host that has no adapter to name in its place, and a
@@ -5522,9 +5525,10 @@ class Runner:
     def opening(self, paired: Paired, opened: list[Paired] | None) -> str | None:
         """A scenario judged on pairs in its turn: pairs until it is decided or the fewest that can
         decide it are played (`deciding_pairs`; as many of one the library alone failed first, which may take
-        more to decide), each started only where the run's deadline leaves a pair's plays; then its verdict, or, undecided with `opened` given and its pairs not stopped by
-        the deadline, a place on `opened` and no verdict yet (None), said: the further pairs of a long
-        scenario print nothing for many minutes, and a run cut in them would not say what it was at."""
+        more to decide), each started only where the run's deadline leaves a pair's plays; then its verdict,
+        or, undecided with `opened` given and its pairs not stopped by the deadline, a place on `opened` and no
+        verdict yet (None), said: the further pairs of a long scenario print nothing for many minutes, and a run
+        cut in them would not say what it was at."""
         fewest = deciding_pairs(paired.declared)
         what = "of its turn" if paired.alone else "that can decide it"
         need = self.need_s(paired.sc, False)
@@ -5568,7 +5572,8 @@ class Runner:
         FAILs the row; else the control failing at the rate of a host that does not carry it is
         NOT-CARRIED. One the library alone failed first is `alone_verdict`'s. Undeclared
         (`undeclared_verdict`): the control failing at a carrying host's rate leaves the library to its own
-        rate, and at the rate of a host that does not carry it the scenario is NOT-MEASURED. Else NOT-MEASURED, with the counts and what stopped the pairs."""
+        rate, and at the rate of a host that does not carry it the scenario is NOT-MEASURED. Else
+        NOT-MEASURED, with the counts and what stopped the pairs."""
         reference, subject = self.libs[REFERENCE], self.libs[LIBRARY]
         sc, counts = paired.sc, paired.counts()
         if paired.pairs:
