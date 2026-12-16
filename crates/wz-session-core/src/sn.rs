@@ -512,6 +512,13 @@ pub const GAPS_ARE_REACTED_TO: bool = {
     !(domain.is_singleton() && domain.contains_index(Mode::Off as usize))
 };
 
+/// Whether the build reads what a link's peer says of its initial declarations: a
+/// `reliable-gap-reconnect` that reacts to a gap waits for their end, and so does the `lose-link`
+/// value of `declaration-sync-timeout` (`declaration-sync-lose-link`), whose time each of the
+/// peer's declarations restarts and their end stops. A build that reads neither notes nothing.
+pub const PEER_SYNC_IS_READ: bool =
+    GAPS_ARE_REACTED_TO || cfg!(feature = "declaration-sync-lose-link");
+
 /// R311y215 (transport-qos) — the inbound Frame/Fragment SN gates: ONE
 /// [`RxSn`] per `Priority` conduit when `transport-qos` compiles (zenoh's
 /// per-(priority,reliability) `TransportPriorityRx`,

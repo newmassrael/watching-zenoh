@@ -335,9 +335,12 @@ pub(super) const CLOCK_MAX_FORWARD_STEP_MS: usize =
     limit(option_env!("WZ_LIMIT_CLOCK_MAX_FORWARD_STEP_MS"), 500);
 pub(super) const DECLARATION_SYNC_BURST_MESSAGES: usize =
     limit(option_env!("WZ_LIMIT_DECLARATION_SYNC_BURST_MESSAGES"), 8);
+// A session core built with `limits-zenoh` (the zenoh-c ABI's `os-host`) takes zenoh's own
+// `routing/interests/timeout`. Cargo unifies the core's features over one graph: a graph that
+// holds the pico ABI beside the zenoh-c ABI's `os-host` builds the pico ABI at that value too.
 pub(super) const DECLARATION_SYNC_FINAL_TIMEOUT_MS: usize = limit(
     option_env!("WZ_LIMIT_DECLARATION_SYNC_FINAL_TIMEOUT_MS"),
-    1000,
+    zenoh_or(10000, 1000),
 );
 pub(super) const DECLARATION_SYNC_INTERVAL_MS: usize =
     limit(option_env!("WZ_LIMIT_DECLARATION_SYNC_INTERVAL_MS"), 1);

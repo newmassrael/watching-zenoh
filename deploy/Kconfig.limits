@@ -1458,8 +1458,11 @@ config WZ_LIMIT_DECLARATION_SYNC_FINAL_TIMEOUT_MS
 	  How long, in milliseconds, a node waits for the peer's answer to an interest it
 	  sent before it counts the interest as unanswered and goes on. It bounds the
 	  wait of declarations_synced and wait_declarations_stable: a peer that never
-	  answers an interest does not hold a node unsynced for ever. It is read whether
-	  or not the declaration-sync-pacing policy is on, and must be at least 1.
+	  answers an interest does not hold a node unsynced for ever. Under the lose-link
+	  value of declaration-sync-timeout it is also how long a peer's first sync may
+	  go with no declaration before its link is taken as lost. It is read whether or
+	  not the declaration-sync-pacing policy is on, and must be at least 1. A build
+	  for a zenoh preset takes zenoh's own routing/interests/timeout as its default.
 
 config WZ_LIMIT_DECLARATION_SYNC_INTERVAL_MS
 	int "DECLARATION_SYNC_INTERVAL_MS"

@@ -2788,7 +2788,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
-help = "The lose-link value of the declaration-sync-timeout policy: a link whose peer has not ended its initial declarations DECLARATION_SYNC_FINAL_TIMEOUT_MS after the link came up is taken as lost, a link this node dialled to be dialled again and one it accepted to be closed. Off, the node goes on with the link and counts the sync as given up, as zenoh does."
+help = "The lose-link value of the declaration-sync-timeout policy: a link whose peer has not ended its initial declarations and sent none of them for DECLARATION_SYNC_FINAL_TIMEOUT_MS since the link came up or since its last one is taken as lost, a link this node dialled to be dialled again and one it accepted to be closed. Off, the node goes on with the link and counts the sync as given up, as zenoh does."
 
 [[capability]]
 id = "shared-key-ids"
@@ -8448,8 +8448,11 @@ help = '''
 How long, in milliseconds, a node waits for the peer's answer to an interest it
 sent before it counts the interest as unanswered and goes on. It bounds the
 wait of declarations_synced and wait_declarations_stable: a peer that never
-answers an interest does not hold a node unsynced for ever. It is read whether
-or not the declaration-sync-pacing policy is on, and must be at least 1.
+answers an interest does not hold a node unsynced for ever. Under the lose-link
+value of declaration-sync-timeout it is also how long a peer's first sync may
+go with no declaration before its link is taken as lost. It is read whether or
+not the declaration-sync-pacing policy is on, and must be at least 1. A build
+for a zenoh preset takes zenoh's own routing/interests/timeout as its default.
 '''
 
 [limit.pico]
@@ -8458,6 +8461,7 @@ reason = "zenoh-pico has no wait for the answer to an Interest that ends by a ti
 
 [limit.upstream]
 zenoh = "routing/interests/timeout"
+zenoh_build = "default"
 cite = ["`commons/zenoh-config/src/lib.rs` @ `/// The timeout to wait for incoming interests declarations.`", "`zenoh/src/net/routing/dispatcher/tables.rs` @ `Duration::from_millis(unwrap_or_default!(config.routing().interests().timeout()));`", "`zenoh/src/net/routing/dispatcher/interests.rs` @ `_ = tokio::time::sleep(cleanup.interests_timeout) => { cleanup.run().await }`"]
 
 [[limit]]
@@ -10306,16 +10310,17 @@ help = '''
 What a node does when the peer of a link has not ended its initial declarations
 DECLARATION_SYNC_FINAL_TIMEOUT_MS after the link came up. `give-up-interest`
 goes on with the link and counts the sync as given up, as zenoh does.
-`lose-link` takes a peer that could not finish its first sync in that time as
-one that is not alive: a link this node dialled is lost and dialled again as
-the session's reconnect says, and a link it accepted is closed with a Close
-whose reason is generic. The time is counted from the link's establishment
-once, and a declaration that arrives does not restart it; it is apart from
-DECLARATION_SYNC_RX_NO_PROGRESS_MS, which a declaration restarts. The sync is
-awaited where the reliable-gap-reconnect policy awaits it: on a link this node
-accepted and on one it dialled to a peer; a link it dialled to a router or a
-client is settled from its start and never lost this way. A build without the
-declaration-sync-lose-link capability has only `give-up-interest`.
+`lose-link` takes a peer whose first sync made no progress in that time as one
+that is not alive: a link this node dialled is lost and dialled again as the
+session's reconnect says, and a link it accepted is closed with a Close whose
+reason is generic. The time is one with no progress: it is counted from the
+link's establishment, and each declaration of the peer's, its end among them,
+restarts it, so a peer that goes on declaring keeps its link however long its
+sync takes. The sync is awaited where the reliable-gap-reconnect policy awaits
+it: on a link this node accepted and on one it dialled to a peer; a link it
+dialled to a router or a client is settled from its start and never lost this
+way. A build without the declaration-sync-lose-link capability has only
+`give-up-interest`.
 '''
 
 [policy.original_default]

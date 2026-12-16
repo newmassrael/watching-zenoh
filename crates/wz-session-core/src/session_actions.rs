@@ -1054,12 +1054,16 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     #[cfg(feature = "transport-closed-whole")]
     closed_whole: core::sync::atomic::AtomicBool,
     /// When the peer's last declaration arrived on this session, for the no-progress watch of its
-    /// initial declarations (`DECLARATION_SYNC_RX_NO_PROGRESS_MS`): `0` while it has sent none,
-    /// and `u64::MAX` while no engine has noted the session's inbound events
-    /// ([`SessionLinkActions::note_declare_finals_in`]), so an engine that cannot see the peer's
-    /// final never runs a watch that only the final could end. Reset with the flag above. Only a
-    /// build with the watch (`declaration-sync-watch`) keeps it.
-    #[cfg(feature = "declaration-sync-watch")]
+    /// initial declarations (`DECLARATION_SYNC_RX_NO_PROGRESS_MS`) and the `lose-link` time of
+    /// `declaration-sync-timeout`: `0` while it has sent none, and `u64::MAX` while no engine has
+    /// noted the session's inbound events ([`SessionLinkActions::note_declare_finals_in`]), so an
+    /// engine that cannot see the peer's final never runs a watch that only the final could end.
+    /// Reset with the flag above. Only a build with the watch (`declaration-sync-watch`) or the
+    /// time (`declaration-sync-lose-link`) keeps it.
+    #[cfg(any(
+        feature = "declaration-sync-watch",
+        feature = "declaration-sync-lose-link"
+    ))]
     peer_declaration_progress_ms: AtomicU64,
     /// The facts `until-declarations-synced-when-begun` reads of this link's sync, as bits:
     /// [`SYNC_ACCEPTED`] this node answered the link's InitSyn (it accepted the link, where a
@@ -4565,7 +4569,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 unwritable_replies: AtomicU32::new(0),
                 #[cfg(feature = "transport-closed-whole")]
                 closed_whole: core::sync::atomic::AtomicBool::new(false),
-                #[cfg(feature = "declaration-sync-watch")]
+                #[cfg(any(
+                    feature = "declaration-sync-watch",
+                    feature = "declaration-sync-lose-link"
+                ))]
                 peer_declaration_progress_ms: AtomicU64::new(u64::MAX),
                 #[cfg(feature = "alloc")]
                 peer_sync_bits: AtomicU8::new(0),
@@ -19488,7 +19495,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             self.end_cause.store(0, Ordering::Release);
             #[cfg(feature = "transport-closed-whole")]
             self.closed_whole.store(false, Ordering::Release);
-            #[cfg(feature = "declaration-sync-watch")]
+            #[cfg(any(
+                feature = "declaration-sync-watch",
+                feature = "declaration-sync-lose-link"
+            ))]
             self.peer_declaration_progress_ms
                 .store(u64::MAX, core::sync::atomic::Ordering::Release);
             #[cfg(feature = "alloc")]
@@ -19562,6 +19572,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn note_declare_finals_in(&self, event: crate::driver_loop::IterationEvent<'_, '_>) {
         #[cfg(feature = "declaration-sync-watch")]
         self.note_declaration_progress(event);
+        #[cfg(all(
+            feature = "declaration-sync-lose-link",
+            not(feature = "declaration-sync-watch"),
+            feature = "codec-declare"
+        ))]
+        if crate::declaration_sync::declaration_progress_in(event).declared {
+            let _ = self.stamp_declaration_progress();
+        }
         #[cfg(all(feature = "alloc", feature = "codec-declare"))]
         crate::declaration_sync::finals_in_event(event, |interest_id| {
             #[cfg(feature = "session-reconnect")]
@@ -19584,6 +19602,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// so a final under it is the peer's.
     #[cfg(feature = "codec-declare")]
     pub fn note_peer_final_in(&self, record: crate::driver_loop::InPlaceRecord<'_, '_>) {
+        // Every Declare is progress of the sync the `lose-link` time waits on, its final too. The
+        // first one noted begins the watch where the build keeps one, as an event noted does.
+        #[cfg(feature = "declaration-sync-lose-link")]
+        if self.stamp_declaration_progress() {
+            #[cfg(feature = "declaration-sync-watch")]
+            self.link.rearm();
+        }
         crate::declaration_sync::finals_in_event(
             crate::driver_loop::IterationEvent::InPlace(record),
             |interest_id| {
@@ -19613,9 +19638,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // The first event begins the watch, which gives the lease a deadline it did not have;
         // a later one moves the watch only later.
         let begun = if progress.declared {
-            self.peer_declaration_progress_ms
-                .swap(self.clock.now_monotonic_ms(), Ordering::AcqRel)
-                == u64::MAX
+            self.stamp_declaration_progress()
         } else {
             self.peer_declaration_progress_ms
                 .compare_exchange(u64::MAX, 0, Ordering::AcqRel, Ordering::Acquire)
@@ -19624,6 +19647,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if begun {
             self.link.rearm();
         }
+    }
+
+    /// Stamp a declaration of the peer's as the sync's last progress, now: whether it is the first
+    /// an engine noted on the session, the stamp unset before.
+    #[cfg(any(
+        feature = "declaration-sync-watch",
+        feature = "declaration-sync-lose-link"
+    ))]
+    fn stamp_declaration_progress(&self) -> bool {
+        self.peer_declaration_progress_ms.swap(
+            self.clock.now_monotonic_ms(),
+            core::sync::atomic::Ordering::AcqRel,
+        ) == u64::MAX
     }
 
     /// When the no-progress watch of the peer's initial declarations ends this session's link
@@ -19657,8 +19693,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         )
     }
 
-    /// When this link is taken as lost because its peer's first declaration sync outlasted
-    /// `DECLARATION_SYNC_FINAL_TIMEOUT_MS`, as the session's snapshot holds it, under the
+    /// When this link is taken as lost because its peer's first declaration sync made no progress
+    /// for `DECLARATION_SYNC_FINAL_TIMEOUT_MS`, as the session's snapshot holds it, under the
     /// `lose-link` value of `declaration-sync-timeout`
     /// ([`crate::declaration_sync::episode_deadline`]), for a link established at `established`:
     /// the lease reads the stamps once for all its deadlines.
@@ -19667,10 +19703,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         established: Option<u64>,
     ) -> Option<u64> {
+        let progress = self
+            .peer_declaration_progress_ms
+            .load(core::sync::atomic::Ordering::Acquire);
         crate::declaration_sync::episode_deadline(
             self.params.policy.declaration_sync_timeout(),
             self.peer_declarations_settled(),
             established,
+            (progress != u64::MAX).then_some(progress),
             self.params.limits.declaration_sync_final_timeout_ms() as u64,
         )
     }

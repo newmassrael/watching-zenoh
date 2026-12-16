@@ -233,9 +233,10 @@ pub fn stall_deadline(
 }
 
 /// When a link whose peer has not settled its initial declarations is taken as lost under the
-/// `lose-link` value of `declaration-sync-timeout` (`mode`): `timeout_ms` after the link's
-/// establishment `established_ms`. The time is counted from the establishment alone, so a
-/// declaration of the peer's moves it not, unlike [`stall_deadline`]'s window. `None` under
+/// `lose-link` value of `declaration-sync-timeout` (`mode`): `timeout_ms` with no progress of
+/// the sync, after the later of the link's establishment `established_ms` and the peer's last
+/// declaration `progress_ms` (`None` while none was noted). A peer that goes on declaring keeps
+/// its link however long its sync takes, as [`stall_deadline`]'s window does. `None` under
 /// `give-up-interest`, before the establishment, and once the peer's declarations are settled
 /// (`peer_settled`).
 #[cfg(feature = "declaration-sync-lose-link")]
@@ -243,11 +244,12 @@ pub fn episode_deadline(
     mode: crate::policy::DeclarationSyncTimeout,
     peer_settled: bool,
     established_ms: Option<u64>,
+    progress_ms: Option<u64>,
     timeout_ms: u64,
 ) -> Option<u64> {
     match (mode, established_ms) {
         (crate::policy::DeclarationSyncTimeout::LoseLink, Some(at)) if !peer_settled => {
-            Some(at.saturating_add(timeout_ms))
+            Some(at.max(progress_ms.unwrap_or(0)).saturating_add(timeout_ms))
         }
         _ => None,
     }
@@ -272,19 +274,40 @@ mod tests {
     #[cfg(feature = "alloc")]
     const TIMEOUT: u64 = 1_000;
 
-    /// Under `lose-link` an unsettled sync ends the link its time after the establishment; a
-    /// settled one, a link not yet established, and `give-up-interest` keep no deadline, and the
-    /// sum saturates rather than wraps.
+    /// Under `lose-link` an unsettled sync ends the link its time after the later of the
+    /// establishment and the peer's last declaration, one made before the establishment moving
+    /// it not; a settled one, a link not yet established, and `give-up-interest` keep no
+    /// deadline, and the sum saturates rather than wraps.
     #[cfg(feature = "declaration-sync-lose-link")]
     #[test]
-    fn lose_link_ends_an_unsettled_sync_its_time_after_the_establishment() {
+    fn lose_link_ends_an_unsettled_sync_its_time_after_its_last_progress() {
         use crate::policy::DeclarationSyncTimeout::{GiveUpInterest, LoseLink};
-        assert_eq!(episode_deadline(LoseLink, false, Some(7), 500), Some(507));
-        assert_eq!(episode_deadline(LoseLink, true, Some(7), 500), None);
-        assert_eq!(episode_deadline(LoseLink, false, None, 500), None);
-        assert_eq!(episode_deadline(GiveUpInterest, false, Some(7), 500), None);
         assert_eq!(
-            episode_deadline(LoseLink, false, Some(u64::MAX - 1), 500),
+            episode_deadline(LoseLink, false, Some(7), None, 500),
+            Some(507)
+        );
+        assert_eq!(
+            episode_deadline(LoseLink, false, Some(7), Some(300), 500),
+            Some(800)
+        );
+        assert_eq!(
+            episode_deadline(LoseLink, false, Some(7), Some(0), 500),
+            Some(507)
+        );
+        assert_eq!(
+            episode_deadline(LoseLink, true, Some(7), Some(300), 500),
+            None
+        );
+        assert_eq!(
+            episode_deadline(LoseLink, false, None, Some(300), 500),
+            None
+        );
+        assert_eq!(
+            episode_deadline(GiveUpInterest, false, Some(7), Some(300), 500),
+            None
+        );
+        assert_eq!(
+            episode_deadline(LoseLink, false, Some(u64::MAX - 1), None, 500),
             Some(u64::MAX)
         );
     }

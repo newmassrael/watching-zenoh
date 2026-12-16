@@ -254,6 +254,9 @@ fn lose_link_keeps_the_links_of_a_peer_that_ends_its_sync_as_they_come_up() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (listener, peer) = accepted(&sim, DeclarationSyncTimeout::LoseLink);
+        // The stand-in that dialled is up once it read the listener's answer, which the session
+        // counts its link up before: a send it is told to make before then is never made.
+        sim.turns_to_rest();
         peer.send(Command::DeclareSubscriber(1, "demo/sync/pico"));
         peer.send(Command::FinishInitial);
         let until = now_ms(&sim) + 4 * SYNC_MS;

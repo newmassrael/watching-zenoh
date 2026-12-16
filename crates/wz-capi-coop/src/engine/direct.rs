@@ -1471,10 +1471,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     // Inlined in each kind's hand, where the matches on `kind` leave its arm alone.
     #[inline(always)]
     fn on_record(&mut self, kind: RecordKind, record: &InPlaceRecord<'_, '_>) -> AfterRecord {
-        // The end of the peer's initial declarations is noted on its link's session before the
-        // Declare is dispatched: the gate of the link's next frame reads it. A build that reacts
-        // to no gap reads nothing of it.
-        if wz_session_core::sn::GAPS_ARE_REACTED_TO && kind == RecordKind::Declare {
+        // The end of the peer's initial declarations, and each declaration before it, is noted on
+        // its link's session before the Declare is dispatched: the gate of the link's next frame
+        // and the `lose-link` time read it. A build that reads neither notes nothing.
+        if wz_session_core::sn::PEER_SYNC_IS_READ && kind == RecordKind::Declare {
             self.records.answer.note_peer_final(*record);
         }
         // Kept before anything answers it, so the declarations its answer names are told to the

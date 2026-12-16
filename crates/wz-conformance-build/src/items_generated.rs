@@ -666,7 +666,10 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
 pub const ZENOH_LIMITS_STATED_BY: &str = "DEP_WZ_SESSION_CORE_LIMITS_ZENOH";
 /// Each limit whose default is zenoh's own in a session core built for a zenoh preset: its
 /// environment name and that value.
-pub const ZENOH_LIMITS: &[(&str, u64)] = &[("WZ_LIMIT_PICO_UNICAST_BATCH_BYTES", 65535)];
+pub const ZENOH_LIMITS: &[(&str, u64)] = &[
+    ("WZ_LIMIT_DECLARATION_SYNC_FINAL_TIMEOUT_MS", 10000),
+    ("WZ_LIMIT_PICO_UNICAST_BATCH_BYTES", 65535),
+];
 
 /// The name the session core states by whether it serves the pico ABI alone (`1`) or not (`0`),
 /// as a crate that depends on it directly reads it.
