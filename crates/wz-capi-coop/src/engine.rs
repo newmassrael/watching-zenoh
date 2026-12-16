@@ -11428,12 +11428,9 @@ enum FaceTook {
 }
 
 /// What `send` to one face came to, `link_ended` read before it where `passes_ended`, and again
-/// after it: a link that ends in the send (a first message finds its writer gone, which closes the
-/// gate to the next) or beside it is passed over as one that ended before, so which of the two
-/// came first does not decide the call. Where the session does not pass over such a link, one that
-/// ended in a send it took lost what it took, and refused it, as zenoh-pico's client answers a
-/// write its link failed (`vendor/zenoh-pico/src/transport/common/tx.c` @
-/// `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`).
+/// after a refused one: a link that ends in the send (a first message finds its writer gone, which
+/// closes the gate to the next) or beside it is passed over as one that ended before, so which of
+/// the two came first does not decide the call.
 #[cfg(feature = "query")]
 fn face_took(
     passes_ended: bool,
@@ -11443,7 +11440,7 @@ fn face_took(
     if passes_ended && link_ended() {
         return FaceTook::Ended;
     }
-    if send() && (passes_ended || !link_ended()) {
+    if send() {
         FaceTook::Sent
     } else if passes_ended && link_ended() {
         FaceTook::Ended
@@ -27552,11 +27549,10 @@ mod face_took_tests {
 
     /// A send to a face whose link ends before it or in it is passed over where the session passes
     /// over ended links, and refused where it does not; a link seen ended before is sent nothing
-    /// there, and a send the link took and lost as it ended is taken there and refused where the
-    /// session answers it. The CONTROLS are a send taken and one refused on a link that stays.
-    /// Turned red by a link that ends in the send read as a refusal in a session that passes over
-    /// it, by one passed over in a session that does not, by a send its link lost read as taken
-    /// where the session answers it, or by a send made to a link seen ended.
+    /// there, and a send the link took is taken whatever ended after it. The CONTROLS are a send
+    /// taken and one refused on a link that stays. Turned red by a link that ends in the send read
+    /// as a refusal in a session that passes over it, by one passed over in a session that does
+    /// not, or by a send made to a link seen ended.
     #[test]
     fn a_link_that_ends_before_or_in_the_send_is_passed_over_where_the_session_does() {
         for passes_ended in [true, false] {
@@ -27590,15 +27586,10 @@ mod face_took_tests {
                 ended.set(true);
                 true
             };
-            let expected = if passes_ended {
-                FaceTook::Sent
-            } else {
-                FaceTook::Refused
-            };
             assert_eq!(
                 face_took(passes_ended, || ended.get(), taken_then_ends),
-                expected,
-                "a send its link took and lost as it ended ({passes_ended})"
+                FaceTook::Sent,
+                "a send taken before its link ended ({passes_ended})"
             );
         }
         let sent = Cell::new(false);

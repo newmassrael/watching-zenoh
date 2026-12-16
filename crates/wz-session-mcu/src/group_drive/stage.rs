@@ -77,9 +77,9 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
                 (pushed, open_outside_window(place))
             })
             .unwrap_or((Ok(PushOutcome::Held), false));
-        let outcome = outcome.unwrap_or(PushOutcome::Pushed);
+        let outcome = outcome.unwrap_or(PushOutcome::Pushed).untold();
         match outcome {
-            PushOutcome::Pushed => self.count_sent(conduit, &message.count),
+            PushOutcome::Pushed | PushOutcome::Lost => self.count_sent(conduit, &message.count),
             // A group closes nothing on a blocking message's expiry: its cut chain is a drop.
             PushOutcome::Congested | PushOutcome::ChainExpired | PushOutcome::Held => {
                 self.count_drop(conduit)

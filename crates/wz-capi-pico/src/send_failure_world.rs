@@ -214,14 +214,11 @@ fn answered(failure: Option<Failure>, write: Write, accept: bool) -> (ZResult, u
         #[cfg(feature = "config-policy")]
         if accept {
             world.configure_next_open(|config| {
-                // SAFETY: the config the open is about to consume, loaned, and C strings.
-                let told = unsafe {
-                    crate::config_policy::zext_config_set_policy(
-                        config,
-                        c"send-without-link".as_ptr(),
-                        c"accept".as_ptr(),
-                    )
-                };
+                let told = crate::config_policy::zext_config_set_policy(
+                    config,
+                    c"send-without-link".as_ptr(),
+                    c"accept".as_ptr(),
+                );
                 assert_eq!(told, Z_OK, "a test build's domain holds accept");
             });
         }
@@ -403,14 +400,11 @@ fn answered_standing(standing: Standing, write: Write, accept: bool) -> (ZResult
         #[cfg(feature = "config-policy")]
         if accept {
             world.configure_next_open(|config| {
-                // SAFETY: the config the open is about to consume, loaned, and C strings.
-                let told = unsafe {
-                    crate::config_policy::zext_config_set_policy(
-                        config,
-                        c"send-without-link".as_ptr(),
-                        c"accept".as_ptr(),
-                    )
-                };
+                let told = crate::config_policy::zext_config_set_policy(
+                    config,
+                    c"send-without-link".as_ptr(),
+                    c"accept".as_ptr(),
+                );
                 assert_eq!(told, Z_OK, "a test build's domain holds accept");
             });
         }

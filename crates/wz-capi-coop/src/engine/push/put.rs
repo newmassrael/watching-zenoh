@@ -482,7 +482,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> LegAfterTake<C, D> for LinkL
     /// Settled in the put's report as the send it stands for, where the put states one.
     #[cfg(wz_window_joins)]
     fn joins_window(&self, at: usize, actions: &LinkActions<C, D>) -> bool {
-        let joined = self.in_one_step(actions, true);
+        let joined = self.in_one_step(actions, true).is_some();
         #[cfg(wz_write_reports)]
         if joined {
             self.settle_fate(at, LegFate::Took, &Ok(0));
@@ -600,10 +600,10 @@ impl LinkLeg<'_> {
     }
 
     /// Send the put to the link of `actions` in one step (`SessionLinkActions::push_in_one_step`):
-    /// whether it was. Where `windowed` it is appended to the frame the link holds open in the
+    /// what the send came to where it was made ([`leg_sent`]). Where `windowed` it is appended to the frame the link holds open in the
     /// program's batch window, with nothing asked of the link and nothing written to it; elsewhere
     /// a link at rest takes it as a frame of its own, written from its publisher's head and handed
-    /// over in the same call. `false`, with nothing sent, for every put that is more than that, a
+    /// over in the same call. `None`, with nothing sent, for every put that is more than that, a
     /// put of shared memory among them, which is the send's after this.
     // Out of line where a put tries it at several points (`Session::send_prepared`,
     // `Session::legs_unheld`).
@@ -613,13 +613,14 @@ impl LinkLeg<'_> {
         &self,
         actions: &LinkActions<C, D>,
         windowed: bool,
-    ) -> bool {
+    ) -> Option<(Result<usize, FanoutError>, LegFate)> {
         #[cfg(feature = "transport-shm")]
         if self.put.shm.is_some() {
-            return false;
+            return None;
         }
         let (key, parts) = self.push_on(actions);
-        actions.push_in_one_step(key, parts, self.put.send, windowed)
+        let sent = actions.push_in_one_step(key, parts, self.put.send, windowed)?;
+        Some(leg_sent(actions, sent))
     }
 
     /// Offer the put to the link of `actions` without waiting for room of any kind
@@ -649,7 +650,7 @@ impl LinkLeg<'_> {
         }
         let (key, parts) = self.push_on(actions);
         match actions.offer_push_qos(key, parts, self.put.send, ask) {
-            Some(Ok(Probed::Sent)) => offer_took(actions),
+            Some(Ok(Probed::Sent)) => (Ok(0), Some(Offered::Took)),
             Some(Ok(Probed::NoRoom)) => (Ok(0), Some(Offered::NoRoom)),
             Some(Ok(Probed::Chain)) => (Err(FanoutError::RetriedChain), None),
             Some(Err(error)) => (leg_outcome(Err(error), actions.fails_unsent()), None),
@@ -680,7 +681,7 @@ impl LinkLeg<'_> {
             priority,
         } = self.put.send;
         match actions.try_send_network_message_asked(&msg, reliable, express, priority, ask) {
-            Ok(()) => offer_took(actions),
+            Ok(()) => (Ok(0), Some(Offered::Took)),
             Err(Unsent::NoRoom) => (Ok(0), Some(Offered::NoRoom)),
             Err(Unsent::Chain) => (Err(FanoutError::RetriedChain), None),
             Err(Unsent::Failed(error)) => (leg_outcome(Err(error), actions.fails_unsent()), None),
@@ -1075,7 +1076,7 @@ impl LinkLeg<'_> {
             match actions.try_send_network_message_asked(&msg, reliable, express, priority, ask) {
                 Ok(()) => {
                     reservation.commit();
-                    offer_took(actions)
+                    (Ok(0), Some(Offered::Took))
                 }
                 Err(Unsent::NoRoom) => (Ok(0), Some(Offered::NoRoom)),
                 Err(Unsent::Chain) => (Err(FanoutError::RetriedChain), None),
@@ -2313,7 +2314,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let windowed = self.batching.load(Ordering::Relaxed);
             #[cfg(not(wz_window_joins))]
             let windowed = false;
-            if self.on_one_face(reached, |wire| leg.in_one_step(&wire.actions, windowed)) {
+            if let Some((sent, _)) =
+                self.on_one_face(reached, |wire| leg.in_one_step(&wire.actions, windowed))
+            {
                 #[cfg(test)]
                 {
                     self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
@@ -2322,11 +2325,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     #[cfg(wz_window_joins)]
                     if windowed {
                         self.takes.joined.fetch_add(1, Ordering::Relaxed);
-                        return Ok(0);
+                        return sent;
                     }
                     self.takes.at_rest.fetch_add(1, Ordering::Relaxed);
                 }
-                return Ok(0);
+                return sent;
             }
         }
         let drops = self.drops(
@@ -3170,7 +3173,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     #[cfg(wz_window_joins)]
                     if self.joined_window(
                         windowed,
-                        || leg.in_one_step(&alone.actions, true),
+                        || leg.in_one_step(&alone.actions, true).is_some(),
                         Some(wait),
                     ) {
                         #[cfg(wz_write_reports)]
@@ -3184,16 +3187,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     // A link at rest takes the leg whole, so with no chain for a sender to come
                     // back to: only a first pass asks, as a later one may hold room promised it.
                     #[cfg(wz_rest_puts)]
-                    if again.is_none() && leg.in_one_step(&alone.actions, false) {
+                    if let Some((sent, fate)) = again
+                        .is_none()
+                        .then(|| leg.in_one_step(&alone.actions, false))
+                        .flatten()
+                    {
                         #[cfg(test)]
                         {
                             self.takes.planned.fetch_add(1, Ordering::Relaxed);
                             self.takes.at_rest.fetch_add(1, Ordering::Relaxed);
                         }
                         #[cfg(wz_write_reports)]
-                        leg.settle_fate(at, LegFate::Took, &Ok(0));
-                        wait.answered(LegFate::Took, None, || None);
-                        return Ok(0);
+                        leg.settle_on(at, fate, &sent, &alone.actions);
+                        wait.answered(fate, None, || None);
+                        return sent;
                     }
                     let kept = self.kept_before(again, || alone.actions.kept_chain_sent(sender));
                     let mut sent = Ok(0);
@@ -5524,34 +5531,14 @@ fn leg_outcome(result: Result<(), SendWireError>, fails: bool) -> Result<usize, 
     }
 }
 
-/// What a send of a put's leg that answered `sent` on the link of `actions` came to, read once it
-/// returned, and what it means for the publish ([`leg_outcome`]): where the session answers a
-/// write its link failed (`SessionLinkActions::fails_unsent`), a link whose sends are closed by
-/// then ended within the call, whether it found its writer gone or took the frame and lost it, and
-/// took nothing of the leg, as the link report reads such a send (`LinkLeg::settle_on`).
+/// What a send of a put's leg that answered `sent` on the link of `actions` came to, and what it
+/// means for the publish ([`leg_outcome`]).
 fn leg_sent<C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
     sent: Result<(), SendWireError>,
 ) -> (Result<usize, FanoutError>, LegFate) {
-    let fails = actions.fails_unsent();
-    let sent = match sent {
-        Ok(()) if fails && !actions.sends_open() => Err(SendWireError::TransportUnavailable),
-        sent => sent,
-    };
     let fate = LegFate::of(&sent);
-    (leg_outcome(sent, fails), fate)
-}
-
-/// What an offer of a put's leg the link of `actions` took came to, read as [`leg_sent`] reads a
-/// send: taken, or the link's end within the call where the session answers it.
-#[cfg(all(feature = "admission-retry", feature = "listen"))]
-fn offer_took<C: ClockSource + 'static, D: ?Sized + DynSink>(
-    actions: &LinkActions<C, D>,
-) -> (Result<usize, FanoutError>, Option<Offered>) {
-    match leg_sent(actions, Ok(())) {
-        (outcome, LegFate::Took) => (outcome, Some(Offered::Took)),
-        (outcome, _) => (outcome, None),
-    }
+    (leg_outcome(sent, actions.fails_unsent()), fate)
 }
 
 /// The key a put names on the link of `actions`: as the link names any key (`key_on_link`), then

@@ -389,6 +389,7 @@ pub fn interest<R>(
     f(OutboundMessage::interest(
         crate::declare_ext_qos::read_interest_qos(interest),
         reliable,
+        crate::interest_build::asked_once(interest.header),
         size,
         &body,
     ))

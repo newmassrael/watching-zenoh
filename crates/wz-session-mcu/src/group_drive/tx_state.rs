@@ -592,7 +592,7 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
             )
         });
         match sent {
-            Some(Ok(PushOutcome::Pushed)) => {
+            Some(Ok(PushOutcome::Pushed | PushOutcome::Lost)) => {
                 self.count_sent(conduit, &count);
                 ReplyOffer::Taken
             }

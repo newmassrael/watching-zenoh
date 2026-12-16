@@ -1028,6 +1028,83 @@ fn a_frame_the_link_did_not_write_is_counted_lost_on_it() {
     );
 }
 
+/// What a client's bundle under `send-without-link = value`, or that of a session of role
+/// `whatami`, answers each write its link failed, in turn: a put outside a window, a flush and a
+/// stop of a window that holds one, an interest asked once and one that stands.
+#[cfg(all(
+    feature = "codec-push",
+    feature = "transport-batching",
+    feature = "declare-interest",
+    not(feature = "tx-lend-only")
+))]
+fn failed_writes(
+    whatami: WhatAmI,
+    value: crate::policy::SendWithoutLink,
+) -> [Result<(), crate::send_wire_error::SendWireError>; 5] {
+    let link = Arc::new(CountingLink::default());
+    let mut params = params();
+    params.whatami = whatami;
+    params
+        .policy
+        .select_send_without_link(value)
+        .expect("a test build's domain holds both values");
+    let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+        sink_of(&link),
+        params,
+        StillClock,
+    )
+    .expect("the heap has room");
+    actions.open_without_handshake();
+    let windowed = |end: &dyn Fn() -> Result<(), crate::send_wire_error::SendWireError>| {
+        link.oversize.store(false, Ordering::SeqCst);
+        actions.batch_start().expect("a window opens");
+        actions
+            .send_push_literal("a/b", b"x", true)
+            .expect("it waits in the window");
+        link.oversize.store(true, Ordering::SeqCst);
+        end()
+    };
+    let flushed = windowed(&|| actions.batch_flush());
+    let stopped = windowed(&|| actions.batch_stop());
+    let asked = actions.send_interest_liveliness_get(1, 0, Some("a/b"));
+    let stood = actions.send_interest_liveliness_subscriber(2, false, 0, Some("a/b"));
+    let put = actions.send_push_literal("a/b", b"x", true);
+    [put, flushed, stopped, asked, stood]
+}
+
+/// A client under `refuse` answers each write its link failed whose caller waits for the answer,
+/// the link left open by the failure: a put, a flush, the end of a window and an interest asked
+/// once. An interest that stands is kept for the link that comes next, and answers as sent. The
+/// CONTROLS are the same writes of a client under `accept` and of a peer, which answer as sent.
+/// Turned red by a failure read off the link's gate, which stays open here, by one that is
+/// swallowed, or by one answered outside a client under `refuse`.
+#[cfg(all(
+    feature = "codec-push",
+    feature = "transport-batching",
+    feature = "declare-interest",
+    not(feature = "tx-lend-only")
+))]
+#[test]
+fn a_client_answers_each_write_its_link_failed() {
+    use crate::policy::SendWithoutLink;
+    use crate::send_wire_error::SendWireError;
+    let failed = Err(SendWireError::TransportUnavailable);
+    assert_eq!(
+        failed_writes(WhatAmI::Client, SendWithoutLink::Refuse),
+        [failed, failed, failed, failed, Ok(())]
+    );
+    for (whatami, value) in [
+        (WhatAmI::Client, SendWithoutLink::Accept),
+        (WhatAmI::Peer, SendWithoutLink::Refuse),
+    ] {
+        assert_eq!(
+            failed_writes(whatami, value),
+            [Ok(()); 5],
+            "CONTROL: {whatami:?} under {value:?}"
+        );
+    }
+}
+
 /// A message the session answered as sent and its link did not carry is counted lost on the link
 /// for the link's life: one in a frame the driver dropped, and one dropped for want of room before
 /// it entered a frame. A reconnect's placement starts the count again, and leaves the frames the
@@ -15344,13 +15421,13 @@ mod sent_whole_lend {
 mod ring_lend {
     use alloc::sync::Arc;
     use alloc::vec::Vec;
-    use core::sync::atomic::{AtomicUsize, Ordering};
+    use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Mutex;
 
     use super::PlainRuntime;
     use crate::link::{
-        BoxedLinkDriver, LinkRoom, LinkSendOutcome, RoomAnswer, RoomWait, TxLent, TxSlot,
-        TxSlotGrant,
+        BoxedLinkDriver, LinkDropCause, LinkRoom, LinkSendOutcome, RoomAnswer, RoomWait, TxLent,
+        TxSlot, TxSlotGrant,
     };
     use crate::qos::Priority;
     use crate::reliability::Reliability;
@@ -15366,6 +15443,8 @@ mod ring_lend {
         memory: Mutex<Vec<u8>>,
         aborted: AtomicUsize,
         committed: Mutex<Vec<Vec<u8>>>,
+        /// Whether the link fails each record handed to it, writing nothing.
+        fails: AtomicBool,
     }
 
     impl Ring {
@@ -15375,6 +15454,7 @@ mod ring_lend {
                 memory: Mutex::new(alloc::vec![0; 32]),
                 aborted: AtomicUsize::new(0),
                 committed: Mutex::new(Vec::new()),
+                fails: AtomicBool::new(false),
             })
         }
 
@@ -15428,6 +15508,9 @@ mod ring_lend {
             _priority: Priority,
         ) -> LinkSendOutcome {
             assert_eq!(slot, TxSlot(3));
+            if self.fails.load(Ordering::SeqCst) {
+                return LinkSendOutcome::Dropped(LinkDropCause::Oversize);
+            }
             let written = self.memory.lock().expect("the record")[start..start + len].to_vec();
             self.committed.lock().expect("the commits").push(written);
             LinkSendOutcome::Sent
@@ -15584,7 +15667,11 @@ mod ring_lend {
 
     /// The Put of [`head`] carrying `value`, sent in one step on `reliable`'s channel.
     #[cfg(wz_rest_puts)]
-    fn at_rest(group: &GroupTx<PlainRuntime>, reliable: bool, value: &[u8]) -> bool {
+    fn at_rest(
+        group: &GroupTx<PlainRuntime>,
+        reliable: bool,
+        value: &[u8],
+    ) -> Option<crate::tx_deadline::PushOutcome> {
         group.route().one_step(
             (Priority::DEFAULT, reliable),
             Some((
@@ -15646,6 +15733,7 @@ mod ring_lend {
             for ((reliable, value), one_step) in values.into_iter().zip(ways) {
                 let sent = if one_step {
                     at_rest(&group, reliable, value)
+                        == Some(crate::tx_deadline::PushOutcome::Pushed)
                 } else {
                     pushed(&group, reliable, value)
                 };
@@ -15665,6 +15753,23 @@ mod ring_lend {
         assert_eq!(frames([true; 4]), pushes, "every put in one step");
         assert_eq!(frames([true, false, false, true]), pushes);
         assert_eq!(frames([false, true, true, false]), pushes);
+    }
+
+    /// A put sent in one step whose link fails its frame is answered lost, as a push of it is, its
+    /// number taken, and the next one that leaves is answered sent. Turned red by a step that
+    /// answers what it handed over as sent whatever its link made of it.
+    #[cfg(wz_rest_puts)]
+    #[test]
+    fn a_put_sent_at_rest_answers_what_its_link_made_of_it() {
+        use crate::tx_deadline::PushOutcome;
+        let link = Ring::new(LinkRoom::Free);
+        let group = group(&link);
+        for (fails, answered) in [(true, PushOutcome::Lost), (false, PushOutcome::Pushed)] {
+            link.fails.store(fails, Ordering::SeqCst);
+            assert_eq!(at_rest(&group, true, b"v"), Some(answered));
+        }
+        assert_eq!(group.next_sn(Priority::DEFAULT, true), 2);
+        assert_eq!(link.committed().len(), 1);
     }
 
     /// The frame a put at rest writes in its link's bytes is the Frame header of its number and
@@ -15726,10 +15831,11 @@ mod ring_lend {
     fn a_put_with_no_room_at_rest_takes_no_number_and_holds_nothing() {
         let link = Ring::new(LinkRoom::Congested);
         let group = group(&link);
-        assert!(!at_rest(&group, true, b"v"), "a link with no room");
+        assert_eq!(at_rest(&group, true, b"v"), None, "a link with no room");
         *link.room.lock().expect("the room") = LinkRoom::Free;
-        assert!(
-            !at_rest(&group, true, &[7; 30]),
+        assert_eq!(
+            at_rest(&group, true, &[7; 30]),
+            None,
             "a frame past the thirty bytes of the record"
         );
         assert_eq!(
@@ -15742,9 +15848,13 @@ mod ring_lend {
             .tx
             .conduits
             .with_conduit(Priority::DEFAULT, |_| at_rest(&group, true, b"v"));
-        assert!(!held, "a conduit another sender holds");
+        assert_eq!(held, None, "a conduit another sender holds");
         assert!(link.committed().is_empty(), "nothing was sent");
-        assert!(at_rest(&group, true, b"v"), "CONTROL: at rest, with room");
+        assert_eq!(
+            at_rest(&group, true, b"v"),
+            Some(crate::tx_deadline::PushOutcome::Pushed),
+            "CONTROL: at rest, with room"
+        );
 
         let first = Ring::new(LinkRoom::Free);
         assert!(pushed(&self::group(&first), true, b"v"));

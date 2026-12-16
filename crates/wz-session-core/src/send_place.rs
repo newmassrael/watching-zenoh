@@ -675,6 +675,9 @@ struct PlaceState {
     head: Option<FrameHead>,
     /// Whether a message of the head's lane may join the batch: a frame is open at its end.
     open: bool,
+    /// Whether the link failed a batch since a push or a flush last began: what it answers
+    /// ([`PlaceState::pushed`]).
+    lost: bool,
     /// The lane of the batch where it is one message of the lean transport, which nothing joins:
     /// a lean peer reads one message a batch.
     #[cfg(feature = "transport-lowlatency")]
@@ -1198,6 +1201,7 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
                 len: 0,
                 head: None,
                 open: false,
+                lost: false,
                 #[cfg(feature = "transport-lowlatency")]
                 lean: None,
                 #[cfg(wz_place_keeps)]
@@ -1362,17 +1366,20 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
         L: BatchLend<W>,
     {
         self.state.window = false;
-        self.flush(wire);
+        let _ = self.flush(wire);
     }
 
     /// Send what the batch holds, waiting on the socket as a send of the group does; a kept
-    /// datagram is offered once more instead (zenoh-pico `zp_batch_flush`).
-    pub fn flush<W: PlaceWire + ?Sized>(&mut self, wire: &W)
+    /// datagram is offered once more instead (zenoh-pico `zp_batch_flush`). Whether the link
+    /// failed it, which loses what it held; a batch still kept is not lost.
+    pub fn flush<W: PlaceWire + ?Sized>(&mut self, wire: &W) -> bool
     where
         L: BatchLend<W>,
     {
         let (state, mut io) = self.io(wire);
+        state.lost = false;
         state.flush(as_body(&mut io));
+        state.take_lost()
     }
 
     /// Offer the kept datagram to the socket again, without waiting: whether it is still
@@ -1449,6 +1456,12 @@ impl PlaceState {
             io.release();
         }
         self.lose_batch();
+    }
+
+    /// Whether the link failed a batch since the last reading.
+    #[inline(always)]
+    fn take_lost(&mut self) -> bool {
+        core::mem::take(&mut self.lost)
     }
 
     /// Forget what the batch holds.
@@ -1636,10 +1649,12 @@ impl PlaceState {
     }
 
     /// The batch is done with as `offered` says, and the buffer empty again: a datagram the
-    /// socket did not take is given up. The wire's holder, which saw the stack fail it, counts
+    /// socket did not take is given up, and one the link failed is told to the push or the flush
+    /// that sent it (`Self::pushed`). The wire's holder, which saw the stack fail it, counts
     /// it lost where readers that send nothing read it. A datagram the socket had no room for is
     /// still claimed, and the claim goes with it.
     fn settle<I: Io + ?Sized>(&mut self, io: &mut I, offered: PlaceOffer) {
+        self.lost |= matches!(offered, PlaceOffer::Failed | PlaceOffer::Closed);
         #[cfg(feature = "link-loss-count")]
         {
             let messages = core::mem::take(&mut self.messages);
@@ -1672,8 +1687,9 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
     /// Write `body`, a network message of `message`'s lane, into the batch, and send the batch
     /// unless the window holds it, its room waited for as the sender's `tx_queue` says.
     ///
-    /// Answers [`PushOutcome::Pushed`] once the message is written (whatever the socket then made
-    /// of its datagram, which the place settles), [`PushOutcome::Congested`] where a kept
+    /// Answers [`PushOutcome::Pushed`] once the message is written and its datagram sent, kept or
+    /// left open in the window, [`PushOutcome::Lost`] where the link failed a datagram the push
+    /// handed it, [`PushOutcome::Congested`] where a kept
     /// datagram still had no room within the message's wait, so nothing of it was written and no
     /// number taken, and [`PushOutcome::Refused`] where its codec refused it, or it is past the
     /// batch in a build that cuts no chain.
@@ -1748,7 +1764,8 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
     }
 
     /// `frame` was handed over, `len` bytes long, and the link sent it (`sent`) or lost it: it
-    /// takes its number, and the place settles it as a batch of one message that left.
+    /// takes its number, and the place settles it as a batch of one message that left, answered as
+    /// the push of that message would be.
     #[cfg(wz_rest_puts)]
     #[inline(always)]
     pub(crate) fn rest_frame_left<W: PlaceWire + ?Sized>(
@@ -1757,12 +1774,15 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
         RestFrame { lane, .. }: RestFrame,
         sent: bool,
         len: usize,
-    ) where
+    ) -> PushOutcome
+    where
         L: BatchLend<W>,
     {
         let _ = self.sns.mint(lane.priority, lane.reliable);
         let (state, mut io) = self.io(wire);
+        state.lost = false;
         state.handed_whole(&mut io, lane, sent, len);
+        state.pushed()
     }
 
     /// Append `body`, a network message of `priority` and `reliable`'s lane, to the frame open at
@@ -1920,6 +1940,7 @@ impl PlaceState {
         ride: PlaceRide,
         mut deadline: PushDeadline,
     ) -> Result<PushOutcome, SendWireError> {
+        self.lost = false;
         let lane = Lane {
             priority: self.limits.conduit_of(message.priority),
             reliable: message.reliable,
@@ -2073,7 +2094,7 @@ impl PlaceState {
             WholeFrame::Handed { sent, len } => {
                 let _ = sns.mint(lane.priority, lane.reliable);
                 self.handed_whole(io, lane, sent, len);
-                Break(Ok(PushOutcome::Pushed))
+                Break(Ok(self.pushed()))
             }
         }
     }
@@ -2098,6 +2119,7 @@ impl PlaceState {
         #[cfg(not(feature = "link-loss-count"))]
         let _ = lane;
         if !sent {
+            self.lost = true;
             io.gave_up(len);
         }
     }
@@ -2132,6 +2154,7 @@ impl PlaceState {
             return true;
         }
         self.lose_batch();
+        self.lost = true;
         false
     }
 
@@ -2220,6 +2243,7 @@ impl PlaceState {
         reserved: bool,
         mut deadline: PushDeadline,
     ) -> Result<PushOutcome, SendWireError> {
+        self.lost = false;
         let lane = Lane {
             priority: self.limits.conduit_of(message.priority),
             reliable: message.reliable,
@@ -2254,7 +2278,7 @@ impl PlaceState {
                 self.opened();
                 io.began();
                 self.send_batch(io, may_wait);
-                Ok(PushOutcome::Pushed)
+                Ok(self.pushed())
             }
             // A lean message is never cut: one past bytes that end before the batch does is the
             // lender's to answer, and one past the batch is refused.
@@ -2345,7 +2369,20 @@ impl PlaceState {
         if express || !in_window || !io.keeps_open() {
             self.send_batch(io, may_wait);
         }
-        PushOutcome::Pushed
+        self.pushed()
+    }
+
+    /// What the push that wrote its message and sent what was to leave answers: whether the link
+    /// failed any of it, as zenoh-pico's send answers its link's write
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`).
+    #[inline(always)]
+    fn pushed(&mut self) -> PushOutcome {
+        if self.take_lost() {
+            PushOutcome::Lost
+        } else {
+            PushOutcome::Pushed
+        }
     }
 
     /// Whether the batch has room for a message: nothing is kept, or the kept datagram left when
@@ -2662,7 +2699,7 @@ impl PlaceState {
             self.send_batch(io, may_wait);
             deadline.next_fragment();
         }
-        Ok(PushOutcome::Pushed)
+        Ok(self.pushed())
     }
 
     /// Cut the chain on `lane` whose fragment numbered `sn` found no room or no slot, or no
@@ -3404,8 +3441,9 @@ mod tests {
     }
 
     /// A send the stack failed, and one on a closed socket, gives its datagram up and keeps
-    /// nothing, even where the place keeps what the socket refuses; the next message leaves in
-    /// a frame of its own. Turned red by a failed or closed datagram kept for the next write.
+    /// nothing, even where the place keeps what the socket refuses, and its message is answered
+    /// lost; the next message leaves in a frame of its own. Turned red by a failed or closed
+    /// datagram kept for the next write, or answered as one that left.
     #[test]
     #[cfg(feature = "session-multicast")]
     fn a_failed_or_closed_send_keeps_nothing() {
@@ -3414,7 +3452,7 @@ mod tests {
         let mut place = place(64, true);
         assert_eq!(
             push(&mut place, &socket, message(true, false), b"a"),
-            PushOutcome::Pushed
+            PushOutcome::Lost
         );
         assert_eq!(socket.given_up.get(), 1);
         assert!(!place.holds());
@@ -3423,7 +3461,7 @@ mod tests {
         socket.closed.set(true);
         assert_eq!(
             push(&mut place, &socket, message(true, false), b"b"),
-            PushOutcome::Pushed
+            PushOutcome::Lost
         );
         assert_eq!(socket.given_up.get(), 2);
         assert!(!place.holds());
@@ -3434,6 +3472,115 @@ mod tests {
             PushOutcome::Pushed
         );
         assert_eq!(socket.seen(), [frame(true, 2, &[b"c"])]);
+    }
+
+    /// A push answers the loss of each batch it handed its link and no other: its own frame, one a
+    /// message ahead of it left open and any fragment of its chain. The next push answers its own
+    /// batch alone. The CONTROLS are the batches that are not lost: one the place keeps for its
+    /// link, and one given up for want of room. Turned red by a loss answered as sent, one a later
+    /// push answers again, or a want of room answered as a loss.
+    #[test]
+    fn a_push_answers_the_loss_of_the_batches_it_handed_its_link() {
+        let socket = Socket::with_room(8);
+        socket.fail_offers.borrow_mut().push(0);
+        let mut alone = place(64, false);
+        assert_eq!(
+            push(&mut alone, &socket, message(true, false), b"a"),
+            PushOutcome::Lost,
+            "its own frame"
+        );
+        assert_eq!(
+            push(&mut alone, &socket, message(true, false), b"b"),
+            PushOutcome::Pushed,
+            "the next push answers its own"
+        );
+
+        #[cfg(feature = "transport-batching")]
+        {
+            let socket = Socket::with_room(8);
+            socket.fail_offers.borrow_mut().push(0);
+            let mut window = place(8, false);
+            window.batch_start();
+            for (bytes, answered) in [
+                (b"abcd", PushOutcome::Pushed),
+                (b"efgh", PushOutcome::Lost),
+                (b"ijkl", PushOutcome::Pushed),
+            ] {
+                assert_eq!(
+                    push(&mut window, &socket, message(true, false), bytes),
+                    answered,
+                    "{bytes:?}: the frame it sent ahead of its own"
+                );
+            }
+        }
+
+        #[cfg(feature = "transport-fragmentation")]
+        {
+            const LONG: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJ";
+            for lost in 0..2 {
+                let socket = Socket::with_room(16);
+                socket.fail_offers.borrow_mut().push(lost);
+                let mut chain = place(24, false);
+                assert_eq!(
+                    push(&mut chain, &socket, message(true, false), LONG),
+                    PushOutcome::Lost,
+                    "fragment {lost}"
+                );
+                assert_eq!(
+                    push(&mut chain, &socket, message(true, false), LONG),
+                    PushOutcome::Pushed,
+                    "the next chain"
+                );
+            }
+        }
+
+        #[cfg(feature = "session-multicast")]
+        {
+            let full = Socket::with_room(0);
+            let mut keeps = place(64, true);
+            assert_eq!(
+                push(&mut keeps, &full, message(true, false), b"a"),
+                PushOutcome::Pushed,
+                "CONTROL: the place keeps it"
+            );
+            assert!(keeps.holds());
+        }
+        let full = Socket::with_room(0);
+        let mut gives_up = place(64, false);
+        assert_eq!(
+            push(&mut gives_up, &full, message(false, true), b"a"),
+            PushOutcome::Pushed,
+            "CONTROL: given up for want of room"
+        );
+        assert_eq!(full.given_up.get(), 1);
+    }
+
+    /// A flush answers whether its link failed the batch it sent, once, and one that has nothing
+    /// to send, or whose batch left, answers no loss. Turned red by a flush that answers every
+    /// batch as sent, or that answers the loss of a batch an earlier write sent.
+    #[cfg(feature = "transport-batching")]
+    #[test]
+    fn a_flush_answers_the_loss_of_what_it_sent() {
+        let socket = Socket::with_room(8);
+        let mut place = place(64, false);
+        place.batch_start();
+        for (fails, lost) in [(true, true), (false, false)] {
+            socket.fail.set(fails);
+            assert_eq!(
+                push(&mut place, &socket, message(true, false), b"a"),
+                PushOutcome::Pushed,
+                "it waits in the window"
+            );
+            assert_eq!(place.flush(&socket), lost, "its link fails: {fails}");
+            assert!(!place.flush(&socket), "nothing left to send");
+        }
+        socket.fail.set(true);
+        let express = PlaceMessage {
+            express: true,
+            ..message(true, false)
+        };
+        assert_eq!(push(&mut place, &socket, express, b"b"), PushOutcome::Lost);
+        assert!(!place.flush(&socket), "the push answered it");
     }
 
     /// A message sent at once waits for nothing, whatever its wait: behind a kept datagram it is
@@ -4823,15 +4970,15 @@ mod tests {
         }
 
         /// A frame sent whole the link did not write is given up, numbered as one that left, and
-        /// its message counted lost where the build counts losses. Turned red by a frame the link
-        /// failed counted as sent, or one that takes no number.
+        /// its message answered lost, and counted so where the build counts losses. Turned red by a
+        /// frame the link failed answered or counted as sent, or one that takes no number.
         #[test]
         fn a_frame_sent_whole_the_link_did_not_write_is_given_up() {
             let socket = Socket::with_room(8);
             let mut place = whole(Answer::Lends { written: false });
             assert_eq!(
                 send(&mut place, &socket, message(true, false), b"a", ALONE),
-                Ok(PushOutcome::Pushed)
+                Ok(PushOutcome::Lost)
             );
             assert_eq!(socket.given_up.get(), 1);
             #[cfg(feature = "link-loss-count")]
@@ -5481,11 +5628,11 @@ mod tests {
             );
         }
         socket.fail.set(true);
-        window.flush(&socket);
+        assert!(window.flush(&socket));
         assert_eq!(socket.lost.get(), 3, "each message of the frame");
         assert_eq!(
             ride(&mut window, &socket, message(true, false), b"d", ALONE),
-            Ok(PushOutcome::Pushed)
+            Ok(PushOutcome::Lost)
         );
         assert_eq!(socket.lost.get(), 4, "nothing carried into the next batch");
 
@@ -5494,7 +5641,7 @@ mod tests {
         let mut place = place(16, false);
         assert_eq!(
             push(&mut place, &socket, message(true, false), b"ab"),
-            PushOutcome::Pushed
+            PushOutcome::Lost
         );
         assert_eq!(socket.given_up.get(), 1, "its batch given up");
         assert_eq!(socket.lost.get(), 1, "the message of its frame");
@@ -5519,9 +5666,14 @@ mod tests {
             let socket = Socket::with_room(16);
             socket.fail_offers.borrow_mut().extend_from_slice(fail);
             let mut place = place(24, false);
+            let answered = if fail.is_empty() {
+                PushOutcome::Pushed
+            } else {
+                PushOutcome::Lost
+            };
             assert_eq!(
                 push(&mut place, &socket, message(true, false), LONG),
-                PushOutcome::Pushed
+                answered
             );
             let offered = socket.lanes.borrow().len();
             (offered, socket.lost.get())
@@ -5538,10 +5690,10 @@ mod tests {
         let socket = Socket::with_room(16);
         socket.fail_offers.borrow_mut().push(0);
         let mut place = place(24, false);
-        for _ in 0..2 {
+        for answered in [PushOutcome::Lost, PushOutcome::Pushed] {
             assert_eq!(
                 push(&mut place, &socket, message(true, false), LONG),
-                PushOutcome::Pushed
+                answered
             );
         }
         assert_eq!(socket.lost.get(), 1, "the second chain lost nothing");
@@ -5670,7 +5822,7 @@ mod tests {
         let mut place = place(24, false);
         assert_eq!(
             push(&mut place, &socket, message(true, false), LONG),
-            PushOutcome::Pushed
+            PushOutcome::Lost
         );
         assert_eq!(
             (socket.lost.get(), socket.framed_data_lost.get()),

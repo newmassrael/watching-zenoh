@@ -5081,22 +5081,13 @@ unsafe fn send_on_session<'a>(
         return code;
     }
     let engine = engine_ref(state);
-    // A write to a set that names no node but the session's own is meant for its subscribers
-    // alone, as one of the `SessionLocal` locality is.
-    #[cfg(feature = "publication-targets")]
-    let remote = opts.allowed_destination.allows_remote()
-        && opts
-            .target_nodes()
-            .is_none_or(|nodes| nodes.names_another(engine.session_zid().as_slice()));
-    #[cfg(not(feature = "publication-targets"))]
-    let remote = opts.allowed_destination.allows_remote();
     // A session closed by `z_close`, or whose close has begun, is refused as closed, a write
     // meant for its own subscribers alone too (`life_refusal`). A prepared session takes no write
     // before its start (`zext_session_start`): its links are not opened, and the write is refused
     // rather than taken as one sent to no link; the prepared state is the extension's own, so no
     // write of zenoh-pico's meets it. A write on an open session that holds no transport, a
-    // client's whose link was lost, is the engine's to answer by the session's policy
-    // (`wz_capi_coop::Session::unlinked_put`), whoever drives the session.
+    // client's whose link was lost, is the engine's to answer by the session's policy, whoever
+    // drives the session.
     let refused = life_refusal(engine);
     if refused != Z_OK {
         return refused;
