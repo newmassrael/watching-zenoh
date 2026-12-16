@@ -994,29 +994,42 @@ mod tests {
         assert_eq!(drop.ask(), RoomWait::Drop { wait_us: 0 });
     }
 
-    /// The default is upstream's: an expired blocking message closes the session.
+    /// The default is zenoh-pico's: an expired blocking message is dropped and the session kept,
+    /// where the build states no value of `tx-expiry-keeps-session`.
     #[test]
-    fn an_expired_blocking_message_closes_the_session_by_default() {
+    fn an_expired_blocking_message_keeps_the_session_by_default() {
+        if crate::policy::TxExpiryKeepsSession::STATED {
+            return;
+        }
         assert_eq!(
             TxExpiry::of(&TxQueueConf::of_snapshot(
                 &crate::policy::SessionPolicy::defaults(),
                 &crate::limits::SessionLimits::BUILD
             )),
-            TxExpiry::Closing
+            TxExpiry::Kept
         );
     }
 
-    /// The policy keeps the session; the control above is its pair.
+    /// With the policy off, as upstream zenoh's queue holds it, an expired blocking message closes
+    /// the session; the policy on keeps it.
     #[test]
-    fn with_the_policy_on_an_expired_blocking_message_keeps_the_session() {
-        let conf = TxQueueConf {
-            expiry_keeps_session: true,
-            ..TxQueueConf::of_snapshot(
-                &crate::policy::SessionPolicy::defaults(),
-                &crate::limits::SessionLimits::BUILD,
-            )
-        };
-        assert_eq!(TxExpiry::of(&conf), TxExpiry::Kept);
+    fn the_policy_decides_whether_an_expired_blocking_message_closes_the_session() {
+        let defaults = TxQueueConf::of_snapshot(
+            &crate::policy::SessionPolicy::defaults(),
+            &crate::limits::SessionLimits::BUILD,
+        );
+        for (keeps, expiry) in [(false, TxExpiry::Closing), (true, TxExpiry::Kept)] {
+            let conf = TxQueueConf {
+                expiry_keeps_session: keeps,
+                ..defaults
+            };
+            assert_eq!(
+                TxExpiry::of(&conf),
+                expiry,
+                "expiry keeps the session: {keeps}"
+            );
+        }
+        assert_eq!(TxExpiry::of(&TxQueueConf::upstream()), TxExpiry::Closing);
     }
 
     /// The control: zenoh's default still drops after `wait_before_drop`.
