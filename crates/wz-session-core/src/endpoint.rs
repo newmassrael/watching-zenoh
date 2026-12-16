@@ -15,7 +15,7 @@ use core::net::SocketAddr;
 use crate::address_text::read_port;
 use crate::locator_grammar::{
     read_link_config, split_once_byte, split_tail, LinkKey, LinkKeys, LinkWords, PairRule,
-    TLS_MATERIAL,
+    UnknownKey, TLS_MATERIAL,
 };
 use crate::text_out::{socket_addr_text, PieceOut, SOCKET_ADDR_TEXT_LEN};
 
@@ -199,40 +199,36 @@ pub struct EndpointView<'a> {
 }
 
 impl<'a> EndpointView<'a> {
-    /// The host and the port of an address written `<host>:<port>`, cut at its last `:` as
-    /// zenoh-pico's link cuts it (`vendor/zenoh-pico/src/link/endpoint.c` @
-    /// `char *_z_endpoint_parse_host(` and `char *_z_endpoint_parse_port(`), the host as written,
-    /// brackets and all; `None` with no `:`, a port that is no decimal `u16`, or a port of 0,
-    /// which names nothing a dial reaches. The one cut of a host from its port, for every reader
-    /// that hands a host on: out of line, where inlined each carried the cut and the port's reader.
+    /// The host and the port of an address written `<host>:<port>`, cut as zenoh-pico's links cut
+    /// it: at its last `:`, the host out of a `[` and a `]` around it and not empty
+    /// (`vendor/zenoh-pico/src/link/endpoint.c` @ `char *_z_endpoint_parse_host(`), and the port
+    /// decimal digits up to 65535. Under zenoh-pico's rule (`endpoint-pair-rule`) white space and a
+    /// `+` before the digits are read past, as its `strtoul` reads them
+    /// (`vendor/zenoh-pico/src/link/endpoint.c` @
+    /// `unsigned long port_val = strtoul(port, &endptr, 10);`). A port of 0 is told where it is
+    /// written in digits alone, for a listener whose port the system chooses: it names nothing a
+    /// dial reaches. `None` for any other text.
+    ///
+    /// The one cut of a host from its port, for the door that judges an endpoint and every reader
+    /// that hands its host on: out of line, where inlined each carried the cut and the port's
+    /// reader.
     #[inline(never)]
     pub fn host_port(&self) -> Option<(&'a str, u16)> {
         let address = self.address;
         let colon = address.bytes().rposition(|byte| byte == b':')?;
         let host = address.get(..colon)?;
-        let port = read_port(address.as_bytes().get(colon.wrapping_add(1)..)?)?;
-        (port != 0).then_some((host, port))
-    }
-
-    /// How zenoh-pico's validators of its `tcp/`, `tls/`, `ws/` and `udp/` links read the address
-    /// ([`PicoAddress`]): cut at its last `:`, a host that is not empty once a `[` and a `]` around
-    /// it are taken off (`vendor/zenoh-pico/src/link/endpoint.c` @ `char *_z_endpoint_parse_host(`)
-    /// and a port read as `strtoul` reads it in base 10, the whole of it, from 1 to 65535
-    /// (`vendor/zenoh-pico/src/link/endpoint.c` @
-    /// `unsigned long port_val = strtoul(port, &endptr, 10);`).
-    pub fn pico_address(&self) -> PicoAddress {
-        let Some(colon) = self.address.bytes().rposition(|byte| byte == b':') else {
-            return PicoAddress::Refused;
+        let host = host
+            .strip_prefix('[')
+            .and_then(|inner| inner.strip_suffix(']'))
+            .unwrap_or(host);
+        let written = address.as_bytes().get(colon.wrapping_add(1)..)?;
+        let digits = if matches!(PairRule::OF_THE_BUILD.unknown, UnknownKey::Stop) {
+            past_strtouls_lead(written)
+        } else {
+            written
         };
-        let (host, port) = self.address.as_bytes().split_at(colon);
-        let host = match host {
-            [b'[', inner @ .., b']'] => inner,
-            host => host,
-        };
-        if host.is_empty() {
-            return PicoAddress::Refused;
-        }
-        pico_port(port.get(1..).unwrap_or_default())
+        let port = read_port(digits)?;
+        (!host.is_empty() && (port != 0 || digits.len() == written.len())).then_some((host, port))
     }
 
     /// The text the endpoint read is written back as: its locator, its metadata after a `?` and
@@ -248,44 +244,15 @@ impl<'a> EndpointView<'a> {
     }
 }
 
-/// How zenoh-pico's validators take an address ([`EndpointView::pico_address`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PicoAddress {
-    /// A host and a port they take.
-    Taken,
-    /// A host and a port written as digits alone whose value is 0: refused, where zenoh binds a
-    /// port the system chooses for a listener.
-    PortZero,
-    /// Refused for another reason.
-    Refused,
-}
-
-/// The port text after an address's last `:` as `strtoul` reads it in base 10 for zenoh-pico: a
-/// run of white space and a sign before at least one digit and nothing after the digits, a `-`
-/// turning every value but 0 past the largest port, and a value past it read as one too.
-fn pico_port(port: &[u8]) -> PicoAddress {
-    let start = port
+/// `written` past what `strtoul` reads before a number's digits: C's white space, then a `+`. A `-`
+/// is left, which no port is read after.
+fn past_strtouls_lead(written: &[u8]) -> &[u8] {
+    let start = written
         .iter()
-        .position(|byte| !matches!(byte, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r'))
-        .unwrap_or(port.len());
-    let (signed, digits) = match port.get(start..).unwrap_or_default() {
-        [sign @ (b'+' | b'-'), digits @ ..] => (Some(*sign), digits),
-        digits => (None, digits),
-    };
-    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
-        return PicoAddress::Refused;
-    }
-    let value = digits.iter().fold(0u32, |value, digit| {
-        value
-            .saturating_mul(10)
-            .saturating_add(char::from(*digit).to_digit(10).unwrap_or_default())
-    });
-    match value {
-        0 if start == 0 && signed.is_none() => PicoAddress::PortZero,
-        0 => PicoAddress::Refused,
-        _ if signed == Some(b'-') || value > u32::from(u16::MAX) => PicoAddress::Refused,
-        _ => PicoAddress::Taken,
-    }
+        .position(|byte| !matches!(byte, b' ' | b'\t'..=b'\r'))
+        .unwrap_or(written.len());
+    let rest = written.get(start..).unwrap_or_default();
+    rest.strip_prefix(b"+").unwrap_or(rest)
 }
 
 /// `endpoint` cut into its parts ([`EndpointView`]): the text is scanned once for the first
@@ -419,9 +386,7 @@ impl EndpointText<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        read_endpoint, AddressText, ConfigText, EndpointText, EndpointView, PicoAddress, Scheme,
-    };
+    use super::{read_endpoint, AddressText, ConfigText, EndpointText, EndpointView, Scheme};
     use crate::locator_grammar::split_locator_parts;
     use crate::locator_grammar::{read_link_config, LinkConfigRead, LinkKey, LinkKeys, PairRule};
     use crate::text_out::{FixedText, Overflow, SliceText};
@@ -759,32 +724,70 @@ mod tests {
         }
     }
 
-    /// A host is cut from its port at the address's last `:`, brackets and all, and an address
-    /// with no port a dial reaches names none. Turned red by a cut at the first `:`, brackets
-    /// taken off the host, or a port of 0 or past 65535 read as one.
+    /// A host is cut from its port at the address's last `:`, out of the brackets around it, a port
+    /// of 0 told where it is written in digits alone, and an address with no host or no port names
+    /// none. Turned red by a cut at the first `:`, brackets left on the host, or a port past 65535
+    /// read as one.
     #[test]
     fn a_host_is_cut_from_its_port_at_the_last_colon() {
         let host_port = |text| read_endpoint(text).host_port();
-        assert_eq!(host_port("tcp/1.2.3.4:7447"), Some(("1.2.3.4", 7447)));
-        assert_eq!(host_port("tcp/[::1]:7447"), Some(("[::1]", 7447)));
-        assert_eq!(host_port("tcp/[fe80::1%3]:1"), Some(("[fe80::1%3]", 1)));
-        assert_eq!(
-            host_port("udp/host.example:65535"),
-            Some(("host.example", 65535))
-        );
-        assert_eq!(host_port("tcp/:7447"), Some(("", 7447)));
-        // The port is the address's: a tail is no part of it.
-        assert_eq!(host_port("tcp/h:7447#tout=5"), Some(("h", 7447)));
+        for (text, host, port) in [
+            ("tcp/1.2.3.4:7447", "1.2.3.4", 7447),
+            ("tcp/[::1]:7447", "::1", 7447),
+            ("tcp/[fe80::1%3]:1", "fe80::1%3", 1),
+            ("udp/host.example:65535", "host.example", 65535),
+            ("tcp/a:b:7447", "a:b", 7447),
+            ("tcp/[:7447", "[", 7447),
+            ("tcp/h:007447", "h", 7447),
+            ("tcp/127.0.0.1:0", "127.0.0.1", 0),
+            ("udp/[::]:00", "::", 0),
+            // The port is the address's: a tail is no part of it.
+            ("tcp/h:7447#tout=5", "h", 7447),
+        ] {
+            assert_eq!(host_port(text), Some((host, port)), "{text}");
+        }
         for none in [
             "tcp/host",
             "tcp/host:",
-            "tcp/host:0",
+            "tcp/:7447",
+            "tcp/[]:7447",
             "tcp/host:65536",
+            "tcp/host:99999999999999999999",
             "tcp/host:7x",
+            "tcp/host:7447 ",
             "tcp/host:-1",
             "tcp/[::1]",
             "no-scheme",
             "",
+        ] {
+            assert_eq!(host_port(none), None, "{none}");
+        }
+    }
+
+    /// Under zenoh-pico's rule a port is read as its `strtoul` reads it, white space and one `+`
+    /// before the digits read past, and a 0 so written is no port the system chooses; under zenoh's
+    /// it is digits alone. Turned red by a lead the build's rule does not read past, or by a 0
+    /// behind one told as a port of 0.
+    #[test]
+    fn a_port_is_read_past_what_the_builds_rule_reads_past() {
+        let host_port = |text| read_endpoint(text).host_port();
+        let pico = PairRule::OF_THE_BUILD == PairRule::PICO;
+        for text in [
+            "tcp/h: 7447",
+            "tcp/h:\x0b7447",
+            "tcp/h:+7447",
+            "tcp/h:\t +7447",
+        ] {
+            assert_eq!(host_port(text), pico.then_some(("h", 7447)), "{text}");
+        }
+        for none in [
+            "tcp/h: 0",
+            "tcp/h:+0",
+            "tcp/h:-0",
+            "tcp/h:+",
+            "tcp/h: ",
+            "tcp/h:+ 7447",
+            "tcp/h:++7447",
         ] {
             assert_eq!(host_port(none), None, "{none}");
         }
@@ -811,53 +814,6 @@ mod tests {
             kept(text),
             "tls/127.0.0.1:7447#root_ca_certificate_base64=AA;enable_mtls=1;verify_name_on_connect=0"
         );
-    }
-
-    /// An address is taken as zenoh-pico's validators take it: a host not empty once its brackets
-    /// are off and a port `strtoul` reads whole, from 1 to 65535, white space and a `+` before it
-    /// read, a port of 0 written as digits alone told apart. Turned red by a host read with its
-    /// brackets, a port read as wz's dial reads it, or a 0 written otherwise told as a port of 0.
-    #[test]
-    fn an_address_is_taken_as_zenoh_picos_validators_take_it() {
-        let read = |text| read_endpoint(text).pico_address();
-        for taken in [
-            "tcp/127.0.0.1:7447",
-            "tcp/[::1]:7447",
-            "udp/h:65535",
-            "tcp/h:1",
-            "tcp/a:b:7447",
-            "tcp/[:7447",
-            "tcp/h: 7447",
-            "tcp/h:\x0b7447",
-            "tcp/h:+7447",
-            "tcp/h:007447",
-            "ws/h:7447#tout=5",
-        ] {
-            assert_eq!(read(taken), PicoAddress::Taken, "{taken}");
-        }
-        for zero in ["tcp/127.0.0.1:0", "udp/[::]:00"] {
-            assert_eq!(read(zero), PicoAddress::PortZero, "{zero}");
-        }
-        for refused in [
-            "tcp/h",
-            "tcp/h:",
-            "tcp/:7447",
-            "tcp/[]:7447",
-            "tcp/h:65536",
-            "tcp/h:99999999999999999999",
-            "tcp/h:7x",
-            "tcp/h:7447 ",
-            "tcp/h:-1",
-            "tcp/h:-0",
-            "tcp/h:+0",
-            "tcp/h: 0",
-            "tcp/h:+",
-            "tcp/h: ",
-            "no-scheme",
-            "",
-        ] {
-            assert_eq!(read(refused), PicoAddress::Refused, "{refused}");
-        }
     }
 
     /// An endpoint read is written back as it was written, into a growing sink and a fixed one

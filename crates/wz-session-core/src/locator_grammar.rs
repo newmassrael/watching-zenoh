@@ -1158,17 +1158,12 @@ struct KeyRow {
     read: Option<RowReader>,
 }
 
-/// Whether the build's `endpoint-pair-rule` may be zenoh's, whose links read keys zenoh-pico's
-/// do not.
-const ZENOH_RULE: bool =
-    <crate::policy::EndpointPairRule as crate::policy_binding::PolicyValue>::DOMAIN
-        .contains_index(crate::policy::EndpointPairRule::Zenoh as usize);
-
 /// Whether a group's `ttl`, `bind` and `dscp` are read: by the build's group sockets
-/// (`multicast-locator-keys`), or, where the build's `endpoint-pair-rule` may be zenoh's, to be
-/// refused by name, as zenoh's reader reads past a key it does not know and would drop them
-/// unrefused.
-const GROUP_KEYS: bool = cfg!(feature = "multicast-locator-keys") || ZENOH_RULE;
+/// (`multicast-locator-keys`), or, where the build reads by zenoh's rule
+/// ([`PairRule::OF_THE_BUILD`], which every reader of a group passes), to be refused by name, as
+/// that reading goes past a key it does not know and would drop them unrefused.
+const GROUP_KEYS: bool = cfg!(feature = "multicast-locator-keys")
+    || matches!(PairRule::OF_THE_BUILD.unknown, UnknownKey::PassOver);
 
 /// Whether the build has a link made of a `tls/` endpoint's material.
 const TLS_KEYS: bool = cfg!(feature = "carries-tls-material-at-link");
@@ -1246,8 +1241,8 @@ impl PairRule {
         unknown: UnknownKey::Stop,
     };
 
-    /// The rule of the build's value of `endpoint-pair-rule`, for a reader no session hands its
-    /// own: a session's is its policy's (`crate::policy::SessionPolicy::endpoint_pair_rule`).
+    /// The rule of the build's value of `endpoint-pair-rule`, which every reader of an endpoint
+    /// reads by: no session hands a reader another, so a build's images hold one rule's readers.
     pub const OF_THE_BUILD: Self =
         <crate::policy::EndpointPairRule as crate::policy_binding::PolicyValue>::DEFAULT.rule();
 }
