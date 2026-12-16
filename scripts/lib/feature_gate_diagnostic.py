@@ -550,6 +550,10 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "carries-reassembly-router",
             "carries-access-acl-multicast",
             "carries-group-tx-coalesce",
+            "carries-reconnect-pace",
+            "carries-peer-close-final",
+            "carries-close-tells-peers",
+            "carries-initial-final-every-peer-link",
         )
     } | {
         # The build's original (`original-zenoh-pico`, `original-zenoh-c`, `original-zenoh`): read
