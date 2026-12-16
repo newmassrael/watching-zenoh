@@ -323,10 +323,11 @@ fn assert_the_waits(sim: &Sim, puts: &Cut, cut: usize) {
     );
 }
 
-/// A subscriber declared while the stream holds part of a put's frame is declared at once, with no
-/// wait for the stream's room where the link's ring has a place behind that put, and its peer
-/// reads the put whole and the declaration behind it once the stream takes bytes again. CONTROLS:
-/// the cut took part of a frame longer than it, and the peer had heard neither before. Turned red
+/// A subscriber declared while the stream holds part of a put's frame is declared, and its peer
+/// reads the put whole and the declaration behind it once the stream takes bytes again. The call
+/// waits for that where the session keeps nothing of what its peers were told, and otherwise for
+/// nothing, the link's ring having a place behind the put. CONTROLS: the cut took part of a frame
+/// longer than it, and the peer of a call that did not wait had heard neither before. Turned red
 /// by a declaration written into the rest of the frame, by one lost for want of room
 /// (`Replays::tell_owed`), or by one that ends the link it finds full.
 #[test]
@@ -347,7 +348,15 @@ fn a_declaration_behind_a_cut_put_follows_it_whole() {
                     &put(CongestionControl::Block),
                 )
                 .expect("a blocking put whose frame the stream took in part is sent");
-            let started = sim.clock().now_us();
+            let reads_again = sim.clock().now_us()
+                + if cfg!(wz_told_at_once) {
+                    READS_AGAIN_US
+                } else {
+                    0
+                };
+            if cfg!(wz_told_at_once) {
+                sim.room_again_at(STAND_IN_AT, reads_again);
+            }
             publisher
                 .declare_entity_on_wire(
                     KEY,
@@ -361,15 +370,17 @@ fn a_declaration_behind_a_cut_put_follows_it_whole() {
                 .expect("a session with ids left declares");
             assert_eq!(
                 sim.clock().now_us(),
-                started,
-                "(cut {cut}) the declaration waited for the stream's room"
+                reads_again,
+                "(cut {cut}) when the declaration returned"
             );
             assert_one_write_cut(&sim, cut);
-            assert_heard(&heard(&peer), &[], "CONTROL: the stream holds the put");
-            assert!(
-                peer.seen(|seen| seen.subscribers.is_empty()),
-                "CONTROL: the stream holds the declaration"
-            );
+            if !cfg!(wz_told_at_once) {
+                assert_heard(&heard(&peer), &[], "CONTROL: the stream holds the put");
+                assert!(
+                    peer.seen(|seen| seen.subscribers.is_empty()),
+                    "CONTROL: the stream holds the declaration"
+                );
+            }
             sim.give_room(STAND_IN_AT);
             sim.rest(&publisher);
             assert_heard(
