@@ -132,8 +132,9 @@ typedef uint8_t zext_transfer_failure_t;
 /* no link reaches its sender any more; since revision
  * @abi-revision(transfer-endpoint-keys) */
 #define ZEXT_TRANSFER_FAILURE_GONE ((zext_transfer_failure_t)6)
-/* the program rejected it whole (zext_transfer_endpoint_judge); since
- * revision @abi-revision(transfer-endpoint-judges) */
+/* the program rejected it whole (zext_transfer_endpoint_judge,
+ * zext_transfer_endpoint_reject); since revision
+ * @abi-revision(transfer-endpoint-judges) */
 #define ZEXT_TRANSFER_FAILURE_REJECTED ((zext_transfer_failure_t)7)
 
 /* Why an endpoint gives a transfer up, as the abort it sends says, by the
@@ -575,6 +576,20 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_judge(
     const zext_loaned_transfer_endpoint_t *this_, uint32_t place,
     zext_transfer_abort_reason_t reason, uint64_t now_ms);
 
+/* Reject, at now_ms, the message received whole in place, which a
+ * ZEXT_TRANSFER_EVENT_RECEIVED that asks told, for a reason of the
+ * protocol's own: it fails (ZEXT_TRANSFER_FAILURE_REJECTED) and its sender is
+ * told reason, the value the abort says, whether the description names it or
+ * not. An endpoint bound to a session acts at its binding's time, now_ms
+ * unread. Z_OK; ZEXT_ERR_NULL for a NULL or dropped endpoint; Z_EINVAL for a
+ * reason its place in the protocol's abort does not hold, the message still
+ * to be judged; ZEXT_ERR_NOT_FOUND for a place no message awaits the
+ * program's word in. Since revision
+ * @abi-revision(transfer-endpoint-rejects). */
+ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_reject(
+    const zext_loaned_transfer_endpoint_t *this_, uint32_t place,
+    uint64_t reason, uint64_t now_ms);
+
 /* Give back, at now_ms, the message received whole in place: its bytes are
  * the endpoint's again. An endpoint bound to a session acts at its
  * binding's time, now_ms unread. Z_OK; ZEXT_ERR_NULL for a NULL or dropped endpoint;
@@ -701,6 +716,9 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_endpoint_admit_t)(
 typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_endpoint_judge_t)(
     const zext_loaned_transfer_endpoint_t *this_, uint32_t place,
     zext_transfer_abort_reason_t reason, uint64_t now_ms);
+typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_endpoint_reject_t)(
+    const zext_loaned_transfer_endpoint_t *this_, uint32_t place,
+    uint64_t reason, uint64_t now_ms);
 typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_endpoint_give_back_t)(
     const zext_loaned_transfer_endpoint_t *this_, uint32_t place,
     uint64_t now_ms);

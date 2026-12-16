@@ -2302,7 +2302,8 @@ typedef uint8_t wz_capi_c_transfer_failure_t;
 #define WZ_CAPI_C_TRANSFER_FAILURE_VERSION ((wz_capi_c_transfer_failure_t)5)
 /* no link reaches its sender any more */
 #define WZ_CAPI_C_TRANSFER_FAILURE_GONE ((wz_capi_c_transfer_failure_t)6)
-/* the program rejected it whole (wz_capi_c_transfer_endpoint_judge) */
+/* the program rejected it whole (wz_capi_c_transfer_endpoint_judge,
+ * wz_capi_c_transfer_endpoint_reject) */
 #define WZ_CAPI_C_TRANSFER_FAILURE_REJECTED ((wz_capi_c_transfer_failure_t)7)
 
 /* Why an endpoint gives a transfer up, as the abort it sends says, by the
@@ -2655,6 +2656,18 @@ z_result_t wz_capi_c_transfer_endpoint_admit(
 z_result_t wz_capi_c_transfer_endpoint_judge(
     const wz_capi_c_loaned_transfer_endpoint_t *this_, uint32_t place,
     wz_capi_c_transfer_abort_reason_t reason, uint64_t now_ms);
+
+/* Reject, at now_ms, the message received whole in place, which a
+ * WZ_CAPI_C_TRANSFER_EVENT_RECEIVED that asks told, for a reason of the
+ * protocol's own: it fails (WZ_CAPI_C_TRANSFER_FAILURE_REJECTED) and its
+ * sender is told reason, the value the abort says, whether the description
+ * names it or not. Z_OK; Z_ENULL for a NULL or dropped endpoint; Z_EINVAL for
+ * a reason its place in the protocol's abort does not hold, the message still
+ * to be judged; WZ_CAPI_C_E_NOT_FOUND for a place no message awaits the
+ * program's word in. */
+z_result_t wz_capi_c_transfer_endpoint_reject(
+    const wz_capi_c_loaned_transfer_endpoint_t *this_, uint32_t place,
+    uint64_t reason, uint64_t now_ms);
 
 /* Give back, at now_ms, the message received whole in place: its bytes are
  * the endpoint's again. Z_OK; Z_ENULL for a NULL or dropped endpoint;

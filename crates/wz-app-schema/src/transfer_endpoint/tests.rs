@@ -2711,7 +2711,7 @@ fn every_duty_of_a_place_means_something_where_it_is_asked() {
 #[test]
 fn a_message_the_program_judges_is_kept_or_given_up_as_it_says() {
     let mut net = Net::of(ASKED, 2);
-    net.member(3).verdicts = vec![Some(Verdict::Reject(AbortReason::Broken))];
+    net.member(3).verdicts = vec![Some(Verdict::Reject(7))];
     net.send(60, &[2, 3]);
     net.settle();
     assert_eq!(net.member(2).received, [whole(60)]);
@@ -2742,9 +2742,31 @@ fn a_message_not_judged_in_time_is_given_up_for_its_lease() {
     assert_eq!(net.ends(), [(2, End::Aborted, Some(8))]);
 }
 
-/// The program says once of a message it judges, and only with a reason the protocol names; the
+/// A message is rejected for any value the protocol's abort holds, which its sender is told; where
+/// the abort says no reason every value rejects it. Turned red by `judge` in `receiving.rs` giving
+/// another value than the program's, or asking a place of an abort that has none.
+#[test]
+fn a_message_is_rejected_for_a_value_of_the_protocol_s_own() {
+    let unsaid = edited(
+        ASKED,
+        &[
+            (r#""reason":"word"}}"#, r#""moved":"bytes"}}"#),
+            (r#""reasons":{"broken":7,"lease":8},"#, ""),
+        ],
+    );
+    for (text, reason, told) in [(ASKED, 42, 42), (ASKED, 0, 0), (unsaid, 300, 1)] {
+        let mut net = Net::of(text, 1);
+        net.member(2).verdicts = vec![Some(Verdict::Reject(reason))];
+        net.send(30, &[2]);
+        net.settle();
+        assert_eq!(net.failures(2), [(Failure::Rejected, None)]);
+        assert_eq!(net.ends(), [(2, End::Aborted, Some(told))]);
+    }
+}
+
+/// The program says once of a message it judges, and only with a reason an abort can say; the
 /// message is lent while it judges and is not given back before. Turned red by `judge` taking a
-/// reason with no value, or a second word.
+/// reason no abort could say, or a second word.
 #[test]
 fn the_program_says_once_of_a_message_it_judges() {
     let mut net = Net::of(ASKED, 1);
@@ -2767,8 +2789,13 @@ fn the_program_says_once_of_a_message_it_judges() {
         receiver.judge(place + 1, keep, now),
         Err(Unjudged::NotJudging)
     );
-    let gone = Verdict::Reject(AbortReason::Gone);
-    assert_eq!(receiver.judge(place, gone, now), Err(Unjudged::Unnamed));
+    assert_eq!(receiver.reason(AbortReason::Broken), Some(7));
+    assert_eq!(receiver.reason(AbortReason::Gone), None);
+    let unsaid = Verdict::Reject(256);
+    assert_eq!(
+        receiver.judge(place, unsaid, now),
+        Err(Unjudged::Unwritable)
+    );
     assert_eq!(receiver.judge(place, keep, now), Ok(()));
     assert_eq!(receiver.judge(place, keep, now), Err(Unjudged::NotJudging));
     assert!(receiver.give_back(place, now));

@@ -1051,7 +1051,11 @@ impl Endpoint<'_, '_> {
         let event = match verdict {
             Verdict::Keep => ReceivingEvent::MessageJudged,
             Verdict::Reject(reason) => {
-                let reason = self.plan.reason(reason).ok_or(Unjudged::Unnamed)?;
+                let abort = self.plan.class(Class::Abort);
+                let cell = abort.and_then(|row| row.roles.cell(Role::Reason));
+                if cell.is_some_and(|cell| !cell.holds(reason)) {
+                    return Err(Unjudged::Unwritable);
+                }
                 if let Some(slot) = self.places.get_mut(place) {
                     slot.fails_for(Failure::Rejected, reason);
                 }
