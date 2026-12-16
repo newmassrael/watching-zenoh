@@ -55,7 +55,9 @@ use crate::multicast_join::join_qos;
 use crate::multicast_join::{judge_join, JoinMismatch};
 use crate::multicast_params::{GroupJoinRule, MulticastParams};
 use crate::multicast_peer_arrived::MulticastPeerArrived;
-use crate::multicast_peer_lost::{MulticastPeerId, MulticastPeerLostReason};
+use crate::multicast_peer_lost::MulticastPeerId;
+#[cfg(feature = "reassembly")]
+use crate::multicast_peer_lost::MulticastPeerLostReason;
 use crate::multicast_stats::MulticastStatsRecorder;
 #[cfg(feature = "reassembly")]
 use crate::reassembly_dispatch::ReassemblyDispatcher;
@@ -692,36 +694,6 @@ impl FrameRead {
 struct FrameWalk {
     resume: Option<usize>,
     may_stop: bool,
-}
-
-/// Let the member at `src` go for `reason`: `on_evict` is handed its row before the row can be
-/// issued again (a caller that reassembles aborts its chains there), its departure is told as
-/// [`IterationEvent::MulticastPeerLost`], by which the observer retracts what it declared. A no-op
-/// when no member is admitted at `src`. Its next JOIN admits it again.
-fn let_go_of_member<
-    const LENT: bool,
-    const MAX_PEERS: usize,
-    Grow: TableGrowth,
-    F,
-    E,
-    W: MemberRow,
->(
-    dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
-    src: SocketAddr,
-    reason: MulticastPeerLostReason,
-    on_evict: &mut E,
-    on_event: &mut Held<'_, F>,
-) where
-    F: EventSink + ?Sized,
-    E: FnMut(usize, &mut W::Chains),
-{
-    let mut dropped = None;
-    dispatcher
-        .exclusive(on_event.hold())
-        .drop_by_src_evicting(src, reason, on_evict, |lost| dropped = Some(lost));
-    if let Some(lost) = dropped {
-        on_event.event(IterationEvent::MulticastPeerLost(lost));
-    }
 }
 
 /// The `Frame` arm of [`dispatch_multicast_message`]: the frame's head read where its datagram
@@ -1754,6 +1726,7 @@ mod batch_walk_tests {
     use super::*;
     use crate::multicast_dispatch::MulticastConfig;
     use crate::multicast_join::encode_join;
+    use crate::multicast_peer_lost::MulticastPeerLostReason;
     use crate::sn::{self, MulticastTxConduits};
     use alloc::vec::Vec;
     use core::net::{IpAddr, Ipv4Addr, SocketAddr};
