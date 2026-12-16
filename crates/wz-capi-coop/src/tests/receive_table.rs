@@ -13,18 +13,21 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use wz_capi_port::{QueryRow, QueryableSink, SessionApi, WireKey};
+use wz_capi_port::{QueryRow, QueryableSink, WireKey};
 use wz_runtime_coop::stream_link::{StreamDial, StreamListen, StreamSocket};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::{EstablishmentFailure, HandshakeStrayMessage, SessionPolicy};
 use wz_session_core::query_sink::QueryRef;
+use wz_session_core::transport_refusal::LinkOpenError;
 
 use super::get::{ask, remote_get};
 use super::listen::{counting, host, init_ack_cookie, raw_dial, read_to_end, world_listener_under};
 use super::sim::{each_seed, HandedSession, IpEngine, Sim, SimStream, SimTcpDial, SESSION_HOST};
 use super::{client_config, config_zid};
-use crate::CoopConfig;
+use crate::{
+    CoopConfig, EndpointAt, EndpointRefusal, OpenError, OpenPersistence, OpenRetry, Refusal,
+};
 
 /// A `Frame` of the peer's first number that carries a Put of `p1` on `seq/sub`.
 const FRAME_PUSH: &[u8] = b"\x11\x00\x25\xe8\x07\x7d\x00\x07seq/sub\x01\x02p1";
@@ -201,9 +204,10 @@ fn write_all(stream: &SimStream, bytes: &[u8]) {
 /// no step takes it is: a Put, a query, a KeepAlive. Under `fail` the peer reads a Close with the
 /// reason INVALID and the stream's end, as upstream's acceptor ends the attempt on any message but
 /// the one it waits for (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
-/// `"Received an invalid message on {}: {:?}"`); under `ignore` nothing is written, the step goes on
-/// waiting, and the CONTROL is the same handshake gone on with: the session comes up and the same
-/// Put reaches the subscriber. Turned red by a `Frame` read before the session is open.
+/// `"Received invalid message instead of an InitSyn on {}: {:?}",`); under `ignore` nothing is
+/// written, the step goes on waiting, and the CONTROL is the same handshake gone on with: the
+/// session comes up and the same Put reaches the subscriber. Turned red by a `Frame` read before
+/// the session is open.
 #[test]
 fn a_message_before_a_listeners_session_is_open_reaches_no_callback() {
     each_seed(|seed| {
@@ -401,6 +405,133 @@ fn a_message_before_a_dialled_session_is_open_reaches_no_callback() {
                     );
                 }
             }
+        }
+    });
+}
+
+/// The InitAcks of the peer that take more than the InitSyn offered: a sequence-number resolution
+/// wider than the session's, and a patch level above it.
+fn wider_init_acks() -> [(&'static str, Vec<u8>); 2] {
+    // Behind the batch's length, the header, the version, the role and the zid of sixteen bytes.
+    const RESOLUTIONS: usize = 2 + 3 + 16;
+    let mut resolution = init(&PEER_ZID, 1024, Some(&[0x5a]));
+    assert_eq!(
+        resolution[RESOLUTIONS], 0x0a,
+        "the byte of both resolutions"
+    );
+    resolution[RESOLUTIONS] = 0x0b;
+    let mut patch = init(&PEER_ZID, 1024, Some(&[0x5a]));
+    *patch.last_mut().expect("the patch level ends the InitAck") = 2;
+    [
+        ("a wider resolution", resolution),
+        ("a higher patch", patch),
+    ]
+}
+
+/// An InitAck that takes more than the InitSyn offered is judged as a message its step does not
+/// take: under `fail` the attempt ends, as zenoh-pico ends it
+/// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+/// `// Any of the size parameters in the InitAck must be less or equal than the one in the InitSyn,`);
+/// under `ignore` it is dropped, and the attempt goes on with the InitAck behind it, which takes no
+/// more than was offered: the session comes up over the same link. Turned red by an attempt that
+/// `ignore` ends.
+#[test]
+fn an_init_ack_wider_than_the_offer_is_dropped_under_ignore() {
+    each_seed(|seed| {
+        for stray in STRAY {
+            for (name, wider) in wider_init_acks() {
+                let case = format!("seed {seed:#x} {stray:?} {name}");
+                let sim = Sim::new(seed);
+                let answers = vec![
+                    [wider, init(&PEER_ZID, 1024, Some(&[0x5a]))].concat(),
+                    [&open_ack()[..], FRAME_PUSH].concat(),
+                ];
+                let (session, heard, peer, _beside) = dialling(&sim, stray, answers);
+                if stray == HandshakeStrayMessage::Ignore {
+                    sim.turns_with_time(10, "the Put of the open session", || {
+                        heard.counts() == (1, 0)
+                    });
+                    assert_eq!(peer.state.borrow().dials, 1, "{case}: one dial");
+                    continue;
+                }
+                sim.turns_with_time(10, "the session to end the attempt", || {
+                    peer.state.borrow().ended
+                });
+                assert_eq!(session.faces_up(), 0, "{case}");
+                let state = peer.state.borrow();
+                let behind = after(&state.read, 0x01).expect("the InitSyn came");
+                assert!(after(behind, 0x03).is_some(), "{case}: a Close");
+                assert!(after(behind, 0x02).is_none(), "{case}: no OpenSyn");
+            }
+        }
+    });
+}
+
+/// An open whose handshake this end ended for what the peer answered is over at once, with the
+/// reason: the same node would answer a second dial the same, so the open does not wait out its
+/// retry, as zenoh-pico's open tries no locator again that answered so
+/// (`vendor/zenoh-pico/src/transport/manager.c` @
+/// `bool _z_transport_open_error_is_retryable(z_result_t ret) {`). The CONTROL is an endpoint no
+/// node listens at, which the same open dials until its retry is over. Turned red by a handshake
+/// this end closed that is dialled again.
+#[test]
+fn an_open_this_end_refused_the_handshake_of_is_over_at_once() {
+    each_seed(|seed| {
+        let [(_, wider), _] = wider_init_acks();
+        for (name, answer) in [
+            ("a Put", Some(FRAME_PUSH.to_vec())),
+            ("a wider InitAck", Some(wider)),
+            ("CONTROL: nobody", None),
+        ] {
+            let case = format!("seed {seed:#x} {name}");
+            let sim = Sim::new(seed);
+            let at = SocketAddr::new(host(9), 7447);
+            let peer = answer.map(|answer| Answering::at(at, vec![answer]));
+            let _beside = peer
+                .clone()
+                .map(|peer| sim.beside_each_turn(move || peer.turn()));
+            let config = CoopConfig {
+                endpoints: vec![format!("tcp/{at}")],
+                zid: config_zid(0xc1),
+                persistence: OpenPersistence {
+                    connect: OpenRetry::For { ms: 10_000 },
+                    ..OpenPersistence::default()
+                },
+                ..client_config()
+            };
+            let policy = policies(&config, HandshakeStrayMessage::Fail);
+            let since = sim.clock().now_us();
+            let refused = sim
+                .open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
+                .err();
+            let took_us = sim.clock().now_us() - since;
+            let why = |why| {
+                Some(OpenError::Unreachable(EndpointRefusal::new(
+                    EndpointAt::Dial(0),
+                    why,
+                )))
+            };
+            let Some(peer) = peer else {
+                assert_eq!(
+                    refused,
+                    why(Refusal::Link(LinkOpenError::Refused)),
+                    "{case}"
+                );
+                assert!(took_us >= 10_000_000, "{case}: {took_us}");
+                continue;
+            };
+            assert_eq!(
+                refused,
+                why(Refusal::HandshakeClosed(
+                    wz_session_core::close_reason::CloseReason::Invalid
+                )),
+                "{case}"
+            );
+            assert_eq!(peer.state.borrow().dials, 1, "{case}: dialled once");
+            assert!(
+                took_us < 1_000_000,
+                "{case}: over at once, not after {took_us}"
+            );
         }
     });
 }
