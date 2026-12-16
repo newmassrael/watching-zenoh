@@ -716,7 +716,7 @@ impl<S: DatagramSocket, C: ClockSource, const PEERS: usize> DtlsPort<S, C, PEERS
         let (bytes, len) = transport_id(from);
         let mut session =
             Session::accept_dtls_psk(&self.psk, self.cookies, bytes.get(..len)?).ok()?;
-        let open = match session.handshake(&self.below) {
+        let open = match session.handshake(&*self.below) {
             Ok(Step::Done(())) => true,
             Ok(Step::Wait(_)) => false,
             Err(_) => return None,
