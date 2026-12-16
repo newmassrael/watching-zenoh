@@ -25069,9 +25069,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 while let Some((row, texts)) = self.announced_face_link_at(at) {
                     // No engine holds a row at `usize::MAX`, so the walk ends there.
                     at = at.saturating_add(1);
-                    wz_session_core::face_plane::PlaneWatcher::tell_announced(
-                        &*called, &row, &texts,
-                    );
+                    called.tell_announced(&row, &texts);
                 }
                 Ok(id)
             }

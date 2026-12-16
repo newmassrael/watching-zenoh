@@ -1059,13 +1059,18 @@ pub(crate) struct FaceWatch {
     /// two (`vendor/zenoh-pico/src/api/api.c` @
     /// `bool _z_info_transport_filter_match(`). `None` for a transport listener.
     filter: Option<([u8; 16], bool)>,
-    /// The engine of the session, which each link the listener is told keeps (`LinkReach`):
-    /// a handle, which keeps nothing of the engine standing.
-    #[cfg(feature = "link-accessors")]
-    engine: crate::session::EngineHandle,
     /// The listener's way to its closure, of the plane it hears.
     delivery: Delivery,
 }
+
+/// What the plane keeps once for all its connectivity listeners (`PlaneWatcher::Shared`), as the
+/// hub kept it: the engine of the session, which each link a listener is told keeps
+/// (`LinkReach`), a handle that keeps nothing of the engine standing; nothing in a build whose
+/// links reach no engine.
+#[cfg(feature = "link-accessors")]
+type ListenersEngine = crate::session::EngineHandle;
+#[cfg(not(feature = "link-accessors"))]
+type ListenersEngine = ();
 
 /// What a [`FaceWatch`] is made of, handed to the engine's plane and written into its row there:
 /// a listener of `plane`'s events delivered to `closure` in `shape`, filtered to `filter`.
@@ -1097,11 +1102,19 @@ impl FaceWatch {
     }
 
     /// Hand the listener the event of its plane that tells `row` came (`PUT`) or left, as `kind`
-    /// says, its link's ends written from the row and `texts`.
-    fn deliver(&self, kind: z_sample_kind_t, row: &FaceLinkRow, texts: &LinkTexts) {
+    /// says, its link's ends written from the row and `texts`, its link kept of `engine`.
+    fn deliver(
+        &self,
+        engine: &ListenersEngine,
+        kind: z_sample_kind_t,
+        row: &FaceLinkRow,
+        texts: &LinkTexts,
+    ) {
         if let Some(event) = event_of_row(self.delivery.plane, kind, row, texts) {
             #[cfg(feature = "link-accessors")]
-            let event = event.reached(&self.engine, row);
+            let event = event.reached(engine, row);
+            #[cfg(not(feature = "link-accessors"))]
+            let _ = engine;
             self.delivery.call(event);
         }
     }
@@ -1117,6 +1130,20 @@ impl wz_session_core::face_plane::PlaneWatcher for FaceWatch {
     // A row for each listener of either plane the build holds, as the hub's table kept them.
     type Rows =
         wz_session_core::face_plane::RowCount<{ wz_session_core::face_plane::MAX_WATCHERS }>;
+    type Shared = ListenersEngine;
+
+    #[cfg(feature = "link-accessors")]
+    const UNSHARED: ListenersEngine = crate::session::EngineHandle::vacant();
+    #[cfg(not(feature = "link-accessors"))]
+    const UNSHARED: ListenersEngine = ();
+
+    // Every listener of one plane is declared on the session whose engine holds the plane.
+    #[cfg(feature = "link-accessors")]
+    fn shared(making: &FaceWatchMaking) -> ListenersEngine {
+        making.engine
+    }
+    #[cfg(not(feature = "link-accessors"))]
+    fn shared(_: &FaceWatchMaking) -> ListenersEngine {}
 
     fn rank(making: &FaceWatchMaking) -> WatchRank {
         match making.plane {
@@ -1132,15 +1159,13 @@ impl wz_session_core::face_plane::PlaneWatcher for FaceWatch {
             filter,
             closure,
             #[cfg(feature = "link-accessors")]
-            engine,
+                engine: _,
         } = making;
         let at = at.as_ptr();
         // SAFETY: the caller's: each field is written once through a pointer to it, not null as it
         // is inside the place, the delivery's lock made where it stays.
         unsafe {
             addr_of_mut!((*at).filter).write(filter);
-            #[cfg(feature = "link-accessors")]
-            addr_of_mut!((*at).engine).write(engine);
             Delivery::write_in(
                 NonNull::new_unchecked(addr_of_mut!((*at).delivery)),
                 plane,
@@ -1150,7 +1175,7 @@ impl wz_session_core::face_plane::PlaneWatcher for FaceWatch {
         }
     }
 
-    fn tell(&self, kind: FaceEventKind, told: &NumberedRow) {
+    fn tell(&self, engine: &ListenersEngine, kind: FaceEventKind, told: &NumberedRow) {
         let row = &told.row;
         let arrival = kind.is_arrival();
         let heard = match self.delivery.plane {
@@ -1172,13 +1197,13 @@ impl wz_session_core::face_plane::PlaneWatcher for FaceWatch {
             } else {
                 Z_SAMPLE_KIND_DELETE
             };
-            self.deliver(kind, row, &told.texts);
+            self.deliver(engine, kind, row, &told.texts);
         }
     }
 
-    fn tell_announced(&self, row: &FaceLinkRow, texts: &LinkTexts) {
+    fn tell_announced(&self, engine: &ListenersEngine, row: &FaceLinkRow, texts: &LinkTexts) {
         if self.hears(row) {
-            self.deliver(Z_SAMPLE_KIND_PUT, row, texts);
+            self.deliver(engine, Z_SAMPLE_KIND_PUT, row, texts);
         }
     }
 
@@ -4540,10 +4565,11 @@ mod row_size_tests {
     );
 
     /// A listening session's plane is no larger than a plane of sinks alone and the hub its rows
-    /// replace: the listeners in rows of a hub row's size, the sinks in entries of the plane's
-    /// entry size. The sizes are printed for the record (`--nocapture`). Turned red by sinks kept
-    /// in the listeners' rows (`FaceWatch` holding a sink), and by a row of the plane larger than
-    /// the hub's (`Row` in the face plane unpacked).
+    /// replace: the listeners in rows no larger than the hub's, the engine kept once, the sinks in
+    /// entries of the plane's entry size. The sizes are printed for the record (`--nocapture`).
+    /// Turned red by sinks kept in the listeners' rows (`FaceWatch` holding a sink), by the
+    /// engine kept in each listener (`FaceWatch::engine` in place of `PlaneWatcher::Shared`), and
+    /// by a row of the plane larger than the hub's (`Row` in the face plane unpacked).
     #[test]
     fn a_listening_plane_is_no_larger_than_the_plane_and_hub_it_replaces() {
         let listening = core::mem::size_of::<FacePlane<HostLocks, FaceWatch>>();

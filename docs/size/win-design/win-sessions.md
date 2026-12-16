@@ -118,8 +118,10 @@ entries before (`MAX_WATCHERS`). The listeners lie in rows of the listener type
 (`PlaneWatcher::Rows`, the listeners' two shares, which the hub's table held) and the sinks in
 entries of their own size beside them (`FacePlane::watch_sink`), so every mix of listeners and
 sinks a session admitted before is admitted still, and a session keeps no more for them than the
-plane and the hub took (`a_listening_plane_is_no_larger_than_the_plane_and_hub_it_replaces`); a
-plane no program listens on (`NoListener`, the Rust session's) holds the sinks alone. A watcher declared with a
+plane and the hub took (`a_listening_plane_is_no_larger_than_the_plane_and_hub_it_replaces`):
+what every listener of a plane shares, the session's engine its links are reached through, the
+plane keeps once (`PlaneWatcher::Shared`), as the hub did. A plane no program listens on
+(`NoListener`, the Rust session's) holds the sinks alone. A watcher declared with a
 history is written and walked by the engine (`Session::watch_faces_with`) in one span that holds
 the hand-out, so no change falls between the history and the watcher's first change.
 
