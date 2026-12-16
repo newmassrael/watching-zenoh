@@ -190,12 +190,13 @@ never a pass, with the counts and what stopped them. `--no-control` skips the co
 narrowed run by hand and for a push, which then does not play a declared scenario (NOT-CARRIED)
 rather than read the host's failure as the library's.
 
-TIMING (`--measure N --measure-bound S`, with `--only`) is a diagnosis, not a verdict: each scenario
-named is played N times held to S seconds in the place of its own bound (no shorter), the control's
+TIMING (`--measure N --measure-bound S`, with `--only`) is a diagnosis, not a verdict: each scenario or
+script case named is played N times held to S seconds in the place of its own bound (no shorter), the control's
 play and the library's in turn (the library's alone with `--no-control`), and each play is read
 against its own bound: ended within it, ended late (every process that ends ended, passing, the last
 past it), stalled (one did not end within S), ended failing, or measured nothing, with when each
-process ended (`Runner.timed`). Exit 0 when every play was played and measured something, else 1.
+process ended (`Runner.timed`). A program a script stops has no end to read, and a restore case, whose
+waits are its script's and whose every program is stopped, says only whether its checks held. Exit 0 when every play was played and measured something, else 1.
 
 WHAT IS KEPT (`--keep-output DIR`): a line that is not a pass is read with the last `TAIL_LINES` lines of
 each process, which is its end and not its cause; with the option, every output of each play that is
@@ -1226,6 +1227,11 @@ class ScriptCase:
     @property
     def programs(self) -> tuple[str, ...]:
         return tuple(proc.program for proc in self.procs)
+
+    def ends(self, role: str) -> bool:
+        """Whether the program of `role` is to end by itself: not the one of a pair the script stops, nor any of a
+        restore case, which are stopped once the test is through."""
+        return self.kind == "alone" or (self.kind == "pair" and (self.stopped_as == "none" or role == self.waits_for))
 
 
 def ex(name: str) -> str:
@@ -2402,9 +2408,10 @@ TIMED_UNMEASURED = "measured nothing"
 TIMED_WORDS = (TIMED_WITHIN, TIMED_LATE, TIMED_STALLED, TIMED_FAILED, TIMED_UNMEASURED)
 
 
-def timed_as(sc: Scenario, records: list[Record], why: str, measured: bool) -> tuple[str, float | None]:
+def timed_as(sc: Scenario | ScriptCase, records: list[Record], why: str, measured: bool) -> tuple[str, float | None]:
     """What one play of the scenario at a measuring bound past its own shows of its own bound
-    `sc.bound_s` (`TIMED_WORDS`), and the latest end of its processes that end (None: none ended)."""
+    `sc.bound_s` (`TIMED_WORDS`), and the latest end of its processes that end (None: none ended, as none
+    of a restore case's is to: its play says only whether its script's checks held)."""
     ending = [rec for rec in records if rec.proc.ends]
     ends = [rec.ended_s for rec in ending if rec.ended_s is not None]
     latest = max(ends) if ends else None
@@ -2429,9 +2436,8 @@ def ends_of(records: list[Record]) -> str:
 
 def timing_refusal(args: argparse.Namespace, scenarios: list[Scenario | ScriptCase] | None = None) -> str | None:
     """Why a timed run's arguments are refused (None where they are not): `--measure` times the few
-    scenarios `--only` names, each at `--measure-bound`, no shorter than its own bound, and no script
-    case, which is played as its script plays it. `scenarios`, once the library's arm has said which
-    play, are held to the bound."""
+    scenarios and script cases `--only` names, each at `--measure-bound`, no shorter than its own bound.
+    `scenarios`, once the library's arm has said which play, are held to the bound."""
     measure, bound = getattr(args, "measure", None), getattr(args, "measure_bound", None)
     if measure is None:
         return "--measure-bound is the bound of --measure's plays, and --measure is not given" \
@@ -2443,8 +2449,6 @@ def timing_refusal(args: argparse.Namespace, scenarios: list[Scenario | ScriptCa
     if bound is None:
         return "--measure needs --measure-bound, the bound in seconds its plays are held to"
     for sc in scenarios or []:
-        if isinstance(sc, ScriptCase):
-            return f"{sc.id} is a script case, played as its script plays it, which --measure does not time"
         if bound < sc.bound_s:
             return f"--measure-bound {bound:.0f} s is shorter than the {sc.bound_s:.0f} s {sc.id} is held to"
     if scenarios is not None and not scenarios:
@@ -4510,10 +4514,11 @@ class ScriptRun:
         self.out.close()
         self.err.close()
 
-    def record(self, start: int = 1) -> Record:
+    def record(self, ends: bool, start: int = 1) -> Record:
+        """What it did, once it ended or was stopped; `ends`, whether it was to end by itself (`ScriptCase.ends`)."""
         status = script_status(self.popen.poll(), self.forced)
-        return Record(self.proc.role, Proc(self.proc.program, self.args), status, self.text(), start, self.err_text(),
-                      **self.watch.said(self.seen, status))
+        return Record(self.proc.role, Proc(self.proc.program, self.args, ends), status, self.text(), start,
+                      self.err_text(), **self.watch.said(self.seen, status))
 
 
 def multicast_interface() -> str | None:
@@ -4779,7 +4784,7 @@ class RestorePlay:
             else:
                 getattr(self, test)()
         except RouterDown as err:
-            return PlayResult(str(err), [run.record() for run in self.runs.values()], self.router_port(),
+            return PlayResult(str(err), self.records(), self.router_port(),
                               self.router_log() + err.log)
         except ScriptFailed as err:
             findings.append(str(err))
@@ -4794,8 +4799,11 @@ class RestorePlay:
             errors = [line for line in router.text().splitlines() if self.router_error in line]
             if errors:
                 findings.append(f"router {n} logged an {self.router_error}: {errors[0]}")
-        return PlayResult("", [run.record() for run in self.runs.values()], self.router_port(), self.router_log(),
+        return PlayResult("", self.records(), self.router_port(), self.router_log(),
                           findings)
+
+    def records(self) -> list[Record]:
+        return [run.record(self.case.ends(role)) for role, run in self.runs.items()]
 
     def router_port(self) -> int | None:
         return self.routers[-1].port if self.routers else None
@@ -4910,7 +4918,7 @@ def play_script(case: ScriptCase, exes: dict[str, pathlib.Path], zenohd: pathlib
             run.close()
         if router is not None:
             router.stop()
-    records = [runs[proc.role].record() for proc in case.procs if proc.role in runs]
+    records = [runs[proc.role].record(case.ends(proc.role)) for proc in case.procs if proc.role in runs]
     findings = [f"the {role} did not end by itself within {case.bound_s:.0f} s" for role in late]
     findings += script_findings_of(case, records, wants)
     return PlayResult("", records, router.port if router is not None else None,
@@ -5262,14 +5270,14 @@ class Runner:
         why, measured, shown, _ = self.play_once(sc, letters, tag)
         return why, measured, shown
 
-    def play_once(self, sc: Scenario, letters: dict[str, str], tag: str) -> tuple[str, bool, str, list[Record]]:
+    def play_once(self, sc: Scenario | ScriptCase, letters: dict[str, str], tag: str) -> tuple[str, bool, str, list[Record]]:
         """`attempt`'s play, with what each process did besides. A router
         that did not come up, a scouting scenario beside a router whose scout listener did not, a
         program that names the interface `lo` on a host that has no adapter to name in its place, and a
         program that did not build against zenoh-pico measured nothing. A script case has no peer: every program it starts
         is built against the subject's letter, as the script runs one build's programs together."""
         if isinstance(sc, ScriptCase):
-            return (*self.script_attempt(sc, letters["subject"], tag), [])
+            return self.script_attempt(sc, letters["subject"], tag)
         exes = {}
         for role, proc in order_of(sc):
             built = self.build(proc.program, letters[role])
@@ -5283,21 +5291,21 @@ class Runner:
             sc, played.records, {role for role, _ in order_of(sc) if letters[role] == LIBRARY})
         return "; ".join(why), True, self.shown(sc, tag, played) if why else "", played.records
 
-    def script_attempt(self, case: ScriptCase, letter: str, tag: str) -> tuple[str, bool, str]:
+    def script_attempt(self, case: ScriptCase, letter: str, tag: str) -> tuple[str, bool, str, list[Record]]:
         """One play of a script case with every program it starts built against the library `letter`
-        names, read as `attempt` reads a scenario's: the script's own checks are the verdict."""
+        names, read as `play_once` reads a scenario's: the script's own checks are the verdict."""
         exes = {}
         for proc in case.procs:
             built = self.build(proc.program, letter)
             if built.exe is None:
-                return built.why, letter == LIBRARY and built.measured, built.said
+                return built.why, letter == LIBRARY and built.measured, built.said, []
             exes[proc.role] = built.exe
         played = self.played(case, exes, tag, self.told(case, {letter}))
         if played.unmeasured:
-            return played.unmeasured, False, self.shown(case, tag, played)
+            return played.unmeasured, False, self.shown(case, tag, played), played.records
         why = played.findings + self.reported(case, played.records,
                                               {proc.role for proc in case.procs} if letter == LIBRARY else set())
-        return "; ".join(why), True, self.shown(case, tag, played) if why else ""
+        return "; ".join(why), True, self.shown(case, tag, played) if why else "", played.records
 
     def work(self, sc: Scenario | ScriptCase, tag: str) -> pathlib.Path:
         """The directory of one play, `tag`'s of the scenario: what its processes write lies in it."""
@@ -5698,15 +5706,15 @@ class Runner:
         say(f"pico-upstream on {self.host.name} {self.host.width}: {sc.id}: {what} took "
             f"{time.monotonic() - began:.1f} s")
 
-    def timed(self, sc: Scenario, plays: int, bound_s: float) -> bool:
-        """`plays` plays of the scenario held to `bound_s` in the place of its own bound, the control's
+    def timed(self, sc: Scenario | ScriptCase, plays: int, bound_s: float) -> bool:
+        """`plays` plays of the scenario or script case held to `bound_s` in the place of its own bound, the control's
         (zenoh-pico in both roles) and the library's in turn, the library's alone without the control,
         each read against its own bound (`timed_as`): a TIMED line per play, the tails of what a play
         that did not end within its bound printed, and a line per library with the counts. No play is
         a verdict on the library, and none is ended by what its other process did (`Scenario.fed_by`), since
         when a process ends is what is asked. A play the run's deadline leaves no time for is not started, nor any
         after it. Whether every play was played and measured something."""
-        long = replace(sc, bound_s=bound_s, fed_by=None)
+        long = replace(sc, bound_s=bound_s, **({} if isinstance(sc, ScriptCase) else {"fed_by": None}))
         sides = ([("control", {"subject": REFERENCE, "peer": REFERENCE}, REFERENCE)] if self.control else []) \
             + [("subject", {"subject": LIBRARY, "peer": REFERENCE}, LIBRARY)]
         counts = {letter: dict.fromkeys(TIMED_WORDS, 0) for _, _, letter in sides}
@@ -8218,8 +8226,8 @@ def selftest() -> int:
         return argparse.Namespace(**{"only": "tests/z_perf_tx", "measure": 3, "measure_bound": 900.0, **given})
 
     script_case = next(sc for sc in selected("linux", ["scripts"], None, True) if isinstance(sc, ScriptCase))
-    expect("a timed run's arguments are refused where they are not a few scenarios each held to a bound no "
-           "shorter than its own",
+    expect("a timed run's arguments are refused where they are not a few scenarios or script cases each held to a "
+           "bound no shorter than its own",
            timing_refusal(timing_args()) is None and timing_refusal(timing_args(), [perf]) is None
            and timing_refusal(timing_args(measure=None, measure_bound=None)) is None
            and "--measure is not given" in timing_refusal(timing_args(measure=None))
@@ -8227,7 +8235,8 @@ def selftest() -> int:
            and "--only" in timing_refusal(timing_args(only=None))
            and "--measure-bound" in timing_refusal(timing_args(measure_bound=None))
            and "shorter than the 300 s" in timing_refusal(timing_args(measure_bound=200.0), [perf])
-           and "script case" in timing_refusal(timing_args(), [script_case])
+           and timing_refusal(timing_args(), [script_case]) is None
+           and "shorter than" in timing_refusal(timing_args(measure_bound=1.0), [script_case])
            and "nothing to time" in timing_refusal(timing_args(), []))
 
     class Timed(Runner):
@@ -8280,6 +8289,34 @@ def selftest() -> int:
         whole = cut.timed(perf, 2, 900.0)
     expect("a timed play the run's deadline leaves no time for is not started, nor any after it",
            not whole and cut.tags == [] and "not started" in cut.lines[0], (cut.tags, cut.lines))
+    # Red if a script case is held to its own bound as it is timed, or its plays say nothing of their ends.
+    script_ended = lambda at: ("", True, [Record("client", Proc("tests/z_client_test.c"), 0, "", ended_s=at)])  # noqa: E731
+    with contextlib.redirect_stdout(io.StringIO()):
+        scripted = Timed(True, {"control": [script_ended(12.0)], "subject": [script_ended(script_case.bound_s + 1.0)]})
+        whole = scripted.timed(script_case, 2, 900.0)
+    expect("a script case is timed as a scenario is, the control's plays and the library's in turn at the measuring bound",
+           whole and scripted.tags == [f"timed-{w}-{n}" for n in (1, 2) for w in ("control", "subject")]
+           and scripted.bounds == [900.0] * 4 and "p: TIMED: play 1: ended within its bound: the client ended at 12.0 s"
+           in scripted.lines and any(l.startswith("w: TIMED: play 1: ended late") for l in scripted.lines),
+           scripted.lines)
+    pair = next(sc for sc in SCRIPT_CASES if sc.kind == "pair" and sc.stopped_as != "none")
+    both = next((sc for sc in SCRIPT_CASES if sc.kind == "pair" and sc.stopped_as == "none"), None)
+    restore = next(sc for sc in SCRIPT_CASES if sc.kind == "restore")
+    expect("of a script case's programs those end by themselves that its script waits for, and none of a restore case's",
+           [pair.ends(proc.role) for proc in pair.procs] == [proc.role == pair.waits_for for proc in pair.procs]
+           and (both is None or all(both.ends(proc.role) for proc in both.procs))
+           and script_case.ends(script_case.procs[0].role) == (script_case.kind == "alone"
+                                                              or script_case.procs[0].role == script_case.waits_for)
+           and not any(restore.ends(proc.role) for proc in restore.procs))
+    expect("a timed play whose program the script stops is not read as one that stalled, and one whose awaited program "
+           "did not end is",
+           timed_as(pair, [Record(proc.role, Proc(proc.program, ends=pair.ends(proc.role)),
+                                  0 if pair.ends(proc.role) else None, "", ended_s=3.0 if pair.ends(proc.role) else None)
+                           for proc in pair.procs], "", True) == (TIMED_WITHIN, 3.0)
+           and timed_as(pair, [Record(proc.role, Proc(proc.program, ends=pair.ends(proc.role)), None, "")
+                               for proc in pair.procs], "it did not end", True) == (TIMED_STALLED, None)
+           and timed_as(restore, [Record(proc.role, Proc(proc.program, ends=False), None, "") for proc in restore.procs],
+                        "", True) == (TIMED_WITHIN, None))
     # Red if the host library's build writes into the checkout under WZ_ARTIFACT_ROOT, which a consumer
     # may mount read-only, or leaves the place cargo would write in without one.
     def target_of(cmd: list[str]) -> pathlib.Path | None:
@@ -8956,6 +8993,10 @@ def selftest() -> int:
         failed = keeper.attempt(sc, letters, "failed")
         keeper.played = play_of(PlayResult("no router", [], None, None))  # type: ignore[method-assign]
         unmeasured = [keeper.attempt(one, letters, "unmeasured") for one in (sc, case)]
+        ran = PlayResult("", [Record(proc.role, Proc(proc.program), 0, "", ended_s=4.0) for proc in case.procs], None, None)
+        keeper.played = play_of(ran)  # type: ignore[method-assign]
+        expect("a play of a script case hands back what each of its programs did, as a scenario's does",
+               keeper.play_once(case, letters, "records") == ("", True, "", ran.records))
         kept_at = {tag: keep / one.id.replace("/", "-") / tag
                    for one, tag in ((sc, "failed"), (sc, "unmeasured"), (case, "unmeasured"))}
         held = {tag: {p.name: p.read_text(encoding="utf-8") for p in at.iterdir()} if at.is_dir() else {}
