@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Lay every wire head over the one Layout sink so the hand-written head encoders go (ax-sink, b3557252b8).
+'''
+changes = '''
+- Layout in turn hands one-method sink; Scout, key, handshake and frame heads are laid over Layout
+- lent get and reply encode into any sized sink
+- stack rules move with the layout's sink
+'''
+verification = '''
+- size verdict vs 2046ddc676: nostd -16, pdef -2,648, api -2,640, ship -3,140 flash; RAM 0 on all four
+'''
+carry = '''
+- none
+'''
