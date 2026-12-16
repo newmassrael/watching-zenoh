@@ -138,6 +138,40 @@ fn subscribers_under_an_aggregate_are_declared_once_on_it_and_retracted_with_the
     });
 }
 
+/// The close takes the subscribers under an aggregate and the aggregate's own row through the one
+/// undeclaration, whichever of them its walk reaches first, and lets go of each callback once.
+/// The CONTROL is the session before the close, which holds the subscribers' callbacks. Turned
+/// red by a close that leaves the aggregate's row or a callback standing, or by one whose second
+/// take of the aggregate's row, after the last subscriber under it left it, finds the row again
+/// (`Left::Last` in `CoopTables::undo` on a closing session).
+#[test]
+fn the_close_takes_subscribers_under_an_aggregate_and_the_aggregate() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = opened(&sim, subscribers());
+        let (_, first) = subscribe(&engine, "demo/a");
+        let (_, second) = subscribe(&engine, "demo/b");
+        let (_, apart) = subscribe(&engine, "other/c");
+        sim.rest(&engine);
+        assert_eq!(
+            [&first, &second, &apart].map(Arc::strong_count),
+            [2, 2, 2],
+            "CONTROL: each row holds its callback"
+        );
+        wz_capi_port::SessionDrive::close(&*engine);
+        assert!(
+            engine.read_tables(|tables| tables.first_entity().is_none()),
+            "the close emptied the one table of entities, the aggregate's row with it"
+        );
+        assert_eq!(
+            [&first, &second, &apart].map(Arc::strong_count),
+            [1, 1, 1],
+            "each callback is let go of"
+        );
+    });
+}
+
 /// A subscriber whose aggregate cannot be declared is refused whole: the entity takes the last id,
 /// its aggregate finds none, and its row is taken back with its callback let go of and nothing
 /// told. With ids again the same subscriber is declared, the aggregate's one declaration the only
