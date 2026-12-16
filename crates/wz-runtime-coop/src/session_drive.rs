@@ -146,6 +146,13 @@ pub trait LinkReadiness {
     /// [`SessionDatagramLink::write_owed_now`].
     fn fact_write_owed_now(&self);
 
+    /// [`SessionDatagramLink::wake_on_input`]. The provided form is a link's that is told of
+    /// nothing.
+    #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
+    fn fact_wake_on_input(&self, waker: &core::task::Waker) {
+        let _ = waker;
+    }
+
     /// [`SessionDatagramLink::close_turn`], taken by the drain of a session's links side by side
     /// alone: a build whose every table holds one face has no drain
     /// (`crate::faces::FacePlaces::closes_side_by_side`), and no entry here for it.
@@ -164,6 +171,11 @@ impl<T: SessionDatagramLink> LinkReadiness for T {
 
     fn fact_write_owed_now(&self) {
         self.write_owed_now();
+    }
+
+    #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
+    fn fact_wake_on_input(&self, waker: &core::task::Waker) {
+        self.wake_on_input(waker);
     }
 
     #[cfg(any(test, feature = "listen", feature = "group"))]
@@ -378,6 +390,16 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// `false`, which a link whose buffer its stack may write at any time answers too.
     fn lends_until_next_receive(&self) -> bool {
         false
+    }
+
+    /// Have `waker` woken as a reader of another link takes input of this one off a stack the two
+    /// share (a `udp/` port's one socket), where no wait on this link's input ([`Self::input_wait`])
+    /// ends for it: the link holds that input from then on ([`Self::holds_input`]). Woken at once
+    /// where such input waits already. The provided form wakes none: a link whose input nobody else
+    /// reads.
+    #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
+    fn wake_on_input(&self, waker: &core::task::Waker) {
+        let _ = waker;
     }
 
     /// What the link's OWNER waits on for its next input ([`LinkWaits::wait`]), from any thread
@@ -850,6 +872,11 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).lends_until_next_receive()
     }
 
+    #[cfg(feature = "udp-listen")]
+    fn wake_on_input(&self, waker: &core::task::Waker) {
+        (**self).wake_on_input(waker);
+    }
+
     #[cfg(feature = "alloc")]
     fn input_wait(&self) -> Option<WaitOn> {
         (**self).input_wait()
@@ -951,6 +978,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).lends_until_next_receive()
     }
 
+    #[cfg(feature = "udp-listen")]
+    fn wake_on_input(&self, waker: &core::task::Waker) {
+        (**self).wake_on_input(waker);
+    }
+
     #[cfg(feature = "alloc")]
     fn input_wait(&self) -> Option<WaitOn> {
         (**self).input_wait()
@@ -1050,6 +1082,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
 
     fn lends_until_next_receive(&self) -> bool {
         (**self).lends_until_next_receive()
+    }
+
+    #[cfg(feature = "udp-listen")]
+    fn wake_on_input(&self, waker: &core::task::Waker) {
+        (**self).wake_on_input(waker);
     }
 
     #[cfg(feature = "alloc")]

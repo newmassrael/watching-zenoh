@@ -5032,7 +5032,12 @@ struct RowPlacing<'a, 'p, L: CoopLinks + 'static, C: ClockSource + 'static, Abi:
 /// place, cloned and dropped as a pointer is. The session is kept untyped because a row's type
 /// does not name the session's clock bound; the waker's functions (`Session::READER_VTABLE`)
 /// are those of the one session whose rows hold the record.
-#[cfg(wz_owners)]
+///
+/// Where a `udp/` port's links share its one socket (`udp-listen`), a read of one link may take
+/// another's datagram off it, and the port wakes that link's reader by this waker
+/// (`SessionDatagramLink::wake_on_input`): its wait, on a socket the datagram is no longer on,
+/// ends, and it finds the link holding input.
+#[cfg(any(wz_owners, feature = "udp-listen"))]
 struct LinkReader {
     /// The session whose rows hold the record, null until its first waker is made: written by
     /// each making, every time with the one session the row belongs to.
@@ -5040,7 +5045,7 @@ struct LinkReader {
     at: usize,
 }
 
-#[cfg(wz_owners)]
+#[cfg(any(wz_owners, feature = "udp-listen"))]
 impl LinkReader {
     /// The record of the row `at`, of no session yet.
     const fn new(at: usize) -> Self {
@@ -5065,13 +5070,14 @@ impl LinkReader {
         );
         // SAFETY: the word is the record's place, which lies in its row for the engine's life
         // (`DirectFace::init_at`), and every function of the table reads it as a record shared
-        // across threads, which its atomic and its fixed row make safe: the parts of a face's link
-        // alone hold its wakers (`DirectParts`), and they go before the session does.
+        // across threads, which its atomics and its fixed row make safe: the parts of a face's
+        // link (`DirectParts`) and the link itself, in its port's book, alone hold its wakers, and
+        // both go before the session does.
         unsafe { core::task::Waker::from_raw(raw) }
     }
 }
 
-#[cfg(wz_owners)]
+#[cfg(any(wz_owners, feature = "udp-listen"))]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
@@ -5093,7 +5099,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Wake the thread that waits on the record's link: the owner of the face where one owns it,
-    /// the session's reader otherwise.
+    /// the session's reader otherwise. With one thread the reader is in no wait, and its next one
+    /// ends at once by the pump's due.
     ///
     /// # Safety
     /// As [`Self::reader_clone_raw`].
@@ -5112,10 +5119,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }) else {
             return;
         };
-        if !session.wake_owner(record.at) {
-            if let Some(waker) = &session.reader_wake {
-                waker.wake_by_ref();
-            }
+        #[cfg(not(feature = "threads"))]
+        if let Some(face) = session.direct.get(record.at) {
+            session.arm_pump_earlier(face, 0);
+        }
+        #[cfg(wz_owners)]
+        if session.wake_owner(record.at) {
+            return;
+        }
+        #[cfg(feature = "threads")]
+        if let Some(waker) = &session.reader_wake {
+            waker.wake_by_ref();
         }
     }
 
@@ -5411,7 +5425,7 @@ pub(super) struct DirectFace<L: CoopLinks + 'static, C: ClockSource + 'static, A
     carried: AtomicBool,
     /// What wakes the reader of the row's link, which each link placed in the row is given
     /// (`Session::link_reader`): laid with the row, so no placing takes memory for it.
-    #[cfg(wz_owners)]
+    #[cfg(any(wz_owners, feature = "udp-listen"))]
     reader: LinkReader,
     /// The number of the first take of a publish that can have found up the link the face's place
     /// holds now: one past the takes drawn when the place was given it (`Session::faces_reached`).
@@ -6074,7 +6088,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 addr_of_mut!((*at).joined_taken).write(AtomicBool::new(false));
                 addr_of_mut!((*at).carried).write(AtomicBool::new(false));
             }
-            #[cfg(wz_owners)]
+            #[cfg(any(wz_owners, feature = "udp-listen"))]
             addr_of_mut!((*at).reader).write(LinkReader::new(row));
             // The dial role's row holds its face for the table's life; a row past it holds none
             // and rests from its making.
@@ -12164,7 +12178,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Have `face`'s pump stepped no later than `at_us`, an earlier due its entry holds kept:
     /// what a sender on another thread that made the pump due arms, beside the holder of the read
     /// slot, which arms the due a step leaves (`Self::arm_pump`).
-    #[cfg(any(not(wz_told_at_once), wz_face_joins))]
+    #[cfg(any(
+        not(wz_told_at_once),
+        wz_face_joins,
+        all(feature = "udp-listen", not(feature = "threads"))
+    ))]
     #[inline(always)]
     fn arm_pump_earlier(&self, face: &DirectFace<L, C, Abi>, at_us: u64) {
         #[cfg(any(feature = "listen", feature = "group"))]
@@ -13932,6 +13950,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(any(wz_runtime_resource_snapshot, feature = "link-facts"))]
         let count = KernelCount(session.actions.clone());
+        // Input of the link another link's read takes off the socket the two share wakes the row's
+        // reader, whichever thread it is by then.
+        #[cfg(feature = "udp-listen")]
+        if let Some(reader) = self.link_reader(face.at()) {
+            facts.fact_wake_on_input(&reader);
+        }
         // The place held no parts from the drop of the last link; the link's go in whole, as the
         // parts' making takes it, the parts made where the place keeps them, and what was left to
         // the last link is let go of (`SitePlacing::fill`).
@@ -14879,15 +14903,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// leaves the link owing a write wakes (`WireParts::reader`): the session's, or, while a thread
     /// of the read team owns the face, that one. None where the session's stack gives no wake, whose
     /// reader finds the write at its wait's bound, and, where the team's threads own faces, for a
-    /// row the table has not made. There the waker is the row's own record (`LinkReader`), so a
-    /// link placed after the open takes no memory for it.
-    #[cfg(feature = "threads")]
+    /// row the table has not made. There, and where a `udp/` port's links share its socket, the
+    /// waker is the row's own record (`LinkReader`), so a link placed after the open takes no memory
+    /// for it.
+    #[cfg(any(feature = "threads", feature = "udp-listen"))]
     fn link_reader(&self, at: usize) -> Option<core::task::Waker> {
-        #[cfg(wz_owners)]
+        #[cfg(any(wz_owners, feature = "udp-listen"))]
         {
             self.direct.get(at).map(|face| face.reader.waker(self))
         }
-        #[cfg(not(wz_owners))]
+        #[cfg(not(any(wz_owners, feature = "udp-listen")))]
         {
             let _ = at;
             self.reader_wake.clone()
