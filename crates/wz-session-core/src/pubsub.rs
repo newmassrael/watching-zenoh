@@ -398,6 +398,11 @@ pub struct SubscriberPeer<P: Storage = Profile> {
         any(feature = "pubsub-put", feature = "pubsub-delete")
     ))]
     in_place_fallbacks: InPlaceFallbacks,
+    /// Where a key the peer names by one of its ids with a suffix, or by one of ours, is composed
+    /// while one of its messages is delivered: the policy's room ([`Storage::Compose`]), a row
+    /// inline in the table, or nothing where the call composes in its frame or the session's room.
+    #[cfg(feature = "storage-profile")]
+    compose: P::Compose,
     /// Which peer the image declares this session's peer to be, once the session knows its zid
     /// (`PeerAllowance::class_of`): the row of the
     /// allowance a message from it is asked against. `None` is a peer not declared, which a closed
@@ -650,9 +655,8 @@ pub struct InPlaceFallbacks {
     pub sliced: u32,
     /// A Put whose resolved keyexpr is longer than the buffer it is composed in holds
     /// ([`MAX_KEYEXPR_BYTES`](crate::caps::MAX_KEYEXPR_BYTES)): a fixed
-    /// [`crate::wireexpr_resolve::KeyexprBuf`], or the session's room the lent and the region
-    /// policy compose in ([`crate::wireexpr_resolve::ComposeRoom`]); the growable backing refuses
-    /// none. The owned
+    /// [`crate::wireexpr_resolve::KeyexprBuf`], or the row the bounded policies compose in
+    /// ([`crate::wireexpr_resolve::ComposeRoom`]); the growable backing refuses none. The owned
     /// path resolves it into a `String`; a build that lends only (`rx-lent-only`) drops it.
     pub keyexpr_past_bound: u32,
     /// A message that carries a timestamp stack (extension `0x7`): the nodes that deliver it add
@@ -2377,7 +2381,10 @@ impl<Q: Storage> SubscriberPeer<Q> {
         answers: &dyn DeclareReplySink,
     ) {
         let SubscriberPeer {
-            naming, interests, ..
+            naming,
+            interests,
+            compose,
+            ..
         } = self;
         let interest_id = interest.interest_id;
         let (current, future) = (interest.c(), interest.f());
@@ -2397,14 +2404,13 @@ impl<Q: Storage> SubscriberPeer<Q> {
             // answer those; this registry holds neither.
             return;
         }
-        let mut room = Q::Room::default();
-        Q::take_room(keys, &mut room);
+        let mut frame = Default::default();
         let pattern: Option<&str> = match body.keyexpr.as_option() {
             Some(w) => match resolve_wireexpr_into_over(
                 &w.body,
                 naming.spaces(keys),
                 subs.own_space().as_ref(),
-                &mut room,
+                crate::wireexpr_resolve::ComposeRoom::buffer(compose, keys, &mut frame),
             ) {
                 Ok(Some(p)) => Some(p),
                 Ok(None) => return,
@@ -2446,7 +2452,10 @@ impl<Q: Storage> SubscriberPeer<Q> {
         answers: &dyn DeclareReplySink,
     ) {
         let SubscriberPeer {
-            naming, interests, ..
+            naming,
+            interests,
+            compose,
+            ..
         } = self;
         let interest_id = interest.interest_id;
         let (current, future) = (interest.c(), interest.f());
@@ -2460,14 +2469,13 @@ impl<Q: Storage> SubscriberPeer<Q> {
         if !body.su() {
             return;
         }
-        let mut room = Q::Room::default();
-        Q::take_room(keys, &mut room);
+        let mut frame = Default::default();
         let pattern: Option<&str> = match body.keyexpr.as_option() {
             Some(w) => match crate::wireexpr_resolve::resolve_wireexpr_viewed_over(
                 &w.body,
                 naming.spaces(keys).from_sender(sender),
                 subs.own_space().as_ref(),
-                &mut room,
+                crate::wireexpr_resolve::ComposeRoom::buffer(compose, keys, &mut frame),
             ) {
                 Ok(Some(p)) => Some(p),
                 Ok(None) => return,
@@ -3345,6 +3353,8 @@ impl<P: Storage> Default for SubscriberPeer<P> {
                 any(feature = "pubsub-put", feature = "pubsub-delete")
             ))]
             in_place_fallbacks: InPlaceFallbacks::NONE,
+            #[cfg(feature = "storage-profile")]
+            compose: Default::default(),
             class: None,
             face: FaceLink::UNNAMED,
             _policy: core::marker::PhantomData,
@@ -3392,6 +3402,8 @@ impl SubscriberPeer<crate::bounded::Static> {
                 any(feature = "pubsub-put", feature = "pubsub-delete")
             ))]
             in_place_fallbacks: InPlaceFallbacks::NONE,
+            #[cfg(feature = "storage-profile")]
+            compose: (),
             class: None,
             face: FaceLink::UNNAMED,
             _policy: core::marker::PhantomData,
@@ -4555,13 +4567,16 @@ impl<P: Storage> SubscriberPeer<P> {
                 //
                 // S9a — resolved into a bounded buffer and bound from it, so
                 // the fixed backing does the whole absorb without the heap.
-                let mut room = P::Room::default();
-                P::take_room(keys, &mut room);
+                let mut frame = Default::default();
                 let literal = match resolve_declared_keyexpr_into_over(
                     &d.keyexpr.body,
                     self.naming.spaces(keys),
                     own,
-                    &mut room,
+                    crate::wireexpr_resolve::ComposeRoom::buffer(
+                        &mut self.compose,
+                        keys,
+                        &mut frame,
+                    ),
                 ) {
                     Ok(Some(literal)) => literal,
                     // Unresolvable, or too long for the table's text.
@@ -4731,13 +4746,16 @@ impl<P: Storage> SubscriberPeer<P> {
                     self.naming.count_alias_refused(keys);
                     return;
                 }
-                let mut room = P::Room::default();
-                P::take_room(keys, &mut room);
+                let mut frame = Default::default();
                 let literal = match crate::wireexpr_resolve::resolve_declared_keyexpr_viewed_over(
                     &d.keyexpr.body,
                     self.naming.spaces(keys).from_sender(sender),
                     own,
-                    &mut room,
+                    crate::wireexpr_resolve::ComposeRoom::buffer(
+                        &mut self.compose,
+                        keys,
+                        &mut frame,
+                    ),
                 ) {
                     Ok(Some(literal)) => literal,
                     // Unresolvable, or too long for the table's text.
@@ -5758,7 +5776,10 @@ impl<P: Storage> SubscriberPeer<P> {
         answer: LinkAnswer<'_, L>,
     ) {
         let SubscriberPeer {
-            naming, interests, ..
+            naming,
+            interests,
+            compose,
+            ..
         } = self;
         let id = interest.interest_id;
         let Some(body) = crate::interest_build::interest_body(&interest.header_c_or_f) else {
@@ -5775,14 +5796,13 @@ impl<P: Storage> SubscriberPeer<P> {
         if matches!(answer, LinkAnswer::Owed(_)) {
             interests.forget_owed(keys, id);
         }
-        let mut room = P::Room::default();
-        P::take_room(keys, &mut room);
+        let mut frame = Default::default();
         let key = match body.keyexpr.as_option() {
             Some(w) => match crate::wireexpr_resolve::resolve_wireexpr_viewed_over(
                 &w.body,
                 naming.spaces(keys).from_sender(sender),
                 subs.own_space().as_ref(),
-                &mut room,
+                crate::wireexpr_resolve::ComposeRoom::buffer(compose, keys, &mut frame),
             ) {
                 Ok(Some(key)) => LinkKey::Key(key),
                 Ok(None) => return,

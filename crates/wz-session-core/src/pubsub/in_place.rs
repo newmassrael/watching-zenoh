@@ -33,8 +33,8 @@
 //! slices (joined or resolved into a buffer of its own by
 //! `put_payload::collect_wire_payload`), and a Put whose resolved keyexpr is
 //! longer than the buffer it is composed in, which only a fixed buffer refuses: a
-//! fixed [`crate::wireexpr_resolve::KeyexprBuf`], or the session's room the lent and the
-//! region policy compose in ([`crate::wireexpr_resolve::ComposeRoom`]). Each is still
+//! fixed [`crate::wireexpr_resolve::KeyexprBuf`], or the row the bounded policies compose
+//! in ([`crate::wireexpr_resolve::ComposeRoom`]). Each is still
 //! delivered, as the copying path delivers it, where the build has that path; a build that
 //! lends only (`rx-lent-only`) counts it and drops it.
 
@@ -52,8 +52,8 @@ use crate::sample::{QosLevel, SourceInfo};
 use crate::sample_kind::SampleKind;
 use crate::sink::{FanOut, SampleDelivery, SampleRef};
 use crate::wireexpr_resolve::{
-    resolve_viewed_parts_held_planned, resolve_viewed_parts_planned, KeyAt, KeyexprPastBound,
-    KeyexprRow, ViewedParts,
+    resolve_viewed_parts_held_planned, resolve_viewed_parts_planned, ComposeRoom, KeyAt,
+    KeyexprPastBound, KeyexprRow, ViewedParts,
 };
 
 /// The body-level fields of a Put or a Del read in place, before the keyexpr is
@@ -103,12 +103,12 @@ impl Fallback {
 /// the lent form does not represent, which its owned projection delivers.
 pub type LentPush<'s> = Result<Option<SampleRef<'s>>, OwedToProjection>;
 
-/// What a lent Push's sample borrows beside the frame and the peer's table: the room a key is
-/// composed in ([`Storage::Room`]), the call's own buffer or its hold of the session's room, and
-/// the source info read off the body. Held by whoever hands the sample out, for as long as it
-/// does.
+/// What a lent Push's sample borrows beside the frame and the peer's table: what the policy's
+/// room keeps in the delivering call's frame ([`ComposeRoom::Frame`]), the buffer a key is
+/// composed in or the hold of the session's room, and the source info read off the body. Held by
+/// whoever hands the sample out, for as long as it does.
 pub struct LentRoom<Q: Storage> {
-    frame: Q::Room,
+    frame: <Q::Compose as ComposeRoom<Q::Keys>>::Frame,
     source_info: Option<SourceInfo>,
 }
 
@@ -577,11 +577,13 @@ impl<Q: Storage> SubscriberPeer<Q> {
         let reliability = Reliability::from_reliable_bool(record.reliable());
         let SubscriberPeer {
             naming,
+            compose,
             in_place_fallbacks,
             ..
         } = self;
         Self::lend_sample(
             crate::table_view::TableView::new(naming, keys),
+            compose,
             subs,
             push,
             &ViewedParts::of(&push.keyexpr().body),
@@ -683,6 +685,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     ) -> Result<bool, Fallback> {
         let SubscriberPeer {
             naming,
+            compose,
             class,
             face,
             ..
@@ -693,6 +696,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         // found by the one lookup of the peer's table.
         let Some((sample, plan)) = Self::lend_sample(
             crate::table_view::TableView::new(naming, keys),
+            compose,
             &*subs,
             push,
             &parts,
@@ -734,11 +738,13 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// and `room`, and the delivery plan of its key where the peer declared the key and the Push
     /// names it by its id alone; `None`
     /// for a Push the owned path drops too, or the session's own sample echoed back. A keyexpr
-    /// that has to be composed is composed in `room`'s ([`Storage::Room`]): on the lent and the
-    /// region policy the session's room, which refuses one past it. Handed the side's fields
-    /// alone, so a caller counts a fallback in another.
+    /// that has to be composed is composed in the side's room (`compose`, [`Storage::Compose`]):
+    /// a row inline in the table, or the session's room held in `room`, either refusing one past
+    /// it; elsewhere `room`'s buffer. Handed the side's fields alone, so a caller counts a
+    /// fallback in another.
     fn lend_sample<'s, L: LocalSubscribers>(
         naming: crate::table_view::TableView<'s, PeerNaming<Q>>,
+        compose: &'s mut Q::Compose,
         subs: &L,
         push: Publication<'s, '_>,
         parts: &ViewedParts<'s>,
@@ -751,16 +757,15 @@ impl<Q: Storage> SubscriberPeer<Q> {
         };
         // The keyexpr may be the peer table's own literal, so the table stays borrowed through
         // the delivery; the subscriptions are another value (`subs`). A composed keyexpr lies in
-        // `room`, apart from the table.
+        // the side's room, a field apart from the table, or in `room`.
         let LentRoom { frame, source_info } = room;
-        Q::take_room(keys, frame);
         // Our own space is the table set the sample is delivered to: an `M=0` key is copied out
         // of it into the room before the delivery writes it.
         let (keyexpr, held, plan) = match resolve_viewed_parts_held_planned(
             parts,
             naming.spaces(keys).from_sender(origin.sender),
             subs.own_space().as_ref(),
-            frame,
+            ComposeRoom::buffer(compose, keys, frame),
         ) {
             Ok(Some(resolved)) => resolved,
             // The empty keyexpr, or an id the space does not hold: dropped, as
@@ -1475,8 +1480,8 @@ mod tests {
         unsafe { crate::bounded::Arena::over(core::ptr::NonNull::from(region).cast::<u8>(), bytes) }
     }
 
-    /// A key arena the test leaks, with the room its session's peers compose their keys in: the
-    /// keys a lent side of that session is handed.
+    /// A key arena the test leaks, naming the session's pools where the build keeps them, with
+    /// the room its peers compose their keys in: the keys a lent side of that session is handed.
     fn session_keys() -> crate::key_arena::LentKeys {
         let bytes = 256;
         let space =
@@ -1486,6 +1491,17 @@ mod tests {
                     crate::limits::SessionLimits::defaults().max_keyexpr_bytes_held(),
                 )
                 .expect("the arena is the key arena's span");
+        let rows = crate::peer_tables::PeerPoolRows {
+            aliases: 4,
+            remote_decls: 4,
+            interests: 4,
+        };
+        crate::peer_tables::lend_peer_pools(
+            &mut arena(rows.arena_bytes().expect("small pools")),
+            space,
+            rows,
+        )
+        .expect("the arena is the pools' span");
         crate::key_arena::LentKeys::from(space)
     }
 
@@ -1579,6 +1595,7 @@ mod tests {
     /// A side of the lent policy handed no key arena has no room and refuses the key it would
     /// compose, as it refuses every key it would keep, and counts it; a key it lends from the
     /// message, which needs no composing, is delivered all the same.
+    #[cfg(feature = "peer-row-pools")]
     #[test]
     fn a_lent_side_handed_no_key_arena_refuses_only_what_it_would_compose() {
         let mut side = lent_side("mine/");

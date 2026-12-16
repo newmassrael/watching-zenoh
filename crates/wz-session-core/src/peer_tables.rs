@@ -740,10 +740,20 @@ pub(crate) struct PeerSpaces {
     /// Each slot's rows and the shape they were laid out for, at the slot's place
     /// ([`PeerSlot::index`]); no rows for a slot the build keeps none of.
     slots: [SlotSpace; PeerSlot::COUNT],
+    /// The row the session's peers compose a key in that they cannot lend: one for the session,
+    /// however many faces take rows of these pools.
+    #[cfg(feature = "storage-profile")]
+    room: crate::wireexpr_resolve::SessionRoom,
 }
 
 #[cfg(feature = "peer-row-pools")]
 impl PeerSpaces {
+    /// The session's room to compose a key in.
+    #[cfg(feature = "storage-profile")]
+    pub(crate) fn room(&self) -> &crate::wireexpr_resolve::SessionRoom {
+        &self.room
+    }
+
     /// The rows of `slot`.
     pub(crate) fn slot(&self, slot: PeerSlot) -> Option<&SlotSpace> {
         self.slots.get(slot.index())
@@ -908,8 +918,14 @@ pub fn lend_peer_pools(
             slot = slot.add(1);
         }
     }
-    // SAFETY: every slot of the directory was written above; it lives as long as the arena's
-    // memory, which outlives every key arena and table made from it (`Arena::over`).
+    // SAFETY: the directory lies at the span's start, aligned for it and lent to nothing else; its
+    // room is written once, here, and nothing reads the directory before `keep_peer_rows`.
+    #[cfg(feature = "storage-profile")]
+    unsafe {
+        addr_of_mut!((*spaces.as_ptr()).room).write(crate::wireexpr_resolve::SessionRoom::new());
+    }
+    // SAFETY: every slot of the directory and its room were written above; it lives as long as
+    // the arena's memory, which outlives every key arena and table made from it (`Arena::over`).
     unsafe { keys.keep_peer_rows(spaces) };
     Ok(())
 }
