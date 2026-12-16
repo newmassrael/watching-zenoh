@@ -2961,7 +2961,11 @@ mod tests {
             stating_nothing(),
             "the sets state no policy"
         );
-        let table = LinkSets::at_open(config.state(), None).expect("no group row to name");
+        let table = LinkSets::of_config(
+            config.state(),
+            #[cfg(feature = "named-link-sets")]
+            None,
+        );
         assert_eq!(table.set(1), Some(only(&[1])));
         assert_eq!(table.set(2), Some(only(&[0, 2])));
         assert_eq!(table.set(3), None);

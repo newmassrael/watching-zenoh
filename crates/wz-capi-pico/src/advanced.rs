@@ -572,27 +572,6 @@ pub(crate) unsafe fn declare_advanced_publisher(
             return Z_ERR_NULL;
         }
         *pub_ = ze_owned_advanced_publisher_t::null_value();
-        // pico validates this before declaring anything, and so must wz: a
-        // heartbeat mode with a zero period is a publisher that would beacon in
-        // a tight loop (`advanced_publisher.c:234-238`), judged before the
-        // session and the key are read, as pico judges it.
-        if !options.is_null()
-            && (*options).sample_miss_detection.is_enabled
-            && (*options).sample_miss_detection.heartbeat_mode
-                != ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE
-            && (*options).sample_miss_detection.heartbeat_period_ms == 0
-        {
-            return Z_EINVAL;
-        }
-        // What the publisher inside is declared with: the embedded plain
-        // options, read by the one function that reads them for a plain
-        // publisher, and consumed at the point pico's `z_declare_publisher`
-        // consumes them (after the validation above, before anything can fail).
-        let declared = crate::pubsub::PublisherQos::declared_by(if options.is_null() {
-            core::ptr::null()
-        } else {
-            &(*options).publisher_options
-        });
         // The session and the key read as every declaration reads them, the key
         // judged by the same outbound gate, so a key no peer could take is
         // refused with the code a plain publisher gives it before anything is
@@ -613,6 +592,26 @@ pub(crate) unsafe fn declare_advanced_publisher(
             Ok(read) => read,
             Err(code) => return code,
         };
+        // pico validates this before declaring anything, and so must wz: a
+        // heartbeat mode with a zero period is a publisher that would beacon in
+        // a tight loop (`advanced_publisher.c:234-238`).
+        if !options.is_null()
+            && (*options).sample_miss_detection.is_enabled
+            && (*options).sample_miss_detection.heartbeat_mode
+                != ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE
+            && (*options).sample_miss_detection.heartbeat_period_ms == 0
+        {
+            return Z_EINVAL;
+        }
+        // What the publisher inside is declared with: the embedded plain
+        // options, read by the one function that reads them for a plain
+        // publisher, and consumed at the point pico's `z_declare_publisher`
+        // consumes them (after the validation above, before anything can fail).
+        let declared = crate::pubsub::PublisherQos::declared_by(if options.is_null() {
+            core::ptr::null()
+        } else {
+            &(*options).publisher_options
+        });
         let session = PicoSession::of(handle);
         // The publisher lies in a place of its session's, taken before anything is declared, so a
         // session with every place held refuses it and declares nothing, as pico answers a
