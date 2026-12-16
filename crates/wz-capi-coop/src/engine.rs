@@ -5939,10 +5939,10 @@ const fn blocking_wait_us(wait_before_close_us: u64, lease_ms: u64) -> u64 {
 /// message that may not be dropped to take it, `left_us` at most: the stack's wait for room on
 /// `on` where it makes one, and a look of the session's clock where the link names nothing to wait
 /// on or its stack's wait ends at once, since a caller that asked again at once would spin. One body
-/// for each such wait: a flush's (`Session::batch_written`) and a change told as it is made
-/// (`replay::at_once`).
+/// for each such wait: a flush's (`Session::batch_written`), a change told as it is made
+/// (`replay::at_once`), and the looks of a send that waits for its links' room
+/// (`Session::look_for_room`, `Session::passes_until_room`).
 #[cfg(wz_blocking_waits)]
-#[inline(never)]
 fn wait_owed<W: LinkWaits + ?Sized>(waits: &W, on: Option<WaitOn>, left_us: u64) {
     match on.filter(|&on| waits.waits_for_room(on)) {
         Some(on) => {

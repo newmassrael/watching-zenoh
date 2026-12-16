@@ -573,7 +573,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // Passed over on every face it waits on, the send waits a tick for the line to move: a
             // look at a link that has room would find it at once.
             if passed_over {
-                sleep_us(wz_runtime_coop::session_drive::LOOK_US);
+                super::wait_owed(
+                    self.rooms.waits(),
+                    None,
+                    wz_runtime_coop::session_drive::LOOK_US,
+                );
             } else if left_us > 0 {
                 self.look_for_room(&no_room, owing, left_us);
             }
@@ -1008,8 +1012,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wz_runtime_coop::session_drive::wait_ms(left_us),
         );
         #[cfg(wz_behind_waiters)]
-        if let Some(on) = owing {
-            self.rooms.waits().wait_room(on, left_us);
+        if owing.is_some() {
+            super::wait_owed(self.rooms.waits(), owing, left_us);
             return;
         }
         #[cfg(not(wz_behind_waiters))]
@@ -1027,7 +1031,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(any(wz_held_waits, wz_behind_waiters)))]
         let _ = waited;
-        sleep_us(wz_runtime_coop::session_drive::LOOK_US);
+        super::wait_owed(self.rooms.waits(), None, left_us);
     }
 }
 
