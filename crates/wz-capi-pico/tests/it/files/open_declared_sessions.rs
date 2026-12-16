@@ -697,7 +697,7 @@ fn keep_open_stops_at_a_failed_step_and_a_second_call_goes_on() {
 #[cfg(feature = "close-keep-closing")]
 #[test]
 fn stay_closing_with_a_deadline_stops_at_a_failed_step_and_a_second_call_goes_on() {
-    use wz_capi_pico::result::Z_ERR_TRANSPORT_TX_FAILED;
+    use wz_capi_pico::result::Z_ERR_TRANSPORT_NOT_AVAILABLE;
     let _program = crate::programs::admit();
     let (world, streams) = (World::new(), Streams::new());
     let text = c"demo/od/closing";
@@ -746,8 +746,8 @@ fn stay_closing_with_a_deadline_stops_at_a_failed_step_and_a_second_call_goes_on
         assert_eq!(
             writes(&session, text, &publ),
             [
-                Z_ERR_TRANSPORT_TX_FAILED,
-                Z_ERR_TRANSPORT_TX_FAILED,
+                Z_ERR_TRANSPORT_NOT_AVAILABLE,
+                Z_ERR_TRANSPORT_NOT_AVAILABLE,
                 Z_ERR_SESSION_CLOSED,
                 Z_ERR_SESSION_CLOSED
             ],
