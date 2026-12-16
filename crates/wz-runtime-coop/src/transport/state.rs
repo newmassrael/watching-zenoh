@@ -1185,6 +1185,7 @@ impl<T: TransportFaces> TransportState<T> {
             #[cfg(feature = "link-times")]
             tx_queue: wz_session_core::session_init_params::TxQueueConf {
                 wait_before_close_us: send_wait_us.unwrap_or(params.tx_queue.wait_before_close_us),
+                no_progress_us: stated.no_progress_us().or(params.tx_queue.no_progress_us),
                 ..params.tx_queue
             },
             keep_alive: wz_session_core::session_init_params::KeepAliveConf {

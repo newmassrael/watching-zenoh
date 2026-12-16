@@ -1773,11 +1773,13 @@ transport-shm = [
 # off (zenoh's `transport/unicast/qos/enabled`, on by default), so the factory carries it. A
 # document's `aggregation/*` declares the session's subscribers and publishers under their aggregates
 # (`Session::set_declaration_aggregation`), the subscribers' as a row of the tables of its own
-# (`wz-session-core`'s `declaration-aggregation`).
+# (`wz-session-core`'s `declaration-aggregation`). Each endpoint's `#retry_period_*` is its own
+# link's, as zenoh reads it per endpoint, so the factory carries the times of a link (`link-times`).
 open-plan = [
     "std",
     "dep:wz-open-plan",
     "endpoint-metadata",
+    "link-times",
     "retry-schedule",
     "transport-qos",
     "wz-session-core/declaration-aggregation",

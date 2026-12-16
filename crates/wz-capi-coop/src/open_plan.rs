@@ -17,7 +17,7 @@ use wz_open_plan::open_plan::{EngineBuild, EngineCarries, OpenPlan, OpenRefusal}
 #[cfg(feature = "interceptors")]
 use wz_open_plan::policy_statement::PolicyStatement;
 use wz_open_plan::session_defaults::SessionDefaults;
-use wz_open_plan::startup_phase::{endpoint_policy, endpoint_schedule, PhaseBudget, PhasePolicy};
+use wz_open_plan::startup_phase::{endpoint_policy, PhaseBudget, PhasePolicy};
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::reply_acceptance::ReplyKeyDialect;
 use wz_session_core::retry_period::RetryPolicy;
@@ -737,9 +737,11 @@ fn retry_of(budget: PhaseBudget) -> OpenRetry {
 }
 
 /// The failure policy and the retry schedules every endpoint of a phase runs under: the phase's
-/// own, with each endpoint's `#exit_on_failure` and `#retry_period_*` tails on top, as zenoh
-/// resolves them per endpoint (`commons/zenoh-config/src/connection_retry.rs` @
-/// `pub fn get_retry_config(`).
+/// own, with each endpoint's `#exit_on_failure` on top, as zenoh resolves it per endpoint
+/// (`commons/zenoh-config/src/connection_retry.rs` @ `pub fn get_retry_config(`). An endpoint's
+/// `#retry_period_*` is its link's own, read by the link from the text it is handed
+/// (`LinkSettings::with_endpoint_config`) over these schedules, so endpoints that state
+/// different waits share a phase.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct EndpointsPhase {
     policy: PhasePolicy,
@@ -750,8 +752,8 @@ struct EndpointsPhase {
 impl EndpointsPhase {
     /// The phase of `endpoints` over the phase's `policy`, `schedule` and `redial`, each
     /// endpoint's `#exit_on_failure` read where `reads_exit` says. This engine runs one policy
-    /// and one schedule for every endpoint of a phase, so endpoints whose tails make them differ
-    /// are refused by their key rather than run under the phase's.
+    /// for every endpoint of a phase, so endpoints whose tails make it differ are refused by their
+    /// key rather than run under the phase's.
     fn of(
         policy: PhasePolicy,
         schedule: RetryPolicy,
@@ -759,24 +761,20 @@ impl EndpointsPhase {
         endpoints: &[String],
         reads_exit: bool,
     ) -> Result<Self, OpenRefusal> {
-        let mut each = endpoints.iter().map(|endpoint| Self {
-            policy: if reads_exit {
+        let mut each = endpoints.iter().map(|endpoint| {
+            if reads_exit {
                 endpoint_policy(policy, endpoint)
             } else {
                 policy
-            },
-            schedule: endpoint_schedule(schedule, endpoint),
-            redial: redial.map(|redial| endpoint_schedule(redial, endpoint)),
+            }
         });
-        let Some(first) = each.next() else {
-            return Ok(Self {
-                policy,
+        let first = each.next().unwrap_or(policy);
+        if each.all(|other| other == first) {
+            Ok(Self {
+                policy: first,
                 schedule,
                 redial,
-            });
-        };
-        if each.all(|other| other == first) {
-            Ok(first)
+            })
         } else {
             Err(OpenRefusal::EndpointTailsDiffer)
         }
@@ -1278,28 +1276,35 @@ mod tests {
         );
     }
 
-    /// The retry tail every endpoint states is the pace of the connect: each endpoint's
-    /// `#retry_period_init_ms` laid over the document's schedule. Turned red by a pace read from
-    /// the phase's schedule alone.
+    /// The retry tail an endpoint states is its link's, handed to the engine in its text, and
+    /// leaves the connect's pace the document's: the link lays it over that pace
+    /// (`PaceRule::of_endpoint`), as zenoh lays it over `connect/retry`. Turned red by a tail
+    /// read into the phase's pace, or cut from the text the link reads it from.
     #[test]
-    fn the_retry_tail_every_endpoint_states_is_the_connects_pace() {
-        let open = opened(
-            r#"{ mode: "client", connect: { timeout_ms: 2500 } }"#,
-            Some("client"),
-            &["tcp/127.0.0.1:7447#retry_period_init_ms=250"],
+    fn the_retry_tail_an_endpoint_states_is_its_links_over_the_connects_pace() {
+        let document = r#"{ mode: "client", connect: { timeout_ms: 2500 } }"#;
+        let tailed = "tcp/127.0.0.1:7447#retry_period_init_ms=250";
+        let open = opened(document, Some("client"), &[tailed]);
+        let plain = opened(document, Some("client"), ROUTER);
+        assert_eq!(
+            open.config.persistence.connect_pace,
+            plain.config.persistence.connect_pace
         );
-        let plain = plan(
-            r#"{ mode: "client", connect: { timeout_ms: 2500 } }"#,
-            Some("client"),
-            ROUTER,
-        )
-        .expect("a document this engine reads");
-        let layered = RetryPolicy {
-            period_init_ms: 250,
-            ..plain.dial.schedule
-        };
-        assert_ne!(plain.dial.schedule, layered, "CONTROL: the tail moves it");
-        assert_eq!(open.config.persistence.connect_pace, PaceRule::of(layered));
+        assert_eq!(open.config.endpoints, [tailed]);
+        let link =
+            wz_session_core::link_settings::LinkSettings::default().with_endpoint_config(tailed);
+        let pace = open.config.persistence.connect_pace.of_endpoint(&link);
+        assert_ne!(pace, open.config.persistence.connect_pace, "the link's own");
+        assert_eq!(
+            pace,
+            PaceRule::of(RetryPolicy {
+                period_init_ms: 250,
+                ..plan(document, Some("client"), ROUTER)
+                    .expect("a document this engine reads")
+                    .dial
+                    .schedule
+            })
+        );
     }
 
     /// A client's connect reads no endpoint's `#exit_on_failure`, as zenoh's single-link connect

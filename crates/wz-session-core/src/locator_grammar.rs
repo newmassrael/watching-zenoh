@@ -762,11 +762,27 @@ pub enum LinkKey {
     Bind,
     /// `dscp` (`crate::group_locator::DSCP_KEY`).
     Dscp,
+    /// `retry_period_init_ms`: the first wait between the dials of the endpoint, upstream's
+    /// (`commons/zenoh-config/src/connection_retry.rs` @
+    /// `if let Some(val) = config.get("retry_period_init_ms") {`).
+    RetryPeriodInitMs,
+    /// `retry_period_max_ms`: the longest of those waits, upstream's.
+    RetryPeriodMaxMs,
+    /// `retry_period_increase_factor`: what each wait is the last one times, upstream's.
+    RetryPeriodIncreaseFactor,
+    /// `exit_on_failure`: whether the open fails with the endpoint's dial, upstream's.
+    ExitOnFailure,
+    /// [`RECONNECT_ATTEMPT_TIMEOUT_KEY`].
+    ReconnectAttemptTimeoutMs,
+    /// [`WAIT_BEFORE_CLOSE_KEY`].
+    WaitBeforeCloseMs,
+    /// [`TX_NO_PROGRESS_WINDOW_KEY`].
+    TxNoProgressWindowUs,
 }
 
 impl LinkKey {
     /// Every row, in the order a key is looked up.
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 17] = [
         Self::Tout,
         Self::Iface,
         Self::SoSndbuf,
@@ -777,6 +793,13 @@ impl LinkKey {
         Self::Ttl,
         Self::Bind,
         Self::Dscp,
+        Self::RetryPeriodInitMs,
+        Self::RetryPeriodMaxMs,
+        Self::RetryPeriodIncreaseFactor,
+        Self::ExitOnFailure,
+        Self::ReconnectAttemptTimeoutMs,
+        Self::WaitBeforeCloseMs,
+        Self::TxNoProgressWindowUs,
     ];
 
     /// The key as written in a span.
@@ -792,13 +815,20 @@ impl LinkKey {
             Self::Ttl => crate::group_locator::TTL_KEY,
             Self::Bind => crate::group_locator::BIND_KEY,
             Self::Dscp => crate::group_locator::DSCP_KEY,
+            Self::RetryPeriodInitMs => "retry_period_init_ms",
+            Self::RetryPeriodMaxMs => "retry_period_max_ms",
+            Self::RetryPeriodIncreaseFactor => "retry_period_increase_factor",
+            Self::ExitOnFailure => "exit_on_failure",
+            Self::ReconnectAttemptTimeoutMs => RECONNECT_ATTEMPT_TIMEOUT_KEY,
+            Self::WaitBeforeCloseMs => WAIT_BEFORE_CLOSE_KEY,
+            Self::TxNoProgressWindowUs => TX_NO_PROGRESS_WINDOW_KEY,
         }
     }
 }
 
 /// The keys of [`LinkKey`] a link reads, as one set.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct LinkKeys(u16);
+pub struct LinkKeys(u32);
 
 impl LinkKeys {
     /// No key: a link that reads no `#config` span.
@@ -806,7 +836,7 @@ impl LinkKeys {
 
     /// This set and `key`.
     pub const fn with(self, key: LinkKey) -> Self {
-        Self(self.0 | 1 << key as u16)
+        Self(self.0 | 1 << key as u32)
     }
 
     /// This set and every key of `other`.
@@ -816,7 +846,7 @@ impl LinkKeys {
 
     /// Whether `key` is of this set.
     pub const fn has(self, key: LinkKey) -> bool {
-        self.0 & (1 << key as u16) != 0
+        self.0 & (1 << key as u32) != 0
     }
 }
 
@@ -825,6 +855,40 @@ impl LinkKeys {
 pub const BATCH_KEYS: LinkKeys = LinkKeys::NONE
     .with(LinkKey::BatchSize)
     .with(LinkKey::Batching);
+
+/// The keys of the waits between the dials of an endpoint that upstream reads off any endpoint's
+/// config, over its session's `connect/retry`
+/// (`commons/zenoh-config/src/connection_retry.rs` @ `pub fn get_retry_config(`): read by the
+/// endpoint's link where the build states its times apart from the session's (`link-times`).
+pub const RETRY_KEYS: LinkKeys = LinkKeys::NONE
+    .with(LinkKey::RetryPeriodInitMs)
+    .with(LinkKey::RetryPeriodMaxMs)
+    .with(LinkKey::RetryPeriodIncreaseFactor);
+
+/// The key of an endpoint's config that bounds each dial of it after its link was lost, in
+/// milliseconds, in place of the session's `RECONNECT_ATTEMPT_TIMEOUT_MS`: a key of wz's own, as
+/// no upstream bounds a dial per endpoint. A network may answer one link's dial slower than
+/// another's, which the protocol leaves to each link.
+pub const RECONNECT_ATTEMPT_TIMEOUT_KEY: &str = "reconnect_attempt_timeout_ms";
+
+/// The key of an endpoint's config that bounds, in milliseconds, how long a message that may not
+/// be dropped waits for room on the endpoint's link, in place of the session's
+/// `wait_before_close`: a key of wz's own, as upstream's wait is its transport's
+/// (`io/zenoh-transport/src/manager.rs` @ `pub wait_before_close: Duration,`).
+pub const WAIT_BEFORE_CLOSE_KEY: &str = "wait_before_close_ms";
+
+/// The key of an endpoint's config that bounds, in microseconds, how long such a message waits on
+/// the endpoint's link with nothing of it going out, in place of the session's
+/// `TX_NO_PROGRESS_WINDOW_US`: a key of wz's own, as the window is.
+pub const TX_NO_PROGRESS_WINDOW_KEY: &str = "tx_no_progress_window_us";
+
+/// The keys of wz's own of the times of an endpoint's link (`link-times`): each dial's bound
+/// after a loss, a message's total wait for room and its wait with no progress. A key absent
+/// leaves the session's.
+pub const LINK_TIME_KEYS: LinkKeys = LinkKeys::NONE
+    .with(LinkKey::ReconnectAttemptTimeoutMs)
+    .with(LinkKey::WaitBeforeCloseMs)
+    .with(LinkKey::TxNoProgressWindowUs);
 
 /// The values a link reads of its endpoint's config, each `None` or `false` where the span
 /// states none.
@@ -848,7 +912,14 @@ impl LinkConfigRow {
             | LinkKey::Join
             | LinkKey::Ttl
             | LinkKey::Bind
-            | LinkKey::Dscp => {}
+            | LinkKey::Dscp
+            | LinkKey::RetryPeriodInitMs
+            | LinkKey::RetryPeriodMaxMs
+            | LinkKey::RetryPeriodIncreaseFactor
+            | LinkKey::ExitOnFailure
+            | LinkKey::ReconnectAttemptTimeoutMs
+            | LinkKey::WaitBeforeCloseMs
+            | LinkKey::TxNoProgressWindowUs => {}
             LinkKey::SoSndbuf => self.buffers.send = Some(SO_SNDBUF.value(value)?),
             LinkKey::SoRcvbuf => self.buffers.receive = Some(SO_RCVBUF.value(value)?),
             LinkKey::BatchSize => self.batch = u16::try_from(BATCH_SIZE.value(value)?).ok(),

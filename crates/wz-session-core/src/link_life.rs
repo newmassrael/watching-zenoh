@@ -78,7 +78,7 @@ use crate::face_table::FaceUp;
 #[cfg(feature = "link-settings")]
 use crate::link_settings::LifeTimes;
 #[cfg(feature = "link-times")]
-use crate::link_settings::{LinkRetry, LinkSettings};
+use crate::link_settings::{LinkSettings, RetryStated};
 use crate::session_state::{SessionParts, SessionState};
 use crate::transport_refusal::{EndpointAt, Refusal, TransportRefusal};
 use crate::unicast_link::{
@@ -371,21 +371,46 @@ impl PaceRule {
     };
 
     /// The rule the tries of an endpoint stated `stated` are paced by, where its session's is this
-    /// one: the waits the statement names ([`LinkSettings::retry`]), each next twice the last,
-    /// or else the session's.
+    /// one: each wait the statement names ([`LinkSettings::retry_stated`]) over the session's.
     ///
-    /// [`LinkSettings::retry`]: crate::link_settings::LinkSettings::retry
+    /// [`LinkSettings::retry_stated`]: crate::link_settings::LinkSettings::retry_stated
     #[cfg(feature = "link-times")]
     pub fn of_endpoint(self, stated: &LinkSettings) -> Self {
-        match stated.retry() {
-            Some(retry) => Self {
-                first_ms: retry.first_ms,
-                most_ms: retry.most_ms.max(retry.first_ms),
-                #[cfg(feature = "retry-schedule")]
-                factor_bits: Self::PICO.factor_bits,
-            },
-            None => self,
+        self.over(stated.retry_stated())
+    }
+
+    /// This rule with each wait `stated` names in place of its own, as upstream lays an endpoint's
+    /// over its session's. Without a schedule a longest below the first holds every wait at the
+    /// first, as no wait is grown below it; a schedule reads a longest of 0 as none, as upstream.
+    #[cfg(feature = "link-times")]
+    fn over(self, stated: RetryStated) -> Self {
+        let first_ms = stated.first_ms.unwrap_or(self.first_ms);
+        let most_ms = stated.most_ms.unwrap_or(self.most_ms);
+        Self {
+            first_ms,
+            #[cfg(feature = "retry-schedule")]
+            most_ms,
+            #[cfg(not(feature = "retry-schedule"))]
+            most_ms: most_ms.max(first_ms),
+            #[cfg(feature = "retry-schedule")]
+            factor_bits: stated.factor_bits.unwrap_or(self.factor_bits),
         }
+    }
+
+    /// The wait after `rounds` waits, each the rule's next after the last, from the first. The
+    /// walk ends once a wait no longer moves, and after 64, past which none of a factor above one
+    /// still does.
+    #[cfg(feature = "link-times")]
+    fn wait_after(self, rounds: u32) -> WaitMs {
+        let mut wait_ms = self.first_ms;
+        for _ in 0..rounds.min(64) {
+            let next_ms = self.after(wait_ms);
+            if next_ms == wait_ms {
+                break;
+            }
+            wait_ms = next_ms;
+        }
+        wait_ms
     }
 
     /// The rule of the schedule `policy` states.
@@ -958,7 +983,11 @@ struct LinkData {
     /// The waits between its tries the endpoint dialled, or whose link is up, states
     /// ([`UnicastLink::bound_dial`]).
     #[cfg(feature = "link-times")]
-    dial_retry: Option<LinkRetry>,
+    dial_retry: Option<PaceRule>,
+    /// The bound of a dial after a loss the endpoint dialled states, in microseconds, over the
+    /// session's attempt timeout ([`UnicastLink::bound_dial`]).
+    #[cfg(feature = "link-times")]
+    dial_attempt_us: Option<u64>,
     /// What the endpoints of the round under way state of the wait after it.
     #[cfg(feature = "link-times")]
     round: RoundWait,
@@ -1044,8 +1073,8 @@ impl LinkData {
     #[cfg(feature = "link-times")]
     fn leave_row(&mut self) {
         match self.dial_retry.take() {
-            Some(retry) => {
-                let wait_us = retry.wait_ms(self.rounds).saturating_mul(1000);
+            Some(pace) => {
+                let wait_us = wait_us_of(pace.wait_after(self.rounds));
                 self.round.least_us = self.round.least_us.min(wait_us);
             }
             None => self.round.unstated = true,
@@ -1091,8 +1120,14 @@ impl LinkData {
         // A dial after a loss is given the session's attempt timeout where it states one; an
         // endpoint that states its own keeps it.
         let attempt_ms = self.times.attempt.get() as u64;
-        let session_us = if self.has_been_up && attempt_ms != 0 {
-            attempt_ms.saturating_mul(1000)
+        #[cfg(feature = "link-times")]
+        let attempt_us = self
+            .dial_attempt_us
+            .unwrap_or(attempt_ms.saturating_mul(1000));
+        #[cfg(not(feature = "link-times"))]
+        let attempt_us = attempt_ms.saturating_mul(1000);
+        let session_us = if self.has_been_up && attempt_us != 0 {
+            attempt_us
         } else {
             self.times.open_us
         };
@@ -1201,6 +1236,8 @@ impl UnicastLink {
                 dial_open_us: None,
                 #[cfg(feature = "link-times")]
                 dial_retry: None,
+                #[cfg(feature = "link-times")]
+                dial_attempt_us: None,
                 #[cfg(feature = "link-times")]
                 round: RoundWait::NEW,
                 #[cfg(feature = "link-times")]
@@ -1345,7 +1382,11 @@ impl UnicastLink {
             self.data.dial_open_us = times.handshake_ms.map(|ms| ms.saturating_mul(1000));
             #[cfg(feature = "link-times")]
             {
-                self.data.dial_retry = times.retry;
+                self.data.dial_retry = times
+                    .retry
+                    .states()
+                    .then(|| self.data.times.pace.over(times.retry));
+                self.data.dial_attempt_us = times.attempt_ms.map(|ms| ms.saturating_mul(1000));
             }
         }
     }
@@ -1919,6 +1960,7 @@ impl UnicastLink {
             #[cfg(feature = "link-times")]
             {
                 self.data.dial_retry = None;
+                self.data.dial_attempt_us = None;
             }
         }
     }
@@ -2850,6 +2892,8 @@ mod state_look_tests {
                     .map(|(_, ms)| *ms),
                 #[cfg(feature = "link-times")]
                 retry: None,
+                #[cfg(feature = "link-times")]
+                attempt_ms: None,
             }
         }
 
@@ -3189,6 +3233,8 @@ mod state_look_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "link-times")]
+    use crate::link_settings::LinkRetry;
     use alloc::vec::Vec;
 
     /// The clock is the test's: every input carries the time it is reported at, in microseconds.
@@ -4289,6 +4335,45 @@ mod tests {
         );
     }
 
+    /// A dial after a loss of an endpoint that states its own bound of such a dial is given that
+    /// bound over the session's attempt timeout, while its first dial is given the open's timeout
+    /// all the same. Turned red by `LinkData::deadline_from` reading the session's timeout over the
+    /// endpoint's, or the endpoint's for the open.
+    #[cfg(feature = "link-times")]
+    #[test]
+    fn a_dial_after_a_loss_is_given_its_endpoints_own_attempt_bound() {
+        let mut reconnect = Reconnect::AT_ONCE;
+        reconnect.attempt_timeout = crate::limits::ReconnectAttemptTimeoutMsHeld::select(200)
+            .expect("a test build's domain holds it");
+        let times = LinkTimes { reconnect, ..TIMES };
+        let own = LifeTimes {
+            attempt_ms: Some(50),
+            ..LifeTimes::default()
+        };
+        let mut slot = MaybeUninit::uninit();
+        let link = made(&mut slot, times, 1);
+        assert_eq!(link.input(LinkInput::Open, 0).dial(), Some(0));
+        link.bound_dial(own);
+        assert!(link.input(LinkInput::DialPending, 0).is_empty());
+        assert_eq!(
+            link.wake_at(999_500),
+            Some(1000 * MS),
+            "the open's dial is given the open's timeout"
+        );
+        link.input(LinkInput::DialMade, 1);
+        link.input(LinkInput::HandshakeBegun, 1);
+        link.input(LinkInput::Established, 1);
+        let lost = link.input(LinkInput::Ended, 10 * MS);
+        assert_eq!(redial_of(link, lost, 10 * MS).dial(), Some(0));
+        link.bound_dial(own);
+        assert!(link.input(LinkInput::DialPending, 10 * MS).is_empty());
+        assert_eq!(
+            link.wake_at(10 * MS + 49_500),
+            Some(10 * MS + 50 * MS),
+            "the endpoint's bound, not the session's 200"
+        );
+    }
+
     /// Under a stated schedule a session whose reconnect does not grow its waits waits
     /// `redial_ms` each round, as zenoh-pico's reopen does, where one that grows them grows them
     /// (`a_session_that_dials_again_waits_longer_each_round_until_a_link_is_up`); a build that
@@ -4876,8 +4961,7 @@ mod tests {
         link.input(LinkInput::Open, 0);
         link.bound_dial(LifeTimes {
             handshake_ms: Some(3),
-            #[cfg(feature = "link-times")]
-            retry: None,
+            ..LifeTimes::default()
         });
         assert!(link.input(LinkInput::DialPending, 0).is_empty());
         assert!(link.input(LinkInput::Tick, 3 * MS - 1).is_empty());
@@ -4902,10 +4986,7 @@ mod tests {
     /// refusal came to is over, `None` where the walk dials on.
     #[cfg(feature = "link-times")]
     fn refused_at(link: &mut UnicastLink, retry: Option<LinkRetry>, now_us: u64) -> Option<u64> {
-        link.bound_dial(LifeTimes {
-            retry,
-            ..LifeTimes::default()
-        });
+        link.bound_dial(LinkSettings::default().with_retry(retry).life_times());
         let refused = link.input(LinkInput::DialRefused, now_us);
         refused.backs_off().then(|| link.wake_at(now_us)).flatten()
     }
@@ -5073,6 +5154,34 @@ mod tests {
         assert_eq!([0; 3].map(|_| pace.next_wait_us(0)), [Some(30 * MS); 3]);
         let own = PaceRule::PICO.of_endpoint(&LinkSettings::default());
         assert_eq!(own, PaceRule::PICO, "CONTROL: the session's");
+    }
+
+    /// An endpoint that states one of its waits and not the others is paced by that one over the
+    /// session's others, as upstream lays an endpoint's `#retry_period_*` over its session's;
+    /// the walk of the waits after some rounds grows from the first by the rule and holds at the
+    /// longest. Turned red by a statement of one wait read as a statement of all, or a walk that
+    /// grows past the longest.
+    #[cfg(feature = "link-times")]
+    #[test]
+    fn an_endpoint_that_states_one_wait_keeps_the_sessions_others() {
+        let session = PaceRule::PICO;
+        let first = session.first_ms;
+        let longest = |most_ms| RetryStated {
+            most_ms: Some(most_ms),
+            ..RetryStated::default()
+        };
+        let most = session.over(longest(4 * first));
+        assert_eq!(most.first_ms, first, "the session's first");
+        assert_eq!(
+            [0, 1, 2, 3, 70, u32::MAX].map(|rounds| most.wait_after(rounds)),
+            [first, 2 * first, 4 * first, 4 * first, 4 * first, 4 * first]
+        );
+        let init = session.over(RetryStated {
+            first_ms: Some(7),
+            ..RetryStated::default()
+        });
+        assert_eq!((init.first_ms, init.most_ms), (7, session.most_ms));
+        assert_eq!(session.over(RetryStated::default()), session, "CONTROL");
     }
 
     /// Only a dial the network has not answered by its deadline is given up: one made, one
