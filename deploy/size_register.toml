@@ -3012,7 +3012,7 @@ families = ["query"]
 cases = ["pico-api-coop-nostd"]
 owner = "sz-get"
 estimate = [5293, 8391]
-deletes = ["get_on", "retire_gets_by", "hand_reply", "pin_request", "run_peer_queryable", "Replying::stage"]
+deletes = ["pin_request"]
 after = ["OL-3c"]
 
 [[step]]
