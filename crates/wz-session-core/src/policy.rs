@@ -130,6 +130,21 @@ impl QueryForm {
     }
 }
 
+impl SendWithoutLink {
+    /// Whether a write a session of role `whatami` made, which its link failed, is answered as the
+    /// failed send it is: a client's under `refuse`, whose one link carries every write of its
+    /// session, as zenoh-pico's client answers a write its link failed with the transport's error
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`). A peer's is not:
+    /// it writes to each of its peers and answers by none of their writes
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`), and under `accept` no
+    /// session's is, as zenoh's put answers nothing of its push.
+    pub fn fails_unsent(self, whatami: crate::WhatAmI) -> bool {
+        matches!(self, Self::Refuse) && whatami == crate::WhatAmI::Client
+    }
+}
+
 impl SnResolution {
     /// The two-bit code the width has in an InitSyn and a Join (`seq_num_res`): zenoh's
     /// `Resolution` for a frame's sequence number, and zenoh-pico's `Z_SN_RESOLUTION`, which it
@@ -1893,5 +1908,24 @@ mod tests {
         pico!(RetractionNaming, RetractionNaming::Declared);
         pico!(EntityKeyDeclaration, EntityKeyDeclaration::ZenohPico);
         pico!(LeaseExpiry, LeaseExpiry::OnceALease);
+    }
+}
+
+#[cfg(test)]
+mod send_without_link_tests {
+    use super::SendWithoutLink;
+    use crate::WhatAmI;
+
+    /// A client under `refuse` answers a write its link failed, as zenoh-pico's client does; a
+    /// peer and a router do not under either value, and no session does under `accept`. Turned
+    /// red by a rule that reads the role alone or the policy alone.
+    #[test]
+    fn a_client_under_refuse_alone_answers_a_failed_write() {
+        assert!(SendWithoutLink::Refuse.fails_unsent(WhatAmI::Client));
+        assert!(!SendWithoutLink::Accept.fails_unsent(WhatAmI::Client));
+        for role in [WhatAmI::Peer, WhatAmI::Router] {
+            assert!(!SendWithoutLink::Refuse.fails_unsent(role), "{role:?}");
+            assert!(!SendWithoutLink::Accept.fails_unsent(role), "{role:?}");
+        }
     }
 }

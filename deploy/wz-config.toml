@@ -9443,6 +9443,42 @@ zenoh-c = "off"
 zenoh = "off"
 
 [[policy]]
+id = "send-without-link"
+kind = "choice"
+kconfig = "WZ_POLICY_SEND_WITHOUT_LINK"
+choices = ["refuse", "accept"]
+default = "refuse"
+upstream = "Answers a put or a get its transport did not send as sent: the session hands the message to its primitives, a call that answers nothing (`zenoh/src/api/session.rs` @ `primitives.send_push_consume(`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is none: what a write answers its program changes, and no byte a peer receives does.
+wire = "none"
+since = 2
+help = '''
+What a client's write tells its program where its link failed it: a put, a
+delete, a publisher's put or a get whose link was gone or failed the write,
+and the flush or the stop of a batch window whose link failed what it held,
+where no other link or group took it. `refuse`, as zenoh-pico's client does,
+answers that the transport did not send it, and hands the session's own
+subscribers nothing of the put. `accept`, as zenoh does, answers it sent, and
+a get so answered reached nobody. A peer writes to each of its peers and
+answers by none of their writes under either value.
+'''
+
+[policy.original_default]
+# zenoh-pico answers a write its transport did not send with the failed send
+# (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`), and that
+# send fails where its link's write fails
+# (`vendor/zenoh-pico/src/transport/common/tx.c` @
+# `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`). The accept value is
+# zenoh's, whose put hands the push on and answers nothing of it
+# (`zenoh/src/api/session.rs` @ `primitives.send_push_consume(`).
+zenoh-pico = "refuse"
+zenoh-c = "accept"
+zenoh = "accept"
+
+[[policy]]
 id = "declaration-sync-pacing"
 kind = "bool"
 kconfig = "WZ_POLICY_DECLARATION_SYNC_PACING"
@@ -12840,6 +12876,7 @@ multicast-loopback = "os-default"
 tcp-keepalive = "on"
 tx-no-progress-deadline = "off"
 tx-expiry-keeps-session = "on"
+send-without-link = "refuse"
 declaration-sync-pacing = "off"
 declaration-sync-final-in-burst = "off"
 datagram-fragment-pacing = "off"
@@ -12957,6 +12994,7 @@ multicast-loopback = "os-default"
 tcp-keepalive = "on"
 tx-no-progress-deadline = "off"
 tx-expiry-keeps-session = "on"
+send-without-link = "refuse"
 declaration-sync-pacing = "off"
 declaration-sync-final-in-burst = "off"
 datagram-fragment-pacing = "off"
