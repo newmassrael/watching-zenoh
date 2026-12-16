@@ -56,9 +56,8 @@ fn keyed(key: &[u8]) -> CapiTlsConfig {
 }
 
 /// The open of a session over the host's links and its `dtls/` links under `config`, each of its
-/// endpoints of the key `key`, as an edge that read the key off each endpoint hands them: `None`
-/// when the open is refused.
-fn try_open(config: CoopConfig, key: &[u8]) -> Option<EngineHold<Engine>> {
+/// endpoints of the key `key`, as an edge that read the key off each endpoint hands them.
+fn try_open(config: CoopConfig, key: &[u8]) -> Result<EngineHold<Engine>, crate::OpenError> {
     let policy = crate::engine::resolve_policy(&config);
     let dials = config
         .endpoints
@@ -88,12 +87,12 @@ fn try_open(config: CoopConfig, key: &[u8]) -> Option<EngineHold<Engine>> {
         .waited_by_owner()
         .placed_in::<Place>();
     let links = with_dtls(links, dtls).waited_by_owner();
-    Engine::open_with_policy(links, host::Clock, host::Entropy, config, policy).ok()
+    Engine::open_with_policy(links, host::Clock, host::Entropy, config, policy)
 }
 
 /// [`try_open`], which opens.
 fn open_on(config: CoopConfig, key: &[u8]) -> EngineHold<Engine> {
-    try_open(config, key).expect("the session opens")
+    try_open(config, key).unwrap_or_else(|refused| panic!("the session opens: {refused:?}"))
 }
 
 /// A session whose read task is running, closed when it is let go of.
@@ -233,7 +232,7 @@ fn a_client_of_another_key_is_heard_by_no_listener() {
         },
         b"fedcba9876543210fedcba9876543210",
     );
-    if let Some(other) = other.map(Stepped::new) {
+    if let Ok(other) = other.map(Stepped::new) {
         let remote = PublishOptions::put().with_locality(Locality::Remote);
         for _ in 0..20 {
             let _ = other.publish_on_wire_all("lab/other", &WireKey::literal(), b"x", &remote);
