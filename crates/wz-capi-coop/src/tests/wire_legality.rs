@@ -62,7 +62,7 @@ fn a_peer_listener(sim: &Sim, (entities, ends): Asks) -> HandedSession {
         initial_final: crate::InitialFinal::EVERY_PEER_LINK,
         ..client_config()
     };
-    let mut policy = super::delivering_locally(&config);
+    let mut policy = crate::engine::resolve_policy(&config);
     policy
         .select_peer_asks_peers_entities(entities)
         .expect("a host build allows every value");
