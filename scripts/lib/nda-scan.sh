@@ -30,10 +30,20 @@
 #
 # A clone the landing queue made has no `.git/` list of its own: the queue's
 # integrator accounts receive their files from the fleet registry's
-# `hook_files`, which names paths in the account's home. So a clone without a
-# list reads `~/.config/watching-zenoh/nda-terms.txt` second. The repository's
-# list wins where both exist, because it is the one a person keeps; neither is
-# the same refusal as before, naming both places.
+# `hook_files`, which names paths in the account's home. So the account's
+# `~/.config/watching-zenoh/nda-terms.txt` is read too, and where both exist
+# the scan matches the terms of BOTH. Neither list can take a term out of the
+# other's: a list that lacks a term, or declares itself empty, beside one that
+# holds it is how a protected word once passed an integrator's push, the
+# account's list holding it and the clone's own list read in its place. Neither
+# list is the same refusal as before, naming both places.
+#
+# Every verdict names the lists it read, each by where it was found (`git`,
+# `home`, or `env` for `WZ_NDA_TERMS`) and its count of terms, so a
+# judgement says which lists it matched. Never a path or a digest: an
+# integrator's output can reach the queue's public log, and a short list's
+# digest can be guessed from candidates (the queue's hook files say no digest
+# either). The terms themselves are never printed but where one matched.
 #
 # WHY AN ABSENT LIST FAILS
 #
@@ -72,40 +82,57 @@
 # refusal can come at commit time. Waiting for the push leaves the commits
 # already made stranded behind a gate that will not open until they are reworded.
 
-# Print the path of the term list on stdout.
-_wz_nda_terms_file() {
+# Print the term lists to read, one per line as `<where><TAB><path>`:
+# `WZ_NDA_TERMS` alone where it is set (`env`); else the repository's (`git`)
+# and the account's (`home`), each that can be read; else the repository's
+# place, which the caller finds unreadable.
+_wz_nda_terms_files() {
     if [[ -n "${WZ_NDA_TERMS:-}" ]]; then
-        printf '%s\n' "$WZ_NDA_TERMS"
+        printf 'env\t%s\n' "$WZ_NDA_TERMS"
         return 0
     fi
     # The COMMON dir, not `--git-dir`: in a linked worktree the latter is
     # `.git/worktrees/<name>/`, which never holds this file, so every push from
     # a worktree failed here on a list it could not find rather than on a term.
     # The list is one per repository, and the common dir is where one lives.
-    local in_repo in_home
+    local in_repo in_home found=0
     in_repo="$(git rev-parse --git-common-dir)/wz-nda-terms.txt"
     in_home="${HOME:-}/.config/watching-zenoh/nda-terms.txt"
-    if [[ ! -r "$in_repo" && -n "${HOME:-}" && -r "$in_home" ]]; then
-        printf '%s\n' "$in_home"
-        return 0
+    if [[ -r "$in_repo" ]]; then
+        printf 'git\t%s\n' "$in_repo"
+        found=1
     fi
-    printf '%s\n' "$in_repo"
+    if [[ -n "${HOME:-}" && -r "$in_home" ]]; then
+        printf 'home\t%s\n' "$in_home"
+        found=1
+    fi
+    if [[ $found -eq 0 ]]; then
+        printf 'git\t%s\n' "$in_repo"
+    fi
 }
 
 # wz_nda_terms_readable — 0 when a term list exists to be read. The commit-msg
 # hook asks first: at commit time an absent list must not block every commit of
 # a fresh clone. The push gate is the one that refuses on absence.
 wz_nda_terms_readable() {
-    [[ -r "$(_wz_nda_terms_file)" ]]
+    local where file
+    while IFS=$'\t' read -r where file; do
+        [[ -r "$file" ]] || return 1
+    done < <(_wz_nda_terms_files)
 }
 
-# _wz_nda_prepare <dir> — split the list into <dir>/fixed (words) and
-# <dir>/patterns (shapes, `re:` stripped) and set WZ_NDA_TERM_COUNT.
+# _wz_nda_prepare <dir> — split the terms of every list into <dir>/fixed (words)
+# and <dir>/patterns (shapes, `re:` stripped), and set WZ_NDA_TERM_COUNT and
+# WZ_NDA_LISTS (each list read: where it was found and its count of terms).
 #   0 = ready to scan     1 = refuse (unreadable, empty undeclared, bad pattern)
-#   3 = declared empty: nothing to match, the caller passes
+#   3 = every list declared empty: nothing to match, the caller passes
 _wz_nda_prepare() {
-    local dir="$1" terms_file live sentinel=0 rc=0
-    terms_file="$(_wz_nda_terms_file)"
+    local dir="$1" terms_file where wheres=() terms_files=() one count live="" sentinel=0 rc=0
+    while IFS=$'\t' read -r where terms_file; do
+        wheres+=("$where")
+        terms_files+=("$terms_file")
+    done < <(_wz_nda_terms_files)
+    terms_file="${terms_files[0]}"
 
     if [[ ! -r "$terms_file" ]]; then
         echo "nda-scan: no term list at $terms_file" >&2
@@ -125,17 +152,34 @@ _wz_nda_prepare() {
     fi
 
     # Strip comments and blanks once; the sentinel is looked for in the same
-    # pass so a file holding ONLY comments cannot pass as "declared empty".
-    live="$(grep -v '^[[:space:]]*#' "$terms_file" | grep -v '^[[:space:]]*$' || true)"
-    if grep -qx '!acknowledged-empty' <<<"$live"; then
-        sentinel=1
-        live="$(grep -vx '!acknowledged-empty' <<<"$live" || true)"
-    fi
+    # pass so a file holding ONLY comments cannot pass as "declared empty". A
+    # list's sentinel declares that list empty, never another: the terms are the
+    # union of every list read, so the scan passes as declared empty only where
+    # no list holds a term.
+    WZ_NDA_LISTS=""
+    local i
+    for i in "${!terms_files[@]}"; do
+        terms_file="${terms_files[$i]}"
+        one="$(grep -v '^[[:space:]]*#' "$terms_file" | grep -v '^[[:space:]]*$' || true)"
+        if grep -qx '!acknowledged-empty' <<<"$one"; then
+            sentinel=1
+            one="$(grep -vx '!acknowledged-empty' <<<"$one" || true)"
+        fi
+        count=0
+        if [[ -n "$one" ]]; then
+            count="$(grep -c . <<<"$one" || true)"
+            live+="${live:+$'\n'}$one"
+        fi
+        WZ_NDA_LISTS+="${WZ_NDA_LISTS:+, }${wheres[$i]} $count term(s)"
+    done
 
     WZ_NDA_TERM_COUNT=0
     if [[ -n "$live" ]]; then
+        live="$(sort -u <<<"$live")"
         WZ_NDA_TERM_COUNT="$(grep -c . <<<"$live" || true)"
     fi
+    terms_file="$(printf '%s and ' "${terms_files[@]}")"
+    terms_file="${terms_file% and }"
 
     if [[ "$WZ_NDA_TERM_COUNT" -eq 0 ]]; then
         if [[ $sentinel -eq 1 ]]; then
@@ -237,7 +281,7 @@ wz_nda_scan() {
         0) ;;
         3)
             rm -rf "$dir"
-            echo "nda-scan: term list DECLARED EMPTY by $(_wz_nda_terms_file) — nothing to match."
+            echo "nda-scan: term list DECLARED EMPTY — nothing to match (lists: $WZ_NDA_LISTS)."
             return 0
             ;;
         *)
@@ -245,6 +289,15 @@ wz_nda_scan() {
             return 2
             ;;
     esac
+
+    # A range git cannot read (a commit this clone does not hold, a misspelt end)
+    # gives no added line and no message below, which would read as clean.
+    if ! git rev-list --count "$range" -- >/dev/null 2>&1; then
+        rm -rf "$dir"
+        echo "nda-scan: git cannot read the range $range, so nothing in it was scanned" >&2
+        echo "  (lists: $WZ_NDA_LISTS)." >&2
+        return 2
+    fi
 
     # Added lines only: a diff that DELETES protected text is a scrub, and
     # blocking it would block the fix. The whole set is matched once, and only the
@@ -278,10 +331,11 @@ wz_nda_scan() {
         echo "  Rewrite the material in this repo's OWN vocabulary — what it" >&2
         echo "  REQUIRES, not what it is called. Do not push and scrub after:" >&2
         echo "  origin is public, and a filter-repo does not un-publish." >&2
+        echo "  (lists: $WZ_NDA_LISTS)" >&2
         return 1
     fi
 
-    echo "nda-scan: clean ($WZ_NDA_TERM_COUNT term(s) checked over $range)"
+    echo "nda-scan: clean ($WZ_NDA_TERM_COUNT term(s) checked over $range; lists: $WZ_NDA_LISTS)"
     return 0
 }
 
