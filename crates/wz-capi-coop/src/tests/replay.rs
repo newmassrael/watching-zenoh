@@ -550,9 +550,16 @@ fn a_put_reaches_a_new_link_only_after_the_declaration_it_names() {
         [],
         "the put named a declaration the link was not told yet"
     );
+    // A session that keeps nothing of what its peers were told waits for no declaration: it names
+    // the key whole.
+    let named = if cfg!(wz_told_at_once) {
+        (0, Some(owing.key.to_owned()))
+    } else {
+        (owing.id, None)
+    };
     assert_eq!(
         owing.router.seen(|seen| seen.push_keys.clone()),
-        [(owing.id, None)],
+        [named],
         "the put names the declaration once the link holds it"
     );
     owing.close();
