@@ -1333,7 +1333,7 @@ mod tests {
         let tailed = opened(
             client,
             Some("client"),
-            &["tcp/127.0.0.1:7447#so_rcvbuf=65536;retry_period_init_ms=250"],
+            &["tcp/127.0.0.1:7447#so_rcvbuf=65536;exit_on_failure=true"],
         );
         assert_eq!(
             tailed.config.endpoints,
@@ -1374,7 +1374,7 @@ mod tests {
             PlannedOpen::of(plan, choices()).map(|open| open.config.listen)
         };
         assert_eq!(
-            listened("tcp/127.0.0.1:0#so_sndbuf=4096;retry_period_init_ms=250"),
+            listened("tcp/127.0.0.1:0#so_sndbuf=4096;exit_on_failure=true"),
             Ok(vec![String::from("tcp/127.0.0.1:0#so_sndbuf=4096")]),
             "CONTROL"
         );
@@ -1728,7 +1728,8 @@ mod tests {
     /// A re-dial schedule whose first period is 0, which zenoh dials again with no wait every
     /// round whatever its factor, waits the smallest wait the engine counts, 1 ms, held there
     /// round after round; the open's own retries wait 0 under that rule as under the schedule's.
-    /// A first period of 0 in an endpoint's tail is read so too. The CONTROL is a first period
+    /// A first period of 0 in an endpoint's tail is its link's, which holds it so too
+    /// (`wz_session_core::link_life`), and leaves the session's as they are. The CONTROL is a first period
     /// above 0, the first wait as stated, grown by the schedule. Turned red by a first period of
     /// 0 read as no re-dial (`redial_wait`), or by rounds that grow from the raised wait
     /// (`redial_pace` answering the schedule's rule).
@@ -1749,8 +1750,12 @@ mod tests {
             r#"{ mode: "client" }"#,
             &["tcp/127.0.0.1:7447#retry_period_init_ms=0"],
         );
-        assert_eq!(tail.redial_ms, Some(NonZeroU64::MIN));
-        assert_eq!(tail.persistence.connect_pace, held);
+        let plain = stated(r#"{ mode: "client" }"#, ROUTER);
+        assert_eq!(
+            (tail.redial_ms, tail.persistence.connect_pace),
+            (plain.redial_ms, plain.persistence.connect_pace),
+            "the tail is its link's"
+        );
         let control = stated(
             r#"{ mode: "client",
                  connect: { retry: { period_init_ms: 250, period_max_ms: 4000, period_increase_factor: 2 } } }"#,

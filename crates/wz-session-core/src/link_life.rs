@@ -1074,7 +1074,10 @@ impl LinkData {
     fn leave_row(&mut self) {
         match self.dial_retry.take() {
             Some(pace) => {
-                let wait_us = wait_us_of(pace.wait_after(self.rounds));
+                // A first wait of 0, upstream's dial again at once, waits the smallest wait the
+                // engine counts, as a session's re-dial of no first wait does: a dial refused at
+                // once would otherwise be dialled again in the same turn, round after round.
+                let wait_us = wait_us_of(pace.wait_after(self.rounds)).max(1000);
                 self.round.least_us = self.round.least_us.min(wait_us);
             }
             None => self.round.unstated = true,
@@ -2891,7 +2894,7 @@ mod state_look_tests {
                     .find(|(bounded, _)| *bounded == row)
                     .map(|(_, ms)| *ms),
                 #[cfg(feature = "link-times")]
-                retry: None,
+                retry: RetryStated::default(),
                 #[cfg(feature = "link-times")]
                 attempt_ms: None,
             }
@@ -5045,6 +5048,32 @@ mod tests {
                 assert_eq!(refused_at(link, stated, next), Some(next + again[1] * MS));
             }
         }
+    }
+
+    /// An endpoint whose config states a first wait of 0 is dialled again after the smallest wait
+    /// the engine counts, 1 ms, round after round. Turned red by a wait of 0, which dials an
+    /// endpoint that refuses at once again in the same turn without end.
+    #[cfg(feature = "link-times")]
+    #[test]
+    fn an_endpoint_that_states_no_first_wait_waits_the_smallest_one() {
+        let times = LinkTimes {
+            open_retry: OpenRetry::Endless,
+            ..TIMES
+        };
+        let stated = LinkSettings::default()
+            .with_endpoint_config("tcp/192.0.2.7:7447#retry_period_init_ms=0")
+            .life_times();
+        let refused = |link: &mut UnicastLink, now_us: u64| {
+            link.bound_dial(stated);
+            let refused = link.input(LinkInput::DialRefused, now_us);
+            refused.backs_off().then(|| link.wake_at(now_us)).flatten()
+        };
+        let mut slot = MaybeUninit::uninit();
+        let link = made(&mut slot, times, 1);
+        link.input(LinkInput::Open, 0);
+        assert_eq!(refused(link, 0), Some(MS));
+        assert_eq!(link.input(LinkInput::Tick, MS).dial(), Some(0));
+        assert_eq!(refused(link, MS), Some(2 * MS), "held at the smallest");
     }
 
     /// A round over several endpoints comes again at the shortest wait one of them states, an

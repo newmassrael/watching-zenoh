@@ -108,8 +108,9 @@ macro_rules! numbers {
 }
 
 /// The waits between the tries of one endpoint ([`LinkSettings::retry`]): the first, each next
-/// twice the last, as zenoh-pico's backoff grows them, up to the longest. One whose longest is its
-/// first waits the same before every try.
+/// grown from the last by the session's rule (twice it, as zenoh-pico's backoff grows them, where
+/// the session states no schedule), up to the longest. One whose longest is its first waits the
+/// same before every try.
 #[cfg(feature = "link-times")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LinkRetry {
@@ -123,7 +124,7 @@ pub struct LinkRetry {
 /// the longest and what each next is the last one times, as an `f64`'s bits. A wait it leaves out
 /// is its session's, as upstream lays an endpoint's `#retry_period_*` over its session's
 /// `connect/retry` (`commons/zenoh-config/src/connection_retry.rs` @ `pub fn get_retry_config(`);
-/// [`LinkSettings::with_retry`] states all three, each next twice the last.
+/// [`LinkSettings::with_retry`] states the first and the longest, grown by the session's rule.
 #[cfg(feature = "link-times")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RetryStated {
@@ -487,7 +488,7 @@ impl LinkSettings {
         #[cfg(feature = "link-times")]
         no_progress_us, with_no_progress_us: u64 = NoProgress;
         /// What each wait between the tries of the endpoint is the last one times, as an `f64`'s
-        /// bits; `None` for the session's rule. [`Self::with_retry`] states a doubling.
+        /// bits; `None` for the session's rule.
         #[cfg(feature = "link-times")]
         retry_factor_bits, with_retry_factor_bits: u64 = RetryFactor;
     }
@@ -575,7 +576,6 @@ impl LinkSettings {
             LinkMember::RetryMost,
             stated.map(|retry| retry.most_ms.max(retry.first_ms)),
         );
-        self.put(LinkMember::RetryFactor, stated.map(|_| 2.0f64.to_bits()));
         self
     }
 
@@ -2023,9 +2023,9 @@ mod tests {
         assert_eq!(LinkSettings::default().send_wait_us(10_000), None);
     }
 
-    /// A statement of an endpoint's waits states its first, its longest, never below the first,
-    /// and a doubling; either kind states them, and none clears all three. Turned red by a factor
-    /// left to the session's under a statement of the waits, or a longest kept below the first.
+    /// A statement of an endpoint's waits states its first and its longest, never below the
+    /// first, and leaves the rule they grow by to the session's; either kind states them, and none
+    /// clears them. Turned red by a longest kept below the first, or a wait left stated by none.
     #[cfg(feature = "link-times")]
     #[test]
     fn the_waits_between_tries_grow_to_the_longest_and_hold_there() {
@@ -2041,7 +2041,7 @@ mod tests {
             RetryStated {
                 first_ms: Some(100),
                 most_ms: Some(1_000),
-                factor_bits: Some(2.0f64.to_bits()),
+                factor_bits: None,
             }
         );
         assert_eq!(stated.retry(), Some(grown));
