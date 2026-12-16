@@ -43,6 +43,7 @@ use crate::locator_grammar::parse_dscp_value;
 pub use crate::locator_grammar::PairRule;
 use crate::locator_grammar::{
     read_link_config, span_in, span_text, split_byte, LinkKey, LinkKeys, LinkWords, UnknownKey,
+    VALUE_SEPARATOR,
 };
 /// `iface=<name-or-address>` (zenoh `BIND_INTERFACE`): the interface a `udp/` endpoint's link is
 /// placed on. An endpoint to listen on that names one is the group pico's listen opens there, and
@@ -50,8 +51,6 @@ use crate::locator_grammar::{
 pub const IFACE_KEY: &str = "iface";
 /// `join=<group>|<group>...` (zenoh `UDP_MULTICAST_JOIN`): one list, the value the reader takes.
 const JOIN_KEY: &str = "join";
-/// What parts the groups of a `join` list.
-const JOIN_SEPARATOR: u8 = b'|';
 /// `ttl=<n>` (zenoh `UDP_MULTICAST_TTL`).
 pub const TTL_KEY: &str = "ttl";
 /// `bind=<address:port>` (zenoh `BIND_SOCKET`).
@@ -222,7 +221,7 @@ impl UdpGroup {
         for text in words
             .get(LinkKey::Join)
             .into_iter()
-            .flat_map(|list| split_byte(list, JOIN_SEPARATOR))
+            .flat_map(|list| split_byte(list, VALUE_SEPARATOR))
         {
             let join = read_ip_addr(text.as_bytes())
                 .filter(|join| join.is_ipv4() == group.is_ipv4() && join.is_multicast())
