@@ -2908,19 +2908,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         link.close();
     }
 
-    /// Open the group's batch window (zenoh-pico `zp_batch_start` on its multicast transport).
-    pub(super) fn batch_start(&self) {
-        self.stage().batch_start();
-    }
-
-    /// Write what the group's batch window holds and keep it open (zenoh-pico `zp_batch_flush`).
-    pub(super) fn batch_flush(&self) {
-        self.stage().batch_flush();
-    }
-
-    /// Close the group's batch window and write what it held (zenoh-pico `zp_batch_stop`).
-    pub(super) fn batch_stop(&self) {
-        self.stage().batch_stop();
+    /// `step` on the group's batch window, zenoh-pico's on its multicast transport: opened, what it
+    /// holds written and it kept open, or closed and what it held written.
+    pub(super) fn batch(&self, step: wz_capi_port::BatchStep) {
+        match step {
+            wz_capi_port::BatchStep::Start => self.stage().batch_start(),
+            wz_capi_port::BatchStep::Flush => self.stage().batch_flush(),
+            wz_capi_port::BatchStep::Stop => self.stage().batch_stop(),
+        }
     }
 }
 

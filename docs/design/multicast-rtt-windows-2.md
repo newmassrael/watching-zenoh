@@ -41,7 +41,7 @@ its stop sends what the batch holds, nothing of its session's state taken for ei
 **B1 (made).** `has_transport` answers a session that joined a group from `joins_groups` and the
 closed word, with no take; `batch_all` takes the session only where a face is up
 (`self.direct.any_awake()`), the groups' rows being stepped under their own places
-(`batch_group_rows`), as before. A batched put on a group-only session now takes the session once,
+(`on_group_rows`), as before. A batched put on a group-only session now takes the session once,
 for the put, as an unbatched one does. Expected: the batching-on cells' fixed cost, about 2.5 to 3.9
 us of a round trip at their minimum, back toward the unbatched cells' tie. Test:
 `tests::group::woken::a_batch_window_around_a_put_on_the_group_takes_the_session_for_the_put_alone`

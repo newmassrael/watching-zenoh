@@ -10828,6 +10828,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let asks = after.is_some() && group.is_some_and(|group| group.owes_asks());
         #[cfg(wz_one_lock)]
         if let Some(tx) = joined.take() {
+            // The session's lock is the place's here.
+            self.open_group_window(&tx);
             face.seat_group_tx(PlaceKey::under(state), tx);
         }
         (joined, asks)
@@ -10864,11 +10866,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // through its row, whichever join the row holds (`group::GroupFace::send_part`).
         #[cfg(not(wz_one_lock))]
         {
-            if let (None, Some(tx)) = (&row, joined) {
-                let turn = self.place_turn();
-                face.place_group_tx(turn.key(), tx);
+            let mut row = row;
+            if let Some(tx) = joined {
+                if row.is_none() {
+                    let turn = self.place_turn();
+                    face.place_group_tx(turn.key(), tx);
+                    drop(turn);
+                    row = self.group_row_place(face);
+                }
+                if let Some(tx) = row.as_mut().and_then(|hold| hold.tx()) {
+                    self.open_group_window(tx);
+                }
             }
-            drop(row);
         }
         #[cfg(wz_one_lock)]
         let _ = joined;
@@ -11040,52 +11049,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// `step` on the batch window of each group the session joined, where the read steps each
-    /// group itself: through each group's row's send place, the one reach of the group's transmit
-    /// state, with the session's lock not taken, for a group whose link is open (a join seated, its
-    /// session not ended). How many groups' windows took it.
+    /// `send` on the send part of each group the session joined, through the group's row's send
+    /// place, the one reach of the group's transmit state, waited for with the session's lock not
+    /// taken, for a group whose link is open (a join seated, its session not ended): a step of the
+    /// batch window (`Self::batch_all`) and a JOIN sent now (`Self::send_join_on_groups`). Each
+    /// send is ended as every holder of the place ends one (`group::GroupTx::left`). How many
+    /// groups it reached.
     #[cfg(feature = "group")]
-    pub(super) fn batch_group_rows(&self, step: wz_capi_port::BatchStep) -> usize {
+    pub(super) fn on_group_rows(&self, send: &mut dyn FnMut(&GroupTxOf<L, C>)) -> usize {
         if !self.joins_groups {
             return 0;
         }
-        let mut stepped = 0usize;
-        for (_, row) in self.direct.group_rows() {
-            if self.closed.load(Ordering::Acquire) {
-                break;
-            }
-            let turn = self.place_turn();
-            // A row whose place holds no send part is a group no join was seated in yet.
-            let Some(mut place) = row.group_place(turn.key()) else {
-                continue;
-            };
-            #[cfg(test)]
-            self.takes.group_places_held.fetch_add(1, Ordering::Relaxed);
-            let Some(tx) = place.tx().filter(|tx| tx.is_live()) else {
-                continue;
-            };
-            match step {
-                wz_capi_port::BatchStep::Start => tx.batch_start(),
-                wz_capi_port::BatchStep::Flush => tx.batch_flush(),
-                wz_capi_port::BatchStep::Stop => tx.batch_stop(),
-            }
-            tx.left();
-            stepped = stepped.saturating_add(1);
-        }
-        stepped
-    }
-
-    /// Send each group the session joined its JOIN now (`Session::send_join_on_groups`): through
-    /// each group's row's send place, waited for, with the session's lock not taken, for a group
-    /// whose link is open (a join seated, its session not ended). A JOIN the socket had no room for
-    /// is owed to the row (`group::GroupTx::join_or_owe`) and the row marked due, so its next turn
-    /// sends it. How many groups were sent or owed one.
-    #[cfg(feature = "group")]
-    pub(super) fn join_group_rows(&self) -> usize {
-        if !self.joins_groups {
-            return 0;
-        }
-        let mut asked = 0usize;
+        let mut reached = 0usize;
         for (_, row) in self.direct.group_rows() {
             if self.closed.load(Ordering::Acquire) {
                 break;
@@ -11097,13 +11072,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(mut place) = row.group_place(turn.key()) else {
                 continue;
             };
+            #[cfg(test)]
+            self.takes.group_places_held.fetch_add(1, Ordering::Relaxed);
             let Some(tx) = place.tx().filter(|tx| tx.is_live()) else {
                 continue;
             };
-            tx.join_now();
-            asked = asked.saturating_add(1);
+            send(tx);
+            tx.left();
+            reached = reached.saturating_add(1);
         }
-        asked
+        reached
+    }
+
+    /// Open the program's batch window on the group's send part `tx` of a join just seated, where
+    /// the program holds one open (`Session::batching`), as a link brought up takes it
+    /// (`DirectIo::bring_up`). Read with the row's send place held, which a step of the window
+    /// takes after it writes the window: a step before this hold is read here, and one after it
+    /// finds the part in the place.
+    #[cfg(feature = "group")]
+    fn open_group_window(&self, tx: &GroupTxOf<L, C>) {
+        if self.batching.load(Ordering::SeqCst) {
+            tx.batch(BatchStep::Start);
+        }
     }
 
     /// One step of a group's session, `pump` in `face`'s row, whose slot the read holds, reading

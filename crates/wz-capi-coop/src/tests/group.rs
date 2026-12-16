@@ -1471,7 +1471,7 @@ fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
 /// A batch step reaches each group through the group row's send place, as a put's leg does:
 /// held once for the one group before the session is taken, and the group's window counted.
 /// Turned red by a step written through the join's stage with the row's place not held
-/// (`Session::batch_group_rows`).
+/// (`Session::on_group_rows`).
 #[test]
 fn a_batch_step_on_a_group_holds_the_group_rows_send_place() {
     let network = Arc::new(Network::default());
@@ -5154,7 +5154,7 @@ mod cut {
     /// seat, leaves at once: the call sends it through the group's row's send place, and not at
     /// the next beacon a minute away. CONTROL: the open's JOIN alone has left once the reader
     /// waits. Turned red by a call that leaves the JOIN to a step of the group's session
-    /// (`Session::join_group_rows` asking the session's cells, or `GroupTx::join_or_owe` with
+    /// (`Session::send_join_on_groups` asking the session's cells, or `GroupTx::join_or_owe` with
     /// no `join_at_once`), the reader then asleep until the beacon.
     #[test]
     fn a_join_asked_while_the_read_task_waits_leaves_at_once() {
@@ -6833,7 +6833,7 @@ mod in_place {
     /// A JOIN asked of a session no read is under way on leaves inside the call, through the group's
     /// row's send place, with no read: no face and no group's row is turned for it. CONTROL: the
     /// open's first turn of the row sent the first JOIN. Turned red by a call that leaves the JOIN
-    /// to a read (`Session::join_group_rows` asking the session's next step), or that reads to
+    /// to a read (`Session::send_join_on_groups` asking the session's next step), or that reads to
     /// send it.
     #[test]
     fn a_join_asked_with_no_read_under_way_leaves_inside_the_call_by_the_rows_place() {
