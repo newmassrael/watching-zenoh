@@ -149,6 +149,12 @@ line for a KeepAlive, and a Close is not written to a stream that takes nothing.
 | S5d | `tx_lend` / `tx_slot_send` / `tx_slot_abort` and the grants deleted, the ring's contract (`ring_reserve` / `ring_commit` / `ring_abort`, section 4.2) the one each link answers (`tx_reserve` is another thing, a slot kept back for a conduit, `link.rs`), after `tokio-T9` | none: a deletion; the ring tests carry over |
 | S5e | the `transport-tx-lend` / `tx-lend-only` selector's sites folded into the one ring path, the selector's features deleted, lwIP on the ring, after `tokio-T9` | a build that names the old features is refused by Cargo; the lwIP send over a span (red if the span is copied into a lent slot) |
 
+A window's put that its open frame has no room for is sent by the full push, and not by the one-step
+put opening the next frame itself: that second opening was tried and folded (2026-12-16), because the
+frame it opens is `push_within`'s own, reached by a body and a writer of its own that no image had, so
+the release's library grew by about 860 bytes (`PlaceState::open_next`, the branch of
+`LinkLeg::in_one_step`, the step's `write_wire`) and nothing of the full push went with them.
+
 ### 4.2 The send place on the link's one record (2026-12-11)
 
 zenoh-pico's send is one write buffer per transport under one lock (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`):

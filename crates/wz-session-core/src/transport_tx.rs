@@ -1994,9 +1994,8 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// open in the window its caller opened (`SendPlace::join`): whether it was. The conduit is
     /// tried and not waited for, and nothing is asked of the link, so this answers at once; where
     /// it answers `false` nothing was written and the message is sent as any ([`Self::push`]).
-    /// Where the open frame has no room for it, it opens the next one as `next` says, with no wait
-    /// (`SendPlace::join`). Control messages left open leave ahead of data
-    /// (`SessionLinkActions`' barrier), so data joins nothing while one is.
+    /// Control messages left open leave ahead of data (`SessionLinkActions`' barrier), so data
+    /// joins nothing while one is.
     #[cfg(all(
         feature = "transport-batching",
         feature = "session-unicast",
@@ -2009,7 +2008,6 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         priority: Priority,
         reliable: bool,
         body: &dyn crate::tx_buf::WireWrite,
-        next: impl FnOnce() -> Option<(usize, crate::link::RoomWait)>,
     ) -> bool {
         let conduits = &self.tx.conduits;
         if !conduits.caller_window_open() {
@@ -2024,35 +2022,53 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 let _sender = SenderInside::mark(conduits.sender_flag(priority));
                 batch
                     .place
-                    .join(&LinkWire::new(self), priority, reliable, body, next)
+                    .join(&LinkWire::new(self), priority, reliable, body)
             })
             .unwrap_or(false)
     }
 
-    /// `body`, a plain Put of `priority` and `reliable`'s lane, sent in one step as a frame of
-    /// its own where the conduit is at rest (`SendPlace::rest_frame`), cut to the budget and
-    /// numbered on the ring `at_rest` names, its link asked for the frame's room once, with no
-    /// wait, as `at_rest` says the message would wait: whether it was. An open window decides how
-    /// a message rides, so under one nothing is sent here (`Self::join`). The conduit
-    /// is tried and not waited for, and where this answers `false` nothing was written and the
-    /// message is sent as any ([`Self::push`]).
+    /// `body`, a plain Put of `priority` and `reliable`'s lane, in one step: whether it was sent.
+    /// With no `at_rest` it is appended to the frame its conduit holds open in the window its
+    /// caller opened, as [`Self::join`] appends it. With one it is sent as a frame of its own where
+    /// the conduit is at rest (`SendPlace::rest_frame`), cut to the budget and numbered on the
+    /// ring `at_rest` names, its link asked for the frame's room once, with no wait, as `at_rest`
+    /// says the message would wait; an open window decides how a message rides, so under one
+    /// nothing is sent here. The conduit is tried and not waited for, and where this answers
+    /// `false` nothing was written and the message is sent as any ([`Self::push`]).
     #[cfg(wz_rest_puts)]
     #[inline(always)]
-    pub(crate) fn put_at_rest(
+    pub(crate) fn one_step(
         &self,
         lane: (Priority, bool),
-        (limits, ask): ((usize, crate::sn::Sn), crate::link::RoomWait),
+        at_rest: Option<((usize, crate::sn::Sn), crate::link::RoomWait)>,
         put: (&crate::lent_push::PutHead, &[u8]),
     ) -> bool {
         let conduits = &self.tx.conduits;
         #[cfg(feature = "transport-batching")]
-        if conduits.windows() != 0 {
-            return false;
+        {
+            let fits = if at_rest.is_some() {
+                conduits.windows() == 0
+            } else {
+                conduits.caller_window_open()
+            };
+            if !fits {
+                return false;
+            }
         }
         conduits
             .try_with_conduit(lane.0, |batch| {
                 let _sender = SenderInside::mark(conduits.sender_flag(lane.0));
-                self.send_at_rest(&mut batch.place, lane, limits, ask, put)
+                match at_rest {
+                    Some((limits, ask)) => {
+                        self.send_at_rest(&mut batch.place, lane, limits, ask, put)
+                    }
+                    #[cfg(feature = "transport-batching")]
+                    None => batch
+                        .place
+                        .join_put(&LinkWire::new(self), lane.0, lane.1, put),
+                    #[cfg(not(feature = "transport-batching"))]
+                    None => false,
+                }
             })
             .unwrap_or(false)
     }

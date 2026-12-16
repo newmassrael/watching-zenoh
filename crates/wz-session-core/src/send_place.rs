@@ -1760,10 +1760,7 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
     /// asks nothing of the link, since the frame's own opening asked it all. `false`, with nothing
     /// written, where no frame of its lane is open, where the frame has no room for it, where its
     /// codec refuses it and where the batch is to leave with the message: [`Self::push_riding`]
-    /// answers each. In a build that sends a put in one step, a message the open frame has no room
-    /// for opens the next frame in the same call where `next` answers how long it is and how its
-    /// link is asked the room, which is asked with no wait (`PlaceState::open_next`); `next` is
-    /// asked nothing otherwise.
+    /// answers each.
     #[cfg(feature = "transport-batching")]
     pub fn join<W: PlaceWire + ?Sized>(
         &mut self,
@@ -1771,34 +1768,41 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
         priority: Priority,
         reliable: bool,
         body: &dyn WireWrite,
-        next: impl FnOnce() -> Option<(usize, RoomWait)>,
     ) -> bool
     where
         L: BatchLend<W>,
     {
-        let Self { lend, sns, state } = self;
+        let Self { lend, state, .. } = self;
         let mut io = IoOf { lend, wire };
         let lane = Lane {
             priority: state.limits.conduit_of(priority),
             reliable,
         };
-        if !io.keeps_open() {
-            return false;
-        }
-        if state.append(as_body(&mut io), lane, body) {
-            return true;
-        }
-        #[cfg(wz_rest_puts)]
-        {
-            next().is_some_and(|(len, ask)| {
-                state.open_next(as_body(&mut io), as_numbers(sns), lane, (body, len), ask)
-            })
-        }
-        #[cfg(not(wz_rest_puts))]
-        {
-            let _ = (sns, next);
-            false
-        }
+        io.keeps_open() && state.append(as_body(&mut io), lane, body)
+    }
+
+    /// [`Self::join`] of the Put of a publisher's head and its payload, written straight into the
+    /// batch. `false`, too, near the batch's end, where less is left than the longest head and
+    /// length take: the push that follows fits it as any.
+    #[cfg(all(wz_rest_puts, feature = "transport-batching"))]
+    #[inline(always)]
+    pub(crate) fn join_put<W: PlaceWire + ?Sized>(
+        &mut self,
+        wire: &W,
+        priority: Priority,
+        reliable: bool,
+        put: (&crate::lent_push::PutHead, &[u8]),
+    ) -> bool
+    where
+        L: BatchLend<W>,
+    {
+        let Self { lend, state, .. } = self;
+        let mut io = IoOf { lend, wire };
+        let lane = Lane {
+            priority: state.limits.conduit_of(priority),
+            reliable,
+        };
+        io.keeps_open() && state.append_put(as_body(&mut io), lane, put)
     }
 
     /// Write `body`, a network message of the lean transport, as a batch of its own and send it,
@@ -2296,48 +2300,27 @@ impl PlaceState {
         true
     }
 
-    /// `body`, a message of `len` bytes riding a window, as the first message of the next frame of
-    /// `lane`, where the frame of `lane` open at the end of the batch had no room for it
-    /// (`Self::append`): pushed as any message of the window is (`Self::push_within`), its link's
-    /// room asked as `ask` says, with no wait. Whether it was: `false` where no frame of `lane` is
-    /// open, where a chain is kept, where the message would not fit one frame, which only a push
-    /// that may wait for each fragment cuts, and where the push did not send it (the link had no
-    /// room or lent no record): nothing of it is written then and no number taken.
+    /// [`Self::append`] of the Put of `head` and `value` ([`SendPlace::join_put`]).
     #[cfg(all(wz_rest_puts, feature = "transport-batching"))]
-    #[inline(never)]
-    fn open_next<I: Io + ?Sized, S: TxNumbers + ?Sized>(
+    #[inline(always)]
+    fn append_put<I: Io + ?Sized>(
         &mut self,
         io: &mut I,
-        sns: &mut S,
         lane: Lane,
-        (body, len): (&dyn WireWrite, usize),
-        ask: RoomWait,
+        (head, value): (&crate::lent_push::PutHead, &[u8]),
     ) -> bool {
-        use crate::frame_encode::frame_head::FRAME_HEAD_ROOM;
-        if !self.joins(lane, true) {
+        if !self.joins(lane, true) || !self.claim_holds(io) {
             return false;
         }
-        #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
-        if self.kept.is_some() {
+        let Some(Ok(written)) = self
+            .batch_from(io, self.len)
+            .map(|room| head.lay(room, 0, value))
+        else {
             return false;
-        }
-        if len.saturating_add(FRAME_HEAD_ROOM) > self.batch(io) {
-            return false;
-        }
-        let message = PlaceMessage {
-            priority: lane.priority,
-            reliable: lane.reliable,
-            express: false,
-            droppable: matches!(ask, RoomWait::Drop { .. }),
-            #[cfg(feature = "link-loss-detail")]
-            control: false,
         };
-        let ride = PlaceRide {
-            in_window: true,
-            reserved: false,
-        };
-        let pushed = self.push_within(io, sns, message, body, ride, PushDeadline::asked_now(ask));
-        matches!(pushed, Ok(PushOutcome::Pushed))
+        self.len = self.len.saturating_add(written);
+        self.messages = self.messages.saturating_add(1);
+        true
     }
 
     /// A message was written into the batch: the batch leaves now unless the window it rides
@@ -5342,7 +5325,6 @@ mod tests {
                 Priority::DEFAULT,
                 reliable,
                 &body as &dyn WireWrite,
-                || None,
             )
         };
         assert!(!join(&mut place, true, b"x"), "no frame is open");

@@ -387,24 +387,6 @@ impl PushDeadline {
         }
     }
 
-    /// The deadline of a message whose sender sends it in one step or leaves it to the send after
-    /// it: its one ask for room is `ask`'s kind with no wait. It begins no chain, so nothing of the
-    /// queue past its waits is read of it, and the upstream queue stands in for the sender's.
-    #[cfg(all(wz_rest_puts, feature = "transport-batching"))]
-    pub fn asked_now(ask: RoomWait) -> Self {
-        Self {
-            left_us: 0,
-            step_us: 0,
-            extend_left_us: 0,
-            window_us: None,
-            window_left_us: 0,
-            ..Self::new(
-                matches!(ask, RoomWait::Drop { .. }),
-                &TxQueueConf::upstream(),
-            )
-        }
-    }
-
     /// Whether this is the deadline of a blocking message whose sender spent its whole wait before
     /// it sent (`Self::spent`): one that waited at least as long as a chain kept for another
     /// sender of the place may wait ([`Self::keeps_chain`]) once it met that chain.
