@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A get's legs, ends and peer answers are taken by the step that owns them, once: the separate retire, next-get and claimed walks and the peer queryable run are gone.
+'''
+changes = '''
+The get table and its steps in wz-session-core and wz-capi-coop, the peer queryable answer path, and the size register's F5 steps with their readings by body.
+'''
+verification = '''
+Size verdict of 784bd28b9a against 01397011e9: nostd 0, pdef -408, api -696, host DLL -596 B; RAM nostd 0, pdef -200, api -200, host DLL -200. The two commits after it change only the register and its render.
+'''
+carry = '''
+None.
+'''
