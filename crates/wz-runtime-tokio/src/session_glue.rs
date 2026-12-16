@@ -2568,6 +2568,47 @@ mod tests {
         );
     }
 
+    /// A session whose `datagram-fragment-pacing` policy is on is not made while its limits leave
+    /// the burst or the gap at 0, which states none, the refusal naming that limit; it is made once
+    /// both are stated (the CONTROL), and with the policy off whatever they hold. Turned red by a
+    /// bundle made without asking `fragment_pacing::admit` (`new_session_actions`), whose links
+    /// would pace on a number nobody stated. A build whose domains leave a value out skips it.
+    #[test]
+    fn a_session_under_pacing_that_states_no_burst_or_gap_is_not_made() {
+        use wz_session_core::fragment_pacing::PacingUnstated;
+        use wz_session_core::policy::DatagramFragmentPacing;
+        let made = |pacing, burst: usize, gap_us: usize| {
+            let mut params = wz_runtime_tokio_test_support::fixture_session_init_params();
+            params.policy.select_datagram_fragment_pacing(pacing).ok()?;
+            params.limits.select_datagram_fragment_burst(burst).ok()?;
+            params.limits.select_datagram_fragment_gap_us(gap_us).ok()?;
+            Some(
+                new_session_actions(
+                    Arc::new(wz_runtime_tokio_test_support::NoopOutboundDriver::default()),
+                    params,
+                    TokioTime::new(),
+                )
+                .map(|_| ()),
+            )
+        };
+        let on = DatagramFragmentPacing::On;
+        let Some(control) = made(on, 4, 1_000) else {
+            return;
+        };
+        assert_eq!(control, Ok(()), "CONTROL: both stated");
+        assert_eq!(
+            made(on, 0, 1_000),
+            Some(Err(SessionNotMade::FragmentPacing(PacingUnstated::Burst)))
+        );
+        assert_eq!(
+            made(on, 4, 0),
+            Some(Err(SessionNotMade::FragmentPacing(PacingUnstated::Gap)))
+        );
+        if let Some(off) = made(DatagramFragmentPacing::Off, 0, 0) {
+            assert_eq!(off, Ok(()), "the policy off reads neither");
+        }
+    }
+
     /// A loop head reads the clock once: the reassembly sweep and the deadline are decided at one
     /// reading, which a sweep that evicted nothing leaves standing. Counted through the `now` the
     /// head is lent, so no clock decides the count.

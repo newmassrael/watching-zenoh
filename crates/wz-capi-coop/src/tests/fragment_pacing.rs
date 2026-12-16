@@ -9,6 +9,8 @@
 //! the session's, and a hold the link asks of its socket spends it (`SimUdpSocket::hold_for`), so
 //! a gap is read off the times the network saw each datagram.
 
+use wz_session_core::fragment_pacing::PacingUnstated;
+use wz_session_core::limits::SessionLimits;
 use wz_session_core::policy::{DatagramFragmentPacing, SessionPolicy};
 
 use super::sim::SimIpLinks;
@@ -24,6 +26,19 @@ fn under(pacing: DatagramFragmentPacing) -> SessionPolicy {
     policy
 }
 
+/// The limits of the build's defaults stating `burst` and `gap_us`, the two numbers the
+/// policy paces by, which wz does not state for a session.
+fn stating(burst: usize, gap_us: usize) -> SessionLimits {
+    let mut limits = SessionLimits::defaults();
+    limits
+        .select_datagram_fragment_burst(burst)
+        .expect("a burst in the domain");
+    limits
+        .select_datagram_fragment_gap_us(gap_us)
+        .expect("a gap in the domain");
+    limits
+}
+
 /// The open admits the policy on where the build sends from bytes and the stack's datagram
 /// sockets hold a sender that waits in place, and refuses it by name where they do not: a build
 /// that sends only from lent slots (`PacingRefused::LendOnly`), and one whose senders wait in place
@@ -35,7 +50,8 @@ fn under(pacing: DatagramFragmentPacing) -> SessionPolicy {
 fn the_open_admits_pacing_only_where_the_build_and_the_stack_can_pace() {
     let off = under(DatagramFragmentPacing::Off);
     let on = under(DatagramFragmentPacing::On);
-    assert_eq!(admit_fragment_pacing::<SimIpLinks>(&off), Ok(()));
+    let stated = stating(4, 1_000);
+    assert_eq!(admit_fragment_pacing::<SimIpLinks>(&off, &stated), Ok(()));
     let lend_only = Err(OpenError::FragmentPacing(PacingRefused::LendOnly));
     let holding = if wz_session_core::tx_buf::TX_LEND_ONLY {
         lend_only.clone()
@@ -43,7 +59,7 @@ fn the_open_admits_pacing_only_where_the_build_and_the_stack_can_pace() {
         Ok(())
     };
     assert_eq!(
-        admit_fragment_pacing::<SimIpLinks>(&on),
+        admit_fragment_pacing::<SimIpLinks>(&on, &stated),
         holding,
         "the world's sockets hold"
     );
@@ -55,13 +71,52 @@ fn the_open_admits_pacing_only_where_the_build_and_the_stack_can_pace() {
         } else {
             Err(OpenError::FragmentPacing(PacingRefused::NoHold))
         };
-        assert_eq!(admit_fragment_pacing::<super::AppLinks>(&off), Ok(()));
         assert_eq!(
-            admit_fragment_pacing::<super::AppLinks>(&on),
+            admit_fragment_pacing::<super::AppLinks>(&off, &stated),
+            Ok(())
+        );
+        assert_eq!(
+            admit_fragment_pacing::<super::AppLinks>(&on, &stated),
             not_holding,
             "the program's socket holds no sender"
         );
     }
+}
+
+/// wz states no burst and no gap: an open whose policy is on over a stack that can pace, and
+/// whose limits leave either number at 0, is refused by that limit's name, before anything is
+/// taken. The policy off reads neither. Turned red by an admission that paces on a number nobody
+/// stated (`engine::admit_fragment_pacing`'s ask of `fragment_pacing::admit`).
+#[cfg(not(feature = "tx-lend-only"))]
+#[test]
+fn an_open_under_pacing_that_states_no_burst_or_gap_is_refused_by_its_name() {
+    let on = under(DatagramFragmentPacing::On);
+    let off = under(DatagramFragmentPacing::Off);
+    let unstated = |which| Err(OpenError::FragmentPacing(PacingRefused::Unstated(which)));
+    assert_eq!(
+        admit_fragment_pacing::<SimIpLinks>(&on, &stating(4, 1_000)),
+        Ok(()),
+        "CONTROL: both stated"
+    );
+    assert_eq!(
+        admit_fragment_pacing::<SimIpLinks>(&on, &stating(0, 1_000)),
+        unstated(PacingUnstated::Burst)
+    );
+    assert_eq!(
+        admit_fragment_pacing::<SimIpLinks>(&on, &stating(4, 0)),
+        unstated(PacingUnstated::Gap)
+    );
+    if option_env!("WZ_LIMIT_DATAGRAM_FRAGMENT_BURST").is_none() {
+        assert_eq!(
+            admit_fragment_pacing::<SimIpLinks>(&on, &SessionLimits::defaults()),
+            unstated(PacingUnstated::Burst),
+            "the build's defaults state no burst"
+        );
+    }
+    assert_eq!(
+        admit_fragment_pacing::<SimIpLinks>(&off, &SessionLimits::defaults()),
+        Ok(())
+    );
 }
 
 /// The fragments of a session's put on the world's network, in a build that sends from bytes.
