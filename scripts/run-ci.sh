@@ -28674,6 +28674,11 @@ layer_c1cc_api_compat_c() {
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_reply_carrying_an_extension_is_handed_over_as_its_original_does_on_wz_and_on_the_original"
+    wz_test_args wz-integration-tests empty_batch_twice_and_diff
+    _runci_leg an-empty-batch-as-its-original --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc an empty batch is read as its original reads it" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}an_empty_batch_is_read_as_its_original_reads_it_on_wz_and_on_the_original"
     # R2281 (open-debt item 617) — the SHARED-MEMORY legs, which lived on Layer
     # C1ce while that lane was believed to hold the only SHM header. It does not
     # and never did: `install-zenoh-c.sh` unpacks upstream's published archive

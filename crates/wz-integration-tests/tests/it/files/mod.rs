@@ -21,6 +21,7 @@ mod coop_peer_to_pico;
 mod coop_sample_reliability;
 mod coop_storage_pico_put_then_get;
 mod droppable_twice_and_diff;
+mod empty_batch_twice_and_diff;
 mod fragment_rx_twice_and_diff;
 mod group_leave_twice_and_diff;
 mod hal_timer_routing;
