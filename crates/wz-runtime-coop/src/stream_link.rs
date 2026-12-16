@@ -3739,7 +3739,14 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // A frame the link could not write in that one write is handed over as any frame is: one of a
     // stream whose writes stand or that carries lanes, one before the link's opening is answered,
     // and one behind a unit of the framing's own.
-    #[cfg(any(test, wz_link_parks))]
+    #[cfg(any(
+        wz_link_parks,
+        all(
+            test,
+            wz_many_records,
+            not(any(feature = "quic", feature = "posted-writes"))
+        )
+    ))]
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     pub(crate) fn tx_slot_park(
         &self,
