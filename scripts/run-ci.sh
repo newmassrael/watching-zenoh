@@ -20904,6 +20904,9 @@ layer_e_ap_demo_round_trip() {
         # with its default features (`pico_abi_symbol_census.rs`): it reads that form, which this
         # job does not build (it states `reference`); Layer Epico builds it and runs the census
         # count-guarded. The gate names a form a test reads that its lane does not state.
+        # `listener_redial`, every fn of `pico_listener_redial_on_wz_capi.rs`: they cut, end and
+        # fault the stream between a real zenoh-pico and the drop-in through a relay and time the
+        # dial again, so they run one at a time in Layer S and not in this parallel sweep.
         # The cooperative form of a leg (`coop_engine` in its fn name) runs beside its tokio form,
         # on this sweep's binary, which carries `engine-coop`: a leg stands on both engines until
         # the tokio run is deleted, and the two forms read one verdict, the same demo against the
@@ -20921,7 +20924,7 @@ layer_e_ap_demo_round_trip() {
             --skip fs_shared_dir --skip sce_b6 --skip from_a_config_file --skip held_listener \
             --skip wz_dialer --skip netns --skip resets_the_router_it_holds --skip zenoh_c_ \
             --skip link_qos --skip link_policy --skip pico_c_examples_on_wz_capi_dropin \
-            --skip the_default_library_exports_no_door 2>&1 | tee /dev/stderr)" || return 1
+            --skip the_default_library_exports_no_door --skip listener_redial 2>&1 | tee /dev/stderr)" || return 1
         coop_ran="$(awk '/^test [^ ]*coop_engine[^ ]* \.\.\. ok$/ { n++ } END { print n + 0 }' <<<"$out")"
         if [[ "$coop_ran" != "$coop_legs" ]]; then
             echo "  E FAIL: the sweep passed ${coop_ran} cooperative form(s) of a leg, and the gate that reads its --skip list derives ${coop_legs}"
@@ -22736,6 +22739,16 @@ print(found[0])')" || [[ -z "$bin" ]]; then
     _runci_leg pico-library --after pico-cli -- pico_build_coop_reference
     wz_test_args wz-integration-tests pico_link_qos_on_wz_capi
     _runci_leg link-qos --after pico-library,pico-cli -- _runci_guarded_test "S link qos against the real zenoh-pico" \
+        cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
+        -- --ignored --nocapture --test-threads=1
+
+    # The redial legs (`crates/wz-integration-tests/tests/it/files/pico_listener_redial_on_wz_capi.rs`)
+    # on the library and the probes the legs above built: a dialler that loses its stream to a
+    # listener and dials it again, under each fault the relay puts on the stream, with the real
+    # zenoh-pico's client as the control. One test at a time, since the time to dial again is what
+    # is judged.
+    wz_test_args wz-integration-tests pico_listener_redial_on_wz_capi
+    _runci_leg listener-redial --after pico-library,pico-cli -- _runci_guarded_test "S listener redial against the real zenoh-pico" \
         cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
         -- --ignored --nocapture --test-threads=1
 

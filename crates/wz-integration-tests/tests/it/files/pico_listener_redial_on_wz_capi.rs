@@ -298,7 +298,8 @@ fn departures(listener: Listener<'_>, dialler: Dialler<'_>) -> Vec<String> {
 /// A wz client that dials a zenoh-pico peer listener, loses its stream and dials it again carries
 /// every sample put once the new link is up, both ways, whether the listener read the old link's
 /// end first or holds it until its lease ends it: on the real zenoh-pico client first, then on wz.
-// wz-proves: session-reconnect wz->pico partial
+// wz-proves: none -- the dial again it witnesses is the cooperative engine's own, which no
+// feature gates; `session-reconnect`'s code, the declaration cache, is not in the drop-in
 #[test]
 #[ignore = "runs real zenoh-pico and wz processes through a relay that cuts the stream; Layer S \
             runs via --ignored"]
@@ -349,7 +350,8 @@ fn wz_client(probes: &Probes) -> Dialler<'_> {
 /// every sample put once the new link is up, both ways, to the zenoh-pico client and to a wz
 /// client: the zenoh-pico client against a zenoh-pico listener first, the CONTROL, then each
 /// dialler against wz.
-// wz-proves: session-reconnect pico->wz partial
+// wz-proves: none -- the wz listener holds and drops links as the cooperative engine always
+// does; `session-reconnect`'s code, the declaration cache, is not in the drop-in
 #[test]
 #[ignore = "runs real zenoh-pico and wz processes through a relay that faults the stream; Layer S \
             runs via --ignored"]
