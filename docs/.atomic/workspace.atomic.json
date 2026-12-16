@@ -13088,6 +13088,21 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5998": {
+      "decision_summary": "The peer image is won by structure: of its excess over zenoh-pico, four fifths is the peer step, and the design reads the client as a table of one row so that the peer step is only the listener's accept, the answering codec and the listen endpoint; seven steps (WP-1 to WP-7) are registered with their owners and estimates.",
+      "changes_bullets": [
+        "docs/size/win-design/win-peer.md; deploy/size_register.toml gains seven steps and one document."
+      ],
+      "verification_bullets": [
+        "Documentation and register rows only; fourteen static gates pass on the lane tip; size_register_gate --check, prose and facade gates run on the tip before landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The steps are owned and built in their lanes; the job tables are re-read on the new four-case explain reading."
+      ]
     }
   },
   "inventory_entries": {
