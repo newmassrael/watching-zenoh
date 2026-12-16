@@ -17311,31 +17311,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .unwrap_or_default()
     }
 
-    /// The holds of key expression declarations the program has, over every row: each row's count
-    /// less the holds the session's own records of entities and of write filters have there. None
-    /// on a session no longer live, whose close retracted every count.
+    /// The holds of key expression declarations the program has, row by row: the key of each row
+    /// whose count is not the holds the session's own records of entities and of write filters
+    /// have of it, with the difference, so a hold no one gave back is told by its row. None on a
+    /// session no longer live, whose close retracted every count.
     #[cfg(all(test, feature = "std", not(wz_on_use)))]
-    pub(crate) fn program_holds(&self) -> Option<isize> {
+    pub(crate) fn program_holds(&self) -> Option<Vec<(String, isize)>> {
         let core = self.live()?;
         let tables = tables(&core.0.app);
-        let counted: usize = tables
-            .keyexprs()
-            .iter()
-            .map(|(_, row)| usize::from(row.holds()))
-            .sum();
-        let entities: usize = tables
-            .entity_rows()
-            .map(|(_, row)| {
-                let (named, own) = row.key().holds();
-                usize::from(named.is_some()) + usize::from(own.is_some())
-            })
-            .sum();
-        let filters = tables
-            .write_filters()
-            .iter()
-            .filter(|(_, row)| row.own().is_some())
-            .count();
-        Some(counted as isize - (entities + filters) as isize)
+        let mut recorded: Vec<KeyexprHandle> = Vec::new();
+        for (_, row) in tables.entity_rows() {
+            let (named, own) = row.key().holds();
+            recorded.extend(named.into_iter().chain(own));
+        }
+        for (_, row) in tables.write_filters().iter() {
+            recorded.extend(row.own());
+        }
+        let held = tables.keyexprs().iter().filter_map(|(handle, row)| {
+            let records = recorded.iter().filter(|held| **held == handle).count();
+            let program = row.holds() as isize - records as isize;
+            (program != 0).then(|| (String::from(row.key()), program))
+        });
+        Some(held.collect())
     }
 
     /// Whether the session's state could be taken now: what a callback of a test asks to tell
