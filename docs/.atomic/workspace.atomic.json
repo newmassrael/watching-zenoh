@@ -12996,6 +12996,21 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5992": {
+      "decision_summary": "Land drv-wait T1: a link is told its wait in microseconds, so a session deadline or runtime timer off a whole millisecond is kept exactly.",
+      "changes_bullets": [
+        "drv-wait-1216 tip 6f1096e537 on 6200a88601: red test 04a5e076f3 (1.5 ms deadline told 2, 2.5 ms timer told 3) and the fix telling the wait in microseconds."
+      ],
+      "verification_bullets": [
+        "size-verdict against 2046ddc676: nostd, pdef, api and ship flash +0 and ram +0. Red test observed failing before the fix and passing after it on the lane; prose_feature_gate and facade_forward_gate run at landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
