@@ -2825,6 +2825,20 @@
 "wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 threads" = ""
 "wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 window-joins" = ""
 
+# A put on a link at rest sent in one step (`rest-puts`) in the one-thread form: each face its own
+# place (`face-send-places`) with no `threads`, over links that lend their one ring record.
+"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8" = "wz-capi-coop|hook|tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step|"
+"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8 -default" = ""
+"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8 face-send-places" = ""
+"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8 key-matching-listener" = ""
+"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8 listen" = ""
+"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8 push" = ""
+"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8 query" = ""
+"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8 queryable" = ""
+"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8 rest-puts" = ""
+"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8 std" = ""
+"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8 tx-lend-only" = ""
+
 # The same in the send-lock form (zenoh-pico's three locks, the multi-threaded library's
 # default): its group legs sent after the take, each noting its group in the write's report.
 "wz-capi-coop:tests::publish_fallback:::88fb8192" = "wz-capi-coop|hook|tests::publish_fallback::|"
@@ -5620,18 +5634,6 @@
 "wz-capi-pico:time_base:967b38c0 os-host" = ""
 "wz-capi-pico:time_base:967b38c0 peer" = ""
 "wz-capi-pico:time_base:967b38c0 time-base" = ""
-
-# The bound a session on a time base gives the links over the program's transport is the clock
-# their every bounded wait counts on, woken at each move of the time by a watch of its own.
-"wz-capi-pico:time_base::tests::the_bound_of_a_sessions_opens_is_the_clock_its_links_waits_count_on:d91b0b77" = "wz-capi-pico|hook|time_base::tests::the_bound_of_a_sessions_opens_is_the_clock_its_links_waits_count_on|"
-"wz-capi-pico:time_base::tests::the_bound_of_a_sessions_opens_is_the_clock_its_links_waits_count_on:d91b0b77 app-transport" = ""
-"wz-capi-pico:time_base::tests::the_bound_of_a_sessions_opens_is_the_clock_its_links_waits_count_on:d91b0b77 time-base" = ""
-
-# The cooperative opens on a time base waiting on the one sleep each open set aside, over the
-# program's transport: the time base and the program's transport together.
-"wz-capi-pico:time_base::tests::the_opens_of_a_session_on_a_time_base_wait_on_one_sleep_with_no_memory_taken:f217a975" = "wz-capi-pico|hook|time_base::tests::the_opens_of_a_session_on_a_time_base_wait_on_one_sleep_with_no_memory_taken|"
-"wz-capi-pico:time_base::tests::the_opens_of_a_session_on_a_time_base_wait_on_one_sleep_with_no_memory_taken:f217a975 app-transport" = ""
-"wz-capi-pico:time_base::tests::the_opens_of_a_session_on_a_time_base_wait_on_one_sleep_with_no_memory_taken:f217a975 time-base" = ""
 
 # The TLS library's memory door refuses a null base or no length (Mbed TLS, built as the row
 # that names the link's certificate names).
