@@ -1309,57 +1309,50 @@ pub struct LinkConfigRead<'a> {
 #[inline(never)]
 pub fn read_link_config(config: &str, keys: LinkKeys, rule: PairRule) -> LinkConfigRead<'_> {
     let mut read = LinkConfigRead::default();
+    let stops = rule.unknown == UnknownKey::Stop;
     let mut rest = config;
     while !rest.is_empty() {
-        let start = config.len().saturating_sub(rest.len());
-        let (key, value) = match rule.unknown {
-            UnknownKey::Stop => {
-                let Some((key, tail)) = rest.split_once('=') else {
-                    read.malformed = true;
-                    break;
-                };
-                let (value, next) = tail.split_once(';').unwrap_or((tail, ""));
-                rest = next;
-                (key, value)
-            }
-            UnknownKey::PassOver => {
-                let (pair, next) = rest.split_once(';').unwrap_or((rest, ""));
-                rest = next;
-                match pair.split_once('=') {
-                    Some(key_value) => key_value,
-                    None => {
-                        read.left |= !pair.is_empty();
-                        continue;
-                    }
-                }
-            }
+        // The key and what follows its `=`, cut by the rule: over the whole rest, or of the pair.
+        let (pair, after) = if stops {
+            (rest, "")
+        } else {
+            split_once_byte(rest, PAIR_SEPARATOR).unwrap_or((rest, ""))
         };
-        let Some(row) = LinkKey::TABLE
+        rest = after;
+        let Some((key, mut value)) = split_once_byte(pair, KEY_SEPARATOR) else {
+            if stops {
+                read.malformed = true;
+                break;
+            }
+            read.left |= !pair.is_empty();
+            continue;
+        };
+        // Where the value starts: what follows it is a suffix of the span.
+        let start = config.len().wrapping_sub(value.len());
+        if stops {
+            (value, rest) = split_once_byte(value, PAIR_SEPARATOR).unwrap_or((value, ""));
+        }
+        let Some((_, word)) = LinkKey::TABLE
             .iter()
-            .position(|row| keys.has(row.key) && row.name == key)
+            .zip(&mut read.words.0)
+            .find(|(row, _)| keys.has(row.key) && row.name == key)
         else {
             read.left = true;
-            if rule.unknown == UnknownKey::Stop {
+            if stops {
                 break;
             }
             continue;
         };
-        if let Some(word) = read.words.0.get_mut(row) {
-            if word.is_none() || rule.repeated == RepeatedKey::Last {
-                *word = Some(value);
-            }
+        if word.is_none() || rule.repeated == RepeatedKey::Last {
+            *word = Some(value);
         }
-        // The pair is the key, its `=` and its value, laid out in the span from `start`.
-        read.taken = start
-            .saturating_add(key.len())
-            .saturating_add(1)
-            .saturating_add(value.len());
+        read.taken = start.wrapping_add(value.len());
     }
-    if rule.unknown == UnknownKey::PassOver {
+    if !stops {
         read.taken = config.len();
     }
-    for (row, word) in LinkKey::TABLE.iter().zip(read.words.0) {
-        if let (Some(reader), Some(value)) = (row.read, word) {
+    for (row, word) in LinkKey::TABLE.iter().zip(&read.words.0) {
+        if let (Some(reader), Some(value)) = (row.read, *word) {
             if let Err(bad) = reader(&mut read.row, value) {
                 read.bad.get_or_insert(bad);
             }
@@ -1760,8 +1753,14 @@ mod tests {
         ] {
             assert_eq!(words(config), read, "{config}");
         }
+        // A key the build does not read is none of its links', so the reading ends at it.
         let with_ttl = pico_ttl("iface=lo;ttl=1;join=x");
-        assert_eq!(with_ttl, (Some("1"), Some("x"), false));
+        let read = if LinkKey::Ttl.read_by_the_build() {
+            (Some("1"), Some("x"), false)
+        } else {
+            (None, None, true)
+        };
+        assert_eq!(with_ttl, read);
         #[cfg(feature = "link-settings")]
         {
             use super::BATCH_KEYS;
