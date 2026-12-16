@@ -231,7 +231,7 @@ pub unsafe extern "C" fn ze_internal_closure_miss_check(
 ) -> bool {
     guard_val(false, || {
         // SAFETY: the caller's contract.
-        !this_.is_null() && unsafe { (*this_).call }.is_some()
+        unsafe { crate::abi::check_owned(this_) }
     })
 }
 
@@ -284,6 +284,7 @@ pub unsafe extern "C" fn ze_closure_miss_drop(closure_: *mut ze_moved_closure_mi
         drop ze_owned_closure_miss_t,
         ze_moved_closure_miss_t,
         ze_internal_closure_miss_null,
+        ze_internal_closure_miss_check,
         ze_closure_miss_drop,
     );
     let _ = guarded(|| {
@@ -1145,6 +1146,7 @@ pub unsafe extern "C" fn ze_advanced_publisher_drop(this_: *mut ze_moved_advance
         drop ze_owned_advanced_publisher_t,
         ze_moved_advanced_publisher_t,
         ze_internal_advanced_publisher_null,
+        ze_internal_advanced_publisher_check,
         ze_advanced_publisher_drop,
     );
     // SAFETY: the caller's contract, delegated — the slot is nulled there, so a
@@ -1784,6 +1786,7 @@ pub unsafe extern "C" fn ze_advanced_subscriber_drop(this_: *mut ze_moved_advanc
         drop ze_owned_advanced_subscriber_t,
         ze_moved_advanced_subscriber_t,
         ze_internal_advanced_subscriber_null,
+        ze_internal_advanced_subscriber_check,
         ze_advanced_subscriber_drop,
     );
     // SAFETY: the caller's contract, delegated — the slot is nulled there.
@@ -2001,6 +2004,7 @@ pub unsafe extern "C" fn ze_sample_miss_listener_drop(this_: *mut ze_moved_sampl
         drop ze_owned_sample_miss_listener_t,
         ze_moved_sample_miss_listener_t,
         ze_internal_sample_miss_listener_null,
+        ze_internal_sample_miss_listener_check,
         ze_sample_miss_listener_drop,
     );
     // SAFETY: the caller's contract, delegated — the slot is nulled there.

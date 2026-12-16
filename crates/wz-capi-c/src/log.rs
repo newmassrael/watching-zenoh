@@ -209,6 +209,7 @@ pub unsafe extern "C" fn zc_closure_log_drop(closure_: *mut zc_moved_closure_log
         drop zc_owned_closure_log_t,
         zc_moved_closure_log_t,
         zc_internal_closure_log_null,
+        zc_internal_closure_log_check,
         zc_closure_log_drop,
     );
     guard_val((), || {
@@ -228,7 +229,7 @@ pub unsafe extern "C" fn zc_internal_closure_log_check(
 ) -> bool {
     guard_val(false, || {
         // SAFETY: the caller's contract.
-        !this_.is_null() && unsafe { (*this_).call }.is_some()
+        unsafe { crate::abi::check_owned(this_) }
     })
 }
 
