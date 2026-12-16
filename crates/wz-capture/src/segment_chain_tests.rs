@@ -180,6 +180,29 @@ fn a_piece_that_cannot_be_placed_or_disagrees_on_the_total_joins_nothing() {
     assert_eq!(v.unjoined, Some(Unjoined::TotalDisagrees));
 }
 
+/// Which part began a transfer is the same on every piece of it, and tells two
+/// of one number apart; a piece that joins none has none.
+#[test]
+fn every_piece_names_the_part_its_transfer_began_with() {
+    let (p, mut l) = (demo_profile(), SegmentLedger::new());
+    let first = feed(&mut l, &p, 1, 0..4).begun;
+    assert!(first.is_some());
+    assert_eq!(feed(&mut l, &p, 1, 4..8).begun, first);
+    let bytes = demo_piece(1, 1, 20, 4, b"abcd");
+    let piece = recognise(&p, &bytes).expect("a piece");
+    let stray = l.receive(&p, &piece, 0, Some(true), key(), Carrier::Push);
+    assert_eq!(
+        (stray.unjoined, stray.begun),
+        (Some(Unjoined::TotalDisagrees), None)
+    );
+    assert_eq!(feed(&mut l, &p, 1, 8..12).begun, first, "the closing one");
+    assert_eq!(feed(&mut l, &p, 1, 0..4).begun, first, "one sent again");
+    let between = feed(&mut l, &p, 2, 0..4).begun;
+    let again = feed(&mut l, &p, 1, 0..4).begun;
+    assert!(again.is_some() && again != first && again != between);
+    assert_eq!(l.begun().collect::<Vec<_>>(), [again.expect("a transfer")]);
+}
+
 #[test]
 fn a_piece_after_its_transfer_completed_is_after_closing() {
     let (p, mut l) = (demo_profile(), SegmentLedger::new());
