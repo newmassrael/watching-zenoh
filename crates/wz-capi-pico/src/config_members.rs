@@ -587,6 +587,12 @@ impl KnownText {
         self.len
     }
 
+    /// The decoded text, which is UTF-8 as every text it is written from is; `None` is never
+    /// answered for a text of the document.
+    pub(crate) fn as_str(&self) -> Option<&str> {
+        core::str::from_utf8(self.as_bytes()).ok()
+    }
+
     /// Whether the text is `known`.
     pub(crate) fn is(&self, known: &str) -> bool {
         self.as_bytes() == known.as_bytes()

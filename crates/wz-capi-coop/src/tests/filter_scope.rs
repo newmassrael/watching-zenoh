@@ -290,17 +290,17 @@ fn under_off_nothing_is_asked_and_a_peer_that_declares_nothing_gets_the_put() {
     });
 }
 
-/// Under the `fixed-keys` profile, whose deployments declare nothing, a write filter asks its
-/// face's peer no Interest and a peer that declares nothing is sent the put. The session holds the
-/// dictionary the profile's `shared` key wire needs; the filter's key is not in it, so the put
-/// goes by its whole key. The CONTROL is the same profile with `write-filter-scope` stated back to
-/// `session`, which asks the Interest and holds the put back. Turned red by a profile whose
-/// `write-filter-scope` is not `off` (`deploy/wz-config.toml`, profile `fixed-keys`).
+/// Under `write-filter-scope = off`, with the values of a deployment whose other nodes declare
+/// nothing (`super::shared_dictionary_policy`), a write filter asks its face's peer no Interest
+/// and a peer that declares nothing is sent the put. The session holds the dictionary the
+/// `shared` key wire needs; the filter's key is not in it, so the put goes by its whole key. The
+/// CONTROL is the same values with `write-filter-scope` stated back to `session`, which asks the
+/// Interest and holds the put back. Turned red by a write filter that asks under `off`.
 #[cfg(feature = "shared-key-ids")]
 #[test]
-fn under_fixed_keys_nothing_is_asked_and_a_peer_that_declares_nothing_gets_the_put() {
+fn with_the_filter_off_nothing_is_asked_and_a_peer_that_declares_nothing_gets_the_put() {
     use wz_session_core::shared_key_ids::KeyIds;
-    let fixed = super::fixed_keys_policy();
+    let fixed = super::shared_dictionary_policy();
     assert_eq!(fixed.write_filter_scope(), WriteFilterScope::Off);
     let mut control = fixed;
     control

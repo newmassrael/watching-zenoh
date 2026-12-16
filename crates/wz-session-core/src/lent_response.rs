@@ -193,7 +193,7 @@ impl<'a> ResponseWriter<'a> {
     /// Encode the `Response` into any sink, in turn: the bytes the codec's generated writer writes
     /// for the reply's parts. A transmit sink is written through [`Self::encode_tx`], which stores a
     /// reply in one window.
-    pub fn encode(&self, sink: &mut dyn SceSink<Error = CodecError>) -> Result<(), CodecError> {
+    pub fn encode<K: SceSink<Error = CodecError>>(&self, sink: &mut K) -> Result<(), CodecError> {
         let mut out = Layout::in_turn(sink);
         self.write_layout(&mut out)?;
         out.finish()
