@@ -500,8 +500,8 @@ mod tests {
     /// not dialled again, as zenoh-pico's open tries no locator again whose open ran out of memory
     /// or read a message it does not take (`vendor/zenoh-pico/src/transport/manager.c` @
     /// `bool _z_transport_open_error_is_retryable(z_result_t ret) {`); every other refusal of
-    /// a link is, a stack out of sockets and a handshake this end gave up among them. Turned red by `Refusal::retries` answering
-    /// otherwise for any of them.
+    /// a link is, a stack out of sockets and a handshake this end gave up among them. Turned red
+    /// by `Refusal::retries` answering otherwise for any of them.
     #[test]
     fn a_link_with_no_memory_or_an_invalid_handshake_is_not_dialled_again() {
         assert!(!Refusal::Link(LinkOpenError::NoMemory).retries());
