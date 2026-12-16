@@ -26,8 +26,8 @@
 //! A peer may never answer: it may not implement the interest, or the answer may be lost with the
 //! link. A node that waits for ever is as wrong as one that does not wait. Each interest carries the
 //! time it was sent, and one that has waited the timeout is given up on: the node is synced without
-//! it, as the fork's sync goes on when its retry time is spent. The deadline is per interest and not
-//! per sync, so an interest sent late is not cut short by an old one.
+//! it. The deadline is per interest and not per sync, so an interest sent late is not cut short by
+//! an old one.
 //!
 //! This type reads no clock: its callers give it the time, which keeps it testable and keeps the
 //! core free of a clock it would have to be generic over.
