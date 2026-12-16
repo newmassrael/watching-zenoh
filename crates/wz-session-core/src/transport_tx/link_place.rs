@@ -897,6 +897,9 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
             let _ = self.route.writer_gone(reliability, what.priority);
             return SlotAnswer::NoRoom(LinkRoom::Gone);
         };
+        // The room of a link that paces is judged at the session's time.
+        #[cfg(feature = "fragment-pacing")]
+        self.route.tell_time(link, &*driver);
         let lent = match room {
             Some(deadline) => {
                 match room_lent::<R, _>(&*driver, reliability, what.priority, deadline) {
@@ -990,6 +993,8 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
             // sender, which the caller is.
             let mut lease = unsafe { crate::tx_lease::TxLease::pick_up(&*driver, open) };
             if self.route.conduit_routes_to(link, reliability, priority) {
+                #[cfg(feature = "fragment-pacing")]
+                self.route.tell_time(link, &*driver);
                 // Offered where the place keeps what the link cannot begin yet, and handed over to
                 // wait in the link otherwise, its room asked before it was written.
                 #[cfg(wz_link_keeps)]
@@ -1004,6 +1009,8 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
                     priority,
                     hand,
                 );
+                #[cfg(feature = "fragment-pacing")]
+                self.route.hold_paced_due(link, &*driver);
                 return match sent {
                     Some(sent) => Ok((sent, Led::ByLender)),
                     // Only an offered frame is left unbegun.
@@ -1065,6 +1072,8 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
             let _ = self.route.writer_gone(reliability, priority);
             return WholeFrame::NoRoom(LinkRoom::Gone);
         };
+        #[cfg(feature = "fragment-pacing")]
+        self.route.tell_time(link, &*driver);
         let lent = match room_lent::<R, _>(&*driver, reliability, priority, deadline) {
             Ok(lent) => lent,
             Err(room) => {
@@ -1097,6 +1106,8 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
             priority,
             super::Handover::Queued,
         );
+        #[cfg(feature = "fragment-pacing")]
+        self.route.hold_paced_due(link, &*driver);
         WholeFrame::Handed {
             sent: sent == Some(true),
             len,

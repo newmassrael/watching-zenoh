@@ -1241,7 +1241,7 @@ impl LimitSpec for DatagramFragmentBurst {
     const READ_FROM_SNAPSHOT: bool = true;
     const CAPACITY: Option<usize> = None;
     const DOMAIN: LimitDomain =
-        LimitDomain::of_parameter(1, 4294967295, Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
+        LimitDomain::of_parameter(0, 4294967295, Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
     const DEFAULT: usize = caps::DATAGRAM_FRAGMENT_BURST;
 }
 
@@ -1264,7 +1264,7 @@ impl LimitSpec for DatagramFragmentGapUs {
     const READ_FROM_SNAPSHOT: bool = true;
     const CAPACITY: Option<usize> = None;
     const DOMAIN: LimitDomain =
-        LimitDomain::of_parameter(1, 1000000, Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
+        LimitDomain::of_parameter(0, 1000000, Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
     const DEFAULT: usize = caps::DATAGRAM_FRAGMENT_GAP_US;
 }
 
