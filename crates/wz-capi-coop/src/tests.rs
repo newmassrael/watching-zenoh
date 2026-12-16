@@ -8350,6 +8350,9 @@ mod replay;
 mod replay_names;
 // What a new link's peer reads of the session's declarations, for each value of the pace.
 mod declaration_pace;
+// What it is told as its link has room for them, and when a replay with none is given up.
+#[cfg(all(feature = "push", not(wz_told_at_once)))]
+mod replay_room;
 #[cfg(all(
     feature = "shared-key-ids",
     feature = "listen",

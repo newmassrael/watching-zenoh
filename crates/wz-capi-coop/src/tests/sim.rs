@@ -1575,6 +1575,14 @@ pub(super) fn room_again(peer: SocketAddr) {
     WORLD.with(World::net).state().withheld.remove(&peer);
 }
 
+/// Withhold the room of the streams to `peer` on this thread's world, as [`Sim::withhold_room`]
+/// does, where no borrow of the simulation reaches: inside what a test runs between a link brought
+/// up and the first turn of its replay (`Takes::after_bring_up`).
+#[cfg(all(feature = "push", not(wz_told_at_once)))]
+pub(super) fn withhold_room_beside(peer: SocketAddr) {
+    WORLD.with(World::net).state().withheld.insert(peer);
+}
+
 /// End the stream whose end is bound at `at` both ways on this thread's world, as
 /// [`Sim::end_stream_at`] ends it, where no borrow of the simulation reaches: inside what a test set
 /// beside a wait (`Sim::beside_withheld_room`), as a network that drops one connection while a
