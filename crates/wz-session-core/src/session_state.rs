@@ -382,7 +382,7 @@ mod tests {
         fn default() -> Self {
             // SAFETY: the box's place is valid for writes of the plane, which stays there.
             Self(crate::plane_lock::boxed_at(|at| unsafe {
-                crate::face_plane::FacePlane::init_at(at, crate::face_plane::WatchQuotas::UNBOUNDED)
+                crate::face_plane::FacePlane::init_at(at, crate::face_plane::WatchQuotas::BUILD)
             }))
         }
     }

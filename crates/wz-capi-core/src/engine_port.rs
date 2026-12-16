@@ -996,8 +996,8 @@ impl wz_capi_port::SessionApi for SharedSession {
     }
 
     // Every watch of the port is the record's, which watches the registry once: the registry tells
-    // a face from the task that changed it, outside its lock, so only the record orders what a
-    // history reads against what is told after it.
+    // a face from the task that changed it, outside its lock, so only the record orders the
+    // changes two tasks tell.
     fn watch_faces(&self, sink: wz_session_core::face::FaceEventSink) -> Result<u64, Refusal> {
         if SharedSession::is_closed(self) {
             return Err(Refusal::Closed);
@@ -1014,24 +1014,6 @@ impl wz_capi_port::SessionApi for SharedSession {
 
     fn unwatch_faces(&self, id: u64) -> bool {
         self.face_record.unwatch(id)
-    }
-
-    fn begin_face_history(&self, register: &mut dyn FnMut(u64)) {
-        self.face_record.begin_history(self, register);
-    }
-
-    fn announced_face_link_at(
-        &self,
-        at: usize,
-    ) -> Option<(
-        wz_session_core::face::FaceLinkRow,
-        wz_session_core::face::LinkTexts,
-    )> {
-        self.face_record.announced_face_link_at(at)
-    }
-
-    fn end_face_history(&self) {
-        self.face_record.end_history();
     }
 
     // The registry watches its faces' peers in a build with either capability that reads the

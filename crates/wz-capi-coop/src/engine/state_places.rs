@@ -107,7 +107,7 @@ pub(crate) struct StatePlaces<Rec: 'static, Abi: EngineCallbacks> {
     #[cfg(feature = "queryable")]
     queries: MaybeUninit<QueryPlane<Abi>>,
     #[cfg(feature = "connectivity")]
-    faces: MaybeUninit<FacePlane>,
+    faces: MaybeUninit<FacePlane<Abi>>,
     /// The program's watches of what the peers declare: of the build's size, so a field here,
     /// which the open writes, and nothing taken of a heap.
     #[cfg(any(
@@ -223,12 +223,12 @@ impl<Rec: 'static, Abi: EngineCallbacks> StatePlaces<Rec, Abi> {
     /// called once for it; the region neither moves nor is given back while the plane placed there
     /// lives.
     #[cfg(feature = "connectivity")]
-    pub(super) unsafe fn faces(at: NonNull<Self>, quotas: WatchQuotas) -> Placed<FacePlane> {
+    pub(super) unsafe fn faces(at: NonNull<Self>, quotas: WatchQuotas) -> Placed<FacePlane<Abi>> {
         // SAFETY: the caller's contract; the field is aligned for the plane, the owner's alone,
         // and stays where it is.
         unsafe {
             Placed::written_at(value_at(addr_of_mut!((*at.as_ptr()).faces)), |place| {
-                FacePlane::init_at(NonNull::new_unchecked(place), quotas)
+                FacePlane::<Abi>::init_at(NonNull::new_unchecked(place), quotas)
             })
         }
     }

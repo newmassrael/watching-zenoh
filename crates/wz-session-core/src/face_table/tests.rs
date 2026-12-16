@@ -807,7 +807,7 @@ fn a_peers_changes_are_told_in_order_and_a_gone_peer_waits_for_its_departure() {
     use crate::plane_lock::StdLocks;
     // SAFETY: the box's place is valid for writes of the plane, which stays there.
     let plane: alloc::boxed::Box<FacePlane<StdLocks>> = crate::plane_lock::boxed_at(|at| unsafe {
-        FacePlane::init_at(at, crate::face_plane::WatchQuotas::UNBOUNDED)
+        FacePlane::init_at(at, crate::face_plane::WatchQuotas::BUILD)
     });
     let dropped = Rc::new(Cell::new(0));
     let (mut lender, _) = arena(4096);
@@ -870,7 +870,7 @@ fn a_faces_peers_all_go_held_untold_where_watched_and_freed_where_not() {
     use crate::plane_lock::StdLocks;
     // SAFETY: the box's place is valid for writes of the plane, which stays there.
     let plane: alloc::boxed::Box<FacePlane<StdLocks>> = crate::plane_lock::boxed_at(|at| unsafe {
-        FacePlane::init_at(at, crate::face_plane::WatchQuotas::UNBOUNDED)
+        FacePlane::init_at(at, crate::face_plane::WatchQuotas::BUILD)
     });
     let dropped = Rc::new(Cell::new(0));
     let (mut lender, _) = arena(4096);
@@ -947,7 +947,7 @@ fn a_faces_peers_are_walked_as_their_changes_announced_them() {
     use crate::plane_lock::StdLocks;
     // SAFETY: the box's place is valid for writes of the plane, which stays there.
     let plane: alloc::boxed::Box<FacePlane<StdLocks>> = crate::plane_lock::boxed_at(|at| unsafe {
-        FacePlane::init_at(at, crate::face_plane::WatchQuotas::UNBOUNDED)
+        FacePlane::init_at(at, crate::face_plane::WatchQuotas::BUILD)
     });
     let dropped = Rc::new(Cell::new(0));
     let (mut lender, _) = arena(4096);

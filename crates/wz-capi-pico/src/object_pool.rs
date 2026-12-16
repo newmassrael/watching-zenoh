@@ -202,8 +202,8 @@ pub struct zext_object_pool_counts_t {
     /// a program's struct keeps its layout and a program that states it is not refused.
     pub decl_watches: usize,
     /// Accepted with any value and of no effect: a transport events listener takes no slot of the
-    /// pools, its handle being its engine and its id on its session's hub, whose row, which its
-    /// `MAX_TRANSPORT_EVENTS_LISTENERS` bounds, keeps the rest of it. Kept so that a program's
+    /// pools, its handle being its engine and its id on its session's face plane, whose row, which
+    /// its `MAX_TRANSPORT_EVENTS_LISTENERS` bounds, keeps the rest of it. Kept so that a program's
     /// struct keeps its layout and a program that states it is not refused.
     pub transport_events_listeners: usize,
     /// Accepted with any value and of no effect: a link events listener takes no slot of the pools,
@@ -1096,7 +1096,8 @@ mod tests {
         // A kind whose objects take no slot any longer leaves its number a gap: a querier's, whose
         // handle is its engine and its write filter, a matching listener's and a declaration
         // watch's, whose handles are their engine and their row, and a transport and a link
-        // events listener's, whose handles are their engine and their id on their session's hub.
+        // events listener's, whose handles are their engine and their id on their session's face
+        // plane.
         for gap in [12, 17, 18, 19, 22] {
             assert_eq!(pool(gap), Err(KindNotReported::NoSuchKind), "{gap}");
         }

@@ -184,7 +184,7 @@ pub(super) trait Telling<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     ) -> Option<(FaceLinkRow, LinkTexts, T)>;
 
     /// The row at cursor `at` of the faces as the changes taken out announced them
-    /// (`wz_capi_port::SessionApi::announced_face_link_at`), read from what each place holds untold
+    /// (`crate::Session::announced_face_link_at`), read from what each place holds untold
     /// (`Untold::announced`) and nothing kept beside it, with the texts it names copied out: a place
     /// whose arrival is untold is not read, one whose departure alone is untold is read as the row it
     /// went as, and one that holds nothing untold as its face stands; each face's place in order,

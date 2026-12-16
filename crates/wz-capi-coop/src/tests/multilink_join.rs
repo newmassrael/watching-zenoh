@@ -689,6 +689,7 @@ fn a_face_carried_over_a_joined_link_tells_its_own_link_went_and_goes_as_the_las
 /// own link and then of the joined link it went on over, and the own link's departure, handed out
 /// after both, names the first link. Turned red by texts read at the hand-out, where the face's
 /// place names the joined link by then.
+#[cfg(feature = "connectivity")]
 #[test]
 fn a_links_departure_is_told_with_its_texts_as_it_went() {
     each_seed(|seed| {
@@ -705,7 +706,7 @@ fn a_links_departure_is_told_with_its_texts_as_it_went() {
         });
         sim.turns_to_rest();
         let second = newest_link(&sim, &endpoint);
-        SessionApi::begin_face_history(&*listener, &mut |_| {});
+        listener.begin_face_history();
         sim.end_stream_at(first);
         sim.turns_until("the listener to lose the first link", || {
             listener.carried_faces() == 1
@@ -717,7 +718,7 @@ fn a_links_departure_is_told_with_its_texts_as_it_went() {
             1,
             "CONTROL: the history held both losses untold"
         );
-        SessionApi::end_face_history(&*listener);
+        listener.end_face_history();
         assert_eq!(
             *told.lock().unwrap(),
             [

@@ -3737,11 +3737,15 @@ mod watched {
             .map(|(row, _)| row.zid[0])
             .collect();
         assert_eq!(standing, [3, 2], "the rows that stand");
-        let announced: Vec<u8> = (0..)
-            .map_while(|at| wz_capi_port::SessionApi::announced_face_link_at(&*first, at))
-            .map(|(row, _)| row.zid[0])
-            .collect();
-        assert_eq!(announced, [3, 2], "the rows as told");
+        // The rows as told are the face plane's, which a build without it does not keep.
+        #[cfg(feature = "connectivity")]
+        {
+            let announced: Vec<u8> = (0..)
+                .map_while(|at| first.announced_face_link_at(at))
+                .map(|(row, _)| row.zid[0])
+                .collect();
+            assert_eq!(announced, [3, 2], "the rows as told");
+        }
         let snapshots: Vec<u8> = first
             .face_snapshots()
             .iter()

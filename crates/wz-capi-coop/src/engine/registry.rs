@@ -3221,16 +3221,16 @@ pub(super) mod test_faces {
         };
         #[cfg(feature = "connectivity")]
         let watchers = {
-            let mut place = alloc::boxed::Box::<super::super::FacePlane>::new_uninit();
+            let mut place = alloc::boxed::Box::<super::super::FacePlane<wz_capi_port::PortCallbacks>>::new_uninit();
             // SAFETY: the box's place is valid for writes of a plane, which stays there.
             unsafe {
-                super::super::FacePlane::init_at(
+                super::super::FacePlane::<wz_capi_port::PortCallbacks>::init_at(
                     core::ptr::NonNull::from(&mut *place).cast(),
-                    wz_session_core::face_plane::WatchQuotas::UNBOUNDED,
+                    wz_session_core::face_plane::WatchQuotas::BUILD,
                 )
             };
             let at = core::ptr::NonNull::from(alloc::boxed::Box::leak(place))
-                .cast::<super::super::FacePlane>();
+                .cast::<super::super::FacePlane<wz_capi_port::PortCallbacks>>();
             // SAFETY: `init_at` wrote a whole plane, in a box that is leaked, unmoved, and this
             // owner is its one owner.
             unsafe { wz_session_core::placed::Placed::written_at(at, |_| {}) }

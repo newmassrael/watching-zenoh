@@ -112,7 +112,11 @@ thread and a call of its own thread ends the watcher as it returns. The rank ord
 calls: an arrival is told the faces' watchers first and the links' after, a departure the reverse,
 which is zenoh-pico's order of a transport and its links. The most watchers of each rank is the
 plane's own mechanism, its values the session's limits (`MAX_TRANSPORT_EVENTS_LISTENERS`,
-`MAX_LINK_EVENTS_LISTENERS`); a sink is bound by the plane's rows alone. A watcher declared with a
+`MAX_LINK_EVENTS_LISTENERS`), each within the build's share of the rows, so a rank its limits
+leave unbounded leaves the other its share; a sink is bound by the plane's rows alone. The rows
+are the listeners' two shares, as before, and the sinks now take them too: a session's listeners
+and its Rust parts' sinks together hold at most that many, where before the hub's listeners had
+their own table and its one watch took one of the plane's entries. A watcher declared with a
 history is written and walked by the engine (`Session::watch_faces_with`) in one span that holds
 the hand-out, so no change falls between the history and the watcher's first change.
 
