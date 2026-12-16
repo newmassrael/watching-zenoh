@@ -7482,6 +7482,28 @@ mod facts_lock {
         }
     }
 
+    /// A window with no progress stated for the link is the one its senders read, none read as
+    /// the session's, and a reopen keeps it. Turned red by a window not kept with the link's
+    /// facts, or a reopen that clears it.
+    #[cfg(all(feature = "alloc", feature = "codec-open-body", feature = "link-times"))]
+    #[test]
+    fn a_stated_no_progress_window_is_the_links_and_kept_by_a_reopen() {
+        let (actions, _link) = bundle();
+        assert_eq!(actions.stated_no_progress_us(), None, "the session's");
+        actions.state_no_progress(900);
+        assert_eq!(actions.stated_no_progress_us(), Some(900));
+        assert_eq!(
+            actions.stated_send_wait_us(),
+            None,
+            "apart from the send wait"
+        );
+        #[cfg(feature = "session-reconnect")]
+        {
+            actions.reset_for_reopen();
+            assert_eq!(actions.stated_no_progress_us(), Some(900));
+        }
+    }
+
     /// A link taken on a listener answers the node its InitSyn names by the statement made for
     /// that node: the node's batch bounds the caps the InitAck answers, its lease is the one the
     /// link adopts at most, its keep-alives divide that lease, and its origin and crossing are

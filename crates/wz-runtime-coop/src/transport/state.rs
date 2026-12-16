@@ -1175,6 +1175,8 @@ impl<T: TransportFaces> TransportState<T> {
         };
         #[cfg(feature = "link-times")]
         let send_wait_us = stated.send_wait_us(stated.lease(params.lease_ms));
+        #[cfg(feature = "link-times")]
+        let no_progress_us = stated.no_progress_us();
         #[cfg(feature = "link-settings")]
         let params = SessionInitParams {
             seq_num_res: stated.width(params.seq_num_res),
@@ -1185,7 +1187,7 @@ impl<T: TransportFaces> TransportState<T> {
             #[cfg(feature = "link-times")]
             tx_queue: wz_session_core::session_init_params::TxQueueConf {
                 wait_before_close_us: send_wait_us.unwrap_or(params.tx_queue.wait_before_close_us),
-                no_progress_us: stated.no_progress_us().or(params.tx_queue.no_progress_us),
+                no_progress_us: no_progress_us.or(params.tx_queue.no_progress_us),
                 ..params.tx_queue
             },
             keep_alive: wz_session_core::session_init_params::KeepAliveConf {
@@ -1225,6 +1227,10 @@ impl<T: TransportFaces> TransportState<T> {
         #[cfg(feature = "link-times")]
         if let Some(wait_us) = send_wait_us {
             actions.state_send_wait(wait_us);
+        }
+        #[cfg(feature = "link-times")]
+        if let Some(window_us) = no_progress_us {
+            actions.state_no_progress(window_us);
         }
         if let Some(node) = node {
             actions.expect_peer_zid(node);

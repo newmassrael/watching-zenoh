@@ -1456,6 +1456,11 @@ pub struct SiteFacts {
     /// where one is stated for it, told as it is established: 0 for the session's.
     #[cfg(feature = "link-times")]
     send_wait_ms: AtomicU32,
+    /// How long, in microseconds, a message that may not be dropped waits on the link with
+    /// nothing of it going out, where one is stated for it, told as it is established: 0 for the
+    /// session's.
+    #[cfg(feature = "link-times")]
+    no_progress_us: AtomicU32,
     /// Whether a teller is in (`Self::one_teller`): a debug build's check of the read's rule.
     #[cfg(debug_assertions)]
     telling: crate::atomic::AtomicBool,
@@ -1481,6 +1486,8 @@ impl SiteFacts {
             crossing: crate::atomic::AtomicU8::new(0),
             #[cfg(feature = "link-times")]
             send_wait_ms: AtomicU32::new(0),
+            #[cfg(feature = "link-times")]
+            no_progress_us: AtomicU32::new(0),
             #[cfg(debug_assertions)]
             telling: crate::atomic::AtomicBool::new(false),
         }
@@ -1677,6 +1684,28 @@ impl SiteFacts {
         }
     }
 
+    /// Tell how long, in microseconds, a message that may not be dropped waits on the link with
+    /// nothing of it going out, `None` for the session's: as [`Self::tell_send_wait`] tells the
+    /// wait, a window past the fact's width told as the longest it holds.
+    #[cfg(feature = "link-times")]
+    pub fn tell_no_progress(&self, window_us: Option<u64>) {
+        let _one = self.one_teller();
+        let window_us =
+            window_us.map_or(0, |window_us| u32::try_from(window_us).unwrap_or(u32::MAX));
+        self.no_progress_us.store(window_us, Ordering::Relaxed);
+    }
+
+    /// How long, in microseconds, a message that may not be dropped waits on the link with
+    /// nothing of it going out, as told ([`Self::tell_no_progress`]); `None` before, and for the
+    /// session's.
+    #[cfg(feature = "link-times")]
+    pub fn no_progress_us(&self) -> Option<u64> {
+        match self.no_progress_us.load(Ordering::Relaxed) {
+            0 => None,
+            window_us => Some(u64::from(window_us)),
+        }
+    }
+
     /// The count of the link's writes as a writer begins ([`Self::wrote`]).
     #[inline]
     pub fn write_mark(&self) -> WriteMark {
@@ -1742,6 +1771,8 @@ impl SiteFacts {
         self.crossing.store(0, Ordering::Relaxed);
         #[cfg(feature = "link-times")]
         self.send_wait_ms.store(0, Ordering::Relaxed);
+        #[cfg(feature = "link-times")]
+        self.no_progress_us.store(0, Ordering::Relaxed);
         self.drained
             .store(self.written.load(Ordering::Acquire), Ordering::Release);
     }
@@ -9749,6 +9780,28 @@ mod tests {
         facts.tell_send_wait(Some(150));
         facts.clear();
         assert_eq!(facts.send_wait_ms(), None, "a cleared place states none");
+    }
+
+    /// The window with no progress told for a link is read back, one past the fact's width as the
+    /// longest it holds, and none before it is told or once the place is cleared. Turned red by a
+    /// window a cleared place keeps, or one read off the send wait's fact.
+    #[cfg(feature = "link-times")]
+    #[test]
+    fn the_window_told_for_a_link_is_read_back_until_its_place_is_cleared() {
+        let facts = SiteFacts::new();
+        assert_eq!(facts.no_progress_us(), None, "nothing told");
+        for (told, read) in [
+            (Some(900), Some(900)),
+            (Some(1 << 40), Some(u64::from(u32::MAX))),
+            (None, None),
+        ] {
+            facts.tell_no_progress(told);
+            assert_eq!(facts.no_progress_us(), read);
+        }
+        facts.tell_no_progress(Some(900));
+        assert_eq!(facts.send_wait_ms(), None, "apart from the send wait");
+        facts.clear();
+        assert_eq!(facts.no_progress_us(), None, "a cleared place states none");
     }
 
     /// A link's node told twice fails a debug build: it is told once for each link the place is
