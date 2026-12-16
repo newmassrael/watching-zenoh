@@ -22,7 +22,15 @@ takes the session's primitives out, drops every queryable, subscriber and pendin
 them (`zenoh/src/api/session.rs` @ `let _queries = std::mem::take(&mut state.queries);`) and
 sends the close; a second close finds no primitives and returns. Nothing in it can fail half way,
 and it never refuses: a get still waiting ends with the close. zenoh-pico's `z_close` is the same
-shape. wz's `z_close` cannot fail either (`crates/wz-capi-pico/src/session.rs` @
+shape. Neither close retracts a key the program declared (`z_declare_keyexpr`): zenoh's takes
+its table of them out with the primitives the one sender of a key's retraction needs
+(`zenoh/src/api/session.rs` @ `let _local_resources = std::mem::take(&mut state.local_resources);`,
+`zenoh/src/api/session.rs` @ `pub(crate) fn undeclare_prefix(&self, expr_id: ExprId) -> ZResult<()> {`),
+and zenoh-pico frees its table and sends nothing (`vendor/zenoh-pico/src/session/resource.c` @
+`_z_resource_slist_free(&zn->_local_resources);`), a key undeclared after it finding no open
+session to send on (`vendor/zenoh-pico/src/session/keyexpr.c` @
+`_z_session_weak_upgrade_if_open(&declaration->_session);`). So `zext_close` retracts the
+entities it is handed and no key: the keys go with the session's links, as upstream's do. wz's `z_close` cannot fail either (`crates/wz-capi-pico/src/session.rs` @
 `handle.drive.close();`). wz's `zext_close` undeclares the entities a program hands it, the last
 first, then closes; every step is made, and the answer is the first step that failed
 (`crates/wz-capi-pico/src/open_declared.rs` @ `let closed = z_close(session, options.cast());`): a

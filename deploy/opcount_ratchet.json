@@ -1,0 +1,6 @@
+{
+  "about": "The instructions per operation the pico C library executes, each held to the least it was read at (scripts/lib/opcount_ratchet.py, written by its --write and never by hand): a row is one operation and the process counted, wz's instructions outside its waits in a scripts/pico-compare.sh opcount run, the commit that run was of and the instrument that read it; none/wait is what one wait costs. A reading above a row past 0.1% or 0.5 instructions is red; one below it becomes the row in deploy/opcount-ratchet/lowered.json, at the next landing; a row goes up only with a reason and the recorded item that owes it.",
+  "schema": "wz-opcount-ratchet/1",
+  "cells": {},
+  "instruments": {}
+}

@@ -1071,6 +1071,8 @@ dependencies = [
  "wz-capi-port",
  "wz-codecs",
  "wz-conformance-build",
+ "wz-package-face",
+ "wz-package-slot",
  "wz-platform",
  "wz-session-core",
 ]
@@ -1194,6 +1196,17 @@ dependencies = [
  "wz-node-time",
  "wz-router-core",
  "wz-session-core",
+]
+
+[[package]]
+name = "wz-package-face"
+version = "0.1.0"
+
+[[package]]
+name = "wz-package-slot"
+version = "0.1.0"
+dependencies = [
+ "wz-package-face",
 ]
 
 [[package]]

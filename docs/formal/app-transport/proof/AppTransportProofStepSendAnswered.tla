@@ -193,10 +193,12 @@ THEOREM StepSendAnswered == ASSUME IndInv, NEW w \in Writers, SendAnswered(w) PR
         <5>. QED
           BY <5>1, <4>1, <3>1, <3>3 DEF L13
       <4>5. CASE t.ans = "took" /\ m[ll] \in Gone
-        <5>1. m'[ll] = m[ll]
-          BY <4>5 DEF SendAnswered
+        <5>1. m[ll] \notin {"Opening", "Open", "Blocked"}
+          BY <4>5 DEF Gone
+        <5>2. m' = m
+          BY <4>5, <5>1 DEF SendAnswered
         <5>. QED
-          BY <5>1, <4>5, <3>3 DEF L13
+          BY <5>1, <5>2, <3>3 DEF L13
       <4>6. CASE t.ans # "took"
         <5>1. off'[ll] = off[ll]
           BY <4>6 DEF SendAnswered
@@ -253,7 +255,22 @@ THEOREM StepSendAnswered == ASSUME IndInv, NEW w \in Writers, SendAnswered(w) PR
   <2>36. L36(j)'
     BY <2>0 , <1>0, <1>p, <1>q, <1>r, <1>s, <1>t, <1>u, <1>v DEF SendAnswered, L36, LinkInv, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Gone, Ended, EndOf, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
   <2>37. L37(j)'
-    BY <2>0 DEF SendAnswered, L37, LinkInv, TypeOK, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Gone, Ended, EndOf, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
+    <3>0. L37(j)
+      BY <2>0 DEF LinkInv
+    <3>1. /\ waiting' = waiting /\ released' = released /\ closeDue' = closeDue
+          /\ drainDue' = drainDue /\ wanted' = wanted /\ read' = read
+          /\ closeCalls' = closeCalls
+      BY DEF SendAnswered
+    <3>2. waiting[j] => j # ll
+      BY <3>0, <1>v DEF L37, Busy
+    <3>3. j # ll => m'[j] = m[j]
+      BY DEF SendAnswered, TypeOK, TV1
+    <3>4. j # ll => freed'[j] = freed[j]
+      BY DEF SendAnswered, TypeOK, TV3
+    <3>5. j # ll => (Busy(j)' <=> Busy(j))
+      BY <1>u
+    <3>. QED
+      BY <3>0, <3>1, <3>2, <3>3, <3>4, <3>5 DEF L37
   <2>38. L38(j)'
     BY <2>0 DEF SendAnswered, L38, LinkInv, TypeOK, TV1, TV2, TV3, TV4, TV5, TV6, TV7, TV8, TV9, TV10, TV11, TV12, TV13, TV14, TV15, TV16, TV17, TV18, TV19, TV20, TV21, TV22, TV23, TV24, TV25, TV26, TV27, TV28, TV29, TV30, TV31, TV32, TV33, TV34, TV35, TV36, TV37, G1, G2, G3, G4, G5, G6, G7, G8, G9, G10, G11, G12, Busy, SendHeld, HostHolds, ProgramBusy, OnLink, IdleTicket, Ticket, Machine, Gone, Ended, EndOf, Answers, Held, Done, MayCall, SawNewWritable, Named, Lends
   <2>39. L39(j)'

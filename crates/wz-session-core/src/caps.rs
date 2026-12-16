@@ -220,11 +220,14 @@ pub const MAX_QUERYABLES: usize = generated::MAX_QUERYABLES;
 pub const MAX_HISTORY_QUERYABLES: usize = generated::MAX_HISTORY_QUERYABLES;
 
 /// How many fragments a datagram link's writer writes in a row when the
-/// `datagram-fragment-pacing` policy is on ([`crate::fragment_pacing::FragmentPacer`]).
+/// `datagram-fragment-pacing` policy is on ([`crate::fragment_pacing::FragmentPacer`]). `0`
+/// states none, which is wz's own: an open under the policy that leaves it so is refused
+/// ([`crate::fragment_pacing::admit`]).
 pub const DATAGRAM_FRAGMENT_BURST: usize = generated::DATAGRAM_FRAGMENT_BURST;
 
 /// The microseconds that pass after the last fragment before the next one past the burst, when
-/// the `datagram-fragment-pacing` policy is on.
+/// the `datagram-fragment-pacing` policy is on. `0` states none, as for
+/// [`DATAGRAM_FRAGMENT_BURST`].
 pub const DATAGRAM_FRAGMENT_GAP_US: usize = generated::DATAGRAM_FRAGMENT_GAP_US;
 
 /// The most bytes of selector parameters a query from a peer may carry for the node to run it;

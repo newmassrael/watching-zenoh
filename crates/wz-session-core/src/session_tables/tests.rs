@@ -268,6 +268,15 @@ type Tables = SessionTables<Calls, Built>;
 
 /// What the tests read the tables by apart from what the session asks of them.
 impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
+    /// The one exit of a hold taken with its row whatever the session rules
+    /// ([`KeyGoes::WithRow`]), as the tests read it: the id to retract when that was the last
+    /// hold of a told declaration.
+    pub(super) fn undeclare_keyexpr(&mut self, handle: KeyexprHandle) -> Option<ExprId> {
+        self.let_go_of_keyexpr(handle, KeyGoes::WithRow)
+            .filter(|gone| gone.told)
+            .map(|gone| gone.id)
+    }
+
     /// The key expressions the session declared, as the id space a peer's key is resolved in.
     #[cfg(all(feature = "alloc", feature = "storage-profile"))]
     fn declared_space(&self) -> crate::wireexpr_resolve::OwnSpace<'_, P> {
@@ -13792,7 +13801,7 @@ fn a_declaration_no_peer_was_told_goes_with_nothing_to_retract() {
     );
     let held = tables.declare_keyexpr("demo/held").unwrap();
     let gone = tables
-        .let_go_of_keyexpr(held.handle)
+        .let_go_of_keyexpr(held.handle, KeyGoes::AsRuled)
         .expect("the last hold");
     assert_eq!((gone.id, gone.told), (held.id, false));
     assert!(tables.keyexprs().is_empty());
@@ -13808,7 +13817,7 @@ fn a_declaration_no_peer_was_told_goes_with_nothing_to_retract() {
     let told = tables.declare_keyexpr("demo/told").unwrap();
     assert!(tables.tell_keyexpr(KeyexprRef::by_id(told.id)).is_some());
     let gone = tables
-        .let_go_of_keyexpr(told.handle)
+        .let_go_of_keyexpr(told.handle, KeyGoes::AsRuled)
         .expect("the last hold");
     assert_eq!((gone.id, gone.told), (told.id, true));
 }
@@ -13824,7 +13833,10 @@ fn a_retired_declaration_keeps_its_id_and_is_held_again_with_nothing_told() {
     use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire};
     let mut tables = ruled(DeclaredKeyAnnounce::AtDeclare, DeclaredKeyRetire::AtClose);
     let declared = tables.declare_keyexpr("demo/kept").unwrap();
-    assert_eq!(tables.let_go_of_keyexpr(declared.handle), None);
+    assert_eq!(
+        tables.let_go_of_keyexpr(declared.handle, KeyGoes::AsRuled),
+        None
+    );
     assert_eq!(stage_of(&tables, &declared), KeyexprStage::Retired);
     assert_eq!(tables.keyexprs().len(), 1, "the row stays");
     assert_eq!(tables.keyexpr_by_id(declared.id), Some(declared.handle));
@@ -13841,7 +13853,7 @@ fn a_retired_declaration_keeps_its_id_and_is_held_again_with_nothing_told() {
         .declare_subscriber("demo/kept/x", Locality::Any, form, 1)
         .unwrap();
     assert_eq!(
-        tables.let_go_of_keyexpr(again.handle),
+        tables.let_go_of_keyexpr(again.handle, KeyGoes::AsRuled),
         None,
         "the subscriber holds it"
     );
@@ -13857,7 +13869,9 @@ fn a_retired_declaration_keeps_its_id_and_is_held_again_with_nothing_told() {
     // CONTROL: upstream's rule retracts with the last holder.
     let mut upstream = of_build::<Calls>();
     let told = upstream.declare_keyexpr("demo/kept").unwrap();
-    let gone = upstream.let_go_of_keyexpr(told.handle).expect("retracted");
+    let gone = upstream
+        .let_go_of_keyexpr(told.handle, KeyGoes::AsRuled)
+        .expect("retracted");
     assert_eq!((gone.id, gone.told), (told.id, true));
 }
 
@@ -13877,7 +13891,7 @@ fn a_close_begun_retracts_no_key_whose_last_holder_goes() {
     );
     let control = tables.declare_keyexpr("demo/close/control").unwrap();
     let gone = tables
-        .let_go_of_keyexpr(control.handle)
+        .let_go_of_keyexpr(control.handle, KeyGoes::AsRuled)
         .expect("CONTROL: retracted before the close");
     assert_eq!((gone.id, gone.told), (control.id, true));
 
@@ -13887,7 +13901,7 @@ fn a_close_begun_retracts_no_key_whose_last_holder_goes() {
         .declare_subscriber("demo/close/x", Locality::Any, form, 1)
         .unwrap();
     assert_eq!(
-        tables.let_go_of_keyexpr(declared.handle),
+        tables.let_go_of_keyexpr(declared.handle, KeyGoes::AsRuled),
         None,
         "the subscriber holds it"
     );
@@ -13912,7 +13926,7 @@ fn a_close_begun_retracts_no_key_whose_last_holder_goes() {
     let again = tables.declare_keyexpr("demo/close").unwrap();
     assert_eq!(again.id, declared.id, "still declared under its id");
     let gone = tables
-        .let_go_of_keyexpr(again.handle)
+        .let_go_of_keyexpr(again.handle, KeyGoes::AsRuled)
         .expect("a close that stopped retracts again");
     assert_eq!((gone.id, gone.told), (declared.id, true));
 }
@@ -13936,7 +13950,10 @@ fn a_full_table_makes_room_of_a_retired_declaration() {
         Err(RegisterError::TableFull)
     );
     assert_eq!(tables.evict_retired_keyexpr(), None, "none is retired");
-    assert_eq!(tables.let_go_of_keyexpr(first.handle), None);
+    assert_eq!(
+        tables.let_go_of_keyexpr(first.handle, KeyGoes::AsRuled),
+        None
+    );
     let gone = tables.evict_retired_keyexpr().expect("the retired row");
     assert_eq!((gone.id, gone.told), (first.id, true));
     assert_eq!(tables.keyexpr_by_id(first.id), None);
@@ -13974,7 +13991,10 @@ fn a_key_step_evicts_a_retired_declaration_only_on_a_full_table() {
         (Err(Unnamed::Table(RegisterError::TableFull)), None),
         "none is retired"
     );
-    assert_eq!(tables.let_go_of_keyexpr(first.handle), None);
+    assert_eq!(
+        tables.let_go_of_keyexpr(first.handle, KeyGoes::AsRuled),
+        None
+    );
     let (made, told) = own_declared(&mut tables, "other", any);
     made.expect("the retired row's room");
     let evicted = told.evicted.expect("the retired row");
@@ -14115,7 +14135,7 @@ fn let_go_of_all<F: RowCallbacks, P: Storage>(
     tables: &mut SessionTables<F, P>,
     holds: [Option<KeyexprHandle>; 3],
 ) -> [Option<KeyexprGone>; 3] {
-    holds.map(|hold| hold.and_then(|hold| tables.let_go_of_keyexpr(hold)))
+    holds.map(|hold| hold.and_then(|hold| tables.let_go_of_keyexpr(hold, KeyGoes::AsRuled)))
 }
 
 /// A declaration made: its row and what its key step took.
@@ -14462,7 +14482,11 @@ fn a_refused_id_retires_a_revived_declaration_again() {
     let (made, told) = own_declared(&mut tables, "demo/r", |_| true);
     let handle = made.expect("a key with room").handle;
     assert_eq!(told.rows[0], Some(handle), "CONTROL: told as it is made");
-    assert_eq!(tables.let_go_of_keyexpr(handle), None, "retired, not gone");
+    assert_eq!(
+        tables.let_go_of_keyexpr(handle, KeyGoes::AsRuled),
+        None,
+        "retired, not gone"
+    );
     let stage =
         |tables: &SessionTables<Calls, _>| tables.keyexprs().get(handle).map(|row| row.stage());
     assert_eq!(stage(&tables), Some(KeyexprStage::Retired));
