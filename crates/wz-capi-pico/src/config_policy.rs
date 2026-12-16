@@ -2344,7 +2344,7 @@ mod tests {
         (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
         (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
         (0x48cd580cd496f422, 0xca18dd10b781259c),
-        (0x7ec3b9518d9c292c, 0xe6528dc3ed8fc0d6),
+        (0x2498d71eda3041f4, 0x6923354e900bca8e),
         (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
         (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
         (0xb49d15050780f4ce, 0x0276fe7363e44e80),
