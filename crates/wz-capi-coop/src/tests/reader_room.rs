@@ -557,7 +557,7 @@ fn a_callbacks_retraction_on_a_full_link_reaches_the_peer_once_it_has_room() {
 /// the face's read, never taken as told. CONTROL: a put of the callback was refused for room before the declaration was made, and
 /// the declaration is answered as made. Turned red by a declaration taken as told when its send
 /// found no room (`TriedSend::answer`), or by a face left owing that no read writes
-/// (`DirectFace::told_owed`).
+/// (`Session::note_owing`, `owed::OwesMark::tell_told`).
 #[cfg(not(wz_told_at_once))]
 #[test]
 fn a_callbacks_declaration_on_a_full_link_reaches_the_peer_once_it_has_room() {
