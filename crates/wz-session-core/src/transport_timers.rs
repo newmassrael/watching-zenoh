@@ -214,6 +214,22 @@ fn check_link_deadlines<R: SessionRuntime, T: TimeSource>(
             None => {}
         }
     }
+    // A link that paces its fragments writes what it keeps at its due, which the turn tells it,
+    // and the next due it keeps is read after that write.
+    #[cfg(feature = "fragment-pacing")]
+    if let Some(pace_ms) = actions.link_pace_due_ms() {
+        let pace_ms = if judge.is_some() && now_ms >= pace_ms {
+            actions.pace_link();
+            actions.link_pace_due_ms()
+        } else {
+            Some(pace_ms)
+        };
+        match pace_ms {
+            Some(pace_ms) if now_ms >= pace_ms => reached = true,
+            Some(pace_ms) => due_ms = due_ms.min(pace_ms),
+            None => {}
+        }
+    }
     // A KeepAlive owed since its link had no room is tried at each turn, not woken for: a wake at
     // once would spin on a link whose room has not come back.
     #[cfg(feature = "transport-keepalive")]
