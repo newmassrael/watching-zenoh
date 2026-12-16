@@ -125,3 +125,9 @@ each step deleting an old path whole: (a) the undeclaration one body (`SessionTa
 with `settle`, the engine's `undo` and `tell_gone`), a key's hold given back and a filter's
 going by the same body; (b) the declaration one body, the order handed to the tables; (c) the key
 step and the admission each one body inside L3.
+
+Folded on 2026-12-16 (b), (c) and the refusal given back by key: built over (a), they grew every
+image. By symbol, on nostd, pdef, api and ship, the declaring bodies read +2,093, +2,825, +3,012 and
++4,289 and the give-back +338, +301, +336 and +801, because `declare_row` took the engine's
+branches in as one more body per order form and deleted none of the same size. Only (a) is kept, on
+its own branch. (b) is designed again from the relation of rows, with the order's forms gone first.
