@@ -30,7 +30,7 @@ use super::{TxLent, TxSlot, TxSlotGrant};
 use crate::bounded::Placer;
 use crate::byte_cells::{ByteBuf, CellFlag, CountedBuf, CountedByteCells, LentByteCells};
 use crate::qos::Priority;
-use crate::tx_ring::{Clear, Reservation, Through, TxRing, RING_RECORDS};
+use crate::tx_ring::{Clear, Reservation, Through, TxRing};
 
 #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
 use super::lanes::TxLanes;
@@ -315,7 +315,7 @@ impl<F: CellFlag> TxRegion<F> {
     }
 
     /// What the session is lent for `reserved`, behind `headroom` bytes.
-    fn lent_of(&self, reserved: &Reservation, headroom: usize) -> TxLent {
+    fn lent_of(&self, reserved: &Reservation<'_>, headroom: usize) -> TxLent {
         TxLent {
             grant: TxSlotGrant {
                 slot: slot_name(reserved.index()),
@@ -327,7 +327,7 @@ impl<F: CellFlag> TxRegion<F> {
     }
 
     /// The reservation lent as `slot`, where it is lent still.
-    fn lent(&self, slot: TxSlot) -> Option<Reservation> {
+    fn lent(&self, slot: TxSlot) -> Option<Reservation<'static>> {
         let index = usize::try_from(slot.0).ok()?;
         // SAFETY: a reservation is lent by its name alone (`Self::lend` keeps no other), and the
         // session hands that name back once, to the call that ends the reservation here.
@@ -346,35 +346,11 @@ impl<F: CellFlag> TxRegion<F> {
         }
     }
 
-    /// Whether the frame lent as `slot` leads: nothing lent or published before it waits to be
-    /// written.
-    pub fn leads(&self, slot: TxSlot) -> bool {
-        #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
-        if let RegionBytes::Lanes(lanes) = &self.bytes {
-            return lanes.leads(slot);
-        }
-        // A ring of one record holds nothing before it.
-        if RING_RECORDS == 1 {
-            return true;
-        }
-        self.lent(slot).is_some_and(|lent| self.ring.leads(&lent))
-    }
-
-    /// The byte at `at` of the reservation lent as `slot`.
-    pub fn byte(&self, slot: TxSlot, at: usize) -> Option<u8> {
-        #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
-        if let RegionBytes::Lanes(lanes) = &self.bytes {
-            return lanes.byte(slot, at);
-        }
-        let lent = self.lent(slot)?;
-        self.ring.bytes(&lent).get(at).copied()
-    }
-
     /// Publish the frame `start .. start + len` of the reservation lent as `slot`, sealed for the
     /// wire where it lies: `seal` is handed the reservation's bytes, the frame's start and its
-    /// end, writes what goes in front of the frame into the headroom, may change the frame's
-    /// bytes, and answers where the bytes to write lie
-    /// (a framing's seal). The record is marked `mark` for the link's
+    /// end, and whether the frame leads, nothing lent or published before it waiting to be
+    /// written; it writes what goes in front of the frame into the headroom, may change the frame's
+    /// bytes, and answers where the bytes to write lie (a framing's seal), or refuses the frame. The record is marked `mark` for the link's
     /// writer, and where it leads, handed to `write` at once, which answers the bytes it took
     /// ([`TxRing::hand_through`]). What became of it; `None`, the reservation let go, where
     /// the frame is not inside it or `seal` refuses it.
@@ -384,7 +360,7 @@ impl<F: CellFlag> TxRegion<F> {
         start: usize,
         len: usize,
         mark: u8,
-        seal: impl FnOnce(&mut [u8], usize, usize) -> Option<(usize, usize)>,
+        seal: impl FnOnce(&mut [u8], usize, usize, bool) -> Option<(usize, usize)>,
         write: impl FnOnce(&[u8]) -> usize,
     ) -> Option<Through> {
         #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
@@ -397,13 +373,12 @@ impl<F: CellFlag> TxRegion<F> {
             self.ring.hand_through(
                 index,
                 mark,
-                |bytes| {
+                |bytes, leads| {
                     let capacity = bytes.len();
                     start
                         .checked_add(len)
                         .filter(|&end| end <= capacity)
-                        .and_then(|end| seal(bytes, start, end))
-                        .filter(|&(from, to)| from < to && to <= capacity)
+                        .and_then(|end| seal(bytes, start, end, leads))
                 },
                 write,
             )
@@ -425,7 +400,7 @@ impl<F: CellFlag> TxRegion<F> {
         start: usize,
         len: usize,
         mark: u8,
-        seal: impl FnOnce(&mut [u8], usize, usize) -> Option<(usize, usize)>,
+        seal: impl FnOnce(&mut [u8], usize, usize, bool) -> Option<(usize, usize)>,
     ) -> Option<bool> {
         self.publish(slot, start, len, mark, seal, |_| 0)?;
         let room = self.has_room();
@@ -1176,9 +1151,9 @@ mod tests {
             core::ptr::copy_nonoverlapping(b"kk".as_ptr(), meanwhile.base.add(2), 2);
             core::ptr::copy_nonoverlapping(b"open".as_ptr(), open.base.add(2), 4);
         }
-        assert_eq!(region.byte(meanwhile.grant.slot, 2), Some(b'k'));
-        assert!(region.leads(open.grant.slot) && !region.leads(meanwhile.grant.slot));
-        let head = |bytes: &mut [u8], at: usize, end: usize| {
+        let led = Cell::new(None);
+        let head = |bytes: &mut [u8], at: usize, end: usize, leads: bool| {
+            led.set(Some(leads));
             bytes[at - 1] = b'>';
             Some((at - 1, end))
         };
@@ -1187,6 +1162,7 @@ mod tests {
             published(region.publish(meanwhile.grant.slot, 2, 2, 0, head, |_| 0)),
             Some(3)
         );
+        assert_eq!(led.get(), Some(false), "sealed behind the open batch");
         assert!(
             !region.owes(),
             "a frame behind the open batch is not owed until it leads"
@@ -1201,6 +1177,7 @@ mod tests {
             }),
             "it leads, and the write that took none leaves it first"
         );
+        assert_eq!(led.get(), Some(true));
         assert!(region.owes());
         assert_eq!(region.first_mark(), Some(7));
         assert_eq!(written(&region).as_deref(), Some(&b">open"[..]));
@@ -1224,7 +1201,7 @@ mod tests {
             core::ptr::copy_nonoverlapping(b"rest".as_ptr(), first.base, 4);
             core::ptr::copy_nonoverlapping(b"nx".as_ptr(), next.base, 2);
         }
-        let whole = |_: &mut [u8], at: usize, end: usize| Some((at, end));
+        let whole = |_: &mut [u8], at: usize, end: usize, _: bool| Some((at, end));
         assert!(region
             .publish(first.grant.slot, 0, 4, 0, whole, |_| 0)
             .is_some());
@@ -1260,7 +1237,7 @@ mod tests {
         let region = TxRegion::slotted(buffers.claim().expect("a buffer"), 16);
         let lent = region.lend(16, 0).expect("the whole ring");
         assert_eq!(
-            region.publish(lent.grant.slot, 0, 4, 0, |_, _, _| None, |_| 0),
+            region.publish(lent.grant.slot, 0, 4, 0, |_, _, _, _| None, |_| 0),
             None
         );
         assert!(!region.owes() && region.has_room(), "its bytes are back");
@@ -1271,7 +1248,7 @@ mod tests {
                 4,
                 16,
                 0,
-                |_, at, end| Some((at, end)),
+                |_, at, end, _| Some((at, end)),
                 |_| 0
             ),
             None
@@ -1309,7 +1286,7 @@ mod tests {
     #[cfg(not(wz_ring_of_batches))]
     fn left(region: &TxRegion, slot: TxSlot, len: usize) -> bool {
         region
-            .publish(slot, 0, len, 0, |_, from, end| Some((from, end)), |_| 0)
+            .publish(slot, 0, len, 0, |_, from, end, _| Some((from, end)), |_| 0)
             .is_some()
     }
 
@@ -1327,7 +1304,9 @@ mod tests {
             let lent = region.lend(16, 0).expect("room for a frame");
             // SAFETY: the frame's 16 bytes were lent to this test alone.
             unsafe { core::ptr::write_bytes(lent.base, byte, 16) };
-            left.push(region.park(lent.grant.slot, 0, 16, 0, |_, from, end| Some((from, end))));
+            left.push(region.park(lent.grant.slot, 0, 16, 0, |_, from, end, _| {
+                Some((from, end))
+            }));
             if left.len() == 1 {
                 assert!(region.parked(), "left for later, with room behind it");
             }
@@ -1588,7 +1567,9 @@ mod tests {
             let lent = region.lend(16, 0).expect("room for a batch");
             // SAFETY: the batch's 16 bytes were lent to this test alone.
             unsafe { core::ptr::write_bytes(lent.base, byte, 16) };
-            left.push(region.park(lent.grant.slot, 0, 16, 0, |_, from, end| Some((from, end))));
+            left.push(region.park(lent.grant.slot, 0, 16, 0, |_, from, end, _| {
+                Some((from, end))
+            }));
         }
         assert_eq!(left, [Some(true), Some(true), Some(false)]);
         let taken = region.write_published(|parts| parts.iter().map(|part| part.len()).sum());

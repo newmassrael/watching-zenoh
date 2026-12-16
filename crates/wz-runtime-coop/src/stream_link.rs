@@ -3758,9 +3758,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             return self.hand_over(slot, start, len, reliability, priority);
         }
         let ring = tx.region();
-        let parked = ring.park(slot, start, len, lane_mark(priority), |bytes, at, end| {
-            self.seal(bytes, at, end)
-        });
+        let parked = ring.park(
+            slot,
+            start,
+            len,
+            lane_mark(priority),
+            |bytes, at, end, _| self.seal(bytes, at, end),
+        );
         if parked == Some(true) {
             return LinkSendOutcome::Sent;
         }
@@ -3839,28 +3843,26 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             ring.abort(slot);
             return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
         }
-        if len == 1
-            && !ring.leads(slot)
-            && ring.byte(slot, start) == Some(wz_session_core::wire_const::T_MID_KEEP_ALIVE)
-        {
-            ring.abort(slot);
-            // What was left for later speaks the line in its place, so it may not wait longer.
-            if ring.parked() {
-                self.write_owed(&tx);
-            }
-            return LinkSendOutcome::Sent;
-        }
         // A frame that leads is written from where it was sealed, the walk of what is owed
         // (`Self::write_owed`) left for what it does not settle: a unit of the framing's own the
         // stream took part of, which goes first, or what is still owed once the frame is written.
         let mut failed = None;
         let mut begun = false;
+        let mut spoken = false;
         let through = ring.publish(
             slot,
             start,
             len,
             lane_mark(priority),
-            |bytes, at, end| self.seal(bytes, at, end),
+            |bytes, at, end, leads| {
+                spoken = !leads
+                    && len == 1
+                    && bytes.get(at) == Some(&wz_session_core::wire_const::T_MID_KEEP_ALIVE);
+                if spoken {
+                    return None;
+                }
+                self.seal(bytes, at, end)
+            },
             |rest| {
                 if self.framing.control_begun() {
                     begun = true;
@@ -3884,6 +3886,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
         }
         let Some(through) = through else {
+            if spoken {
+                // What was left for later speaks the line in its place, so it may not wait longer.
+                if ring.parked() {
+                    self.write_owed(&tx);
+                }
+                return LinkSendOutcome::Sent;
+            }
             // A reservation refused here is let go, and may have led the ring: what was published
             // behind it leads now, and is written with the rest.
             self.write_owed(&tx);

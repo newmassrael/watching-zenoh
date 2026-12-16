@@ -469,7 +469,7 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>, W: PlaceWire + ?Sized> BatchLend<W> for OwnBa
 #[derive(Debug)]
 pub struct RingBatch<'r, 'a, C: CellFlag> {
     ring: &'r TxRing<'a, C>,
-    held: Option<Reservation>,
+    held: Option<Reservation<'a>>,
 }
 
 impl<'r, 'a, C: CellFlag> RingBatch<'r, 'a, C> {
@@ -4425,9 +4425,9 @@ mod tests {
     /// The records a ring's reader takes, each a batch, in the order they were committed.
     fn drain(ring: &TxRing<'_, Cell<bool>>) -> Vec<Vec<u8>> {
         let mut records = Vec::new();
-        while ring.take_record(|batch| {
+        while ring.take_record_part(|batch| {
             records.push(batch.to_vec());
-            true
+            batch.len()
         }) > 0
         {}
         records

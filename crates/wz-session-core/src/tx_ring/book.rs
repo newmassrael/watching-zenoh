@@ -2,16 +2,34 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The book of a ring's records: `R` places, the ring's [`RING_RECORDS`](super::RING_RECORDS). A
-//! ring of one place is the same book, its one record the oldest and the newest.
+//! record names its own turn, so the book holds nothing beside its records and a place whose record
+//! is gone is free at once, whatever is held around it.
 
-use super::{Reservation, State};
+/// Whose a record is. `Gone` first, so a book of no record is all zero bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum State {
+    /// Nobody's: sent, taken whole or let go, its place free.
+    Gone,
+    /// The writer's, being written.
+    Reserved,
+    /// The reader's to take.
+    Published,
+    /// The reader's, which takes of it now.
+    Taking,
+}
 
-/// A record's place: `room` bytes from `at`.
+/// A record: the bytes `at .. end` of the ring.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Record {
+    /// The first of its bytes: of those lent the writer while it is reserved, of those left to
+    /// take once it is published.
     at: usize,
-    room: usize,
-    /// What the writer marked the record with as it published it ([`TxRing::publish_marked`]).
+    end: usize,
+    /// Its turn, one past the newest record's when it was reserved. Turns are compared as they
+    /// wrap: each record lies behind the one before it and none passes the oldest, so the turns of
+    /// the records held at once span no more than the ring has bytes.
+    turn: u32,
+    /// What the writer marked it with as it handed it back.
     mark: u8,
     state: State,
 }
@@ -19,93 +37,54 @@ struct Record {
 impl Record {
     const NONE: Self = Self {
         at: 0,
-        room: 0,
+        end: 0,
+        turn: 0,
         mark: 0,
         state: State::Gone,
     };
+
+    /// Whether the record waits for the reader or is being taken.
+    fn published(&self) -> bool {
+        matches!(self.state, State::Published | State::Taking)
+    }
+
+    /// Whether the record was reserved before `other`.
+    fn before(&self, other: &Self) -> bool {
+        self.turn.wrapping_sub(other.turn) > u32::MAX / 2
+    }
 }
 
-/// The records of the ring, oldest first, in a circle of `R` places. Settled at every
-/// take of the hold: the oldest and the newest record are not gone, as each change that leaves a
-/// record gone settles the book before it lets the hold go (`Book::forget`, `Book::took`,
-/// `Book::hand_back`), so a question of the book reads it as it is.
+/// The records of the ring, each at the place it was reserved at until it is gone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Book<const R: usize> {
     records: [Record; R],
-    /// The place of the oldest record, always below `R`.
-    first: usize,
-    count: usize,
-    /// How many wire bytes of the first record the reader has taken.
-    part: usize,
 }
 
 impl<const R: usize> Book<R> {
     /// No record held.
     pub(super) const EMPTY: Self = Self {
         records: [Record::NONE; R],
-        first: 0,
-        count: 0,
-        part: 0,
     };
 
-    /// `at` steps on from `from` round the circle of `R` places, `from` below it and `at` at most
-    /// it: a subtraction where a remainder would divide.
-    fn round(from: usize, at: usize) -> usize {
-        let place = from.wrapping_add(at);
-        if place >= R {
-            place.wrapping_sub(R)
-        } else {
-            place
-        }
+    /// The records held, each with its place.
+    fn held(&self) -> impl Iterator<Item = (usize, &Record)> {
+        self.records
+            .iter()
+            .enumerate()
+            .filter(|(_, record)| record.state != State::Gone)
     }
 
-    /// The place of the record `nth` from the oldest, `nth` at most `R`.
-    fn index(&self, nth: usize) -> usize {
-        Self::round(self.first, nth)
+    /// The oldest record held, with its place.
+    fn oldest(&self) -> Option<(usize, &Record)> {
+        self.held()
+            .reduce(|old, next| if next.1.before(old.1) { next } else { old })
     }
 
-    /// The record at place `index`, where it holds one now.
-    fn live(&self, index: usize) -> Option<&Record> {
-        let record = self.records.get(index)?;
-        (Self::round(index, R.wrapping_sub(self.first)) < self.count).then_some(record)
-    }
-
-    /// The record `nth` from the oldest, where there is one.
-    fn nth(&self, nth: usize) -> Option<&Record> {
-        if nth >= self.count {
-            return None;
-        }
-        self.records.get(self.index(nth))
-    }
-
-    /// Whether the record `nth` from the oldest is gone.
-    fn gone(&self, nth: usize) -> bool {
-        self.nth(nth)
-            .is_some_and(|record| record.state == State::Gone)
-    }
-
-    /// Records whose bytes nothing reads any more give them back: from the oldest end, and from
-    /// the newest, which nothing lies behind. Each end gives back at most every place.
-    #[cfg_attr(not(wz_ring_of_batches), inline(never))]
-    fn settle(&mut self) {
-        for _ in 0..R {
-            if !self.gone(0) {
-                break;
-            }
-            self.first = self.index(1);
-            self.count = self.count.wrapping_sub(1);
-            self.part = 0;
-        }
-        for _ in 0..R {
-            if !self.gone(self.count.wrapping_sub(1)) {
-                break;
-            }
-            self.count = self.count.wrapping_sub(1);
-        }
-        if self.count == 0 {
-            self.first = 0;
-            self.part = 0;
-        }
+    /// The newest record held.
+    fn newest(&self) -> Option<&Record> {
+        self.held()
+            .map(|(_, record)| record)
+            .reduce(|new, next| if new.before(next) { next } else { new })
     }
 
     /// Where a record of `need` bytes starts in a ring of `len` bytes: behind the newest record
@@ -114,15 +93,13 @@ impl<const R: usize> Book<R> {
     /// of the book holds a record.
     #[cfg_attr(not(wz_ring_of_batches), inline(never))]
     pub(super) fn place(&self, len: usize, need: usize) -> Option<usize> {
-        if need > len || self.count >= R {
+        if need > len || !self.has_places(1) {
             return None;
         }
-        let (Some(oldest), Some(newest)) = (self.nth(0), self.nth(self.count.wrapping_sub(1)))
-        else {
+        let (Some((_, oldest)), Some(newest)) = (self.oldest(), self.newest()) else {
             return Some(0);
         };
-        let tail = oldest.at;
-        let head = newest.at.checked_add(newest.room)?;
+        let (tail, head) = (oldest.at, newest.end);
         if newest.at >= tail {
             if len.checked_sub(head)? >= need {
                 Some(head)
@@ -136,281 +113,252 @@ impl<const R: usize> Book<R> {
 
     /// Whether the book has a free place for each of `records` more records.
     pub(super) fn has_places(&self, records: usize) -> bool {
-        self.count.saturating_add(records) <= R
+        R.wrapping_sub(self.held().count()) >= records
     }
 
-    /// Whether a record in `state` is in the book.
-    fn any(&self, state: impl Fn(&State) -> bool) -> bool {
-        (0..R).any(|nth| self.nth(nth).is_some_and(|record| state(&record.state)))
-    }
-
-    /// Whether no record is published, waiting for the reader.
-    pub(super) fn none_published(&self) -> bool {
-        !self.any(|state| matches!(state, State::Published { .. }))
+    /// Whether a record waits for the reader, or is being taken.
+    pub(super) fn any_published(&self) -> bool {
+        self.held().any(|(_, record)| record.published())
     }
 
     /// Whether the writer holds a reserved record.
     pub(super) fn any_reserved(&self) -> bool {
-        self.any(|state| *state == State::Reserved)
+        self.held()
+            .any(|(_, record)| record.state == State::Reserved)
     }
 
     /// Book a record of `want` bytes in a ring of `len`: its place and where it starts.
     pub(super) fn reserve(&mut self, len: usize, want: usize) -> Option<(usize, usize)> {
         let at = self.place(len, want)?;
-        let index = self.index(self.count);
-        *self.records.get_mut(index)? = Record {
+        let turn = self
+            .newest()
+            .map_or(0, |newest| newest.turn.wrapping_add(1));
+        let (index, record) = self
+            .records
+            .iter_mut()
+            .enumerate()
+            .find(|(_, record)| record.state == State::Gone)?;
+        *record = Record {
             at,
-            room: want,
+            // Inside the ring, which `place` found room in.
+            end: at.wrapping_add(want),
+            turn,
             mark: 0,
             state: State::Reserved,
         };
-        self.count = self.count.wrapping_add(1);
         Some((index, at))
     }
 
-    /// Where the reserved record at place `index` starts and how long it is.
+    /// The bytes `at .. end` of the record reserved at place `index`.
     #[cfg_attr(not(wz_ring_of_batches), inline(never))]
     pub(super) fn reserved(&self, index: usize) -> Option<(usize, usize)> {
-        self.live(index)
+        self.records
+            .get(index)
             .filter(|record| record.state == State::Reserved)
-            .map(|record| (record.at, record.room))
+            .map(|record| (record.at, record.end))
     }
 
-    /// Where the reserved record at place `index` starts, how long it is and whether it is the
-    /// oldest record: a record that leads while it is reserved leads until it is published, as only
-    /// the records before it could take that from it.
-    pub(super) fn lead_reserved(&self, index: usize) -> Option<(usize, usize, bool)> {
-        let (at, room) = self.reserved(index)?;
-        Some((at, room, self.count > 0 && self.first == index))
+    /// Whether the record at place `index` is the oldest held. One that leads while it is reserved
+    /// leads until it is handed back, as only the records before it could take that from it.
+    pub(super) fn leads(&self, index: usize) -> bool {
+        self.oldest().is_some_and(|(oldest, _)| oldest == index)
     }
 
-    /// `reservation`, the oldest record, written through as the wire bytes `from .. end` of which
-    /// the stream took `taken`: gone where it took them all, and published marked `mark` with
-    /// those taken counted as the reader's otherwise. Whether a published record is owed after it.
-    pub(super) fn hand_back(
-        &mut self,
-        reservation: &Reservation,
-        from: usize,
-        end: usize,
-        mark: u8,
-        taken: usize,
-    ) -> bool {
-        if self.leads(reservation) {
-            if taken >= end.saturating_sub(from) {
-                if let Some(record) = self.records.get_mut(reservation.index) {
-                    record.state = State::Gone;
-                }
-                self.part = 0;
-                self.settle();
-            } else if self.publish(reservation, from, end, mark) != 0 {
-                self.part = taken;
-            }
-        }
-        self.first().is_some()
-    }
-
-    /// Whether `reservation` names a record the writer holds.
-    pub(super) fn holds(&self, reservation: &Reservation) -> bool {
-        self.reserved(reservation.index) == Some((reservation.at, reservation.room))
-    }
-
-    /// Whether `reservation` is the oldest record.
-    pub(super) fn leads(&self, reservation: &Reservation) -> bool {
-        self.count > 0 && self.first == reservation.index && self.holds(reservation)
-    }
-
-    /// Where what is left of the oldest record's wire bytes lies, how many of them the reader has
-    /// taken and its mark, where it is published.
+    /// The mark of the oldest record, where it is published.
     #[cfg_attr(not(wz_ring_of_batches), inline(never))]
-    pub(super) fn first(&self) -> Option<(usize, usize, usize, u8)> {
-        let part = self.part;
-        let record = self.nth(0)?;
-        match record.state {
-            State::Published { from, end } => Some((
-                record.at.saturating_add(from).saturating_add(part),
-                record.at.saturating_add(end),
-                part,
-                record.mark,
-            )),
-            _ => None,
+    pub(super) fn first_mark(&self) -> Option<u8> {
+        self.oldest()
+            .filter(|(_, record)| record.published())
+            .map(|(_, record)| record.mark)
+    }
+
+    /// The bytes `at .. end` are what is left of the record at place `index`, the reader's to
+    /// take; of none left, the record is gone. Every end of a hold on a record is this: a
+    /// reservation published or let go, a frame its writer wrote through, a take.
+    pub(super) fn leave(&mut self, index: usize, at: usize, end: usize) {
+        if let Some(record) = self.records.get_mut(index) {
+            record.at = at;
+            record.end = end;
+            record.state = if at < end {
+                State::Published
+            } else {
+                State::Gone
+            };
         }
     }
 
-    /// `reservation` published as the wire bytes `from .. end`, marked `mark`: the bytes
-    /// published, none for a reservation the writer does not hold.
-    pub(super) fn publish(
-        &mut self,
-        reservation: &Reservation,
-        from: usize,
-        end: usize,
-        mark: u8,
-    ) -> usize {
-        if !self.holds(reservation) {
+    /// [`Self::leave`] of the writer, the record marked `mark`: whether the oldest record is now
+    /// published, which the reader is owed.
+    #[cfg_attr(not(wz_ring_of_batches), inline(never))]
+    pub(super) fn hand_back(&mut self, index: usize, at: usize, end: usize, mark: u8) -> bool {
+        if let Some(record) = self.records.get_mut(index) {
+            record.mark = mark;
+        }
+        self.leave(index, at, end);
+        self.first_mark().is_some()
+    }
+
+    /// The oldest record, where it is published and no reader takes of it, taken of from now until
+    /// it is left ([`Self::leave`]): its place and what is left of it.
+    pub(super) fn take(&mut self) -> Option<(usize, usize, usize)> {
+        let (index, _) = self.oldest()?;
+        let record = self.records.get_mut(index)?;
+        if record.state != State::Published {
+            return None;
+        }
+        record.state = State::Taking;
+        Some((index, record.at, record.end))
+    }
+
+    /// [`Self::take`], and what is left of each record published behind it, oldest first, up to
+    /// the first still reserved, into `run`: how many. Only the oldest is marked as taken of,
+    /// which keeps every other reader off those behind it.
+    pub(super) fn take_run(&mut self, run: &mut [(usize, usize); R]) -> usize {
+        if self.take().is_none() {
             return 0;
         }
-        let newest = self.index(self.count.wrapping_sub(1)) == reservation.index;
-        if let Some(record) = self.records.get_mut(reservation.index) {
-            record.state = State::Published { from, end };
-            record.mark = mark;
-            if newest {
-                record.room = end;
-            }
-        }
-        end.saturating_sub(from)
-    }
-
-    /// The record of `reservation` is gone, where the writer holds it.
-    pub(super) fn forget(&mut self, reservation: &Reservation) {
-        if !self.holds(reservation) {
-            return;
-        }
-        if let Some(record) = self.records.get_mut(reservation.index) {
-            record.state = State::Gone;
-        }
-        self.settle();
-    }
-
-    /// Where what is left of each published record lies, from the oldest on, into `run`: the
-    /// records gone among them (sent out of their turn) passed over, up to the first that is not
-    /// published or gone. How many spans were written.
-    pub(super) fn published_run(&self, run: &mut [(usize, usize); R]) -> usize {
-        let mut part = self.part;
-        let mut spans = 0;
-        for nth in 0..R {
-            let Some(record) = self.nth(nth) else {
+        let mut spans = 0usize;
+        let mut next = self.oldest().map(|(_, record)| record);
+        for span in run {
+            let Some(record) = next.filter(|record| record.published()) else {
                 break;
             };
-            let State::Published { from, end } = record.state else {
-                if record.state == State::Gone {
-                    continue;
-                }
-                break;
-            };
-            let Some(span) = run.get_mut(spans) else {
-                break;
-            };
-            *span = (
-                record.at.saturating_add(from).saturating_add(part),
-                record.at.saturating_add(end),
-            );
-            part = 0;
+            *span = (record.at, record.end);
             spans = spans.saturating_add(1);
+            next = self
+                .held()
+                .map(|(_, behind)| behind)
+                .filter(|behind| record.before(behind))
+                .reduce(|old, next| if next.before(old) { next } else { old });
         }
         spans
     }
 
-    /// The reader took `taken` bytes of the run [`Self::published_run`] answered, from the
-    /// oldest record on: each record whose rest they cover is taken whole, and the one they end
-    /// inside keeps the rest first.
-    pub(super) fn took_run(&mut self, mut taken: usize) {
+    /// The reader took `taken` bytes of the run [`Self::take_run`] answered, from the oldest
+    /// record on: each record whose rest they cover is gone, and the one they end inside keeps the
+    /// rest first.
+    pub(super) fn leave_run(&mut self, mut taken: usize) {
         for _ in 0..R {
+            let Some((index, at, end)) = self
+                .oldest()
+                .filter(|(_, record)| record.published())
+                .map(|(index, record)| (index, record.at, record.end))
+            else {
+                return;
+            };
+            let from = end.min(at.saturating_add(taken));
+            self.leave(index, from, end);
+            taken = taken.saturating_sub(from.saturating_sub(at));
             if taken == 0 {
                 return;
             }
-            let Some((from, to, _, _)) = self.first() else {
-                return;
-            };
-            let rest = to.saturating_sub(from);
-            if taken < rest {
-                self.took(taken, false);
-                return;
-            }
-            self.took(rest, true);
-            taken = taken.saturating_sub(rest);
         }
-    }
-
-    /// The reader took `taken` more bytes of the oldest record, `whole` where that is the rest.
-    pub(super) fn took(&mut self, taken: usize, whole: bool) {
-        if whole {
-            if let Some(record) = self.records.get_mut(self.first) {
-                record.state = State::Gone;
-            }
-            self.part = 0;
-        } else {
-            self.part = self.part.saturating_add(taken);
-        }
-        self.settle();
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Book, Reservation};
+    use super::Book;
 
     /// A book of one place: the ring of one batch.
     type One = Book<1>;
 
-    fn held(room: usize) -> Reservation {
-        Reservation {
-            ring: 0,
-            index: 0,
-            at: 0,
-            room,
-        }
-    }
-
-    /// In a book of one place the record is the writer's until it is published and the reader's
+    /// In a book of one place the record is the writer's until it is handed back and the reader's
     /// until it took the whole of it: nothing else is reserved in either, and the part taken
     /// leaves first. Turned red by a `Book::place` that answers while the one place is held, or by
-    /// a `Book::took` that gives back a record taken in part.
+    /// a `Book::leave` that gives back a record taken in part.
     #[test]
     fn the_one_record_is_the_writers_then_the_readers_then_free() {
         let mut book = One::EMPTY;
         assert_eq!(book.place(8, 9), None, "longer than the ring");
         assert_eq!(book.reserve(8, 8), Some((0, 0)));
-        assert!(book.any_reserved() && book.none_published());
+        assert!(book.any_reserved() && !book.any_published());
         assert_eq!(book.reserved(0), Some((0, 8)));
+        assert!(book.leads(0));
         assert_eq!(book.place(8, 1), None, "the writer's");
         assert!(!book.has_places(1), "no other place");
-        assert_eq!(book.first(), None, "nothing for the reader yet");
-        assert!(book.holds(&held(8)) && book.leads(&held(8)));
-        assert_eq!(book.publish(&held(8), 2, 7, 3), 5);
-        assert!(!book.any_reserved() && !book.none_published());
+        assert_eq!(book.take(), None, "nothing for the reader yet");
+        assert!(book.hand_back(0, 2, 7, 3), "owed");
+        assert!(!book.any_reserved() && book.any_published());
+        assert_eq!(book.reserved(0), None, "the writer's no more");
         assert_eq!(book.place(8, 1), None, "the reader's");
-        assert_eq!(book.first(), Some((2, 7, 0, 3)));
-        book.took(2, false);
-        assert_eq!(book.first(), Some((4, 7, 2, 3)), "the rest, first");
-        book.took(3, true);
-        assert_eq!(book.first(), None);
+        assert_eq!(book.first_mark(), Some(3));
+        assert_eq!(book.take(), Some((0, 2, 7)));
+        assert_eq!(book.take(), None, "one reader at a time");
+        assert_eq!(book.first_mark(), Some(3), "owed until it is taken whole");
+        book.leave(0, 4, 7);
+        assert_eq!(book.take(), Some((0, 4, 7)), "the rest, first");
+        book.leave(0, 7, 7);
+        assert_eq!(book.take(), None);
+        assert_eq!(book.first_mark(), None);
         assert_eq!(book.place(8, 8), Some(0), "free");
         assert!(book.has_places(1));
     }
 
-    /// In a book of one place a record let go, or written through whole, is free; one the wire
-    /// took part of keeps its rest first; a reservation that is no longer the record's publishes
-    /// and lets go of nothing. Turned red by a `Book::hand_back` that keeps a record taken whole,
-    /// or by a `Book::publish` that does not ask `Book::holds`.
+    /// A record handed back with no byte left is free and owes nothing; one the wire took part of
+    /// keeps its rest first. Turned red by a `Book::hand_back` that publishes a record of no byte.
     #[test]
     fn a_record_with_nothing_left_is_free() {
         let mut book = One::EMPTY;
-        assert_eq!(book.publish(&held(4), 0, 4, 0), 0, "never reserved");
         assert_eq!(book.reserve(8, 4), Some((0, 0)));
-        book.forget(&held(5));
-        assert!(book.any_reserved(), "another reservation's");
-        book.forget(&held(4));
+        assert!(!book.hand_back(0, 4, 4, 0), "written through whole");
         assert_eq!(book.place(8, 8), Some(0));
         assert_eq!(book.reserve(8, 4), Some((0, 0)));
-        assert!(!book.hand_back(&held(4), 0, 4, 0, 4), "taken whole");
-        assert_eq!(book.place(8, 8), Some(0));
-        assert_eq!(book.reserve(8, 4), Some((0, 0)));
-        assert!(book.hand_back(&held(4), 1, 4, 0, 1), "the rest is owed");
-        assert_eq!(book.first(), Some((2, 4, 1, 0)));
+        assert!(book.hand_back(0, 2, 4, 0), "the rest is owed");
+        assert_eq!(book.take(), Some((0, 2, 4)));
     }
 
     /// The run of a book of one place is its one published record, and a take across it frees
-    /// the place. Turned red by a `Book::published_run` that answers a span past the book.
+    /// the place. Turned red by a `Book::take_run` that answers a span past the book.
     #[test]
     fn the_run_of_one_place_is_its_record() {
         let mut book = One::EMPTY;
         let mut run = [(0, 0); 1];
-        assert_eq!(book.published_run(&mut run), 0);
+        assert_eq!(book.take_run(&mut run), 0);
         assert_eq!(book.reserve(8, 6), Some((0, 0)));
-        assert_eq!(book.publish(&held(6), 1, 6, 0), 5);
-        assert_eq!(book.published_run(&mut run), 1);
+        assert!(book.hand_back(0, 1, 6, 0));
+        assert_eq!(book.take_run(&mut run), 1);
         assert_eq!(run, [(1, 6)]);
-        book.took_run(5);
-        assert_eq!(book.first(), None);
+        assert_eq!(book.take(), None, "the run is taken of");
+        book.leave_run(0);
+        assert_eq!(book.take_run(&mut run), 1, "nothing taken, the same run");
+        book.leave_run(5);
+        assert_eq!(book.take(), None);
         assert_eq!(book.place(8, 8), Some(0));
+    }
+
+    /// A place whose record is gone is reserved again while the records around it are held, and
+    /// the record there is the newest whatever its place. Turned red by a turn read off the place,
+    /// or by a gone record that keeps its place until those before it go.
+    #[test]
+    fn a_freed_place_holds_the_newest_record() {
+        let mut book = Book::<3>::EMPTY;
+        assert_eq!(book.reserve(16, 4), Some((0, 0)));
+        assert_eq!(book.reserve(16, 4), Some((1, 4)));
+        assert_eq!(book.reserve(16, 4), Some((2, 8)));
+        assert!(!book.has_places(1));
+        book.leave(1, 0, 0);
+        assert!(book.has_places(1) && !book.has_places(2));
+        assert_eq!(book.reserve(16, 4), Some((1, 12)), "behind the newest");
+        assert!(book.leads(0) && !book.leads(1) && !book.leads(2));
+        book.leave(0, 0, 0);
+        assert!(book.leads(2), "reserved before the one at place 1");
+        book.leave(2, 0, 0);
+        assert!(book.leads(1));
+    }
+
+    /// Turns are compared as they wrap: the record reserved after the last turn is the newest.
+    /// Turned red by turns compared as numbers.
+    #[test]
+    fn a_turn_past_the_last_is_the_newest() {
+        let mut book = Book::<2>::EMPTY;
+        assert_eq!(book.reserve(16, 4), Some((0, 0)));
+        book.records[0].turn = u32::MAX;
+        assert_eq!(book.reserve(16, 4), Some((1, 4)));
+        assert_eq!(book.records[1].turn, 0);
+        assert!(book.leads(0) && !book.leads(1));
+        assert_eq!(book.place(16, 4), None, "both places are held");
+        book.leave(0, 0, 0);
+        assert_eq!(book.place(16, 8), Some(8), "behind the newest");
     }
 }
