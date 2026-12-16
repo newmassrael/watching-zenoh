@@ -430,6 +430,7 @@ pub unsafe extern "C" fn wz_capi_c_member_drop(this_: *mut wz_capi_c_moved_membe
         drop wz_capi_c_owned_member_t,
         wz_capi_c_moved_member_t,
         wz_capi_c_internal_member_null,
+        wz_capi_c_internal_member_check,
         wz_capi_c_member_drop,
     );
     let _ = guarded(|| {
@@ -588,7 +589,7 @@ macro_rules! closure_doors {
             /// `this_` null or a valid owned closure.
             unsafe fn holds(this_: *const Self) -> bool {
                 // SAFETY: the caller's contract.
-                !this_.is_null() && unsafe { (*this_).call }.is_some()
+                unsafe { crate::abi::check_owned(this_) }
             }
 
             /// The C call door's body.
@@ -724,6 +725,7 @@ pub unsafe extern "C" fn wz_capi_c_closure_member_drop(
         drop wz_capi_c_owned_closure_member_t,
         wz_capi_c_moved_closure_member_t,
         wz_capi_c_internal_closure_member_null,
+        wz_capi_c_internal_closure_member_check,
         wz_capi_c_closure_member_drop,
     );
     // SAFETY: the caller's contract, delegated.
@@ -805,6 +807,7 @@ pub unsafe extern "C" fn wz_capi_c_closure_group_event_drop(
         drop wz_capi_c_owned_closure_group_event_t,
         wz_capi_c_moved_closure_group_event_t,
         wz_capi_c_internal_closure_group_event_null,
+        wz_capi_c_internal_closure_group_event_check,
         wz_capi_c_closure_group_event_drop,
     );
     // SAFETY: the caller's contract, delegated.
@@ -1273,6 +1276,7 @@ pub unsafe extern "C" fn wz_capi_c_group_drop(this_: *mut wz_capi_c_moved_group_
         drop wz_capi_c_owned_group_t,
         wz_capi_c_moved_group_t,
         wz_capi_c_internal_group_null,
+        wz_capi_c_internal_group_check,
         wz_capi_c_group_drop,
     );
     let _ = guarded(|| {

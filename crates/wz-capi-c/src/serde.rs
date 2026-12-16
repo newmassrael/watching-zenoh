@@ -245,6 +245,7 @@ pub unsafe extern "C" fn ze_serializer_drop(this_: *mut ze_moved_serializer_t) {
         drop ze_owned_serializer_t,
         ze_moved_serializer_t,
         ze_internal_serializer_null,
+        ze_internal_serializer_check,
         ze_serializer_drop,
     );
     // SAFETY: as `ze_serializer_finish` — one state type, one handle shape.
