@@ -1320,6 +1320,20 @@ abis = ["core", "c"]
 implies = []
 help = "A scouting window of a host that lists no multicast interface asks on one socket bound to the family wildcard, its egress left to the kernel, as zenoh's scout does. Off, as zenoh-pico's scout, such a window has no socket to ask on and finds nobody unless it reads the scouting group's own socket."
 
+[[capability]]
+id = "zenoh-session-rules"
+kconfig = "WZ_CAP_ZENOH_SESSION_RULES"
+os_needs = []
+# zenoh's side of the policies below, one capability for all of them: each is a rule zenoh's
+# session follows and zenoh-pico's does not, and the two originals that follow one follow every
+# one. A build without it has zenoh-pico's side alone, so each is a constant of the build and no
+# rule of zenoh's is linked. The pico ABI does not have it: no session of zenoh-pico's follows one,
+# and a program of that ABI could state none before it.
+upstream_on = ["zenoh", "zenoh-c"]
+abis = ["core", "c"]
+implies = []
+help = "The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, stale-sn-chain, reply-ext-chain, reply-err-qos and initial-push-remote. Off, each of those policies holds zenoh-pico's value alone."
+
 # A clock the application registers (the observation plane's time, a clock with a quality): a
 # hardware clock or a time
 # master the device has, which the node reads in place of the system clock. wz's own door, with no
@@ -9046,7 +9060,9 @@ reason = "No key of upstream's configuration states it: zenoh's quic/ link is qu
 # The build's value of the policy is always inside its domain; a domain of one value makes the
 # policy a constant of the build, held in no byte.
 #
-# A bool policy whose code a behaviour capability carries names it in `capability`: the capability
+# A policy whose code a behaviour capability carries names it in `capability`: a bool is that
+# capability's one switch, and choices may share a capability, each with its first value alone in a
+# build without it. Of a bool, the capability
 # puts the code in the build and the policy turns it on, its `default` zenoh-pico's as for every
 # policy (docs/design/behaviour-capabilities-as-policies.md). A build without the capability keeps
 # its first value, `off`, alone in the policy's domain and runs it whatever the `default`, as the
@@ -9692,6 +9708,7 @@ kind = "choice"
 kconfig = "WZ_POLICY_JOIN_SN_RESOLUTION"
 choices = ["own", "default"]
 default = "own"
+capability = "zenoh-session-rules"
 upstream = "States the 32-bit default in every Join whatever width the group's sequence numbers run at (`io/zenoh-transport/src/multicast/link.rs` @ `resolution: Resolution::default(),`), while a member refuses a Join that states another width than the one its configuration names (`io/zenoh-transport/src/multicast/rx.rs` @ `if join.resolution != self.manager.config.resolution {`)."
 scope = "session"
 binding = "open"
@@ -9707,6 +9724,7 @@ the 32-bit default whatever width the session runs at. A member compares the
 width a Join states with its own under either value, so under `default` a
 group whose width is not 32 bits refuses every Join, its own members' as
 zenoh's. The two values write the same Join for a group of 32 bits.
+A build without the zenoh-session-rules capability has only own.
 '''
 
 [policy.original_default]
@@ -9723,6 +9741,7 @@ kind = "choice"
 kconfig = "WZ_POLICY_OPEN_INITIAL_SN"
 choices = ["zero", "zid-hash"]
 default = "zero"
+capability = "zenoh-session-rules"
 upstream = "Announces in its OpenSyn and its OpenAck an origin hashed from its own zid and its peer's, the same for every attempt of one pair of nodes (`io/zenoh-transport/src/unicast/establishment/mod.rs` @ `let mut hasher = Shake128::default();`)."
 scope = "session"
 binding = "open"
@@ -9739,6 +9758,7 @@ session start apart and every attempt of one pair starts at the same number.
 A peer reads the number it is announced under either value. An origin stated
 for the link (`link-settings`) is announced in place of either, and a group
 announces 0 in its Join under both.
+A build without the zenoh-session-rules capability has only zero.
 '''
 
 [policy.original_default]
@@ -9755,6 +9775,7 @@ kind = "choice"
 kconfig = "WZ_POLICY_LINK_LEASE"
 choices = ["dialler-adopts", "peers"]
 default = "dialler-adopts"
+capability = "zenoh-session-rules"
 upstream = "Ends a unicast link that has been quiet for the lease its peer advertised in its Open, longer or shorter than its own (`io/zenoh-transport/src/unicast/establishment/open.rs` @ `other_lease: open_ack.lease,`, `io/zenoh-transport/src/unicast/establishment/accept.rs` @ `other_lease: open_syn.lease,`), and a group member that has been quiet for the lease its Join advertised (`io/zenoh-transport/src/multicast/transport.rs` @ `tokio::time::interval_at(tokio::time::Instant::now() + join.lease, join.lease);`)."
 scope = "session"
 binding = "open"
@@ -9771,6 +9792,7 @@ the smaller of its own lease and the one the OpenAck advertised, a link it
 accepted for its own lease whatever the OpenSyn advertised, and a group member
 for at most the node's own lease. The keepalives of a session that paces them
 by the lease it adopted (zenoh-pico's) are paced by the same lease.
+A build without the zenoh-session-rules capability has only dialler-adopts.
 '''
 
 [policy.original_default]
@@ -9792,6 +9814,7 @@ kind = "choice"
 kconfig = "WZ_POLICY_DROPPABLE"
 choices = ["congestion-control", "best-effort-or-drop"]
 default = "congestion-control"
+capability = "zenoh-session-rules"
 upstream = "Drops a message for want of room where it is best-effort or its congestion control is drop (`commons/zenoh-protocol/src/network/mod.rs` @ `!self.is_reliable() || self.congestion_control() == CongestionControl::Drop`)."
 scope = "session"
 binding = "open"
@@ -9806,6 +9829,7 @@ best-effort message and one whose congestion control is drop. `congestion-contro
 as zenoh-pico does, drops only a message whose congestion control is drop, so a
 best-effort message whose congestion control blocks waits for room as a reliable
 one does. A session that drops nothing for room drops nothing under either.
+A build without the zenoh-session-rules capability has only congestion-control.
 '''
 
 [policy.original_default]
@@ -10102,6 +10126,7 @@ kind = "choice"
 kconfig = "WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP"
 choices = ["drop", "restart"]
 default = "drop"
+capability = "zenoh-session-rules"
 upstream = "Starts a new message with a fragment that carries the First marker while a message is open on its channel, the open message dropped, whatever sequence number the fragment carries after the open message's last."
 scope = "session"
 binding = "open"
@@ -10120,6 +10145,7 @@ as zenoh-pico judges a fragment's sequence number before its markers.
 zenoh judges the markers first. A First that does follow the open message's
 last fragment starts a new message under either value, and a fragment that
 carries no marker after a gap is dropped with the open message under both.
+A build without the zenoh-session-rules capability has only drop.
 '''
 
 [policy.original_default]
@@ -10138,6 +10164,7 @@ kind = "choice"
 kconfig = "WZ_POLICY_STALE_SN_CHAIN"
 choices = ["end", "keep"]
 default = "end"
+capability = "zenoh-session-rules"
 upstream = "Drops a Frame or a Fragment whose sequence number does not follow its channel's last and leaves the message being rejoined on that channel as it was, so the fragment that follows it in order completes it."
 scope = "session"
 binding = "open"
@@ -10153,6 +10180,7 @@ stale Frame or Fragment is dropped under both values, unicast and in a group.
 buffer on an out-of-order message, so the fragments that follow it in order are
 dropped until the next First. `keep` leaves the message as it was, as zenoh
 does, and the next fragment in order goes on rejoining it.
+A build without the zenoh-session-rules capability has only end.
 '''
 
 [policy.original_default]
@@ -11550,6 +11578,7 @@ kind = "choice"
 kconfig = "WZ_POLICY_REPLY_EXT_CHAIN"
 choices = ["refuse", "read-past"]
 default = "refuse"
+capability = "zenoh-session-rules"
 upstream = "Reads past an extension a Reply carries that is not mandatory, as every other zenoh body's reader does, and refuses the Reply only for a mandatory one."
 scope = "session"
 binding = "open"
@@ -11562,6 +11591,7 @@ No extension is declared on a Reply. `refuse` refuses the message for any
 extension there, mandatory or not, as zenoh-pico's reader of a Reply does, so
 the query is not handed that reply. `read-past` reads past one that is not
 mandatory, as zenoh does, and refuses the message only for a mandatory one.
+A build without the zenoh-session-rules capability has only refuse.
 '''
 
 [policy.original_default]
@@ -11801,8 +11831,9 @@ zenoh = "query-key"
 id = "reply-err-qos"
 kind = "choice"
 kconfig = "WZ_POLICY_REPLY_ERR_QOS"
-choices = ["query", "data-block"]
+choices = ["data-block", "query"]
 default = "data-block"
+capability = "zenoh-session-rules"
 upstream = "Sends an Err at the QoS of the query it answers (`zenoh/src/api/builders/reply.rs` @ `ext_qos: self.query.inner.qos.into(),`)."
 scope = "session"
 binding = "open"
@@ -11817,6 +11848,7 @@ query it answers, as a reply goes. `data-block`, as zenoh-pico does, sends
 every Err at the data priority, blocking and not express, whatever the query
 asked: an Err waits for room on a full link rather than being dropped. A reply
 that is not an Err goes at the query's QoS under either value.
+A build without the zenoh-session-rules capability has only data-block.
 '''
 
 [policy.original_default]
@@ -12093,6 +12125,7 @@ kind = "choice"
 kconfig = "WZ_POLICY_INITIAL_PUSH_REMOTE"
 choices = ["any-role", "north-bound-peer"]
 default = "any-role"
+capability = "zenoh-session-rules"
 upstream = "A peer pushes what it declares to a new face and ends the push with the DeclareFinal of the initial interest only where it and the remote meet as two north-bound peers (`zenoh/src/net/routing/hat/peer/mod.rs` @ `let do_initial_interest =`), so a router or a client it meets is told neither."
 scope = "session"
 binding = "open"
@@ -12108,6 +12141,7 @@ and a client too. `north-bound-peer`, as zenoh's peer, pushes only to a peer it
 meets as a north-bound peer. Which of the session's links the push goes to at
 all is its initial-final-every-peer-link policy; a client session pushes to
 none under either value.
+A build without the zenoh-session-rules capability has only any-role.
 '''
 
 [policy.original_default]

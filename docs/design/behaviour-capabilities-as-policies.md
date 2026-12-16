@@ -151,6 +151,8 @@ since = 2
 ```
 
 The policy has the capability's id where the two are one switch, so a deployer meets one word.
+Choices whose other values are one original's rules share a capability (`zenoh-session-rules`):
+the two originals that follow one of those rules follow every one, so a build takes them together.
 `capability` extends the existing rules, as a limit's `read_by` does:
 
 1. **Default.** `default` is upstream's behaviour, as for every policy (a bool is `off`,

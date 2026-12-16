@@ -554,6 +554,7 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "carries-peer-close-final",
             "carries-close-tells-peers",
             "carries-initial-final-every-peer-link",
+            "carries-zenoh-session-rules",
         )
     } | {
         # The build's original (`original-zenoh-pico`, `original-zenoh-c`, `original-zenoh`): read

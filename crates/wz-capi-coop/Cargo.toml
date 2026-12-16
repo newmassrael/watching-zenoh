@@ -208,6 +208,7 @@ default = [
     "thread-names",
     "multicast-beside-unicast",
     "push",
+    "zenoh-session-rules",
 ]
 std = [
     "wz-capi-port/std",
@@ -456,6 +457,10 @@ queryable = [
 # default build, or without the feature, the session delivers nothing locally. The feature puts
 # `on` in the policy's domain (`wz-session-core`'s `carries-local-subscriber`).
 local-subscriber = ["wz-session-core/carries-local-subscriber"]
+# The rules of a session that zenoh's follows and zenoh-pico's does not (deploy/wz-config.toml,
+# `zenoh-session-rules`): the engine runs each under its policy. Without the feature each policy is
+# zenoh-pico's rule, a constant of the build.
+zenoh-session-rules = ["wz-session-core/carries-zenoh-session-rules"]
 # A matching listener declared on a key rather than on an entity's write filter
 # (`wz_capi_port::SessionApi::declare_matching_listener`): it judges through a write filter of its own, so
 # the session's filter table and its Interests take one row more for each matching listener. The

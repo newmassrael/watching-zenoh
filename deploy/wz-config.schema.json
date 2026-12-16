@@ -1080,8 +1080,8 @@
             "reply-err-qos": {
               "description": "The QoS a session sends an Err at, in the Response that carries it and on the link.",
               "enum": [
-                "query",
-                "data-block"
+                "data-block",
+                "query"
               ],
               "default": "data-block",
               "x-zext-scope": "session",

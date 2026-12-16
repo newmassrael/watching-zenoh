@@ -162,6 +162,7 @@ default = [
     "local-queryable",
     "interest-future",
     "interest-answer",
+    "zenoh-session-rules",
 ]
 # `local-subscriber`, `local-queryable`, `interest-future`, `interest-answer`
 # (deploy/wz-config.toml): a session of this runtime has the code of each in every build and runs
@@ -173,6 +174,9 @@ local-subscriber = ["wz-session-core/carries-local-subscriber"]
 local-queryable = ["wz-session-core/carries-local-queryable"]
 interest-future = ["wz-session-core/carries-interest-future"]
 interest-answer = ["wz-session-core/carries-interest-answer"]
+# The rules of a session that zenoh's follows and zenoh-pico's does not (deploy/wz-config.toml):
+# carried as the four above are, each turned on by a policy of its own.
+zenoh-session-rules = ["wz-session-core/carries-zenoh-session-rules"]
 # R311dz — liveliness-* / declare-{subscriber,queryable} additionally
 # forward to the wz-session-core same-named gate-only feature so the
 # migrated `ApplicationLayerObserver` field for that domain is composed

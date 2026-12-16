@@ -153,6 +153,10 @@ engine-coop = [
     "wz-session-core/carries-local-subscriber",
     "wz-capi-coop/interest-answer",
     "wz-session-core/carries-interest-answer",
+    # The rules upstream's session follows and zenoh-pico's does not, each a policy at upstream's
+    # value (`deploy/wz-config.toml`, `zenoh-session-rules`).
+    "wz-capi-coop/zenoh-session-rules",
+    "wz-session-core/carries-zenoh-session-rules",
     # A get and a queryable, and a session's own get reaching its own queryables, as upstream's
     # does.
     "wz-capi-coop/query",

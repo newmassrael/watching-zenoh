@@ -798,6 +798,7 @@ config WZ_POLICY_SN_RESOLUTION_ALLOWS_BITS_64
 choice WZ_POLICY_JOIN_SN_RESOLUTION
 	prompt "join-sn-resolution"
 	default WZ_POLICY_JOIN_SN_RESOLUTION_OWN
+	depends on WZ_CAP_ZENOH_SESSION_RULES
 	help
 	  Which sequence-number width the Join of a multicast group states. `own`, as
 	  zenoh-pico does, states the width the group's session runs at, the one
@@ -806,6 +807,7 @@ choice WZ_POLICY_JOIN_SN_RESOLUTION
 	  width a Join states with its own under either value, so under `default` a
 	  group whose width is not 32 bits refuses every Join, its own members' as
 	  zenoh's. The two values write the same Join for a group of 32 bits.
+	  A build without the zenoh-session-rules capability has only own.
 	  Upstream: States the 32-bit default in every Join whatever width the group's
 	  sequence numbers run at (`io/zenoh-transport/src/multicast/link.rs` @
 	  `resolution: Resolution::default(),`), while a member refuses a Join that
@@ -832,6 +834,7 @@ config WZ_POLICY_JOIN_SN_RESOLUTION_ALLOWS_OWN
 config WZ_POLICY_JOIN_SN_RESOLUTION_ALLOWS_DEFAULT
 	bool "join-sn-resolution allows default" if !WZ_POLICY_JOIN_SN_RESOLUTION_DEFAULT
 	default y
+	depends on WZ_CAP_ZENOH_SESSION_RULES
 	help
 	  Whether `default` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
@@ -840,6 +843,7 @@ config WZ_POLICY_JOIN_SN_RESOLUTION_ALLOWS_DEFAULT
 choice WZ_POLICY_OPEN_INITIAL_SN
 	prompt "open-initial-sn"
 	default WZ_POLICY_OPEN_INITIAL_SN_ZERO
+	depends on WZ_CAP_ZENOH_SESSION_RULES
 	help
 	  The first sequence number a unicast session announces in its Open, from which
 	  its peer reads the frames it sends. `zero`, as zenoh-pico does, announces 0 on
@@ -849,6 +853,7 @@ choice WZ_POLICY_OPEN_INITIAL_SN
 	  A peer reads the number it is announced under either value. An origin stated
 	  for the link (`link-settings`) is announced in place of either, and a group
 	  announces 0 in its Join under both.
+	  A build without the zenoh-session-rules capability has only zero.
 	  Upstream: Announces in its OpenSyn and its OpenAck an origin hashed from its
 	  own zid and its peer's, the same for every attempt of one pair of nodes
 	  (`io/zenoh-transport/src/unicast/establishment/mod.rs` @
@@ -873,6 +878,7 @@ config WZ_POLICY_OPEN_INITIAL_SN_ALLOWS_ZERO
 config WZ_POLICY_OPEN_INITIAL_SN_ALLOWS_ZID_HASH
 	bool "open-initial-sn allows zid-hash" if !WZ_POLICY_OPEN_INITIAL_SN_ZID_HASH
 	default y
+	depends on WZ_CAP_ZENOH_SESSION_RULES
 	help
 	  Whether `zid-hash` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
@@ -881,6 +887,7 @@ config WZ_POLICY_OPEN_INITIAL_SN_ALLOWS_ZID_HASH
 choice WZ_POLICY_LINK_LEASE
 	prompt "link-lease"
 	default WZ_POLICY_LINK_LEASE_DIALLER_ADOPTS
+	depends on WZ_CAP_ZENOH_SESSION_RULES
 	help
 	  The lease a quiet peer is let go for. `peers`, as zenoh does, holds each
 	  unicast link for the lease its peer advertised in its Open and each group member
@@ -890,6 +897,7 @@ choice WZ_POLICY_LINK_LEASE
 	  accepted for its own lease whatever the OpenSyn advertised, and a group member
 	  for at most the node's own lease. The keepalives of a session that paces them
 	  by the lease it adopted (zenoh-pico's) are paced by the same lease.
+	  A build without the zenoh-session-rules capability has only dialler-adopts.
 	  Upstream: Ends a unicast link that has been quiet for the lease its peer
 	  advertised in its Open, longer or shorter than its own
 	  (`io/zenoh-transport/src/unicast/establishment/open.rs` @
@@ -919,6 +927,7 @@ config WZ_POLICY_LINK_LEASE_ALLOWS_DIALLER_ADOPTS
 config WZ_POLICY_LINK_LEASE_ALLOWS_PEERS
 	bool "link-lease allows peers" if !WZ_POLICY_LINK_LEASE_PEERS
 	default y
+	depends on WZ_CAP_ZENOH_SESSION_RULES
 	help
 	  Whether `peers` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
@@ -927,6 +936,7 @@ config WZ_POLICY_LINK_LEASE_ALLOWS_PEERS
 choice WZ_POLICY_DROPPABLE
 	prompt "droppable"
 	default WZ_POLICY_DROPPABLE_CONGESTION_CONTROL
+	depends on WZ_CAP_ZENOH_SESSION_RULES
 	help
 	  Which messages a session may drop when the link they would be sent on has no
 	  room within their wait. `best-effort-or-drop`, as zenoh does, drops a
@@ -934,6 +944,7 @@ choice WZ_POLICY_DROPPABLE
 	  as zenoh-pico does, drops only a message whose congestion control is drop, so a
 	  best-effort message whose congestion control blocks waits for room as a reliable
 	  one does. A session that drops nothing for room drops nothing under either.
+	  A build without the zenoh-session-rules capability has only congestion-control.
 	  Upstream: Drops a message for want of room where it is best-effort or its
 	  congestion control is drop (`commons/zenoh-protocol/src/network/mod.rs` @
 	  `!self.is_reliable() || self.congestion_control() == CongestionControl::Drop`).
@@ -957,6 +968,7 @@ config WZ_POLICY_DROPPABLE_ALLOWS_CONGESTION_CONTROL
 config WZ_POLICY_DROPPABLE_ALLOWS_BEST_EFFORT_OR_DROP
 	bool "droppable allows best-effort-or-drop" if !WZ_POLICY_DROPPABLE_BEST_EFFORT_OR_DROP
 	default y
+	depends on WZ_CAP_ZENOH_SESSION_RULES
 	help
 	  Whether `best-effort-or-drop` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
@@ -1371,6 +1383,7 @@ config WZ_POLICY_REASSEMBLY_POOL_OVERFLOW_ALLOWS_OLDEST_WINS
 choice WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP
 	prompt "fragment-first-after-gap"
 	default WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_DROP
+	depends on WZ_CAP_ZENOH_SESSION_RULES
 	help
 	  What a node does with a fragment that carries the First marker when a message
 	  is still open on the fragment's channel and the fragment's sequence number does
@@ -1383,6 +1396,7 @@ choice WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP
 	  zenoh judges the markers first. A First that does follow the open message's
 	  last fragment starts a new message under either value, and a fragment that
 	  carries no marker after a gap is dropped with the open message under both.
+	  A build without the zenoh-session-rules capability has only drop.
 	  Upstream: Starts a new message with a fragment that carries the First marker
 	  while a message is open on its channel, the open message dropped, whatever
 	  sequence number the fragment carries after the open message's last.
@@ -1406,6 +1420,7 @@ config WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_ALLOWS_DROP
 config WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_ALLOWS_RESTART
 	bool "fragment-first-after-gap allows restart" if !WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_RESTART
 	default y
+	depends on WZ_CAP_ZENOH_SESSION_RULES
 	help
 	  Whether `restart` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
@@ -1414,6 +1429,7 @@ config WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_ALLOWS_RESTART
 choice WZ_POLICY_STALE_SN_CHAIN
 	prompt "stale-sn-chain"
 	default WZ_POLICY_STALE_SN_CHAIN_END
+	depends on WZ_CAP_ZENOH_SESSION_RULES
 	help
 	  What a node does with the message it is rejoining from fragments on a channel
 	  when a Frame or a Fragment arrives on that channel whose sequence number does
@@ -1423,6 +1439,7 @@ choice WZ_POLICY_STALE_SN_CHAIN
 	  buffer on an out-of-order message, so the fragments that follow it in order are
 	  dropped until the next First. `keep` leaves the message as it was, as zenoh
 	  does, and the next fragment in order goes on rejoining it.
+	  A build without the zenoh-session-rules capability has only end.
 	  Upstream: Drops a Frame or a Fragment whose sequence number does not follow
 	  its channel's last and leaves the message being rejoined on that channel as it
 	  was, so the fragment that follows it in order completes it.
@@ -1446,6 +1463,7 @@ config WZ_POLICY_STALE_SN_CHAIN_ALLOWS_END
 config WZ_POLICY_STALE_SN_CHAIN_ALLOWS_KEEP
 	bool "stale-sn-chain allows keep" if !WZ_POLICY_STALE_SN_CHAIN_KEEP
 	default y
+	depends on WZ_CAP_ZENOH_SESSION_RULES
 	help
 	  Whether `keep` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
@@ -3261,12 +3279,14 @@ config WZ_POLICY_EXT_BODY_RULES_ALLOWS_ON
 choice WZ_POLICY_REPLY_EXT_CHAIN
 	prompt "reply-ext-chain"
 	default WZ_POLICY_REPLY_EXT_CHAIN_REFUSE
+	depends on WZ_CAP_ZENOH_SESSION_RULES
 	help
 	  What a node does with a Reply whose own extension chain carries an extension.
 	  No extension is declared on a Reply. `refuse` refuses the message for any
 	  extension there, mandatory or not, as zenoh-pico's reader of a Reply does, so
 	  the query is not handed that reply. `read-past` reads past one that is not
 	  mandatory, as zenoh does, and refuses the message only for a mandatory one.
+	  A build without the zenoh-session-rules capability has only refuse.
 	  Upstream: Reads past an extension a Reply carries that is not mandatory, as
 	  every other zenoh body's reader does, and refuses the Reply only for a
 	  mandatory one.
@@ -3290,6 +3310,7 @@ config WZ_POLICY_REPLY_EXT_CHAIN_ALLOWS_REFUSE
 config WZ_POLICY_REPLY_EXT_CHAIN_ALLOWS_READ_PAST
 	bool "reply-ext-chain allows read-past" if !WZ_POLICY_REPLY_EXT_CHAIN_READ_PAST
 	default y
+	depends on WZ_CAP_ZENOH_SESSION_RULES
 	help
 	  Whether `read-past` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
@@ -3556,6 +3577,7 @@ config WZ_POLICY_REPLY_ERR_KEY_ALLOWS_EMPTY
 choice WZ_POLICY_REPLY_ERR_QOS
 	prompt "reply-err-qos"
 	default WZ_POLICY_REPLY_ERR_QOS_DATA_BLOCK
+	depends on WZ_CAP_ZENOH_SESSION_RULES
 	help
 	  The QoS a session sends an Err at, in the Response that carries it and on the
 	  link. `query` is zenoh's: the priority, congestion control and express of the
@@ -3563,30 +3585,32 @@ choice WZ_POLICY_REPLY_ERR_QOS
 	  every Err at the data priority, blocking and not express, whatever the query
 	  asked: an Err waits for room on a full link rather than being dropped. A reply
 	  that is not an Err goes at the query's QoS under either value.
+	  A build without the zenoh-session-rules capability has only data-block.
 	  Upstream: Sends an Err at the QoS of the query it answers
 	  (`zenoh/src/api/builders/reply.rs` @ `ext_qos: self.query.inner.qos.into(),`).
-
-config WZ_POLICY_REPLY_ERR_QOS_QUERY
-	bool "query"
 
 config WZ_POLICY_REPLY_ERR_QOS_DATA_BLOCK
 	bool "data-block"
 
-endchoice
+config WZ_POLICY_REPLY_ERR_QOS_QUERY
+	bool "query"
 
-config WZ_POLICY_REPLY_ERR_QOS_ALLOWS_QUERY
-	bool "reply-err-qos allows query" if !WZ_POLICY_REPLY_ERR_QOS_QUERY
-	default y
-	help
-	  Whether `query` stays selectable after the build; the chosen default always does.
-	  A target with no operating system, or a build where nothing selects a policy after it,
-	  keeps only the default unless this is set here.
+endchoice
 
 config WZ_POLICY_REPLY_ERR_QOS_ALLOWS_DATA_BLOCK
 	bool "reply-err-qos allows data-block" if !WZ_POLICY_REPLY_ERR_QOS_DATA_BLOCK
 	default y
 	help
 	  Whether `data-block` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_REPLY_ERR_QOS_ALLOWS_QUERY
+	bool "reply-err-qos allows query" if !WZ_POLICY_REPLY_ERR_QOS_QUERY
+	default y
+	depends on WZ_CAP_ZENOH_SESSION_RULES
+	help
+	  Whether `query` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
@@ -3931,6 +3955,7 @@ config WZ_POLICY_INITIAL_PUSH_INTEREST_ID_ALLOWS_ZERO
 choice WZ_POLICY_INITIAL_PUSH_REMOTE
 	prompt "initial-push-remote"
 	default WZ_POLICY_INITIAL_PUSH_REMOTE_ANY_ROLE
+	depends on WZ_CAP_ZENOH_SESSION_RULES
 	help
 	  Which remotes a peer session pushes its declarations to as it meets them, the
 	  push the DeclareFinal of the initial interest ends. `any-role`, as zenoh-pico,
@@ -3939,6 +3964,7 @@ choice WZ_POLICY_INITIAL_PUSH_REMOTE
 	  meets as a north-bound peer. Which of the session's links the push goes to at
 	  all is its initial-final-every-peer-link policy; a client session pushes to
 	  none under either value.
+	  A build without the zenoh-session-rules capability has only any-role.
 	  Upstream: A peer pushes what it declares to a new face and ends the push with
 	  the DeclareFinal of the initial interest only where it and the remote meet as
 	  two north-bound peers (`zenoh/src/net/routing/hat/peer/mod.rs` @
@@ -3964,6 +3990,7 @@ config WZ_POLICY_INITIAL_PUSH_REMOTE_ALLOWS_ANY_ROLE
 config WZ_POLICY_INITIAL_PUSH_REMOTE_ALLOWS_NORTH_BOUND_PEER
 	bool "initial-push-remote allows north-bound-peer" if !WZ_POLICY_INITIAL_PUSH_REMOTE_NORTH_BOUND_PEER
 	default y
+	depends on WZ_CAP_ZENOH_SESSION_RULES
 	help
 	  Whether `north-bound-peer` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,

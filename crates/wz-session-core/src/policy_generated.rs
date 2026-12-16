@@ -378,7 +378,7 @@ impl Default for SnResolution {
 /// default whatever width the session runs at. A member compares the width a Join states
 /// with its own under either value, so under `default` a group whose width is not 32 bits
 /// refuses every Join, its own members' as zenoh's. The two values write the same Join for
-/// a group of 32 bits.
+/// a group of 32 bits. A build without the zenoh-session-rules capability has only own.
 /// Upstream: States the 32-bit default in every Join whatever width the group's sequence
 /// numbers run at (`io/zenoh-transport/src/multicast/link.rs` @
 /// `resolution: Resolution::default(),`), while a member refuses a Join that states another
@@ -423,7 +423,8 @@ impl Default for JoinSnResolution {
 /// its peer's projected onto the negotiated ring, so the two ends of a session start apart
 /// and every attempt of one pair starts at the same number. A peer reads the number it is
 /// announced under either value. An origin stated for the link (`link-settings`) is
-/// announced in place of either, and a group announces 0 in its Join under both.
+/// announced in place of either, and a group announces 0 in its Join under both. A build
+/// without the zenoh-session-rules capability has only zero.
 /// Upstream: Announces in its OpenSyn and its OpenAck an origin hashed from its own zid and
 /// its peer's, the same for every attempt of one pair of nodes
 /// (`io/zenoh-transport/src/unicast/establishment/mod.rs` @
@@ -468,7 +469,8 @@ impl Default for OpenInitialSn {
 /// its own lease and the one the OpenAck advertised, a link it accepted for its own lease
 /// whatever the OpenSyn advertised, and a group member for at most the node's own lease.
 /// The keepalives of a session that paces them by the lease it adopted (zenoh-pico's) are
-/// paced by the same lease.
+/// paced by the same lease. A build without the zenoh-session-rules capability has only
+/// dialler-adopts.
 /// Upstream: Ends a unicast link that has been quiet for the lease its peer advertised in
 /// its Open, longer or shorter than its own
 /// (`io/zenoh-transport/src/unicast/establishment/open.rs` @
@@ -514,7 +516,8 @@ impl Default for LinkLease {
 /// message and one whose congestion control is drop. `congestion-control`, as zenoh-pico
 /// does, drops only a message whose congestion control is drop, so a best-effort message
 /// whose congestion control blocks waits for room as a reliable one does. A session that
-/// drops nothing for room drops nothing under either.
+/// drops nothing for room drops nothing under either. A build without the
+/// zenoh-session-rules capability has only congestion-control.
 /// Upstream: Drops a message for want of room where it is best-effort or its congestion
 /// control is drop (`commons/zenoh-protocol/src/network/mod.rs` @
 /// `!self.is_reliable() || self.congestion_control() == CongestionControl::Drop`).
@@ -956,6 +959,7 @@ impl Default for ReassemblyPoolOverflow {
 /// starts a new one with the fragment, as zenoh judges the markers first. A First that does
 /// follow the open message's last fragment starts a new message under either value, and a
 /// fragment that carries no marker after a gap is dropped with the open message under both.
+/// A build without the zenoh-session-rules capability has only drop.
 /// Upstream: Starts a new message with a fragment that carries the First marker while a
 /// message is open on its channel, the open message dropped, whatever sequence number the
 /// fragment carries after the open message's last.
@@ -999,7 +1003,7 @@ impl Default for FragmentFirstAfterGap {
 /// message being rejoined with it, as zenoh-pico clears its buffer on an out-of-order
 /// message, so the fragments that follow it in order are dropped until the next First.
 /// `keep` leaves the message as it was, as zenoh does, and the next fragment in order goes
-/// on rejoining it.
+/// on rejoining it. A build without the zenoh-session-rules capability has only end.
 /// Upstream: Drops a Frame or a Fragment whose sequence number does not follow its
 /// channel's last and leaves the message being rejoined on that channel as it was, so the
 /// fragment that follows it in order completes it.
@@ -1748,7 +1752,8 @@ impl Default for LinkTakeover {
 /// extension. No extension is declared on a Reply. `refuse` refuses the message for any
 /// extension there, mandatory or not, as zenoh-pico's reader of a Reply does, so the query
 /// is not handed that reply. `read-past` reads past one that is not mandatory, as zenoh
-/// does, and refuses the message only for a mandatory one.
+/// does, and refuses the message only for a mandatory one. A build without the
+/// zenoh-session-rules capability has only refuse.
 /// Upstream: Reads past an extension a Reply carries that is not mandatory, as every other
 /// zenoh body's reader does, and refuses the Reply only for a mandatory one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1960,28 +1965,29 @@ impl Default for ReplyErrKey {
 /// query it answers, as a reply goes. `data-block`, as zenoh-pico does, sends every Err at
 /// the data priority, blocking and not express, whatever the query asked: an Err waits for
 /// room on a full link rather than being dropped. A reply that is not an Err goes at the
-/// query's QoS under either value.
+/// query's QoS under either value. A build without the zenoh-session-rules capability has
+/// only data-block.
 /// Upstream: Sends an Err at the QoS of the query it answers
 /// (`zenoh/src/api/builders/reply.rs` @ `ext_qos: self.query.inner.qos.into(),`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReplyErrQos {
-    /// `query`.
-    Query,
     /// `data-block`.
     DataBlock,
+    /// `query`.
+    Query,
 }
 
 impl ReplyErrQos {
     /// The value as the declaration, the Kconfig and the environment spell it.
     pub const fn id(self) -> &'static str {
         match self {
-            Self::Query => "query",
             Self::DataBlock => "data-block",
+            Self::Query => "query",
         }
     }
 
-    const CHOICES: [&str; 2] = ["query", "data-block"];
-    const ALL: [Self; 2] = [Self::Query, Self::DataBlock];
+    const CHOICES: [&str; 2] = ["data-block", "query"];
+    const ALL: [Self; 2] = [Self::DataBlock, Self::Query];
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_REPLY_ERR_QOS");
@@ -2283,7 +2289,7 @@ impl Default for InitialPushInterestId {
 /// router and a client too. `north-bound-peer`, as zenoh's peer, pushes only to a peer it
 /// meets as a north-bound peer. Which of the session's links the push goes to at all is its
 /// initial-final-every-peer-link policy; a client session pushes to none under either
-/// value.
+/// value. A build without the zenoh-session-rules capability has only any-role.
 /// Upstream: A peer pushes what it declares to a new face and ends the push with the
 /// DeclareFinal of the initial interest only where it and the remote meet as two
 /// north-bound peers (`zenoh/src/net/routing/hat/peer/mod.rs` @
@@ -6763,23 +6769,28 @@ impl PolicyValue for JoinSnResolution {
     const ALL: &'static [Self] = &[Self::Own, Self::Default];
     const IDS: &'static [&'static str] = &["own", "default"];
     const NAMES: &'static str = "join-sn-resolution\0own\0default";
-    const DOMAIN: Domain<Self> = Domain::from_stated(
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_JOIN_SN_RESOLUTION_ALLOWS_OWN"),
             option_env!("WZ_POLICY_JOIN_SN_RESOLUTION_ALLOWS_DEFAULT"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
+        cfg!(feature = "carries-zenoh-session-rules"),
     )
     .keeping(
         option_env!("WZ_POLICY_JOIN_SN_RESOLUTION_ALLOWS_DEFAULT"),
         Self::Default as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+        !Self::STATED
+            && cfg!(feature = "original-zenoh-c")
+            && cfg!(feature = "carries-zenoh-session-rules"),
     )
     .keeping(
         option_env!("WZ_POLICY_JOIN_SN_RESOLUTION_ALLOWS_DEFAULT"),
         Self::Default as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh"),
+        !Self::STATED
+            && cfg!(feature = "original-zenoh")
+            && cfg!(feature = "carries-zenoh-session-rules"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
@@ -6794,6 +6805,20 @@ impl PolicyValue for JoinSnResolution {
     fn index(self) -> usize {
         self as usize
     }
+}
+
+impl JoinSnResolution {
+    /// The domain the build states of `join-sn-resolution`, read as though it carried
+    /// `carries-zenoh-session-rules`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, which runs none of that code, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_JOIN_SN_RESOLUTION_ALLOWS_OWN"),
+            option_env!("WZ_POLICY_JOIN_SN_RESOLUTION_ALLOWS_DEFAULT"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
 }
 
 impl JoinSnResolution {
@@ -6839,6 +6864,7 @@ const _: () = assert!(
     "the default of join-sn-resolution is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-zenoh-session-rules")]
 impl PolicyField for JoinSnResolution {
     const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::JoinSnResolution);
 
@@ -6859,23 +6885,28 @@ impl PolicyValue for OpenInitialSn {
     const ALL: &'static [Self] = &[Self::Zero, Self::ZidHash];
     const IDS: &'static [&'static str] = &["zero", "zid-hash"];
     const NAMES: &'static str = "open-initial-sn\0zero\0zid-hash";
-    const DOMAIN: Domain<Self> = Domain::from_stated(
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_OPEN_INITIAL_SN_ALLOWS_ZERO"),
             option_env!("WZ_POLICY_OPEN_INITIAL_SN_ALLOWS_ZID_HASH"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
+        cfg!(feature = "carries-zenoh-session-rules"),
     )
     .keeping(
         option_env!("WZ_POLICY_OPEN_INITIAL_SN_ALLOWS_ZID_HASH"),
         Self::ZidHash as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+        !Self::STATED
+            && cfg!(feature = "original-zenoh-c")
+            && cfg!(feature = "carries-zenoh-session-rules"),
     )
     .keeping(
         option_env!("WZ_POLICY_OPEN_INITIAL_SN_ALLOWS_ZID_HASH"),
         Self::ZidHash as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh"),
+        !Self::STATED
+            && cfg!(feature = "original-zenoh")
+            && cfg!(feature = "carries-zenoh-session-rules"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
@@ -6890,6 +6921,20 @@ impl PolicyValue for OpenInitialSn {
     fn index(self) -> usize {
         self as usize
     }
+}
+
+impl OpenInitialSn {
+    /// The domain the build states of `open-initial-sn`, read as though it carried
+    /// `carries-zenoh-session-rules`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, which runs none of that code, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_OPEN_INITIAL_SN_ALLOWS_ZERO"),
+            option_env!("WZ_POLICY_OPEN_INITIAL_SN_ALLOWS_ZID_HASH"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
 }
 
 impl OpenInitialSn {
@@ -6935,6 +6980,7 @@ const _: () = assert!(
     "the default of open-initial-sn is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-zenoh-session-rules")]
 impl PolicyField for OpenInitialSn {
     const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::OpenInitialSn);
 
@@ -6955,23 +7001,28 @@ impl PolicyValue for LinkLease {
     const ALL: &'static [Self] = &[Self::DiallerAdopts, Self::Peers];
     const IDS: &'static [&'static str] = &["dialler-adopts", "peers"];
     const NAMES: &'static str = "link-lease\0dialler-adopts\0peers";
-    const DOMAIN: Domain<Self> = Domain::from_stated(
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_LINK_LEASE_ALLOWS_DIALLER_ADOPTS"),
             option_env!("WZ_POLICY_LINK_LEASE_ALLOWS_PEERS"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
+        cfg!(feature = "carries-zenoh-session-rules"),
     )
     .keeping(
         option_env!("WZ_POLICY_LINK_LEASE_ALLOWS_PEERS"),
         Self::Peers as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+        !Self::STATED
+            && cfg!(feature = "original-zenoh-c")
+            && cfg!(feature = "carries-zenoh-session-rules"),
     )
     .keeping(
         option_env!("WZ_POLICY_LINK_LEASE_ALLOWS_PEERS"),
         Self::Peers as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh"),
+        !Self::STATED
+            && cfg!(feature = "original-zenoh")
+            && cfg!(feature = "carries-zenoh-session-rules"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
@@ -6986,6 +7037,20 @@ impl PolicyValue for LinkLease {
     fn index(self) -> usize {
         self as usize
     }
+}
+
+impl LinkLease {
+    /// The domain the build states of `link-lease`, read as though it carried
+    /// `carries-zenoh-session-rules`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, which runs none of that code, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_LINK_LEASE_ALLOWS_DIALLER_ADOPTS"),
+            option_env!("WZ_POLICY_LINK_LEASE_ALLOWS_PEERS"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
 }
 
 impl LinkLease {
@@ -7031,6 +7096,7 @@ const _: () = assert!(
     "the default of link-lease is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-zenoh-session-rules")]
 impl PolicyField for LinkLease {
     const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::LinkLease);
 
@@ -7051,23 +7117,28 @@ impl PolicyValue for Droppable {
     const ALL: &'static [Self] = &[Self::CongestionControl, Self::BestEffortOrDrop];
     const IDS: &'static [&'static str] = &["congestion-control", "best-effort-or-drop"];
     const NAMES: &'static str = "droppable\0congestion-control\0best-effort-or-drop";
-    const DOMAIN: Domain<Self> = Domain::from_stated(
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_DROPPABLE_ALLOWS_CONGESTION_CONTROL"),
             option_env!("WZ_POLICY_DROPPABLE_ALLOWS_BEST_EFFORT_OR_DROP"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
+        cfg!(feature = "carries-zenoh-session-rules"),
     )
     .keeping(
         option_env!("WZ_POLICY_DROPPABLE_ALLOWS_BEST_EFFORT_OR_DROP"),
         Self::BestEffortOrDrop as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+        !Self::STATED
+            && cfg!(feature = "original-zenoh-c")
+            && cfg!(feature = "carries-zenoh-session-rules"),
     )
     .keeping(
         option_env!("WZ_POLICY_DROPPABLE_ALLOWS_BEST_EFFORT_OR_DROP"),
         Self::BestEffortOrDrop as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh"),
+        !Self::STATED
+            && cfg!(feature = "original-zenoh")
+            && cfg!(feature = "carries-zenoh-session-rules"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
@@ -7082,6 +7153,20 @@ impl PolicyValue for Droppable {
     fn index(self) -> usize {
         self as usize
     }
+}
+
+impl Droppable {
+    /// The domain the build states of `droppable`, read as though it carried
+    /// `carries-zenoh-session-rules`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, which runs none of that code, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_DROPPABLE_ALLOWS_CONGESTION_CONTROL"),
+            option_env!("WZ_POLICY_DROPPABLE_ALLOWS_BEST_EFFORT_OR_DROP"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
 }
 
 impl Droppable {
@@ -7127,6 +7212,7 @@ const _: () = assert!(
     "the default of droppable is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-zenoh-session-rules")]
 impl PolicyField for Droppable {
     const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::Droppable);
 
@@ -7734,23 +7820,28 @@ impl PolicyValue for FragmentFirstAfterGap {
     const ALL: &'static [Self] = &[Self::Drop, Self::Restart];
     const IDS: &'static [&'static str] = &["drop", "restart"];
     const NAMES: &'static str = "fragment-first-after-gap\0drop\0restart";
-    const DOMAIN: Domain<Self> = Domain::from_stated(
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_ALLOWS_DROP"),
             option_env!("WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_ALLOWS_RESTART"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
+        cfg!(feature = "carries-zenoh-session-rules"),
     )
     .keeping(
         option_env!("WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_ALLOWS_RESTART"),
         Self::Restart as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+        !Self::STATED
+            && cfg!(feature = "original-zenoh-c")
+            && cfg!(feature = "carries-zenoh-session-rules"),
     )
     .keeping(
         option_env!("WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_ALLOWS_RESTART"),
         Self::Restart as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh"),
+        !Self::STATED
+            && cfg!(feature = "original-zenoh")
+            && cfg!(feature = "carries-zenoh-session-rules"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
@@ -7765,6 +7856,20 @@ impl PolicyValue for FragmentFirstAfterGap {
     fn index(self) -> usize {
         self as usize
     }
+}
+
+impl FragmentFirstAfterGap {
+    /// The domain the build states of `fragment-first-after-gap`, read as though it carried
+    /// `carries-zenoh-session-rules`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, which runs none of that code, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_ALLOWS_DROP"),
+            option_env!("WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_ALLOWS_RESTART"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
 }
 
 impl FragmentFirstAfterGap {
@@ -7810,6 +7915,7 @@ const _: () = assert!(
     "the default of fragment-first-after-gap is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-zenoh-session-rules")]
 impl PolicyField for FragmentFirstAfterGap {
     const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::FragmentFirstAfterGap);
 
@@ -7830,23 +7936,28 @@ impl PolicyValue for StaleSnChain {
     const ALL: &'static [Self] = &[Self::End, Self::Keep];
     const IDS: &'static [&'static str] = &["end", "keep"];
     const NAMES: &'static str = "stale-sn-chain\0end\0keep";
-    const DOMAIN: Domain<Self> = Domain::from_stated(
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_STALE_SN_CHAIN_ALLOWS_END"),
             option_env!("WZ_POLICY_STALE_SN_CHAIN_ALLOWS_KEEP"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
+        cfg!(feature = "carries-zenoh-session-rules"),
     )
     .keeping(
         option_env!("WZ_POLICY_STALE_SN_CHAIN_ALLOWS_KEEP"),
         Self::Keep as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+        !Self::STATED
+            && cfg!(feature = "original-zenoh-c")
+            && cfg!(feature = "carries-zenoh-session-rules"),
     )
     .keeping(
         option_env!("WZ_POLICY_STALE_SN_CHAIN_ALLOWS_KEEP"),
         Self::Keep as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh"),
+        !Self::STATED
+            && cfg!(feature = "original-zenoh")
+            && cfg!(feature = "carries-zenoh-session-rules"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
@@ -7861,6 +7972,20 @@ impl PolicyValue for StaleSnChain {
     fn index(self) -> usize {
         self as usize
     }
+}
+
+impl StaleSnChain {
+    /// The domain the build states of `stale-sn-chain`, read as though it carried
+    /// `carries-zenoh-session-rules`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, which runs none of that code, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_STALE_SN_CHAIN_ALLOWS_END"),
+            option_env!("WZ_POLICY_STALE_SN_CHAIN_ALLOWS_KEEP"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
 }
 
 impl StaleSnChain {
@@ -7906,6 +8031,7 @@ const _: () = assert!(
     "the default of stale-sn-chain is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-zenoh-session-rules")]
 impl PolicyField for StaleSnChain {
     const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::StaleSnChain);
 
@@ -13376,23 +13502,28 @@ impl PolicyValue for ReplyExtChain {
     const ALL: &'static [Self] = &[Self::Refuse, Self::ReadPast];
     const IDS: &'static [&'static str] = &["refuse", "read-past"];
     const NAMES: &'static str = "reply-ext-chain\0refuse\0read-past";
-    const DOMAIN: Domain<Self> = Domain::from_stated(
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_REPLY_EXT_CHAIN_ALLOWS_REFUSE"),
             option_env!("WZ_POLICY_REPLY_EXT_CHAIN_ALLOWS_READ_PAST"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
+        cfg!(feature = "carries-zenoh-session-rules"),
     )
     .keeping(
         option_env!("WZ_POLICY_REPLY_EXT_CHAIN_ALLOWS_READ_PAST"),
         Self::ReadPast as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+        !Self::STATED
+            && cfg!(feature = "original-zenoh-c")
+            && cfg!(feature = "carries-zenoh-session-rules"),
     )
     .keeping(
         option_env!("WZ_POLICY_REPLY_EXT_CHAIN_ALLOWS_READ_PAST"),
         Self::ReadPast as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh"),
+        !Self::STATED
+            && cfg!(feature = "original-zenoh")
+            && cfg!(feature = "carries-zenoh-session-rules"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
@@ -13407,6 +13538,20 @@ impl PolicyValue for ReplyExtChain {
     fn index(self) -> usize {
         self as usize
     }
+}
+
+impl ReplyExtChain {
+    /// The domain the build states of `reply-ext-chain`, read as though it carried
+    /// `carries-zenoh-session-rules`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, which runs none of that code, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_REPLY_EXT_CHAIN_ALLOWS_REFUSE"),
+            option_env!("WZ_POLICY_REPLY_EXT_CHAIN_ALLOWS_READ_PAST"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
 }
 
 impl ReplyExtChain {
@@ -13452,6 +13597,7 @@ const _: () = assert!(
     "the default of reply-ext-chain is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-zenoh-session-rules")]
 impl PolicyField for ReplyExtChain {
     const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::ReplyExtChain);
 
@@ -14343,26 +14489,31 @@ type ReplyErrQosBound = Bound<ReplyErrQos, { ReplyErrQos::HELD }>;
 
 impl PolicyValue for ReplyErrQos {
     const POLICY: &'static str = "reply-err-qos";
-    const ALL: &'static [Self] = &[Self::Query, Self::DataBlock];
-    const IDS: &'static [&'static str] = &["query", "data-block"];
-    const NAMES: &'static str = "reply-err-qos\0query\0data-block";
-    const DOMAIN: Domain<Self> = Domain::from_stated(
+    const ALL: &'static [Self] = &[Self::DataBlock, Self::Query];
+    const IDS: &'static [&'static str] = &["data-block", "query"];
+    const NAMES: &'static str = "reply-err-qos\0data-block\0query";
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
-            option_env!("WZ_POLICY_REPLY_ERR_QOS_ALLOWS_QUERY"),
             option_env!("WZ_POLICY_REPLY_ERR_QOS_ALLOWS_DATA_BLOCK"),
+            option_env!("WZ_POLICY_REPLY_ERR_QOS_ALLOWS_QUERY"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
+        cfg!(feature = "carries-zenoh-session-rules"),
     )
     .keeping(
         option_env!("WZ_POLICY_REPLY_ERR_QOS_ALLOWS_QUERY"),
         Self::Query as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+        !Self::STATED
+            && cfg!(feature = "original-zenoh-c")
+            && cfg!(feature = "carries-zenoh-session-rules"),
     )
     .keeping(
         option_env!("WZ_POLICY_REPLY_ERR_QOS_ALLOWS_QUERY"),
         Self::Query as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh"),
+        !Self::STATED
+            && cfg!(feature = "original-zenoh")
+            && cfg!(feature = "carries-zenoh-session-rules"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
@@ -14377,6 +14528,20 @@ impl PolicyValue for ReplyErrQos {
     fn index(self) -> usize {
         self as usize
     }
+}
+
+impl ReplyErrQos {
+    /// The domain the build states of `reply-err-qos`, read as though it carried
+    /// `carries-zenoh-session-rules`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, which runs none of that code, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_REPLY_ERR_QOS_ALLOWS_DATA_BLOCK"),
+            option_env!("WZ_POLICY_REPLY_ERR_QOS_ALLOWS_QUERY"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
 }
 
 impl ReplyErrQos {
@@ -14422,6 +14587,7 @@ const _: () = assert!(
     "the default of reply-err-qos is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-zenoh-session-rules")]
 impl PolicyField for ReplyErrQos {
     const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::ReplyErrQos);
 
@@ -15142,23 +15308,28 @@ impl PolicyValue for InitialPushRemote {
     const ALL: &'static [Self] = &[Self::AnyRole, Self::NorthBoundPeer];
     const IDS: &'static [&'static str] = &["any-role", "north-bound-peer"];
     const NAMES: &'static str = "initial-push-remote\0any-role\0north-bound-peer";
-    const DOMAIN: Domain<Self> = Domain::from_stated(
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_INITIAL_PUSH_REMOTE_ALLOWS_ANY_ROLE"),
             option_env!("WZ_POLICY_INITIAL_PUSH_REMOTE_ALLOWS_NORTH_BOUND_PEER"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
+        cfg!(feature = "carries-zenoh-session-rules"),
     )
     .keeping(
         option_env!("WZ_POLICY_INITIAL_PUSH_REMOTE_ALLOWS_NORTH_BOUND_PEER"),
         Self::NorthBoundPeer as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+        !Self::STATED
+            && cfg!(feature = "original-zenoh-c")
+            && cfg!(feature = "carries-zenoh-session-rules"),
     )
     .keeping(
         option_env!("WZ_POLICY_INITIAL_PUSH_REMOTE_ALLOWS_NORTH_BOUND_PEER"),
         Self::NorthBoundPeer as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh"),
+        !Self::STATED
+            && cfg!(feature = "original-zenoh")
+            && cfg!(feature = "carries-zenoh-session-rules"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
@@ -15173,6 +15344,20 @@ impl PolicyValue for InitialPushRemote {
     fn index(self) -> usize {
         self as usize
     }
+}
+
+impl InitialPushRemote {
+    /// The domain the build states of `initial-push-remote`, read as though it carried
+    /// `carries-zenoh-session-rules`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, which runs none of that code, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_INITIAL_PUSH_REMOTE_ALLOWS_ANY_ROLE"),
+            option_env!("WZ_POLICY_INITIAL_PUSH_REMOTE_ALLOWS_NORTH_BOUND_PEER"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
 }
 
 impl InitialPushRemote {
@@ -15220,6 +15405,7 @@ const _: () = assert!(
     "the default of initial-push-remote is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-zenoh-session-rules")]
 impl PolicyField for InitialPushRemote {
     const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::InitialPushRemote);
 
@@ -15600,7 +15786,13 @@ impl PolicyField for LeaseExpiry {
 
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
-const CARRIED: [bool; 36] = [
+const CARRIED: [bool; 45] = [
+    cfg!(feature = "carries-zenoh-session-rules"),
+    cfg!(feature = "carries-zenoh-session-rules"),
+    cfg!(feature = "carries-zenoh-session-rules"),
+    cfg!(feature = "carries-zenoh-session-rules"),
+    cfg!(feature = "carries-zenoh-session-rules"),
+    cfg!(feature = "carries-zenoh-session-rules"),
     cfg!(feature = "carries-multicast-declarations"),
     cfg!(feature = "carries-local-subscriber"),
     cfg!(feature = "carries-local-queryable"),
@@ -15632,11 +15824,14 @@ const CARRIED: [bool; 36] = [
     cfg!(feature = "carries-link-takeover"),
     cfg!(feature = "carries-handshake-regions"),
     cfg!(feature = "carries-ext-body-rules"),
+    cfg!(feature = "carries-zenoh-session-rules"),
     cfg!(feature = "carries-outbound-key-canon"),
     cfg!(feature = "carries-tls-material-at-link"),
     cfg!(feature = "carries-tls-empty-roots-refused"),
+    cfg!(feature = "carries-zenoh-session-rules"),
     cfg!(feature = "carries-close-tells-peers"),
     cfg!(feature = "carries-initial-final-every-peer-link"),
+    cfg!(feature = "carries-zenoh-session-rules"),
 ];
 
 /// How many of `flags` are set.
@@ -15676,9 +15871,13 @@ pub enum SnapshotField {
     SubscriberOverload,
     KeySet,
     SnResolution,
+    #[cfg(feature = "carries-zenoh-session-rules")]
     JoinSnResolution,
+    #[cfg(feature = "carries-zenoh-session-rules")]
     OpenInitialSn,
+    #[cfg(feature = "carries-zenoh-session-rules")]
     LinkLease,
+    #[cfg(feature = "carries-zenoh-session-rules")]
     Droppable,
     SupervisionAfterExpiry,
     E2eSupervisionNotify,
@@ -15690,7 +15889,9 @@ pub enum SnapshotField {
     RoutingFaceDrive,
     RoutingTableSharing,
     ReassemblyPoolOverflow,
+    #[cfg(feature = "carries-zenoh-session-rules")]
     FragmentFirstAfterGap,
+    #[cfg(feature = "carries-zenoh-session-rules")]
     StaleSnChain,
     LinkTieOrder,
     CrossingLinks,
@@ -15767,6 +15968,7 @@ pub enum SnapshotField {
     HandshakeRegions,
     #[cfg(feature = "carries-ext-body-rules")]
     ExtBodyRules,
+    #[cfg(feature = "carries-zenoh-session-rules")]
     ReplyExtChain,
     #[cfg(feature = "carries-outbound-key-canon")]
     OutboundKeyCanon,
@@ -15778,6 +15980,7 @@ pub enum SnapshotField {
     HeldRepliesAtDeadline,
     RedeclaredKeyAnnounce,
     ReplyErrKey,
+    #[cfg(feature = "carries-zenoh-session-rules")]
     ReplyErrQos,
     LivelinessInterestKeyexprs,
     DeclaredKeyAnnounce,
@@ -15789,6 +15992,7 @@ pub enum SnapshotField {
     #[cfg(feature = "carries-initial-final-every-peer-link")]
     InitialFinalEveryPeerLink,
     InitialPushInterestId,
+    #[cfg(feature = "carries-zenoh-session-rules")]
     InitialPushRemote,
     LinkRefusal,
     EstablishmentFailure,
@@ -15819,9 +16023,13 @@ impl SnapshotField {
             Self::SubscriberOverload => SubscriberOverload::NAMES,
             Self::KeySet => KeySet::NAMES,
             Self::SnResolution => SnResolution::NAMES,
+            #[cfg(feature = "carries-zenoh-session-rules")]
             Self::JoinSnResolution => JoinSnResolution::NAMES,
+            #[cfg(feature = "carries-zenoh-session-rules")]
             Self::OpenInitialSn => OpenInitialSn::NAMES,
+            #[cfg(feature = "carries-zenoh-session-rules")]
             Self::LinkLease => LinkLease::NAMES,
+            #[cfg(feature = "carries-zenoh-session-rules")]
             Self::Droppable => Droppable::NAMES,
             Self::SupervisionAfterExpiry => SupervisionAfterExpiry::NAMES,
             Self::E2eSupervisionNotify => E2eSupervisionNotify::NAMES,
@@ -15833,7 +16041,9 @@ impl SnapshotField {
             Self::RoutingFaceDrive => RoutingFaceDrive::NAMES,
             Self::RoutingTableSharing => RoutingTableSharing::NAMES,
             Self::ReassemblyPoolOverflow => ReassemblyPoolOverflow::NAMES,
+            #[cfg(feature = "carries-zenoh-session-rules")]
             Self::FragmentFirstAfterGap => FragmentFirstAfterGap::NAMES,
+            #[cfg(feature = "carries-zenoh-session-rules")]
             Self::StaleSnChain => StaleSnChain::NAMES,
             Self::LinkTieOrder => LinkTieOrder::NAMES,
             Self::CrossingLinks => CrossingLinks::NAMES,
@@ -15910,6 +16120,7 @@ impl SnapshotField {
             Self::HandshakeRegions => HandshakeRegions::NAMES,
             #[cfg(feature = "carries-ext-body-rules")]
             Self::ExtBodyRules => ExtBodyRules::NAMES,
+            #[cfg(feature = "carries-zenoh-session-rules")]
             Self::ReplyExtChain => ReplyExtChain::NAMES,
             #[cfg(feature = "carries-outbound-key-canon")]
             Self::OutboundKeyCanon => OutboundKeyCanon::NAMES,
@@ -15921,6 +16132,7 @@ impl SnapshotField {
             Self::HeldRepliesAtDeadline => HeldRepliesAtDeadline::NAMES,
             Self::RedeclaredKeyAnnounce => RedeclaredKeyAnnounce::NAMES,
             Self::ReplyErrKey => ReplyErrKey::NAMES,
+            #[cfg(feature = "carries-zenoh-session-rules")]
             Self::ReplyErrQos => ReplyErrQos::NAMES,
             Self::LivelinessInterestKeyexprs => LivelinessInterestKeyexprs::NAMES,
             Self::DeclaredKeyAnnounce => DeclaredKeyAnnounce::NAMES,
@@ -15932,6 +16144,7 @@ impl SnapshotField {
             #[cfg(feature = "carries-initial-final-every-peer-link")]
             Self::InitialFinalEveryPeerLink => InitialFinalEveryPeerLink::NAMES,
             Self::InitialPushInterestId => InitialPushInterestId::NAMES,
+            #[cfg(feature = "carries-zenoh-session-rules")]
             Self::InitialPushRemote => InitialPushRemote::NAMES,
             Self::LinkRefusal => LinkRefusal::NAMES,
             Self::EstablishmentFailure => EstablishmentFailure::NAMES,
@@ -15981,9 +16194,13 @@ impl SnapshotField {
             Self::SubscriberOverload => field_held!(SubscriberOverload, subscriber_overload),
             Self::KeySet => field_held!(KeySet, key_set),
             Self::SnResolution => field_held!(SnResolution, sn_resolution),
+            #[cfg(feature = "carries-zenoh-session-rules")]
             Self::JoinSnResolution => field_held!(JoinSnResolution, join_sn_resolution),
+            #[cfg(feature = "carries-zenoh-session-rules")]
             Self::OpenInitialSn => field_held!(OpenInitialSn, open_initial_sn),
+            #[cfg(feature = "carries-zenoh-session-rules")]
             Self::LinkLease => field_held!(LinkLease, link_lease),
+            #[cfg(feature = "carries-zenoh-session-rules")]
             Self::Droppable => field_held!(Droppable, droppable),
             Self::SupervisionAfterExpiry => {
                 field_held!(SupervisionAfterExpiry, supervision_after_expiry)
@@ -16003,9 +16220,11 @@ impl SnapshotField {
             Self::ReassemblyPoolOverflow => {
                 field_held!(ReassemblyPoolOverflow, reassembly_pool_overflow)
             }
+            #[cfg(feature = "carries-zenoh-session-rules")]
             Self::FragmentFirstAfterGap => {
                 field_held!(FragmentFirstAfterGap, fragment_first_after_gap)
             }
+            #[cfg(feature = "carries-zenoh-session-rules")]
             Self::StaleSnChain => field_held!(StaleSnChain, stale_sn_chain),
             Self::LinkTieOrder => field_held!(LinkTieOrder, link_tie_order),
             Self::CrossingLinks => field_held!(CrossingLinks, crossing_links),
@@ -16094,6 +16313,7 @@ impl SnapshotField {
             Self::HandshakeRegions => field_held!(HandshakeRegions, handshake_regions),
             #[cfg(feature = "carries-ext-body-rules")]
             Self::ExtBodyRules => field_held!(ExtBodyRules, ext_body_rules),
+            #[cfg(feature = "carries-zenoh-session-rules")]
             Self::ReplyExtChain => field_held!(ReplyExtChain, reply_ext_chain),
             #[cfg(feature = "carries-outbound-key-canon")]
             Self::OutboundKeyCanon => field_held!(OutboundKeyCanon, outbound_key_canon),
@@ -16111,6 +16331,7 @@ impl SnapshotField {
                 field_held!(RedeclaredKeyAnnounce, redeclared_key_announce)
             }
             Self::ReplyErrKey => field_held!(ReplyErrKey, reply_err_key),
+            #[cfg(feature = "carries-zenoh-session-rules")]
             Self::ReplyErrQos => field_held!(ReplyErrQos, reply_err_qos),
             Self::LivelinessInterestKeyexprs => {
                 field_held!(LivelinessInterestKeyexprs, liveliness_interest_keyexprs)
@@ -16128,6 +16349,7 @@ impl SnapshotField {
             Self::InitialPushInterestId => {
                 field_held!(InitialPushInterestId, initial_push_interest_id)
             }
+            #[cfg(feature = "carries-zenoh-session-rules")]
             Self::InitialPushRemote => field_held!(InitialPushRemote, initial_push_remote),
             Self::LinkRefusal => field_held!(LinkRefusal, link_refusal),
             Self::EstablishmentFailure => field_held!(EstablishmentFailure, establishment_failure),
@@ -16139,7 +16361,7 @@ impl SnapshotField {
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 65 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 56 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -16163,9 +16385,13 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<SubscriberOverload>(),
     PolicyEntry::of::<KeySet>(),
     PolicyEntry::of::<SnResolution>(),
+    #[cfg(feature = "carries-zenoh-session-rules")]
     PolicyEntry::of::<JoinSnResolution>(),
+    #[cfg(feature = "carries-zenoh-session-rules")]
     PolicyEntry::of::<OpenInitialSn>(),
+    #[cfg(feature = "carries-zenoh-session-rules")]
     PolicyEntry::of::<LinkLease>(),
+    #[cfg(feature = "carries-zenoh-session-rules")]
     PolicyEntry::of::<Droppable>(),
     PolicyEntry::of::<SupervisionAfterExpiry>(),
     PolicyEntry::of::<E2eSupervisionNotify>(),
@@ -16177,7 +16403,9 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<RoutingFaceDrive>(),
     PolicyEntry::of::<RoutingTableSharing>(),
     PolicyEntry::of::<ReassemblyPoolOverflow>(),
+    #[cfg(feature = "carries-zenoh-session-rules")]
     PolicyEntry::of::<FragmentFirstAfterGap>(),
+    #[cfg(feature = "carries-zenoh-session-rules")]
     PolicyEntry::of::<StaleSnChain>(),
     PolicyEntry::of::<LinkTieOrder>(),
     PolicyEntry::of::<CrossingLinks>(),
@@ -16254,6 +16482,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<HandshakeRegions>(),
     #[cfg(feature = "carries-ext-body-rules")]
     PolicyEntry::of::<ExtBodyRules>(),
+    #[cfg(feature = "carries-zenoh-session-rules")]
     PolicyEntry::of::<ReplyExtChain>(),
     #[cfg(feature = "carries-outbound-key-canon")]
     PolicyEntry::of::<OutboundKeyCanon>(),
@@ -16265,6 +16494,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<HeldRepliesAtDeadline>(),
     PolicyEntry::of::<RedeclaredKeyAnnounce>(),
     PolicyEntry::of::<ReplyErrKey>(),
+    #[cfg(feature = "carries-zenoh-session-rules")]
     PolicyEntry::of::<ReplyErrQos>(),
     PolicyEntry::of::<LivelinessInterestKeyexprs>(),
     PolicyEntry::of::<DeclaredKeyAnnounce>(),
@@ -16276,6 +16506,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     #[cfg(feature = "carries-initial-final-every-peer-link")]
     PolicyEntry::of::<InitialFinalEveryPeerLink>(),
     PolicyEntry::of::<InitialPushInterestId>(),
+    #[cfg(feature = "carries-zenoh-session-rules")]
     PolicyEntry::of::<InitialPushRemote>(),
     PolicyEntry::of::<LinkRefusal>(),
     PolicyEntry::of::<EstablishmentFailure>(),
@@ -16415,9 +16646,13 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("subscriber-overload", "block"),
         Statement::new("key-set", "open"),
         Statement::new("sn-resolution", "bits-32"),
+        #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("join-sn-resolution", "own"),
+        #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("open-initial-sn", "zero"),
+        #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("link-lease", "dialler-adopts"),
+        #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("droppable", "congestion-control"),
         Statement::new("supervision-after-expiry", "latch"),
         Statement::new("e2e-supervision-notify", "status-only"),
@@ -16429,7 +16664,9 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("routing-face-drive", "task-per-face"),
         Statement::new("routing-table-sharing", "rwlock"),
         Statement::new("reassembly-pool-overflow", "reject"),
+        #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("fragment-first-after-gap", "drop"),
+        #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("stale-sn-chain", "end"),
         Statement::new("link-tie-order", "zid-number"),
         Statement::new("crossing-links", "keep-each"),
@@ -16506,6 +16743,7 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("handshake-regions", "off"),
         #[cfg(feature = "carries-ext-body-rules")]
         Statement::new("ext-body-rules", "off"),
+        #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("reply-ext-chain", "refuse"),
         #[cfg(feature = "carries-outbound-key-canon")]
         Statement::new("outbound-key-canon", "off"),
@@ -16516,6 +16754,7 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("declare-qos-ext", "implied"),
         Statement::new("redeclared-key-announce", "again"),
         Statement::new("reply-err-key", "empty"),
+        #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("reply-err-qos", "data-block"),
         Statement::new("liveliness-interest-keyexprs", "ask"),
         Statement::new("declared-key-announce", "at-declare"),
@@ -16527,6 +16766,7 @@ const PROFILE_STANDARD: Profile = Profile {
         #[cfg(feature = "carries-initial-final-every-peer-link")]
         Statement::new("initial-final-every-peer-link", "off"),
         Statement::new("initial-push-interest-id", "zero"),
+        #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("initial-push-remote", "any-role"),
         Statement::new("link-refusal", "fin"),
         Statement::new("establishment-failure", "fin"),
@@ -16535,7 +16775,7 @@ const PROFILE_STANDARD: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 63 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 54 + count_set(&CARRIED));
 
 /// The profile `fixed-keys`: For a deployment whose nodes share one dictionary of key ids
 /// and send no declarations: keys go on the wire by their id, a peer that echoes no
@@ -16566,9 +16806,13 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("subscriber-overload", "block"),
         Statement::new("key-set", "open"),
         Statement::new("sn-resolution", "bits-32"),
+        #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("join-sn-resolution", "own"),
+        #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("open-initial-sn", "zero"),
+        #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("link-lease", "dialler-adopts"),
+        #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("droppable", "congestion-control"),
         Statement::new("supervision-after-expiry", "latch"),
         Statement::new("e2e-supervision-notify", "status-only"),
@@ -16580,7 +16824,9 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("routing-face-drive", "task-per-face"),
         Statement::new("routing-table-sharing", "rwlock"),
         Statement::new("reassembly-pool-overflow", "reject"),
+        #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("fragment-first-after-gap", "drop"),
+        #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("stale-sn-chain", "end"),
         Statement::new("link-tie-order", "zid-bytes"),
         Statement::new("crossing-links", "keep-each"),
@@ -16657,6 +16903,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("handshake-regions", "off"),
         #[cfg(feature = "carries-ext-body-rules")]
         Statement::new("ext-body-rules", "off"),
+        #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("reply-ext-chain", "refuse"),
         #[cfg(feature = "carries-outbound-key-canon")]
         Statement::new("outbound-key-canon", "off"),
@@ -16667,6 +16914,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("declare-qos-ext", "implied"),
         Statement::new("redeclared-key-announce", "again"),
         Statement::new("reply-err-key", "empty"),
+        #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("reply-err-qos", "data-block"),
         Statement::new("liveliness-interest-keyexprs", "ask"),
         Statement::new("declared-key-announce", "at-declare"),
@@ -16678,6 +16926,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         #[cfg(feature = "carries-initial-final-every-peer-link")]
         Statement::new("initial-final-every-peer-link", "off"),
         Statement::new("initial-push-interest-id", "zero"),
+        #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("initial-push-remote", "any-role"),
         Statement::new("link-refusal", "fin"),
         Statement::new("establishment-failure", "fin"),
@@ -16686,7 +16935,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 63 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 54 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at its default, as in standard. A
@@ -16713,9 +16962,13 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("subscriber-overload", "block"),
         Statement::new("key-set", "open"),
         Statement::new("sn-resolution", "bits-32"),
+        #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("join-sn-resolution", "own"),
+        #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("open-initial-sn", "zero"),
+        #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("link-lease", "dialler-adopts"),
+        #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("droppable", "congestion-control"),
         Statement::new("supervision-after-expiry", "latch"),
         Statement::new("e2e-supervision-notify", "status-only"),
@@ -16727,7 +16980,9 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("routing-face-drive", "task-per-face"),
         Statement::new("routing-table-sharing", "rwlock"),
         Statement::new("reassembly-pool-overflow", "reject"),
+        #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("fragment-first-after-gap", "drop"),
+        #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("stale-sn-chain", "end"),
         Statement::new("link-tie-order", "zid-number"),
         Statement::new("crossing-links", "keep-each"),
@@ -16804,6 +17059,7 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("handshake-regions", "on"),
         #[cfg(feature = "carries-ext-body-rules")]
         Statement::new("ext-body-rules", "on"),
+        #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("reply-ext-chain", "refuse"),
         #[cfg(feature = "carries-outbound-key-canon")]
         Statement::new("outbound-key-canon", "on"),
@@ -16814,6 +17070,7 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("declare-qos-ext", "implied"),
         Statement::new("redeclared-key-announce", "again"),
         Statement::new("reply-err-key", "empty"),
+        #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("reply-err-qos", "data-block"),
         Statement::new("liveliness-interest-keyexprs", "ask"),
         Statement::new("declared-key-announce", "at-first-entity"),
@@ -16825,6 +17082,7 @@ const PROFILE_EXTENDED: Profile = Profile {
         #[cfg(feature = "carries-initial-final-every-peer-link")]
         Statement::new("initial-final-every-peer-link", "on"),
         Statement::new("initial-push-interest-id", "zero"),
+        #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("initial-push-remote", "any-role"),
         Statement::new("link-refusal", "fin"),
         Statement::new("establishment-failure", "fin"),
@@ -16833,7 +17091,7 @@ const PROFILE_EXTENDED: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 63 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 54 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub const DECLARED_PROFILES: [Profile; 3] =

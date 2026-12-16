@@ -959,8 +959,10 @@ def validate_policy_capabilities(data: dict) -> list[str]:
     policy whose value in an original's own build is not its `default` (`original_default`).
 
     A carried policy, a bool or a choice, has its first value (`off`, or a choice's first) as the
-    value of a build without the code, and one policy turns on one capability. It is read from the host tree, where its Kconfig depends on the
-    capability's symbol; an image's own `Kconfig.policies` has no capability symbol, so an image
+    value of a build without the code. One bool policy turns on one capability: it is the
+    capability's switch, which a header or a build that selects nothing after it reads from the
+    capability alone. Choices may share one, whose code is then the other values of each. It is
+    read from the host tree, where its Kconfig depends on the capability's symbol; an image's own `Kconfig.policies` has no capability symbol, so an image
     does not name one (`[[policy_image]]`). An original's own value is one of the policy's values
     and not its `default`, which would state it twice; a carried policy is `on` in an original's
     own build only where the capability reaches that original's ABI, so its build can carry it.
@@ -968,7 +970,7 @@ def validate_policy_capabilities(data: dict) -> list[str]:
     out: list[str] = []
     caps = {c.get("id") for c in data.get("capability", [])}
     cap_abis = {c.get("id"): c.get("abis", []) for c in data.get("capability", [])}
-    carried: dict[str, str] = {}
+    carried: dict[str, dict] = {}
     for pol in data.get("policy", []):
         pid = pol.get("id", "?")
         if "capability" in pol:
@@ -976,17 +978,16 @@ def validate_policy_capabilities(data: dict) -> list[str]:
             if cid not in caps:
                 out.append(f"policy `{pid}`: `capability` is {cid!r}, which names no declared "
                            "capability")
-            if cid in carried:
+            first = carried.setdefault(cid, pol)
+            if first is not pol and "bool" in (first.get("kind"), pol.get("kind")):
                 out.append(f"policy `{pid}`: capability {cid!r} is turned on by policy "
-                           f"`{carried[cid]}` already")
-            else:
-                carried[cid] = pid
+                           f"`{first.get('id', '?')}` already, and only choices share one")
         own_problems = original_default_problems(pid, pol, cap_abis)
         out += own_problems
         if not own_problems and pol.get("kind") in POLICY_KINDS:
             out += note_original_value_problems(pid, pol)
         out += brought_by_problems(pid, pol, data)
-    carrying = set(carried.values())
+    carrying = {pol.get("id") for pol in data.get("policy", []) if "capability" in pol}
     for row in data.get("policy_image", []):
         if row.get("policy") in carrying:
             out.append(f"policy {row['policy']!r} of {row.get('image')!r}: it turns on what a "
@@ -12446,7 +12447,8 @@ def cmd_selftest() -> int:
                                       'kconfig = "WZ_POLICY_WIRE_MODE"\ncapability = "a"\n')
     expect("a choice policy that turns on a declared capability's code validates",
            validate_decl(read_decl_toml(choice_text)) == [])
-    chdecl = decl_of(read_decl_toml(choice_text))
+    chdecl_raw = read_decl_toml(choice_text)
+    chdecl = decl_of(chdecl_raw)
     chpol = next(p for p in chdecl["policies"] if p["id"] == "wire-mode")
     expect("a carried choice allows its first value alone in a build without the code, and every "
            "value in one with it",
@@ -12484,9 +12486,15 @@ help = '''
 Close early.
 '''
 """
-    expect("two policies that turn on one capability are refused",
+    expect("a second policy on a bool's capability is refused, the bool first or last",
            any("policy `eager-close`: capability 'a' is turned on by policy `eager-flush` already" in p
-               for p in validate_decl(read_decl_toml(second_carried))))
+               for p in validate_decl(read_decl_toml(second_carried)))
+           and any("capability 'a' is turned on by policy" in p for p in validate_policy_capabilities(
+               {"capability": chdecl_raw["capability"],
+                "policy": [chpol, {**chpol, "id": "wire-flag", "kind": "bool"}]})))
+    expect("two choices share a capability, each with its first value alone without it",
+           validate_policy_capabilities(
+               {"capability": chdecl_raw["capability"], "policy": [chpol, {**chpol, "id": "wire-turn"}]}) == [])
     expect("the run-time selection symbol is declared once, beside the policies' own",
            any("declared twice" in p for p in validate_decl(read_decl_toml(carried_text.replace(
                'id = "wire-mode"\nkind = "choice"\nkconfig = "WZ_POLICY_WIRE_MODE"',

@@ -85,6 +85,8 @@ default = [
     # A scouting window's wildcard ask socket on a host that lists no interface
     # (`scout-wildcard-ask`).
     "scout-wildcard-ask",
+    # The rules zenoh's session follows and zenoh-pico's does not (`zenoh-session-rules`).
+    "zenoh-session-rules",
     # A session's own put and get delivered to its own subscribers and queryables
     # (`local-subscriber`, `local-queryable`).
     "local-subscriber",
@@ -570,6 +572,10 @@ scout-rx-verdicts = []
 # interface (`wz-capi-c/scout-wildcard-ask`, deploy/wz-config.toml): this engine's window binds it
 # under the session's policy of that name (`scouting`), which the carrier lets a session turn on.
 scout-wildcard-ask = ["wz-session-core/carries-scout-wildcard-ask"]
+# The rules of a session that zenoh's follows and zenoh-pico's does not
+# (`wz-capi-c/zenoh-session-rules`, deploy/wz-config.toml): this engine's sessions run each under
+# its policy, and the carrier puts zenoh's value in that policy's domain.
+zenoh-session-rules = ["wz-session-core/carries-zenoh-session-rules"]
 # A unicast `udp/` endpoint a peer listens on (`wz-capi-pico/udp-listen`): this engine's runtime
 # listens on `udp/` whatever is named, so the feature only carries the capability's name.
 udp-listen = []

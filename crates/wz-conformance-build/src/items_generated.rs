@@ -44,6 +44,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("scout-group-socket", &["core", "pico"]),
     ("scout-rx-verdicts", &["core", "pico"]),
     ("scout-wildcard-ask", &["core", "c"]),
+    ("zenoh-session-rules", &["core", "c"]),
     ("clock-source", &["core", "pico", "c"]),
     ("event-ring", &["core", "pico", "c"]),
     ("supervision", &["core", "pico", "c"]),
@@ -1226,7 +1227,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "reply-err-qos",
         "WZ_POLICY_REPLY_ERR_QOS",
-        &["query", "data-block"],
+        &["data-block", "query"],
         "data-block",
     ),
     (
@@ -1312,6 +1313,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
 /// Each policy that turns on what a capability's code carries: its environment name and the
 /// capability. A build without that capability's feature runs its first value alone.
 pub const CARRIED: &[(&str, &str)] = &[
+    ("WZ_POLICY_JOIN_SN_RESOLUTION", "zenoh-session-rules"),
+    ("WZ_POLICY_OPEN_INITIAL_SN", "zenoh-session-rules"),
+    ("WZ_POLICY_LINK_LEASE", "zenoh-session-rules"),
+    ("WZ_POLICY_DROPPABLE", "zenoh-session-rules"),
+    ("WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP", "zenoh-session-rules"),
+    ("WZ_POLICY_STALE_SN_CHAIN", "zenoh-session-rules"),
     ("WZ_POLICY_MULTICAST_DECLARATIONS", "multicast-declarations"),
     ("WZ_POLICY_LOCAL_SUBSCRIBER", "local-subscriber"),
     ("WZ_POLICY_LOCAL_QUERYABLE", "local-queryable"),
@@ -1349,17 +1356,20 @@ pub const CARRIED: &[(&str, &str)] = &[
     ("WZ_POLICY_LINK_TAKEOVER", "link-takeover"),
     ("WZ_POLICY_HANDSHAKE_REGIONS", "handshake-regions"),
     ("WZ_POLICY_EXT_BODY_RULES", "ext-body-rules"),
+    ("WZ_POLICY_REPLY_EXT_CHAIN", "zenoh-session-rules"),
     ("WZ_POLICY_OUTBOUND_KEY_CANON", "outbound-key-canon"),
     ("WZ_POLICY_TLS_MATERIAL_AT_LINK", "tls-material-at-link"),
     (
         "WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED",
         "tls-empty-roots-refused",
     ),
+    ("WZ_POLICY_REPLY_ERR_QOS", "zenoh-session-rules"),
     ("WZ_POLICY_CLOSE_TELLS_PEERS", "close-tells-peers"),
     (
         "WZ_POLICY_INITIAL_FINAL_EVERY_PEER_LINK",
         "initial-final-every-peer-link",
     ),
+    ("WZ_POLICY_INITIAL_PUSH_REMOTE", "zenoh-session-rules"),
 ];
 
 /// Each ABI and the original it stands in for, whose own value of a policy its sessions
