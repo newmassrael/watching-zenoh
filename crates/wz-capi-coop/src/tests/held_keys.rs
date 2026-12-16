@@ -627,7 +627,15 @@ fn a_hold_whose_declaration_went_spares_the_one_that_took_its_id_again() {
             .acquire_keyexpr("demo/held/old")
             .expect("room for a declaration");
         let old = program.mapping_id();
-        let outlived = KeyHold::taken(old, program.row().expect("a hold the session took"));
+        // SAFETY: the count is the program's hold's, at its row, which the engine keeps in place
+        // while it stands, past this declaration's going.
+        let outlived = unsafe {
+            KeyHold::taken(
+                old,
+                program.row().expect("a hold the session took"),
+                program.head().expect("the engine places its holds"),
+            )
+        };
         program.release(&*engine);
         assert!(
             engine.keyexpr_declarations().is_empty(),
