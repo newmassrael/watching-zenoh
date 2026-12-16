@@ -1,0 +1,12 @@
+summary = '''
+A capability joins the pico C ABI, off in a build that names nothing, as zenoh-pico's own build
+has it not: `keyexpr-declare-on-interest`, the `south-on-interest` value of the
+`key-declaration-demand` policy, under which a link to a node this one stands north of (a peer's
+link to a client, a router's to a peer or a client) is told a key expression of the session just
+before the first message that names a key by it, and only once its peer asked for key expressions
+that match it; until then the key goes whole on that link. Every other link is told a key
+expression just before its first use. The behaviour stays off until a session's policy turns it
+on. No signature, type or layout changes.
+'''
+change = "addition"
+adds = ["keyexpr-declare-on-interest"]

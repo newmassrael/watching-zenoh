@@ -139,6 +139,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("config-plan", &["core", "pico"]),
     ("key-wire-forms", &["core", "pico"]),
     ("keyexpr-declare-on-use", &["core", "pico"]),
+    ("keyexpr-declare-on-interest", &["core", "pico"]),
     ("shared-key-ids", &["core", "pico", "c"]),
     ("static-key-ids", &["core", "pico", "c"]),
     ("link-settings", &["core", "pico"]),
@@ -345,6 +346,11 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     (
         "MAX_INBOUND_SUB_INTERESTS",
         "WZ_LIMIT_MAX_INBOUND_SUB_INTERESTS",
+        16,
+    ),
+    (
+        "MAX_INBOUND_KEY_INTERESTS",
+        "WZ_LIMIT_MAX_INBOUND_KEY_INTERESTS",
         16,
     ),
     (
@@ -911,6 +917,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "declared",
     ),
     (
+        "key-declaration-demand",
+        "WZ_POLICY_KEY_DECLARATION_DEMAND",
+        &["every-link", "south-on-interest"],
+        "every-link",
+    ),
+    (
         "held-publish-drop",
         "WZ_POLICY_HELD_PUBLISH_DROP",
         &["held-faces", "every-face"],
@@ -1258,6 +1270,10 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
 /// Each policy that turns on what a capability's code carries: its environment name and the
 /// capability. A build without that capability's feature runs its first value alone.
 pub const CARRIED: &[(&str, &str)] = &[
+    (
+        "WZ_POLICY_KEY_DECLARATION_DEMAND",
+        "keyexpr-declare-on-interest",
+    ),
     ("WZ_POLICY_MULTICAST_DECLARATIONS", "multicast-declarations"),
     ("WZ_POLICY_LOCAL_SUBSCRIBER", "local-subscriber"),
     ("WZ_POLICY_LOCAL_QUERYABLE", "local-queryable"),
@@ -1326,6 +1342,16 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_CROSSING_LINKS", "zenoh", "tie-by-zid"),
     ("WZ_POLICY_HANDSHAKE_COOKIE", "zenoh-c", "stateless"),
     ("WZ_POLICY_HANDSHAKE_COOKIE", "zenoh", "stateless"),
+    (
+        "WZ_POLICY_KEY_DECLARATION_DEMAND",
+        "zenoh-c",
+        "south-on-interest",
+    ),
+    (
+        "WZ_POLICY_KEY_DECLARATION_DEMAND",
+        "zenoh",
+        "south-on-interest",
+    ),
     ("WZ_POLICY_HELD_PUBLISH_DROP", "zenoh-c", "held-faces"),
     ("WZ_POLICY_HELD_PUBLISH_DROP", "zenoh", "held-faces"),
     ("WZ_POLICY_QUERIER_MATCHING_INCLUDES", "zenoh-c", "on"),

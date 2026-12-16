@@ -135,6 +135,14 @@ pub(super) const MAX_PENDING_LIVELINESS_GETS: usize =
     limit(option_env!("WZ_LIMIT_MAX_PENDING_LIVELINESS_GETS"), 8);
 pub(super) const MAX_INBOUND_SUB_INTERESTS: usize =
     limit(option_env!("WZ_LIMIT_MAX_INBOUND_SUB_INTERESTS"), 16);
+pub(super) const MAX_INBOUND_KEY_INTERESTS: usize =
+    limit(option_env!("WZ_LIMIT_MAX_INBOUND_KEY_INTERESTS"), 16);
+// Read by keyexpr-declare-on-interest alone: a build without it states no value but the default.
+#[cfg(not(feature = "keyexpr-declare-on-interest"))]
+const _: () = assert!(
+    MAX_INBOUND_KEY_INTERESTS == 16,
+    "MAX_INBOUND_KEY_INTERESTS is stated for a build without keyexpr-declare-on-interest, which reads it nowhere"
+);
 pub(super) const MAX_PEER_KEYEXPR_ALIASES: usize =
     limit(option_env!("WZ_LIMIT_MAX_PEER_KEYEXPR_ALIASES"), 16);
 pub(super) const MAX_SHARED_KEY_IDS: usize = limit(option_env!("WZ_LIMIT_MAX_SHARED_KEY_IDS"), 256);

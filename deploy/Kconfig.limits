@@ -557,6 +557,19 @@ config WZ_LIMIT_MAX_INBOUND_SUB_INTERESTS
 	  per publisher a peer holds with a write filter. Past it a peer still gets
 	  the subscribers of the moment, not the later ones.
 
+config WZ_LIMIT_MAX_INBOUND_KEY_INTERESTS
+	int "MAX_INBOUND_KEY_INTERESTS"
+	depends on WZ_CAP_KEYEXPR_DECLARE_ON_INTEREST
+	default 16
+	help
+	  The Interests in key expressions that a link to a node this one stands north
+	  of keeps of its peer under the south-on-interest value of
+	  key-declaration-demand: one for each publisher, querier and liveliness
+	  subscriber the peer holds, as a zenoh session asks for key expressions with
+	  each. The default is MAX_INBOUND_SUB_INTERESTS's, the peer's publishers that
+	  the session remembers. Past it an Interest is not kept, and the keys it would
+	  have let the link be told are sent whole.
+
 config WZ_LIMIT_MAX_PEER_KEYEXPR_ALIASES
 	int "MAX_PEER_KEYEXPR_ALIASES"
 	default 16

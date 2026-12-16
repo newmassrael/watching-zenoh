@@ -1120,6 +1120,57 @@ impl Default for KeyWireForm {
     }
 }
 
+/// `key-declaration-demand`: Which links a key expression the node declares is told to.
+/// `every-link` tells every link, as zenoh-pico does. `south-on-interest` tells a link to a
+/// node this one stands north of (a router's link to a peer or a client, a peer's link to a
+/// client) a key expression only before the first message that names a key by it, and only
+/// once the peer asked for key expressions matching it (an Interest with key expressions in
+/// it, current and future or future only), as zenoh's and zenoh-c's sessions tell it: until
+/// then that link is sent the key whole, and a token and a get name theirs whole on it. A
+/// link to a node north of this one, or beside it, is told every key expression. The
+/// Interests of a peer this keeps are MAX_INBOUND_KEY_INTERESTS at most, and one past them
+/// is not kept. A build without the keyexpr-declare-on-interest capability has only
+/// `every-link`.
+/// Upstream: zenoh-pico declares a key expression to every peer when the program declares
+/// it (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `z_result_t _z_declare_resource(_z_session_t *zn, const _z_string_t *key, uint16_t *out_id) {`):
+/// `every-link`. zenoh declares one to a face its node stands north of only where that face
+/// asked for key expressions matching it, and names the key whole there otherwise
+/// (`zenoh/src/net/routing/dispatcher/resource.rs` @
+/// `|| face.remote_key_interests.values().any(|res| {`): `south-on-interest`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyDeclarationDemand {
+    /// `every-link`.
+    EveryLink,
+    /// `south-on-interest`.
+    SouthOnInterest,
+}
+
+impl KeyDeclarationDemand {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::EveryLink => "every-link",
+            Self::SouthOnInterest => "south-on-interest",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["every-link", "south-on-interest"];
+    const ALL: [Self; 2] = [Self::EveryLink, Self::SouthOnInterest];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_KEY_DECLARATION_DEMAND");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::EveryLink)
+    }
+}
+
+impl Default for KeyDeclarationDemand {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// `held-publish-drop`: What a droppable publish is dropped on when it finds the session
 /// held by a send that waits on one of its faces, in a session that holds every face under
 /// one lock. `held-faces` drops it on the faces the send waits on and keeps it, in
@@ -2156,6 +2207,16 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("crossing-links", Original::Zenoh, "tie-by-zid"),
     ("handshake-cookie", Original::ZenohC, "stateless"),
     ("handshake-cookie", Original::Zenoh, "stateless"),
+    (
+        "key-declaration-demand",
+        Original::ZenohC,
+        "south-on-interest",
+    ),
+    (
+        "key-declaration-demand",
+        Original::Zenoh,
+        "south-on-interest",
+    ),
     ("held-publish-drop", Original::ZenohC, "held-faces"),
     ("held-publish-drop", Original::Zenoh, "held-faces"),
     ("querier-matching-includes", Original::ZenohC, "on"),
@@ -2384,6 +2445,14 @@ pub struct SessionPolicy {
     /// declared to that peer first, or by the whole key; a peer reads an id only when it
     /// was declared to it, and refuses one it never was.
     key_wire_form: KeyWireFormBound,
+    /// `key-declaration-demand`. Upstream: zenoh-pico declares a key expression to every
+    /// peer when the program declares it (`vendor/zenoh-pico/src/net/primitives.c` @
+    /// `z_result_t _z_declare_resource(_z_session_t *zn, const _z_string_t *key, uint16_t *out_id) {`):
+    /// `every-link`. zenoh declares one to a face its node stands north of only where that
+    /// face asked for key expressions matching it, and names the key whole there otherwise
+    /// (`zenoh/src/net/routing/dispatcher/resource.rs` @
+    /// `|| face.remote_key_interests.values().any(|res| {`): `south-on-interest`.
+    key_declaration_demand: KeyDeclarationDemandBound,
     /// `held-publish-drop`. Upstream: zenoh gives each transport a transmission queue of
     /// its own, so a droppable message that one transport's full queue drops is still
     /// queued on the session's other transports: `held-faces`. zenoh-pico's peers of one
@@ -2726,6 +2795,7 @@ impl SessionPolicy {
             handshake_stray_message: Bound::build_default(),
             handshake_cookie: Bound::build_default(),
             key_wire_form: Bound::build_default(),
+            key_declaration_demand: Bound::build_default(),
             held_publish_drop: Bound::build_default(),
             write_filter_scope: Bound::build_default(),
             querier_matching_includes: Bound::build_default(),
@@ -2803,6 +2873,7 @@ impl SessionPolicy {
             )),
             crossing_links: Bound::inside(CrossingLinks::of_original(original)),
             handshake_cookie: Bound::inside(HandshakeCookie::of_original(original)),
+            key_declaration_demand: Bound::inside(KeyDeclarationDemand::of_original(original)),
             held_publish_drop: Bound::inside(HeldPublishDrop::of_original(original)),
             querier_matching_includes: Bound::inside(QuerierMatchingIncludes::of_original(
                 original,
@@ -3336,6 +3407,20 @@ impl SessionPolicy {
         value: KeyWireForm,
     ) -> Result<(), OutsideDomain<KeyWireForm>> {
         self.key_wire_form = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `key-declaration-demand` as this snapshot holds it.
+    pub const fn key_declaration_demand(&self) -> KeyDeclarationDemand {
+        self.key_declaration_demand.get()
+    }
+
+    /// Selects `key-declaration-demand`, when the build's domain holds `value`.
+    pub fn select_key_declaration_demand(
+        &mut self,
+        value: KeyDeclarationDemand,
+    ) -> Result<(), OutsideDomain<KeyDeclarationDemand>> {
+        self.key_declaration_demand = Bound::select(value)?;
         Ok(())
     }
 
@@ -7056,6 +7141,126 @@ impl PolicyField for KeyWireForm {
 
     fn held_in(policy: &SessionPolicy) -> Self {
         policy.key_wire_form.get()
+    }
+}
+
+/// How `key-declaration-demand` is held: in no byte when its domain is one value.
+type KeyDeclarationDemandBound = Bound<KeyDeclarationDemand, { KeyDeclarationDemand::HELD }>;
+
+impl PolicyValue for KeyDeclarationDemand {
+    const POLICY: &'static str = "key-declaration-demand";
+    const ALL: &'static [Self] = &[Self::EveryLink, Self::SouthOnInterest];
+    const IDS: &'static [&'static str] = &["every-link", "south-on-interest"];
+    const NAMES: &'static str = "key-declaration-demand\0every-link\0south-on-interest";
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_KEY_DECLARATION_DEMAND_ALLOWS_EVERY_LINK"),
+            option_env!("WZ_POLICY_KEY_DECLARATION_DEMAND_ALLOWS_SOUTH_ON_INTEREST"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-keyexpr-declare-on-interest"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_KEY_DECLARATION_DEMAND_ALLOWS_SOUTH_ON_INTEREST"),
+        Self::SouthOnInterest as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh-c")
+            && cfg!(feature = "carries-keyexpr-declare-on-interest"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_KEY_DECLARATION_DEMAND_ALLOWS_SOUTH_ON_INTEREST"),
+        Self::SouthOnInterest as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh")
+            && cfg!(feature = "carries-keyexpr-declare-on-interest"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::EveryLink,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl KeyDeclarationDemand {
+    /// The domain the build states of `key-declaration-demand`, read as though it carried
+    /// `carries-keyexpr-declare-on-interest`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, which runs none of that code, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_KEY_DECLARATION_DEMAND_ALLOWS_EVERY_LINK"),
+            option_env!("WZ_POLICY_KEY_DECLARATION_DEMAND_ALLOWS_SOUTH_ON_INTEREST"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+impl KeyDeclarationDemand {
+    /// Whether the build's environment states `key-declaration-demand` (`WZ_POLICY_KEY_DECLARATION_DEMAND`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_KEY_DECLARATION_DEMAND").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::SouthOnInterest,
+            Original::Zenoh => Self::SouthOnInterest,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => {
+                option_env!("WZ_POLICY_KEY_DECLARATION_DEMAND_ALLOWS_SOUTH_ON_INTEREST")
+            }
+            Original::Zenoh => {
+                option_env!("WZ_POLICY_KEY_DECLARATION_DEMAND_ALLOWS_SOUTH_ON_INTEREST")
+            }
+            _ => None,
+        };
+        stated.is_some()
+    }
+}
+
+const _: () = assert!(
+    KeyDeclarationDemand::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<KeyDeclarationDemand>(KeyDeclarationDemand::DEFAULT as usize),
+    "the default of key-declaration-demand is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+#[cfg(feature = "carries-keyexpr-declare-on-interest")]
+impl PolicyField for KeyDeclarationDemand {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::KeyDeclarationDemand);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_key_declaration_demand(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.key_declaration_demand.get()
     }
 }
 
@@ -13990,7 +14195,8 @@ impl PolicyField for LeaseExpiry {
 
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
-const CARRIED: [bool; 36] = [
+const CARRIED: [bool; 37] = [
+    cfg!(feature = "carries-keyexpr-declare-on-interest"),
     cfg!(feature = "carries-multicast-declarations"),
     cfg!(feature = "carries-local-subscriber"),
     cfg!(feature = "carries-local-queryable"),
@@ -14083,6 +14289,8 @@ pub enum SnapshotField {
     HandshakeStrayMessage,
     HandshakeCookie,
     KeyWireForm,
+    #[cfg(feature = "carries-keyexpr-declare-on-interest")]
+    KeyDeclarationDemand,
     HeldPublishDrop,
     WriteFilterScope,
     QuerierMatchingIncludes,
@@ -14217,6 +14425,8 @@ impl SnapshotField {
             Self::HandshakeStrayMessage => HandshakeStrayMessage::NAMES,
             Self::HandshakeCookie => HandshakeCookie::NAMES,
             Self::KeyWireForm => KeyWireForm::NAMES,
+            #[cfg(feature = "carries-keyexpr-declare-on-interest")]
+            Self::KeyDeclarationDemand => KeyDeclarationDemand::NAMES,
             Self::HeldPublishDrop => HeldPublishDrop::NAMES,
             Self::WriteFilterScope => WriteFilterScope::NAMES,
             Self::QuerierMatchingIncludes => QuerierMatchingIncludes::NAMES,
@@ -14356,6 +14566,8 @@ impl SnapshotField {
             Self::HandshakeStrayMessage => select_at::<HandshakeStrayMessage>(policy, index),
             Self::HandshakeCookie => select_at::<HandshakeCookie>(policy, index),
             Self::KeyWireForm => select_at::<KeyWireForm>(policy, index),
+            #[cfg(feature = "carries-keyexpr-declare-on-interest")]
+            Self::KeyDeclarationDemand => select_at::<KeyDeclarationDemand>(policy, index),
             Self::HeldPublishDrop => select_at::<HeldPublishDrop>(policy, index),
             Self::WriteFilterScope => select_at::<WriteFilterScope>(policy, index),
             Self::QuerierMatchingIncludes => select_at::<QuerierMatchingIncludes>(policy, index),
@@ -14494,6 +14706,8 @@ impl SnapshotField {
             Self::HandshakeStrayMessage => held_at::<HandshakeStrayMessage>(policy),
             Self::HandshakeCookie => held_at::<HandshakeCookie>(policy),
             Self::KeyWireForm => held_at::<KeyWireForm>(policy),
+            #[cfg(feature = "carries-keyexpr-declare-on-interest")]
+            Self::KeyDeclarationDemand => held_at::<KeyDeclarationDemand>(policy),
             Self::HeldPublishDrop => held_at::<HeldPublishDrop>(policy),
             Self::WriteFilterScope => held_at::<WriteFilterScope>(policy),
             Self::QuerierMatchingIncludes => held_at::<QuerierMatchingIncludes>(policy),
@@ -14633,6 +14847,8 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<HandshakeStrayMessage>(),
     PolicyEntry::of::<HandshakeCookie>(),
     PolicyEntry::of::<KeyWireForm>(),
+    #[cfg(feature = "carries-keyexpr-declare-on-interest")]
+    PolicyEntry::of::<KeyDeclarationDemand>(),
     PolicyEntry::of::<HeldPublishDrop>(),
     PolicyEntry::of::<WriteFilterScope>(),
     PolicyEntry::of::<QuerierMatchingIncludes>(),
@@ -14731,7 +14947,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
 /// carries its capability: its id, then each of its values after a NUL, as its value type
 /// keeps them (`NAMES`). What a profile the build declares may state for a build that has the
 /// policy (`crate::profile_table::check_when_built`); read as the build compiles.
-pub const STATABLE_POLICY_NAMES: [&str; 90] = [
+pub const STATABLE_POLICY_NAMES: [&str; 91] = [
     MulticastLoopback::NAMES,
     TcpKeepalive::NAMES,
     TxNoProgressDeadline::NAMES,
@@ -14768,6 +14984,7 @@ pub const STATABLE_POLICY_NAMES: [&str; 90] = [
     HandshakeStrayMessage::NAMES,
     HandshakeCookie::NAMES,
     KeyWireForm::NAMES,
+    KeyDeclarationDemand::NAMES,
     HeldPublishDrop::NAMES,
     WriteFilterScope::NAMES,
     QuerierMatchingIncludes::NAMES,
@@ -14867,6 +15084,8 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("handshake-stray-message", "fail"),
         Statement::new("handshake-cookie", "fixed"),
         Statement::new("key-wire-form", "declared"),
+        #[cfg(feature = "carries-keyexpr-declare-on-interest")]
+        Statement::new("key-declaration-demand", "every-link"),
         Statement::new("held-publish-drop", "every-face"),
         Statement::new("write-filter-scope", "session"),
         Statement::new("querier-matching-includes", "off"),
@@ -15009,6 +15228,8 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("handshake-stray-message", "fail"),
         Statement::new("handshake-cookie", "fixed"),
         Statement::new("key-wire-form", "shared"),
+        #[cfg(feature = "carries-keyexpr-declare-on-interest")]
+        Statement::new("key-declaration-demand", "every-link"),
         Statement::new("held-publish-drop", "every-face"),
         Statement::new("write-filter-scope", "off"),
         Statement::new("querier-matching-includes", "off"),
@@ -15147,6 +15368,8 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("handshake-stray-message", "fail"),
         Statement::new("handshake-cookie", "fixed"),
         Statement::new("key-wire-form", "declared"),
+        #[cfg(feature = "carries-keyexpr-declare-on-interest")]
+        Statement::new("key-declaration-demand", "every-link"),
         Statement::new("held-publish-drop", "every-face"),
         Statement::new("write-filter-scope", "session"),
         Statement::new("querier-matching-includes", "off"),
@@ -15249,7 +15472,7 @@ pub const DECLARED_PROFILES: [Profile; 3] =
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 92] = [
+const OWN_ZENOH_PICO: [OwnValue; 93] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -15425,6 +15648,11 @@ const OWN_ZENOH_PICO: [OwnValue; 92] = [
         "key-wire-form",
         "declared",
         <KeyWireForm as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "key-declaration-demand",
+        "every-link",
+        <KeyDeclarationDemand as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "held-publish-drop",
@@ -15749,6 +15977,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
         Statement::new("handshake-stray-message", "fail"),
         Statement::new("handshake-cookie", "fixed"),
         Statement::new("key-wire-form", "declared"),
+        Statement::new("key-declaration-demand", "every-link"),
         Statement::new("held-publish-drop", "every-face"),
         Statement::new("write-filter-scope", "session"),
         Statement::new("querier-matching-includes", "off"),
@@ -15808,7 +16037,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 92] = [
+const OWN_ZENOH_C: [OwnValue; 93] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -15984,6 +16213,11 @@ const OWN_ZENOH_C: [OwnValue; 92] = [
         "key-wire-form",
         "declared",
         <KeyWireForm as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "key-declaration-demand",
+        "south-on-interest",
+        <KeyDeclarationDemand as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "held-publish-drop",
@@ -16308,6 +16542,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
         Statement::new("handshake-stray-message", "fail"),
         Statement::new("handshake-cookie", "stateless"),
         Statement::new("key-wire-form", "declared"),
+        Statement::new("key-declaration-demand", "south-on-interest"),
         Statement::new("held-publish-drop", "held-faces"),
         Statement::new("write-filter-scope", "session"),
         Statement::new("querier-matching-includes", "on"),
@@ -16367,7 +16602,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 92] = [
+const OWN_ZENOH: [OwnValue; 93] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -16543,6 +16778,11 @@ const OWN_ZENOH: [OwnValue; 92] = [
         "key-wire-form",
         "declared",
         <KeyWireForm as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "key-declaration-demand",
+        "south-on-interest",
+        <KeyDeclarationDemand as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "held-publish-drop",
@@ -16867,6 +17107,7 @@ const PROFILE_OF_ZENOH: Profile = Profile {
         Statement::new("handshake-stray-message", "fail"),
         Statement::new("handshake-cookie", "stateless"),
         Statement::new("key-wire-form", "declared"),
+        Statement::new("key-declaration-demand", "south-on-interest"),
         Statement::new("held-publish-drop", "held-faces"),
         Statement::new("write-filter-scope", "session"),
         Statement::new("querier-matching-includes", "on"),

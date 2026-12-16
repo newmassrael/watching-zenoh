@@ -1558,6 +1558,55 @@ config WZ_POLICY_KEY_WIRE_FORM_ALLOWS_ON_USE
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+choice WZ_POLICY_KEY_DECLARATION_DEMAND
+	prompt "key-declaration-demand"
+	default WZ_POLICY_KEY_DECLARATION_DEMAND_EVERY_LINK
+	depends on WZ_CAP_KEYEXPR_DECLARE_ON_INTEREST
+	help
+	  Which links a key expression the node declares is told to. `every-link` tells
+	  every link, as zenoh-pico does. `south-on-interest` tells a link to a node this
+	  one stands north of (a router's link to a peer or a client, a peer's link to a
+	  client) a key expression only before the first message that names a key by it,
+	  and only once the peer asked for key expressions matching it (an Interest with
+	  key expressions in it, current and future or future only), as zenoh's and
+	  zenoh-c's sessions tell it: until then that link is sent the key whole, and a
+	  token and a get name theirs whole on it. A link to a node north of this one,
+	  or beside it, is told every key expression. The Interests of a peer this keeps
+	  are MAX_INBOUND_KEY_INTERESTS at most, and one past them is not kept. A build
+	  without the keyexpr-declare-on-interest capability has only `every-link`.
+	  Upstream: zenoh-pico declares a key expression to every peer when the program
+	  declares it (`vendor/zenoh-pico/src/net/primitives.c` @
+	  `z_result_t _z_declare_resource(_z_session_t *zn, const _z_string_t *key, uint16_t *out_id) {`):
+	  `every-link`. zenoh declares one to a face its node stands north of only where
+	  that face asked for key expressions matching it, and names the key whole there
+	  otherwise (`zenoh/src/net/routing/dispatcher/resource.rs` @
+	  `|| face.remote_key_interests.values().any(|res| {`): `south-on-interest`.
+
+config WZ_POLICY_KEY_DECLARATION_DEMAND_EVERY_LINK
+	bool "every-link"
+
+config WZ_POLICY_KEY_DECLARATION_DEMAND_SOUTH_ON_INTEREST
+	bool "south-on-interest"
+
+endchoice
+
+config WZ_POLICY_KEY_DECLARATION_DEMAND_ALLOWS_EVERY_LINK
+	bool "key-declaration-demand allows every-link" if !WZ_POLICY_KEY_DECLARATION_DEMAND_EVERY_LINK
+	default y
+	help
+	  Whether `every-link` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_KEY_DECLARATION_DEMAND_ALLOWS_SOUTH_ON_INTEREST
+	bool "key-declaration-demand allows south-on-interest" if !WZ_POLICY_KEY_DECLARATION_DEMAND_SOUTH_ON_INTEREST
+	default y
+	depends on WZ_CAP_KEYEXPR_DECLARE_ON_INTEREST
+	help
+	  Whether `south-on-interest` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 choice WZ_POLICY_HELD_PUBLISH_DROP
 	prompt "held-publish-drop"
 	default WZ_POLICY_HELD_PUBLISH_DROP_EVERY_FACE
