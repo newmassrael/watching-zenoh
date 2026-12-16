@@ -155,6 +155,11 @@ impl SendWithoutLink {
     pub fn refuses_unlinked(self) -> bool {
         matches!(self, Self::Refuse)
     }
+
+    /// Whether a session of this build may refuse a write for want of a transport
+    /// ([`Self::refuses_unlinked`]): the build's domain holds `refuse`.
+    pub const MAY_REFUSE_UNLINKED: bool =
+        <Self as crate::policy_binding::PolicyValue>::DOMAIN.contains_index(Self::Refuse as usize);
 }
 
 impl SnResolution {

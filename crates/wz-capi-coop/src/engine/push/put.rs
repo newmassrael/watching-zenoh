@@ -336,6 +336,11 @@ pub(in crate::engine) enum Answer<'p> {
     /// of the session's own subscribers, answered as `StatementNotHonoured::NodesUnreached`.
     #[cfg(feature = "publish-targets")]
     NodesUnreached,
+    /// Made while the session held no transport (`Session::has_transport`), under
+    /// `send-without-link = refuse`: sent to no link and handed to none of the session's own
+    /// subscribers, as zenoh-pico delivers locally only a put its transport took, and answered
+    /// as the link lost (`FanoutError::LinkLost`).
+    Unlinked,
 }
 
 /// What a put's first leg that held the session answered (`Session::decide_put`): the key it
@@ -375,7 +380,7 @@ impl<'p> Asked<'p> {
         }
         matches!(
             answer,
-            Some(Answer::HeldBack | Answer::NotPlain | Answer::Dropped)
+            Some(Answer::HeldBack | Answer::NotPlain | Answer::Dropped | Answer::Unlinked)
         )
     }
 
@@ -1395,7 +1400,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             } else {
                 (None, Ok(0))
             };
-            (decided.unwrap_or_else(|| self.decide_alone(put)), sent)
+            (
+                decided.unwrap_or_else(|| self.decide_alone(put, remote)),
+                sent,
+            )
         };
         // Where the faces share the session's lock or the dial role's face is the only face, the
         // first leg that holds the session answers the put for the legs after it (`Asked`), and the
@@ -1421,7 +1429,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // (`SendWait::answer`).
             #[cfg(not(wz_dial_alone))]
             let sent = wait.answer(sent);
-            (asked.answer_or(|| self.decide_alone(put)), sent)
+            (asked.answer_or(|| self.decide_alone(put, remote)), sent)
         };
         // Where one thread sends on the dial role's one face, one take decides every put, one that
         // reaches no peer too, and sends it there.
@@ -1437,6 +1445,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Answer::Dropped => return FilteredPut::Sent(sent),
             #[cfg(feature = "publish-targets")]
             Answer::NodesUnreached => return Self::nodes_unreached(),
+            Answer::Unlinked => return self.unlinked(),
             Answer::Through(keyexpr) => keyexpr,
         };
         #[cfg(not(feature = "local-subscriber"))]
@@ -1447,6 +1456,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Answer::Dropped => return FilteredPut::Sent(sent),
             #[cfg(feature = "publish-targets")]
             Answer::NodesUnreached => return Self::nodes_unreached(),
+            Answer::Unlinked => return self.unlinked(),
             Answer::Through(_) => {}
         }
         // A put whose retry was spent with no link taking it goes on to the session's own
@@ -1468,19 +1478,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Ok(sent) => sent,
             Err(error) => return FilteredPut::Sent(Err(error)),
         };
-        // A put no link took on a session that holds no transport is answered by the session's
-        // policy (`Self::unlinked_put`) before its own subscribers are handed it, as zenoh-pico
-        // hands them a put only after its send succeeded. A router speaks for the session on its
-        // faces below, and listens, so it is not asked.
-        #[cfg(feature = "router")]
-        let routed = self.router().is_some();
-        #[cfg(not(feature = "router"))]
-        let routed = false;
-        if remote && sent == 0 && !routed {
-            if let Some(lost) = self.unlinked_put() {
-                return FilteredPut::Sent(Err(lost));
-            }
-        }
         // The faces' leg of a put the router speaks for the session on, which no face's leg above
         // sent (`Self::put_on_faces`).
         #[cfg(feature = "router")]
@@ -1548,6 +1545,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         ))
     }
 
+    /// The answer to a put refused for want of a transport (`Answer::Unlinked`): its link lost,
+    /// and counted where the program drives the session (`Self::take_writes_not_sent`).
+    fn unlinked(&self) -> FilteredPut {
+        self.count_unsent_write();
+        FilteredPut::Sent(Err(FanoutError::LinkLost))
+    }
+
+    /// Whether the session's own links carry its puts, so a session with none is asked for its
+    /// transport (`Self::decide_put`): not once a router speaks for it on its faces
+    /// (`Self::route_own_put`), which sends a put by its routes.
+    #[inline(always)]
+    fn own_links_carry(&self) -> bool {
+        #[cfg(feature = "router")]
+        {
+            self.router().is_none()
+        }
+        #[cfg(not(feature = "router"))]
+        {
+            true
+        }
+    }
+
     /// The answer to `put`, dropped before any take (`ToPublish::DroppedOn`), its filter's word
     /// letting it through (`Self::way_of`): a take now would wait behind the very send
     /// it was dropped for, as zenoh-pico's put that its held transmit lock drops is answered by
@@ -1586,12 +1605,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The answer to `put` where no take that sends it decided it (no link took it, its
     /// destination admits no peer, or it was dropped before) or a leg waits for its link's room
     /// before it takes the session: read now by a take of its own, nothing sent
-    /// (`Self::decide_put`), a closed session's as [`Self::closed_answer`] says. Where one thread
-    /// sends on the dial role's one face, the put's one leg decides every put (`Self::put_legs`).
+    /// (`Self::decide_put`), a closed session's as [`Self::closed_answer`] says. One whose
+    /// destination is `remote` is refused there where the session holds no transport. Where one
+    /// thread sends on the dial role's one face, the put's one leg decides every put
+    /// (`Self::put_legs`).
     // Out of line: a put whose take decided it takes none of this.
     #[cfg(not(wz_one_link))]
     #[inline(never)]
-    pub(in crate::engine) fn decide_alone<'p>(&self, put: &PutOn<'p>) -> Answer<'p> {
+    pub(in crate::engine) fn decide_alone<'p>(&self, put: &PutOn<'p>, remote: bool) -> Answer<'p> {
+        let to_links = remote && self.own_links_carry();
         let given = match put.named {
             PutNamed::Given { keyexpr, .. } => Some(keyexpr),
             PutNamed::Row(_) => None,
@@ -1601,6 +1623,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let judged = matches!(put.by, PutBy::Options(opts) if opts.target_nodes().is_some());
         #[cfg(not(feature = "publish-targets"))]
         let judged = false;
+        // So is one its links are to carry, by the session's transport, in a build whose sessions
+        // may refuse a write for want of one.
+        let judged =
+            judged || (to_links && wz_session_core::policy::SendWithoutLink::MAY_REFUSE_UNLINKED);
         // A publish no publisher made has no filter to ask, and takes nothing to learn it.
         if let (Some(keyexpr), PutBy::Options(_), false) = (given, put.by, judged) {
             return Answer::Through(keyexpr);
@@ -1613,6 +1639,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Self::decide_put(
                 state,
                 put,
+                to_links,
                 #[cfg(feature = "publish-targets")]
                 self.own_node(),
             )
@@ -1747,6 +1774,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Self::decide_put(
                     state,
                     put,
+                    remote && self.own_links_carry(),
                     #[cfg(feature = "publish-targets")]
                     self.own_node(),
                 )
@@ -2008,6 +2036,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Self::decide_put(
                 state,
                 put,
+                self.own_links_carry(),
                 #[cfg(feature = "publish-targets")]
                 self.own_node(),
             )
@@ -2501,6 +2530,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Self::decide_put(
                 state,
                 put,
+                self.own_links_carry(),
                 #[cfg(feature = "publish-targets")]
                 self.own_node(),
             )
@@ -2816,6 +2846,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Self::decide_put(
                 state,
                 put,
+                self.own_links_carry(),
                 #[cfg(feature = "publish-targets")]
                 self.own_node(),
             )

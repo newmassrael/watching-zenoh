@@ -16995,7 +16995,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// up once, so a peer takes a write after its last link is lost. A declaration is not a write:
     /// the session's tables keep it, and the link that comes up is told it as a link that comes up
     /// again is. `false` in any other session. A put with no transport is the engine's to answer,
-    /// whoever drives the session (`Self::unlinked_put`).
+    /// whoever drives the session (`Answer::Unlinked`).
     pub fn write_unlinked(&self) -> bool {
         if !self.program_drive.drives.load(Ordering::Relaxed) || self.has_transport() {
             return false;
@@ -24121,31 +24121,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             )
     }
 
-    /// What a put sent to no link meets where the session holds no transport
-    /// (`Self::has_transport`), read under one take: counted where the program drives the session
-    /// (`Self::take_writes_not_sent`), and lost (`FanoutError::LinkLost`) under
-    /// `send-without-link = refuse` (`wz_session_core::policy::SendWithoutLink::refuses_unlinked`),
-    /// as zenoh-pico's client answers a put once the loss of its link cleared its transport.
-    /// `None` where the session holds a transport, is closed (its write is answered as one on a
-    /// closed session is), or accepts such a put.
-    // Out of line: asked only of a put no link took.
-    #[cfg(feature = "push")]
-    #[inline(never)]
-    pub(in crate::engine) fn unlinked_put(&self) -> Option<FanoutError> {
-        #[cfg(feature = "group")]
-        if self.joins_groups && self.groups_joined.load(Ordering::Acquire) {
-            return None;
-        }
-        let refuses = self.live().and_then(|core| {
-            (!Self::transport_under(&core.0))
-                .then(|| core.0.engine.policy.send_without_link().refuses_unlinked())
-        })?;
-        self.count_unsent_write();
-        refuses.then_some(FanoutError::LinkLost)
-    }
-
     /// The session's [`SessionApi::batch_all`]: how many windows took the step
-    /// ([`Self::batch_step`]). Each group the session joined takes the step too, and is counted as a link is: a group's
+    /// ([`Self::batch_step`]). Each group the session joined takes the step too, and is counted as
+    /// a link is: a group's
     /// window holds what the session sends on the group, as pico's batch holds what it sends on
     /// its multicast transport, and is written by a flush or a stop on the caller's thread, as a
     /// link's is. Where each face keeps its own send place, a face's window takes the step under a
