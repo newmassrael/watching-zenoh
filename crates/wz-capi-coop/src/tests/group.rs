@@ -7979,7 +7979,6 @@ mod member_interest {
         Join,
         Keyexpr,
         Subscriber,
-        Queryable,
         Final,
         Other,
     }
@@ -8052,7 +8051,6 @@ mod member_interest {
             said.push(match &declare.body {
                 DeclareVariantIn::CodecZenohDeclKexpr(_) => Said::Keyexpr,
                 DeclareVariantIn::CodecZenohDeclSubscriber(_) => Said::Subscriber,
-                DeclareVariantIn::CodecZenohDeclQueryable(_) => Said::Queryable,
                 DeclareVariantIn::CodecZenohDeclFinal(_) => Said::Final,
                 _ => Said::Other,
             });
@@ -8118,70 +8116,6 @@ mod member_interest {
             assert!(
                 said.iter().position(|said| *said == Said::Join) < first,
                 "{told:?}: a JOIN ahead of the answer, {said:?}"
-            );
-            SessionDrive::close(&*session);
-        }
-    }
-
-    /// A member's Interest in subscribers and queryables is answered kind by kind, the subscribers
-    /// first and then the queryables, whatever order the session declared them in, as zenoh-pico
-    /// answers each kind from its own list. The entities are declared alternating, so a walk of
-    /// the one table of entities in its order alternates too. Turned red by an answer that walks
-    /// the table of entities once for every kind (`replay::ORDER`), or one whose walk of a kind
-    /// hands another kind's rows (`entity_kind` in `answer_interest`).
-    #[cfg(feature = "queryable")]
-    #[test]
-    fn a_members_interest_is_answered_kind_by_kind() {
-        use wz_capi_port::{QueryableSink, WireKey};
-        use wz_session_core::locality::Locality;
-        use wz_session_core::query_sink::QueryRef;
-
-        const INTEREST: u64 = 6;
-        let queryable = |session: &Engine, key: &str| {
-            let sink = QueryableSink::shared(
-                |_query: &QueryRef<'_>,
-                 _row: wz_capi_port::QueryRow,
-                 _queryable: wz_capi_port::QblId| {},
-            );
-            session
-                .declare_entity_on_wire(
-                    key,
-                    WireKey::literal(),
-                    None,
-                    wz_capi_port::EntityOrder::queryable(Locality::Any, false, false, sink),
-                )
-                .expect("a session with ids left declares a queryable")
-        };
-        for told in [GroupDeclarations::Entities, GroupDeclarations::Mapped] {
-            let network = Arc::new(Network::default());
-            let session = open_told(&network, told);
-            let _first = subscribe(&session, "demo/answer/s1");
-            let _second = queryable(&session, "demo/answer/q1");
-            let _third = subscribe(&session, "demo/answer/s2");
-            let _fourth = queryable(&session, "demo/answer/q2");
-            let since = network.datagrams.lock().unwrap().len();
-            let interest = build_interest_exact(
-                INTEREST,
-                InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES,
-                true,
-                false,
-                Some((0, Some("demo/answer/**"))),
-            )
-            .expect("an Interest");
-            ask(&network, interest);
-            read_until(&session, "the answer's Final", || {
-                said(&network, since, Some(INTEREST)).contains(&Said::Final)
-            });
-            assert_eq!(
-                declarations(&said(&network, since, Some(INTEREST))),
-                [
-                    Said::Subscriber,
-                    Said::Subscriber,
-                    Said::Queryable,
-                    Said::Queryable,
-                    Said::Final
-                ],
-                "{told:?}: the subscribers, then the queryables, then the Final"
             );
             SessionDrive::close(&*session);
         }

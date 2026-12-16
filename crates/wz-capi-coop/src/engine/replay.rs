@@ -1859,19 +1859,9 @@ trait InterestAnswer {
 }
 
 /// The tables an Interest is answered from, in the order it is: the key expressions first, since
-/// an entity's answer may name one, then the entities kind by kind, the subscribers, the
-/// queryables and the tokens, as zenoh-pico answers an Interest
-/// (`vendor/zenoh-pico/src/session/interest.c` @
-/// `ret = _z_interest_send_decl_queryable(zn, id, NULL, restr_key_opt);`). One table holds every
-/// kind of entity, so it is walked once for each kind, each walk handing the rows of its kind
-/// alone ([`entity_kind`]). The session's own Interests answer none.
+/// an entity's answer may name one, then the entities. The session's own Interests answer none.
 #[cfg(any(feature = "interest-answer", feature = "group"))]
-const ORDER: &[DeclaredTable] = &[
-    DeclaredTable::Keyexprs,
-    DeclaredTable::Subscribers,
-    DeclaredTable::Queryables,
-    DeclaredTable::Tokens,
-];
+const ORDER: &[DeclaredTable] = &[DeclaredTable::Keyexprs, DeclaredTable::Subscribers];
 
 /// Where an Interest's answer stands in the session's tables: the table of [`ORDER`] and the
 /// place of a slot in it ([`wz_session_core::slot_map::Slots::live_at`]). A slot keeps its place while rows before it go
@@ -1930,10 +1920,7 @@ fn answer_interest<Abi: EngineCallbacks>(
                     #[cfg(feature = "group")]
                     origin,
                     ..
-                }) if entity_kind(table) == Some(kind)
-                    && made_from.is_none_or(|made_from| id < made_from)
-                    && to.meets(key.text()) =>
-                {
+                }) if made_from.is_none_or(|made_from| id < made_from) && to.meets(key.text()) => {
                     to.entity(Met {
                         kind,
                         id,

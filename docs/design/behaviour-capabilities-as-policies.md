@@ -309,3 +309,6 @@ is a peer's malformed input or an order no receiver reads.
 
 - A batch of no bytes during a handshake: both originals fail the open on it, wz passes it over. The
   judgement needs the session's state in each stream reader or in the datagram's dispatch.
+- The order of an Interest's answer: zenoh-pico sends every subscriber, then every queryable, then
+  every token, and wz the one table of its entities as declared. The answer is the same set before
+  the same `DeclareFinal`; a kind at a time walks that table three times.
