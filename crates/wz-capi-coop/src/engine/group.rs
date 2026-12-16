@@ -751,12 +751,6 @@ pub(super) struct RowCells {
     /// A JOIN asked of the session since its last step looked ([`Self::ask_join`]): by any holder
     /// of the row's send place, so a word another thread may write while the session steps.
     join_asked: AtomicBool,
-    /// Whether the session is a peer and a member that announced itself a router stood in the
-    /// group's table as the session's last step left it ([`Self::note_routed`]): what a write
-    /// filter asked of the group reads to ask for keyexprs and the declarations to come as well
-    /// (`tell_group`). Written by the step and read by holders of the row's send place, so a word
-    /// another thread may read while the session steps.
-    routed: AtomicBool,
     /// Whether a message left the group's frame open for the messages after it
     /// ([`GroupTx::push`]), which the session's next step sends where its try of the row's send
     /// place takes it (`RowSends::lend`): written by holders of that place, so a word another
@@ -797,7 +791,6 @@ impl RowCells {
             #[cfg(wz_group_senders)]
             sender: Cell::new(None),
             join_asked: AtomicBool::new(false),
-            routed: AtomicBool::new(false),
             #[cfg(wz_tx_coalesce)]
             drive_owed: AtomicBool::new(false),
             #[cfg(feature = "resource-snapshot")]
@@ -818,7 +811,6 @@ impl RowCells {
         self.ended.set(None);
         self.row_due.set(None);
         *self.join_asked.get_mut() = false;
-        *self.routed.get_mut() = false;
         #[cfg(wz_tx_coalesce)]
         {
             *self.drive_owed.get_mut() = false;
@@ -891,22 +883,6 @@ impl RowCells {
     /// before each step of the session.
     fn take_join_ask(&self) -> bool {
         self.join_asked.swap(false, Ordering::AcqRel)
-    }
-
-    /// Note whether the session's write filters ask the group as zenoh-pico's peer asks a
-    /// multicast transport a router stands on: a peer session (`peer`) whose table holds a member
-    /// that announced itself a router (`MulticastDispatcher::holds_router`), which adds the
-    /// keyexprs and the declarations to come to the filter's ask
-    /// (`vendor/zenoh-pico/src/net/filtering.c` @
-    /// `flags |= _Z_INTEREST_FLAG_KEYEXPRS | _Z_INTEREST_FLAG_FUTURE;`).
-    fn note_routed(&self, peer: bool, holds_router: bool) {
-        self.routed.store(peer && holds_router, Ordering::Release);
-    }
-
-    /// Whether a write filter asks the group as a peer asks one a router stands on
-    /// ([`Self::note_routed`]).
-    fn asks_routed(&self) -> bool {
-        self.routed.load(Ordering::Acquire)
     }
 
     /// The meter the transport messages the session receives are spaced on.
@@ -2973,10 +2949,6 @@ pub(super) trait GroupPush {
     /// (`GroupTxCore::declare_form`).
     fn declare_form(&self) -> DeclareQosExt;
 
-    /// Whether a write filter asks the group as a peer asks one a router stands on
-    /// (`RowCells::asks_routed`).
-    fn asks_routed(&self) -> bool;
-
     /// What the session's egress rules answer of the message of `facts` the group is about to
     /// send, where the session governs its groups (`govern-multicast`): admitted where it does not,
     /// or where no rule judges what it sends (`egress::group_verdict`).
@@ -3020,10 +2992,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
 
     fn declare_form(&self) -> DeclareQosExt {
         self.stage().declare_form()
-    }
-
-    fn asks_routed(&self) -> bool {
-        self.cells.asks_routed()
     }
 
     // Judged at the group's clock, the one its driver paces its waits with.
@@ -3579,7 +3547,7 @@ impl<T: GroupTransport> GroupPlace<T> {
         // nothing is handed out before its reads.
         let held = unsafe { Hold::assume() };
         let begun = step.begin(run.params, clock.ms_at(now_us), &mut parts, stats, held);
-        let ended = match begun {
+        match begun {
             Ok(begun) => {
                 let mut reads = step.reads(begun, most, &mut parts, stats);
                 reads.run(reader, now_us, deadline_us);
@@ -3591,16 +3559,7 @@ impl<T: GroupTransport> GroupPlace<T> {
                 run.cells.write_end(outcome);
                 true
             }
-        };
-        // A write filter asked of the group before the next step reads the members this one left.
-        // SAFETY: the session's lock is still held, and the step's reads are settled, so nothing
-        // is handed out beside this read of the table.
-        let read = unsafe { Hold::assume() };
-        run.cells.note_routed(
-            run.params.whatami == wz_session_core::WhatAmI::Peer,
-            dispatcher.get(read).holds_router(),
-        );
-        ended
+        }
     }
 
     /// Stop the session the place holds (`wz_session_core::group_step::GroupStep::stop`): what
@@ -4696,22 +4655,12 @@ fn tell_group(told: GroupDeclarations, push: &dyn GroupPush, change: &Delta<'_>)
                 Plane::Subscribers => InterestKinds::SUBSCRIBERS,
                 Plane::Queryables { .. } => InterestKinds::QUERYABLES,
             };
-            // A peer's filter asks for the keyexprs and the declarations to come as well while a
-            // router stands among the group's members, as zenoh-pico's peer reads the peers of its
-            // multicast transport (`vendor/zenoh-pico/src/net/filtering.c` @
-            // `flags |= _Z_INTEREST_FLAG_KEYEXPRS | _Z_INTEREST_FLAG_FUTURE;`).
-            let routed = push.asks_routed();
-            let kinds = if routed {
-                kinds | InterestKinds::KEYEXPRS
-            } else {
-                kinds
-            };
             #[cfg(feature = "access-acl-multicast")]
             if told_refused(
                 push,
                 JudgedKind::Interest {
                     current: true,
-                    future: routed,
+                    future: false,
                     tokens: false,
                 },
                 Some(filter.keyexpr),
@@ -4719,7 +4668,7 @@ fn tell_group(told: GroupDeclarations, push: &dyn GroupPush, change: &Delta<'_>)
                 return;
             }
             let key = told.names(filter.keyexpr, filter.names);
-            ask(push, filter.id, kinds, true, routed, key);
+            ask(push, filter.id, kinds, true, false, key);
         }
         Delta::InterestEnds {
             id,

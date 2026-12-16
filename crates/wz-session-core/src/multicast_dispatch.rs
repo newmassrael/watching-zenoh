@@ -1946,17 +1946,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             .map(|peer| peer.engine.get_current_state())
     }
 
-    /// Whether a live on-group peer announced `whatami=Router` on its JOIN: what a peer's write
-    /// filter reads to ask the group for keyexprs and for the declarations to come as well, as
-    /// zenoh-pico's peer reads the peers of its multicast transport
-    /// (`vendor/zenoh-pico/src/net/session.c` @
-    /// `_z_transport_peer_multicast_t *peer = _z_transport_peer_multicast_slist_value(peers);`).
-    pub fn holds_router(&self) -> bool {
-        self.peers
-            .iter()
-            .any(|p| p.stands() && p.rx.whatami() == Some(WhatAmI::Router))
-    }
-
     /// The zids of the live on-group peers that announced `whatami=Router` — the
     /// I3b Designated-Router election candidate set the router-hat relays to its
     /// `RouterForwarder`. Router members ONLY: a Client/Peer publisher on the
@@ -3943,35 +3932,6 @@ mod tests {
             .members()
             .map(|m| m.peer)
             .eq([MulticastPeerId::from_wire(&[0xC4])]));
-    }
-
-    /// A table holds a router while a member that announced itself one stands in it, through a
-    /// client's and a peer's admission, and not once the router's lease is swept: what a peer's
-    /// write filter reads of its group. The CONTROL is the empty table. Turned red by a
-    /// `MulticastDispatcher::holds_router` that reads a role other than the router's, or a row
-    /// that no longer stands.
-    #[test]
-    fn a_table_holds_a_router_while_a_router_member_stands() {
-        let mut d = running_dispatcher::<4>(5_000);
-        assert!(!d.holds_router(), "CONTROL: an empty table holds none");
-        assert_eq!(
-            d.ingest_join([0xA1].into(), SRC_A, sn0_whatami(WhatAmI::Client), 0),
-            JoinOutcome::Admitted
-        );
-        assert!(!d.holds_router(), "a client is no router");
-        assert_eq!(
-            d.ingest_join([0xB2, 0xB3].into(), SRC_B, sn0_whatami(WhatAmI::Router), 0),
-            JoinOutcome::Admitted
-        );
-        assert!(d.holds_router(), "the router stands");
-        assert_eq!(d.sweep(0), 0, "the admissions' walk");
-        assert_eq!(
-            d.ingest_join([0xC4].into(), SRC_A, sn0_whatami(WhatAmI::Peer), 1_000),
-            JoinOutcome::Refreshed
-        );
-        assert!(d.holds_router(), "a peer beside it changes nothing");
-        assert_eq!(d.sweep(5_500), 1, "the router's lease alone runs out");
-        assert!(!d.holds_router(), "the router's row no longer stands");
     }
 
     /// A walk of the rows by index (`member_zid_at`) reads the zids of the members the table lists,

@@ -312,3 +312,8 @@ is a peer's malformed input or an order no receiver reads.
 - The order of an Interest's answer: zenoh-pico sends every subscriber, then every queryable, then
   every token, and wz the one table of its entities as declared. The answer is the same set before
   the same `DeclareFinal`; a kind at a time walks that table three times.
+- A peer's write filter on a group a router stands on: zenoh-pico's peer adds the keyexprs and the
+  declarations to come to the Interest it asks (`vendor/zenoh-pico/src/net/filtering.c` @
+  `flags |= _Z_INTEREST_FLAG_KEYEXPRS | _Z_INTEREST_FLAG_FUTURE;`), and wz asks for the current
+  entities alone. zenoh's router answers a group's member nothing, so no original reads the two
+  flags; the ask needs the members' roles told to the group's sender after every step.

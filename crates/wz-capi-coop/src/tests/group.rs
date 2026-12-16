@@ -6075,15 +6075,7 @@ mod in_place {
 
     /// Member `member`'s beacon, which says its first frame is numbered 0.
     pub(super) fn beacon(member: u8) -> Vec<u8> {
-        beacon_as(member, WhatAmI::Peer)
-    }
-
-    /// [`beacon`] of a member that announces itself `whatami`.
-    pub(super) fn beacon_as(member: u8, whatami: WhatAmI) -> Vec<u8> {
-        let params = MulticastParams {
-            whatami,
-            ..params(member)
-        };
+        let params = params(member);
         encode_join(
             &params,
             &MulticastTxConduits::new(mask_from_res(params.seq_num_res)),
@@ -7966,7 +7958,7 @@ mod member_interest {
     use wz_session_core::transport_profile::owned::InterestOwned;
     use wz_session_core::wire_const::T_MID_JOIN;
 
-    use super::in_place::{beacon, beacon_as, hand_in};
+    use super::in_place::{beacon, hand_in};
     use super::{member_config, open_member, subscribe, CoopConfig, Engine, Network, GROUP};
 
     /// The member that asks, known to the session by its beacon alone.
@@ -8181,78 +8173,6 @@ mod member_interest {
         }
         assert_eq!(joins(since), 0, "an Interest's end pushes no JOIN");
         SessionDrive::close(&*session);
-    }
-
-    /// A peer's write filter on a group told the session's keyexprs asks the group for its members'
-    /// current subscribers alone while no member that announced itself a router stands in the
-    /// group's table, and for their keyexprs and the declarations to come as well once one does,
-    /// as zenoh-pico's peer asks its multicast transport. The CONTROL is the filter's Interest
-    /// beside a peer member. Turned red by a filter's ask that reads no member's role
-    /// (`GroupPush::asks_routed` in `tell_group`), or a step that leaves the table's router
-    /// unnoted (`RowCells::note_routed`).
-    #[test]
-    fn a_peers_filter_asks_a_group_a_router_stands_on_for_keyexprs_and_what_comes() {
-        use wz_capi_port::{FilterPlane, WireKey};
-        use wz_codecs::interest::InterestHeaderCOrF;
-        use wz_session_core::locality::Locality;
-        use wz_session_core::WhatAmI;
-
-        /// The kind bits of an Interest's body header, `K`, `S`, `Q` and `T`.
-        const KINDS: u8 = 0x0f;
-        for (what, role, routed) in [
-            ("CONTROL: beside a peer member", WhatAmI::Peer, false),
-            ("beside a router member", WhatAmI::Router, true),
-        ] {
-            let network = Arc::new(Network::default());
-            let session = open_told(&network, GroupDeclarations::Mapped);
-            hand_in(&network, 1, ASKING, &beacon_as(ASKING, role));
-            for _ in 0..4 {
-                SessionDrive::read(&*session, false).expect("the session reads");
-            }
-            let since = network.datagrams.lock().unwrap().len();
-            let _filter = session
-                .declare_write_filter(
-                    FilterPlane::Subscribers,
-                    "demo/filter/r",
-                    &WireKey::literal(),
-                    None,
-                    Locality::Remote,
-                    None,
-                )
-                .expect("a session with ids left declares a filter");
-            let mut asked = Vec::new();
-            for (_, datagram) in network.datagrams.lock().unwrap()[since..]
-                .iter()
-                .filter(|(from, _)| *from == 1)
-            {
-                walk_datagram(datagram, |message| {
-                    let Some(NetworkMessage::Interest(interest)) = message else {
-                        return;
-                    };
-                    let (current, future, body) = match interest.header_c_or_f {
-                        Some(InterestHeaderCOrF::C { body }) => (true, false, body.header),
-                        Some(InterestHeaderCOrF::F { body }) => (false, true, body.header),
-                        Some(InterestHeaderCOrF::CF { body }) => (true, true, body.header),
-                        None => return,
-                    };
-                    // The ask of the members' keyexprs a group comes up with names no subscriber.
-                    if body & InterestKinds::SUBSCRIBERS.bits() != 0 {
-                        asked.push((current, future, body & KINDS));
-                    }
-                });
-            }
-            let kinds = if routed {
-                InterestKinds::SUBSCRIBERS | InterestKinds::KEYEXPRS
-            } else {
-                InterestKinds::SUBSCRIBERS
-            };
-            assert_eq!(
-                asked,
-                [(true, routed, kinds.bits())],
-                "{what}: the filter's one Interest"
-            );
-            SessionDrive::close(&*session);
-        }
     }
 
     /// In zenoh's dialects a member's Interest is answered with nothing, no declaration and no

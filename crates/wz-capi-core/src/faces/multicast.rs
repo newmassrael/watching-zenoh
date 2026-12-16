@@ -998,13 +998,8 @@ impl SharedSession {
     /// ones, and the kind alone, as a zenoh-pico peer with no router among its peers puts its
     /// filter's Interest (`vendor/zenoh-pico/src/net/filtering.c` @
     /// `uint8_t flags = interest_flag | _Z_INTEREST_FLAG_RESTRICTED | _Z_INTEREST_FLAG_CURRENT;`).
-    /// zenoh-pico's router check reads the peers of its multicast transport too
-    /// (`vendor/zenoh-pico/src/net/session.c` @
-    /// `_z_transport_peer_multicast_t *peer = _z_transport_peer_multicast_slist_value(peers);`) and
-    /// adds the keyexprs and the declarations to come where a router member stands; this engine
-    /// reads no member's role here, so it asks as zenoh-pico does beside peers alone, where the
-    /// cooperative engine reads its group's table. Each group keeps the id, for
-    /// [`Self::end_filter_on_groups`].
+    /// A router among the members changes nothing of it here
+    /// (docs/design/behaviour-capabilities-as-policies.md, section 7). Each group keeps the id, for [`Self::end_filter_on_groups`].
     pub(super) fn ask_filter_on_groups(
         guard: &mut Inner,
         filter: FilterId,
