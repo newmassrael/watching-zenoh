@@ -754,8 +754,9 @@ transfer-endpoint = [
 # part of the unstable surface. The ring and the round are `wz-session-core`'s and the admission of
 # a reply to the judge is `wz-app-frame`'s. A publisher answers with a queryable and a subscriber
 # asks with a get, hears its publishers through the declaration watch and judges with the receiving
-# judge, so it selects all four; it touches nothing of the engine itself. Its state is
-# under the doors' lock and its deadlines on the library's clock, so it selects no `std`.
+# judge, so it selects all four; the engine tells its links the subscriber before a publisher is
+# asked with its own `replay-cache`, selected here. Its state is under the doors' lock and its
+# deadlines on the library's clock, so it selects no `std`.
 replay-cache = [
     "unstable-api",
     "query",
@@ -765,6 +766,8 @@ replay-cache = [
     "e2e-receiver",
     "wz-app-frame/replay",
     "wz-session-core/replay-cache",
+    "wz-capi-port/replay-cache",
+    "wz-capi-coop?/replay-cache",
 ]
 # `e2e-sender-demux`: the receiving judge keeps one stream per sender, chosen by the sender
 # identity the frame's header carries, in at most `E2E_SENDER_SLOTS` slots.

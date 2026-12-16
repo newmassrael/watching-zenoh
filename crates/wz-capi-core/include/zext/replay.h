@@ -93,8 +93,10 @@ typedef uint8_t zext_replay_live_t;
  * time it appears (addressed to it under the targeted-query policy, otherwise
  * of every node answering the key), at most max_in_flight at once: one whose
  * link was lost appears again as the link comes back, and is asked again for
- * what it sent meanwhile. The replies
- * enter the receive path of the live samples: one receiving judge, which the
+ * what it sent meanwhile. The link to it is told the subscriber first, at
+ * whatever pace the session tells its declarations, so what the publisher
+ * puts after its answer reaches the subscriber. The replies enter the
+ * receive path of the live samples: one receiving judge, which the
  * subscriber takes, judges both, and a reply that repeats the judge's baseline
  * frame, or is behind it by less than depth, is dropped. A round ends when
  * every query ended, or is abandoned when the progress deadline (from the last

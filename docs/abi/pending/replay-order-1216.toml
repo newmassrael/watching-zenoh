@@ -1,0 +1,8 @@
+summary = '''
+A replay subscriber's declaration is told to each link before the query that asks a publisher for
+its history, whatever pace the session tells its declarations at, so what the publisher puts after
+its answer reaches the subscriber. A publisher whose link was lost and came back is asked again for
+what it sent meanwhile. A library of the additional features built apart asks the first of the core
+through zext_interface_tell_subscriber_first, which zext_spi.h adds.
+'''
+change = "addition"

@@ -49,7 +49,7 @@ use wz_session_core::limit_binding::Quota;
 /// The major version of this interface.
 pub const ZEXT_INTERFACE_MAJOR: u16 = 1;
 /// The minor version of this interface.
-pub const ZEXT_INTERFACE_MINOR: u16 = 9;
+pub const ZEXT_INTERFACE_MINOR: u16 = 10;
 
 /// What `replay_reply_shape` of the session facts says.
 pub type zext_replay_shape_kind_t = u8;
@@ -415,6 +415,50 @@ pub unsafe extern "C" fn zext_interface_declare_history_queryable(
     crate::query::declare_history_queryable(session, queryable, keyexpr, callback, options)
 }
 
+/// Tell every link of the subscriber's session that is up, and that the subscriber's links admit,
+/// the subscriber's declaration ahead of whatever else the link is owed, where it is not told it
+/// yet. A session that paces the declarations it tells a new link would tell it in its turn, after
+/// a query the same link is sent; what the session sends a link with no room for the declaration
+/// waits behind it, a query among them. In a build with the replay cache, whose subscriber asks a
+/// publisher for its history once the publisher's link knows the subscriber. Added in minor
+/// version 10.
+///
+/// Returns `Z_OK`, where every link knows it already or none is up too; `Z_ERR_NULL` for a null
+/// `subscriber`, or one that was undeclared through its handle; `Z_ERR_ENTITY_UNKNOWN` for one
+/// whose declaration no longer stands; `Z_ERR_SESSION_CLOSED` for a closed session;
+/// `ZEXT_ERR_UNSUPPORTED` for a session whose engine tells nothing ahead.
+///
+/// # Safety
+/// `subscriber` is null or a live loaned subscriber of this library.
+#[cfg(feature = "replay-cache")]
+#[no_mangle]
+pub unsafe extern "C" fn zext_interface_tell_subscriber_first(
+    subscriber: *const crate::pubsub::z_loaned_subscriber_t,
+) -> ZResult {
+    guarded(|| {
+        // SAFETY: the caller's.
+        let Some(handle) = (unsafe { crate::entity_handle::entity_of(subscriber.cast()) }) else {
+            return Z_ERR_NULL;
+        };
+        told_code(wz_capi_port::SessionApi::tell_entity_ahead(
+            &**handle.engine(),
+            handle.row(),
+        ))
+    })
+}
+
+/// What [`zext_interface_tell_subscriber_first`] answers for what the engine did.
+#[cfg(feature = "replay-cache")]
+fn told_code(told: Result<(), wz_capi_port::RedeclareRefusal>) -> ZResult {
+    use wz_capi_port::RedeclareRefusal;
+    match told {
+        Ok(()) => Z_OK,
+        Err(RedeclareRefusal::Closed) => crate::result::Z_ERR_SESSION_CLOSED,
+        Err(RedeclareRefusal::Unsupported) => crate::result::ZEXT_ERR_UNSUPPORTED,
+        Err(RedeclareRefusal::Undeclared) => crate::result::Z_ERR_ENTITY_UNKNOWN,
+    }
+}
+
 /// Another hold of the program's time base, written to `out`, which the caller ends with
 /// `zext_time_base_drop`: a door that keeps its deadlines by the time base holds it for as long as
 /// it lives, as a config and a session do. Added in minor version 5.
@@ -527,6 +571,33 @@ pub unsafe extern "C" fn zext_interface_run_in_callback(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A null subscriber is refused before anything is read, and each answer of the engine has its
+    /// own code. Turned red by a refusal read as `Z_OK`, or two refusals of one code.
+    #[cfg(feature = "replay-cache")]
+    #[test]
+    fn a_subscriber_told_first_answers_what_the_engine_did() {
+        use crate::result::{ZEXT_ERR_UNSUPPORTED, Z_ERR_ENTITY_UNKNOWN, Z_ERR_SESSION_CLOSED};
+        use wz_capi_port::RedeclareRefusal;
+        // SAFETY: null is the case the door handles itself.
+        assert_eq!(
+            unsafe { zext_interface_tell_subscriber_first(core::ptr::null()) },
+            Z_ERR_NULL
+        );
+        assert_eq!(told_code(Ok(())), Z_OK);
+        assert_eq!(
+            told_code(Err(RedeclareRefusal::Closed)),
+            Z_ERR_SESSION_CLOSED
+        );
+        assert_eq!(
+            told_code(Err(RedeclareRefusal::Unsupported)),
+            ZEXT_ERR_UNSUPPORTED
+        );
+        assert_eq!(
+            told_code(Err(RedeclareRefusal::Undeclared)),
+            Z_ERR_ENTITY_UNKNOWN
+        );
+    }
 
     #[test]
     fn the_structs_have_the_layout_the_header_declares() {

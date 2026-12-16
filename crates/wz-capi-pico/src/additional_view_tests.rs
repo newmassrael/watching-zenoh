@@ -128,6 +128,7 @@ mod replay_types {
         view::pubsub::z_owned_closure_sample_t => crate::pubsub::z_owned_closure_sample_t,
         view::pubsub::z_moved_closure_sample_t => crate::pubsub::z_moved_closure_sample_t,
         view::pubsub::z_owned_subscriber_t => crate::pubsub::z_owned_subscriber_t,
+        view::pubsub::z_loaned_subscriber_t => crate::pubsub::z_loaned_subscriber_t,
         view::pubsub::z_moved_subscriber_t => crate::pubsub::z_moved_subscriber_t,
         view::query::z_loaned_query_t => crate::query::z_loaned_query_t,
         view::query::z_owned_closure_query_t => crate::query::z_owned_closure_query_t,
@@ -378,6 +379,7 @@ fn every_function_the_replay_doors_import_has_the_core_s_signature() {
     same_fn!(pubsub::z_declare_subscriber(_, _, _, _, _));
     same_fn!(pubsub::z_publisher_put(_, _, _));
     same_fn!(pubsub::z_sample_payload(_));
+    same_fn!(pubsub::z_subscriber_loan(_));
     same_fn!(pubsub::z_subscriber_move(_));
     same_fn!(pubsub::z_undeclare_subscriber(_));
     same_fn!(query::z_closure_query(_, _, _, _));
@@ -394,6 +396,7 @@ fn every_function_the_replay_doors_import_has_the_core_s_signature() {
         _,
         _
     ));
+    same_fn!(ext_interface::zext_interface_tell_subscriber_first(_));
     same_fn!(get::z_closure_reply(_, _, _, _));
     same_fn!(get::z_closure_reply_move(_));
     same_fn!(get::z_get(_, _, _, _, _));
@@ -714,10 +717,14 @@ fn every_value_the_doors_allocate_has_the_core_s_layout() {
 #[test]
 fn every_value_the_replay_doors_allocate_has_the_core_s_layout() {
     same_size!(view::zid::z_id_t, crate::zid::z_id_t);
-    // The loan the replay publisher keeps a copy of, as the session's above.
+    // The loans the replay publisher and subscriber keep a copy of, as the session's above.
     same_size!(
         view::pubsub::z_loaned_publisher_t,
         crate::pubsub::z_loaned_publisher_t
+    );
+    same_size!(
+        view::pubsub::z_loaned_subscriber_t,
+        crate::pubsub::z_loaned_subscriber_t
     );
     same_fields!(view::zid::z_id_t, crate::zid::z_id_t; id);
     same_size!(

@@ -21,11 +21,14 @@
 //! key: addressed to that node when the session's `targeted-query` policy admits it, otherwise
 //! asked of every node that answers the key, whose replies the judge has passed are dropped as
 //! duplicates or stale. One whose link was lost appears again as the link comes back, and is asked
-//! again for what it sent meanwhile. A
-//! get asks for every reply, unconsolidated, and ends at the latest after the round deadline. A
-//! publisher whose queryable a link already held when the subscriber was made appears all the
-//! same: the declaration watch tells what each peer holds first, so the subscriber may be made
-//! before or after the links to its publishers come up.
+//! again for what it sent meanwhile. Each link is told the subscriber's own declaration before the
+//! get goes over it ([`zext_interface_tell_subscriber_first`]), whatever pace the session tells
+//! its declarations at: what the publisher sends after it answered comes over a link that knows the
+//! subscriber, so nothing falls between the replies and the live samples. A get asks for every
+//! reply, unconsolidated, and ends at the latest after the round deadline. A publisher whose
+//! queryable a link already held when the subscriber was made appears all the same: the declaration
+//! watch tells what each peer holds first, so the subscriber may be made before or after the links
+//! to its publishers come up.
 //!
 //! # Order
 //!
@@ -94,7 +97,9 @@ use crate::e2e::{
 };
 use crate::e2e_receiver::{take_receiver, zext_moved_e2e_receiver_t};
 use crate::e2e_verdict::{to_c, zext_e2e_verdict_t};
-use crate::ext_interface::{zext_interface_bytes_view, zext_interface_run_in_callback};
+use crate::ext_interface::{
+    zext_interface_bytes_view, zext_interface_run_in_callback, zext_interface_tell_subscriber_first,
+};
 use crate::ffi::{catch, guard_val, guarded};
 use crate::get::{
     z_closure_reply, z_closure_reply_move, z_get, z_get_options_default, z_get_options_t,
@@ -106,8 +111,8 @@ use crate::keyexpr::{z_view_keyexpr_from_substr, z_view_keyexpr_loan};
 use crate::option_defaults::{preset, write_defaults, Defaults};
 use crate::pubsub::{
     z_closure_sample, z_closure_sample_move, z_declare_subscriber, z_loaned_sample_t,
-    z_owned_closure_sample_t, z_owned_subscriber_t, z_sample_payload, z_subscriber_move,
-    z_undeclare_subscriber,
+    z_loaned_subscriber_t, z_owned_closure_sample_t, z_owned_subscriber_t, z_sample_payload,
+    z_subscriber_loan, z_subscriber_move, z_undeclare_subscriber,
 };
 use crate::replay_publisher::zext_replay_phase_t;
 use crate::result::{
@@ -416,12 +421,15 @@ struct Shared {
     replay_key: String,
     /// How long a get lives at most: the round deadline.
     get_timeout_ms: u64,
+    /// The subscriber's loan, which each link is told before a publisher is asked: `None` until it
+    /// is declared, and from before it is undeclared, so no ask reads a loan that went.
+    told_first: Mutex<Option<z_loaned_subscriber_t>>,
 }
 
 // SAFETY: the session's words are the handle of a session the program keeps open while the
-// subscriber lives, and the doors called through them are pico's, which any thread may call; the
-// rest is behind the lock, and the program's closure and time base are handed over for exactly
-// that.
+// subscriber lives, and the doors called through them are pico's, which any thread may call, as the
+// door the subscriber's loan is handed is; the rest is behind a lock, and the program's closure and
+// time base are handed over for exactly that.
 unsafe impl Send for Shared {}
 // SAFETY: as for `Send`: nothing but the session's words, the key and the timeout, which no door
 // writes, is read without the lock.
@@ -731,6 +739,11 @@ impl Shared {
 /// # Safety
 /// `shared.session` is a session the program keeps open while the subscriber lives.
 unsafe fn ask(shared: &Arc<Shared>, ask: Ask) {
+    // The loan is held under its lock for the call, which hands the program nothing. A session that
+    // tells nothing ahead tells its declarations as it does, and is asked all the same.
+    if let Some(subscriber) = locked(&shared.told_first).as_ref() {
+        let _ = zext_interface_tell_subscriber_first(subscriber);
+    }
     let context = Box::into_raw(Box::new(ReplyContext {
         shared: Arc::clone(shared),
         slot: ask.slot,
@@ -1112,6 +1125,7 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
             session: core::ptr::read(session),
             replay_key,
             get_timeout_ms: u64::from(options.round_ms),
+            told_first: Mutex::new(None),
         });
 
         let mut view: z_view_keyexpr_t = core::mem::zeroed();
@@ -1144,6 +1158,8 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
             drop(callback);
             return declared;
         }
+        // The loan's words, as the session's above, before the watch hears of a publisher to ask.
+        *locked(&shared.told_first) = Some(core::ptr::read(z_subscriber_loan(&subscriber)));
         let mut watch: zext_owned_declaration_listener_t = core::mem::zeroed();
         let mut declaration_closure: zext_owned_closure_declaration_event_t = core::mem::zeroed();
         // The closure door refuses only a null closure.
@@ -1164,6 +1180,7 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
         );
         if watched != Z_OK {
             let callback = close(&mut locked(&shared.state));
+            *locked(&shared.told_first) = None;
             z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
             drop(callback);
             return watched;
@@ -1316,6 +1333,7 @@ unsafe fn free_replay_subscriber(handle: *mut c_void) {
     zext_undeclare_declaration_listener(
         core::ptr::addr_of_mut!(handle.watch).cast::<zext_moved_declaration_listener_t>(),
     );
+    *locked(&handle.shared.told_first) = None;
     z_undeclare_subscriber(z_subscriber_move(&mut handle.subscriber));
     drop(callback);
 }
