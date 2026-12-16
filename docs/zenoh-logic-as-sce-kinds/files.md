@@ -850,6 +850,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-open-plan/src/usrpwd_file.rs` | S5 | |
 | `crates/wz-open-plan/src/zenoh_config.rs` | S5 | |
 | `crates/wz-open-plan/src/zenoh_config_finding.rs` | S5 | |
+| `crates/wz-package-face/src/lib.rs` | S10 | |
+| `crates/wz-package-slot/src/lib.rs` | S10 | |
 | `crates/wz-packet-socket/src/lib.rs` | S9 | |
 | `crates/wz-packet-socket/src/live_capture.rs` | S9 | |
 | `crates/wz-packet-socket/src/raweth_socket.rs` | S9 | |
