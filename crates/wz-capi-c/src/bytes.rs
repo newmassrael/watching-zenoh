@@ -1024,6 +1024,7 @@ pub unsafe extern "C" fn z_bytes_drop(this_: *mut z_moved_bytes_t) {
         drop z_owned_bytes_t,
         z_moved_bytes_t,
         z_internal_bytes_null,
+        z_internal_bytes_check,
         z_bytes_drop,
     );
     // SAFETY: the caller's contract, delegated — `take_payload` nulls the slot,
@@ -1898,6 +1899,7 @@ pub unsafe extern "C" fn z_bytes_writer_drop(this_: *mut crate::abi::z_moved_byt
         drop crate::abi::z_owned_bytes_writer_t,
         crate::abi::z_moved_bytes_writer_t,
         z_internal_bytes_writer_null,
+        z_internal_bytes_writer_check,
         z_bytes_writer_drop,
     );
     // SAFETY: the caller's contract, delegated — `take_writer` nulls the slot.

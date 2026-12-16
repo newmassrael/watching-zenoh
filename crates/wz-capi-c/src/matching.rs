@@ -171,7 +171,7 @@ pub unsafe extern "C" fn z_internal_closure_matching_status_check(
 ) -> bool {
     guard_val(false, || {
         // SAFETY: the caller's contract.
-        !this_.is_null() && unsafe { (*this_).call }.is_some()
+        unsafe { crate::abi::check_owned(this_) }
     })
 }
 
@@ -372,6 +372,7 @@ pub unsafe extern "C" fn z_closure_matching_status_drop(
         drop z_owned_closure_matching_status_t,
         z_moved_closure_matching_status_t,
         z_internal_closure_matching_status_null,
+        z_internal_closure_matching_status_check,
         z_closure_matching_status_drop,
     );
     let _ = guarded(|| {
@@ -781,6 +782,7 @@ pub unsafe extern "C" fn z_matching_listener_drop(this_: *mut z_moved_matching_l
         drop z_owned_matching_listener_t,
         z_moved_matching_listener_t,
         z_internal_matching_listener_null,
+        z_internal_matching_listener_check,
         z_matching_listener_drop,
     );
     guard_val((), || {
