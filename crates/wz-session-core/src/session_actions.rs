@@ -14510,7 +14510,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// rest so ([`PUSHES_AT_REST`]), every put outside a window. A put so sent is counted as a send
     /// of the same parts is once pushed.
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
-    #[inline(always)]
     pub fn push_in_one_step(
         &self,
         key: crate::named_key::NamedKey<'_>,
