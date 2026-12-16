@@ -402,8 +402,6 @@ pub(crate) const fn watcher_row_bytes<Abi: EngineCallbacks>() -> usize {
 }
 // The values the state owns and its tasks reach by handles, as fields of the region.
 mod state_places;
-#[cfg(wz_face_spans)]
-pub(crate) use registry::set_peer_bytes;
 #[cfg(all(feature = "group", wz_face_spans))]
 use registry::FacePeerRows;
 #[cfg(all(feature = "group", wz_face_spans))]
