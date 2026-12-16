@@ -99,7 +99,9 @@ WZ_LINK = "crates/wz-session-core/src/link.rs"
 
 #: The upstream answer a wz kind stands for: which link crate (its directory
 #: suffix, with `-` for `_`) and, where that crate answers with a `match` on its
-#: variant, WHICH arms. `None` means the crate answers with a constant.
+#: variant, WHICH arms. `None` means the crate answers with a constant. A crate
+#: of `None` is a link of wz's own that upstream has no link of (`dtls`): no
+#: upstream answer specifies it, so the agreement arm alone grades it.
 #:
 #: This mapping is knowledge — nothing in either tree says which upstream crate a
 #: wz kind mirrors — but it is not the POPULATION. The population is read off
@@ -111,7 +113,7 @@ WZ_LINK = "crates/wz-session-core/src/link.rs"
 #: carries a datagram value (upstream files that link under `quic`). The kind
 #: still does, and it has to: `quic-datagram` answers unstreamed and unreliable,
 #: which `quic` does not.
-KINDS: dict[str, tuple[str, str, tuple[str, ...] | None]] = {
+KINDS: dict[str, tuple[str, str | None, tuple[str, ...] | None]] = {
     "Tcp": ("tcp", "tcp", None),
     "Udp": ("udp", "udp", ("Connected", "Unconnected")),
     "UdpReliable": ("udp-reliable", "udp", ("Reliable",)),
@@ -123,6 +125,7 @@ KINDS: dict[str, tuple[str, str, tuple[str, ...] | None]] = {
     "UnixsockStream": ("unixsock-stream", "unixsock-stream", None),
     "Vsock": ("vsock", "vsock", None),
     "Ws": ("ws", "ws", None),
+    "Dtls": ("dtls", None, None),
 }
 
 ENUM = re.compile(r"pub enum LinkKind \{(.*?)\n\}", re.S)
@@ -152,7 +155,7 @@ def wz_kinds(text: str) -> list[str]:
 
 
 def population_findings(
-    kinds: list[str], mapping: dict[str, tuple[str, str, tuple[str, ...] | None]]
+    kinds: list[str], mapping: dict[str, tuple[str, str | None, tuple[str, ...] | None]]
 ) -> list[str]:
     """The mapping must cover the enum exactly, and the enum must be read."""
     if not kinds:
@@ -189,7 +192,7 @@ def facts_body(text: str) -> str | None:
 
 
 def wz_axes(
-    text: str, mapping: dict[str, tuple[str, str, tuple[str, ...] | None]]
+    text: str, mapping: dict[str, tuple[str, str | None, tuple[str, ...] | None]]
 ) -> tuple[dict[str, bool], dict[str, bool], list[str]]:
     """(streamed, reliable) per KIND, from the rows of wz's `LinkKind::facts`.
 
@@ -255,7 +258,7 @@ def wz_table(text: str) -> dict[str, tuple[bool, bool]]:
 
 
 def agreement_findings(
-    text: str, mapping: dict[str, tuple[str, str, tuple[str, ...] | None]] = KINDS
+    text: str, mapping: dict[str, tuple[str, str | None, tuple[str, ...] | None]] = KINDS
 ) -> list[str]:
     """wz's code and wz's table must say the same thing, for every kind."""
     streamed, reliable, findings = wz_axes(text, mapping)
@@ -409,7 +412,7 @@ def upstream_axes(root: pathlib.Path) -> tuple[dict[str, tuple[Answer, Answer]],
 def oracle_findings(
     text: str,
     root: pathlib.Path,
-    mapping: dict[str, tuple[str, str, tuple[str, ...] | None]] = KINDS,
+    mapping: dict[str, tuple[str, str | None, tuple[str, ...] | None]] = KINDS,
 ) -> list[str]:
     streamed, reliable, findings = wz_axes(text, mapping)
     if findings:
@@ -421,6 +424,8 @@ def oracle_findings(
     covered: dict[str, set[str]] = {}
     for kind in sorted(streamed):
         row, crate, arms = mapping[kind]
+        if crate is None:
+            continue
         if crate not in up:
             findings.append(
                 f"`{row}` stands for upstream `{crate}`, which has no link crate at "
@@ -530,11 +535,13 @@ def check(require: bool) -> int:
         return 1
     kinds = wz_kinds(text)
     by_arm = sum(1 for k in kinds if KINDS[k][2] is not None)
+    own = sum(1 for k in kinds if KINDS[k][1] is None)
     where = "code and table agree" if root is None else f"graded against {root}"
     print(
         f"  upstream-link-axis: wz's {len(kinds)} link kind(s), read off "
         f"`pub enum LinkKind`, carry a streamed / reliable answer each, {where}; "
-        f"{by_arm} graded per upstream `match` arm"
+        f"{by_arm} graded per upstream `match` arm, {own} of wz's own by the "
+        f"agreement arm alone"
     )
     return 0
 
@@ -553,6 +560,7 @@ TRUTH = {
     "unixsock-stream": (True, True),
     "vsock": (True, True),
     "ws": (False, True),
+    "dtls": (False, False),
 }
 #: The kinds' true answers, by the rows of `TRUTH`.
 GOOD = {kind: TRUTH[row] for kind, (row, _, _) in KINDS.items()}
@@ -661,6 +669,12 @@ def selftest() -> int:
     drifted["ws"] = (True, True)
     cases = {
         "table-drift": (_fixture(GOOD, _table(drifted)), "doc table says"),
+        # A kind of wz's own has no upstream answer, so the table is all that
+        # holds its code.
+        "own-kind-table-drift": (
+            _fixture(GOOD, _table({**TRUTH, "dtls": (True, True)})),
+            "doc table says",
+        ),
         "no-table": (_fixture(GOOD, ""), "no `| link"),
         "missing-row": (
             _fixture(GOOD, _table({k: v for k, v in TRUTH.items() if k != "vsock"})),
@@ -789,14 +803,15 @@ def selftest() -> int:
             return 1
     print(
         "upstream-link-axis: selftest OK -- the agreement arm refuses a table "
-        "that drifts from the code, a missing table, a missing row, a row naming "
+        "that drifts from the code (one of wz's own kinds too), a missing table, a missing row, a row naming "
         "a variant the enum lacks, a kind with no row, a row with no literal "
         "answer, code that is no table of rows, rows naming another enum, an enum "
         "grown past the mapping, and an unreadable enum; the "
         "oracle arm reproduces R2259's defect on both links, grades each udp kind "
         "against its own upstream arm in both directions, refuses an undeclared "
         "match, arms named on a constant, an upstream arm no kind stands for, and "
-        "an empty upstream tree -- past two clean controls"
+        "an empty upstream tree -- past two clean controls, whose kinds include "
+        "one of wz's own that no upstream crate is read for"
     )
     return 0
 

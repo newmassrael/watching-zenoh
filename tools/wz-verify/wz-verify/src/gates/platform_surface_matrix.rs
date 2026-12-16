@@ -93,26 +93,36 @@ fn zenoh_manifest() -> String {
 }
 
 /// `upstream_link_axis_gate.KINDS`: wz kind, its row in wz's doc table, and the upstream link
-/// crate it mirrors (its directory suffix).
-pub const AXIS_KINDS: [(&str, &str, &str); 11] = [
-    ("Tcp", "tcp", "tcp"),
-    ("Udp", "udp", "udp"),
-    ("UdpReliable", "udp-reliable", "udp"),
-    ("Tls", "tls", "tls"),
-    ("Quic", "quic", "quic"),
-    ("QuicDatagram", "quic-datagram", "quic-datagram"),
-    ("Serial", "serial", "serial"),
-    ("Unixpipe", "unixpipe", "unixpipe"),
-    ("UnixsockStream", "unixsock-stream", "unixsock-stream"),
-    ("Vsock", "vsock", "vsock"),
-    ("Ws", "ws", "ws"),
+/// crate it mirrors (its directory suffix), none for a kind of wz's own.
+pub const AXIS_KINDS: [(&str, &str, Option<&str>); 12] = [
+    ("Tcp", "tcp", Some("tcp")),
+    ("Udp", "udp", Some("udp")),
+    ("UdpReliable", "udp-reliable", Some("udp")),
+    ("Tls", "tls", Some("tls")),
+    ("Quic", "quic", Some("quic")),
+    ("QuicDatagram", "quic-datagram", Some("quic-datagram")),
+    ("Serial", "serial", Some("serial")),
+    ("Unixpipe", "unixpipe", Some("unixpipe")),
+    ("UnixsockStream", "unixsock-stream", Some("unixsock-stream")),
+    ("Vsock", "vsock", Some("vsock")),
+    ("Ws", "ws", Some("ws")),
+    ("Dtls", "dtls", None),
 ];
 
-fn axis_crate(kind: &str) -> Option<&'static str> {
+/// The upstream crate `AXIS_KINDS` maps `kind` to: none for a kind it does not map, some none
+/// for a kind of wz's own.
+fn axis_crate(kind: &str) -> Option<Option<&'static str>> {
     AXIS_KINDS
         .iter()
         .find(|(k, _, _)| *k == kind)
         .map(|(_, _, krate)| *krate)
+}
+
+/// `own_kinds`: the kinds of wz's own, which no upstream link stands for. No pin serves them on
+/// any host, so this matrix, which grades wz's hosts against the pin's, holds no row of them and
+/// RUNTIME_LINKS maps none.
+fn is_own_kind(kind: &str) -> bool {
+    axis_crate(kind) == Some(None)
 }
 
 /// wz kind -> (its wz-runtime-tokio feature, the `pub mod` that implements it).
@@ -1335,7 +1345,10 @@ pub fn bounded_features(
 fn link_crate(kind: &str) -> String {
     format!(
         "zenoh_link_{}",
-        axis_crate(kind).unwrap_or_default().replace('-', "_")
+        axis_crate(kind)
+            .flatten()
+            .unwrap_or_default()
+            .replace('-', "_")
     )
 }
 
@@ -1903,7 +1916,9 @@ pub fn router_default_kinds(manifest: Option<&str>) -> Option<BTreeSet<String>> 
         AXIS_KINDS
             .iter()
             .filter(|(_, _, krate)| {
-                served.contains(&format!("transport_{}", krate.replace('-', "_")))
+                krate.is_some_and(|krate| {
+                    served.contains(&format!("transport_{}", krate.replace('-', "_")))
+                })
             })
             .map(|(kind, _, _)| kind.to_string())
             .collect(),
@@ -2345,7 +2360,10 @@ pub fn read_tree(corpus: &Corpus, root: &str) -> Result<Tree, String> {
     let link_text = read_tracked(corpus, root, WZ_LINK)?;
     let kinds = wz_kinds(link_text);
     findings.extend(population_findings(&kinds));
-    let unmapped: Vec<&String> = kinds.iter().filter(|k| !is_runtime_link(k)).collect();
+    let unmapped: Vec<&String> = kinds
+        .iter()
+        .filter(|k| !is_runtime_link(k) && !is_own_kind(k))
+        .collect();
     if !unmapped.is_empty() {
         findings.push(format!(
             "`LinkKind` has {}, which RUNTIME_LINKS does not map",
@@ -2363,6 +2381,18 @@ pub fn read_tree(corpus: &Corpus, root: &str) -> Result<Tree, String> {
             py_str_list(&stale)
         ));
     }
+    let graded: Vec<&str> = RUNTIME_LINKS
+        .iter()
+        .map(|(k, _, _)| *k)
+        .filter(|k| is_own_kind(k))
+        .collect();
+    if !graded.is_empty() {
+        findings.push(format!(
+            "RUNTIME_LINKS maps {}, which no upstream link stands for, so no pin's hosts grade it",
+            py_str_list(&graded)
+        ));
+    }
+    let kinds: Vec<String> = kinds.into_iter().filter(|k| !is_own_kind(k)).collect();
     let run = corpus
         .cargo_metadata("", &["--no-deps", "--format-version", "1"])
         .map_err(|e| e.to_string())?;
@@ -2818,7 +2848,8 @@ The population is the thing that was missing, so the population is derived.
   2. WZ, from the cfg on the surface's `pub mod` in wz-runtime-tokio's
      `lib.rs`, with every feature on (the question is the HOST, not the
      feature). The link population is `pub enum LinkKind`, read by
-     `upstream_link_axis_gate`, and `RUNTIME_LINKS` must cover it exactly. The
+     `upstream_link_axis_gate`, and `RUNTIME_LINKS` must cover it exactly but
+     for a kind of wz's own, which no upstream link stands for. The
      two matrices must agree host by host, except where `SERVE_GAPS` names the
      debt -- and a gap row whose two sides have come to agree is a finding too,
      so a closed gap cannot linger as a stated one.
@@ -4343,8 +4374,10 @@ fn selftest_interop(f: &mut Vec<String>) {
     );
     let manifest = concat!(
         "[features]\nauth = []\ndefault = [\n  \"transport_tcp\",\n  \"transport_quic_datagram\",\n",
-        "  \"transport_unixsock-stream\",\n  \"transport_udp\",\n]\nunstable = []\n[dependencies]\n",
+        "  \"transport_unixsock-stream\",\n  \"transport_udp\",\n  \"transport_dtls\",\n]\n",
+        "unstable = []\n[dependencies]\n",
     );
+    // `transport_dtls` is no upstream feature; a kind of wz's own is never read as served.
     expect!(
         f,
         "the router's default links are read from the pin, hyphen or underscore",

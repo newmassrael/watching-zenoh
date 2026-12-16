@@ -91,6 +91,8 @@ fn main() {
         "cargo:quic_datagram={}",
         u8::from(on("CARGO_FEATURE_LINK_QUIC_DATAGRAM"))
     );
+    // Whether the scheme of the DTLS link is a tag of the grammar (`link-dtls`), likewise.
+    println!("cargo:dtls={}", u8::from(on("CARGO_FEATURE_LINK_DTLS")));
     // Which default the limits that a zenoh preset takes upstream's value of were compiled with
     // (`limits-zenoh`, `caps_generated.rs`), for a C ABI crate's conformance statement.
     println!(

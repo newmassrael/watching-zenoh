@@ -55,7 +55,8 @@ pub use interface_names::{InterfaceBounds, InterfaceNames};
 /// their own parsed types.
 ///
 /// R2794 (open-debt item 814) — EXACTLY UPSTREAM'S NINE, and no longer a
-/// superset. This enum used to carry a tenth value, `QuicDatagram`, on the stated
+/// superset; a build that carries wz's own DTLS link (`link-dtls`) adds `dtls` beside them,
+/// a protocol upstream has no link of. This enum used to carry a tenth value, `QuicDatagram`, on the stated
 /// ground that "zenoh has no such transport". It has one
 /// (`io/zenoh-links/zenoh-link-quic_datagram`, locator prefix `"quic"`), and it
 /// files it under `Quic` on this axis, because upstream reads the axis off the
@@ -91,6 +92,11 @@ pub enum InterceptorLink {
     Vsock,
     /// `ws/...` — WebSocket over TCP, one batch per BINARY message.
     Ws,
+    /// `dtls/...` — datagrams sealed by DTLS, a protocol of wz's beside upstream's nine, which a
+    /// rule names `dtls` where the build carries the link (`link-dtls`): a rule written for
+    /// `udp` does not govern a sealed link, as one written for `tcp` does not govern `tls`.
+    #[cfg(feature = "link-dtls")]
+    Dtls,
 }
 
 impl InterceptorLink {
@@ -110,6 +116,8 @@ impl InterceptorLink {
             InterceptorLink::UnixsockStream => "unixsock-stream",
             InterceptorLink::Vsock => "vsock",
             InterceptorLink::Ws => "ws",
+            #[cfg(feature = "link-dtls")]
+            InterceptorLink::Dtls => "dtls",
         }
     }
 
@@ -135,6 +143,8 @@ impl InterceptorLink {
         InterceptorLink::UnixsockStream,
         InterceptorLink::Vsock,
         InterceptorLink::Ws,
+        #[cfg(feature = "link-dtls")]
+        InterceptorLink::Dtls,
     ];
 
     /// The variant upstream spells `text`, or `None`.
@@ -207,6 +217,10 @@ pub enum LinkKind {
     Vsock,
     /// `ws/...` — WebSocket over TCP, one batch per BINARY message.
     Ws,
+    /// `dtls/...` — datagrams sealed by DTLS 1.2 (RFC 6347), one record per datagram, over the
+    /// datagram link's own framing (`link-dtls`).
+    #[cfg(feature = "link-dtls")]
+    Dtls,
 }
 
 /// One row of [`LinkKind::facts`]: what a kind of link is to its locators, to a rule and to a
@@ -244,6 +258,8 @@ impl LinkKind {
         LinkKind::UnixsockStream,
         LinkKind::Vsock,
         LinkKind::Ws,
+        #[cfg(feature = "link-dtls")]
+        LinkKind::Dtls,
     ];
 
     /// What the kind is, one row per kind: the scheme its locators open with, the metadata after
@@ -348,6 +364,17 @@ impl LinkKind {
                 reliable: true,
                 certified: false,
             },
+            // A datagram link as `udp` is, sealed with a key both ends hold: it proves no
+            // certificate, and a rule names it apart from `udp`.
+            #[cfg(feature = "link-dtls")]
+            LinkKind::Dtls => KindFacts {
+                scheme: "dtls",
+                metadata: "",
+                protocol: InterceptorLink::Dtls,
+                streamed: false,
+                reliable: false,
+                certified: false,
+            },
         }
     }
 
@@ -400,6 +427,7 @@ impl LinkKind {
     /// | unixsock-stream  | true     | true     |
     /// | vsock            | true     | true     |
     /// | ws               | false    | TRUE     |
+    /// | dtls             | false    | false    |
     ///
     /// ⚠ `udp` is upstream's one CONDITIONAL: its impl matches on a variant and
     /// answers `true` only for the reliable-UDP one, `false` for the connected
@@ -4606,12 +4634,14 @@ mod tests {
                 | InterceptorLink::UnixsockStream
                 | InterceptorLink::Vsock
                 | InterceptorLink::Ws => {}
+                #[cfg(feature = "link-dtls")]
+                InterceptorLink::Dtls => {}
             }
         }
         // R2794 — 10 -> 9: exactly upstream's set, which has no `QuicDatagram`.
         assert_eq!(
             InterceptorLink::ALL.len(),
-            9,
+            9 + usize::from(cfg!(feature = "link-dtls")),
             "a variant was added: list it in ALL and move this count"
         );
 
@@ -4666,11 +4696,13 @@ mod tests {
                 | LinkKind::UnixsockStream
                 | LinkKind::Vsock
                 | LinkKind::Ws => {}
+                #[cfg(feature = "link-dtls")]
+                LinkKind::Dtls => {}
             }
         }
         assert_eq!(
             LinkKind::ALL.len(),
-            11,
+            11 + usize::from(cfg!(feature = "link-dtls")),
             "a kind was added: list it in ALL and move this count"
         );
 
@@ -4754,6 +4786,32 @@ mod tests {
             assert!(subject.matches_protocols(&[InterceptorLink::Quic]));
             assert!(!subject.matches_protocols(&[InterceptorLink::Udp]));
         }
+    }
+
+    /// A DTLS link is a datagram link to itself, unstreamed and unreliable, which names no
+    /// certificate, writes `dtls/` locators with no metadata, and is `dtls` to a rule, a name a
+    /// build without the link refuses. Turned red by any field of the kind's row of
+    /// `LinkKind::facts` changed, or by `InterceptorLink::Dtls` left out of `ALL`.
+    #[test]
+    fn a_dtls_link_is_an_unreliable_datagram_link_and_its_own_protocol_to_a_rule() {
+        #[cfg(feature = "link-dtls")]
+        {
+            let kind = LinkKind::Dtls;
+            assert_eq!(kind.scheme(), "dtls");
+            assert_eq!(kind.locator_metadata(), "");
+            assert!(!kind.is_streamed());
+            assert!(!kind.is_reliable());
+            assert!(!kind.names_peer_by_certificate());
+            assert_eq!(kind.interceptor_protocol(), InterceptorLink::Dtls);
+            assert_eq!(
+                InterceptorLink::from_config_str("dtls"),
+                Some(InterceptorLink::Dtls)
+            );
+            #[cfg(feature = "alloc")]
+            assert_eq!(kind.locator_for("127.0.0.1:7447"), "dtls/127.0.0.1:7447");
+        }
+        #[cfg(not(feature = "link-dtls"))]
+        assert_eq!(InterceptorLink::from_config_str("dtls"), None);
     }
 
     /// A home of two slots that counts their references and records which slot

@@ -100,6 +100,9 @@ fn link_built(scheme: Scheme) -> bool {
         // carries that link (`wz_core_quic_datagram`), which no switch of this library carries.
         #[cfg(wz_core_quic_datagram)]
         Scheme::QuicDatagram => false,
+        // wz's own DTLS link, a tag where a crate of the build carries that link (`wz_core_dtls`).
+        #[cfg(wz_core_dtls)]
+        Scheme::Dtls => false,
     }
 }
 

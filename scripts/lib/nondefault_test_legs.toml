@@ -7641,6 +7641,11 @@
 "wz-session-core:encoded_push:::cdbf744d codec-push" = ""
 "wz-session-core:encoded_push:::cdbf744d pubsub-timestamp" = ""
 
+# The scheme of wz's own DTLS link (`link-dtls`): `dtls/` read to its tag and written back by
+# its name, which a build without it reads as no link's.
+"wz-session-core:endpoint::tests::a_scheme_is_read_to_its_tag:0cdc68d1" = "wz-session-core|hook|endpoint::tests::a_scheme_is_read_to_its_tag|"
+"wz-session-core:endpoint::tests::a_scheme_is_read_to_its_tag:0cdc68d1 link-dtls" = ""
+
 # The scheme of the link of QUIC datagrams alone (`link-quic-datagram`): `quic-datagram/` read
 # to its tag and written back by its name, which a build without it reads as no link's.
 "wz-session-core:endpoint::tests::a_scheme_is_read_to_its_tag:df2f579f" = "wz-session-core|hook|endpoint::tests::a_scheme_is_read_to_its_tag|"
@@ -7906,6 +7911,15 @@
 # pipeline's (`link-pipeline`): the module path covers its tests (`link::lanes::`).
 "wz-session-core:link::lanes:::ea847d1b" = "wz-session-core|hook|link::lanes::|"
 "wz-session-core:link::lanes:::ea847d1b link-pipeline" = ""
+
+# The kind of wz's own DTLS link (`link-dtls`): its row of the kind table and the protocol a
+# rule names it by.
+"wz-session-core:link::tests::a_dtls_link_is_an_unreliable_datagram_link_and_its_own_protocol_to_a_rule:0cdc68d1" = "wz-session-core|hook|link::tests::a_dtls_link_is_an_unreliable_datagram_link_and_its_own_protocol_to_a_rule|"
+"wz-session-core:link::tests::a_dtls_link_is_an_unreliable_datagram_link_and_its_own_protocol_to_a_rule:0cdc68d1 link-dtls" = ""
+
+# Every kind and every protocol listed once with the DTLS link built (`link-dtls`).
+"wz-session-core:link::tests::every_link_kind_is_listed_in_all_and_maps_to_a_rule_protocol:0cdc68d1" = "wz-session-core|hook|link::tests::every_link_kind_is_listed_in_all_and_maps_to_a_rule_protocol|"
+"wz-session-core:link::tests::every_link_kind_is_listed_in_all_and_maps_to_a_rule_protocol:0cdc68d1 link-dtls" = ""
 
 # A node's book of its links where two to one node both ran the multilink extension.
 "wz-session-core:link_admission::book_tests::links_that_both_ran:33cddaa7" = "wz-session-core|hook|link_admission::book_tests::links_that_both_ran|"

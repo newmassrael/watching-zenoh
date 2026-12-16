@@ -33,14 +33,8 @@ pub(crate) fn pico_link_properties(kind: Option<LinkKind>, reported_mtu: u16) ->
         Some(LinkKind::Ws) => (65535, false, true),
         // pico: datagram, unreliable, `_Z_SERIAL_MTU_SIZE`.
         Some(LinkKind::Serial) => (1500, false, false),
-        Some(
-            other @ (LinkKind::UdpReliable
-            | LinkKind::Quic
-            | LinkKind::QuicDatagram
-            | LinkKind::Unixpipe
-            | LinkKind::UnixsockStream
-            | LinkKind::Vsock),
-        ) => (reported_mtu, other.is_streamed(), other.is_reliable()),
+        // pico has no such link: the kind's own answers, as the registry gives them.
+        Some(other) => (reported_mtu, other.is_streamed(), other.is_reliable()),
     }
 }
 

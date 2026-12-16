@@ -60,26 +60,44 @@ const WZ_LINK: &str = "crates/wz-session-core/src/link.rs";
 const LINKS: &str = "io/zenoh-links";
 
 /// Each wz kind: its row in wz's doc table, the upstream link crate it stands for, and the arms
-/// of that crate's `match` it stands for (none: the crate answers with a constant).
+/// of that crate's `match` it stands for (none: the crate answers with a constant). No crate is
+/// a link of wz's own that upstream has no link of (`dtls`): no upstream answer specifies it, so
+/// the agreement arm alone grades it.
 type Kind = (
     &'static str,
     &'static str,
-    &'static str,
+    Option<&'static str>,
     Option<&'static [&'static str]>,
 );
 
-const KINDS: [Kind; 11] = [
-    ("Tcp", "tcp", "tcp", None),
-    ("Udp", "udp", "udp", Some(&["Connected", "Unconnected"])),
-    ("UdpReliable", "udp-reliable", "udp", Some(&["Reliable"])),
-    ("Tls", "tls", "tls", None),
-    ("Quic", "quic", "quic", None),
-    ("QuicDatagram", "quic-datagram", "quic-datagram", None),
-    ("Serial", "serial", "serial", None),
-    ("Unixpipe", "unixpipe", "unixpipe", None),
-    ("UnixsockStream", "unixsock-stream", "unixsock-stream", None),
-    ("Vsock", "vsock", "vsock", None),
-    ("Ws", "ws", "ws", None),
+const KINDS: [Kind; 12] = [
+    ("Tcp", "tcp", Some("tcp"), None),
+    (
+        "Udp",
+        "udp",
+        Some("udp"),
+        Some(&["Connected", "Unconnected"]),
+    ),
+    (
+        "UdpReliable",
+        "udp-reliable",
+        Some("udp"),
+        Some(&["Reliable"]),
+    ),
+    ("Tls", "tls", Some("tls"), None),
+    ("Quic", "quic", Some("quic"), None),
+    ("QuicDatagram", "quic-datagram", Some("quic-datagram"), None),
+    ("Serial", "serial", Some("serial"), None),
+    ("Unixpipe", "unixpipe", Some("unixpipe"), None),
+    (
+        "UnixsockStream",
+        "unixsock-stream",
+        Some("unixsock-stream"),
+        None,
+    ),
+    ("Vsock", "vsock", Some("vsock"), None),
+    ("Ws", "ws", Some("ws"), None),
+    ("Dtls", "dtls", None, None),
 ];
 
 fn kind(name: &str) -> Option<&'static Kind> {
@@ -530,7 +548,7 @@ fn oracle_findings(text: &str, corpus: &Corpus, shown_root: &str) -> Vec<String>
     let mut graded = 0;
     let mut covered: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for name in streamed.keys() {
-        let Some(&(_, row, crate_name, arms)) = kind(name) else {
+        let Some(&(_, row, Some(crate_name), arms)) = kind(name) else {
             continue;
         };
         let Some((up_s, up_r)) = up.get(crate_name) else {
@@ -701,13 +719,18 @@ fn check_text(text: &str, checkout: Option<(&str, &Corpus)>, require: bool) -> R
         .iter()
         .filter(|k| kind(k).is_some_and(|mapped| mapped.3.is_some()))
         .count();
+    let own = kinds
+        .iter()
+        .filter(|k| kind(k).is_some_and(|mapped| mapped.2.is_none()))
+        .count();
     let place = match checkout {
         None => "code and table agree".to_string(),
         Some((shown_root, _)) => format!("graded against {shown_root}"),
     };
     report.out(format!(
         "  upstream-link-axis: wz's {} link kind(s), read off `pub enum LinkKind`, carry a \
-         streamed / reliable answer each, {place}; {by_arm} graded per upstream `match` arm",
+         streamed / reliable answer each, {place}; {by_arm} graded per upstream `match` arm, \
+         {own} of wz's own by the agreement arm alone",
         kinds.len()
     ));
     report
@@ -746,6 +769,7 @@ fn truth() -> Rows {
         ("unixsock-stream", (true, true)),
         ("vsock", (true, true)),
         ("ws", (false, true)),
+        ("dtls", (false, false)),
     ]
 }
 
@@ -912,12 +936,22 @@ fn selftest_into(report: &mut Report) -> bool {
     }
     let mut grown = kind_names();
     grown.push("Carrier");
-    let cases: [(&str, String, &str); 10] = [
+    let cases: [(&str, String, &str); 11] = [
         (
             "table-drift",
             fixture(
                 &true_answers(),
                 &table(&with(truth(), "ws", (true, true))),
+                None,
+            ),
+            "doc table says",
+        ),
+        // A kind of wz's own has no upstream answer, so the table is all that holds its code.
+        (
+            "own-kind-table-drift",
+            fixture(
+                &true_answers(),
+                &table(&with(truth(), "dtls", (true, true))),
                 None,
             ),
             "doc table says",
@@ -1117,12 +1151,13 @@ fn selftest_into(report: &mut Report) -> bool {
     }
     report.out(
         "upstream-link-axis: selftest OK -- the agreement arm refuses a table that drifts from \
-         the code, a missing table, a missing row, a row naming a variant the enum lacks, a kind \
+         the code (one of wz's own kinds too), a missing table, a missing row, a row naming a variant the enum lacks, a kind \
          with no row, a row with no literal answer, code that is no table of rows, rows naming \
          another enum, an enum grown past the mapping, and an unreadable enum; the oracle arm reproduces R2259's defect on both links, grades \
          each udp kind against its own upstream arm in both directions, refuses an undeclared \
          match, arms named on a constant, an upstream arm no kind stands for, and an empty \
-         upstream tree -- past two clean controls",
+         upstream tree -- past two clean controls, whose kinds include one of wz's own that no \
+         upstream crate is read for",
     );
     true
 }
@@ -1336,9 +1371,9 @@ mod tests {
         assert_eq!(
             skipped.stdout,
             format!(
-                "{SKIPPED}\n  upstream-link-axis: wz's 11 link kind(s), read off `pub enum \
+                "{SKIPPED}\n  upstream-link-axis: wz's 12 link kind(s), read off `pub enum \
                  LinkKind`, carry a streamed / reliable answer each, code and table agree; 2 \
-                 graded per upstream `match` arm\n"
+                 graded per upstream `match` arm, 1 of wz's own by the agreement arm alone\n"
             )
         );
         let required = check_text(&good, None, true);
