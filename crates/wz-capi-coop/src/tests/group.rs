@@ -3707,14 +3707,15 @@ mod watched {
         told
     }
 
-    /// Every reader of the members reads them in the order they came, each a peer row of the
-    /// group's face: the walk of the members by key, the faces that stand, a history of the faces
-    /// and what a watcher is told. The member that came first is read first, though its zid sorts
-    /// after the other's. Turned red by a reader that walks the members by any order but their
-    /// rows' (`Telling::face_link_at`, `Telling::announced_face_link_at`, `Telling::standing_faces`,
+    /// Every reader of the members reads them in one order, that of their rows of the group's
+    /// member table, the one record of them: the walk of the members by key, the faces that stand,
+    /// a history of the faces and what a watcher is told. Here the rows are the order the members
+    /// came in, and the member that came first is read first, though its zid sorts after the
+    /// other's. Turned red by a reader that walks the members by any order but their rows'
+    /// (`Telling::face_link_at`, `Telling::announced_face_link_at`, `Telling::standing_faces`,
     /// `wz_capi_port::SessionApi::next_group_member`).
     #[test]
-    fn every_reader_reads_the_members_in_the_order_they_came() {
+    fn every_reader_reads_the_members_in_the_order_of_their_rows() {
         let network = Arc::new(Network::default());
         let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
         let told = watch(&first);
@@ -3757,7 +3758,7 @@ mod watched {
     /// Each member's departure is told once: the member that left on its own, as it left, and the
     /// member that stood when the group's own link was lost, as the group's session ended, and not
     /// again when the group is joined anew and that member comes back. Turned red by an end of the
-    /// group's session that tells its members nothing (`FaceTable::peers_went` not called), whose
+    /// group's session that tells its members nothing (`GroupFace::members_went` not called), whose
     /// standing member is then never told gone and is listed twice once it comes back, or one that
     /// tells a member gone again whose departure was told.
     #[test]

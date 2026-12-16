@@ -85,6 +85,14 @@ the declarations) counts in transport until its step moves it into L3, where it 
 The ledger's `transition` names each moved rule; its `rebased` record is written from one build of
 that commit.
 
+The same rule places the session core's multicast session in transport (coordinator, 2026-12-15): the
+group's member table and its rows (`multicast_dispatch`, `multicast_peer_rows`, `member_row`), the
+machines of the group's session and of each member (`session_fsm_multicast`, `multicast_peer`), the
+group's step (`group_step`) and the scope of each member's declarations (`multicast_member_scope`),
+beside their receive, send, JOIN and counters, which transport already counted. They are L2 code
+that lies in the L3 crate; zenoh-pico counts the same work in `src/transport/multicast`. F6's
+remainder in sessions is read again on that boundary.
+
 F1 overlaps the unmerged branches `pico-declare-hold` and `pico-declare-send` (2026-12-13/14), of
 which no measurement or refusal is recorded; L3-1 takes their commits by cherry-pick and completes
 them.
