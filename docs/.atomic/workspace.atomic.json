@@ -12934,6 +12934,21 @@
       "carry_forward_bullets": [
         "AX-5 needs an SCE writer form (asked); transport read and unread have no design yet."
       ]
+    },
+    "Round 5988": {
+      "decision_summary": "A package supplies values to a wz build through one extension face: one crate with one version pair and one compatibility rule, a slot the build patches, and a policy value per point that a session's named profile selects; no profile is the preset. Headers are generated from the tables, never owned by hand.",
+      "changes_bullets": [
+        "docs/design/package-extension-points.md only."
+      ],
+      "verification_bullets": [
+        "Documentation only; fourteen static gates pass on the lane tip, prose and facade gates run on the tip."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The face crate, the slot and the seven points follow in the ext-points and neutral-move lanes."
+      ]
     }
   },
   "inventory_entries": {
