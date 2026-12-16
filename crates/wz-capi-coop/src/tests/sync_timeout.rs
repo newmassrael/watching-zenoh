@@ -5,11 +5,13 @@
 //! capability) whose peer never ends its initial declarations, read off the simulated world
 //! (`tests::sim`) on its moving clock: under `lose-link` a link the session accepted is closed
 //! with a Close whose reason is generic, and a link it dialled is lost and dialled again, once
-//! DECLARATION_SYNC_FINAL_TIMEOUT_MS passed since the link came up and well within the lease; under
-//! `give-up-interest`, the value of every upstream, both links stand past several of those times
+//! DECLARATION_SYNC_FINAL_TIMEOUT_MS passed with no declaration of the peer's, well within the
+//! lease; under `give-up-interest`, the value of every upstream, both links stand past several of
+//! those times
 //! (`zenoh/src/net/routing/dispatcher/interests.rs` @
-//! `_ = tokio::time::sleep(cleanup.interests_timeout) => { cleanup.run().await }`). A declaration
-//! of the peer's does not restart the time. Every test runs under each seed of its list.
+//! `_ = tokio::time::sleep(cleanup.interests_timeout) => { cleanup.run().await }`). The time is
+//! one with no progress: a declaration of the peer's restarts it. Every test runs under each seed
+//! of its list.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
@@ -171,37 +173,102 @@ fn lose_link_loses_a_dialled_link_whose_peer_never_ended_its_sync_and_dials_agai
     });
 }
 
-/// A declaration of the peer's does not restart the time: a link whose peer declares a subscriber
-/// half way through the wait and still never ends its initial declarations is lost at the same
-/// time as one whose peer declared nothing. Turned red by a wait counted from the peer's last
-/// declaration, as DECLARATION_SYNC_RX_NO_PROGRESS_MS is.
+/// The keys the peer of [`lose_link_keeps_a_link_whose_peer_goes_on_declaring_past_the_time`]
+/// declares, one at each half of the time.
+const GOING_ON: [&str; 6] = [
+    "demo/sync/0",
+    "demo/sync/1",
+    "demo/sync/2",
+    "demo/sync/3",
+    "demo/sync/4",
+    "demo/sync/5",
+];
+
+/// Under `lose-link` the time is one with no progress: a link whose peer goes on declaring, each
+/// declaration within the time of the one before, stands for as long as it does, though it never
+/// ends its initial declarations, and is lost once the time passed since its last. Turned red by
+/// a time counted from the link coming up, which loses a link its peer is still filling
+/// (`declaration_sync::episode_deadline`), or by a declaration that moves the time not
+/// (`SessionLinkActions::note_peer_final_in`).
 #[test]
-fn lose_link_counts_from_the_link_coming_up_whatever_the_peer_declares() {
+fn lose_link_keeps_a_link_whose_peer_goes_on_declaring_past_the_time() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let peer = sim.tcp_stand_in_announcing(PEER_AT, 0xc3, WhatAmI::Peer, CatchAll::None);
-        let client = sim.open_handed_under(
-            SESSION_HOST,
-            CoopConfig {
-                endpoints: vec![format!("tcp/{PEER_AT}")],
-                redial_ms: core::num::NonZeroU64::new(50),
-                ..synced_within(WhatAmI::Client, 0xb1)
-            },
-            policy_of(DeclarationSyncTimeout::LoseLink),
+        let (client, peer) = dialled(&sim, DeclarationSyncTimeout::LoseLink);
+        let mut last_ms = now_ms(&sim);
+        for (id, key) in (1..).zip(GOING_ON) {
+            let next_ms = last_ms + SYNC_MS / 2;
+            sim.turns_with_time(STEP_MS, "half the time to pass", || now_ms(&sim) >= next_ms);
+            assert_eq!(
+                client.faces_up(),
+                1,
+                "seed {seed:#x}: the link stands while its peer declares, {id} so far"
+            );
+            peer.send(Command::DeclareSubscriber(id, key));
+            last_ms = now_ms(&sim);
+        }
+        assert_eq!(
+            sim.dialled(SESSION_HOST, PEER_AT).begun,
+            1,
+            "seed {seed:#x}: nothing was dialled again while the peer declared"
         );
-        sim.turns_until("the dialled link to come up", || client.faces_up() == 1);
-        let up_ms = now_ms(&sim);
-        sim.turns_with_time(STEP_MS, "half the wait to pass", || {
-            now_ms(&sim) >= up_ms + SYNC_MS / 2
-        });
-        peer.send(Command::DeclareSubscriber(1, "demo/sync/**"));
         sim.turns_with_time(STEP_MS, "the dialled link to be lost", || {
             client.faces_up() == 0
         });
-        let lost_after = now_ms(&sim) - up_ms;
+        let lost_after = now_ms(&sim) - last_ms;
         assert!(
             (SYNC_MS..SYNC_MS + 4 * STEP_MS).contains(&lost_after),
-            "seed {seed:#x}: lost {lost_after} ms after it came up"
+            "seed {seed:#x}: lost {lost_after} ms after the peer's last declaration"
+        );
+    });
+}
+
+/// A peer that sends its declarations and their final as the link comes up and answers no
+/// Interest of the session's, as zenoh-pico does on a unicast link
+/// (`vendor/zenoh-pico/src/session/interest.c` @ `return _Z_RES_OK;  // Nothing to do on unicast`,
+/// `vendor/zenoh-pico/src/transport/unicast/accept.c` @
+/// `(void)_z_interest_push_declarations_to_peer(`), ended its sync: under `lose-link` neither the
+/// link the session dialled to it nor the one it accepted from it is lost, past several times, and
+/// nothing is dialled again. Turned red by a sync settled by the answer to the session's own
+/// Interest alone, which such a peer never sends, so its links are lost one after another.
+#[test]
+fn lose_link_keeps_the_links_of_a_peer_that_ends_its_sync_as_they_come_up() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (client, peer) = dialled(&sim, DeclarationSyncTimeout::LoseLink);
+        peer.send(Command::DeclareSubscriber(1, "demo/sync/pico"));
+        peer.send(Command::FinishInitial);
+        let until = now_ms(&sim) + 4 * SYNC_MS;
+        sim.turns_with_time(STEP_MS, "four times to pass", || now_ms(&sim) >= until);
+        assert_eq!(
+            client.faces_up(),
+            1,
+            "seed {seed:#x}: the dialled link stands"
+        );
+        assert_eq!(
+            sim.dialled(SESSION_HOST, PEER_AT).begun,
+            1,
+            "seed {seed:#x}: nothing was dialled again"
+        );
+    });
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, peer) = accepted(&sim, DeclarationSyncTimeout::LoseLink);
+        peer.send(Command::DeclareSubscriber(1, "demo/sync/pico"));
+        peer.send(Command::FinishInitial);
+        let until = now_ms(&sim) + 4 * SYNC_MS;
+        sim.turns_with_time(STEP_MS, "four times to pass", || now_ms(&sim) >= until);
+        assert_eq!(
+            listener.faces_up(),
+            1,
+            "seed {seed:#x}: the accepted link stands"
+        );
+        assert_eq!(
+            sim.recorded_writes()
+                .last()
+                .and_then(|stream| closing_reason(stream)),
+            None,
+            "seed {seed:#x}: no Close was written"
         );
     });
 }

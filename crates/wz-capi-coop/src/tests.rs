@@ -388,7 +388,8 @@ enum Command {
     /// held when the link came up.
     #[cfg(any(
         feature = "remote-declaration-watch",
-        feature = "declarations-synced-event"
+        feature = "declarations-synced-event",
+        feature = "declaration-sync-lose-link"
     ))]
     FinishInitial,
     /// Spend the next number of the reliable channel and send nothing on it: the next reliable
@@ -1944,7 +1945,8 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             }
             #[cfg(any(
                 feature = "remote-declaration-watch",
-                feature = "declarations-synced-event"
+                feature = "declarations-synced-event",
+                feature = "declaration-sync-lose-link"
             ))]
             Command::FinishInitial => {
                 use wz_session_core::response_sink::DeclareReplySink;
