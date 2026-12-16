@@ -102,7 +102,7 @@ selftest. This design adds no row before the table exists.
 `land.sh` records each submit-side step it runs, its seconds and its exit status, as one JSON line
 to `<git common dir>/wz-land-steps.jsonl` (every worktree of a clone writes the one file):
 `fetch`, `preflight`, `descriptor`, `readings` (what main's lanes read of the instructions per operation below
-their rows, carried in the descriptor's commit: docs/pico-perf-matrix.md section 3.2), `descriptor-commit` (its
+their rows, carried in the descriptor's commit: docs/pico-perf-matrix.md section 3.3), `descriptor-commit` (its
 hooks), `submit` (the handover), `wait` (the queue's time, section 7) and `settle`. A submission prints its own steps' seconds in one line, and the
 preflight the seconds of each of its parts. `land_flow_stats.py submit` prints each step's count, p50,
 p90 and max per window (`--split`), and the submit side's own time without the queue's wait. The

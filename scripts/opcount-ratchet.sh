@@ -4,7 +4,7 @@
 #
 # R<landing> (no register item) -- opcount-ratchet.sh: one lane of the instruction ratchet, whether an operation of the
 # pico C library costs more instructions at this tree than at the commit its row of deploy/opcount_ratchet.json is of
-# (docs/pico-perf-matrix.md section 3.2).
+# (docs/pico-perf-matrix.md section 3.3).
 #
 #   scripts/opcount-ratchet.sh get       a get, and the queryable that answers it
 #   scripts/opcount-ratchet.sh send      a put, and the paced loop alone

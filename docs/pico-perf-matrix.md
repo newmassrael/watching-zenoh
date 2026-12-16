@@ -419,7 +419,7 @@ bx --command pico-opcount --host <b>
 python3 -I scripts/host-bench/opcount_agree.py target/pico-compare/opcount-last/<a> target/pico-compare/opcount-last/<b>
 ```
 
-Each run leaves its record, `per-op.tsv`, `waits.tsv` (section 3.2) and report under
+Each run leaves its record, `per-op.tsv`, `waits.tsv` (section 3.3) and report under
 `target/pico-compare/opcount-last/<host>/`, which bx brings back (`artifacts`), each machine's beside the others'. The whole run directory, its callgrind files and tables, comes back
 too, under `target/pico-compare/last/opprofile/<host>/` (section 7). `opcount_agree.py` refuses two runs whose settings
 differ (tree, operations, counts, transport, threads, the get's link; exit 2), prints the instrument of each with

@@ -967,7 +967,7 @@ jobs:
 
   # Layers Irg, Irs and Ird, in a job of their own: the instructions one operation of the pico library
   # costs, held to the least they were read at (deploy/opcount_ratchet.json, docs/pico-perf-matrix.md
-  # section 3.2). After the landing and gating none: the change run asks it at each commit of main, so a
+  # section 3.3). After the landing and gating none: the change run asks it at each commit of main, so a
   # cell that rose is named with the few commits it can be of. One job for the three because each reads
   # two release libraries, the one of the commit the table's rows are of and this tree's, and the lanes
   # of one job build each once.
