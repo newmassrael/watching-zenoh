@@ -126,6 +126,33 @@ unsafe extern "C" fn count_drop(context: *mut c_void) {
     (*context.cast::<AtomicUsize>()).fetch_add(1, Ordering::SeqCst);
 }
 
+/// A subscriber of `listening`'s session on [`KEY`], each sample counted in `heard`, which
+/// outlives it.
+unsafe fn subscribe(listening: &Node, heard: &AtomicUsize) -> z_owned_subscriber_t {
+    let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
+    assert_eq!(
+        z_closure_sample(
+            &mut closure,
+            Some(count_sample),
+            None,
+            core::ptr::from_ref(heard).cast_mut().cast(),
+        ),
+        Z_OK
+    );
+    let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
+    assert_eq!(
+        z_declare_subscriber(
+            z_session_loan(listening.place()),
+            &mut subscriber,
+            &key(),
+            z_closure_sample_move(&mut closure),
+            core::ptr::null(),
+        ),
+        Z_OK
+    );
+    subscriber
+}
+
 /// A put of a byte on `zs`, with the default options.
 unsafe fn put(zs: *const z_loaned_session_t) -> ZResult {
     let mut bytes = payload();
@@ -190,27 +217,7 @@ fn answered(failure: Option<Failure>, write: Write, accept: bool) -> (ZResult, u
     // sessions.
     unsafe {
         let listening = world.listening();
-        let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
-        assert_eq!(
-            z_closure_sample(
-                &mut closure,
-                Some(count_sample),
-                None,
-                core::ptr::from_ref(&heard).cast_mut().cast(),
-            ),
-            Z_OK
-        );
-        let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
-        assert_eq!(
-            z_declare_subscriber(
-                z_session_loan(listening.place()),
-                &mut subscriber,
-                &key(),
-                z_closure_sample_move(&mut closure),
-                core::ptr::null(),
-            ),
-            Z_OK
-        );
+        let mut subscriber = subscribe(&listening, &heard);
         #[cfg(feature = "config-policy")]
         if accept {
             world.configure_next_open(|config| {
@@ -367,8 +374,11 @@ const STANDING_WRITES: [Write; 7] = [
 /// `Z_OK`, asking nobody (`vendor/zenoh-pico/src/net/primitives.c` @
 /// `return _z_session_is_closed(zn) ? _Z_ERR_SESSION_CLOSED : _Z_RES_OK;`), and a batch door the
 /// transport that is not there (`vendor/zenoh-pico/src/transport/transport.c` @
-/// `_Z_ERROR_RETURN(_Z_ERR_TRANSPORT_NOT_AVAILABLE);`); under accept a put, a delete and a
-/// publisher's put are answered sent, as zenoh answers one it handed on. Closed, every call the
+/// `_Z_ERROR_RETURN(_Z_ERR_TRANSPORT_NOT_AVAILABLE);`). A publisher's put is the failed send
+/// where its router opened its write filter before the loss, which leaves the filter as it
+/// stood, and held back as `Z_OK` where nothing opened it
+/// (`vendor/zenoh-pico/src/api/api.c` @ `// Check if write filter is active before writing`).
+/// Under accept a put, a delete and a publisher's put are answered sent, as zenoh answers one it handed on. Closed, every call the
 /// closed session's code: upstream's put, delete and batch doors read no session check and still
 /// send on the transport its close leaves standing, answering `Z_OK`; wz's `z_close` ends the
 /// session's links, so it cannot send the write and answers `Z_ERR_SESSION_CLOSED`.
@@ -388,15 +398,24 @@ fn ruled(standing: Standing, write: Write, accept: bool) -> ZResult {
 
 /// What `write` answers on a client of a new world whose session stands as `standing`, and how
 /// many times a get's closure was dropped by the time the call returned (none for any other
-/// write). The client states `send-without-link = accept` where `accept`.
-fn answered_standing(standing: Standing, write: Write, accept: bool) -> (ZResult, usize) {
+/// write). The listening session holds a subscriber of the key, which opens the client's
+/// publisher's write filter, where `opened`. The client states `send-without-link = accept`
+/// where `accept`.
+fn answered_standing(
+    standing: Standing,
+    write: Write,
+    opened: bool,
+    accept: bool,
+) -> (ZResult, usize) {
     let world = World::new();
     let dropped = AtomicUsize::new(0);
+    let heard = AtomicUsize::new(0);
     // SAFETY: every pointer is to a live value of this frame or a session of the world's; each
-    // owned value starts null and is let go before the world ends, and `dropped` outlives both
-    // sessions.
+    // owned value starts null and is let go before the world ends, and `dropped` and `heard`
+    // outlive both sessions.
     unsafe {
         let listening = world.listening();
+        let mut subscriber = opened.then(|| subscribe(&listening, &heard));
         #[cfg(feature = "config-policy")]
         if accept {
             world.configure_next_open(|config| {
@@ -433,6 +452,9 @@ fn answered_standing(standing: Standing, write: Write, accept: bool) -> (ZResult
         let code = make(write, zs, &publisher, &dropped);
         let dropped_at_return = dropped.load(Ordering::SeqCst);
         z_publisher_drop(z_publisher_move(&mut publisher));
+        if let Some(subscriber) = subscriber.as_mut() {
+            z_subscriber_drop(z_subscriber_move(subscriber));
+        }
         world.end([client, listening]);
         (code, dropped_at_return)
     }
@@ -455,7 +477,7 @@ fn a_write_on_a_session_with_no_link_or_closed_answers_as_pico_rules() {
                 .map(move |write| (standing, write))
         })
         .filter_map(|(standing, write)| {
-            let (code, dropped) = answered_standing(standing, write, false);
+            let (code, dropped) = answered_standing(standing, write, true, false);
             let want = ruled(standing, write, false);
             let want_dropped = usize::from(write == Write::Get);
             (code != want || dropped != want_dropped).then(|| {
@@ -475,6 +497,29 @@ fn a_write_on_a_session_with_no_link_or_closed_answers_as_pico_rules() {
     );
 }
 
+/// A publisher's put on a client whose link was lost, its dial again refused, is held back and
+/// answered `Z_OK` where nothing opened its write filter before the loss, as zenoh-pico's
+/// publisher answers a put its filter holds back whatever its transport. The CONTROL is the same
+/// put where the listening session's subscriber opened the filter, the failed send, and a put of
+/// the session, which no filter holds back, the failed send too. Turned red by a client's
+/// filters judged anew once its link is lost (`Declarations::publish_verdicts` not writing each
+/// word back as it stood), or by a session with no transport that holds nothing back.
+#[test]
+fn a_publisher_put_nothing_opened_is_held_back_once_the_link_is_lost() {
+    let (opened, _) = answered_standing(Standing::Unlinked, Write::PublisherPut, true, false);
+    assert_eq!(
+        opened, Z_ERR_TRANSPORT_TX_FAILED,
+        "CONTROL: a put its router's subscriber opened the filter for"
+    );
+    let (put, _) = answered_standing(Standing::Unlinked, Write::Put, false, false);
+    assert_eq!(
+        put, Z_ERR_TRANSPORT_TX_FAILED,
+        "CONTROL: a put of the session with no transport"
+    );
+    let (held, _) = answered_standing(Standing::Unlinked, Write::PublisherPut, false, false);
+    assert_eq!(held, Z_OK, "a put its filter holds back");
+}
+
 /// Under `send-without-link = accept` a put, a delete and a publisher's put on a session that
 /// holds no transport are answered sent, and every other row of `ruled` holds as under refuse.
 /// Turned red by a session that refuses a write with no transport whatever its policy states.
@@ -489,7 +534,7 @@ fn under_accept_a_write_on_a_session_with_no_link_answers_sent() {
                 .map(move |write| (standing, write))
         })
         .filter_map(|(standing, write)| {
-            let (code, _) = answered_standing(standing, write, true);
+            let (code, _) = answered_standing(standing, write, true, true);
             let want = ruled(standing, write, true);
             (code != want).then(|| format!("{write:?} {standing:?}: {code} (want {want})"))
         })
