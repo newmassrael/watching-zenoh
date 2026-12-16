@@ -1464,44 +1464,39 @@ mod under_way {
         transport.release_drive(word);
     }
 
-    /// A group lost once joined, where the session joins nothing again (no redial), rests and is
-    /// passed over: it is never joined again, and no longer counts as joined, so the session holds
-    /// no transport on it. The CONTROL is the group before its loss, which the session holds as a
-    /// transport. Turned red by a rest passed over only for a group never joined
-    /// (`Groups::group_rested` reading `GroupFace::was_joined`), which counts the group as
-    /// joined for good.
+    /// A group lost once joined is joined again after its own wait, whatever the session's links
+    /// are dialled again by: a session that redials no link joins the group again, and holds the
+    /// transport of it meanwhile, as one that redials does. The CONTROL is the moment before the
+    /// wait has passed, when nothing is joined. Turned red by a join again paced by the reconnect
+    /// policy (`CoopConfig::redial_ms`), under which the group is never joined again.
     #[cfg(feature = "group")]
     #[test]
-    fn a_group_lost_where_the_session_joins_nothing_again_is_passed_over() {
+    fn a_group_lost_where_the_session_redials_no_link_is_joined_again() {
         let group_at = crate::tests::group_stack::GROUP;
         let sim = Sim::new(SEED);
         let (transport, asked, word) = bound_transport();
-        asked.answer_joins([Join::Up]);
+        asked.answer_joins([Join::Up, Join::Up]);
         let config = CoopConfig {
             redial_ms: None,
+            limits: crate::tests::rejoined_after(1_000),
             ..crate::tests::group_stack::member_config(1, group_at)
         };
         let engine = match open_with(&sim, &transport, config) {
             Ok(engine) => engine,
             Err(refused) => panic!("the group's join refused the open: {refused:?}"),
         };
-        assert!(
-            engine.has_transport(),
-            "CONTROL: the group joined is a transport"
-        );
+        assert!(engine.has_transport(), "the group joined is a transport");
         transport
             .event(asked.port(group_at), ProgramEvent::Closed)
             .unwrap();
         for _ in 0..2 {
             assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
         }
-        assert!(
-            !engine.has_transport(),
-            "a group lost for good is no transport"
-        );
+        assert!(engine.has_transport(), "a group to be joined again is held");
+        assert_eq!(asked.opens(group_at), 1, "CONTROL: not before its wait");
         sim.advance_ms(60_000);
         assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
-        assert_eq!(asked.opens(group_at), 1, "never joined again");
+        assert_eq!(asked.opens(group_at), 2, "joined again");
         drop(engine);
         transport.release_drive(word);
     }

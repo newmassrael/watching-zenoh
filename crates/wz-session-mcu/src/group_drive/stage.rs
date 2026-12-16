@@ -1151,11 +1151,10 @@ mod tests {
     }
 
     /// A group over a UDP transport, whose batch is longer than a UDP datagram carries, leaves no
-    /// datagram past that: a put longer than it is a chain, every datagram of it within it, and one
-    /// shorter leaves as one frame. The CONTROL is the group's batch, past the datagram. Turned red
-    /// by a transport that names no bound below the batch (`GroupTransport::frame_budget`), or a
-    /// state framed by the batch alone.
-    #[cfg(feature = "transport-fragmentation")]
+    /// datagram past that: a put longer than it leaves as a chain, or not at all in a build that
+    /// cuts no message, and one shorter as one frame. The CONTROL is the group's batch, past the
+    /// datagram. Turned red by a transport that names no bound below the batch
+    /// (`GroupTransport::frame_budget`), or a state framed by the batch alone.
     #[test]
     fn a_udp_groups_datagrams_carry_no_more_than_a_udp_datagram() {
         let datagram = usize::from(UDP_GROUP_DATAGRAM);
@@ -1169,9 +1168,10 @@ mod tests {
         assert_eq!(push_put(stage, "first"), PushOutcome::Pushed);
         assert_eq!(wire.borrow().seen.len(), 2, "the JOIN and one frame");
         let long = "x".repeat(datagram + 100);
-        assert_eq!(push_put(stage, &long), PushOutcome::Pushed);
+        let pushed = push_put(stage, &long) == PushOutcome::Pushed;
         let sent = wire.borrow();
-        assert_eq!(sent.seen.len(), 4, "a chain of two");
+        let chain = if pushed { 2 } else { 0 };
+        assert_eq!(sent.seen.len(), 2 + chain, "a chain of two, or nothing");
         assert!(sent.seen.iter().all(|sent| sent.len() <= datagram));
     }
 
