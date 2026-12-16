@@ -102,7 +102,7 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use wz_platform::os::{mutex_in, CalledGuard, Mutex};
 
-use wz_session_core::face::{FaceEventKind, FaceLinkRow, FaceRowSink, LinkTexts, NumberedRow};
+use wz_session_core::face::{FaceEventKind, FaceLinkRow, LinkTexts, NumberedRow};
 use wz_session_core::face_plane::WatchRank;
 use wz_session_core::text_out::{SliceText, TextOut};
 
@@ -1050,59 +1050,41 @@ impl Drop for Delivery {
     }
 }
 
-/// A watcher of the session's faces as the engine's plane holds it, written in its row where it
-/// stays and ended there (`wz_session_core::face_plane::PlaneWatcher`): a program's listener, its
-/// closure behind its delivery's gate, or a sink of the rows a Rust part watches through (the
-/// advanced subscriber's), which is called as it is, with no gate.
+/// A program's listener of the session's faces as the engine's plane holds it, written in its row
+/// where it stays and ended there (`wz_session_core::face_plane::PlaneWatcher`), its closure
+/// behind its delivery's gate. The sinks the session's Rust parts watch through (the advanced
+/// subscriber's) are no listener: the plane keeps them in entries of their own size.
 pub(crate) struct FaceWatch {
-    watched: Watched,
-    /// A listener's way to its closure, of the plane it hears; a sink's holds no closure and is
-    /// never called.
+    /// `(zid, is_multicast)` — pico's transport filter matches on exactly these
+    /// two (`vendor/zenoh-pico/src/api/api.c` @
+    /// `bool _z_info_transport_filter_match(`). `None` for a transport listener.
+    filter: Option<([u8; 16], bool)>,
+    /// The engine of the session, which each link the listener is told keeps (`LinkReach`):
+    /// a handle, which keeps nothing of the engine standing.
+    #[cfg(feature = "link-accessors")]
+    engine: crate::session::EngineHandle,
+    /// The listener's way to its closure, of the plane it hears.
     delivery: Delivery,
 }
 
-/// Who a [`FaceWatch`] tells.
-enum Watched {
-    /// A sink of the rows.
-    Sink(FaceRowSink),
-    /// A listener of the delivery's plane.
-    Listener {
-        /// `(zid, is_multicast)` — pico's transport filter matches on exactly these
-        /// two (`vendor/zenoh-pico/src/api/api.c` @
-        /// `bool _z_info_transport_filter_match(`). `None` for a transport listener.
-        filter: Option<([u8; 16], bool)>,
-        /// The engine of the session, which each link the listener is told keeps (`LinkReach`):
-        /// a handle, which keeps nothing of the engine standing.
-        #[cfg(feature = "link-accessors")]
-        engine: crate::session::EngineHandle,
-    },
-}
-
-/// What a [`FaceWatch`] is made of, handed to the engine's plane and written into its row there.
-pub(crate) enum FaceWatchMaking {
-    /// A watch of the rows told to a sink.
-    Sink(FaceRowSink),
-    /// A listener of `plane`'s events delivered to `closure` in `shape`, filtered to `filter`.
-    Listener {
-        plane: ListenerPlane,
-        shape: EventShape,
-        filter: Option<([u8; 16], bool)>,
-        closure: CClosure<EventCall>,
-        /// The engine of the session the listener is declared on.
-        #[cfg(feature = "link-accessors")]
-        engine: crate::session::EngineHandle,
-    },
+/// What a [`FaceWatch`] is made of, handed to the engine's plane and written into its row there:
+/// a listener of `plane`'s events delivered to `closure` in `shape`, filtered to `filter`.
+pub(crate) struct FaceWatchMaking {
+    plane: ListenerPlane,
+    shape: EventShape,
+    filter: Option<([u8; 16], bool)>,
+    closure: CClosure<EventCall>,
+    /// The engine of the session the listener is declared on.
+    #[cfg(feature = "link-accessors")]
+    engine: crate::session::EngineHandle,
 }
 
 impl FaceWatch {
     /// Whether the listener is told of a change of `row`: unless it is filtered to another
     /// transport.
     fn wants(&self, row: &FaceLinkRow) -> bool {
-        match &self.watched {
-            Watched::Listener { filter, .. } => filter
-                .is_none_or(|(zid, multicast)| zid == row.zid && multicast == row.is_multicast),
-            Watched::Sink(_) => false,
-        }
+        self.filter
+            .is_none_or(|(zid, multicast)| zid == row.zid && multicast == row.is_multicast)
     }
 
     /// Whether the listener is told of `row` as it stands: a transport listener by its face's
@@ -1119,10 +1101,7 @@ impl FaceWatch {
     fn deliver(&self, kind: z_sample_kind_t, row: &FaceLinkRow, texts: &LinkTexts) {
         if let Some(event) = event_of_row(self.delivery.plane, kind, row, texts) {
             #[cfg(feature = "link-accessors")]
-            let event = match &self.watched {
-                Watched::Listener { engine, .. } => event.reached(engine, row),
-                Watched::Sink(_) => event,
-            };
+            let event = event.reached(&self.engine, row);
             self.delivery.call(event);
         }
     }
@@ -1135,75 +1114,43 @@ impl FaceWatch {
 /// that joined a face that stands, or left it, by its link's row alone.
 impl wz_session_core::face_plane::PlaneWatcher for FaceWatch {
     type Making = FaceWatchMaking;
-    // The listeners of either plane and the Rust parts' sinks each keep the rows they held when
-    // the listeners had a table of their own beside the plane's sinks.
+    // A row for each listener of either plane the build holds, as the hub's table kept them.
     type Rows =
-        wz_session_core::face_plane::RowCount<{ wz_session_core::face_plane::MAX_RANKED_WATCHERS }>;
-
-    fn of_sink(sink: FaceRowSink) -> FaceWatchMaking {
-        FaceWatchMaking::Sink(sink)
-    }
+        wz_session_core::face_plane::RowCount<{ wz_session_core::face_plane::MAX_WATCHERS }>;
 
     fn rank(making: &FaceWatchMaking) -> WatchRank {
-        match making {
-            FaceWatchMaking::Sink(_) => WatchRank::Rows,
-            FaceWatchMaking::Listener {
-                plane: ListenerPlane::Transports,
-                ..
-            } => WatchRank::Faces,
-            FaceWatchMaking::Listener {
-                plane: ListenerPlane::Links,
-                ..
-            } => WatchRank::Links,
+        match making.plane {
+            ListenerPlane::Transports => WatchRank::Faces,
+            ListenerPlane::Links => WatchRank::Links,
         }
     }
 
     unsafe fn write_in(at: NonNull<Self>, making: FaceWatchMaking) {
-        // A sink's delivery holds no closure; its plane and shape are never read.
-        let (watched, plane, shape, closure) = match making {
-            FaceWatchMaking::Sink(sink) => (
-                Watched::Sink(sink),
-                ListenerPlane::Transports,
-                EventShape::Pico,
-                None,
-            ),
-            FaceWatchMaking::Listener {
-                plane,
-                shape,
-                filter,
-                closure,
-                #[cfg(feature = "link-accessors")]
-                engine,
-            } => (
-                Watched::Listener {
-                    filter,
-                    #[cfg(feature = "link-accessors")]
-                    engine,
-                },
-                plane,
-                shape,
-                Some(closure),
-            ),
-        };
+        let FaceWatchMaking {
+            plane,
+            shape,
+            filter,
+            closure,
+            #[cfg(feature = "link-accessors")]
+            engine,
+        } = making;
         let at = at.as_ptr();
         // SAFETY: the caller's: each field is written once through a pointer to it, not null as it
         // is inside the place, the delivery's lock made where it stays.
         unsafe {
-            addr_of_mut!((*at).watched).write(watched);
+            addr_of_mut!((*at).filter).write(filter);
+            #[cfg(feature = "link-accessors")]
+            addr_of_mut!((*at).engine).write(engine);
             Delivery::write_in(
                 NonNull::new_unchecked(addr_of_mut!((*at).delivery)),
                 plane,
                 shape,
-                closure,
+                Some(closure),
             );
         }
     }
 
     fn tell(&self, kind: FaceEventKind, told: &NumberedRow) {
-        if let Watched::Sink(sink) = &self.watched {
-            sink.tell(kind, told);
-            return;
-        }
         let row = &told.row;
         let arrival = kind.is_arrival();
         let heard = match self.delivery.plane {
@@ -1230,7 +1177,7 @@ impl wz_session_core::face_plane::PlaneWatcher for FaceWatch {
     }
 
     fn tell_announced(&self, row: &FaceLinkRow, texts: &LinkTexts) {
-        if matches!(self.watched, Watched::Listener { .. }) && self.hears(row) {
+        if self.hears(row) {
             self.deliver(Z_SAMPLE_KIND_PUT, row, texts);
         }
     }
@@ -1562,7 +1509,7 @@ fn declare_listener(
     filter: Option<([u8; 16], bool)>,
     closure: CClosure<EventCall>,
 ) -> Result<u64, ZResult> {
-    let making = FaceWatchMaking::Listener {
+    let making = FaceWatchMaking {
         plane,
         shape,
         filter,
@@ -3766,7 +3713,9 @@ mod session_row_tests {
         let mut sinks = 0_usize;
         while wz_capi_port::SessionApi::watch_face_rows(
             &*engine,
-            FaceRowSink::of_arc(std::sync::Arc::new(|_: FaceEventKind, _: &NumberedRow| {})),
+            wz_session_core::face::FaceRowSink::of_arc(std::sync::Arc::new(
+                |_: FaceEventKind, _: &NumberedRow| {},
+            )),
         )
         .is_ok()
         {
@@ -3783,8 +3732,8 @@ mod session_row_tests {
     /// listeners had a table of their own: a session whose sinks hold every row of their share
     /// admits as many listeners of the transports and of the links as one holding none, and one
     /// whose listeners are at their limit still admits every sink. The CONTROL is the session
-    /// holding no sink. Turned red by a plane of listeners with no more rows than a plane of sinks
-    /// (`FaceWatch`'s `Rows`), where the two crowd each other out.
+    /// holding no sink. Turned red by sinks kept in the listeners' rows, where the two crowd each
+    /// other out (`FacePlane::watch_sink` taking a row rather than an entry of its own).
     #[test]
     fn a_sessions_listeners_and_sinks_keep_their_rows() {
         static DROPS: AtomicUsize = AtomicUsize::new(0);
@@ -4542,39 +4491,74 @@ mod history_tests {
     }
 }
 
-/// What a listener costs in its row of the session's face plane, against what the session kept for
-/// it before the plane held it: the hub's listener in the hub's row, beside the plane's entry of
-/// the hub's one sink.
+/// What a session keeps for the watchers of its faces, against what it kept before the plane held
+/// its listeners: the plane's sinks beside the hub's table of listeners.
 #[cfg(test)]
 mod row_size_tests {
     use super::*;
+    use core::mem::MaybeUninit;
+    use wz_session_core::bounded::PlacedRows;
+    use wz_session_core::face::FaceRowSink;
+    use wz_session_core::face_plane::{FacePlane, NoListener, MAX_WATCHERS};
+    use wz_session_core::plane_lock::LockFamily;
 
-    /// A plane row's watcher is no larger than the listener the hub kept in its row and the
-    /// plane's entry of a sink, and the hub's table and lock are gone with it; the sizes are
-    /// printed for the record (`--nocapture`): the plane's rows, one for each listener and each
-    /// sink, against the hub's rows of listeners and the plane's entries of sinks. Turned red by a
-    /// watcher that keeps a sink and a listener's parts side by side rather than one or the other
-    /// (`Watched`).
+    /// The host's mutex as the lock of the planes, as the cooperative engine keeps them.
+    enum HostLocks {}
+
+    impl LockFamily for HostLocks {
+        type Lock<T> = Mutex<T>;
+
+        unsafe fn init_at<T>(
+            place: NonNull<Mutex<T>>,
+            make: impl FnOnce(&mut MaybeUninit<T>) -> &mut T,
+        ) {
+            // SAFETY: the caller's contract is `mutex_in`'s.
+            unsafe { mutex_in(place, make) }
+        }
+
+        fn with<T, R>(lock: &Mutex<T>, f: impl FnOnce(&mut T) -> R) -> R {
+            f(&mut lock.lock())
+        }
+    }
+
+    /// A row of the hub's table: where it stood (free, told with its id and plane, leaving,
+    /// left), the number of the first change its listener was owed, and the calls under way.
+    type HubRow = (Option<(u64, ListenerPlane)>, u64, usize);
+
+    /// The handle of the engine the hub kept once for every listener's links.
+    #[cfg(feature = "link-accessors")]
+    type HubEngine = crate::session::EngineHandle;
+    #[cfg(not(feature = "link-accessors"))]
+    type HubEngine = ();
+
+    /// The hub the plane's rows replace, less the quotas of its table, which the plane keeps now:
+    /// its table under its lock (the rows and the last id), its listeners, its engine.
+    type Hub = (
+        Mutex<(PlacedRows<HubRow, MAX_WATCHERS>, u64)>,
+        [MaybeUninit<(Delivery, Option<([u8; 16], bool)>)>; MAX_WATCHERS],
+        HubEngine,
+    );
+
+    /// A listening session's plane is no larger than a plane of sinks alone and the hub its rows
+    /// replace: the listeners in rows of a hub row's size, the sinks in entries of the plane's
+    /// entry size. The sizes are printed for the record (`--nocapture`). Turned red by sinks kept
+    /// in the listeners' rows (`FaceWatch` holding a sink), and by a row of the plane larger than
+    /// the hub's (`Row` in the face plane unpacked).
     #[test]
-    fn a_plane_row_against_the_hub() {
-        let watch = core::mem::size_of::<FaceWatch>();
-        let listener = core::mem::size_of::<(Delivery, Option<([u8; 16], bool)>)>();
-        let entry = core::mem::size_of::<(u64, FaceRowSink)>();
-        let rows = wz_session_core::face_plane::MAX_RANKED_WATCHERS;
-        let before = wz_session_core::face_plane::MAX_WATCHERS;
+    fn a_listening_plane_is_no_larger_than_the_plane_and_hub_it_replaces() {
+        let listening = core::mem::size_of::<FacePlane<HostLocks, FaceWatch>>();
+        let sinks = core::mem::size_of::<FacePlane<HostLocks, NoListener>>();
+        let hub = core::mem::size_of::<Hub>();
         std::println!(
-            "face watch {watch} B a row, {rows} rows: {} B; hub listener {listener} B + plane \
-             entry {entry} B, {before} rows each: {} B",
-            watch.saturating_mul(rows),
-            listener.saturating_add(entry).saturating_mul(before)
+            "listening plane {listening} B against a plane of sinks {sinks} B and the hub {hub} B: \
+             {} B; a listener {} B, a sink entry {} B",
+            sinks.saturating_add(hub),
+            core::mem::size_of::<FaceWatch>(),
+            core::mem::size_of::<Option<(u64, FaceRowSink)>>()
         );
-        #[cfg(feature = "link-accessors")]
-        let engine = core::mem::size_of::<crate::session::EngineHandle>();
-        #[cfg(not(feature = "link-accessors"))]
-        let engine = 0;
         assert!(
-            watch <= listener.saturating_add(entry).saturating_add(engine),
-            "a row's watcher holds one of a sink and a listener"
+            listening <= sinks.saturating_add(hub),
+            "the session keeps no more for its faces' watchers than before"
         );
     }
 }

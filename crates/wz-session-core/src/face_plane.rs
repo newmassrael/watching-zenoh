@@ -18,13 +18,15 @@
 //! to a watcher that came after it, which reads the faces that stand for its history, as
 //! zenoh-pico's listener does.
 //!
-//! The watchers lie in the plane's rows, as many as its watcher type holds
-//! ([`PlaneWatcher::Rows`]), each written in its row where it stays ([`PlaneWatcher`]), so a
-//! plane placed where the session opened ([`FacePlane::place_in`]) is watched and told its faces
-//! with nothing allocated. A watch past the rows, or past its rank's share of them
-//! ([`WatchQuotas`]), is refused.
+//! A program's listeners lie in the plane's rows, as many as its listener type holds
+//! ([`PlaneWatcher::Rows`]), each written in its row where it stays ([`PlaneWatcher`]); the
+//! sinks of the session's own parts lie beside them, each in an entry of its size
+//! ([`MAX_WATCHERS`]). So a plane placed where the session opened ([`FacePlane::place_in`]) is
+//! watched and told its faces with nothing allocated. A watch past the rows or the entries, or past
+//! its rank's share of the rows ([`WatchQuotas`]), is refused.
 //!
 //! [`PlaneWatcher::Rows`]: crate::face_plane::PlaneWatcher::Rows
+//! [`MAX_WATCHERS`]: crate::face_plane::MAX_WATCHERS
 //! [`Untold`]: crate::face_plane::Untold
 //! [`PlaneWatcher`]: crate::face_plane::PlaneWatcher
 //! [`WatchQuotas`]: crate::face_plane::WatchQuotas
@@ -43,18 +45,11 @@ use crate::limit_binding::Quota;
 use crate::placed::Placed;
 use crate::plane_lock::{LockFamily, Pending, Queued};
 
-/// The watchers of the rows a plane holds at once, and the rows of a plane whose watchers are all
-/// of the rows: one for each connectivity listener the session holds, of transports and of links,
-/// which is the most a program that declares a watch for each of its listeners asks for.
+/// The sinks a plane holds at once, and the rows of a listener type that keeps one for each
+/// connectivity listener the session holds, of transports and of links: the most a program that
+/// declares a watch for each of its listeners asks for.
 pub const MAX_WATCHERS: usize = crate::caps::MAX_TRANSPORT_EVENTS_LISTENERS
     .saturating_add(crate::caps::MAX_LINK_EVENTS_LISTENERS);
-
-/// The rows of a plane whose watchers are of every rank: each rank's share beside the others, the
-/// listeners of the faces and of the links as the build holds them and the watchers of the rows as
-/// [`MAX_WATCHERS`], so a watcher of one rank never takes a row another rank is owed.
-pub const MAX_RANKED_WATCHERS: usize = crate::caps::MAX_TRANSPORT_EVENTS_LISTENERS
-    .saturating_add(crate::caps::MAX_LINK_EVENTS_LISTENERS)
-    .saturating_add(MAX_WATCHERS);
 
 /// How many rows a plane holds, as the arrays its rows lie in ([`RowCount`]).
 pub trait PlaneRows {
@@ -100,7 +95,7 @@ impl WatchRank {
 /// The most watchers of each rank a plane holds, within its rows: of the faces and of the links as
 /// a session's limits state them, each within the build's share of the rows
 /// (`MAX_TRANSPORT_EVENTS_LISTENERS`, `MAX_LINK_EVENTS_LISTENERS`), so a rank its limits leave
-/// unbounded leaves the other its share; of the rows, [`MAX_WATCHERS`].
+/// unbounded leaves the other its share; of the rows, as many as the rows left.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WatchQuotas {
     faces: Quota,
@@ -133,27 +128,25 @@ impl WatchQuotas {
     const fn of(self, rank: WatchRank) -> Quota {
         match rank {
             WatchRank::Faces => self.faces,
-            WatchRank::Rows => Quota::at_most(MAX_WATCHERS),
+            WatchRank::Rows => Quota::UNBOUNDED,
             WatchRank::Links => self.links,
         }
     }
 }
 
-/// A watcher of the faces as a plane holds it: one type for every watcher of an engine's sessions,
-/// the one its callbacks name, written in a row of the plane where it stays and ended there
-/// ([`FacePlane::watch`]). It is told each change from where the plane hands them out, with no
-/// lock of the plane held, while its row counts the call, so a watcher stopped meanwhile is ended
-/// only once the last call that reached it returns.
+/// A program's listener of the faces as a plane holds it: the one type its engine's callbacks name,
+/// written in a row of the plane where it stays and ended there ([`FacePlane::watch`]). It is told
+/// each change from where the plane hands them out, with no lock of the plane held, while its row
+/// counts the call, so a listener stopped meanwhile is ended only once the last call that reached
+/// it returns. The sinks of the session's own parts are no listener: the plane keeps them apart, in
+/// entries of their own size ([`FacePlane::watch_sink`]).
 pub trait PlaneWatcher: Send + Sync + Sized + 'static {
     /// What a watcher is made of, handed to the plane by value and written into its row there.
     type Making;
 
     /// The rows a plane of the watcher holds: one for each watcher of each rank the watcher type
-    /// takes, so the ranks it is made in keep their shares.
+    /// takes, so each rank keeps its share.
     type Rows: PlaneRows;
-
-    /// A watch of the rows told to `sink`.
-    fn of_sink(sink: FaceRowSink) -> Self::Making;
 
     /// The rank the watcher `making` makes is told at.
     fn rank(making: &Self::Making) -> WatchRank;
@@ -169,7 +162,7 @@ pub trait PlaneWatcher: Send + Sync + Sized + 'static {
     fn tell(&self, kind: FaceEventKind, row: &NumberedRow);
 
     /// Tell the watcher a row of the faces as a history reads them ([`FacePlane::watch_held`]):
-    /// nothing, for a watch of the rows, which reads no history.
+    /// nothing, for a watcher that reads no history.
     fn tell_announced(&self, row: &FaceLinkRow, texts: &LinkTexts) {
         let _ = (row, texts);
     }
@@ -179,26 +172,24 @@ pub trait PlaneWatcher: Send + Sync + Sized + 'static {
     fn leave(&self) {}
 }
 
-/// A watch of the rows is its sink.
-impl PlaneWatcher for FaceRowSink {
+/// The listener type of a plane no program listens on: none is ever made, so the plane holds the
+/// sinks alone, in no row.
+pub enum NoListener {}
+
+impl PlaneWatcher for NoListener {
     type Making = Self;
-    type Rows = RowCount<MAX_WATCHERS>;
+    type Rows = RowCount<0>;
 
-    fn of_sink(sink: FaceRowSink) -> Self {
-        sink
+    fn rank(making: &Self) -> WatchRank {
+        match *making {}
     }
 
-    fn rank(_: &Self) -> WatchRank {
-        WatchRank::Rows
+    unsafe fn write_in(_: NonNull<Self>, making: Self) {
+        match making {}
     }
 
-    unsafe fn write_in(at: NonNull<Self>, making: Self) {
-        // SAFETY: the caller's.
-        unsafe { at.as_ptr().write(making) };
-    }
-
-    fn tell(&self, kind: FaceEventKind, row: &NumberedRow) {
-        FaceRowSink::tell(self, kind, row);
+    fn tell(&self, _: FaceEventKind, _: &NumberedRow) {
+        match *self {}
     }
 }
 
@@ -207,8 +198,8 @@ impl PlaneWatcher for FaceRowSink {
 enum Standing {
     /// No watcher: the row's storage holds none.
     Free,
-    /// A watcher the plane tells, of `rank`, stopped by `id`.
-    Told { id: u64, rank: WatchRank },
+    /// A watcher the plane tells, of the row's rank, stopped by the row's id.
+    Told,
     /// Taken off the plane, being let go of by the thread that took it.
     Leaving,
     /// Let go of: ended where it lies as the last call that reaches it returns.
@@ -217,37 +208,55 @@ enum Standing {
     Ending,
 }
 
-/// A row of the plane's watchers: where it stands, the number of the first change its watcher is
-/// owed, and the calls of its watcher made with no lock held that have not returned. The watcher
-/// itself lies in the plane's storage of the row.
+/// A row of the plane's listeners: its id and rank, where it stands, the number of the first
+/// change its listener is owed, and the calls of its listener made with no lock held that have not
+/// returned. The listener itself lies in the plane's storage of the row.
+// The id and the rank are fields beside the standing, not data of its told arm, so the row packs
+// into three words, where the arm's padding made it four.
 #[derive(Clone, Copy)]
 struct Row {
-    standing: Standing,
+    id: u64,
     /// The number of changes taken out as the watcher was written ([`FacePlane::begin_history`]):
     /// it is owed each change numbered at it and past, and none before.
     since: u64,
-    calls: usize,
+    calls: u32,
+    standing: Standing,
+    rank: WatchRank,
 }
 
 impl Row {
     const FREE: Self = Self {
-        standing: Standing::Free,
+        id: 0,
         since: 0,
         calls: 0,
+        standing: Standing::Free,
+        rank: WatchRank::Faces,
     };
 
     /// Whether the row holds a watcher of `rank` the plane tells.
     fn tells(&self, rank: WatchRank) -> bool {
-        matches!(self.standing, Standing::Told { rank: of, .. } if of == rank)
+        self.standing == Standing::Told && self.rank == rank
     }
 }
 
-/// The watchers' rows, the most of each rank, and the id the last watcher was given (`0` before
-/// the first).
+/// A sink of the session's own parts as the plane keeps it, beside the id that stops it.
+type SinkEntry = Option<(u64, FaceRowSink)>;
+
+/// The listeners' rows, the sinks' entries, the most listeners of each rank, and the id the last
+/// watcher of either was given (`0` before the first).
 struct WatchRows<R: PlaneRows> {
     last: u64,
     quotas: WatchQuotas,
     rows: R::Of<Row>,
+    sinks: [SinkEntry; MAX_WATCHERS],
+}
+
+/// A watcher taken off the plane, to be let go of with no lock of the plane held.
+enum Taken {
+    /// The listener of the row at this index, marked leaving.
+    Row(usize),
+    /// A sink, whose drop lets it go.
+    Sink(FaceRowSink),
 }
 
 /// A watch the plane refused: what the watcher was to be made of, handed back for the caller to
@@ -429,10 +438,10 @@ impl Pending for Order {
     }
 }
 
-/// The watchers of the session's faces, in rows of the plane of the watcher type `W` its engine
-/// names, and the order their changes are held untold in, each under a lock of the engine's
-/// ([`LockFamily`]).
-pub struct FacePlane<K: LockFamily, W: PlaneWatcher = FaceRowSink> {
+/// The watchers of the session's faces, the program's listeners in rows of the listener type `W`
+/// its engine names and the sinks of its own parts in entries beside them, and the order their
+/// changes are held untold in, each under a lock of the engine's ([`LockFamily`]).
+pub struct FacePlane<K: LockFamily, W: PlaneWatcher = NoListener> {
     watchers: K::Lock<WatchRows<W::Rows>>,
     /// The watcher of each row, by the row's index.
     kept: <W::Rows as PlaneRows>::Of<Kept<W>>,
@@ -486,6 +495,7 @@ impl<K: LockFamily, W: PlaneWatcher> FacePlane<K, W> {
                         last: 0,
                         quotas,
                         rows: <W::Rows as PlaneRows>::filled(Row::FREE),
+                        sinks: [const { None }; MAX_WATCHERS],
                     })
                 },
             );
@@ -520,7 +530,7 @@ impl<K: LockFamily, W: PlaneWatcher> FacePlane<K, W> {
     /// quota is.
     // The number of changes taken out is read under the watchers' lock, so a change taken out
     // after it is told to the watcher and none before is.
-    fn admit(&self, making: W::Making, calls: usize) -> Result<Admitted<'_, W>, WatchRefused<W>> {
+    fn admit(&self, making: W::Making, calls: u32) -> Result<Admitted<'_, W>, WatchRefused<W>> {
         let rank = W::rank(&making);
         K::with(&self.watchers, |watchers| {
             let held = watchers
@@ -547,9 +557,11 @@ impl<K: LockFamily, W: PlaneWatcher> FacePlane<K, W> {
             unsafe { W::write_in(NonNull::new_unchecked(kept.at()), making) };
             if let Some(row) = watchers.rows.as_mut().get_mut(at) {
                 *row = Row {
-                    standing: Standing::Told { id, rank },
+                    id,
                     since,
                     calls,
+                    standing: Standing::Told,
+                    rank,
                 };
             }
             watchers.last = id;
@@ -563,6 +575,22 @@ impl<K: LockFamily, W: PlaneWatcher> FacePlane<K, W> {
     /// holds a watcher in every row or as many of its rank as its quota admits.
     pub fn watch(&self, making: W::Making) -> Result<u64, WatchRefused<W>> {
         self.admit(making, 0).map(|admitted| admitted.id)
+    }
+
+    /// Tell `sink`, a sink of the session's own parts, each change of a face handed out from now
+    /// on, under the id that stops it, one past the last watcher's. Refused, with `sink` handed
+    /// back to be let go of by the caller with no lock of the plane held and no id taken, when the
+    /// plane holds [`MAX_WATCHERS`] sinks.
+    pub fn watch_sink(&self, sink: FaceRowSink) -> Result<u64, CapacityFull<FaceRowSink>> {
+        K::with(&self.watchers, |watchers| {
+            let id = watchers.last.wrapping_add(1);
+            let Some(entry) = watchers.sinks.iter_mut().find(|entry| entry.is_none()) else {
+                return Err(CapacityFull(sink));
+            };
+            *entry = Some((id, sink));
+            watchers.last = id;
+            Ok(id)
+        })
     }
 
     /// [`Self::watch`], with a call of the watcher counted in its row for the caller to tell it
@@ -586,32 +614,54 @@ impl<K: LockFamily, W: PlaneWatcher> FacePlane<K, W> {
         })
     }
 
-    /// The row of watcher `id` among those the plane tells, or of the newest of them for `None`,
-    /// marked leaving; `None` when it names none. A close takes the newest first, so a watcher
-    /// declared after another is let go of while that one still watches.
-    fn take(&self, id: Option<u64>) -> Option<usize> {
+    /// The watcher `id` among those the plane tells, or the newest of them for `None`, taken off
+    /// the plane: a listener's row marked leaving, a sink out of its entry; `None` when it names
+    /// none. A close takes the newest first, so a watcher declared after another is let go of while
+    /// that one still watches.
+    fn take(&self, id: Option<u64>) -> Option<Taken> {
+        let wanted = |of: u64| id.is_none_or(|want| want == of);
         K::with(&self.watchers, |watchers| {
-            let (at, row) = watchers
+            let row = watchers
                 .rows
-                .as_mut()
-                .iter_mut()
+                .as_ref()
+                .iter()
                 .enumerate()
-                .filter_map(|(at, row)| match row.standing {
-                    Standing::Told { id: of, .. } if id.is_none_or(|want| want == of) => {
-                        Some((of, at, row))
-                    }
-                    _ => None,
-                })
-                .max_by_key(|(of, _, _)| *of)
-                .map(|(_, at, row)| (at, row))?;
-            row.standing = Standing::Leaving;
-            Some(at)
+                .filter(|(_, row)| row.standing == Standing::Told && wanted(row.id))
+                .max_by_key(|(_, row)| row.id)
+                .map(|(at, row)| (row.id, at));
+            let sink = watchers
+                .sinks
+                .iter()
+                .enumerate()
+                .filter_map(|(at, entry)| entry.as_ref().map(|(of, _)| (*of, at)))
+                .filter(|(of, _)| wanted(*of))
+                .max_by_key(|(of, _)| *of);
+            match (row, sink) {
+                (Some((of, at)), sink) if sink.is_none_or(|(newer, _)| newer < of) => {
+                    let row = watchers.rows.as_mut().get_mut(at)?;
+                    row.standing = Standing::Leaving;
+                    Some(Taken::Row(at))
+                }
+                (_, Some((_, at))) => {
+                    let (_, sink) = watchers.sinks.get_mut(at)?.take()?;
+                    Some(Taken::Sink(sink))
+                }
+                (None, None) => None,
+            }
         })
     }
 
-    /// Let go of the watcher of the row at `at`, which [`Self::take`] marked leaving: what it
-    /// calls, and then the watcher itself, at once when no call reaches it or as the last returns.
-    fn leave(&self, at: usize) {
+    /// Let go of `taken`, with no lock of the plane held: a sink as it drops; a listener's row,
+    /// which [`Self::take`] marked leaving, by what it calls and then the listener itself, at once
+    /// when no call reaches it or as the last returns.
+    fn leave(&self, taken: Taken) {
+        let at = match taken {
+            Taken::Row(at) => at,
+            Taken::Sink(sink) => {
+                drop(sink);
+                return;
+            }
+        };
         if let Some(kept) = self.kept.as_ref().get(at) {
             // SAFETY: a leaving row's watcher is ended only once this marks it left below.
             unsafe { &*kept.at() }.leave();
@@ -658,10 +708,10 @@ impl<K: LockFamily, W: PlaneWatcher> FacePlane<K, W> {
     /// here, with no lock of the plane held, and the watcher is ended as the last call that reaches
     /// it returns.
     pub fn unwatch(&self, id: u64) -> bool {
-        let Some(at) = self.take(Some(id)) else {
+        let Some(taken) = self.take(Some(id)) else {
             return false;
         };
-        self.leave(at);
+        self.leave(taken);
         true
     }
 
@@ -678,8 +728,8 @@ impl<K: LockFamily, W: PlaneWatcher> FacePlane<K, W> {
     // Never inlined: the session's close and the plane's drop share the one body.
     #[inline(never)]
     pub fn close(&self) {
-        while let Some(at) = self.take(None) {
-            self.leave(at);
+        while let Some(taken) = self.take(None) {
+            self.leave(taken);
         }
     }
 
@@ -690,7 +740,8 @@ impl<K: LockFamily, W: PlaneWatcher> FacePlane<K, W> {
                 .rows
                 .as_ref()
                 .iter()
-                .any(|row| matches!(row.standing, Standing::Told { .. }))
+                .any(|row| row.standing == Standing::Told)
+                || watchers.sinks.iter().any(Option::is_some)
         })
     }
 
@@ -800,11 +851,12 @@ impl<K: LockFamily, W: PlaneWatcher> FacePlane<K, W> {
 
     /// Tell each watcher owed the change `row` is of (one written before the change was taken
     /// out), that the face of `row` came or went, as `kind` says, by the change's number: the
-    /// ranks in the order the change's kind tells them in ([`WatchRank`]), each rank's watchers in
-    /// the order of their rows. Each watcher is reached under the lock alone and called with no
-    /// lock held, its row counting the call, so a watcher that stops a watcher, its own or a later
-    /// one, finds the plane free, the watchers after it are still told, and one stopped is ended as
-    /// the call returns.
+    /// ranks in the order the change's kind tells them in ([`WatchRank`]), each rank's listeners in
+    /// the order of their rows and the sinks, which are of the rows, after that rank's listeners in
+    /// the order of their entries. Each watcher is reached under the lock alone and called with no
+    /// lock held, a listener's row counting the call and a sink a count of its own, so a watcher
+    /// that stops a watcher, its own or a later one, finds the plane free, the watchers after it
+    /// are still told, and one stopped is ended as the call returns.
     pub fn tell(&self, kind: FaceEventKind, row: &NumberedRow) {
         let ranks = if kind.is_arrival() {
             WatchRank::ARRIVAL
@@ -816,7 +868,28 @@ impl<K: LockFamily, W: PlaneWatcher> FacePlane<K, W> {
             while let Some(called) = self.next_watcher(rank, row.at, &mut at) {
                 called.tell(kind, row);
             }
+            if rank == WatchRank::Rows {
+                let mut at = 0;
+                while let Some(sink) = self.next_sink(&mut at) {
+                    sink.tell(kind, row);
+                }
+            }
         }
+    }
+
+    /// A count of the sink of the first entry from `at` on that holds one, with `at` moved past
+    /// its entry; `None` past the last entry. The count is taken under the lock and let go of by
+    /// the caller with none held, so a sink stopped while it is told ends as that count drops.
+    fn next_sink(&self, at: &mut usize) -> Option<FaceRowSink> {
+        K::with(&self.watchers, |watchers| {
+            while let Some(entry) = watchers.sinks.get(*at) {
+                *at = at.saturating_add(1);
+                if let Some((_, sink)) = entry {
+                    return Some(sink.clone());
+                }
+            }
+            None
+        })
     }
 
     /// The watcher of `rank` owed change `change` of the first row from `at` on that holds one,
@@ -1197,7 +1270,7 @@ mod tests {
         let plane = Arc::<FacePlane<StdLocks>>::from(plane::<StdLocks>());
         let places: HeldPlaces = Arc::new(Mutex::new([(1, Untold::new()), (2, Untold::new())]));
         let told = Arc::new(AtomicUsize::new(0));
-        plane.watch(counting(&told)).unwrap();
+        plane.watch_sink(counting(&told)).unwrap();
         plane.came(&mut places.lock().unwrap()[0].1);
         assert!(plane.hand_out(take_from(&plane, &places)));
         assert_eq!(plane.begin_history(), 1, "after the one change taken");
@@ -1238,7 +1311,7 @@ mod tests {
             Arc::clone(&beside),
         );
         plane
-            .watch(shared_sink(move |kind, told| {
+            .watch_sink(shared_sink(move |kind, told| {
                 into.lock().unwrap().push((kind, told.row.zid[0], told.at));
                 if told.row.zid[0] == 1 {
                     by.came(&mut at.lock().unwrap()[1].1);
@@ -1280,7 +1353,7 @@ mod tests {
             Arc::clone(&beside),
         );
         plane
-            .watch(shared_sink(move |_, told| {
+            .watch_sink(shared_sink(move |_, told| {
                 into.lock().unwrap().push(told.row.zid[0]);
                 if told.row.zid[0] == 1 {
                     by.came(&mut at.lock().unwrap()[1].1);
@@ -1328,8 +1401,8 @@ mod tests {
         let plane = plane::<StdLocks>();
         assert!(!plane.watched());
         let (first_told, second_told) = (Arc::default(), Arc::default());
-        let first = plane.watch(counting(&first_told)).unwrap();
-        let second = plane.watch(counting(&second_told)).unwrap();
+        let first = plane.watch_sink(counting(&first_told)).unwrap();
+        let second = plane.watch_sink(counting(&second_told)).unwrap();
         assert_eq!((first, second), (1, 2));
         assert!(plane.unwatch(first));
         assert!(!plane.unwatch(first), "a stopped watcher is stopped once");
@@ -1375,13 +1448,13 @@ mod tests {
         let plane = plane::<StdLocks>();
         let told = Arc::default();
         let read = Arc::default();
-        plane.watch(counting(&told)).unwrap();
+        plane.watch_sink(counting(&told)).unwrap();
         let back = ReachesBack {
             plane: &*plane,
             read: Arc::clone(&read),
         };
         plane
-            .watch(shared_sink(move |_, _| {
+            .watch_sink(shared_sink(move |_, _| {
                 let _held = &back;
             }))
             .unwrap();
@@ -1410,8 +1483,8 @@ mod tests {
     fn a_plane_dropped_unclosed_lets_go_of_its_sinks() {
         let plane = plane::<StdLocks>();
         let told = Arc::default();
-        plane.watch(counting(&told)).unwrap();
-        plane.watch(counting(&told)).unwrap();
+        plane.watch_sink(counting(&told)).unwrap();
+        plane.watch_sink(counting(&told)).unwrap();
         assert_eq!(
             Arc::strong_count(&told),
             3,
@@ -1483,23 +1556,23 @@ mod tests {
         let second = Arc::new(AtomicU64::new(0));
         let (into, by, stop) = (Arc::clone(&told), Arc::clone(&plane), Arc::clone(&second));
         plane
-            .watch(shared_sink(move |_, _| {
+            .watch_sink(shared_sink(move |_, _| {
                 into.lock().unwrap().push(1);
                 by.unwatch(stop.load(Ordering::Relaxed));
                 let into = Arc::clone(&into);
                 assert!(by
-                    .watch(shared_sink(move |_, _| into.lock().unwrap().push(4)))
+                    .watch_sink(shared_sink(move |_, _| into.lock().unwrap().push(4)))
                     .is_ok());
             }))
             .unwrap();
         let into = Arc::clone(&told);
         let id = plane
-            .watch(shared_sink(move |_, _| into.lock().unwrap().push(2)))
+            .watch_sink(shared_sink(move |_, _| into.lock().unwrap().push(2)))
             .unwrap();
         second.store(id, Ordering::Relaxed);
         let into = Arc::clone(&told);
         plane
-            .watch(shared_sink(move |_, _| into.lock().unwrap().push(3)))
+            .watch_sink(shared_sink(move |_, _| into.lock().unwrap().push(3)))
             .unwrap();
         let (kind, change) = plane
             .take_next(|| Some((FaceEventKind::Up, numbered(1))))
@@ -1516,15 +1589,15 @@ mod tests {
         let plane = plane::<StdLocks>();
         let told = Arc::default();
         for id in 1..=MAX_WATCHERS {
-            assert_eq!(plane.watch(counting(&told)).ok(), Some(id as u64));
+            assert_eq!(plane.watch_sink(counting(&told)).ok(), Some(id as u64));
         }
-        let Err(CapacityFull(refused)) = plane.watch(counting(&told)) else {
+        let Err(CapacityFull(refused)) = plane.watch_sink(counting(&told)) else {
             panic!("a watch past the bound is refused");
         };
         drop(refused);
         assert!(plane.unwatch(1));
         assert_eq!(
-            plane.watch(counting(&told)).ok(),
+            plane.watch_sink(counting(&told)).ok(),
             Some(MAX_WATCHERS as u64 + 1)
         );
         plane.tell(FaceEventKind::Up, &numbered(1));
@@ -1565,7 +1638,7 @@ mod tests {
         let plane = FacePlane::<StdLocks>::place_in(&mut arena, WatchQuotas::BUILD).unwrap();
         assert!(!plane.watched() && !plane.owed());
         let told = Arc::default();
-        plane.watch(counting(&told)).unwrap();
+        plane.watch_sink(counting(&told)).unwrap();
         plane.tell(FaceEventKind::Up, &numbered(1));
         assert_eq!(told.load(Ordering::Relaxed), 1);
         assert!(FacePlane::<StdLocks>::place_in(&mut arena, WatchQuotas::BUILD).is_err());
@@ -1588,7 +1661,7 @@ mod tests {
         assert!(place.is_empty(), "nothing is held for nobody");
         let plane = Arc::<FacePlane<StdLocks>>::from(plane::<StdLocks>());
         let told = Arc::new(AtomicUsize::new(0));
-        plane.watch(counting(&told)).unwrap();
+        plane.watch_sink(counting(&told)).unwrap();
         assert!(FaceReports::watched(&plane));
         FaceReports::went(&plane, &mut place, 3);
         assert!(plane.owed());
@@ -1644,7 +1717,7 @@ mod tests {
             )
         };
         let plane = plane::<StdLocks>();
-        let id = plane.watch(sink).unwrap();
+        let id = plane.watch_sink(sink).unwrap();
         plane.tell(FaceEventKind::Up, &numbered(1));
         assert_eq!(watcher.told.load(Ordering::Relaxed), 1);
         assert_eq!(
@@ -1675,16 +1748,7 @@ mod tests {
 
     impl PlaneWatcher for Ranked {
         type Making = Self;
-        type Rows = RowCount<MAX_RANKED_WATCHERS>;
-
-        fn of_sink(sink: FaceRowSink) -> Self {
-            drop(sink);
-            Self {
-                rank: WatchRank::Rows,
-                told: Arc::default(),
-                ended: Arc::default(),
-            }
-        }
+        type Rows = RowCount<MAX_WATCHERS>;
 
         fn rank(making: &Self) -> WatchRank {
             making.rank
@@ -1790,46 +1854,48 @@ mod tests {
             quotas.of(WatchRank::Links),
             Quota::at_most(crate::caps::MAX_LINK_EVENTS_LISTENERS)
         );
-        assert_eq!(quotas.of(WatchRank::Rows), Quota::at_most(MAX_WATCHERS));
+        assert_eq!(quotas.of(WatchRank::Rows), Quota::UNBOUNDED);
     }
 
     /// Every mix of watchers the session held while its listeners kept a table of their own beside
-    /// the plane's watchers of the rows is admitted: up to the build's listeners of the faces and of
-    /// the links, beside as many watchers of the rows as a plane of them holds, whichever came
-    /// first; one past a rank's full share is refused. Turned red by a plane of ranked watchers
-    /// holding no more rows than a plane of watchers of the rows (`Ranked`'s `Rows`), where the
-    /// listeners and the watchers of the rows crowd each other out, and by a share of the rows left
-    /// unbounded (`WatchRank::Rows` in `WatchQuotas::of`), where they crowd out the listeners.
+    /// the plane's sinks is admitted: up to the build's listeners of the faces and of the links,
+    /// beside as many sinks as the plane held, whichever came first; one past a full share is
+    /// refused. Turned red by sinks written in the listeners' rows, where the two crowd each other
+    /// out (`watch_sink` taking a row of `rows` rather than an entry of `sinks`).
     #[test]
     fn every_mix_within_the_ranks_shares_is_admitted() {
         let (told, ended) = (Arc::default(), Arc::default());
         let faces_share = crate::caps::MAX_TRANSPORT_EVENTS_LISTENERS;
         let links_share = crate::caps::MAX_LINK_EVENTS_LISTENERS;
+        let sink = || shared_sink(|_, _| {});
         for faces in 0..=faces_share {
             for links in 0..=links_share {
-                for rows_first in [true, false] {
+                for sinks_first in [true, false] {
                     let plane = ranked_plane(WatchQuotas::BUILD);
-                    let watch = |rank: WatchRank, count: usize| {
+                    let sinks = || {
+                        for _ in 0..MAX_WATCHERS {
+                            assert!(plane.watch_sink(sink()).is_ok(), "a sink within its share");
+                        }
+                    };
+                    if sinks_first {
+                        sinks();
+                    }
+                    for (rank, count) in [(WatchRank::Faces, faces), (WatchRank::Links, links)] {
                         for _ in 0..count {
                             assert!(
                                 plane.watch(ranked(rank, &told, &ended)).is_ok(),
                                 "{rank:?} within its share, beside {faces} of the faces and \
-                                 {links} of the links, the rows' watchers first: {rows_first}"
+                                 {links} of the links, the sinks first: {sinks_first}"
                             );
                         }
-                    };
-                    if rows_first {
-                        watch(WatchRank::Rows, MAX_WATCHERS);
                     }
-                    watch(WatchRank::Faces, faces);
-                    watch(WatchRank::Links, links);
-                    if !rows_first {
-                        watch(WatchRank::Rows, MAX_WATCHERS);
+                    if !sinks_first {
+                        sinks();
                     }
+                    assert!(plane.watch_sink(sink()).is_err(), "a sink past the share");
                     let full = [
                         (WatchRank::Faces, faces == faces_share),
                         (WatchRank::Links, links == links_share),
-                        (WatchRank::Rows, true),
                     ];
                     for (rank, at_share) in full {
                         if at_share {
