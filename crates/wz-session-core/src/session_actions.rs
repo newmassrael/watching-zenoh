@@ -3037,19 +3037,6 @@ fn push_qos(qos: Option<crate::sample::QosLevel>) -> crate::sample::QosLevel {
     }
 }
 
-/// What a blocking message's wait for room on its link, made before its send
-/// ([`SessionLinkActions::wait_for_wire_room`]), came to.
-#[cfg(all(feature = "codec-push", feature = "alloc"))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WireRoom {
-    /// Send it: the link has room, or what it lacks is the send's own to answer (an outbound slot
-    /// another link's frame holds, a link that is down, a close already ordered, a deferral).
-    Send,
-    /// No room within `wait_before_close`: the message is the congestion drop the send would
-    /// have made, counted and its expiry settled as the send settles it, and is not sent.
-    Expired,
-}
-
 /// Room a link promised for the frames of one message ([`SessionLinkActions::promise_frames`]): of
 /// every frame where its ring takes them together, or, to a sender that comes back for the rest
 /// ([`SessionLinkActions::set_chain_sender`]), of the first frame of a longer chain. The message's
@@ -12779,48 +12766,29 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// send asks again and finds the room at once, since only a holder of the send part writes the
     /// link.
     ///
-    /// No room in that time is settled here as the send settles it: counted as a congestion drop
-    /// and the expiry judged by the `tx-expiry-keeps-session` policy, answered `Expired` where the
-    /// session closes and [`SendWireError::Expired`] where it is kept, as the send answers then.
-    /// A link with no outbound slot claimable is `Send`: its stack is not what it waits for, and
-    /// the sender's own send finds the slot or waits for it its own way.
+    /// `false` where the link made no room in that time: its sender sends as one whose wait was
+    /// spent ([`RoomAsk::Spent`]), and that send settles the congestion as every send whose wait
+    /// is spent settles it, once, where it still finds no room. `true` too where what the link
+    /// lacks is the send's own to answer: no outbound slot claimable, a link that is down, a close
+    /// already ordered, a deferral.
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
-    pub fn wait_for_wire_room(&self, priority: Priority) -> Result<WireRoom, SendWireError> {
+    pub fn wait_for_wire_room(&self, priority: Priority) -> bool {
         if self.congestion_close_ordered() || !self.session_send_available() {
-            return Ok(WireRoom::Send);
+            return true;
         }
         // A deferred send waits for no room here, so it is not waited for ahead of it either.
         #[cfg(not(feature = "tx-lend-only"))]
         if self.deferred_sends.engaged() {
-            return Ok(WireRoom::Send);
+            return true;
         }
         let priority = self.conduit_priority(priority);
         // A message that may not be dropped is a reliable one.
         let reliability = crate::reliability::Reliability::from_reliable_bool(true);
-        let deadline = PushDeadline::new(false, &self.params.tx_queue);
-        let answer = self
-            .route()
-            .with_conduit_link(reliability, priority, |link| match link.hold() {
-                Some(driver) => driver.wait_for_room_for(
-                    reliability,
-                    priority,
-                    deadline.ask().for_links(R::LINKS_WAIT_FOR_ROOM),
-                ),
-                None => crate::link::RoomAnswer::at_once(crate::link::LinkRoom::Gone),
-            });
-        if answer.room != crate::link::LinkRoom::Congested || !self.tx_slot_claimable() {
-            return Ok(WireRoom::Send);
-        }
-        #[cfg(feature = "transport-stats")]
-        self.count_congestion_drop(
-            reliability,
-            priority,
-            &crate::stats::NetworkStatsClass::unread(),
-        );
-        if self.settle_blocking_expiry() == TxExpiry::Kept {
-            return Err(SendWireError::Expired);
-        }
-        Ok(WireRoom::Expired)
+        let mut deadline = PushDeadline::new(false, &self.params.tx_queue);
+        self.route()
+            .room_within(reliability, priority, false, &mut deadline)
+            != crate::link::LinkRoom::Congested
+            || !self.tx_slot_claimable()
     }
 
     /// [`Self::send_network_message_qos`] for a message whose sender already holds the room it

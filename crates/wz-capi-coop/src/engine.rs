@@ -9331,13 +9331,12 @@ fn send_through<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
 }
 
 /// Whether the link of `actions` has room for a change of the declarations, waited for within a
-/// blocking message's wait. One whose wait was spent is settled by the session's expiry policy, as
-/// a message's is.
+/// blocking message's wait. One whose wait was spent is sent to as a send whose wait was spent,
+/// which settles it by the session's expiry policy, as a message's is (`at_once::send`).
 #[cfg(all(wz_send_lock, wz_in_place, feature = "push"))]
 fn room_waited<C: ClockSource + 'static, D: ?Sized + DynSink>(actions: &LinkActions<C, D>) -> bool {
-    use wz_session_core::session_actions::WireRoom;
     let priority = wz_session_core::declare_ext_qos::QOS_DECLARE.priority();
-    matches!(actions.wait_for_wire_room(priority), Ok(WireRoom::Send))
+    actions.wait_for_wire_room(priority)
 }
 
 /// Whether the hold `tx` says, before any send, that no send through it reaches a link
@@ -17804,8 +17803,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// within a blocking message's wait, the send lock held by the caller and nothing of the
     /// session: so the take that decides the change finds the room, as only a holder of that lock
     /// writes a link, and the wait keeps no reader of another link from the session. A link whose
-    /// wait was spent is settled by the session's expiry policy, as a message's is, and is one of
-    /// the faces answered, which the operation waits for no more. A build without `push` has no
+    /// wait was spent is one of the faces answered, which the operation waits for no more: its
+    /// change is sent as a send whose wait was spent, settled by the session's expiry policy where
+    /// it still finds no room, as a message's is. A build without `push` has no
     /// wait apart from a send's, and waits as it sends.
     #[cfg(all(wz_send_lock, wz_in_place, feature = "push"))]
     #[inline(never)]
