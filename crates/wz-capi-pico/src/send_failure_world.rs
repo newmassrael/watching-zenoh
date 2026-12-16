@@ -19,8 +19,11 @@ use crate::pubsub::{
     z_declare_publisher, z_delete, z_owned_publisher_t, z_publisher_loan, z_publisher_move,
     z_publisher_put,
 };
-use crate::result::{ZResult, Z_ERR_TRANSPORT_TX_FAILED, Z_OK};
-use crate::sim_world::{Fault, Taken, World};
+use crate::result::{
+    ZResult, Z_ERR_SESSION_CLOSED, Z_ERR_TRANSPORT_NOT_AVAILABLE, Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
+};
+use crate::session::{engine_held, session_handle};
+use crate::sim_world::{Fault, Node, Taken, World};
 use crate::{
     z_bytes_copy_from_str, z_bytes_move, z_closure_reply, z_closure_reply_move, z_closure_sample,
     z_closure_sample_move, z_declare_subscriber, z_get, z_get_options_default, z_get_options_t,
@@ -73,6 +76,18 @@ enum Write {
     Get,
     /// The flush of a batch window holding a put.
     BatchFlush,
+    /// The start of a batch window.
+    BatchStart,
+    /// The stop of a batch window holding a put.
+    BatchStop,
+}
+
+impl Write {
+    /// Whether the write is made on a batch window the client opened, and put a byte in, before
+    /// its link failed it.
+    fn on_a_window(self) -> bool {
+        matches!(self, Self::BatchFlush | Self::BatchStop)
+    }
 }
 
 /// Every write of the table.
@@ -106,17 +121,24 @@ unsafe extern "C" fn count_sample(_sample: *const z_loaned_sample_t, context: *m
 /// A get's callback, which no reply reaches: nothing answers the key.
 unsafe extern "C" fn no_reply(_reply: *mut z_loaned_reply_t, _context: *mut c_void) {}
 
+/// A get's closure's drop: each counted.
+unsafe extern "C" fn count_drop(context: *mut c_void) {
+    (*context.cast::<AtomicUsize>()).fetch_add(1, Ordering::SeqCst);
+}
+
 /// A put of a byte on `zs`, with the default options.
 unsafe fn put(zs: *const z_loaned_session_t) -> ZResult {
     let mut bytes = payload();
     z_put(zs, &key(), z_bytes_move(&mut bytes), core::ptr::null())
 }
 
-/// Make `write` on `zs`, whose publisher is `publisher`.
+/// Make `write` on `zs`, whose publisher is `publisher`, a get's closure's drop counted in
+/// `dropped`.
 unsafe fn make(
     write: Write,
     zs: *const z_loaned_session_t,
     publisher: &z_owned_publisher_t,
+    dropped: &AtomicUsize,
 ) -> ZResult {
     match write {
         Write::Put => put(zs),
@@ -132,7 +154,12 @@ unsafe fn make(
         Write::Get => {
             let mut closure: z_owned_closure_reply_t = core::mem::zeroed();
             assert_eq!(
-                z_closure_reply(&mut closure, Some(no_reply), None, core::ptr::null_mut()),
+                z_closure_reply(
+                    &mut closure,
+                    Some(no_reply),
+                    Some(count_drop),
+                    core::ptr::from_ref(dropped).cast_mut().cast(),
+                ),
                 Z_OK
             );
             let mut options: z_get_options_t = core::mem::zeroed();
@@ -146,6 +173,8 @@ unsafe fn make(
             )
         }
         Write::BatchFlush => zp_batch_flush(zs),
+        Write::BatchStart => zp_batch_start(zs),
+        Write::BatchStop => zp_batch_stop(zs),
     }
 }
 
@@ -206,7 +235,7 @@ fn answered(failure: Option<Failure>, write: Write, accept: bool) -> (ZResult, u
             Z_OK
         );
         world.turns_to_rest();
-        if write == Write::BatchFlush {
+        if write.on_a_window() {
             assert_eq!(zp_batch_start(zs), Z_OK);
             assert_eq!(put(zs), Z_OK, "a put the open window holds");
         }
@@ -220,7 +249,7 @@ fn answered(failure: Option<Failure>, write: Write, accept: bool) -> (ZResult, u
             Some(Failure::Failed) => world.answer_next_send(&client, ZEXT_LINK_FAILED, Taken::All),
             Some(Failure::Unnamed) => world.answer_next_send(&client, UNNAMED, Taken::All),
         }
-        let code = make(write, zs, &publisher);
+        let code = make(write, zs, &publisher, &AtomicUsize::new(0));
         if write == Write::BatchFlush {
             let _ = zp_batch_stop(zs);
         }
@@ -300,6 +329,181 @@ fn under_accept_a_write_whose_link_fails_its_send_answers_sent() {
         "{} of {} writes under accept did not answer Z_OK:\n{}",
         differ.len(),
         FAILURES.len() * WRITES.len(),
+        differ.join("\n")
+    );
+}
+
+/// How many links of `node`'s session are up.
+fn faces_up(node: &Node) -> usize {
+    // SAFETY: a session of the world's, whose handle stands while the test holds the node.
+    unsafe { session_handle(z_session_loan(node.place())) }
+        .map_or(0, |handle| engine_held(handle).faces_up())
+}
+
+/// Where the client's session stands when the program writes.
+#[derive(Clone, Copy, Debug)]
+enum Standing {
+    /// Open, its one link lost and let go of, and every dial again refused: a session that holds
+    /// no transport.
+    Unlinked,
+    /// Closed by `z_close`.
+    Closed,
+}
+
+/// Every write a session that stands so is asked.
+const STANDING_WRITES: [Write; 7] = [
+    Write::Put,
+    Write::Delete,
+    Write::PublisherPut,
+    Write::Get,
+    Write::BatchStart,
+    Write::BatchFlush,
+    Write::BatchStop,
+];
+
+/// What zenoh-pico's client answers `write` on a session that stands as `standing`, and the
+/// value-absent rule wz holds where pico's differs, under `send-without-link = accept` where
+/// `accept`. Unlinked, as pico's client between the loss of its link and its reopen, which
+/// clears the transport (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+/// `_z_transport_clear(&zs->_tp);`): a put, a delete or a publisher's put the failed send
+/// (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`), a get
+/// `Z_OK`, asking nobody (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `return _z_session_is_closed(zn) ? _Z_ERR_SESSION_CLOSED : _Z_RES_OK;`), and a batch door the
+/// transport that is not there (`vendor/zenoh-pico/src/transport/transport.c` @
+/// `_Z_ERROR_RETURN(_Z_ERR_TRANSPORT_NOT_AVAILABLE);`); under accept a put, a delete and a
+/// publisher's put are answered sent, as zenoh answers one it handed on. Closed, every call the
+/// closed session's code: pico's own put, delete and batch doors read no session check and answer
+/// `Z_OK` for a write the closed session lost, which wz does not keep.
+fn ruled(standing: Standing, write: Write, accept: bool) -> ZResult {
+    match standing {
+        Standing::Closed => Z_ERR_SESSION_CLOSED,
+        Standing::Unlinked => match write {
+            Write::Put | Write::Delete | Write::PublisherPut if accept => Z_OK,
+            Write::Put | Write::Delete | Write::PublisherPut => Z_ERR_TRANSPORT_TX_FAILED,
+            Write::Get => Z_OK,
+            Write::BatchStart | Write::BatchFlush | Write::BatchStop => {
+                Z_ERR_TRANSPORT_NOT_AVAILABLE
+            }
+        },
+    }
+}
+
+/// What `write` answers on a client of a new world whose session stands as `standing`, and how
+/// many times a get's closure was dropped by the time the call returned (none for any other
+/// write). The client states `send-without-link = accept` where `accept`.
+fn answered_standing(standing: Standing, write: Write, accept: bool) -> (ZResult, usize) {
+    let world = World::new();
+    let dropped = AtomicUsize::new(0);
+    // SAFETY: every pointer is to a live value of this frame or a session of the world's; each
+    // owned value starts null and is let go before the world ends, and `dropped` outlives both
+    // sessions.
+    unsafe {
+        let listening = world.listening();
+        #[cfg(feature = "config-policy")]
+        if accept {
+            world.configure_next_open(|config| {
+                // SAFETY: the config the open is about to consume, loaned, and C strings.
+                let told = unsafe {
+                    crate::config_policy::zext_config_set_policy(
+                        config,
+                        c"send-without-link".as_ptr(),
+                        c"accept".as_ptr(),
+                    )
+                };
+                assert_eq!(told, Z_OK, "a test build's domain holds accept");
+            });
+        }
+        #[cfg(not(feature = "config-policy"))]
+        assert!(!accept, "a build without config-policy states no policy");
+        let mut client = world.dialling();
+        let zs = z_session_loan(client.place());
+        let mut publisher: z_owned_publisher_t = core::mem::zeroed();
+        assert_eq!(
+            z_declare_publisher(zs, &mut publisher, &key(), core::ptr::null()),
+            Z_OK
+        );
+        world.turns_to_rest();
+        if write.on_a_window() {
+            assert_eq!(zp_batch_start(zs), Z_OK);
+            assert_eq!(put(zs), Z_OK, "a put the open window holds");
+        }
+        match standing {
+            Standing::Unlinked => {
+                world.refuse_dials();
+                world.fault(&client, Fault::Closed);
+                world.turns_until("the loss", || faces_up(&client) == 0);
+            }
+            Standing::Closed => assert_eq!(world.close(&mut client), Z_OK),
+        }
+        let code = make(write, zs, &publisher, &dropped);
+        let dropped_at_return = dropped.load(Ordering::SeqCst);
+        z_publisher_drop(z_publisher_move(&mut publisher));
+        world.end([client, listening]);
+        (code, dropped_at_return)
+    }
+}
+
+/// Every write of a client whose session holds no transport, its link lost and its dial again
+/// refused, or whose session was closed, answers what the table of `ruled` holds, and a get's
+/// closure is dropped once before the get returns. Turned red by a put on a session with no
+/// transport answered as one on a transport that is not there (`write_unlinked` read only for a
+/// session the application drives, or answered `_Z_ERR_TRANSPORT_NOT_AVAILABLE` at the door),
+/// a get with no one to ask answered as refused, a write on a closed session answered by its
+/// door's own code (`life_refusal`), or a batch door that does not read the session's life.
+#[test]
+fn a_write_on_a_session_with_no_link_or_closed_answers_as_pico_rules() {
+    let differ: Vec<String> = [Standing::Unlinked, Standing::Closed]
+        .into_iter()
+        .flat_map(|standing| {
+            STANDING_WRITES
+                .into_iter()
+                .map(move |write| (standing, write))
+        })
+        .filter_map(|(standing, write)| {
+            let (code, dropped) = answered_standing(standing, write, false);
+            let want = ruled(standing, write, false);
+            let want_dropped = usize::from(write == Write::Get);
+            (code != want || dropped != want_dropped).then(|| {
+                format!(
+                    "{write:?} {standing:?}: {code} (want {want}), closure dropped {dropped} \
+                     (want {want_dropped})"
+                )
+            })
+        })
+        .collect();
+    assert!(
+        differ.is_empty(),
+        "{} of {} writes did not answer as ruled:\n{}",
+        differ.len(),
+        2 * STANDING_WRITES.len(),
+        differ.join("\n")
+    );
+}
+
+/// Under `send-without-link = accept` a put, a delete and a publisher's put on a session that
+/// holds no transport are answered sent, and every other row of `ruled` holds as under refuse.
+/// Turned red by a session that refuses a write with no transport whatever its policy states.
+#[cfg(feature = "config-policy")]
+#[test]
+fn under_accept_a_write_on_a_session_with_no_link_answers_sent() {
+    let differ: Vec<String> = [Standing::Unlinked, Standing::Closed]
+        .into_iter()
+        .flat_map(|standing| {
+            STANDING_WRITES
+                .into_iter()
+                .map(move |write| (standing, write))
+        })
+        .filter_map(|(standing, write)| {
+            let (code, _) = answered_standing(standing, write, true);
+            let want = ruled(standing, write, true);
+            (code != want).then(|| format!("{write:?} {standing:?}: {code} (want {want})"))
+        })
+        .collect();
+    assert!(
+        differ.is_empty(),
+        "{} of {} writes under accept did not answer as ruled:\n{}",
+        differ.len(),
+        2 * STANDING_WRITES.len(),
         differ.join("\n")
     );
 }
