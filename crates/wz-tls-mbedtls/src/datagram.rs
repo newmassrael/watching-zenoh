@@ -13,6 +13,7 @@
 //! reads; a record that does not open (a forged or a replayed one) is dropped by the session, as
 //! RFC 6347 section 4.1.2.7 has it, and the link reads on.
 
+use alloc::boxed::Box;
 use core::cell::{Cell, RefCell};
 use core::ffi::c_int;
 use core::net::{IpAddr, SocketAddr};
@@ -98,6 +99,23 @@ struct Below<S: DatagramSocket, C> {
     /// The socket's failure the last call met, for the error the session reports as its
     /// transport's.
     failed: Cell<Option<S::Error>>,
+}
+
+impl<S: DatagramSocket, C> Below<S, C> {
+    /// What the sessions over `socket` reach, on the heap, its call first for `peer`.
+    fn boxed(socket: S, peer: SocketAddr, clock: C) -> Box<Self> {
+        Box::new(Self {
+            socket,
+            turns: Turns::new(),
+            peer: Cell::new(peer),
+            clock,
+            inbound: RefCell::new(Inbound {
+                bytes: [0; DTLS_DATAGRAM_MAX],
+                len: 0,
+            }),
+            failed: Cell::new(None),
+        })
+    }
 }
 
 /// A datagram's bytes and how many of them are held: 0 when none is.
@@ -219,7 +237,9 @@ const SEALED: DatagramLink = DatagramLink {
 /// A datagram socket whose datagrams leave and arrive as DTLS 1.2 records of one session with one
 /// peer, sealed with a pre-shared key ([`Session::dial_dtls_psk`]).
 pub struct DtlsSocket<S: DatagramSocket, C: ClockSource> {
-    below: Below<S, C>,
+    // On the heap, as a port's are: a socket is moved into the place every link of a stack is
+    // held in, and the datagram it holds would make that place a record long.
+    below: Box<Below<S, C>>,
     session: RefCell<Session<'static, Below<S, C>>>,
     /// When a handshake begun without waiting for it ([`DtlsSocket::begin_dial`]) is given up,
     /// on the session's clock in milliseconds.
@@ -290,17 +310,7 @@ impl<S: DatagramSocket, C: ClockSource> DtlsSocket<S, C> {
 
     fn over(socket: S, peer: SocketAddr, clock: C, session: Session<'static, Below<S, C>>) -> Self {
         Self {
-            below: Below {
-                socket,
-                turns: Turns::new(),
-                peer: Cell::new(peer),
-                clock,
-                inbound: RefCell::new(Inbound {
-                    bytes: [0; DTLS_DATAGRAM_MAX],
-                    len: 0,
-                }),
-                failed: Cell::new(None),
-            },
+            below: Below::boxed(socket, peer, clock),
             session: RefCell::new(session),
             deadline_ms: None,
         }
@@ -581,10 +591,12 @@ struct Peer<S: DatagramSocket, C> {
 /// session the peer ended, or one an alert ended, is let go of, and with every peer held the
 /// session heard from longest ago gives way to a new one.
 pub struct DtlsPort<S: DatagramSocket, C: ClockSource, const PEERS: usize> {
-    below: Below<S, C>,
-    psk: Psk,
+    // The three on the heap: a port is held in the place every link of a stack is, which they
+    // would make a table of sessions long.
+    below: Box<Below<S, C>>,
+    psk: Box<Psk>,
     cookies: &'static Cookies,
-    peers: RefCell<[Option<Peer<S, C>>; PEERS]>,
+    peers: Box<RefCell<[Option<Peer<S, C>>; PEERS]>>,
 }
 
 impl<S: DatagramSocket, C: ClockSource, const PEERS: usize> DtlsPort<S, C, PEERS> {
@@ -593,20 +605,10 @@ impl<S: DatagramSocket, C: ClockSource, const PEERS: usize> DtlsPort<S, C, PEERS
     pub fn new(socket: S, psk: Psk, cookies: &'static Cookies, clock: C) -> Self {
         let any = SocketAddr::new(IpAddr::V4(core::net::Ipv4Addr::UNSPECIFIED), 0);
         Self {
-            below: Below {
-                socket,
-                turns: Turns::new(),
-                peer: Cell::new(any),
-                clock,
-                inbound: RefCell::new(Inbound {
-                    bytes: [0; DTLS_DATAGRAM_MAX],
-                    len: 0,
-                }),
-                failed: Cell::new(None),
-            },
-            psk,
+            below: Below::boxed(socket, any, clock),
+            psk: Box::new(psk),
             cookies,
-            peers: RefCell::new(core::array::from_fn(|_| None)),
+            peers: Box::new(RefCell::new(core::array::from_fn(|_| None))),
         }
     }
 
@@ -1121,6 +1123,17 @@ mod tests {
         crosses::<Mem>();
         crosses::<Sealed>();
         crosses::<Port>();
+    }
+
+    /// A sealed socket and a port of many peers are a few words each, whatever datagram and
+    /// sessions they hold: each is moved into the place every link of a stack is held in, which
+    /// is as long as the longest socket. Turned red by a socket that holds its datagram in itself
+    /// (`DtlsSocket::below` not boxed), or a port its peers' table or its key.
+    #[test]
+    fn a_sealed_socket_and_a_port_are_a_few_words() {
+        let words = 6 * core::mem::size_of::<usize>();
+        assert!(core::mem::size_of::<Sealed>() <= words);
+        assert!(core::mem::size_of::<DtlsPort<Mem, Wall, 32>>() <= words);
     }
 
     /// A port over the server's socket, of the test's key.

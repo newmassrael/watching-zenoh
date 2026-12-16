@@ -155,8 +155,9 @@ psk = []
 # (`channel::Session::dial_dtls_psk`, `channel::Session::accept_dtls_psk`, `channel::Cookies`).
 # Every datagram is at most `channel::DTLS_DATAGRAM_MAX` bytes. Off by default, and built for Linux
 # and QNX alone (refused by name elsewhere, src/lib.rs). Needs `vendored` to build that
-# configuration here. A link over such a socket is a `dtls/` link (`wz-runtime-coop`'s `dtls`).
-dtls = ["psk", "wz-runtime-coop/dtls"]
+# configuration here. A link over such a socket is a `dtls/` link (`wz-runtime-coop`'s `dtls`). A
+# socket's datagram and a port's sessions are held on the heap (`alloc`), off the place a link is.
+dtls = ["psk", "alloc", "wz-runtime-coop/dtls"]
 
 [lints]
 workspace = true
