@@ -36,9 +36,15 @@ section, which also lies at address 0, as long as each entry keeps its offset. T
 entries therefore come first, and the descriptions the link wrote to `.debug_frame` itself (the C
 compiled without unwind tables, the compiler's helpers) follow them, their CIE pointers moved by the
 length put before them. What a debugger could not read the same way is refused, never passed over:
-a 64-bit entry, a CIE version other than 1 or 3, an augmentation letter other than z, R, P, L and
-S, a pointer encoding relative to anything but its own place, an FDE whose CIE pointer names no CIE
-of the section, and bytes after the terminator that are not padding.
+a 64-bit entry, a CIE version its section does not have (`.eh_frame` has 1 and 3; `.debug_frame` has
+4 as well), a version 4 CIE of another address size than 8 or of segment selectors, an augmentation
+letter other than z, R, P, L and S, a pointer encoding relative to anything but its own place, an FDE
+whose CIE pointer names no CIE of the section, and bytes after the terminator that are not padding.
+
+Version 4 is what rustc writes to `.debug_frame`: a module with no personality routine, compiled without
+unwind tables, has its descriptions there (DWARF 4, 6.4.1). Such a CIE states the address size and the
+segment selector size after its augmentation string, and its return address column is a LEB128. Whether
+the library's module is one is the code's and the triple's, so a library may hold its frames either way.
 
 ## The contract
 
@@ -79,6 +85,11 @@ SIGNED_FORMATS = frozenset({0x09, 0x0A, 0x0B, 0x0C})
 DW_EH_PE_PCREL = 0x10
 DW_EH_PE_INDIRECT = 0x80
 DW_EH_PE_OMIT = 0xFF
+#: The CIE versions each section has: `.eh_frame` never took DWARF 4's, which adds two sizes to a CIE.
+EH_VERSIONS = (1, 3)
+DEBUG_VERSIONS = (1, 3, 4)
+#: The size of an address in the 64-bit files this reads, as a version 4 CIE states it.
+ADDRESS_SIZE = 8
 
 
 class FrameError(Exception):
@@ -151,13 +162,14 @@ def _encoding(byte: int, what: str, may_omit: bool, may_indirect: bool) -> int:
     return byte
 
 
-def _cie(entry: bytes, offset: int, body: int, base: int) -> tuple[int, bool]:
+def _cie(entry: bytes, offset: int, body: int, base: int, eh: bool) -> tuple[int, bool]:
     """The FDE pointer encoding of the CIE at `offset` (`entry` its bytes, `body` where its
-    version is) and whether its FDEs carry augmentation data; refused when not readable."""
+    version is) of an `.eh_frame` (`eh`) or a `.debug_frame`, and whether its FDEs carry
+    augmentation data; refused when not readable."""
     what = f"the CIE at {offset:#x}"
     version = entry[body]
-    if version not in (1, 3):
-        raise FrameError(f"{what}: version {version}")
+    if version not in (EH_VERSIONS if eh else DEBUG_VERSIONS):
+        raise FrameError(f"{what}: version {version} in {'.eh_frame' if eh else DEBUG_FRAME}")
     end = entry.find(b"\x00", body + 1)
     if end < 0:
         raise FrameError(f"{what}: its augmentation string is not terminated")
@@ -166,6 +178,15 @@ def _cie(entry: bytes, offset: int, body: int, base: int) -> tuple[int, bool]:
     if unknown or (augmentation and augmentation[0] != "z") or augmentation.count("z") > 1:
         raise FrameError(f"{what}: augmentation {augmentation!r} is not one the conversion reads")
     pos = end + 1
+    if version == 4:
+        sizes = entry[pos:pos + 2]
+        if len(sizes) < 2:
+            raise FrameError(f"{what}: it ends before its address size")
+        if sizes[0] != ADDRESS_SIZE:
+            raise FrameError(f"{what}: its addresses are {sizes[0]} byte(s), the file's {ADDRESS_SIZE}")
+        if sizes[1] != 0:
+            raise FrameError(f"{what}: its addresses have a segment selector of {sizes[1]} byte(s)")
+        pos += 2
     _, pos = _uleb(entry, pos)  # code alignment
     _, pos = _sleb(entry, pos)  # data alignment
     if version == 1:
@@ -222,7 +243,7 @@ def frames(data: bytes, eh: bool) -> list[Fde]:
     """The FDEs of a frame section linked at address 0, each with the code it describes, every CIE
     and FDE held to what the conversion keeps readable (`entries`, `_cie`)."""
     listed = entries(data, eh)
-    cies = {offset: _cie(data[offset:offset + size], offset, 8, 0) for offset, size, is_cie in listed if is_cie}
+    cies = {offset: _cie(data[offset:offset + size], offset, 8, 0, eh) for offset, size, is_cie in listed if is_cie}
     out = []
     for offset, size, is_cie in listed:
         if is_cie:
@@ -406,7 +427,8 @@ def prove_debugger() -> int:
     """Link a probe library in the release form by GNU ld and by the toolchain's lld, package it
     as the C library is packaged (`wz_package.strip_debug`), and hold the result to the contract
     (`contract_findings` on the probe's functions) and to GDB: with the debug file it walks from the
-    stop to `main`; without it, the control, it does not."""
+    stop to `main`; without it, the control, it does not. Then the same of what rustc writes
+    (`prove_compiled`)."""
     import wz_package
     objcopy = wz_package.toolchain_objcopy()
     sysroot = _run(["rustc", "--print", "sysroot"], ROOT / "crates").strip()
@@ -453,15 +475,102 @@ def prove_debugger() -> int:
                 failures.append(f"{linker}: {finding}")
             print(f"  unwind-debug-frame: {linker}: with the debug file {' > '.join(walked)}; "
                   f"without it {' > '.join(control)}")
+    failures += prove_compiled()
     for failure in failures:
         print(f"  unwind-debug-frame FAIL: {failure}", file=sys.stderr)
     return 1 if failures else 0
 
 
-def _cie_bytes(augmentation: bytes, data: bytes = b"", eh: bool = True, version: int = 1) -> bytes:
-    """A CIE for the selftest: code alignment 1, data alignment -8, return address 16."""
+#: The functions of a probe library whose frames the compiler describes in two ways: one module with
+#: unwind tables, one without.
+PROBE_RUST = """#![no_std]
+#[no_mangle]
+#[inline(never)]
+pub extern "C" fn NAME(from: *const u8, n: usize) -> u8 {
+    let mut held = [0u8; 300];
+    let mut i = 0;
+    while i < n && i < 300 {
+        unsafe { core::ptr::write_volatile(held.as_mut_ptr().add(i), *from.add(i)) };
+        i += 1;
+    }
+    unsafe { core::ptr::read_volatile(held.as_ptr()) }
+}
+"""
+PROBE_MODULES = (("with_tables", []), ("without_tables", ["-C", "force-unwind-tables=no"]))
+#: The triples the release form links, each compiled for where the toolchain has its `core`.
+PROBE_TRIPLES = ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu")
+
+
+def _readelf_frames(path: pathlib.Path) -> tuple[list[int], list[tuple[int, int]]]:
+    """What binutils reads in the frame sections of `path`: the version of each CIE, and the
+    (start, end) of the code of each FDE, in order."""
+    text = _run(["readelf", "--debug-dump=frames", str(path)], path.parent, dict(os.environ, LC_ALL="C"))
+    return ([int(v) for v in re.findall(r"^\s+Version:\s+(\d+)", text, re.M)],
+            [(int(a, 16), int(b, 16)) for a, b in re.findall(r" FDE .*pc=([0-9a-f]+)\.\.([0-9a-f]+)", text)])
+
+
+def prove_compiled() -> list[str]:
+    """What is wrong with the packaging of a library whose frames rustc describes in both sections:
+    compiled by the toolchain, linked with the release form's script by its lld, stripped as a
+    package's library is (`wz_package.strip_debug`) and read again from its debug file, beside what
+    readelf reads there."""
+    import wz_package
+    crates = ROOT / "crates"
+    sysroot = pathlib.Path(_run(["rustc", "--print", "sysroot"], crates).strip())
+    objcopy = wz_package.toolchain_objcopy()
+    names = {name for name, _ in PROBE_MODULES}
+    failures = []
+    for triple in PROBE_TRIPLES:
+        if not any((sysroot / "lib" / "rustlib" / triple / "lib").glob("libcore-*.rlib")):
+            failures.append(f"{triple}: the pinned toolchain has no core for it, so no library of it was read")
+            continue
+        with tempfile.TemporaryDirectory() as tmp:
+            work = pathlib.Path(tmp)
+            for name, flags in PROBE_MODULES:
+                (work / f"{name}.rs").write_text(PROBE_RUST.replace("NAME", name), encoding="utf-8")
+                _run(["rustc", "--edition", "2021", "--crate-type", "lib", "--emit", "obj", "-C", "panic=abort",
+                      "-C", "opt-level=2", "-g", "--target", triple, *flags, "-o", str(work / f"{name}.o"),
+                      str(work / f"{name}.rs")], crates)
+            built, shipped, debug = work / "libt.so", work / "shipped.so", work / "libt.so.debug"
+            _run([str(objcopy.parent / "rust-lld"), "-flavor", "gnu", "-shared", "-T", str(LINK_SCRIPT), "-o",
+                  str(built), *(str(work / f"{name}.o") for name, _ in PROBE_MODULES)], work)
+            written = _readelf_frames(built)[0]
+            if 4 not in written or section_of(built.read_bytes(), ROUTED_SECTION) is None:
+                failures.append(f"{triple}: the linked library has CIEs of versions {written} outside the routed "
+                                "tables, not a version 4 one beside them, so it is no probe of both")
+            wz_package.strip_debug(built, shipped, debug, objcopy, strip_all=True)
+            failures += [f"{triple}: {finding}" for finding in contract_findings(
+                shipped.read_bytes(), debug.read_bytes(), wanted=lambda name: name in names)]
+            versions, spans = _readelf_frames(debug)
+            read = [(f.pc_begin, f.pc_begin + f.pc_range)
+                    for f in frames(section_of(debug.read_bytes(), DEBUG_FRAME) or b"", eh=False)]
+            if set(versions) != {1, 4} or len(read) < 2 or spans != read:
+                failures.append(f"{triple}: readelf reads CIEs of versions {versions} and code {spans} in the debug "
+                                f"file, this reads {read}")
+            print(f"  unwind-debug-frame: {triple}: {len(read)} frame description(s) of rustc's in CIEs of versions "
+                  f"{versions}, read as readelf reads them")
+    return failures
+
+
+#: The `.debug_frame` of `prove_compiled`'s library as rustc 1.100.0 wrote it and the toolchain's lld
+#: linked it, with the code readelf names for its one FDE: a version 4 CIE (addresses of 8 bytes, no
+#: segment selector), and return address columns 16 and 30.
+COMPILED_FRAMES = {
+    "x86_64-unknown-linux-gnu": (
+        "14000000ffffffff040008000178100c070890010000000034000000000000008013000000000000c200000000000000"
+        "420e10420e18410e20470ed00283048e038f0202b00e20410e18420e10420e08", (0x1380, 0x1442)),
+    "aarch64-unknown-linux-gnu": (
+        "14000000ffffffff04000800017c1e0c1f000000000000001c00000000000000e4020100000000007400000000000000"
+        "480ec0029e040000", (0x102e4, 0x10358)),
+}
+
+
+def _cie_bytes(augmentation: bytes, data: bytes = b"", eh: bool = True, version: int = 1,
+               sizes: bytes = b"", column: bytes = b"\x10") -> bytes:
+    """A CIE for the selftest: code alignment 1, data alignment -8, return address `column`, and the
+    `sizes` (of an address and of a segment selector) a version 4 one states."""
     body = struct.pack("<I", CIE_ID_EH if eh else CIE_ID_DEBUG) + bytes([version]) + augmentation + b"\x00"
-    body += b"\x01\x78\x10"
+    body += sizes + b"\x01\x78" + column
     if augmentation:
         body += bytes([len(data)]) + data
     body += b"\x0c\x07\x08\x90\x01"  # def_cfa rsp+8, offset r16
@@ -531,7 +640,9 @@ def selftest() -> int:
            refused("relative to a base", _cie_bytes(b"zR", b"\x3b"))
            and refused("relative to a base", _cie_bytes(b"zR", b"\x2b")))
     expect("an indirect FDE encoding is refused", refused("is indirect", _cie_bytes(b"zR", b"\x9b")))
-    expect("a CIE version other than 1 or 3 is refused", refused("version 4", _cie_bytes(b"zR", b"\x1b", version=4)))
+    expect("a CIE of .eh_frame of a version other than 1 or 3 is refused, DWARF 4's with it",
+           refused("version 4 in .eh_frame", _cie_bytes(b"zR", b"\x1b", version=4, sizes=b"\x08\x00"))
+           and refused("version 2", _cie_bytes(b"zR", b"\x1b", version=2)))
     expect("a version 3 CIE is read", debug_frame_of(_cie_bytes(b"zR", b"\x1b", version=3))[0] != b"")
     expect("an FDE whose CIE pointer names no CIE is refused",
            refused("names no CIE", zr + _fde_bytes(len(zr), 4, 0x1000, 0x40)))
@@ -545,6 +656,34 @@ def selftest() -> int:
            and struct.unpack_from("<I", merged, len(converted) + len(_cie_bytes(b"", eh=False)) + 4)[0]
            == len(converted)
            and entries(merged, eh=False)[-1][2] is False)
+    # DWARF 4, 6.4.1: address_size and segment_selector_size after the augmentation string, and a
+    # return address column of more than one byte, which only a reader of a LEB128 passes whole.
+    for column in (b"\x1e", b"\x9e\x00"):
+        four = _cie_bytes(b"", eh=False, version=4, sizes=b"\x08\x00", column=column)
+        four += _fde_bytes(len(four), 0, 0x4000, 0x18, pcrel=False, eh=False, aug=False)
+        behind, _ = debug_frame_of(eh, four)
+        expect(f"a version 4 CIE of .debug_frame is read, and its FDE behind the converted part ({column.hex()})",
+               [(f.pc_begin, f.pc_range) for f in frames(four, eh=False)] == [(0x4000, 0x18)]
+               and [(f.pc_begin, f.pc_range) for f in frames(behind, eh=False)]
+               == [(0x1000, 0x40), (0x1100, 0x20), (0x4000, 0x18)])
+    for triple, (written, span) in COMPILED_FRAMES.items():
+        expect(f"the .debug_frame rustc writes for {triple} is read as readelf reads it",
+               [(f.pc_begin, f.pc_begin + f.pc_range) for f in frames(bytes.fromhex(written), eh=False)] == [span])
+    augmented = _cie_bytes(b"zR", b"\x1b", eh=False, version=4, sizes=b"\x08\x00", column=b"\x9e\x00")
+    augmented += _fde_bytes(len(augmented), 0, 0x5000, 0x10, eh=False)
+    expect("the augmentation data of a version 4 CIE is read past its sizes and its LEB128 column",
+           [(f.pc_begin, f.pc_range) for f in frames(augmented, eh=False)] == [(0x5000, 0x10)])
+    for sizes, why in ((b"\x04\x00", "addresses are 4 byte(s)"), (b"\x00\x00", "addresses are 0 byte(s)"),
+                       (b"\x08\x02", "segment selector of 2 byte(s)")):
+        expect(f"a version 4 CIE of sizes {sizes.hex()} is refused",
+               refused(why, eh, _cie_bytes(b"", eh=False, version=4, sizes=sizes)))
+    for version in (0, 2, 5):
+        expect(f"a version {version} CIE of .debug_frame is refused",
+               refused(f"version {version} in .debug_frame", eh, _cie_bytes(b"", eh=False, version=version)))
+    cut = struct.pack("<II", 8, CIE_ID_DEBUG) + b"\x04\x00\x08\x00"
+    expect("a version 4 CIE that ends inside its sizes is refused",
+           refused("ends before its address size", eh, struct.pack("<II", 7, CIE_ID_DEBUG) + b"\x04\x00\x08")
+           and refused("runs past its entry", eh, cut))
     expect("a .debug_frame FDE that names no CIE is refused",
            refused("names no CIE", eh, _cie_bytes(b"", eh=False)
                    + _fde_bytes(24, 8, 0x3000, 8, pcrel=False, eh=False, aug=False)))
