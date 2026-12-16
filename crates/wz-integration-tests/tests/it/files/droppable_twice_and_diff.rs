@@ -335,7 +335,7 @@ fn last_count(capture: &mut File) -> u32 {
         .lines()
         .filter_map(|line| line.strip_prefix("count "))
         .filter_map(|n| n.trim().parse().ok())
-        .last()
+        .next_back()
         .unwrap_or(0)
 }
 
