@@ -185,8 +185,27 @@ THEOREM StepRelease == ASSUME IndInv, NEW l \in Links, Release(l) PROVE IndInv'
     <3>1. CASE j \in {l} \cup Orphans(l)
       <4>1. m[j] # "None"
         BY <3>1, <2>0 DEF Release, Orphans, LinkInv, L37
+      <4>2. m'[j] = RelM(j)
+        BY <3>1 DEF Release
+      <4>3. CASE m[j] = "Opening"
+        <5>1. RelM(j) = "Withdrawing"
+          BY <4>3 DEF RelM
+        <5>. QED
+          BY <4>2, <5>1 DEF L26, Gone
+      <4>4. CASE m[j] \in {"Open", "Blocked"}
+        <5>1. RelM(j) = "Closing"
+          BY <4>4 DEF RelM
+        <5>. QED
+          BY <4>2, <5>1 DEF L26, Gone
+      <4>5. CASE m[j] \in Gone
+        <5>1. RelM(j) = m[j]
+          BY <4>5 DEF RelM, Gone
+        <5>. QED
+          BY <4>2, <4>5, <5>1 DEF L26, Gone
+      <4>6. m[j] = "Opening" \/ m[j] \in {"Open", "Blocked"} \/ m[j] \in Gone
+        BY <4>1 DEF TypeOK, TV1, Machine, Gone
       <4>. QED
-        BY <3>1, <4>1 DEF Release, L26, RelM, TypeOK, TV1, Machine
+        BY <4>3, <4>4, <4>5, <4>6
     <3>2. CASE j \notin {l} \cup Orphans(l)
       BY <3>2, <2>0 DEF Release, L26, LinkInv, TypeOK, TV1, TV4
     <3>. QED

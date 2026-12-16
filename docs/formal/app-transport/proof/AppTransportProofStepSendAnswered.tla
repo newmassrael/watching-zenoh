@@ -193,10 +193,12 @@ THEOREM StepSendAnswered == ASSUME IndInv, NEW w \in Writers, SendAnswered(w) PR
         <5>. QED
           BY <5>1, <4>1, <3>1, <3>3 DEF L13
       <4>5. CASE t.ans = "took" /\ m[ll] \in Gone
-        <5>1. m'[ll] = m[ll]
-          BY <4>5 DEF SendAnswered
+        <5>1. m[ll] \notin {"Opening", "Open", "Blocked"}
+          BY <4>5 DEF Gone
+        <5>2. m' = m
+          BY <4>5, <5>1 DEF SendAnswered
         <5>. QED
-          BY <5>1, <4>5, <3>3 DEF L13
+          BY <5>1, <5>2, <3>3 DEF L13
       <4>6. CASE t.ans # "took"
         <5>1. off'[ll] = off[ll]
           BY <4>6 DEF SendAnswered
