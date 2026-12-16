@@ -2239,6 +2239,121 @@ fn a_retried_droppable_put_dropped_on_a_held_face_alone_is_answered_sent() {
     });
 }
 
+/// A put of a listener that states an admission retry and is one frame on one client's link and, at
+/// the second client's batch, a chain longer than its link's queue, which that link is refused
+/// (`FanoutError::RetriedChain`): answered as sent, since a link took it, and heard once by the
+/// first client and once by the session's own subscriber. The CONTROL is the same put with the
+/// second client alone: no link took it, so under `send-without-link = refuse` it is told refused
+/// and heard by nobody, and under `accept` the session's own subscriber hears it, its caller told
+/// the refusal only where the put keeps off the session's own subscribers. Turned red by an answer
+/// that tells one link's refusal past another that took the put (`SendWait::answer`,
+/// `Session::retry_on_links`), and by a put no link took that is handed on, or held back, under the
+/// other value.
+#[cfg(all(
+    feature = "push",
+    feature = "admission-retry",
+    feature = "local-subscriber"
+))]
+#[test]
+fn a_retried_put_one_link_refuses_is_sent_where_another_took_it() {
+    use wz_capi_port::FanoutError;
+    use wz_session_core::admission_retry::AdmissionRetry;
+    use wz_session_core::policy::{LocalSubscriber, PublisherAdmissionRetry, SendWithoutLink};
+    use wz_session_core::qos::Priority;
+
+    /// One frame at the first client's batch and more than two at the second's.
+    const PAYLOAD: [u8; 900] = [b'c'; 900];
+
+    each_seed(|seed| {
+        for answer in [SendWithoutLink::Refuse, SendWithoutLink::Accept] {
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = world_listener_under(
+                &sim,
+                SESSION_HOST,
+                |config| {
+                    config.max_faces = 2;
+                    config.tx_queue.sizes = [2; Priority::NUM];
+                },
+                |config| {
+                    let mut policy = crate::engine::resolve_policy(config);
+                    policy
+                        .select_publisher_admission_retry(PublisherAdmissionRetry::On)
+                        .expect("the test build's domain holds every value");
+                    policy
+                        .select_local_subscriber(LocalSubscriber::On)
+                        .expect("the test build's domain holds every value");
+                    policy
+                        .select_send_without_link(answer)
+                        .expect("the test build's domain holds every value");
+                    policy
+                },
+            );
+            let listener = sim.hand(listener);
+            let own = counting(&listener, "demo/chain/**");
+            let put = |key: &str, locality| {
+                let before = own.load(Ordering::SeqCst);
+                let answered = listener.publish_on_wire_all(
+                    key,
+                    &WireKey::literal(),
+                    &PAYLOAD,
+                    &PublishOptions::put()
+                        .with_locality(locality)
+                        .with_congestion_control(CongestionControl::Block)
+                        .with_admission_retry(
+                            AdmissionRetry::new(3, 1_000).expect("a further pass"),
+                        ),
+                );
+                (answered, own.load(Ordering::SeqCst) - before)
+            };
+            let small = sim.open_handed(
+                host(3),
+                CoopConfig {
+                    endpoints: vec![endpoint.clone()],
+                    zid: config_zid(0xc1),
+                    batch_size: 256,
+                    ..client_config()
+                },
+            );
+            sim.turns_until("the small client's face", || listener.faces_up() == 1);
+            sim.turns_to_rest();
+            assert_eq!(
+                put("demo/chain/alone", Locality::Remote),
+                (Err(FanoutError::RetriedChain), 0),
+                "CONTROL: {answer:?}: no link took it, and none else may"
+            );
+            assert_eq!(
+                put("demo/chain/alone", Locality::Any),
+                match answer {
+                    SendWithoutLink::Refuse => (Err(FanoutError::RetriedChain), 0),
+                    SendWithoutLink::Accept => (Ok(1), 1),
+                },
+                "CONTROL: {answer:?}: no link took it"
+            );
+            let large = world_client(&sim, &endpoint, 4, 0xc2);
+            let heard = [
+                counting(&small, "demo/chain/**"),
+                counting(&large, "demo/chain/**"),
+            ];
+            sim.turns_until("both faces", || listener.faces_up() == 2);
+            sim.turns_to_rest();
+            assert_eq!(
+                put("demo/chain/both", Locality::Any),
+                (Ok(1), 1),
+                "{answer:?}: the large client's link took it"
+            );
+            sim.turns_until("the large client to hear it", || {
+                heard[1].load(Ordering::SeqCst) == 1
+            });
+            sim.turns_to_rest();
+            assert_eq!(
+                heard.each_ref().map(|n| n.load(Ordering::SeqCst)),
+                [0, 1],
+                "{answer:?}: the small client's link was refused it"
+            );
+        }
+    });
+}
+
 /// A droppable put of a listener with three clients that states an admission retry, made while
 /// another sender holds one face's send place and a second client's link takes nothing more, is
 /// dropped on the held face, taken by the third face on its first pass and, once the second
