@@ -480,6 +480,7 @@ impl<S: StreamSocket + 'static, C: SealedChannel> TlsStream<S, C> {
 
 impl<S: StreamSocket + 'static, C: SealedChannel> StreamSocket for TlsStream<S, C> {
     type Error = TlsStreamError<S::Error, C::Error>;
+    type Carried = crate::erased_socket::Present;
 
     /// The stream under the channel tells its own number; the channel's failure has none.
     fn lost_cause_of(error: &Self::Error) -> wz_session_core::link::LostCause {
@@ -1340,6 +1341,7 @@ mod tests {
 
     impl StreamSocket for OverlongBelow {
         type Error = Fault;
+        type Carried = crate::erased_socket::Present;
 
         fn ends(&self) -> StreamEnds<'_> {
             StreamEnds::Ip {
@@ -1582,6 +1584,7 @@ mod tests {
     #[cfg(feature = "link-expiry")]
     impl StreamSocket for Quiet {
         type Error = Fault;
+        type Carried = crate::erased_socket::Present;
 
         fn ends(&self) -> StreamEnds<'_> {
             StreamEnds::Ip {
@@ -1847,6 +1850,7 @@ mod tests {
 
     impl StreamSocket for Connected {
         type Error = Fault;
+        type Carried = crate::erased_socket::Present;
 
         fn ends(&self) -> StreamEnds<'_> {
             StreamEnds::Ip {

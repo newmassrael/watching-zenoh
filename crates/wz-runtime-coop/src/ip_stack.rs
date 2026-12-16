@@ -32,14 +32,14 @@ use wz_session_core::session_slot::SlotDriver;
 #[cfg(any(feature = "session-slot", feature = "alloc"))]
 use crate::erased_socket::StackSockets;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use crate::erased_socket::{ErasedSocket, HoldsSocket, PlacedSockets, StreamSide};
+use crate::erased_socket::{AnySide, ErasedSocket, HoldsSocket, PlacedSockets};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::group_transport::{GroupJoiner, GroupLent, GroupOptions, GroupSource, NoGroups};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::ip_link::{HeldKind, IpLink, NoLink, OwnedLink, PlacesStream};
 use crate::link_body::LinkBody;
 #[cfg(feature = "session-slot")]
-use crate::link_body::{Flows, Held, NoLink};
+use crate::link_body::NoLink;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::link_cells::{CellClaim, CellRc, CellSource, CountKind, OneTask};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -77,6 +77,8 @@ use crate::stream_link::NoStream;
 #[cfg(any(feature = "session-slot", feature = "alloc"))]
 use crate::stream_link::StreamDial;
 #[cfg(any(feature = "session-slot", feature = "alloc"))]
+use crate::stream_link::StreamFlow;
+#[cfg(any(feature = "session-slot", feature = "alloc"))]
 use crate::stream_link::StreamListen;
 #[cfg(any(
     feature = "session-slot",
@@ -86,14 +88,14 @@ use crate::stream_link::StreamSocket;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::stream_link::STREAM_RX_CAPACITY;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use crate::stream_link::{StreamEnds, StreamFlow, StreamFraming};
+use crate::stream_link::{StreamEnds, StreamFraming};
 use crate::udp_link::DatagramSocket;
 #[cfg(feature = "session-slot")]
 use crate::udp_link::SERVICE_WAIT_MS;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::udp_link::UDP_RX_CAPACITY;
 #[cfg(any(feature = "session-slot", feature = "alloc"))]
-use crate::udp_link::{bind_refused, datagram_ends_fit, dial_bind, DatagramFlow};
+use crate::udp_link::{bind_refused, datagram_ends_fit, dial_bind};
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
 use crate::udp_link::{LinkSocket, PortPeer, UdpPort};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -180,26 +182,13 @@ impl<U: DatagramSocket, N: CountKind> HeldDatagram<U> for N {
 #[cfg(feature = "session-slot")]
 pub type SlotSockets<U, S, T> = StackSockets<U, S, T>;
 
-/// The flows a link of a stack of the slot profile over the datagram sockets `U`, the plain
-/// streams `S` and the secure channels `T` can be made as ([`Flows`]): a datagram link where
-/// the stack carries `U`, a stream link where it carries either stream. A stack that names no
-/// stream dial (`NoDial`, whose stream is `NoStream`) holds links with none of the stream
-/// flow's code, and one with no datagram socket (`NoDatagram`) none of the datagram flow's.
-#[cfg(feature = "session-slot")]
-pub struct SlotFlows<U, S, T>(core::marker::PhantomData<(U, S, T)>);
-
-#[cfg(feature = "session-slot")]
-impl<U: DatagramSocket, S: StreamSocket, T: StreamSocket> Flows for SlotFlows<U, S, T> {
-    const DATAGRAM: bool = <U as DatagramSocket>::CARRIED;
-    const STREAM: bool = <S as StreamSocket>::CARRIED || <T as StreamSocket>::CARRIED;
-}
-
 /// The link of a stack of the slot profile over the datagram sockets `U`, the plain streams `S`
 /// and the secure channels `T`, a value in a session slot: its [`LinkBody`] over the place of
-/// the three ([`SlotSockets`]), of the flows they carry ([`SlotFlows`]).
+/// the three ([`SlotSockets`]), which states the flows they carry: a stack that names no stream
+/// dial (`NoDial`, whose stream is `NoStream`) holds links with none of the stream flow's code,
+/// and one with no datagram socket (`NoDatagram`) none of the datagram flow's.
 #[cfg(feature = "session-slot")]
-pub type SlotBody<U, S, T> =
-    LinkBody<SlotSockets<U, S, T>, core::cell::Cell<bool>, NoLink, SlotFlows<U, S, T>>;
+pub type SlotBody<U, S, T> = LinkBody<SlotSockets<U, S, T>, core::cell::Cell<bool>, NoLink>;
 
 /// The link of [`IpStack`] over the datagram sockets `U`, the streams `D` dials and the secure
 /// channels `L` dials, a value in a session slot ([`SlotBody`]).
@@ -476,13 +465,13 @@ impl<N: CountKind> LinkPlace<N> {
     #[inline(never)]
     pub(crate) fn stream<P: PlacedSockets, X: HeldKind>(
         &self,
-        socket: ErasedSocket<P, N::Flag, StreamSide>,
+        socket: ErasedSocket<P, N::Flag, AnySide>,
         rx: RxOf<N>,
         tx: TxOf<N>,
     ) -> IpOpened<N, P, X> {
         let fits = socket.ends().is_some_and(StreamEnds::fit);
         crate::ip_link::open_link::<N, P, X>(heap_link(&self.cells, fits)?, |place| {
-            LinkBody::stream_in(place, |flow| {
+            LinkBody::flow_in(place, |flow| {
                 let flow =
                     StreamFlow::erased_in(flow, socket, rx, 0, tx, StreamFraming::LengthPrefix);
                 if self.owner_waits {
@@ -558,8 +547,8 @@ impl<N: CountKind> LinkPlace<N> {
     {
         let fits = datagram_ends_fit(&socket, peer);
         crate::ip_link::open_link::<N, P, X>(heap_link(&self.cells, fits)?, |place| {
-            LinkBody::datagram_in(place, |flow| {
-                let flow = DatagramFlow::with_peer_in(flow, socket, peer, rx, tx);
+            LinkBody::flow_in(place, |flow| {
+                let flow = StreamFlow::with_peer_in(flow, socket, peer, rx, tx);
                 if self.owner_waits {
                     flow.wait_by_owner();
                 }
@@ -671,7 +660,7 @@ impl<U: DatagramSocket, D: StreamDial, L: StreamDial, G, N: CountKind, X, P>
     /// [`LinkOpenError::Unsupported`]), and which a C ABI reads for the schemes it reports.
     pub const fn carries(proto: LinkProto) -> bool {
         match proto {
-            LinkProto::Udp => U::CARRIED,
+            LinkProto::Udp => <U::Carried as crate::erased_socket::Carry>::IS,
             LinkProto::Tcp => D::CARRIED,
             LinkProto::Tls => L::CARRIED,
         }
@@ -928,7 +917,9 @@ where
 /// answer for it.
 #[cfg(any(feature = "session-slot", feature = "alloc"))]
 pub(crate) const fn opens_ipv6<U: DatagramSocket, D: StreamDial, L: StreamDial>() -> bool {
-    (U::CARRIED && U::IPV6) || (D::CARRIED && D::IPV6) || (L::CARRIED && L::IPV6)
+    (<U::Carried as crate::erased_socket::Carry>::IS && U::IPV6)
+        || (D::CARRIED && D::IPV6)
+        || (L::CARRIED && L::IPV6)
 }
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -1181,7 +1172,7 @@ where
         };
         let listener = match ip.proto {
             #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-            LinkProto::Udp if U::CARRIED => {
+            LinkProto::Udp if <U::Carried as crate::erased_socket::Carry>::IS => {
                 // A port's memory is what its session gave the links' ports: links given none have
                 // no port, and a port its book has no memory for (a lent table with no slot free
                 // to read into, a heap with no room for its read buffer) is not opened. Its cell
@@ -1302,7 +1293,7 @@ where
             &mut core::mem::MaybeUninit<StreamFlow<P, N::Flag>>,
         ) -> &mut StreamFlow<P, N::Flag>,
     ) -> Result<Self::Placed, LinkOpenError> {
-        heap_link::<IpLink<N, P, X>, N>(cells, fits)?.made(|place| LinkBody::stream_in(place, make))
+        heap_link::<IpLink<N, P, X>, N>(cells, fits)?.made(|place| LinkBody::flow_in(place, make))
     }
 
     fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N> {
@@ -1774,7 +1765,7 @@ pub struct IpStack<U: DatagramSocket, D, L = NoDial, H = core::convert::Infallib
     pub(crate) dial: D,
     tls: L,
     /// What each datagram link this stack opens is allowed to wait for a datagram when its session
-    /// has nothing due sooner ([`DatagramFlow::with_idle_wait_ms`]).
+    /// has nothing due sooner ([`StreamFlow::with_idle_wait_ms`]).
     idle_wait_ms: u32,
     /// The longest a stream dial waits for its connection ([`Bind::hold_dials_to`]); `u64::MAX`
     /// until the dialler says, which waits as the stack's dial does.
@@ -1946,7 +1937,9 @@ where
             return Err(LinkOpenError::Unsupported);
         };
         match ip.proto {
-            LinkProto::Udp if !U::CARRIED => return Err(LinkOpenError::Unsupported),
+            LinkProto::Udp if !<U::Carried as crate::erased_socket::Carry>::IS => {
+                return Err(LinkOpenError::Unsupported)
+            }
             LinkProto::Udp => {
                 let (rx, tx) = self.claim_datagram()?;
                 // Port 0 has the stack choose a free one, one per initiator session.
@@ -1955,25 +1948,21 @@ where
                 if !datagram_ends_fit(&socket, Some(ip.at)) {
                     return Err(LinkOpenError::Unsupported);
                 }
-                let flow = DatagramFlow::initiator_in(socket, ip.at, rx, tx)
+                let flow = StreamFlow::initiator_in(socket, ip.at, rx, tx)
                     .with_idle_wait_ms(self.idle_wait_ms);
-                out.write(LinkBody::Datagram(
-                    Held::datagram(flow).ok_or(LinkOpenError::Unsupported)?,
-                ));
+                out.write(LinkBody::Flow(flow));
             }
             LinkProto::Tcp if !D::CARRIED => return Err(LinkOpenError::Unsupported),
             LinkProto::Tcp => {
                 let (rx, tx) = self.claim()?;
                 let socket = named(self.dial.dial_within_for(ip.at, peer, self.dial_wait_ms)?)?;
-                LinkBody::try_stream_in(out, |place| link_over_in(place, socket, rx, tx))
-                    .ok_or(LinkOpenError::Unsupported)?;
+                LinkBody::flow_in(out, |place| link_over_in(place, socket, rx, tx));
             }
             LinkProto::Tls if !L::CARRIED => return Err(LinkOpenError::Unsupported),
             LinkProto::Tls => {
                 let (rx, tx) = self.claim()?;
                 let channel = named(self.tls.dial_within_for(ip.at, peer, self.dial_wait_ms)?)?;
-                LinkBody::try_stream_in(out, |place| link_over_in(place, channel, rx, tx))
-                    .ok_or(LinkOpenError::Unsupported)?;
+                LinkBody::flow_in(out, |place| link_over_in(place, channel, rx, tx));
             }
         }
         Ok(())
@@ -1996,10 +1985,8 @@ where
         }
         let (rx, tx) = self.claim_datagram()?;
         let flow =
-            DatagramFlow::initiator_in(socket, peer, rx, tx).with_idle_wait_ms(self.idle_wait_ms);
-        out.write(LinkBody::Datagram(
-            Held::datagram(flow).ok_or(LinkOpenError::Unsupported)?,
-        ));
+            StreamFlow::initiator_in(socket, peer, rx, tx).with_idle_wait_ms(self.idle_wait_ms);
+        out.write(LinkBody::Flow(flow));
         Ok(())
     }
 
@@ -2121,8 +2108,7 @@ where
             return Err(LinkOpenError::Exhausted);
         };
         let (rx, tx) = (RxRegion::table(rx), TxRegion::whole(tx));
-        let held = Held::stream(link_over(stream, rx, tx)).ok_or(LinkOpenError::Unsupported)?;
-        Ok(Some(LinkBody::Stream(held)))
+        Ok(Some(LinkBody::Flow(link_over(stream, rx, tx))))
     }
 }
 
@@ -2177,8 +2163,7 @@ where
             return Err(LinkOpenError::Exhausted);
         };
         let (rx, tx) = (RxRegion::table(rx), TxRegion::whole(tx));
-        let held = Held::stream(link_over(stream, rx, tx)).ok_or(LinkOpenError::Unsupported)?;
-        Ok(Some(LinkBody::Stream(held)))
+        Ok(Some(LinkBody::Flow(link_over(stream, rx, tx))))
     }
 }
 
@@ -2289,6 +2274,7 @@ mod tests {
 
     impl<const V6: bool> DatagramSocket for Datagrams<V6> {
         type Error = NoIpv6;
+        type Carried = crate::erased_socket::Present;
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
         type Waits = crate::session_drive::NoWaits;
         const IPV6: bool = V6;
@@ -2332,6 +2318,7 @@ mod tests {
     #[cfg(any(feature = "alloc", feature = "session-slot"))]
     impl DatagramSocket for Netted {
         type Error = ();
+        type Carried = crate::erased_socket::Present;
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
         type Waits = crate::session_drive::NoWaits;
         type Net = u16;
@@ -2382,6 +2369,7 @@ mod tests {
 
     impl StreamSocket for Stream {
         type Error = ();
+        type Carried = crate::erased_socket::Present;
 
         /// The node's own end, of the peer's family, and the peer's.
         fn ends(&self) -> StreamEnds<'_> {
@@ -2424,6 +2412,7 @@ mod tests {
 
     impl StreamSocket for Channel {
         type Error = ();
+        type Carried = crate::erased_socket::Present;
 
         fn ends(&self) -> StreamEnds<'_> {
             self.0.ends().speaking(LinkProto::Tls)
@@ -2506,18 +2495,22 @@ mod tests {
     /// stream), read through a function so that the assertions below are on its answer and not on
     /// a constant.
     #[cfg(feature = "session-slot")]
-    fn flows_of<U: DatagramSocket, D: StreamDial, L: StreamDial>() -> (bool, bool) {
-        type Of<U, D, L> = SlotFlows<U, <D as StreamDial>::Stream, <L as StreamDial>::Stream>;
+    fn flows_of<U: DatagramSocket + 'static, D: StreamDial, L: StreamDial>() -> (bool, bool)
+    where
+        D::Stream: 'static,
+        L::Stream: 'static,
+    {
+        type Of<U, D, L> = SlotSockets<U, <D as StreamDial>::Stream, <L as StreamDial>::Stream>;
         (
-            <Of<U, D, L> as Flows>::DATAGRAM,
-            <Of<U, D, L> as Flows>::STREAM,
+            <<Of<U, D, L> as crate::erased_socket::PlacedSockets>::Datagrams as crate::erased_socket::Carry>::IS,
+            <<Of<U, D, L> as crate::erased_socket::PlacedSockets>::Streams as crate::erased_socket::Carry>::IS,
         )
     }
 
-    /// A slot stack's links hold the flows the stack carries: no stream flow where it names no
-    /// stream dial, no datagram flow where it names no datagram socket, both where it carries both
-    /// (CONTROL). Turned red by `SlotFlows` reading a flow off the wrong socket, or by `NoStream`
-    /// or `NoDatagram` said to be carried.
+    /// A slot stack's place states the flows the stack carries: no stream where it names no stream
+    /// dial, no datagram socket where it names none, both where it carries both (CONTROL). Turned
+    /// red by `StackSockets` reading a flow's fact off the wrong socket, or by `NoStream` or
+    /// `NoDatagram` said to be carried.
     #[cfg(feature = "session-slot")]
     #[test]
     fn a_slot_stacks_links_hold_the_flows_it_carries() {
@@ -2571,7 +2564,7 @@ mod tests {
         let tls = stack
             .bind(Locator::tls(ROUTER))
             .expect("a secure stream link");
-        assert!(matches!(tls, LinkBody::Stream(_)));
+        assert!(matches!(&tls, LinkBody::Flow(flow) if !flow.is_datagram()));
         assert!(
             tls.batch_length_prefixed(),
             "the channel carries the stream framing"
@@ -2730,7 +2723,7 @@ mod tests {
             .expect("a secure stream link");
         // SAFETY: `bind_in` answered `Ok`, so it wrote the place.
         let tls = unsafe { place.assume_init() };
-        assert!(matches!(tls, LinkBody::Stream(_)));
+        assert!(matches!(&tls, LinkBody::Flow(flow) if !flow.is_datagram()));
         assert_eq!(tls.peer_credential_zid(), Some(PROVEN));
         let mut next = core::mem::MaybeUninit::uninit();
         assert!(
@@ -2746,7 +2739,7 @@ mod tests {
             .expect("the buffers came back with the link");
         // SAFETY: as above.
         let tcp = unsafe { next.assume_init() };
-        assert!(matches!(tcp, LinkBody::Stream(_)));
+        assert!(matches!(&tcp, LinkBody::Flow(flow) if !flow.is_datagram()));
     }
 
     #[cfg(feature = "session-slot")]
@@ -2785,7 +2778,7 @@ mod tests {
     fn a_dial_opens_the_link_of_the_protocol_it_names() {
         let mut stack = IpStack::<Datagrams, Dial>::new(NODE, &RX, &TX, Dial);
         let udp = stack.bind(Locator::udp(ROUTER)).expect("a datagram link");
-        assert!(matches!(udp, LinkBody::Datagram(_)));
+        assert!(matches!(&udp, LinkBody::Flow(flow) if flow.is_datagram()));
         assert!(!udp.batch_length_prefixed());
         assert_eq!(
             udp.link_endpoints().as_ref().map(|ends| ends.dst.as_str()),
@@ -2793,7 +2786,7 @@ mod tests {
         );
         drop(udp);
         let tcp = stack.bind(Locator::tcp(ROUTER)).expect("a stream link");
-        assert!(matches!(tcp, LinkBody::Stream(_)));
+        assert!(matches!(&tcp, LinkBody::Flow(flow) if !flow.is_datagram()));
         assert!(tcp.batch_length_prefixed(), "a stream frames its batches");
         assert_eq!(
             tcp.link_endpoints().as_ref().map(|ends| ends.dst.as_str()),
@@ -2818,6 +2811,7 @@ mod tests {
     #[cfg(any(feature = "alloc", feature = "session-slot"))]
     impl DatagramSocket for Lends {
         type Error = ();
+        type Carried = crate::erased_socket::Present;
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
         type Waits = crate::session_drive::NoWaits;
         type Net = ();
@@ -2890,7 +2884,7 @@ mod tests {
             .expect("a link over the socket");
         // SAFETY: `datagram_link_in` answered `Ok`, so it wrote the place.
         let link = unsafe { place.assume_init() };
-        assert!(matches!(link, LinkBody::Datagram(_)));
+        assert!(matches!(&link, LinkBody::Flow(flow) if flow.is_datagram()));
         assert_eq!(
             link.link_endpoints().as_ref().map(|ends| ends.dst.as_str()),
             Some("udp/10.0.0.1:7447")
@@ -3056,11 +3050,11 @@ mod tests {
         let stack = IpStack::<Datagrams, Dial>::new(NODE, &ACCEPT_RX, &ACCEPT_TX, Dial);
         let mut acceptor = stack.acceptor(Listener::with_waiting(1));
         assert_eq!(acceptor.local(), LISTENING);
-        let link: LinkBody<_, _, _, _> = acceptor
+        let link: LinkBody<_, _, _> = acceptor
             .accept()
             .expect("the port is sound")
             .expect("a connection waited");
-        assert!(matches!(link, LinkBody::Stream(_)));
+        assert!(matches!(&link, LinkBody::Flow(flow) if !flow.is_datagram()));
         assert!(link.batch_length_prefixed(), "a stream frames its batches");
         let ends = link.link_endpoints().expect("a connection knows both ends");
         assert_eq!(ends.dst.as_str(), "tcp/10.0.0.7:52000");
@@ -3084,15 +3078,15 @@ mod tests {
                 .with_tls(Dial);
         let mut acceptor = stack.tls_acceptor(Listener::with_waiting(2));
         assert_eq!(acceptor.local(), LISTENING);
-        let link: LinkBody<_, _, _, _> = acceptor
+        let link: LinkBody<_, _, _> = acceptor
             .accept()
             .expect("the port is sound")
             .expect("a connection waited");
-        assert!(matches!(link, LinkBody::Stream(_)));
+        assert!(matches!(&link, LinkBody::Flow(flow) if !flow.is_datagram()));
         assert!(link.batch_length_prefixed(), "a stream frames its batches");
         assert_eq!(link.link_rx_capacity(), 66);
         assert_eq!(acceptor.refused(), 0);
-        let full: Result<Option<LinkBody<_, _, _, _>>, _> = acceptor.accept();
+        let full: Result<Option<LinkBody<_, _, _>>, _> = acceptor.accept();
         assert!(
             matches!(full, Err(LinkOpenError::Exhausted)),
             "one buffer pair, and the first link holds it"
@@ -3103,7 +3097,7 @@ mod tests {
             "a full node counts the one it closed"
         );
         drop(link);
-        let quiet: Result<Option<LinkBody<_, _, _, _>>, _> = acceptor.accept();
+        let quiet: Result<Option<LinkBody<_, _, _>>, _> = acceptor.accept();
         assert!(
             matches!(quiet, Ok(None)),
             "the refused connection was taken off the port, not left queued"
@@ -3121,7 +3115,7 @@ mod tests {
         let mut stack = IpStack::<Datagrams, Dial>::new(NODE, &IDLE_RX, &IDLE_TX, Dial);
         let mut acceptor = stack.acceptor(Listener::with_waiting(0));
         for _ in 0..3 {
-            let none: Result<Option<LinkBody<_, _, _, _>>, _> = acceptor.accept();
+            let none: Result<Option<LinkBody<_, _, _>>, _> = acceptor.accept();
             assert!(matches!(none, Ok(None)));
         }
         let open = stack
@@ -3140,22 +3134,22 @@ mod tests {
     fn a_connection_with_no_buffer_for_it_is_taken_off_the_port_and_counted() {
         let stack = IpStack::<Datagrams, Dial>::new(NODE, &FULL_RX, &FULL_TX, Dial);
         let mut acceptor = stack.acceptor(Listener::with_waiting(3));
-        let held: LinkBody<_, _, _, _> = acceptor
+        let held: LinkBody<_, _, _> = acceptor
             .accept()
             .expect("a free table")
             .expect("a connection waited");
-        let second: Result<Option<LinkBody<_, _, _, _>>, _> = acceptor.accept();
+        let second: Result<Option<LinkBody<_, _, _>>, _> = acceptor.accept();
         assert!(
             matches!(second, Err(LinkOpenError::Exhausted)),
             "the table is full"
         );
         assert_eq!(acceptor.refused(), 1);
         drop(held);
-        let third: LinkBody<_, _, _, _> = acceptor
+        let third: LinkBody<_, _, _> = acceptor
             .accept()
             .expect("the buffers came back")
             .expect("the third connection still waited, the second was not left queued");
-        assert!(matches!(third, LinkBody::Stream(_)));
+        assert!(matches!(&third, LinkBody::Flow(flow) if !flow.is_datagram()));
         assert_eq!(
             acceptor.refused(),
             1,
@@ -3176,7 +3170,7 @@ mod tests {
             broken: true,
             ..Listener::with_waiting(1)
         });
-        let broken: Result<Option<LinkBody<_, _, _, _>>, _> = acceptor.accept();
+        let broken: Result<Option<LinkBody<_, _, _>>, _> = acceptor.accept();
         assert!(matches!(broken, Err(LinkOpenError::Unsupported)));
         assert_eq!(acceptor.refused(), 0);
     }
@@ -3757,6 +3751,7 @@ mod tests {
 
         impl StreamSocket for Handshaking {
             type Error = ();
+            type Carried = crate::erased_socket::Present;
 
             fn ends(&self) -> StreamEnds<'_> {
                 self.channel.ends()
@@ -4199,6 +4194,7 @@ mod tests {
 
         impl DatagramSocket for Waitable {
             type Error = ();
+            type Carried = crate::erased_socket::Present;
             type Waits = crate::session_drive::NoWaits;
             type Net = ();
 
@@ -4253,6 +4249,7 @@ mod tests {
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     impl DatagramSocket for Hosts {
         type Error = ();
+        type Carried = crate::erased_socket::Present;
         type Waits = crate::session_drive::NoWaits;
         type Net = alloc::rc::Rc<core::cell::Cell<usize>>;
         const RESOLVES: bool = true;
@@ -4484,9 +4481,10 @@ mod tests {
             .expect("a datagram link");
         // SAFETY: the copy is read while the opened link, which holds its sink, lives.
         let whole = unsafe { datagram.pump().reference() };
-        let LinkBody::Datagram(flow) = &*whole else {
-            panic!("a udp/ dial is the stack's own link over a datagram flow");
+        let LinkBody::Flow(flow) = &*whole else {
+            panic!("a udp/ dial is the stack's own link");
         };
+        assert!(flow.is_datagram(), "over a datagram socket");
         assert_eq!(
             core::ptr::from_ref(flow) as usize - CellRef::as_ptr(&whole) as usize,
             core::mem::align_of_val(flow),
@@ -4505,9 +4503,10 @@ mod tests {
             .expect("a stream link");
         // SAFETY: the copy is read while the opened link, which holds its sink, lives.
         let whole = unsafe { stream.pump().reference() };
-        let LinkBody::Stream(flow) = &*whole else {
-            panic!("a tcp/ dial is the stack's own link over a stream flow");
+        let LinkBody::Flow(flow) = &*whole else {
+            panic!("a tcp/ dial is the stack's own link");
         };
+        assert!(!flow.is_datagram(), "over a stream");
         assert_eq!(
             core::ptr::from_ref(flow) as usize - CellRef::as_ptr(&whole) as usize,
             core::mem::align_of_val(flow)
@@ -4592,8 +4591,7 @@ mod tests {
                 .expect("a frame the link lends");
             whole.tx_slot_abort(lent.grant.slot);
             let variant = match &*whole {
-                LinkBody::Datagram(flow) => flow.tx_lend(1, Priority::DEFAULT),
-                LinkBody::Stream(flow) => flow.tx_lend(1, Priority::DEFAULT),
+                LinkBody::Flow(flow) => flow.tx_lend(1, Priority::DEFAULT),
                 LinkBody::Added(..) => panic!("a udp/ or tcp/ dial is the stack's own link"),
             };
             assert_eq!(
@@ -4800,6 +4798,7 @@ mod tests {
 
         impl StreamSocket for Counted {
             type Error = ();
+            type Carried = crate::erased_socket::Present;
 
             fn ends(&self) -> StreamEnds<'_> {
                 self.0.ends()
@@ -4838,7 +4837,7 @@ mod tests {
         })
         .expect("a heap cell");
         assert!(
-            matches!(&*placed, LinkBody::Stream(_)),
+            matches!(&*placed, LinkBody::Flow(flow) if !flow.is_datagram()),
             "the placed link is the stack's stream variant"
         );
         let at = CellRc::as_ptr(&placed);
@@ -5393,6 +5392,7 @@ mod tests {
 
         impl DatagramSocket for Inbox {
             type Error = ();
+            type Carried = crate::erased_socket::Present;
             #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
             type Waits = crate::session_drive::NoWaits;
             type Net = ();
@@ -5572,7 +5572,7 @@ mod tests {
         /// its socket and is asked once a wait finds it, and the link waits for nothing. Turned red
         /// by a port that names its socket while a source waits (`DatagramPort::input_wait`), one
         /// asked only when ready meanwhile (`DatagramPort::asked_when_ready`), or a link that does
-        /// not wait for the port (`DatagramFlow::waits_for_buffer`).
+        /// not wait for the port (`StreamFlow::waits_for_buffer`).
         #[cfg(feature = "session-unicast-accept")]
         #[test]
         fn a_source_a_peers_link_read_waits_for_the_port_that_names_no_wait() {

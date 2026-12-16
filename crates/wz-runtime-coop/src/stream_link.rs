@@ -71,14 +71,16 @@ use wz_session_core::link::records::TxLane;
 use wz_session_core::link::RoomPermit;
 use wz_session_core::link::{
     LinkDropCause, LinkEnds, LinkRoom, LinkSendOutcome, LostCause, RoomAnswer, RoomWait, TxLent,
-    TxSlot, DEFAULT_LINK_MTU, STREAM_BATCH_LENGTH_BYTES,
+    TxSlot, DEFAULT_LINK_MTU, STREAM_BATCH_LENGTH_BYTES, UDP_LINK_MTU,
 };
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
 use wz_session_core::session_init_params::TcpConnection;
 
 use crate::atomic::{AtomicU8, Ordering};
-use crate::erased_socket::{ErasedSocket, HoldsSocket, PlacedSockets, SocketFault, StreamSide};
+use crate::erased_socket::{
+    Absent, AnySide, Carry, ErasedSocket, HoldsSocket, PlacedSockets, SocketFault, StreamSide,
+};
 use crate::link_storage::{RxRegion, TxRegion};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::WaitOn;
@@ -102,6 +104,9 @@ use wz_session_core::byte_cells::CellFlag;
 use wz_session_core::byte_cells::CountCell;
 #[cfg(feature = "transport-lowlatency")]
 use wz_session_core::runtime_cell::FlagCell;
+
+mod datagram;
+pub use datagram::DatagramPeer;
 
 /// The receive buffer of a link that takes the largest batch zenoh can negotiate: its length and
 /// the batch behind it.
@@ -193,11 +198,12 @@ pub trait StreamSocket: Sized {
     /// before every frame, its write saying nothing of the room left.
     const WRITES_NOW: bool = false;
 
-    /// Whether a stream of this type can be made at all: `false` for [`NoStream`], the stream of a
-    /// dial a stack does not carry. A stack that names no stream it can make holds links with none
-    /// of the stream flow's code (`crate::ip_stack::SlotFlows`). The datagram twin is
-    /// `DatagramSocket::CARRIED`.
-    const CARRIED: bool = true;
+    /// Whether a stream of this type can be made at all: `Absent` for [`NoStream`], the stream
+    /// of a dial a stack does not carry, and `Present` for every stream that is one. A stack that
+    /// names no stream it can make holds links with none of the stream flow's state or code
+    /// (`crate::erased_socket::PlacedSockets::Streams`). The datagram twin is
+    /// `DatagramSocket::Carried`.
+    type Carried: Carry;
 
     /// Whether the stack resets the connection when the stream is let go of with input of its
     /// peer's still unread, and throws away what it had not yet delivered of the stream's own, as
@@ -1136,7 +1142,7 @@ pub enum NoStream {}
 impl StreamSocket for NoStream {
     type Error = core::convert::Infallible;
 
-    const CARRIED: bool = false;
+    type Carried = Absent;
 
     fn ends(&self) -> StreamEnds<'_> {
         match *self {}
@@ -1743,6 +1749,188 @@ impl StreamFraming {
     }
 }
 
+/// How a link's units lie, read off what the link is ([`FlowKind`]): its stream's framing, or a
+/// datagram socket's, whose unit is a datagram whole with no head of the link's own. Each question
+/// is the framing's of a stream, answered here for a datagram, so the link asks one value whatever
+/// it is over.
+#[derive(Clone, Copy)]
+enum Framing<'a> {
+    /// A stream's or a serial line's.
+    Stream(&'a StreamFraming),
+    /// A datagram socket's.
+    Datagram,
+}
+
+impl Framing<'_> {
+    /// [`StreamFraming::frame_bound`]; a datagram is the batch whole.
+    fn frame_bound(self, batch: usize) -> Option<usize> {
+        match self {
+            Self::Stream(framing) => framing.frame_bound(batch),
+            Self::Datagram => Some(batch),
+        }
+    }
+
+    /// [`StreamFraming::sealed_room`].
+    fn sealed_room(self, batch: usize) -> usize {
+        match self {
+            Self::Stream(framing) => framing.sealed_room(batch),
+            Self::Datagram => batch,
+        }
+    }
+
+    /// [`StreamFraming::headroom`]; the socket writes a datagram's own headers.
+    fn headroom(self) -> usize {
+        match self {
+            Self::Stream(framing) => framing.headroom(),
+            Self::Datagram => 0,
+        }
+    }
+
+    /// [`StreamFraming::length_prefixed`]; a datagram has no length of the link's own.
+    fn length_prefixed(self) -> bool {
+        match self {
+            Self::Stream(framing) => framing.length_prefixed(),
+            Self::Datagram => false,
+        }
+    }
+
+    /// [`StreamFraming::opening`]; a datagram link awaits no answer.
+    #[inline(always)]
+    fn opening(self) -> bool {
+        match self {
+            Self::Stream(framing) => framing.opening(),
+            Self::Datagram => false,
+        }
+    }
+
+    /// [`StreamFraming::open`].
+    #[cfg(feature = "ws")]
+    fn open(self, held: &[u8]) -> Option<Result<usize, ()>> {
+        match self {
+            Self::Stream(framing) => framing.open(held),
+            Self::Datagram => None,
+        }
+    }
+
+    /// [`StreamFraming::front`]. A datagram is read only into a buffer that holds nothing of its
+    /// own, so what is held is one datagram whole; an empty one is passed over by the read.
+    fn front(self, held: &mut [u8], capacity: usize, consume: bool) -> Front {
+        match self {
+            Self::Stream(framing) => framing.front(held, capacity, consume),
+            Self::Datagram => match held.len() {
+                0 => Front::Partial { need: 1 },
+                len => Front::Batch {
+                    at: 0,
+                    len,
+                    used: len,
+                },
+            },
+        }
+    }
+
+    /// [`StreamFraming::rest`]; a datagram is whole or not read.
+    #[cfg(feature = "session-unicast-accept")]
+    fn rest(self, part: &[u8]) -> Option<usize> {
+        match self {
+            Self::Stream(framing) => framing.rest(part),
+            Self::Datagram => None,
+        }
+    }
+
+    /// [`StreamFraming::through`]. A datagram longer than the buffer was cut by the socket, and
+    /// is refused whole.
+    #[cfg(feature = "handshake-sieve")]
+    fn through(self, unit: &[u8], rx_len: usize) -> Option<Through> {
+        match self {
+            Self::Stream(framing) => framing.through(unit, rx_len),
+            Self::Datagram => None,
+        }
+    }
+
+    /// [`StreamFraming::unwrap`], asked only of a unit [`Self::through`] began, which no
+    /// datagram is.
+    #[cfg(feature = "handshake-sieve")]
+    fn unwrap(
+        self,
+        through: &mut Through,
+        region: &mut [u8],
+        held: usize,
+        from: usize,
+    ) -> Result<(usize, usize), Front> {
+        match self {
+            Self::Stream(framing) => framing.unwrap(through, region, held, from),
+            Self::Datagram => Err(Front::Refused),
+        }
+    }
+
+    /// [`StreamFraming::unreadable`].
+    fn unreadable(self, read: usize) -> Front {
+        match self {
+            Self::Stream(framing) => framing.unreadable(read),
+            Self::Datagram => Front::Refused,
+        }
+    }
+
+    /// [`StreamFraming::passed`].
+    fn passed(self) {
+        if let Self::Stream(framing) = self {
+            framing.passed();
+        }
+    }
+
+    /// [`StreamFraming::seal`]; a datagram is sent as it lies.
+    fn seal(self, slot: &mut [u8], start: usize, end: usize) -> Option<(usize, usize)> {
+        match self {
+            Self::Stream(framing) => framing.seal(slot, start, end),
+            Self::Datagram => (end <= slot.len() && start <= end).then_some((start, end)),
+        }
+    }
+
+    /// [`StreamFraming::mtu`]; a frame is one datagram, held to UDP's link MTU as zenoh-pico's
+    /// is.
+    fn mtu(self, slot_len: usize) -> usize {
+        match self {
+            Self::Stream(framing) => framing.mtu(slot_len),
+            Self::Datagram => slot_len.min(UDP_LINK_MTU),
+        }
+    }
+
+    /// [`StreamFraming::rx_capacity`].
+    fn rx_capacity(self, rx_len: usize) -> usize {
+        match self {
+            Self::Stream(framing) => framing.rx_capacity(rx_len),
+            Self::Datagram => rx_len,
+        }
+    }
+
+    /// [`StreamFraming::owes_control`]; a datagram socket has no unit of its own.
+    fn owes_control(self) -> bool {
+        match self {
+            Self::Stream(framing) => framing.owes_control(),
+            Self::Datagram => false,
+        }
+    }
+
+    /// [`StreamFraming::control_begun`].
+    fn control_begun(self) -> bool {
+        match self {
+            Self::Stream(framing) => framing.control_begun(),
+            Self::Datagram => false,
+        }
+    }
+
+    /// [`StreamFraming::write_control`].
+    fn write_control(
+        self,
+        write: &mut dyn FnMut(&[u8]) -> Result<usize, SocketFault>,
+    ) -> Result<bool, SocketFault> {
+        match self {
+            Self::Stream(framing) => framing.write_control(write),
+            Self::Datagram => Ok(true),
+        }
+    }
+}
+
 /// Write the length of the batch `bytes[start..]` in the room in front of it, as zenoh frames a
 /// stream: where the bytes to write start, `None` when the batch is longer than a length counts or
 /// the room is too short.
@@ -1908,7 +2096,8 @@ fn front(held: &[u8], capacity: usize) -> Front {
 /// The session's link over one connected stream socket, held as an [`ErasedSocket`] whatever its
 /// platform, with its receive buffer and its outbound frames in regions of flags `C`: regions of
 /// the heap on the heap profile, of the image's byte tables on the fixed one. A session reads it
-/// as the stream flow of its link ([`LinkBody::Stream`](crate::link_body::LinkBody::Stream)).
+/// as the flow of its link ([`LinkBody::Flow`](crate::link_body::LinkBody::Flow)), whether its
+/// socket is a stream's or a datagram socket's ([`FlowKind`]).
 ///
 /// The peer is the other end of the connection, so the link has no binding to make: what arrives
 /// is the peer's. The receive buffer bounds the batch the link takes, and so the batch the session
@@ -1919,29 +2108,28 @@ fn front(held: &[u8], capacity: usize) -> Front {
 /// own, and its service writes what it owes and nothing else.
 ///
 /// The socket is held in the place `P` its composer states ([`crate::erased_socket`]): every
-/// stream of the links that compose it, so one body of the link serves them all.
-pub struct StreamFlow<P, C: CellFlag = Cell<bool>> {
+/// stream of the links that compose it, so one body of the link serves them all. The place also
+/// says which flows it carries, and the link lays out the state of those alone ([`FlowKind`]).
+pub struct StreamFlow<P: PlacedSockets, C: CellFlag = Cell<bool>> {
     /// Dropped before the receive buffer (`rx`) and the ring (`tx`): a read the stream posted into
     /// the buffer ([`StreamSocket::read_posted`]), and a write it left standing on a record of the
     /// ring ([`StreamSocket::write_posted`]), end in the stream's drop, before their bytes go.
-    socket: ErasedSocket<P, C, StreamSide>,
-    /// How batches lie on the stream.
-    framing: StreamFraming,
+    /// Held as a socket of either flow, and read as the one its kind says it is
+    /// ([`Self::stream_socket`], `Self::datagram_socket`).
+    socket: ErasedSocket<P, C, AnySide>,
     /// What the link's receive keeps ([`RxHalf`]).
     rx: RxHalf<C>,
     /// What the link's sends keep ([`TxHalf`]).
     tx: TxHalf<C>,
-    /// Why the link is gone, once it is: written by a receive that reads the stream's end or fails
-    /// a read, and by the link's own close, and read by a receive and a send, which may be two
-    /// threads.
-    lost: Lost,
     /// The failure the socket reported first, kept for the deploy to report. Once it holds one,
     /// the link writes nothing more (`Self::unwritable`), while its receive reads what the stream
     /// still holds, and ends the link once it holds nothing more (`Self::end_for_failed_write`).
+    /// A datagram socket's failure, of a receive or of a send after which it sends no more, is
+    /// kept here alike, and its link's loss read from it (`Self::lost`).
     error: FirstError<SocketFault>,
-    /// Whether the link's owner waits on its stream ([`Self::wait_by_owner`]), so its loop does
-    /// not.
-    owner_waits: bool,
+    /// What the link keeps of the flow it is: a stream's framing, end and close, or a datagram
+    /// socket's peer.
+    kind: FlowKind<P, C>,
     /// Whether the link's session established the lean transport, which frames each batch behind
     /// a length of four bytes ([`SessionDatagramLink::lean_framing`]): set by the receive's lend,
     /// read by it and by a send, which may be two threads (`transport-lowlatency`).
@@ -1951,6 +2139,199 @@ pub struct StreamFlow<P, C: CellFlag = Cell<bool>> {
     /// made, so a rule reads a field and not the stack (`link-interfaces`).
     #[cfg(feature = "link-interfaces")]
     subject: Option<wz_session_core::link::LinkSubject>,
+}
+
+use stream_state::StreamState;
+
+/// What a link over a stream or a serial line keeps beside what every link keeps
+/// (`FlowKind::Stream`), apart in a module of its own so that what its close keeps is reached
+/// only under a hold of the link's send half (`TxHold`), as the ring is.
+mod stream_state {
+    #[cfg(feature = "handshake-sieve")]
+    use super::ReadingThrough;
+    #[cfg(feature = "close-tells-peers")]
+    use super::CLOSE_BYTES;
+    use super::{Lost, StreamFraming, TxHold, CLOSE_UNTIMED};
+    #[cfg(feature = "close-tells-peers")]
+    use crate::atomic::AtomicU16;
+    use crate::atomic::Ordering;
+    use wz_session_core::byte_cells::CellFlag;
+    use wz_session_core::runtime_cell::WordCell;
+
+    /// How its batches lie, why it ended, the handshake message it reads through and its close. A
+    /// link over a datagram socket keeps none of it, and a place that holds no stream lays none of
+    /// it out. One struct, so that its flags lie in the room its words leave.
+    pub(in crate::stream_link) struct StreamState<C: CellFlag> {
+        /// How batches lie on the stream.
+        pub(in crate::stream_link) framing: StreamFraming,
+        /// Why the link is gone, once it is: written by a receive that reads the stream's end or
+        /// fails a read, and by the link's own close, and read by a receive and a send, which may
+        /// be two threads.
+        pub(in crate::stream_link) lost: Lost,
+        /// The handshake message the link reads through while its unit is longer than the buffer
+        /// (`Through`), between the receives that read it, until it is passed over; none for any
+        /// other unit.
+        #[cfg(feature = "handshake-sieve")]
+        pub(in crate::stream_link) through: ReadingThrough,
+        /// Whether a handshake message longer than the buffer is read through or ends the link
+        /// (`StreamFlow::read_handshakes_through`).
+        #[cfg(feature = "handshake-sieve")]
+        pub(in crate::stream_link) reads_through: bool,
+        /// How long the link's close waits with the stream taking none of what the ring holds,
+        /// in microseconds (`TxPipeline::close_wait_us`): told by the session once it is
+        /// established, and none before, when no queue of the session's stands to drain. Told
+        /// once, before any close reads it, so no order is asked of it.
+        close_wait_us: C::Word,
+        /// Whether the link's close has begun: its framing told, so its own closing unit is
+        /// written once. Read and written under a hold.
+        closing: C,
+        /// When the close gives up on the stream, on its closer's clock: `CLOSE_UNTIMED` while
+        /// its wait starts at the next turn, `CLOSE_ENDED` once the stream's sending half has
+        /// ended. Read and written under a hold.
+        close_due_us: C::Word,
+        /// Whether the close has ended the stream's sending direction, so it is ended once
+        /// however many turns wait for its delivery. Read and written under a hold.
+        shut: C,
+        /// The Close the link keeps for its ring of one record until the frame in it is written
+        /// ([`Self::keep_close`]), its header first: none at zero, which no Close's header is.
+        /// Read and written under a hold.
+        #[cfg(feature = "close-tells-peers")]
+        kept_close: AtomicU16,
+    }
+
+    impl<C: CellFlag> StreamState<C> {
+        /// The state of a link whose batches lie as `framing` says, standing, read through
+        /// nothing, and with no close begun or told its wait.
+        pub(in crate::stream_link) fn new(framing: StreamFraming) -> Self {
+            Self {
+                framing,
+                lost: Lost::standing(),
+                #[cfg(feature = "handshake-sieve")]
+                through: ReadingThrough::none(),
+                #[cfg(feature = "handshake-sieve")]
+                reads_through: true,
+                close_wait_us: WordCell::new(0),
+                closing: C::new(false),
+                close_due_us: WordCell::new(CLOSE_UNTIMED),
+                shut: C::new(false),
+                #[cfg(feature = "close-tells-peers")]
+                kept_close: AtomicU16::new(0),
+            }
+        }
+
+        /// Keep `wait_us` as the close's wait for the stream ([`Self::close_wait_us`]).
+        pub(in crate::stream_link) fn set_close_wait_us(&self, wait_us: u64) {
+            self.close_wait_us
+                .store(wait_us, core::sync::atomic::Ordering::Relaxed);
+        }
+
+        /// How long the link's close waits for the stream to take what the ring holds.
+        pub(in crate::stream_link) fn close_wait_us(&self) -> u64 {
+            self.close_wait_us
+                .load(core::sync::atomic::Ordering::Relaxed)
+        }
+
+        /// Mark the link's close begun, under `_tx`: `true` for the turn that begins it,
+        /// `false` after.
+        pub(in crate::stream_link) fn begin_close(&self, _tx: &TxHold<'_, C>) -> bool {
+            !self.closing.load(Ordering::Relaxed) && {
+                self.closing.store(true, Ordering::Relaxed);
+                true
+            }
+        }
+
+        /// Mark the stream's sending direction ended by the close, under `_tx`: `true` for the
+        /// turn that ends it, `false` after.
+        pub(in crate::stream_link) fn begin_shutdown(&self, _tx: &TxHold<'_, C>) -> bool {
+            !self.shut.load(Ordering::Relaxed) && {
+                self.shut.store(true, Ordering::Relaxed);
+                true
+            }
+        }
+
+        /// Keep `close`, the link's last write, under `_tx`, until its ring has room for it.
+        #[cfg(feature = "close-tells-peers")]
+        pub(in crate::stream_link) fn keep_close(
+            &self,
+            _tx: &TxHold<'_, C>,
+            close: [u8; CLOSE_BYTES],
+        ) {
+            self.kept_close
+                .store(u16::from_be_bytes(close), Ordering::Relaxed);
+        }
+
+        /// The Close the link kept ([`Self::keep_close`]), under `_tx`, kept no more.
+        #[cfg(feature = "close-tells-peers")]
+        pub(in crate::stream_link) fn take_close(
+            &self,
+            _tx: &TxHold<'_, C>,
+        ) -> Option<[u8; CLOSE_BYTES]> {
+            let kept = self.kept_close.load(Ordering::Relaxed);
+            self.kept_close.store(0, Ordering::Relaxed);
+            (kept != 0).then_some(kept.to_be_bytes())
+        }
+
+        /// Whether the link keeps its Close ([`Self::keep_close`]), under `_tx`.
+        #[inline(always)]
+        pub(in crate::stream_link) fn keeps_close(&self, _tx: &TxHold<'_, C>) -> bool {
+            #[cfg(feature = "close-tells-peers")]
+            {
+                self.kept_close.load(Ordering::Relaxed) != 0
+            }
+            #[cfg(not(feature = "close-tells-peers"))]
+            {
+                false
+            }
+        }
+
+        /// When the close gives up on the stream, under `_tx`: `CLOSE_UNTIMED` until its first
+        /// turn, `CLOSE_ENDED` once it ended the stream's sending half.
+        pub(in crate::stream_link) fn close_due_us(&self, _tx: &TxHold<'_, C>) -> u64 {
+            self.close_due_us.load(Ordering::Relaxed)
+        }
+
+        /// Keep `due_us` as when the close gives up on the stream, under `_tx`.
+        pub(in crate::stream_link) fn set_close_due_us(&self, _tx: &TxHold<'_, C>, due_us: u64) {
+            self.close_due_us.store(due_us, Ordering::Relaxed);
+        }
+    }
+}
+
+/// What a link keeps of the flow it is, as its place carries it: a stream's state
+/// ([`StreamState`]) or a datagram socket's peer ([`DatagramPeer`]). A flow its place carries
+/// none of is held as a type of no value ([`Carry::Hold`]), so a link over a place of one flow
+/// lays out that flow's state alone and no tag, and one over a place of both, the larger and a tag.
+enum FlowKind<P: PlacedSockets, C: CellFlag> {
+    /// A stream's or a serial line's.
+    Stream(<P::Streams as Carry>::Hold<StreamState<C>>),
+    /// A datagram socket's.
+    Datagram(<P::Datagrams as Carry>::Hold<DatagramPeer>),
+}
+
+/// What a link of a flow its place carries none of is refused with.
+const UNCARRIED: &str = "a link of a flow its place carries none of";
+
+impl<P: PlacedSockets, C: CellFlag> FlowKind<P, C> {
+    /// A stream's, its batches framed by `framing`. A place that carries no stream refuses it.
+    fn stream(framing: StreamFraming) -> Self {
+        assert!(<P::Streams as Carry>::IS, "{UNCARRIED}");
+        match P::Streams::hold(StreamState::new(framing)) {
+            Some(state) => Self::Stream(state),
+            // SAFETY: a flow holds every value where it is carried (`Carry::hold`), which the
+            // assertion above holds.
+            None => unsafe { core::hint::unreachable_unchecked() },
+        }
+    }
+
+    /// A datagram socket's, bound to `peer`. A place that carries no datagram socket refuses it.
+    fn datagram(peer: DatagramPeer) -> Self {
+        assert!(<P::Datagrams as Carry>::IS, "{UNCARRIED}");
+        match P::Datagrams::hold(peer) {
+            Some(peer) => Self::Datagram(peer),
+            // SAFETY: as for a stream's (`Self::stream`).
+            None => unsafe { core::hint::unreachable_unchecked() },
+        }
+    }
 }
 
 /// The half of a [`StreamFlow`] a receive reaches: the buffer the stream is read into and what
@@ -1993,15 +2374,9 @@ struct RxHalf<C: CellFlag> {
     switches: Cell<usize>,
     /// What the receive under way lends next, as the session asks while it is lent a batch.
     asked: Cell<Asked>,
-    /// The handshake message the link reads through while its unit is longer than the buffer
-    /// ([`Through`]), between the receives that read it, until it is passed over; none for
-    /// any other unit.
-    #[cfg(feature = "handshake-sieve")]
-    through: ReadingThrough,
-    /// Whether a handshake message longer than the buffer is read through or ends the link
-    /// ([`StreamFlow::read_handshakes_through`]).
-    #[cfg(feature = "handshake-sieve")]
-    reads_through: bool,
+    /// Whether the link's owner waits on its socket for input ([`StreamFlow::wait_by_owner`]), so
+    /// its loop does not.
+    owner_waits: bool,
 }
 
 /// What a receive does next: lend its first batch, and then what the session asked of the batch it
@@ -2075,14 +2450,9 @@ use tx_half::{TxHalf, TxHold, CLOSE_ENDED, CLOSE_UNTIMED};
 /// The half of a [`StreamFlow`] a send reaches, apart in a module of its own so that what it
 /// keeps is reached only through a hold of it ([`TxHold`]).
 mod tx_half {
-    #[cfg(feature = "close-tells-peers")]
-    use super::CLOSE_BYTES;
-    #[cfg(feature = "close-tells-peers")]
-    use crate::atomic::AtomicU16;
     use crate::atomic::{AtomicBool, Ordering};
     use crate::link_storage::TxRegion;
     use wz_session_core::byte_cells::CellFlag;
-    use wz_session_core::runtime_cell::WordCell;
 
     /// The ring the session encodes its frames into and the link writes to its stream from. A
     /// send, a question of room and a service's write reach it, and a receive reaches it to write
@@ -2096,26 +2466,6 @@ mod tx_half {
         held: AtomicBool,
         /// The ring, and the memory it is laid over.
         region: TxRegion<C>,
-        /// How long the link's close waits with the stream taking none of what the ring holds,
-        /// in microseconds (`TxPipeline::close_wait_us`): told by the session once it is
-        /// established, and none before, when no queue of the session's stands to drain. Told
-        /// once, before any close reads it, so no order is asked of it.
-        close_wait_us: C::Word,
-        /// Whether the link's close has begun: its framing told, so its own closing unit is
-        /// written once. Read and written under a hold.
-        closing: C,
-        /// When the close gives up on the stream, on its closer's clock: [`CLOSE_UNTIMED`] while
-        /// its wait starts at the next turn, [`CLOSE_ENDED`] once the stream's sending half has
-        /// ended. Read and written under a hold.
-        close_due_us: C::Word,
-        /// Whether the close has ended the stream's sending direction, so it is ended once
-        /// however many turns wait for its delivery. Read and written under a hold.
-        shut: C,
-        /// The Close the link keeps for its ring of one record until the frame in it is written
-        /// ([`TxHold::keep_close`]), its header first: none at zero, which no Close's header is.
-        /// Read and written under a hold.
-        #[cfg(feature = "close-tells-peers")]
-        kept_close: AtomicU16,
         /// Where the frames of room the link promised are counted ([`TxHold::promise`]): the word
         /// of the row that holds the link, lent as the link is placed, counted up under a hold and
         /// down by a permit's drop, which may be on any thread and after the link went
@@ -2124,10 +2474,10 @@ mod tx_half {
         promises: wz_session_core::promise_word::PromiseSeat,
     }
 
-    /// A close whose wait starts at its next turn ([`TxHalf::close_due_us`]).
+    /// A close whose wait starts at its next turn (`StreamState::close_due_us`).
     pub(super) const CLOSE_UNTIMED: u64 = 0;
 
-    /// A close that has ended its stream's sending half ([`TxHalf::close_due_us`]).
+    /// A close that has ended its stream's sending half (`StreamState::close_due_us`).
     pub(super) const CLOSE_ENDED: u64 = u64::MAX;
 
     impl<C: CellFlag> TxHalf<C> {
@@ -2136,12 +2486,6 @@ mod tx_half {
             Self {
                 held: AtomicBool::new(false),
                 region: tx,
-                close_wait_us: WordCell::new(0),
-                closing: C::new(false),
-                close_due_us: WordCell::new(CLOSE_UNTIMED),
-                shut: C::new(false),
-                #[cfg(feature = "close-tells-peers")]
-                kept_close: AtomicU16::new(0),
                 #[cfg(wz_room_promises)]
                 promises: wz_session_core::promise_word::PromiseSeat::empty(),
             }
@@ -2151,18 +2495,6 @@ mod tx_half {
         #[cfg(wz_room_promises)]
         pub(super) fn lend_promises(&self, word: wz_session_core::promise_word::PromiseLend) {
             self.promises.lend(word);
-        }
-
-        /// Keep `wait_us` as the close's wait for the stream ([`Self::close_wait_us`]).
-        pub(super) fn set_close_wait_us(&self, wait_us: u64) {
-            self.close_wait_us
-                .store(wait_us, core::sync::atomic::Ordering::Relaxed);
-        }
-
-        /// How long the link's close waits for the stream to take what the ring holds.
-        pub(super) fn close_wait_us(&self) -> u64 {
-            self.close_wait_us
-                .load(core::sync::atomic::Ordering::Relaxed)
         }
 
         /// The half, held, when no other holder has it now. Out of line: every reach of the half
@@ -2214,62 +2546,6 @@ mod tx_half {
         /// The link's ring.
         pub(super) fn region(&self) -> &TxRegion<C> {
             &self.half.region
-        }
-
-        /// Mark the link's close begun: `true` for the turn that begins it, `false` after.
-        pub(super) fn begin_close(&self) -> bool {
-            !self.half.closing.load(Ordering::Relaxed) && {
-                self.half.closing.store(true, Ordering::Relaxed);
-                true
-            }
-        }
-
-        /// Mark the stream's sending direction ended by the close: `true` for the turn that ends
-        /// it, `false` after.
-        pub(super) fn begin_shutdown(&self) -> bool {
-            !self.half.shut.load(Ordering::Relaxed) && {
-                self.half.shut.store(true, Ordering::Relaxed);
-                true
-            }
-        }
-
-        /// Keep `close`, the link's last write, until its ring has room for it.
-        #[cfg(feature = "close-tells-peers")]
-        pub(super) fn keep_close(&self, close: [u8; CLOSE_BYTES]) {
-            self.half
-                .kept_close
-                .store(u16::from_be_bytes(close), Ordering::Relaxed);
-        }
-
-        /// The Close the link kept ([`Self::keep_close`]), kept no more.
-        #[cfg(feature = "close-tells-peers")]
-        pub(super) fn take_close(&self) -> Option<[u8; CLOSE_BYTES]> {
-            let kept = self.half.kept_close.load(Ordering::Relaxed);
-            self.half.kept_close.store(0, Ordering::Relaxed);
-            (kept != 0).then_some(kept.to_be_bytes())
-        }
-
-        /// Whether the link keeps its Close ([`Self::keep_close`]).
-        #[inline(always)]
-        pub(super) fn keeps_close(&self) -> bool {
-            #[cfg(feature = "close-tells-peers")]
-            {
-                self.half.kept_close.load(Ordering::Relaxed) != 0
-            }
-            #[cfg(not(feature = "close-tells-peers"))]
-            {
-                false
-            }
-        }
-
-        /// When the close gives up on the stream ([`TxHalf::close_due_us`]).
-        pub(super) fn close_due_us(&self) -> u64 {
-            self.half.close_due_us.load(Ordering::Relaxed)
-        }
-
-        /// Keep `due_us` as when the close gives up on the stream ([`TxHalf::close_due_us`]).
-        pub(super) fn set_close_due_us(&self, due_us: u64) {
-            self.half.close_due_us.store(due_us, Ordering::Relaxed);
         }
 
         /// How many frames of room the promises counted in the link's row hold now
@@ -2465,11 +2741,23 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// type of the stream's, so a stack's open over several stream types is one body.
     pub(crate) fn erased_in(
         place: &mut MaybeUninit<Self>,
-        socket: ErasedSocket<P, C, StreamSide>,
-        mut rx_buf: RxRegion<C>,
+        socket: ErasedSocket<P, C, AnySide>,
+        rx_buf: RxRegion<C>,
         held: usize,
         tx: TxRegion<C>,
         framing: StreamFraming,
+    ) -> &mut Self {
+        Self::kind_in(place, socket, rx_buf, held, tx, FlowKind::stream(framing))
+    }
+
+    /// The link over `socket`, of the flow `kind` says, written field by field in `place`.
+    fn kind_in(
+        place: &mut MaybeUninit<Self>,
+        socket: ErasedSocket<P, C, AnySide>,
+        mut rx_buf: RxRegion<C>,
+        held: usize,
+        tx: TxRegion<C>,
+        kind: FlowKind<P, C>,
     ) -> &mut Self {
         // A field added to the driver and not written below would be read uninitialised. This
         // names every field with no `..`, so adding one without naming it here (and so without
@@ -2477,21 +2765,31 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let _every_field_is_written = |driver: &Self| {
             let Self {
                 socket: _,
-                framing: _,
                 rx: _,
                 tx: _,
-                lost: _,
                 error: _,
-                owner_waits: _,
+                kind: _,
                 #[cfg(feature = "transport-lowlatency")]
                     lean: _,
                 #[cfg(feature = "link-interfaces")]
                     subject: _,
             } = driver;
         };
+        // A place states the flows a link over it may be (`FlowKind`): a link of a flow the place
+        // carries none of was refused where its kind was made.
+        let framing = match &kind {
+            FlowKind::Stream(state) => Some(&P::Streams::held(state).framing),
+            FlowKind::Datagram(_) => None,
+        };
+        // SAFETY: a link of a stream's kind is made over a stream or a serial line; a datagram
+        // socket's is made over one alone (`Self::with_peer_in`), and is not read as a stream.
+        let stream = framing.map(|_| unsafe { socket.as_side::<StreamSide>() });
+        // A datagram link's subject is its maker's to write, read off its socket toward its peer.
         #[cfg(feature = "link-interfaces")]
-        let subject = framing.made_subject(socket.ends(), |address, each| {
-            socket.interfaces_of(address, each)
+        let subject = stream.zip(framing).and_then(|(socket, framing)| {
+            framing.made_subject(socket.ends(), |address, each| {
+                socket.interfaces_of(address, each)
+            })
         });
         // A secure channel's peer is named by its certificate, which the subject carries for a
         // rule narrowed by `cert_common_names` and for the link's facts, as upstream's TLS link
@@ -2506,19 +2804,22 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let subject = subject.map(|mut subject| {
             // The stream refused a certificate whose name is past the bound where it opened, so
             // the name it reads is held whole.
+            let Some(socket) = stream else {
+                return subject;
+            };
             socket.peer_common_name(&mut |name| {
                 subject.cert_common_name =
                     wz_session_core::credential_identity::held_common_name(name).ok();
             });
             subject
         });
+        let _ = stream;
         let rx_len = rx_buf.capacity();
         let at = place.as_mut_ptr();
         // SAFETY: `at` is the place, aligned for the driver and this call's alone; each field is
         // written once, in place, and then the driver is whole.
         unsafe {
             core::ptr::addr_of_mut!((*at).socket).write(socket);
-            core::ptr::addr_of_mut!((*at).framing).write(framing);
             core::ptr::addr_of_mut!((*at).rx).write(RxHalf {
                 buf: RefCell::new(rx_buf),
                 len: Cell::new(rx_len),
@@ -2536,15 +2837,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 #[cfg(test)]
                 switches: Cell::new(0),
                 asked: Cell::new(Asked::Lend),
-                #[cfg(feature = "handshake-sieve")]
-                through: ReadingThrough::none(),
-                #[cfg(feature = "handshake-sieve")]
-                reads_through: true,
+                owner_waits: false,
             });
             core::ptr::addr_of_mut!((*at).tx).write(TxHalf::new(tx));
-            core::ptr::addr_of_mut!((*at).lost).write(Lost::standing());
             core::ptr::addr_of_mut!((*at).error).write(FirstError::none());
-            core::ptr::addr_of_mut!((*at).owner_waits).write(false);
+            core::ptr::addr_of_mut!((*at).kind).write(kind);
             #[cfg(feature = "transport-lowlatency")]
             core::ptr::addr_of_mut!((*at).lean).write(<C as FlagCell>::new(false));
             #[cfg(feature = "link-interfaces")]
@@ -2568,7 +2865,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// so the link is not moved through a second value of its whole size.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     pub fn wait_by_owner(&mut self) {
-        self.owner_waits = self.socket.input_wait().is_some();
+        self.rx.owner_waits = match self.datagram() {
+            Some(_) => self.datagram_socket().input_wait().is_some(),
+            None => self.stream_socket().input_wait().is_some(),
+        };
     }
 
     /// Whether the link reads a handshake message longer than its buffer through, the extensions
@@ -2577,33 +2877,91 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// stack makes the link. A link set by no stack reads it through.
     #[cfg(feature = "handshake-sieve")]
     pub fn read_handshakes_through(&mut self, through: bool) {
-        self.rx.reads_through = through;
+        if let FlowKind::Stream(state) = &mut self.kind {
+            P::Streams::held_mut(state).reads_through = through;
+        }
     }
 
     /// Whether the link's owner waits on its stream, so its loop does not: as the link was set
     /// when it was made (`wait_by_owner`).
     fn owner_waits_input(&self) -> bool {
-        self.owner_waits
+        self.rx.owner_waits
     }
 
-    /// The failure the socket reported first, the one that ended the link, if it has failed.
+    /// What the link keeps of its stream, where it is over one: none for a datagram socket's
+    /// link, and none built where the place holds no stream (`PlacedSockets::Streams`).
+    #[inline(always)]
+    fn stream(&self) -> Option<&StreamState<C>> {
+        match &self.kind {
+            FlowKind::Stream(state) => Some(P::Streams::held(state)),
+            FlowKind::Datagram(_) => None,
+        }
+    }
+
+    /// How the link's units lie ([`Framing`]).
+    #[inline(always)]
+    fn framing(&self) -> Framing<'_> {
+        match self.stream() {
+            Some(state) => Framing::Stream(&state.framing),
+            None => Framing::Datagram,
+        }
+    }
+
+    /// The handshake message the link reads through, where it is over a stream.
+    #[cfg(feature = "handshake-sieve")]
+    #[inline(always)]
+    fn through(&self) -> Option<&ReadingThrough> {
+        self.stream().map(|state| &state.through)
+    }
+
+    /// Whether the link reads a handshake message through now.
+    #[cfg(feature = "handshake-sieve")]
+    #[inline(always)]
+    fn reading_through(&self) -> bool {
+        self.through().is_some_and(ReadingThrough::is_on)
+    }
+
+    /// The link's socket read as the stream or serial line it is: asked only of a link its
+    /// kind does not say is a datagram socket's, so the type the place names for streams is
+    /// read with no table between.
+    #[inline(always)]
+    fn stream_socket(&self) -> &ErasedSocket<P, C, StreamSide> {
+        debug_assert!(self.datagram().is_none());
+        // SAFETY: asked only of a link not of a datagram socket's kind, which its maker made
+        // over a stream or a serial line (`Self::erased_in`).
+        unsafe { self.socket.as_side() }
+    }
+
+    /// The failure the socket reported first, if it has failed: the one that ended a stream's
+    /// link, and a datagram socket's first failure of a receive or of a send after which it sends
+    /// no more.
     pub fn error(&self) -> Option<SocketFault> {
         self.error.get()
     }
 
     /// The link is gone, for `cause`, or for the failure the stream reported first when it
     /// reported one (a write that failed before the receive read the stream's end); the first cause
-    /// is the one kept.
+    /// is the one kept. A datagram link has no end of its own: its loss is its socket's failure,
+    /// read off what it kept (`Self::lost`).
     /// Out of line: every way a link ends comes here, one body for all of them.
     #[inline(never)]
     fn end(&self, cause: LostCause) {
-        self.lost
-            .end(self.error.get().map_or(cause, |first| first.cause()));
+        if let Some(state) = self.stream() {
+            state
+                .lost
+                .end(self.error.get().map_or(cause, |first| first.cause()));
+        }
     }
 
-    /// Whether the link writes nothing more: it is gone, or its stream failed a write or a read.
+    /// Whether the link is gone: a stream's link once it ended. A datagram link is never gone of
+    /// itself.
+    fn gone(&self) -> bool {
+        self.stream().is_some_and(|state| state.lost.gone())
+    }
+
+    /// Whether the link writes nothing more: it is gone, or its socket failed a write or a read.
     fn unwritable(&self) -> bool {
-        self.lost.gone() || self.error.held()
+        self.gone() || self.error.held()
     }
 
     /// Whether the next receive takes input without a wait for the stream: a whole batch in the
@@ -2613,8 +2971,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// buffer short of its end, so a wait follows it; a pooled buffer spent to its end is given
     /// back empty, and its link waits.
     fn input_held(&self) -> bool {
+        if self.datagram().is_some() {
+            return self.datagram_held();
+        }
         // A read posted into the buffer that completed holds its bytes there, unread by the link.
-        if self.socket.completes_into_buffer() && self.socket.posted_read() == PostedRead::Done {
+        if self.stream_socket().completes_into_buffer()
+            && self.stream_socket().posted_read() == PostedRead::Done
+        {
             return true;
         }
         // Input the stream holds unread, which its owner's wait on the socket would not find. A
@@ -2625,7 +2988,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             feature = "alloc",
             not(feature = "session-slot")
         ))]
-        if self.owner_waits && self.socket.holds_unread() {
+        if self.rx.owner_waits && self.stream_socket().holds_unread() {
             return true;
         }
         match self.rx.behind.get() {
@@ -2640,9 +3003,22 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// read posted there and taken once it completed. A buffer of a pool (`pooled`) is read in
     /// the call: a read posted into it would keep it the link's for as long as its peer is quiet,
     /// so a pool smaller than its links would leave the rest none to read their peers with.
+    ///
+    /// A datagram link reads the next datagram its binding admits, into a buffer that holds
+    /// nothing of its own (`StreamFraming::front`); a failure is kept for the link to report and
+    /// reads as nothing queued, the link's end read from it once a step finds nothing more
+    /// ([`Self::lost`]).
     #[inline(always)]
     fn read_room(&self, room: &mut [u8], pooled: bool) -> Result<Option<usize>, SocketFault> {
-        if self.socket.completes_into_buffer() && !pooled {
+        if let Some(peer) = self.datagram() {
+            return Ok(self
+                .next_admitted(peer, room, pooled)
+                .unwrap_or_else(|fault| {
+                    self.receive_failed(fault);
+                    None
+                }));
+        }
+        if self.stream_socket().completes_into_buffer() && !pooled {
             // SAFETY: a read is posted only here, into a buffer of the link's own, which it never
             // gives back, by the receive's read for the rest of a batch, after the part was moved
             // to the front of the buffer, and the receive then ends on that part (`Behind::part`)
@@ -2653,9 +3029,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             // buffer is dropped after the stream (the field order of `StreamFlow`), and the
             // stack that made the link lent a buffer that lies apart from it
             // (`StreamSocket::COMPLETES_INTO_BUFFER`).
-            unsafe { self.socket.read_posted(room) }
+            unsafe { self.stream_socket().read_posted(room) }
         } else {
-            self.socket.try_read(room)
+            self.stream_socket().try_read(room)
         }
     }
 
@@ -2678,7 +3054,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         // unit's, which the sieve would take for its own.
         // The receive moved the unit to the front of the buffer before it reads for the rest.
         #[cfg(feature = "handshake-sieve")]
-        if self.rx.through.is_on() {
+        if self.reading_through() {
             return self.room_through(bytes, held);
         }
         #[cfg(feature = "session-unicast-accept")]
@@ -2704,7 +3080,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // the client, size ledger, about 700 B each).
     #[inline(never)]
     fn receive(&self, mut f: OnUnit<'_>) -> bool {
-        if self.lost.gone() {
+        // A socket that lends each datagram where it queued it is read there, with no buffer.
+        if let Some(peer) = self.datagram() {
+            if self.datagram_socket().lends_in_place() {
+                return self.receive_lent(peer, f);
+            }
+        }
+        if self.gone() {
             return false;
         }
         // A receive from inside `f` finds the buffer lent and reads nothing.
@@ -2724,7 +3106,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         // A link whose end awaits the answer to its opening request reads it first, where its
         // frames will lie; nothing is handed over until it upgraded the connection.
         #[cfg(feature = "ws")]
-        if self.framing.opening() && !self.open(bytes, &mut held, pooled) {
+        if self.framing().opening() && !self.open(bytes, &mut held, pooled) {
             self.rx.held.set(held);
             return false;
         }
@@ -2763,16 +3145,18 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     // there.
                     if self.rx.asked.get() != Asked::Keep {
                         start = start.wrapping_add(used);
-                        self.framing.passed();
+                        self.framing().passed();
                         #[cfg(feature = "handshake-sieve")]
-                        self.rx.through.end();
+                        if let Some(through) = self.through() {
+                            through.end();
+                        }
                     }
                 }
                 // A handshake message longer than the buffer is read through, what the session
                 // does not run passed over; any other unit is answered as the framing answers a
                 // unit it cannot read.
                 #[cfg(feature = "handshake-sieve")]
-                Front::TooLong if self.rx.reads_through => {
+                Front::TooLong if self.stream().is_some_and(|state| state.reads_through) => {
                     match self.through_from(bytes, start, held) {
                         Ok(now) => held = now,
                         Err(answer) => {
@@ -2787,7 +3171,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 // (`vendor/zenoh-pico/src/transport/common/rx.c` @
                 // `return _Z_ERR_TRANSPORT_NO_SPACE;`), or the line's bytes are passed over.
                 Front::TooLong => {
-                    unit = self.framing.unreadable(held.wrapping_sub(start));
+                    unit = self.framing().unreadable(held.wrapping_sub(start));
                     continue;
                 }
                 // The peer's end inside the framing is answered as the framing answers it, with
@@ -2864,7 +3248,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                         Ok(Some(n)) => {
                             held = held.wrapping_add(n);
                             #[cfg(feature = "handshake-sieve")]
-                            if self.rx.through.is_on() {
+                            if self.reading_through() {
                                 unit = self.read_through(
                                     bytes,
                                     start,
@@ -2930,10 +3314,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let start = self.rx.spent.get();
         let held = self.rx.held.get();
         let unread = held.saturating_sub(start);
-        let posted =
-            self.socket.completes_into_buffer() && self.socket.posted_read() != PostedRead::None;
+        let posted = self.stream_socket().completes_into_buffer()
+            && self.stream_socket().posted_read() != PostedRead::None;
         #[cfg(feature = "handshake-sieve")]
-        let sifting = self.rx.through.is_on();
+        let sifting = self.reading_through();
         #[cfg(not(feature = "handshake-sieve"))]
         let sifting = false;
         if !buf.is_kept() || sifting || posted || unread > len {
@@ -2969,7 +3353,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     #[inline(never)]
     fn open(&self, bytes: &mut [u8], held: &mut usize, pooled: bool) -> bool {
         loop {
-            match self.framing.open(bytes.get(..*held).unwrap_or_default()) {
+            match self.framing().open(bytes.get(..*held).unwrap_or_default()) {
                 Some(Ok(head_len)) => {
                     if let Some(answered) = bytes.get_mut(..*held) {
                         if head_len <= answered.len() {
@@ -3018,14 +3402,14 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// as long as it is: a peer's handshake is read in the memory the link holds.
     #[cfg(feature = "handshake-sieve")]
     fn through_from(&self, bytes: &mut [u8], start: usize, held: usize) -> Result<usize, Front> {
-        let refused = self.framing.unreadable(held.saturating_sub(start));
+        let refused = self.framing().unreadable(held.saturating_sub(start));
         #[cfg(feature = "transport-lowlatency")]
         if self.is_lean() {
             return Err(refused);
         }
         let unit = bytes.get(start..held).ok_or(refused)?;
         let through = self
-            .framing
+            .framing()
             .through(unit, self.rx.len.get())
             .ok_or(refused)?;
         self.through_step(through, bytes, start, held)
@@ -3044,19 +3428,21 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         start: usize,
         held: usize,
     ) -> Result<usize, Front> {
-        self.rx.through.end();
+        if let Some(sieve) = self.through() {
+            sieve.end();
+        }
         let len = held.saturating_sub(start);
         let room = bytes.len();
         let region = bytes
             .get_mut(start..)
-            .ok_or_else(|| self.framing.unreadable(len))?;
+            .ok_or_else(|| self.framing().unreadable(len))?;
         let at = through.at();
         let kept = usize::from(through.kept);
         let (out, tail) =
-            self.framing
+            self.framing()
                 .unwrap(&mut through, region, len, at.saturating_add(kept))?;
         // The bytes behind those the framing read are the next unit's, which a refusal leaves.
-        let refused = self.framing.unreadable(tail);
+        let refused = self.framing().unreadable(tail);
         let stays = through
             .sieve
             .take(region.get_mut(at..out).ok_or(refused)?, kept)
@@ -3076,7 +3462,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if (whole && !through.sieve.done()) || (!whole && now >= room) {
             return Err(refused);
         }
-        self.rx.through.keep(through);
+        if let Some(sieve) = self.through() {
+            sieve.keep(through);
+        }
         Ok(now)
     }
 
@@ -3089,12 +3477,15 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     #[cold]
     #[inline(never)]
     fn room_through(&self, bytes: &[u8], held: usize) -> usize {
-        let owed = self.rx.through.unit().map_or(1, |through| {
-            let taken = through.at().saturating_add(usize::from(through.kept));
-            through
-                .owed(bytes.get(taken..held).unwrap_or_default())
-                .max(1)
-        });
+        let owed = self
+            .through()
+            .and_then(ReadingThrough::unit)
+            .map_or(1, |through| {
+                let taken = through.at().saturating_add(usize::from(through.kept));
+                through
+                    .owed(bytes.get(taken..held).unwrap_or_default())
+                    .max(1)
+            });
         held.saturating_add(owed).min(bytes.len())
     }
 
@@ -3110,7 +3501,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         held: &mut usize,
         consume: bool,
     ) -> Front {
-        if let Some(through) = self.rx.through.unit() {
+        if let Some(through) = self.through().and_then(ReadingThrough::unit) {
             match self.through_step(through, bytes, start, *held) {
                 Ok(now) => *held = now,
                 Err(answer) => return answer,
@@ -3125,7 +3516,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     #[cold]
     #[inline(never)]
     fn front_through(&self, held: &[u8]) -> Front {
-        let Some(through) = self.rx.through.unit() else {
+        let Some(through) = self.through().and_then(ReadingThrough::unit) else {
             return Front::Partial {
                 need: held.len().saturating_add(1),
             };
@@ -3155,14 +3546,14 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.rx.fronts.set(self.rx.fronts.get() + 1);
         let held = bytes.get_mut(start..held).unwrap_or_default();
         #[cfg(feature = "handshake-sieve")]
-        if self.rx.through.is_on() {
+        if self.reading_through() {
             return self.front_through(held);
         }
         #[cfg(feature = "transport-lowlatency")]
         if self.is_lean() {
             return front_lean(held, self.rx.len.get());
         }
-        self.framing.front(held, self.rx.len.get(), consume)
+        self.framing().front(held, self.rx.len.get(), consume)
     }
 
     /// Whether the link frames its batches as the lean transport does ([`Self::lean_framing`]).
@@ -3180,7 +3571,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if self.is_lean() {
             return LEAN_LENGTH_BYTES;
         }
-        self.framing.headroom()
+        self.framing().headroom()
     }
 
     /// [`StreamFraming::rest`], at the lean transport's length once the link frames as it does.
@@ -3191,7 +3582,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if self.is_lean() {
             return rest_lean(part);
         }
-        self.framing.rest(part)
+        self.framing().rest(part)
     }
 
     /// [`StreamFraming::sealed_room`], at the lean transport's, which seals a batch where it
@@ -3202,7 +3593,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if self.is_lean() {
             return batch;
         }
-        self.framing.sealed_room(batch)
+        self.framing().sealed_room(batch)
     }
 
     /// [`StreamFraming::seal`], at the lean transport's length once the link frames as it does.
@@ -3212,7 +3603,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if self.is_lean() {
             return seal_lean(slot.get_mut(..end)?, start).map(|from| (from, end));
         }
-        self.framing.seal(slot, start, end)
+        self.framing().seal(slot, start, end)
     }
 
     /// Whether the link owes the stream anything (a frame or the rest of one, or a unit of the
@@ -3231,7 +3622,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// owes its stream asks here, one body for all.
     #[inline(never)]
     fn owes_held(&self, tx: &TxHold<'_, C>) -> bool {
-        (tx.region().owes() && !tx.region().parked()) || self.framing.owes_control()
+        (tx.region().owes() && !tx.region().parked()) || self.framing().owes_control()
     }
 
     /// Whether a write to the stream returns without waiting for it: always for a stream that
@@ -3241,15 +3632,16 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// awaits the answer to its opening request: what it is handed waits until the answer
     /// upgrades it.
     fn may_write(&self) -> bool {
-        !self.framing.opening() && (self.socket.writes_now() || self.socket.wait_writable(0).0)
+        !self.framing().opening()
+            && (self.stream_socket().writes_now() || self.stream_socket().wait_writable(0).0)
     }
 
     /// Write the framing's own units, once no record is begun before them: `true` once nothing
     /// of them is left (or the stream failed, which ends the link). `took` is set once the
     /// stream takes a byte of them.
     fn write_control(&self, tx: &TxHold<'_, C>, took: &mut bool) -> bool {
-        match self.framing.write_control(&mut |bytes| {
-            let taken = self.socket.write(bytes)?;
+        match self.framing().write_control(&mut |bytes| {
+            let taken = self.stream_socket().write(bytes)?;
             *took |= taken > 0;
             Ok(taken)
         }) {
@@ -3280,7 +3672,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             }
             // A unit of the framing's own the stream took part of is finished before a record
             // starts: a frame's bytes inside it would make the stream no unit the peer reads.
-            if self.framing.control_begun() {
+            if self.framing().control_begun() {
                 if !(self.may_write() && self.write_control(tx, &mut took)) {
                     return Wrote { done: false, took };
                 }
@@ -3288,13 +3680,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             }
             #[cfg(feature = "quic")]
             let Some(mark) = tx.region().first_mark() else {
-                let done = !self.framing.owes_control()
+                let done = !self.framing().owes_control()
                     || self.may_write() && self.write_control(tx, &mut took);
                 return Wrote { done, took };
             };
             #[cfg(not(feature = "quic"))]
             if !tx.region().owes() {
-                let done = !self.framing.owes_control()
+                let done = !self.framing().owes_control()
                     || self.may_write() && self.write_control(tx, &mut took);
                 return Wrote { done, took };
             }
@@ -3316,15 +3708,15 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 // (`Self::discard`), and the ring goes after the stream (the field order of
                 // `StreamFlow`).
                 #[cfg(feature = "quic")]
-                let written = if self.socket.completes_from_buffer() {
-                    unsafe { self.socket.write_posted(rest) }
+                let written = if self.stream_socket().completes_from_buffer() {
+                    unsafe { self.stream_socket().write_posted(rest) }
                 } else {
                     self.socket
                         .write_lane(rest, Priority::from_wire(mark))
                         .map(Some)
                 };
                 #[cfg(not(feature = "quic"))]
-                let written = unsafe { self.socket.write_posted(rest) };
+                let written = unsafe { self.stream_socket().write_posted(rest) };
                 match written {
                     Ok(Some(taken)) => {
                         short = taken < rest.len();
@@ -3343,7 +3735,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             });
             #[cfg(all(not(feature = "posted-writes"), feature = "quic"))]
             tx.region().write_first(|rest| {
-                match self.socket.write_lane(rest, Priority::from_wire(mark)) {
+                match self
+                    .stream_socket()
+                    .write_lane(rest, Priority::from_wire(mark))
+                {
                     Ok(taken) => {
                         short = taken < rest.len();
                         took |= taken > 0;
@@ -3361,7 +3756,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 not(any(test, wz_link_parks))
             ))]
             tx.region()
-                .write_first(|rest| match self.socket.write(rest) {
+                .write_first(|rest| match self.stream_socket().write(rest) {
                     Ok(taken) => {
                         short = taken < rest.len();
                         took |= taken > 0;
@@ -3382,7 +3777,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 let handed = parts
                     .iter()
                     .fold(0usize, |sum, part| sum.saturating_add(part.len()));
-                match self.socket.write_gather(parts) {
+                match self.stream_socket().write_gather(parts) {
                     Ok(taken) => {
                         short = taken < handed;
                         took |= taken > 0;
@@ -3409,7 +3804,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// end keeps the records where they lie, for the stream's drop to end it first.
     fn discard(&self, tx: &TxHold<'_, C>) {
         #[cfg(feature = "posted-writes")]
-        if !self.socket.end_posted_write() {
+        if !self.stream_socket().end_posted_write() {
             return;
         }
         tx.region().discard();
@@ -3427,7 +3822,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// over what the stream holds and end it (`Self::end_for_failed_write`). A failed read ends
     /// the link where it fails, so this is a write's failure.
     fn owes_its_end(&self) -> bool {
-        self.error.held() && !self.lost.gone()
+        self.stream()
+            .is_some_and(|state| self.error.held() && !state.lost.gone())
     }
 
     /// End the link for the write its stream failed: asked by the receive once the stream holds
@@ -3482,8 +3878,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         // One take of the ring answers whether it owes the stream and lends, where the framing owes
         // nothing of its own: the walk of what is owed has nothing to write then.
         if lend
-            && !self.framing.owes_control()
-            && !self.framing.control_begun()
+            && !self.framing().owes_control()
+            && !self.framing().control_begun()
             && !self.unwritable()
         {
             match tx.region().lend_clear(usize::MAX, self.headroom(), lane) {
@@ -3545,7 +3941,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 };
                 return (answer, lent);
             }
-            let (_, took_us) = self.socket.wait_writable(left_us);
+            let (_, took_us) = self.stream_socket().wait_writable(left_us);
             waited_us = waited_us.saturating_add(took_us.max(SERVICE_WAIT_US).min(left_us));
         }
     }
@@ -3555,6 +3951,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // entries the trait derives from this one (`wait_for_room_for`): two entries, one body.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     pub(crate) fn wait_for_room(&self, priority: Priority, wait: RoomWait) -> RoomAnswer {
+        // A datagram socket takes a datagram whole and at once, so the link's ring holds only the
+        // frames the session holds lent, which its own sends settle: it always has room.
+        if self.datagram().is_some() {
+            return RoomAnswer::at_once(LinkRoom::Free);
+        }
         self.room_for(false, TxLane::of(priority), wait.wait_us()).0
     }
 
@@ -3567,6 +3968,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         priority: Priority,
         wait: RoomWait,
     ) -> (RoomAnswer, Option<TxLent>) {
+        if self.datagram().is_some() {
+            return self.datagram_room_lent(priority);
+        }
         #[cfg(feature = "quic")]
         if self.carries_apart(class) {
             return self.room_apart(true);
@@ -3585,7 +3989,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         priority: Priority,
         wait: RoomWait,
     ) -> RoomAnswer {
-        if self.carries_apart(class) {
+        if self.datagram().is_some() {
+            self.wait_for_room(priority, wait)
+        } else if self.carries_apart(class) {
             self.room_apart(false).0
         } else {
             self.room_for(false, TxLane::of(priority), wait.wait_us()).0
@@ -3597,7 +4003,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // link no row lent a word promises room it does not hold.
     #[cfg(wz_room_promises)]
     pub(crate) fn lend_promises(&self, word: wz_session_core::promise_word::PromiseLend) {
-        self.tx.lend_promises(word);
+        // A datagram link's promises are trivial: it counts none.
+        if self.datagram().is_none() {
+            self.tx.lend_promises(word);
+        }
     }
 
     // Room for `frames` frames promised on the ring past every frame promised already in the link's
@@ -3616,6 +4025,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         priority: Priority,
         frames: usize,
     ) -> Option<RoomPermit> {
+        // A datagram socket takes each datagram whole at its send, a driver with no queue, whose
+        // promise is the trivial one.
+        if self.datagram().is_some() {
+            return Some(RoomPermit::trivial());
+        }
         #[cfg(feature = "quic")]
         if self.carries_apart(class) {
             return (self.room_apart(false).0.room == LinkRoom::Free).then(RoomPermit::trivial);
@@ -3646,6 +4060,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // among them, does not take the room another sender holds.
     #[inline(always)]
     pub(crate) fn tx_lend(&self, want: usize, priority: Priority) -> Option<TxLent> {
+        if self.datagram().is_some() {
+            return self.lend_datagram(want, priority);
+        }
         #[cfg(wz_room_promises)]
         {
             self.lend_past_promises(want, TxLane::of(priority))
@@ -3661,6 +4078,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     #[cfg(wz_room_promises)]
     #[inline(never)]
     pub(crate) fn tx_lend_promised(&self, want: usize, priority: Priority) -> Option<TxLent> {
+        if self.datagram().is_some() {
+            return self.lend_datagram(want, priority);
+        }
         self.lend_in(want, TxLane::of(priority))
     }
 
@@ -3712,6 +4132,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         reliability: Reliability,
         priority: Priority,
     ) -> Option<LinkSendOutcome> {
+        // A datagram socket takes each datagram whole at its send, so only a stream has a frame to
+        // finish before it begins another.
+        if let Some(peer) = self.datagram() {
+            return Some(self.send_datagram_frame(peer, slot, start, len));
+        }
         Some(self.hand_over(slot, start, len, reliability, priority))
     }
 
@@ -3729,6 +4154,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         reliability: Reliability,
         priority: Priority,
     ) -> LinkSendOutcome {
+        if let Some(peer) = self.datagram() {
+            return self.send_datagram_frame(peer, slot, start, len);
+        }
         self.hand_over(slot, start, len, reliability, priority)
     }
 
@@ -3756,11 +4184,14 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         reliability: Reliability,
         priority: Priority,
     ) -> LinkSendOutcome {
+        if let Some(peer) = self.datagram() {
+            return self.send_datagram_frame(peer, slot, start, len);
+        }
         if cfg!(any(feature = "quic", feature = "posted-writes")) {
             return self.hand_over(slot, start, len, reliability, priority);
         }
         let tx = self.tx.hold();
-        if self.unwritable() || self.framing.opening() || self.framing.owes_control() {
+        if self.unwritable() || self.framing().opening() || self.framing().owes_control() {
             drop(tx);
             return self.hand_over(slot, start, len, reliability, priority);
         }
@@ -3801,8 +4232,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
         let Some(lent) = self.lend_in(CLOSE_BYTES, TxLane::LAST) else {
             #[cfg(feature = "close-tells-peers")]
-            if let (1, &[header, reason]) = (RING_RECORDS, close) {
-                self.tx.hold().keep_close([header, reason]);
+            if let (1, &[header, reason], Some(state)) = (RING_RECORDS, close, self.stream()) {
+                state.keep_close(&self.tx.hold(), [header, reason]);
                 return LinkSendOutcome::Sent;
             }
             return LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot);
@@ -3871,7 +4302,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 self.seal(bytes, at, end)
             },
             |rest| {
-                if self.framing.control_begun() {
+                if self.framing().control_begun() {
                     begun = true;
                     return 0;
                 }
@@ -3879,9 +4310,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     return 0;
                 }
                 #[cfg(feature = "quic")]
-                let written = self.socket.write_lane(rest, priority);
+                let written = self.stream_socket().write_lane(rest, priority);
                 #[cfg(not(feature = "quic"))]
-                let written = self.socket.write(rest);
+                let written = self.stream_socket().write(rest);
                 written.unwrap_or_else(|e| {
                     failed = Some(e);
                     0
@@ -3910,8 +4341,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         // now by a stream whose writes may stand, whose completion is that room.
         let short = through.taken.is_some_and(|taken| taken < through.published);
         if begun
-            || (short && self.socket.completes_from_buffer())
-            || (!short && (through.owes || self.framing.owes_control()))
+            || (short && self.stream_socket().completes_from_buffer())
+            || (!short && (through.owes || self.framing().owes_control()))
         {
             self.write_owed(&tx);
         }
@@ -3926,6 +4357,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     pub(crate) fn tx_slot_abort(&self, slot: TxSlot) {
         let tx = self.tx.hold();
         tx.region().abort(slot);
+        // A datagram link's ring holds no write of its socket's to lead.
+        if self.datagram().is_some() {
+            return;
+        }
         // What was published behind the reservation leads once it goes, and leaves now rather than
         // at the link's next step.
         self.write_owed(&tx);
@@ -3949,10 +4384,14 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // compiler write the loop twice.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     pub(crate) fn close_blocking(&self, mut looks: u32) {
+        // A datagram link has no connection to close: the session's Close frame is its close.
+        let Some(state) = self.stream() else {
+            return;
+        };
         if DRAINS_BESIDE {
             let tx = self.tx.hold();
-            if tx.close_due_us() != CLOSE_ENDED {
-                tx.set_close_due_us(CLOSE_UNTIMED);
+            if state.close_due_us(&tx) != CLOSE_ENDED {
+                state.set_close_due_us(&tx, CLOSE_UNTIMED);
             }
         }
         // A turn answers a wait only before its due, and the clock starts at naught and moves by
@@ -3972,22 +4411,22 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                             owed = (due_us, now_us);
                         }
                         let given_us = now_us.wrapping_sub(owed.1);
-                        bound_us = left_us.min(self.tx.close_wait_us().saturating_sub(given_us));
+                        bound_us = left_us.min(state.close_wait_us().saturating_sub(given_us));
                     }
                     if DELIVERS_IN_LINK && bound_us == 0 {
                         left_us
                     } else {
-                        self.socket.wait_writable(bound_us).1
+                        self.stream_socket().wait_writable(bound_us).1
                     }
                 }
                 CloseTurn::Reads { .. } if looks > 0 => {
                     looks = looks.wrapping_sub(1);
-                    self.socket.wait_readable(SERVICE_WAIT_MS);
+                    self.stream_socket().wait_readable(SERVICE_WAIT_MS);
                     SERVICE_WAIT_US
                 }
                 // Told to wait for nothing, the link's last turn gives up on nothing either.
                 CloseTurn::Reads { due_us } => {
-                    self.tx.set_close_wait_us(0);
+                    state.set_close_wait_us(0);
                     due_us.wrapping_sub(now_us)
                 }
                 // Ended, or Held, which a link never answers. Named apart, the four answers make the
@@ -4020,22 +4459,26 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // face's departure carries, and in the library's log.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     pub(crate) fn close_turn(&self, now_us: u64) -> CloseTurn {
+        // A datagram link has no stream to end, and its socket took each frame whole at its send.
+        let Some(state) = self.stream() else {
+            return CloseTurn::Ended;
+        };
         let tx = self.tx.hold();
-        let due_us = tx.close_due_us();
+        let due_us = state.close_due_us(&tx);
         if due_us == CLOSE_ENDED {
             return CloseTurn::Ended;
         }
         // The unit of the framing's own that ends the stream goes behind the Close.
-        if !tx.keeps_close() && tx.begin_close() {
-            self.framing.closing();
+        if !state.keeps_close(&tx) && state.begin_close(&tx) {
+            state.framing.closing();
         }
         let wrote = self.write_owed(&tx);
         #[cfg(feature = "close-tells-peers")]
-        let (tx, wrote) = self.write_kept_close(tx, wrote);
+        let (tx, wrote) = self.write_kept_close(state, tx, wrote);
         // A link shaped by no session waits for nothing, and gives up on nothing. The linger runs
         // from the turn that takes the last byte, or from the first on a closer's clock. A stream
         // that failed a write delivers nothing more to its peer, so there is nothing to linger for.
-        let wait_us = self.tx.close_wait_us();
+        let wait_us = state.close_wait_us();
         let shaped = wait_us != 0;
         let due_us = if wrote.took || due_us == CLOSE_UNTIMED {
             now_us.saturating_add(if shaped && wrote.done && !self.error.held() {
@@ -4048,14 +4491,15 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         };
         // The one place the sending half ends: behind all that is written, or behind what the
         // stream took once the close gives up on the rest, which ends the close in this turn.
-        if (wrote.done || now_us >= due_us) && tx.begin_shutdown() {
-            self.socket.shutdown();
+        if (wrote.done || now_us >= due_us) && state.begin_shutdown(&tx) {
+            self.stream_socket().shutdown();
         }
-        let owes = !wrote.done || !self.socket.delivered();
-        let waits = owes || (self.socket.close_with_unread_resets() && !self.read_to_peer_end());
+        let owes = !wrote.done || !self.stream_socket().delivered();
+        let waits =
+            owes || (self.stream_socket().close_with_unread_resets() && !self.read_to_peer_end());
         if now_us < due_us && waits {
             // Never one of the two marks: a due at the end of the clock waits as long.
-            tx.set_close_due_us(due_us.min(CLOSE_ENDED - 1));
+            state.set_close_due_us(&tx, due_us.min(CLOSE_ENDED - 1));
             return if owes {
                 CloseTurn::Owes { due_us }
             } else {
@@ -4074,7 +4518,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         };
         self.end(cause);
         self.discard(&tx);
-        tx.set_close_due_us(CLOSE_ENDED);
+        state.set_close_due_us(&tx, CLOSE_ENDED);
         CloseTurn::Ended
     }
 
@@ -4083,20 +4527,25 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// last frame left and written as far as the stream takes it. One the ring has no room for then,
     /// since the session still writes in it, is let go of, and the stream ends without it.
     #[cfg(feature = "close-tells-peers")]
-    fn write_kept_close<'a>(&'a self, tx: TxHold<'a, C>, wrote: Wrote) -> (TxHold<'a, C>, Wrote) {
+    fn write_kept_close<'a>(
+        &'a self,
+        state: &StreamState<C>,
+        tx: TxHold<'a, C>,
+        wrote: Wrote,
+    ) -> (TxHold<'a, C>, Wrote) {
         if !wrote.done {
             return (tx, wrote);
         }
-        let Some(close) = tx.take_close() else {
+        let Some(close) = state.take_close(&tx) else {
             return (tx, wrote);
         };
         // The send takes a hold of its own.
         drop(tx);
         let _ = self.tx_last(&close);
         let tx = self.tx.hold();
-        let _ = tx.take_close();
-        if tx.begin_close() {
-            self.framing.closing();
+        let _ = state.take_close(&tx);
+        if state.begin_close(&tx) {
+            state.framing.closing();
         }
         let done = self.write_owed(&tx).done;
         (tx, Wrote { done, took: true })
@@ -4113,7 +4562,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     fn read_to_peer_end(&self) -> bool {
         let mut scratch = [0u8; CLOSE_SCRATCH_BYTES];
         for _ in 0..CLOSE_READS_PER_TURN {
-            match self.socket.try_read(&mut scratch) {
+            match self.stream_socket().try_read(&mut scratch) {
                 Ok(Some(0)) | Err(_) => return true,
                 Ok(Some(_)) => {}
                 Ok(None) => return false,
@@ -4124,12 +4573,20 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     pub(crate) fn link_ends(&self) -> Option<LinkEnds<'_>> {
-        self.framing.link_ends(self.socket.ends())
+        if let Some(peer) = self.datagram() {
+            return self.datagram_ends(peer);
+        }
+        self.stream()?
+            .framing
+            .link_ends(self.stream_socket().ends())
     }
 
     #[cfg(all(feature = "alloc", not(feature = "link-interfaces")))]
     pub(crate) fn link_subject(&self) -> Option<&wz_session_core::link::LinkSubject> {
-        self.framing.subject(self.socket.ends())
+        if self.datagram().is_some() {
+            return Some(LinkProto::Udp.subject());
+        }
+        self.stream()?.framing.subject(self.stream_socket().ends())
     }
 
     #[cfg(feature = "link-interfaces")]
@@ -4139,7 +4596,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     #[cfg(all(feature = "alloc", not(feature = "link-interfaces")))]
     pub(crate) fn link_kind(&self) -> Option<wz_session_core::link::LinkKind> {
-        self.framing.kind(self.socket.ends())
+        if self.datagram().is_some() {
+            return Some(LinkProto::Udp.kind());
+        }
+        self.stream()?.framing.kind(self.stream_socket().ends())
     }
 
     #[cfg(feature = "link-interfaces")]
@@ -4162,8 +4622,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
     }
 
+    // A datagram link runs over no secure channel, so its peer proved no key.
     pub(crate) fn peer_credential_zid(&self) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
-        self.socket.peer_credential_zid()
+        if self.datagram().is_some() {
+            return None;
+        }
+        self.stream_socket().peer_credential_zid()
     }
 
     // A link that frames its batches as zenoh frames a TCP stream's answers the connection its
@@ -4171,15 +4635,15 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // by the connection under it, as upstream's WebSocket link answers its own MTU
     // (`io/zenoh-links/zenoh-link-ws/src/unicast.rs` @ `*WS_DEFAULT_MTU`).
     pub(crate) fn tcp_connection(&self) -> Option<TcpConnection> {
-        if matches!(self.framing, StreamFraming::LengthPrefix) {
-            self.socket.tcp_connection()
+        if matches!(self.framing(), Framing::Stream(StreamFraming::LengthPrefix)) {
+            self.stream_socket().tcp_connection()
         } else {
             None
         }
     }
 
     pub(crate) fn batch_length_prefixed(&self) -> bool {
-        self.framing.length_prefixed()
+        self.framing().length_prefixed()
     }
 
     // A driver whose frame storage is declared is bounded by it: the batch it sends is at most a
@@ -4189,8 +4653,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // hands it.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     pub(crate) fn link_mtu(&self) -> usize {
+        if self.datagram().is_some() {
+            return self.datagram_mtu();
+        }
         if self.tx.lends() {
-            self.framing.mtu(self.tx.slot_len())
+            self.framing().mtu(self.tx.slot_len())
         } else {
             DEFAULT_LINK_MTU
         }
@@ -4199,7 +4666,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // The receive buffer bounds the batch whatever the send side lends: a batch is counted with
     // its length, and the buffer holds both.
     pub(crate) fn link_rx_capacity(&self) -> usize {
-        self.framing
+        // A datagram link's buffer bounds the batch it advertises whether or not it lends frame
+        // storage: a buffer sized below the largest datagram (`IpLinks::with_rx_capacity`) must
+        // not invite a peer's batch it would cut short.
+        if self.datagram().is_some() {
+            return self.rx.len.get();
+        }
+        self.framing()
             .rx_capacity(self.rx.len.get())
             .min(DEFAULT_LINK_MTU)
     }
@@ -4209,11 +4682,23 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // that batch rather than for the largest a stream carries.
     // A link whose records are lanes takes the queue's shape there, each block a frame of the batch.
     pub(crate) fn shape_tx_queue(&self, shape: wz_session_core::link::TxQueueShape) {
-        let frame = self.framing.frame_bound(shape.batch_bytes);
-        if let Some(frame) = frame {
-            self.socket.set_send_low_water(frame);
+        // A datagram is the batch whole, with no head of the link's own, and its socket keeps no
+        // mark: a link whose records are lanes takes the queue's shape there alone.
+        if self.datagram().is_some() {
+            #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+            self.tx
+                .hold()
+                .region()
+                .shape(&shape, Some(shape.batch_bytes));
+            return;
         }
-        self.tx.set_close_wait_us(shape.pipeline.close_wait_us);
+        let frame = self.framing().frame_bound(shape.batch_bytes);
+        if let Some(frame) = frame {
+            self.stream_socket().set_send_low_water(frame);
+        }
+        if let Some(state) = self.stream() {
+            state.set_close_wait_us(shape.pipeline.close_wait_us);
+        }
         #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
         self.tx.hold().region().shape(&shape, frame);
     }
@@ -4224,7 +4709,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // lent to it.
     #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
     pub(crate) fn shape_rx_pool(&self, shape: wz_session_core::link::RxPoolShape) {
-        let Some(len) = self.framing.frame_bound(shape.batch_bytes) else {
+        // A datagram link keeps the one buffer it reads each datagram into whole.
+        if self.datagram().is_some() {
+            return;
+        }
+        let Some(len) = self.framing().frame_bound(shape.batch_bytes) else {
             return;
         };
         self.rx.pool.set(Some((shape.buffers, len)));
@@ -4245,9 +4734,15 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// streams carry: the reliable class too on a connection with no stream
     /// (`StreamSocket::apart_only`).
     fn apart_mtu(&self, class: Reliability) -> Option<usize> {
+        // A datagram link carries both classes alike.
+        if self.datagram().is_some() {
+            return None;
+        }
         match class {
-            Reliability::BestEffort => self.socket.apart_mtu(),
-            Reliability::Reliable if self.socket.apart_only() => self.socket.apart_mtu(),
+            Reliability::BestEffort => self.stream_socket().apart_mtu(),
+            Reliability::Reliable if self.stream_socket().apart_only() => {
+                self.stream_socket().apart_mtu()
+            }
             Reliability::Reliable => None,
         }
     }
@@ -4259,7 +4754,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // A frame carried apart has no length, so the slot's room for one is its own bound too.
     pub(crate) fn link_mtu_for(&self, class: Reliability) -> usize {
         match self.apart_mtu(class) {
-            Some(mtu) => mtu.min(self.link_mtu().saturating_sub(self.framing.headroom())),
+            Some(mtu) => mtu.min(self.link_mtu().saturating_sub(self.framing().headroom())),
             None => self.link_mtu(),
         }
     }
@@ -4272,7 +4767,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // carriage apart has a last word of its own to report.
     pub(crate) fn ms_since_wire_write_for(&self, class: Reliability) -> Option<u64> {
         if self.carries_apart(class) {
-            self.socket.ms_since_apart()
+            self.stream_socket().ms_since_apart()
         } else {
             None
         }
@@ -4291,7 +4786,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             return (free, None);
         }
         let lent = if lend {
-            tx.region().lend(usize::MAX, self.framing.headroom())
+            tx.region().lend(usize::MAX, self.framing().headroom())
         } else {
             None
         };
@@ -4311,10 +4806,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             tx.region().abort(slot);
             return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
         }
-        match tx
-            .region()
-            .send_now(slot, start, len, |frame| self.socket.send_apart(frame))
-        {
+        match tx.region().send_now(slot, start, len, |frame| {
+            self.stream_socket().send_apart(frame)
+        }) {
             Some(Ok(true)) => LinkSendOutcome::Sent,
             Some(Ok(false)) | None => LinkSendOutcome::Dropped(LinkDropCause::Oversize),
             Some(Err(error)) => {
@@ -4350,6 +4844,9 @@ impl<P: PlacedSockets, C: CellFlag> crate::link_storage::SlotLink for StreamFlow
 
 impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     pub(crate) fn service(&self) {
+        if let Some(peer) = self.datagram() {
+            return self.serve_datagram(peer);
+        }
         // What the link owes the stream is written as far as the stream takes it, every step, unless
         // a send holds the send half now: that send writes it, and the read does not wait for it.
         if let Some(tx) = self.tx.try_hold() {
@@ -4361,11 +4858,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         // last read filled, is read without waiting, and a link its owner waits on does not wait
         // here. A link that still owes the stream waits its
         // tick for room instead of for input, and writes on when it has some.
-        if !self.lost.gone() && !self.input_held() && !self.owner_waits_input() {
+        if !self.gone() && !self.input_held() && !self.owner_waits_input() {
             // A link that awaits its opening answer writes nothing until it arrives.
-            if !self.owes() || self.framing.opening() {
-                self.socket.wait_readable(SERVICE_WAIT_MS);
-            } else if self.socket.wait_writable(SERVICE_WAIT_US).0 {
+            if !self.owes() || self.framing().opening() {
+                self.stream_socket().wait_readable(SERVICE_WAIT_MS);
+            } else if self.stream_socket().wait_writable(SERVICE_WAIT_US).0 {
                 if let Some(tx) = self.tx.try_hold() {
                     self.write_owed(&tx);
                 }
@@ -4373,18 +4870,41 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
     }
 
+    // A stream's wait is its service's whatever its session has due.
+    pub(crate) fn service_within(&self, max_wait_us: u64) {
+        match self.datagram() {
+            Some(peer) => self.serve_datagram_within(peer, max_wait_us),
+            None => self.service(),
+        }
+    }
+
+    pub(crate) fn uses_wake_budget(&self) -> bool {
+        self.datagram()
+            .is_some_and(|peer| self.datagram_uses_wake_budget(peer))
+    }
+
     pub(crate) fn holds_input(&self) -> bool {
         self.input_held()
     }
 
-    // A buffer the last read filled holds the part of a batch whose rest is still in the stream.
+    // A buffer the last read filled holds the part of a batch whose rest is still in the stream; a
+    // datagram held is a unit whole.
     pub(crate) fn holds_whole_unit(&self) -> bool {
+        if self.datagram().is_some() {
+            return self.datagram_held();
+        }
         self.rx.behind.get() == Behind::WHOLE
     }
 
     #[cfg(feature = "session-unicast-accept")]
     pub(crate) fn waits_for_buffer(&self) -> bool {
-        self.rx.buf.try_borrow().is_ok_and(|buf| buf.starved())
+        let starved = self.rx.buf.try_borrow().is_ok_and(|buf| buf.starved());
+        // A source the read took off a socket the link shares with its port waits for the port,
+        // which no wait on the socket finds (`SessionDatagramLink::waits_for_buffer`).
+        #[cfg(feature = "udp-listen")]
+        let starved =
+            starved || (self.datagram().is_some() && self.datagram_socket().holds_port_source());
+        starved
     }
 
     // A link that awaits the answer to its opening request writes nothing whatever room the
@@ -4394,8 +4914,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // A link whose stream failed a write owes its session the step that ends it
     // (`Self::owes_its_end`): a sender told so wakes the reader, and the reader's wait for room
     // ends at once on a stream that failed.
+    //
+    // A datagram socket takes each datagram whole at its send, so a datagram link's ring owes
+    // nothing.
     pub(crate) fn owes_write(&self) -> bool {
-        self.owes_its_end() || (!self.framing.opening() && self.owes())
+        self.owes_its_end() || (!self.framing().opening() && self.owes())
     }
 
     // A send half another holder has is that holder's to tell of as it lets go.
@@ -4403,7 +4926,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if self.owes_its_end() {
             return Some(true);
         }
-        if self.framing.opening() {
+        if self.framing().opening() {
             return Some(false);
         }
         self.tx.try_hold().map(|tx| self.owes_held(&tx))
@@ -4437,7 +4960,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // (`io/zenoh-transport/src/unicast/lowlatency/link.rs` @ `if is_streamed {`).
     #[cfg(feature = "transport-lowlatency")]
     pub(crate) fn lean_framing(&self) {
-        if self.framing.length_prefixed() {
+        if self.framing().length_prefixed() {
             self.lean.store(true, Ordering::Release);
         }
     }
@@ -4451,21 +4974,31 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     pub(crate) fn input_wait(&self) -> Option<WaitOn> {
-        if self.owner_waits_input() {
-            self.socket.input_wait()
-        } else {
-            None
+        if !self.owner_waits_input() {
+            return None;
+        }
+        match self.datagram() {
+            Some(_) => self.datagram_socket().input_wait(),
+            None => self.stream_socket().input_wait(),
         }
     }
 
+    // A datagram link's socket has no timer of its own.
     #[cfg(all(feature = "quic", not(feature = "session-slot")))]
     pub(crate) fn step_due_ms(&self) -> Option<u64> {
-        self.socket.step_due_ms()
+        if self.datagram().is_some() {
+            return None;
+        }
+        self.stream_socket().step_due_ms()
     }
 
+    // A datagram link's socket is no secure channel's.
     #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
     pub(crate) fn expiry_left_ms(&self) -> Option<u64> {
-        self.socket.expiry_left_ms()
+        if self.datagram().is_some() {
+            return None;
+        }
+        self.stream_socket().expiry_left_ms()
     }
 
     // Whoever waits for input, room is the socket's alone: the driver queues nothing of its own
@@ -4473,8 +5006,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // stream had room), so a wait on the socket from outside answers what the session's own wait
     // would.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    //
+    // A datagram link never owes its socket a write, so it never waits for room.
     pub(crate) fn room_wait(&self) -> Option<WaitOn> {
-        self.socket.room_wait()
+        if self.datagram().is_some() {
+            return None;
+        }
+        self.stream_socket().room_wait()
     }
 
     pub(crate) fn lend(&self, f: OnUnit<'_>) -> bool {
@@ -4488,7 +5026,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     pub(crate) fn lost(&self) -> Option<LostCause> {
-        self.lost.get()
+        match self.stream() {
+            Some(state) => state.lost.get(),
+            // A datagram link is lost where its socket's failure ends it
+            // (`DatagramSocket::lost_cause_of`): asked once a step finds nothing to receive, so
+            // what was queued before the failure is read first.
+            None => self.error.get().and_then(|fault| fault.lost),
+        }
     }
 }
 
@@ -4798,6 +5342,7 @@ mod tests {
 
     impl<const TRIES: bool, const RESETS: bool> StreamSocket for Pipe<TRIES, RESETS> {
         type Error = Broken;
+        type Carried = crate::erased_socket::Present;
 
         fn lost_cause_of(_error: &Broken) -> LostCause {
             LostCause::OsError(BROKEN_NUMBER)
@@ -4940,6 +5485,7 @@ mod tests {
 
         impl StreamSocket for Named {
             type Error = Broken;
+            type Carried = crate::erased_socket::Present;
 
             fn ends(&self) -> StreamEnds<'_> {
                 self.0.ends()
@@ -5022,6 +5568,7 @@ mod tests {
 
         impl StreamSocket for OnNic {
             type Error = Broken;
+            type Carried = crate::erased_socket::Present;
 
             fn ends(&self) -> StreamEnds<'_> {
                 self.0 .0.ends()
@@ -5217,6 +5764,7 @@ mod tests {
 
         impl StreamSocket for Certified {
             type Error = Broken;
+            type Carried = crate::erased_socket::Present;
 
             fn ends(&self) -> StreamEnds<'_> {
                 self.0 .0.ends()
@@ -5294,6 +5842,7 @@ mod tests {
 
         impl StreamSocket for Sealed {
             type Error = Broken;
+            type Carried = crate::erased_socket::Present;
 
             fn ends(&self) -> StreamEnds<'_> {
                 self.0.ends()
@@ -5358,6 +5907,7 @@ mod tests {
 
         impl StreamSocket for Named {
             type Error = Broken;
+            type Carried = crate::erased_socket::Present;
 
             fn ends(&self) -> StreamEnds<'_> {
                 self.0.ends()
@@ -5432,8 +5982,9 @@ mod tests {
     }
 
     impl<P: crate::erased_socket::PlacedSockets> super::StreamFlow<P> {
-        /// The test's socket the link holds, read as the type it was placed as.
-        fn held<S: 'static>(&self) -> &S {
+        /// The test's socket the link holds, read as the type it was placed as: every test's
+        /// link, a datagram socket's too (`crate::udp_link`'s tests).
+        pub(crate) fn held<S: 'static>(&self) -> &S {
             self.socket.peek::<S>()
         }
 
@@ -5863,9 +6414,10 @@ mod tests {
             for part in stream.chunks(piece) {
                 queue(link, part);
             }
-            let before = link.rx.through.looked.get();
+            let looked = || link.through().expect("a stream link").looked.get();
+            let before = looked();
             let got = received(link);
-            (got, link.rx.through.looked.get() - before)
+            (got, looked() - before)
         };
         let (wire, without) = init_syn_with_auth();
         for piece in [64, 1] {
@@ -5928,7 +6480,7 @@ mod tests {
         let link = link();
         let held = 8;
         let through = link
-            .framing
+            .framing()
             .through(&UNIT.to_le_bytes(), link.rx.len.get())
             .expect("a length starts a unit of this framing");
         let mut bytes = [0xee_u8; 16];
@@ -6774,6 +7326,7 @@ mod tests {
     #[cfg(feature = "posted-reads")]
     impl StreamSocket for Posting {
         type Error = Broken;
+        type Carried = crate::erased_socket::Present;
 
         const COMPLETES_INTO_BUFFER: bool = true;
 
@@ -7000,6 +7553,7 @@ mod tests {
     #[cfg(feature = "posted-writes")]
     impl StreamSocket for Sending {
         type Error = Broken;
+        type Carried = crate::erased_socket::Present;
 
         const WRITES_NOW: bool = true;
 
@@ -9344,7 +9898,7 @@ mod tests {
         /// What the test's pipe under `link`, made as a stream, recorded.
         fn pipe(link: &Heap) -> &super::PipeState {
             match link {
-                LinkBody::Stream(flow) => flow.pipe(),
+                LinkBody::Flow(flow) => flow.pipe(),
                 _ => panic!("the test's link is made over a stream"),
             }
         }
@@ -10902,7 +11456,7 @@ mod tests {
                 // SAFETY: as above.
                 let link = unsafe { held.pump().reference() };
                 actions.batch_flush().expect("the flush returns");
-                let LinkBody::Stream(flow) = &*link else {
+                let LinkBody::Flow(flow) = &*link else {
                     panic!("the test's link is made over a stream");
                 };
                 assert_eq!(flow.lost(), None, "the link stands");
@@ -11050,7 +11604,7 @@ mod tests {
         /// What the test's pipe under `link`, made as a stream, recorded.
         fn pipe(link: &Heap) -> &super::PipeState {
             match link {
-                LinkBody::Stream(flow) => flow.pipe(),
+                LinkBody::Flow(flow) => flow.pipe(),
                 _ => panic!("the test's link is made over a stream"),
             }
         }

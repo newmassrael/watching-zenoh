@@ -5532,6 +5532,7 @@ struct WatchedUdp(host::UdpSocket);
 #[cfg(all(feature = "push", feature = "threads"))]
 impl DatagramSocket for WatchedUdp {
     type Error = host::NetError;
+    type Carried = wz_runtime_coop::erased_socket::Present;
 
     type Net = ();
 

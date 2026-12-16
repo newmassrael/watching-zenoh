@@ -1031,6 +1031,7 @@ pub struct AppStreamSocket {
 
 impl StreamSocket for AppStreamSocket {
     type Error = AppLinkError;
+    type Carried = crate::erased_socket::Present;
 
     fn ends(&self) -> StreamEnds<'_> {
         StreamEnds::Ip {
@@ -1279,6 +1280,7 @@ impl AppDatagramSocket {
 
 impl DatagramSocket for AppDatagramSocket {
     type Error = AppLinkError;
+    type Carried = crate::erased_socket::Present;
 
     /// A receive or a send that found the link's end ends the link, as a stream's does: with the
     /// cause the end was told as, else as the peer's close. A send that failed while the link

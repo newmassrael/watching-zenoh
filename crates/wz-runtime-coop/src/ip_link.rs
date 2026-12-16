@@ -134,7 +134,7 @@ where
 
 /// A stack that places a stream link a stack wrapping it makes (a `ws/` link, a `unixpipe/` one),
 /// in a cell of the session's table, as one of its own links: its body's stream variant
-/// ([`LinkBody::Stream`]), read as the stack's set reads every link of the stack, so such a link
+/// ([`LinkBody::Flow`]), read as the stack's set reads every link of the stack, so such a link
 /// is no kind of its own. The wrapping stack makes the link where the cell holds it and hands it
 /// to the session as [`Self::opened`] hands it.
 pub trait PlacesStream<N: CountKind>: SessionLinks<N> {
@@ -408,7 +408,7 @@ macro_rules! places_behind_tables {
                 $crate::ip_link::placed_behind_tables::<_, $crate::link_cells::OneTask>(
                     cells,
                     fits,
-                    |place| $crate::link_body::LinkBody::stream_in(place, make),
+                    |place| $crate::link_body::LinkBody::flow_in(place, make),
                 )
             }
 

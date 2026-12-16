@@ -70,6 +70,78 @@ pub union OneOf<A, B> {
     _b: core::mem::ManuallyDrop<B>,
 }
 
+/// Whether a composition carries sockets of one flow, said as a type so that what a link keeps for
+/// that flow is laid out only where the flow is carried ([`Self::Hold`]): [`Present`] or
+/// [`Absent`]. A socket type says it of itself (`DatagramSocket::Carried`,
+/// `StreamSocket::Carried`) and a place of the sockets it composes ([`PlacedSockets`]).
+pub trait Carry: 'static {
+    /// Whether the flow is carried.
+    const IS: bool;
+    /// What a link keeps of the flow, `T`, where the flow is carried; where it is not, a type of
+    /// no value and no size ([`Gone`]), which an enum lays out as no variant at all, so a link
+    /// over a place of one flow holds that flow's state alone, with no tag.
+    type Hold<T>;
+    /// Carried where this flow or `B` is.
+    type Or<B: Carry>: Carry;
+    /// `value` held, where the flow is carried; `None` where it is not, and only there.
+    fn hold<T>(value: T) -> Option<Self::Hold<T>>;
+    /// What `held` holds.
+    fn held<T>(held: &Self::Hold<T>) -> &T;
+    /// What `held` holds, to change.
+    fn held_mut<T>(held: &mut Self::Hold<T>) -> &mut T;
+}
+
+/// A flow that is carried.
+pub enum Present {}
+
+/// A flow that is not carried.
+pub enum Absent {}
+
+/// What a link keeps of a flow its place does not carry: no value of it can be made.
+pub enum Gone {}
+
+impl Carry for Present {
+    const IS: bool = true;
+    type Hold<T> = T;
+    type Or<B: Carry> = Present;
+
+    #[inline(always)]
+    fn hold<T>(value: T) -> Option<T> {
+        Some(value)
+    }
+
+    #[inline(always)]
+    fn held<T>(held: &T) -> &T {
+        held
+    }
+
+    #[inline(always)]
+    fn held_mut<T>(held: &mut T) -> &mut T {
+        held
+    }
+}
+
+impl Carry for Absent {
+    const IS: bool = false;
+    type Hold<T> = Gone;
+    type Or<B: Carry> = B;
+
+    #[inline(always)]
+    fn hold<T>(_value: T) -> Option<Gone> {
+        None
+    }
+
+    #[inline(always)]
+    fn held<T>(held: &Gone) -> &T {
+        match *held {}
+    }
+
+    #[inline(always)]
+    fn held_mut<T>(held: &mut Gone) -> &mut T {
+        match *held {}
+    }
+}
+
 /// What a place states of the sockets held in it beyond its layout: for each flow, the one socket
 /// type it holds there, where it holds one. A holder of a flow the place names one type for reads
 /// its socket as that type with no table ([`ErasedSocket`]); one of a flow the place names none for
@@ -80,14 +152,23 @@ pub trait PlacedSockets: 'static {
     const DATAGRAM: Option<OneSocket> = None;
     /// The one stream type the place holds, if one.
     const STREAM: Option<OneSocket> = None;
+    /// Whether a link over the place may hold a datagram socket: [`Absent`] where its composer
+    /// carries none, so no link over it lays out or reads a datagram's state and none of that code
+    /// is built.
+    type Datagrams: Carry;
+    /// Whether a link over the place may hold a stream or a serial line, as [`Self::Datagrams`].
+    type Streams: Carry;
 }
 
-impl<A: 'static, B: 'static> PlacedSockets for OneOf<A, B> {}
+impl<A: 'static, B: 'static> PlacedSockets for OneOf<A, B> {
+    type Datagrams = Present;
+    type Streams = Present;
+}
 
 /// The place of a stack's sockets: its datagram socket `U`, the plain stream `S` its `tcp/` links
 /// run over and the secure channel `T` its `tls/` links run over, laid out as their union is
 /// ([`OneOf`]). Its datagram flow holds `U` alone, and its stream flow the one stream the stack
-/// carries ([`StreamSocket::CARRIED`]), or either where it carries both, read through their tables.
+/// carries ([`StreamSocket::Carried`]), or either where it carries both, read through their tables.
 /// Never made: [`ErasedSocket`] reads only its layout and these facts.
 pub struct StackSockets<U, S, T> {
     _sockets: OneOf<U, OneOf<S, T>>,
@@ -100,11 +181,13 @@ where
     T: StreamSocket + 'static,
 {
     const DATAGRAM: Option<OneSocket> = Some(OneSocket::datagram::<U>());
-    const STREAM: Option<OneSocket> = match (S::CARRIED, T::CARRIED) {
+    const STREAM: Option<OneSocket> = match (<S::Carried as Carry>::IS, <T::Carried as Carry>::IS) {
         (_, false) => Some(OneSocket::stream::<S>()),
         (false, true) => Some(OneSocket::stream::<T>()),
         (true, true) => None,
     };
+    type Datagrams = U::Carried;
+    type Streams = <S::Carried as Carry>::Or<T::Carried>;
 }
 
 /// The place of a link over one stream type `S` alone.
@@ -761,6 +844,10 @@ impl<S: Send + Sync> HoldsSocket<S> for AtomicBool {}
 /// ([`HoldsSocket`]); `W` is the flow whose sockets it holds ([`Side`]). Where the place names one
 /// socket type for that flow the socket is read as that type directly; elsewhere through the
 /// table of its type, held beside it.
+///
+/// Laid out as C lays out its fields, so a holder of every flow is laid out as a holder of one
+/// is, and is read as one where its socket is of that flow ([`Self::as_side`]).
+#[repr(C)]
 pub struct ErasedSocket<P, F: CellFlag = Cell<bool>, W = AnySide> {
     place: UnsafeCell<MaybeUninit<P>>,
     /// The drop of the socket's type: its table, whose first field is the drop, where the holder
@@ -810,6 +897,25 @@ impl<P, F: CellFlag, W> ErasedSocket<P, F, W> {
     }
 }
 
+impl<P: PlacedSockets, F: CellFlag> ErasedSocket<P, F, AnySide> {
+    /// The holder read as a holder of side `V`'s sockets: each call read as the type the place
+    /// names for `V`'s flow where it names one, with no table between.
+    ///
+    /// # Safety
+    /// The socket held is of `V`'s flow: a stream or a serial line for [`StreamSide`], a datagram
+    /// socket for [`DatagramSide`].
+    #[inline(always)]
+    pub(crate) unsafe fn as_side<V: Side>(&self) -> &ErasedSocket<P, F, V> {
+        // SAFETY: a holder is `repr(C)` whatever its side, `W` naming no field, so the two are laid
+        // out alike. The view reads its socket by its table (`Self::table`): where the place
+        // names a type for `V`'s flow, that type's, which the socket is (`Self::hold` checked it
+        // against the type named for its own flow, `V`'s by the caller's word); elsewhere the
+        // table this holder keeps, as a holder of every flow keeps its socket's (`SideOf::ONE`
+        // names none for `AnySide`). The view is a reference, so it never drops the socket.
+        unsafe { &*core::ptr::from_ref(self).cast::<ErasedSocket<P, F, V>>() }
+    }
+}
+
 impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     /// `socket`, a stream, held in the place.
     pub fn stream<S: StreamSocket + 'static>(socket: S) -> Self
@@ -817,7 +923,7 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
         F: HoldsSocket<S>,
     {
         const { assert!(W::STREAMS, "a holder of datagram sockets holds no stream") }
-        Self::hold(socket, SocketOps::stream::<S>())
+        Self::hold(socket, SocketOps::stream::<S>(), P::STREAM)
     }
 
     /// `socket`, a datagram socket, held in the place.
@@ -826,11 +932,12 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
         F: HoldsSocket<S>,
     {
         const { assert!(W::DATAGRAMS, "a holder of streams holds no datagram socket") }
-        Self::hold(socket, SocketOps::datagram::<S>())
+        Self::hold(socket, SocketOps::datagram::<S>(), P::DATAGRAM)
     }
 
     /// `line`, a serial line, held in the place: only in a place that names no one stream type,
-    /// whose stream holders read every stream through its table.
+    /// whose stream holders read every stream through its table, a holder of every flow read as
+    /// a stream's among them.
     #[cfg(feature = "serial")]
     pub fn line<S: SerialDevice + 'static>(line: S) -> Self
     where
@@ -838,31 +945,33 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     {
         const {
             assert!(
-                W::STREAMS && SideOf::<P, W>::ONE.is_none(),
+                W::STREAMS && P::STREAM.is_none(),
                 "a serial line is held only in a place that names no one stream type"
             )
         }
-        Self::hold(line, SocketOps::line::<S>())
+        Self::hold(line, SocketOps::line::<S>(), None)
     }
 
     /// `socket` written into the place, read from here on as the one type the place names for the
-    /// holder's flow, which it must be, or else by `ops` alone, the table of its type.
-    fn hold<S: 'static>(socket: S, ops: &'static SocketOps) -> Self {
+    /// holder's flow, or else by `ops` alone, the table of its type. `named` is the type the
+    /// place names for the socket's own flow, which the socket must be whatever the holder's
+    /// flows: a holder of every flow is read as a holder of the socket's ([`Self::as_side`]).
+    fn hold<S: 'static>(socket: S, ops: &'static SocketOps, named: Option<OneSocket>) -> Self {
         const {
             assert!(
                 Self::fits::<S>(),
                 "the socket does not fit the place its composer stated"
             );
         }
+        // A comparison of two constants, gone from a build whose sockets are the place's.
+        if let Some(one) = named {
+            assert!(
+                one.is::<S>(),
+                "the socket is not the one type its place holds for its flow"
+            );
+        }
         let by = match SideOf::<P, W>::ONE {
-            // A comparison of two constants, gone from a build whose sockets are the place's.
-            Some(one) => {
-                assert!(
-                    one.is::<S>(),
-                    "the socket is not the one type its place holds for its flow"
-                );
-                core::ptr::from_ref(one.dropper)
-            }
+            Some(one) => core::ptr::from_ref(one.dropper),
             // The table's own address, so the whole table is read back from it (`Self::table`).
             None => core::ptr::from_ref(ops).cast::<Dropper>(),
         };

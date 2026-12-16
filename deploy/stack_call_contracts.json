@@ -372,16 +372,10 @@
       "why": "the queryable's answer reads the query's key and replies with a document or the latest value. It is handed the query and the session's responder as their own types (`impl QuerySinkOf<V, O> for Answer`), so the six images make none of these calls through a register (pins 0); a call through a register that appears in this file is read against these callees"
     },
     {
-      "id": "datagram-receive-of-kind",
-      "where": {"file": "wz-runtime-coop/src/udp_link.rs", "anchor": "(self.recv)(self, f)"},
-      "callees": "^<wz_runtime_coop::udp_link::DatagramFlow>::recv_(lent|copied)$",
-      "why": "the receive a datagram link was made with for its socket's type (`DatagramFlow::recv`, a function pointer since 9148374efc): `recv_lent` over a socket that lends each datagram where it queued it, `recv_copied` over any other. This call and the session's read (rule link-unit-lent) were claimed by the file rule byte-cells, written for the slot dial's two claims of byte cells, which left this file for ip_stack.rs at 42b8509b39 (rules ip-claim-rx and ip-claim-tx): its pin held the receive's calls under the callees of a claim, so the bound did not follow the session's receive under the link"
-    },
-    {
       "id": "link-unit-lent",
       "where": {"file": "wz-runtime-coop/src/session_drive.rs", "anchor": "wz_session_core::thin_fn_mut! {"},
       "callees": "^<wz_runtime_coop::session_drive::OnUnit>::new::call$",
-      "why": "a link hands each unit it read to the callback it was lent (`session_drive::OnUnit`, a closure's address and the one function that calls it). The type is declared by a macro of another crate, whose code the line table places on the line that names the macro, so every link's call through it is on that line (`DatagramFlow::recv_lent` and `recv_copied` in a slot build). The function is the `call` that `OnUnit::new` made for the closure it was given, and it calls that closure directly: in a slot build the closure is the session's input turn (`LinkSession::take_input`)"
+      "why": "a link hands each unit it read to the callback it was lent (`session_drive::OnUnit`, a closure's address and the one function that calls it). The type is declared by a macro of another crate, whose code the line table places on the line that names the macro, so every link's call through it is on that line (`StreamFlow::receive` in a slot build, a datagram socket's link's too). The function is the `call` that `OnUnit::new` made for the closure it was given, and it calls that closure directly: in a slot build the closure is the session's input turn (`LinkSession::take_input`)"
     },
     {
       "id": "txbuf-append-byte-sink",

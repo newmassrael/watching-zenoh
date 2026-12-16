@@ -57,6 +57,7 @@ struct Broken;
 
 impl StreamSocket for Probe {
     type Error = Broken;
+    type Carried = crate::erased_socket::Present;
 
     const WRITES_NOW: bool = true;
 
@@ -122,6 +123,7 @@ impl Drop for Port {
 
 impl DatagramSocket for Port {
     type Error = Broken;
+    type Carried = crate::erased_socket::Present;
 
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     type Waits = crate::session_drive::NoWaits;
@@ -489,6 +491,7 @@ fn a_socket_held_with_atomic_flags_crosses_threads_and_moves_with_its_place() {
     struct Shared(std::sync::Arc<std::sync::atomic::AtomicU32>);
     impl StreamSocket for Shared {
         type Error = Broken;
+        type Carried = crate::erased_socket::Present;
         fn ends(&self) -> StreamEnds<'_> {
             StreamEnds::Ip {
                 proto: LinkProto::Tcp,
@@ -544,6 +547,7 @@ struct Other(Probe);
 
 impl StreamSocket for Other {
     type Error = Broken;
+    type Carried = crate::erased_socket::Present;
 
     fn ends(&self) -> StreamEnds<'_> {
         self.0.ends()
