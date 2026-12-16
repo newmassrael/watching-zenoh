@@ -1028,8 +1028,12 @@ pub unsafe extern "C" fn zext_close(
         if way.refuse_pending && !crate::session::is_settled(session) {
             return crate::result::ZEXT_ERR_CLOSE_PENDING;
         }
-        // The steps are the close's: each entity's retraction goes, and no key's, as upstream's
-        // close lets go of the keys with the session's links.
+        // The steps are the close's: each entity's retraction goes, and no key's. Neither upstream
+        // close retracts a declared key: zenoh-pico frees its table of them and sends nothing
+        // (`vendor/zenoh-pico/src/session/utils.c` @ `_z_flush_local_resources(zn);`), and
+        // zenoh's close takes the table out with the primitives the one sender of a key's
+        // retraction needs (`zenoh/src/api/session.rs` @
+        // `let _local_resources = std::mem::take(&mut state.local_resources);`).
         crate::session::begin_close_undeclarations(session, true);
         let mut first = Z_OK;
         for at in (0..elements.count).rev() {

@@ -539,6 +539,7 @@ pub unsafe extern "C" fn wz_capi_c_segment_sender_drop(
         drop wz_capi_c_owned_segment_sender_t,
         wz_capi_c_moved_segment_sender_t,
         wz_capi_c_internal_segment_sender_null,
+        wz_capi_c_internal_segment_sender_check,
         wz_capi_c_segment_sender_drop,
     );
     let _ = guarded(|| {
