@@ -13011,6 +13011,130 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5993": {
+      "decision_summary": "The stable link of the Windows DLL keeps its stand-in directory outside the tree, in the host's temporary directory per process, so a killed link no longer leaves junctions under target that point back at the tree; and a library directory the link is given under no root of the ship rule now stands under a token of its own, so the hosted image's Visual Studio paths no longer refuse the link.",
+      "changes_bullets": [
+        "wz-cdylib-build: stable_link::link_place moves the junction place to the host temporary directory and refuses one under a root; stable_link::search_roots takes each absolute /LIBPATH outside every root as a _libpath token root, once, refusing a token clash. Red-first tests in tests/link_place.rs."
+      ],
+      "verification_bullets": [
+        "bx cargo test -p wz-cdylib-build with six filters ran 6 and passed, after the same tests failed before the fixes; clippy of wz-cdylib-build with all targets and warnings denied passed; fourteen static gates rc 0. The Windows package link itself is judged by the hosted run."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The hosted Windows DLL job is to be read on this landing's run, including whether the package check treats the _libpath token in the PDB like the _link token."
+      ]
+    },
+    "Round 5994": {
+      "decision_summary": "A carried policy that only the build decides keeps its codeless value allowed where its carrier capability is off, so its value domain is never empty.",
+      "changes_bullets": [
+        "scripts/lib/wz_config.py: policy_domain_kconfig gives a codeless build-only value \"default y if <chosen> || !<carrier>\"",
+        "selftest row for the carried codeless value where the carrier is off"
+      ],
+      "verification_bullets": [
+        "without the fix: --selftest rc 1, 1004/1005, the new row fails",
+        "with the fix on 01397011e9: --selftest 996/996, --check rc 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5995": {
+      "decision_summary": "Land the opcount ratchet (inherited from opcount-ratchet-1214, rebuilt on main): the per-operation instruction counts of the pico comparison are held by a ratchet the nightly measures.",
+      "changes_bullets": [
+        "inherit-opcount-ratchet tip 9599eb7f69 on 01397011e9: nine commits of opcount-ratchet-1214 by cherry-pick and ec426cfaed (hosted() takes its clock as an argument; a system-layer row for the derive the selftest runs). Ratchet section moved to pico-perf-matrix 3.3 with its four citations; nightly and bx.toml derive lists hold both sides of the merge."
+      ],
+      "verification_bullets": [
+        "Scripts and docs only, no image changes. Selftests opcount_lowered 25/25, opcount_ratchet 103/103, opcount_waits 9/9, land_flow_stats 53/53; --check opcount_ratchet, derive_outputs_gate (8 derives), apt_package_census rc 0; 14 static gates rc 0 on the lane. prose_feature_gate and facade_forward_gate run at landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5996": {
+      "decision_summary": "The unit, link and row steps are read against the code: the unit step becomes one pulled receive that lends units instead of calling back, the row-layer step folds into it, the link step joins the two flows field by field, and a new step makes a link's transport one row record.",
+      "changes_bullets": [
+        "docs/size/win-design/win-wire.md sections 5.1 to 5.3; deploy/size_register.toml rows WW-U, WW-L, WW-RL, WW-ROW."
+      ],
+      "verification_bullets": [
+        "Documentation and register rows only; fourteen static gates and size_register_gate --check pass on the lane tip; prose and facade gates run on the tip before landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "WW-L is built on the ring lane's tip."
+      ]
+    },
+    "Round 5997": {
+      "decision_summary": "Every policy is selected through one row of numbers, so the generated selectors are data read by one body instead of a body per policy.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/policy_generated.rs and its generator scripts/lib/wz_config.py."
+      ],
+      "verification_bullets": [
+        "Size verdict of 37e316c925 against a4c604bc48: nostd 0, pico-default 0, pico-api 0, Windows ship image -2,304 bytes; RAM 0 on all four."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5998": {
+      "decision_summary": "The peer image is won by structure: of its excess over zenoh-pico, four fifths is the peer step, and the design reads the client as a table of one row so that the peer step is only the listener's accept, the answering codec and the listen endpoint; seven steps (WP-1 to WP-7) are registered with their owners and estimates.",
+      "changes_bullets": [
+        "docs/size/win-design/win-peer.md; deploy/size_register.toml gains seven steps and one document."
+      ],
+      "verification_bullets": [
+        "Documentation and register rows only; fourteen static gates pass on the lane tip; size_register_gate --check, prose and facade gates run on the tip before landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The steps are owned and built in their lanes; the job tables are re-read on the new four-case explain reading."
+      ]
+    },
+    "Round 5999": {
+      "decision_summary": "Every owned type the headers declare is walked by its null, check and drop rules, and a C closure is checked by its call, its drop and its context.",
+      "changes_bullets": [
+        "capi-c: check a closure by its call, its drop and its context",
+        "tests: walk every owned type's null, check and moved gravestone in capi-c, capi-pico and integration",
+        "docs(capi-pico): cite the upstream closes that retract no declared key"
+      ],
+      "verification_bullets": [
+        "size verdict vs 2046ddc676: nostd 0, pdef 0, api 0, ship 0 flash; RAM 0 on all four"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6000": {
+      "decision_summary": "A Push and a Reply that carry one body hand a program the same fields, held by a test before the two readings become one.",
+      "changes_bullets": [
+        "A test module of wz-session-core reply::in_place."
+      ],
+      "verification_bullets": [
+        "The named test ran once and passed; clippy of the same feature form rc 0; 14 static gates rc 0. Test only, no image changes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {

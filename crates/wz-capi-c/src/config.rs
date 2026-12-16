@@ -1051,6 +1051,7 @@ pub unsafe extern "C" fn z_config_drop(this_: *mut z_moved_config_t) {
         drop z_owned_config_t,
         z_moved_config_t,
         z_internal_config_null,
+        z_internal_config_check,
         z_config_drop,
     );
     // SAFETY: the caller's contract; a live handle is a leaked `Box<ConfigState>`.

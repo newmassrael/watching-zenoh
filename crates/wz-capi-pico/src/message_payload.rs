@@ -518,6 +518,7 @@ crate::abi::impl_type_facts!(
 pub unsafe extern "C" fn zext_internal_payload_schema_null(
     this_: *mut zext_owned_payload_schema_t,
 ) {
+    crate::abi::owned_row!(null zext_owned_payload_schema_t, zext_internal_payload_schema_null);
     if !this_.is_null() {
         (*this_).handle = core::ptr::null_mut();
     }
@@ -531,6 +532,7 @@ pub unsafe extern "C" fn zext_internal_payload_schema_null(
 pub unsafe extern "C" fn zext_internal_payload_schema_check(
     this_: *const zext_owned_payload_schema_t,
 ) -> bool {
+    crate::abi::owned_row!(check zext_owned_payload_schema_t, zext_internal_payload_schema_check);
     guard_val(|| !this_.is_null() && !(*this_).handle.is_null())
 }
 
@@ -1271,6 +1273,7 @@ crate::abi::impl_type_facts!(
 pub unsafe extern "C" fn zext_internal_message_payload_null(
     this_: *mut zext_owned_message_payload_t,
 ) {
+    crate::abi::owned_row!(null zext_owned_message_payload_t, zext_internal_message_payload_null);
     if !this_.is_null() {
         (*this_).handle = core::ptr::null_mut();
     }
@@ -1284,6 +1287,7 @@ pub unsafe extern "C" fn zext_internal_message_payload_null(
 pub unsafe extern "C" fn zext_internal_message_payload_check(
     this_: *const zext_owned_message_payload_t,
 ) -> bool {
+    crate::abi::owned_row!(check zext_owned_message_payload_t, zext_internal_message_payload_check);
     guard_val(|| !this_.is_null() && !(*this_).handle.is_null())
 }
 
