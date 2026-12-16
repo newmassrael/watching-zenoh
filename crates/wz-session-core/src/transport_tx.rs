@@ -1994,8 +1994,9 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// open in the window its caller opened (`SendPlace::join`): whether it was. The conduit is
     /// tried and not waited for, and nothing is asked of the link, so this answers at once; where
     /// it answers `false` nothing was written and the message is sent as any ([`Self::push`]).
-    /// Control messages left open leave ahead of data (`SessionLinkActions`' barrier), so data
-    /// joins nothing while one is.
+    /// Where the open frame has no room for it, it opens the next one as `next` says, with no wait
+    /// (`SendPlace::join`). Control messages left open leave ahead of data
+    /// (`SessionLinkActions`' barrier), so data joins nothing while one is.
     #[cfg(all(
         feature = "transport-batching",
         feature = "session-unicast",
@@ -2008,6 +2009,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         priority: Priority,
         reliable: bool,
         body: &dyn crate::tx_buf::WireWrite,
+        next: impl FnOnce() -> Option<(usize, crate::link::RoomWait)>,
     ) -> bool {
         let conduits = &self.tx.conduits;
         if !conduits.caller_window_open() {
@@ -2022,7 +2024,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 let _sender = SenderInside::mark(conduits.sender_flag(priority));
                 batch
                     .place
-                    .join(&LinkWire::new(self), priority, reliable, body)
+                    .join(&LinkWire::new(self), priority, reliable, body, next)
             })
             .unwrap_or(false)
     }
@@ -2031,7 +2033,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// its own where the conduit is at rest (`SendPlace::rest_frame`), cut to the budget and
     /// numbered on the ring `at_rest` names, its link asked for the frame's room once, with no
     /// wait, as `at_rest` says the message would wait: whether it was. An open window decides how
-    /// a message rides, so under one nothing is sent here (`Self::put_in_window`). The conduit
+    /// a message rides, so under one nothing is sent here (`Self::join`). The conduit
     /// is tried and not waited for, and where this answers `false` nothing was written and the
     /// message is sent as any ([`Self::push`]).
     #[cfg(wz_rest_puts)]
@@ -2051,32 +2053,6 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             .try_with_conduit(lane.0, |batch| {
                 let _sender = SenderInside::mark(conduits.sender_flag(lane.0));
                 self.send_at_rest(&mut batch.place, lane, limits, ask, put)
-            })
-            .unwrap_or(false)
-    }
-
-    /// `body`, a plain Put of `priority` and `reliable`'s lane, in one step in the window its
-    /// caller opened: appended to the frame its conduit holds open, as [`Self::join`] appends a
-    /// message, or, where that frame has no room left for it, the first of the next frame, which
-    /// its link is asked the room of as `ask` says, with no wait (`SendPlace::join_put`).
-    /// Whether it was; the conduit is tried and not waited for, and where this answers `false`
-    /// nothing of the Put was written and the message is sent as any ([`Self::push`]).
-    #[cfg(all(wz_rest_puts, feature = "transport-batching"))]
-    #[inline(always)]
-    pub(crate) fn put_in_window(
-        &self,
-        lane: (Priority, bool),
-        put: (&crate::lent_push::PutHead, &[u8]),
-        ask: impl FnOnce() -> Option<crate::link::RoomWait>,
-    ) -> bool {
-        let conduits = &self.tx.conduits;
-        if !conduits.caller_window_open() {
-            return false;
-        }
-        conduits
-            .try_with_conduit(lane.0, |batch| {
-                let _sender = SenderInside::mark(conduits.sender_flag(lane.0));
-                batch.place.join_put(&LinkWire::new(self), lane, put, ask)
             })
             .unwrap_or(false)
     }

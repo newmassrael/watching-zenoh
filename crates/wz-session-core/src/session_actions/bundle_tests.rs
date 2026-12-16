@@ -15205,9 +15205,11 @@ mod ring_lend {
     /// reliable channel, the link asked for a next frame's room as `ask` says.
     #[cfg(wz_rest_puts)]
     fn in_window(group: &GroupTx<PlainRuntime>, value: &[u8], ask: Option<RoomWait>) -> bool {
-        group
-            .route()
-            .put_in_window((Priority::DEFAULT, true), (&head(), value), || ask)
+        let head = head();
+        let write = |sink: &mut crate::tx_buf::TxSink<'_>| head.write(sink, value);
+        group.route().join(Priority::DEFAULT, true, &write, || {
+            ask.map(|ask| (head.len_with(value), ask))
+        })
     }
 
     /// A group whose caller's window is open, with the Put of `value` pushed into it, which holds
