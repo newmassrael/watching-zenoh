@@ -1176,6 +1176,73 @@ stretch, 41; the delivery entered and left), the link's 378 (K4), the wait's 291
 `wait_ready` turn the kept set into the system's form and back on every wait. E1 and E2 reach about
 305; the 300 the receive is held to needs one of these too.
 
+### 8.13 The stretch and the callback by source line, and the library's six times
+
+Read 2026-12-17 from the same callgrind files as 8.12 (`c37e188d8b`, the package of
+`host-peer-ext-admin`), each function's own instructions split by the source line they came from,
+inlined lines under the line of their own file. The library's are of the same tree, in the form the
+size gate holds (`pico-client-coop-nostd`), from the same runs as the second column of
+`docs/design/rx-route-table-1215.md`.
+
+**The Push handed in a stretch, 83 a message and 468 a read.** What a message pays, and whether it
+can be paid once a stretch:
+
+| a message | where | what | once a stretch |
+|---:|---|---|---|
+| 19 | `memcmp` | the kept Push's bytes before its payload, compared through the C library | no: each Push is known by its own bytes; a compare of the kept front as whole words, inline, pays the call's dispatch once |
+| 17 | integer helpers | the cursor and the length moved with overflow checks, and each Push's front sliced again (`rest.get(*read..)`) | yes: the stretch's bounds are read once and its Pushes walked by one cursor over the slice |
+| 10 | `PushRun`, `repeated_push` | the frame's reliability and priority compared again for each Push, and its payload's length read | the frame's two: yes, they are the frame's; the length: no |
+| 9 | `hand_stretch` | the session's end, the rows' moves, the let-goes owed (a sequentially consistent load) and the run's stop, asked after each Push | one word that each of them moves, read once a Push in their place: three loads become one |
+| 7 | `Session::reads_stop_for_room` and its closure | the run's question of room | deleted by E1 (8.12), with the 25 of its own body |
+| 7 | `hand_subscriber`, `column_route`, `PicoCallbacks::hand` | which hand the row's sink is (a column, a closure, a C call) matched for each Push | yes: the row is the stretch's, so its hand is |
+| 3 | `hand_stretch` | the sample's payload and its cell | no |
+| 30 | the rest | lines of no one owner: the slice compare's own 5, options, atomics' loads | |
+
+Of the 468 a read: the kept sample copied for the stretch (`RepeatedPush`'s `SampleRef`) 41, the
+first Push's search 34 and 43 of the file's own lines, the delivery entered and left
+(`Deliveries::hand`) 12, the call begun and ended on the row (`begin_repeat`,
+`entity_call_ended`) 20, and the pool's count of its buffers in use (`in_use`) 29, which walks each
+buffer's cell to count them: a count kept as buffers are taken and given back pays it once.
+
+**The callback, 86 a message.** Four bodies wrap the program's 3:
+
+| a message | body | what | once a stretch |
+|---:|---|---|---|
+| 30 | `InCallback::run_thin` | the thread marked inside a callback and unmarked (`callback_depth`), its word read through `pthread_self` and compared with the set's owner | yes: the callbacks of a stretch run one after another on the reader's thread, and nothing between them calls the program; the mark is set before the first and cleared after the last |
+| 29 | `PicoSample::hand` | the loaned sample built, its key buffer zeroed, its key, encoding and kind written | the payload only is the message's; the rest is the stretch's |
+| 15 | `InCallback::call` | the call's arguments handed to `run` | with the mark, once |
+| 6 | `catch` | the call guarded | with the mark, once |
+| 3 | `pthread_self` | | with the mark, once |
+
+What can be paid once a stretch is up to about 100 a message of the 181 the stretch and the callback
+take besides E1's: the mark and its wrapping (54), the sample's fixed fields and the closure's
+dispatch (25 of `PicoSample::hand`'s 29), the sink's hand (7), the frame's two fields (7), the four
+questions as one (6 of 9), and half the walk's bounds (8 of 17). Estimated from these lines, not
+measured: with E1's 32, a per near 85 and a net near 205 in these runs, at most.
+
+**The library, 2,014.7 net, is six times the package for one reason: it hands no Push as a run.**
+Its build names no `push-runs`, so each Push walks the whole record path, under the session's hold:
+
+| a message | the library | the package |
+|---|---:|---:|
+| the record decoded (`read_push`, `read_with`, `take_record_apart`, `lend_view`, the VLE) | 640 | 83, the stretch's walk |
+| the key resolved and the rows walked (`walk_chain_with`, `resolve_rows`, `next_row`, `reaches`, `place_of_id`, the key copied) | 347 | 0 |
+| the Push handed under the hold, its rows pinned, called and let go of (`hand_lent_push_held`, `pin_walk`, `call_pinned`, `pin_and_call`, the drops) | 665 | 0 |
+| the sample shown and noted, the payload copied (`show`, `note`, `memcpy`) | 209 | 0 |
+| the callback | 52 | 86 |
+| the bytes compared | 19 | 19 |
+| the run's question of room | 0 | 25 |
+| **all**, a message | **1,932** | **216.8** |
+| a read | 1,652 | 2,393 |
+
+The library's read is cheaper (one face, `pump`, no seat); its message is nine times dearer. What
+would bring it to the package's is `push-runs` in its form, which needs a read task beside the
+program's calls (`multi-thread`, which it has) and a face place or the send lock, and costs the
+image the run's bodies: that is a size question for the form's owner, not the receive's. Inside the
+record path, the three largest are one each per record and none of them per stretch: the decode, the
+key's resolution, and the pin of the rows, so the run is the structure that removes them, not a
+diet of each.
+
 ## 9. Documents it amends, and why
 
 Brought in line at D1.8: each section named below opens with a note of what this design replaced
