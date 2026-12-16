@@ -636,17 +636,18 @@ impl<K: LockFamily, W: PlaneWatcher> FacePlane<K, W> {
                 .filter_map(|(at, entry)| entry.as_ref().map(|(of, _)| (*of, at)))
                 .filter(|(of, _)| wanted(*of))
                 .max_by_key(|(of, _)| *of);
-            match (row, sink) {
-                (Some((of, at)), sink) if sink.is_none_or(|(newer, _)| newer < of) => {
-                    let row = watchers.rows.as_mut().get_mut(at)?;
-                    row.standing = Standing::Leaving;
-                    Some(Taken::Row(at))
-                }
-                (_, Some((_, at))) => {
-                    let (_, sink) = watchers.sinks.get_mut(at)?.take()?;
-                    Some(Taken::Sink(sink))
-                }
-                (None, None) => None,
+            let row_is_newest = match (row, sink) {
+                (Some((of, _)), Some((newer, _))) => newer < of,
+                (row, _) => row.is_some(),
+            };
+            if row_is_newest {
+                let (_, at) = row?;
+                watchers.rows.as_mut().get_mut(at)?.standing = Standing::Leaving;
+                Some(Taken::Row(at))
+            } else {
+                let (_, at) = sink?;
+                let (_, sink) = watchers.sinks.get_mut(at)?.take()?;
+                Some(Taken::Sink(sink))
             }
         })
     }
