@@ -163,10 +163,14 @@ fn a_write_made_before_a_new_links_replay_names_its_key_so_the_peer_reads_it() {
 }
 
 /// While a paced replay is under way a put and a get name their key so that the peer reads them
-/// ([`amid_a_replay`]), whether or not the replay has reached its declaration, and by the
-/// declaration once the replay ended. CONTROL: the peer was told the first key alone when they
-/// were made. Turned red by a naming that asks whether the link is up and not whether its replay
-/// ended (`Replays::told_every_link`, `Replays::names_on`).
+/// ([`amid_a_replay`]), and by the declaration once the replay ended. Where the session keeps
+/// nothing of what its peers were told they are made on the key the replay has reached and on the
+/// one it has not; where it keeps it, on the key the replay has reached alone: a blocking write on
+/// the other waits for the replay's next turn, which the world's clock, moved by this thread only,
+/// never brings, and `replay::a_put_reaches_a_new_link_only_after_the_declaration_it_names` holds
+/// that wait in real time. CONTROL: the peer was told the first key alone when they were made.
+/// Turned red by a naming that asks whether the link is up and not whether its replay ended
+/// (`Replays::told_every_link`, `Replays::names_on`).
 #[test]
 fn a_write_amid_a_paced_replay_names_its_key_so_the_peer_reads_it() {
     if !ReplayPacing::REACHABLE {
@@ -191,19 +195,20 @@ fn a_write_amid_a_paced_replay_names_its_key_so_the_peer_reads_it() {
             "CONTROL: the replay told the first key alone (seed {seed:#x})"
         );
         writes_named(&client, first, NAMED[0]);
-        writes_named(&client, second, NAMED[1]);
+        let mut named = vec![amid_a_replay(first, NAMED[0])];
+        if cfg!(wz_told_at_once) {
+            writes_named(&client, second, NAMED[1]);
+            named.push(amid_a_replay(second, NAMED[1]));
+        }
         sim.steps_with_time(&client, 10, "the replay's second turn", || {
             next.seen(|seen| seen.keyexprs.len()) == NAMED.len()
         });
         writes_named(&client, second, NAMED[1]);
         sim.rest(&client);
+        named.push((second, None));
         assert_eq!(
             names_of(&next),
-            [
-                amid_a_replay(first, NAMED[0]),
-                amid_a_replay(second, NAMED[1]),
-                (second, None)
-            ],
+            named,
             "read until the replay ended, by its id after it (seed {seed:#x})"
         );
         for hold in holds {
