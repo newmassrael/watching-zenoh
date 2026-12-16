@@ -1140,6 +1140,7 @@ macro_rules! channel_doors {
         /// `channel` is null or writable.
         #[no_mangle]
         pub unsafe extern "C" fn $null(channel: *mut $Owned) {
+            $crate::abi::owned_row!(null $Owned, $null);
             if !channel.is_null() {
                 // SAFETY: the caller's.
                 unsafe { (*channel).channel = ptr::null_mut() };
@@ -1152,6 +1153,7 @@ macro_rules! channel_doors {
         /// `channel` is null or an owned channel.
         #[no_mangle]
         pub unsafe extern "C" fn $check(channel: *const $Owned) -> bool {
+            $crate::abi::owned_row!(check $Owned, $check);
             // SAFETY: the caller's.
             !channel.is_null() && !unsafe { (*channel).channel }.is_null()
         }

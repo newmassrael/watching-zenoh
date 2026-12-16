@@ -548,6 +548,7 @@ pub unsafe extern "C" fn z_closure_reply_drop(closure_: *mut z_moved_closure_rep
         drop z_owned_closure_reply_t,
         z_moved_closure_reply_t,
         crate::handlers::z_internal_closure_reply_null,
+        crate::handlers::z_internal_closure_reply_check,
         z_closure_reply_drop,
     );
     let _ = guarded(|| {
@@ -826,6 +827,7 @@ pub unsafe extern "C" fn z_reply_err_drop(this_: *mut z_moved_reply_err_t) {
         drop z_owned_reply_err_t,
         z_moved_reply_err_t,
         z_internal_reply_err_null,
+        z_internal_reply_err_check,
         z_reply_err_drop,
     );
     let _ = guarded(|| {
@@ -1029,6 +1031,7 @@ pub unsafe extern "C" fn z_reply_drop(this_: *mut z_moved_reply_t) {
         drop z_owned_reply_t,
         z_moved_reply_t,
         z_internal_reply_null,
+        z_internal_reply_check,
         z_reply_drop,
     );
     let _ = guarded(|| {
