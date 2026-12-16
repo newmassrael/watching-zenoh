@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A configuration carries the profile it was given as the row of the build and not as a name, so the name is looked up once, at the door that takes it.
+'''
+changes = '''
+wz-session-core policy_document and its resolvers, the pico configuration and document reader, the zenoh facade.
+'''
+verification = '''
+Size verdict of f8faf6590e against 8cfc660a1c: nostd 0, pico-default 0, pico-api 0, Windows ship image -2,388 bytes; RAM 0 on all four. Clippy of five forms and the named tests rc 0.
+'''
+carry = '''
+None.
+'''
