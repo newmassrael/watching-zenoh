@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A key expression a program declared is held by one count, at its row: taken there and given back there. The separate hold and retain paths are gone.
+'''
+changes = '''
+KeyHold and KeyHolds of wz-capi-port, the session tables of wz-session-core, and the engines and C surfaces that called them. The register step KH-1 and its design note.
+'''
+verification = '''
+Size verdict of aa57e20921 against 8cfc660a1c: nostd -336, pdef -320, api -368, host DLL -536 B, RAM 0 on the four. The commit after it changes only the register and the design.
+'''
+carry = '''
+None.
+'''
