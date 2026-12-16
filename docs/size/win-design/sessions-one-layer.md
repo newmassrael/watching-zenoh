@@ -162,13 +162,13 @@ step that crosses several lanes names each lane's part.
 | **OL-2d one relation: the engine's row view** (after OL-1) | `registry`, `pinned`, `deliveries`, `reach`, `hold`, `column`, `ledger`, `filter_scope` | S1: the relation the one index | CONN, DECL | ws-conn | 5,000 to 7,000 | - |
 | **OL-3 the op once** | the engine's half of each op (`put_on_faces`, `decide_put`, `get_on`, `retire_gets_by`, `hand_reply`, `run_peer_queryable`, `assemble`, `lend_session`, `Session::close`, `Session::look`, `session_turn`, `declare_row`, `declare_entity`) | S3: one method each | PUT, QUERY, OPEN, READ, DECL | perf-tx (PUT), sz-get / edge-doors (QUERY), session-open (OPEN), readturn (READ), L3-1 (DECL) | 18,000 to 26,000 | - |
 | **OL-4 fields, not cells** | `runtime_cell` accessors, `coop::region`, `open::region`, `placed`, `table_growth`, `StatePlaces` lookups | S2 | all | session-open (open), ws-conn (cells) | 4,000 to 6,000 | - |
-| **OL-5 rows proven by their handle** | per-access `Option` / `Result` / checked-index code; atomics of a threadless image | S6 | all | ws-conn (measure first) | 4,000 to 8,000 | - |
+| **OL-5 rows proven by their handle** | per-access `Option` / `Result` / checked-index code; atomics of a threadless image | S6 | all | ws-conn (measure first) | 3,000 to 6,000 | - |
 | **OL-6 transport in the transport** | (moves) the core's transport modules and the group's session | S4 | READ, PUT, GROUP | readturn, perf-tx, l3-group | - | 15,000 to 18,700 |
 | **OL-7 text once** | WS-2a, WS-2b, WS-2c (`LinkTexts::copied`, `dialled_text`) | S5 | TEXT | ws-text-scout | 2,500 to 4,000 | 2,600 to 3,200 |
 | landed or under way | WS-1 (CONN), WS-3 (SCOUT), WS-4 (ADV) | | | ws-conn, ws-text-scout, unowned | 3,600 to 5,700 | - |
-| **sum** | | | | | **47,100 to 72,200** | **17,600 to 21,900** |
+| **sum** | | | | | **46,100 to 70,200** | **17,600 to 21,900** |
 
-The low ends sum to 64,700, and the high ends (94,100) fall short of the gap.
+The low ends sum to 63,700, and the high ends (92,100) fall short of the gap.
 
 **OL-1 read again (2026-12-16).** The first estimate (9,000 to 12,000) counted the bodies of the
 seam's traits as the seam's cost. Read by symbol, they are `<SessionState<..> as LinkPlan>::open_ports`
@@ -237,10 +237,19 @@ behaviour. A behaviour that moves names its test in the step that moves it.
 
 ## 6. What is not known yet
 
-- **OL-5 is an estimate from the inlined library code.** It is measured on one plane (the
-  subscriber's rows) before it is registered. Two facts are still to be read: which image cases
-  are built without threads, and whether the atomics of `api-coop-nostd` are on a path a second
-  thread reaches.
+- **OL-5 read by frame (2026-12-16).** The frames record of `pico-api-coop-nostd` (pin
+  `6a881c21dad1`), each byte given to its innermost inlined frame, in bodies of the session's
+  crates:
+  - atomics 7,373 B. Of them, 5,057 are loads and stores, which are the same one move as a
+    plain field on the measured target, so a threadless form saves nothing there. The
+    read-modify-writes are about 1,800 (`compare_exchange`, `fetch_add`, `fetch_sub`,
+    `try_update`), and only those can shrink. The C API may still be called from several
+    threads, so even those stay where a door reaches them.
+  - `Option` 26,811, `Result` 9,013, slice index 2,600. The checks a handle proves away are
+    the lookups and their not-found arms (`get`, `get_mut`, `as_ref`, `is_some`, `filter`,
+    `ok_or`: about 10,100), not `?` (`branch` 9,146), which carries real errors.
+  - OL-5's estimate is therefore 3,000 to 6,000: half or less of the lookup checks, and at most
+    700 of the atomics.
 - **OL-2's split between the lanes** was decided with L3-1's owner (the four rows OL-2a to
   OL-2d above). OL-2a goes first. OL-2d follows OL-1.
 - **The peer case** (61,314 against 29,888) is read by module only. Its JSON is needed to split the

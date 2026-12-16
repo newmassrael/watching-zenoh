@@ -2900,7 +2900,7 @@ status = "not-started"
 families = ["rest", "language"]
 cases = ["*"]
 owner = "ws-conn-1216"
-estimate = [4000, 8000]
+estimate = [3000, 6000]
 after = ["OL-2d"]
 
 [[step]]
