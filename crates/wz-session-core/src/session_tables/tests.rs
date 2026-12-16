@@ -10764,11 +10764,11 @@ fn a_rows_count_is_taken_at_its_address_by_its_generation_and_its_last_hold_by_t
         .and_then(KeyexprHandle::from_bits)
         .unwrap();
     assert_eq!(head.count().retain(stranger), Err(RowHoldRefused::Released));
-    assert_eq!(head.count().retain(declared.handle), Ok(()));
+    assert_eq!(head.count().retain(declared.handle).map(drop), Ok(()));
     assert!(!head.count().release_shared(stranger));
     assert_eq!(head.holds(), 2);
     while head.holds() < KeyexprHolds::MAX {
-        head.count().retain(declared.handle).unwrap();
+        let _ = head.count().retain(declared.handle).unwrap();
     }
     assert_eq!(
         head.count().retain(declared.handle),
@@ -10806,7 +10806,7 @@ fn the_close_retracts_every_declarations_count_where_its_row_lies() {
     // SAFETY: the close removes no row, so the count stands where it was put to the end.
     let count = unsafe { &*at };
     assert_eq!(
-        count.retain(first.handle),
+        count.retain(first.handle).map(drop),
         Ok(()),
         "CONTROL: open, a copy holds"
     );
@@ -10850,7 +10850,7 @@ fn a_retracted_declarations_hold_spares_its_rows_next_declaration_below_65536_re
     // SAFETY: the table keeps its rows where they were put; the count is read while the first
     // declaration stands and while a later one stands in the same row, never in between.
     let head = unsafe { &*at };
-    assert_eq!(head.retain(first.handle), Ok(()));
+    assert_eq!(head.retain(first.handle).map(drop), Ok(()));
     assert_eq!(tables.retract_keyexpr(first.handle), Some(first.id));
     let second = tables.declare_keyexpr("demo/row/second").unwrap();
     let again: *const _ = tables.keyexprs().get(second.handle).unwrap().head().count();
@@ -10859,7 +10859,7 @@ fn a_retracted_declarations_hold_spares_its_rows_next_declaration_below_65536_re
         "the second declaration takes the first's row"
     );
     assert_ne!(second.handle, first.handle, "at the row's next generation");
-    assert_eq!(head.retain(second.handle), Ok(()));
+    assert_eq!(head.retain(second.handle).map(drop), Ok(()));
     assert!(
         !head.release_shared(first.handle),
         "the first declaration's hold lets go of nothing"
@@ -10887,7 +10887,7 @@ fn a_retracted_declarations_hold_spares_its_rows_next_declaration_below_65536_re
         round.handle, first.handle,
         "the 65536th takes the first's generation"
     );
-    assert_eq!(head.retain(round.handle), Ok(()));
+    assert_eq!(head.retain(round.handle).map(drop), Ok(()));
     assert!(
         head.release_shared(first.handle),
         "past the bound the stale hold reads as the new declaration's"

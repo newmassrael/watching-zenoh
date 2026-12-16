@@ -3719,10 +3719,6 @@ pub(crate) struct Takes {
     /// out itself (`queries`).
     #[cfg(feature = "queryable")]
     pub(crate) held_answers: core::sync::atomic::AtomicUsize,
-    /// The holds of key expression declarations the session handed out (declared or retained)
-    /// less those given back, counted whether the session is open or closed: a hold given back to
-    /// a closed session is still one given back, and one never given back stays counted.
-    pub(crate) holds: core::sync::atomic::AtomicIsize,
     /// The publishes that began to wait for their links' room with nothing held
     /// (`Session::until_room`): what waits now is these less [`Self::slot_waits_ended`].
     #[cfg(all(
@@ -17315,6 +17311,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .unwrap_or_default()
     }
 
+    /// The holds of key expression declarations the program has, over every row: each row's count
+    /// less the holds the session's own records of entities and of write filters have there. None
+    /// on a session no longer live, whose close retracted every count.
+    #[cfg(all(test, feature = "std", not(wz_on_use)))]
+    pub(crate) fn program_holds(&self) -> Option<isize> {
+        let core = self.live()?;
+        let tables = tables(&core.0.app);
+        let counted: usize = tables
+            .keyexprs()
+            .iter()
+            .map(|(_, row)| usize::from(row.holds()))
+            .sum();
+        let entities: usize = tables
+            .entity_rows()
+            .map(|(_, row)| {
+                let (named, own) = row.key().holds();
+                usize::from(named.is_some()) + usize::from(own.is_some())
+            })
+            .sum();
+        let filters = tables
+            .write_filters()
+            .iter()
+            .filter(|(_, row)| row.own().is_some())
+            .count();
+        Some(counted as isize - (entities + filters) as isize)
+    }
+
     /// Whether the session's state could be taken now: what a callback of a test asks to tell
     /// that its read handed it out with the session free.
     #[cfg(all(test, feature = "std"))]
@@ -22712,13 +22735,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn declared_prefix(&self, row: KeyexprHandle, key: &str) -> Option<(ExprId, usize)> {
         Session::declared_prefix(self, row, key)
     }
-
-    // The tally of the holds handed out (`Takes::holds`) counts the ones taken and given back at
-    // their rows as it counts the ones the session took and was given back.
-    #[cfg(test)]
-    fn counted_at_row(&self, change: isize) {
-        self.takes.holds.fetch_add(change, Ordering::Relaxed);
-    }
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
@@ -24073,8 +24089,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if declared.new {
                 made = Some(declared.handle);
             }
-            #[cfg(test)]
-            self.takes.holds.fetch_add(1, Ordering::Relaxed);
             // SAFETY: the hold just taken keeps the row standing, and the session's rows lie in its
             // region, in the span lent at its open, or in the rows their table took at its first
             // (`RowPolicy`), none of which moves while the session's state stands.
@@ -25170,11 +25184,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
+    /// The key of the declaration whose row `held` is a hold of, read at the row with no lock of
+    /// the session
+    /// ([`SessionTables::key_held`](wz_session_core::session_tables::SessionTables::key_held)):
+    /// the text a key its declaration covers whole names, which the row keeps while it is held.
+    ///
+    /// # Safety
+    /// `held` is a hold of a row of a session of this engine's type, whose tables are of its
+    /// policy.
+    pub unsafe fn key_held<'c>(held: &wz_session_core::session_tables::RowHeld<'c>) -> &'c str {
+        // SAFETY: the caller's.
+        unsafe { CoopTables::<Abi>::key_held(held) }
+    }
+
     /// The session's [`wz_capi_port::KeyHolds::release_keyexpr`].
     #[inline(never)]
     pub(crate) fn release_keyexpr(&self, row: KeyexprHandle) {
-        #[cfg(test)]
-        self.takes.holds.fetch_sub(1, Ordering::Relaxed);
         let released = self.planned(|core, legs| {
             // A row that went names nothing, whichever declaration took its slot or its id since.
             core.let_go_of_keyexpr(row, legs);
@@ -25313,9 +25338,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(core) = self.live() else {
             return match ask {
                 KeyAsk::Hold(_) => Err(KeyNotHeld::Closed),
-                // SAFETY: the session is closed, so its arena makes no key and gives no block
-                // back, and a release after the close hands nothing to the arena (below).
-                KeyAsk::Share(key) => Ok(Some(unsafe { key.uncounted() })),
+                // A closed session's arena gives no block back: a release hands nothing to it.
                 KeyAsk::Release(_) => Ok(None),
             };
         };
@@ -25328,10 +25351,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Err(KeyUnkept::TooLong) => Err(KeyNotHeld::TooLong),
                 Err(KeyUnkept::NoRoom) => Err(KeyNotHeld::NoRoom),
             },
-            // SAFETY: the key is of the arena whose lock `keys` proves held: the session's.
-            KeyAsk::Share(key) => Ok(Some(unsafe { key.share(&keys) })),
             KeyAsk::Release(key) => {
-                // SAFETY: as a share.
+                // SAFETY: the key is of the arena whose lock `keys` proves held: the session's.
                 unsafe { key.release(&keys) };
                 Ok(None)
             }
@@ -25357,9 +25378,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 HeldKey::own(text).map(Some).ok_or(KeyNotHeld::NoRoom)
             }
-            KeyAsk::Share(key) => HeldKey::own(key.as_str())
-                .map(Some)
-                .ok_or(KeyNotHeld::NoRoom),
             KeyAsk::Release(key) => {
                 // SAFETY: every key this engine hands out is a copy of its own, which its holder
                 // lets go of here, once.
@@ -26094,7 +26112,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 }
 
 /// The keys the C ABI's objects hold where the session's tables take their memory on use: the
-/// session keeps no key arena, so each is a copy of its own, made, shared and let go of with no
+/// session keeps no key arena, so each is a copy of its own, made and let go of with no
 /// lock taken, and refused past the session's `MAX_KEYEXPR_BYTES` as the arena refuses it, or as no
 /// room when the heap has none. Their bytes are not counted against the session's key budget until
 /// a held key is a holder of the key its row keeps (section 4 of

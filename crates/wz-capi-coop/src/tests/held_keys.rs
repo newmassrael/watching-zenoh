@@ -20,7 +20,7 @@ use wz_session_core::declare_form::RetractionKey;
 use wz_session_core::key_arena::block_bytes;
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
-use wz_session_core::session_tables::KeyexprRef;
+use wz_session_core::session_tables::{KeyexprRef, RowHoldRefused};
 use wz_session_core::sink::SampleRef;
 use wz_session_core::wire_id::ExprId;
 
@@ -42,13 +42,27 @@ fn hold(engine: &SimEngine, text: &str) -> Result<HeldKey, KeyNotHeld> {
         .map(|key| key.expect("a hold answers its key"))
 }
 
-/// Another holder of `key`.
+/// Another holder of `key`'s block: a hold of its text, which the arena finds where it keeps it.
 fn share(engine: &SimEngine, key: &HeldKey) -> HeldKey {
-    keys(engine)
-        .key(KeyAsk::Share(key))
-        .ok()
-        .flatten()
-        .expect("a share answers its key")
+    hold(engine, key.as_str()).expect("a text the arena keeps is shared")
+}
+
+/// One more hold of `hold`'s declaration, taken at its row's count as a key's copy takes it, with
+/// no lock of the session: `None` when the count holds as many as it can, and a hold of nothing for
+/// a declaration no longer held.
+fn copied(hold: &KeyHold) -> Option<KeyHold> {
+    // SAFETY: the engine `hold` was taken of stands for each test that copies it.
+    let Some((row, count)) = hold.row().zip(unsafe { hold.head() }) else {
+        return Some(hold.unheld());
+    };
+    match count.retain(row) {
+        Ok(_) => {
+            // SAFETY: the hold just taken is of a row the engine keeps where it is.
+            Some(unsafe { KeyHold::taken(hold.mapping_id(), row, count) })
+        }
+        Err(RowHoldRefused::Full) => None,
+        Err(RowHoldRefused::Released) => Some(hold.unheld()),
+    }
 }
 
 /// Let go of `key`.
@@ -219,10 +233,10 @@ fn holds_and_declarations_past_the_arena_leave_it_as_they_found_it() {
     });
 }
 
-/// After the session closed, a held key still reads, a share of it reads, and letting go of either
-/// gives nothing back and takes no lock; a key asked for then is refused as the session's.
+/// After the session closed, a held key still reads, and letting it go gives nothing back; a key
+/// asked for then, a hold of a text the arena keeps among them, is refused as the session's.
 #[test]
-fn a_closed_sessions_keys_are_read_shared_and_let_go_of() {
+fn a_closed_sessions_keys_are_read_and_let_go_of() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
@@ -230,10 +244,12 @@ fn a_closed_sessions_keys_are_read_shared_and_let_go_of() {
         let held = hold(&engine, "demo/closed/key").expect("room for a key");
         SessionDrive::close(&*engine);
         assert_eq!(held.as_str(), "demo/closed/key");
-        let shared = share(&engine, &held);
-        assert_eq!(shared.as_str(), "demo/closed/key");
+        assert_eq!(
+            hold(&engine, "demo/closed/key").err(),
+            Some(KeyNotHeld::Closed),
+            "a text the arena keeps is not held again"
+        );
         let closed = engine.key_counts();
-        release(&engine, shared);
         release(&engine, held);
         assert_eq!(
             engine.key_counts().used,
@@ -288,11 +304,10 @@ fn holds_of_one_text_share_its_block_whoever_holds_it() {
     });
 }
 
-/// The holds of a declaration the session handed out and was not given back, counted whether the
-/// session is open or closed (`Takes::holds`): a hold given back to a closed session is still one
-/// given back.
+/// The holds of declarations the program has on an open session: what the rows count past the
+/// session's own records (`Session::program_holds`).
 fn live_holds(engine: &SimEngine) -> isize {
-    engine.takes.holds.load(Ordering::SeqCst)
+    engine.program_holds().expect("an open session")
 }
 
 /// A key that hands the session's record of its entity the hold it names makes that hold the
@@ -302,8 +317,8 @@ fn live_holds(engine: &SimEngine) -> isize {
 /// # Control
 ///
 /// An engine that takes a hold of its own for a handed declaration, or one that names it
-/// nowhere, reds the assertion after the undeclaration (the declaration outlives the entity); a
-/// `handed_over` that tells the session nothing reds the tally.
+/// nowhere, reds the count of the program's holds or the assertion after the undeclaration (the
+/// declaration outlives the entity); a `handed_over` that gives its hold back reds the count.
 #[test]
 fn a_record_takes_over_the_hold_its_key_hands_of_its_own_declaration() {
     each_seed(|seed| {
@@ -327,7 +342,7 @@ fn a_record_takes_over_the_hold_its_key_hands_of_its_own_declaration() {
             )
             .expect("declared")
             .id;
-        handed.handed_over(&*engine);
+        handed.handed_over();
         program.release(&*engine);
         assert_eq!(live_holds(&engine), 0, "the handed hold left its holders");
         assert_eq!(
@@ -347,8 +362,8 @@ fn a_record_takes_over_the_hold_its_key_hands_of_its_own_declaration() {
 /// A declaration the session's rows name stays declared until the last of them goes, whatever
 /// order the program lets go of its own key in: a subscriber whose key is named by it and one
 /// whose retraction names it and one whose key states it as its own each hold it in the session's
-/// one count, the keys they were declared on hold nothing, and the close lets every row go with no
-/// hold left live. Turned red by a row that holds the declaration its retraction names nowhere
+/// one count, the keys they were declared on hold nothing, and the close lets every row go. Turned
+/// red by a row that holds the declaration its retraction names nowhere
 /// (gone at the first undeclaration), by one that ignores the declaration its key states (gone at
 /// the second), by a key that takes a hold of its own (two live after the declarations), and by
 /// a close that leaves a callback undropped.
@@ -429,7 +444,6 @@ fn a_declaration_outlives_the_program_key_until_the_last_row_naming_it_goes() {
             .expect("declared");
         SessionDrive::close(&*engine);
         program.release(&*engine);
-        assert_eq!(live_holds(&engine), 0, "no hold is live after the close");
         assert_eq!(
             dropped.load(Ordering::SeqCst),
             4,
@@ -688,7 +702,7 @@ fn a_copy_of_a_placed_hold_counts_at_its_row_with_no_lock_and_no_declaration() {
         let count = unsafe { program.head() }.expect("the engine places its holds");
         let holds = count.holds();
         let locks = engine.takes.core.load(Ordering::SeqCst);
-        let copy = program.share(&*engine).expect("room for one more holder");
+        let copy = copied(&program).expect("room for one more holder");
         assert_eq!(
             engine.takes.core.load(Ordering::SeqCst),
             locks,
@@ -787,9 +801,7 @@ fn a_copy_of_a_hold_made_after_the_close_holds_no_count() {
         );
         SessionDrive::close(&*engine);
         assert_eq!(count.holds(), 0, "the close retracted the count");
-        let copy = program
-            .share(&*engine)
-            .expect("a copy past the close is not refused");
+        let copy = copied(&program).expect("a copy past the close is not refused");
         assert_eq!(copy.row(), None, "the copy holds nothing");
         assert_eq!(count.holds(), 0, "and took no count");
         copy.release(&*engine);
@@ -799,7 +811,6 @@ fn a_copy_of_a_hold_made_after_the_close_holds_no_count() {
             0,
             "a hold given back after the close takes none"
         );
-        assert_eq!(live_holds(&engine), 0, "no hold is live after the close");
     });
 }
 
@@ -1054,7 +1065,6 @@ fn a_refused_request_holds_nothing_and_names_the_step_that_refused_it() {
             Some(DeclareRefusal::Key(Refusal::Closed))
         );
         assert_eq!(dropped.load(Ordering::SeqCst), 4, "every sink let go of");
-        assert_eq!(live_holds(&engine), 0, "no hold is live after the close");
     });
 }
 
@@ -1417,7 +1427,6 @@ fn a_refused_filtered_request_holds_nothing_and_names_the_step_that_refused_it()
                 .err(),
             Some(DeclareRefusal::Key(Refusal::Closed))
         );
-        assert_eq!(live_holds(&engine), 0, "no hold is live after the close");
     });
 }
 
