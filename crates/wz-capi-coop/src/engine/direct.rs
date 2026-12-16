@@ -2286,7 +2286,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         rest: &[u8],
         reliable: bool,
         priority: wz_session_core::qos::Priority,
-        may_stop: bool,
     ) -> usize {
         if !self.reads_repeats() {
             return 0;
@@ -2297,19 +2296,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return 0;
         }
         let engine = self.engine;
-        // As `Self::takes_another` asks of a link, its session's end apart, which the run asks.
-        #[cfg(feature = "interest-answer")]
-        let owes_answer = self.records.owed_answer.stops();
-        #[cfg(not(feature = "interest-answer"))]
-        let owes_answer = false;
         #[cfg(wz_face_joins)]
         let at = self.records.face.at();
-        #[cfg(wz_owes_answers)]
-        let row = self.row;
-        #[cfg(wz_owes_answers)]
-        let no_room = || engine.reads_stop_for_room(row);
-        #[cfg(not(wz_owes_answers))]
-        let no_room = || false;
         #[cfg(wz_face_joins)]
         let link_joined = {
             let joins = self.records.repeats.joins();
@@ -2322,13 +2310,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(not(wz_face_joins))]
         let link_joined = || false;
-        let stops = || link_joined() || may_stop && (owes_answer || no_room());
         let read = engine.hand_repeats(
             self.records.repeats,
             &mut self.run,
             rest,
             (reliable, priority),
-            stops,
+            link_joined,
         );
         #[cfg(all(test, feature = "std", feature = "queryable"))]
         if read != 0 {
@@ -16031,8 +16018,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         test,
         feature = "std",
         wz_owes_answers,
-        wz_behind_waiters,
-        wz_rest_puts
+        any(wz_push_runs, all(wz_behind_waiters, wz_rest_puts))
     ))]
     pub(crate) fn stand_owing(&self, at: usize, owing: bool) {
         let word = if owing { owed::OwesMark::KEPT_FINAL } else { 0 };

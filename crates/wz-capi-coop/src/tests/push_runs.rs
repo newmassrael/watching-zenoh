@@ -13,6 +13,7 @@
 //! | a row gone while a run is on it | `a_subscriber_undeclared_during_a_run_is_called_no_more` |
 //! | the session closed | `a_session_closed_hands_no_push_of_a_run` |
 //! | a let-go owed to the run's callback | `a_let_go_deferred_during_a_run_runs_before_the_next_push` |
+//! | an answer the link comes to owe, which no Push waits for | `a_run_goes_on_past_the_push_whose_callback_left_its_link_owing` |
 //! | the link | `listen_host::a_new_links_pushes_are_read_by_its_own_declarations` |
 //! | a second link of the peer's, standing or gone again | `multilink_join`'s tests of a face two links carry |
 //! | the key gate | `SessionTables::set_key_gate`'s own, which tells every reader of the rows |
@@ -491,6 +492,52 @@ fn the_repeats_of_a_frame_are_handed_in_one_delivery() {
             assert_eq!(repeats(&engine), 16 * frames, "CONTROL: each is a repeat");
             assert_eq!(deliveries(), frames);
         }
+    });
+}
+
+/// The Pushes of a run are handed on though their link comes to owe an answer under one of them:
+/// no Push takes the room the answer waits for, so the run is asked of it by the record after its
+/// last alone. CONTROL: each Push is heard once, and all but the first are repeats. Turned red by a
+/// run that asks before each Push whether the link's read stops for room
+/// (`Session::reads_stop_for_room`), which ends this one at the third Push and its delivery with
+/// it.
+#[cfg(all(wz_owes_answers, feature = "std"))]
+#[test]
+fn a_run_goes_on_past_the_push_whose_callback_left_its_link_owing() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (count, session) = (calls.clone(), crate::EngineHold::downgrade(&engine));
+        engine
+            .declare_entity_on_wire(
+                "demo/x",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        if count.fetch_add(1, Ordering::SeqCst) + 1 == 3 {
+                            let engine = session.upgrade().expect("the session is open");
+                            engine.stand_owing(0, true);
+                        }
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        router.send(Command::PushBatch("demo/x", 8));
+        sim.reads_until(&engine, "the frame's Pushes", || {
+            calls.load(Ordering::SeqCst) >= 8
+        });
+        assert_eq!(calls.load(Ordering::SeqCst), 8, "CONTROL: each heard once");
+        assert_eq!(repeats(&engine), 7, "CONTROL: all but the first repeat it");
+        assert_eq!(
+            engine.takes.repeat_deliveries.load(Ordering::SeqCst),
+            1,
+            "handed in one delivery, the link owing under the third of them"
+        );
+        drop(engine);
     });
 }
 

@@ -214,7 +214,10 @@ The store is one per session, fixed when it opens: the batch, and room past it f
 the most bytes the session reads (a head, the longest key, `caps::MAX_KEYEXPR_BYTES`, and the
 longer of a batch and a message rejoined from its fragments, `caps::PICO_FRAG_MAX_BYTES`). The read
 is asked whether it takes another after every record it hands, so the one Request it hands past
-the batch always fits: no Request is refused for want of room among those kept. The store is
+the batch always fits: no Request is refused for want of room among those kept. The Pushes a read
+hands as a run (`docs/design/one-message-paths.md`, R2) count as one such record: a Push takes
+none of that room and leaves no Final, so the read is asked before the first of them and before the
+record after the last, and a run is never longer than the frame it lies in. The store is
 shared by every face; each kept Request is tagged with its face's link (`FaceGate::link`), and one
 of a link that went is let go of undispatched and counted stale.
 

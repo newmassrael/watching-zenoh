@@ -61,9 +61,10 @@ host may not hand itself is read through by the same loop, which then asks nothi
 records have one reader. The Pushes of one publisher that follow each other in a frame are handed in
 one delivery of the thread's (`Session::hand_stretch`): the Push they repeat, the row, the sample
 and the receive buffer are found once for them all. Before each of them the run asks what another
-thread or the callback may have changed: the session's end, the rows' moves, the room the link owes
-answers in, and the let-goes owed, which wait for a delivery's end and so end this one. A Push a run
-keeps is pinned and called by the one body every Push's hand goes through
+thread or the callback may have changed: the session's end, the rows' moves, a link that joined, and
+the let-goes owed, which wait for a delivery's end and so end this one. The room the link owes
+answers in is asked by the walk, before the first of them and after the last, as no Push takes it. A
+Push a run keeps is pinned and called by the one body every Push's hand goes through
 (`Session::pin_and_call`).
 Built where the build names `push-runs`
 and a read task beside the program's calls reads a host's faces with the session's lock let go of,
