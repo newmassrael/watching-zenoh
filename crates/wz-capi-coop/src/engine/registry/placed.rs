@@ -528,7 +528,7 @@ mod tests {
 
     impl wz_capi_port::EngineCallbacks for BigCallbacks {
         type Places = wz_capi_port::NoPlaces;
-        type FaceWatcher = wz_session_core::face::FaceRowSink;
+        type FaceWatcher = wz_session_core::face_plane::NoListener;
     }
 
     /// Does nothing with what it is handed: the callback of a row this test never calls.

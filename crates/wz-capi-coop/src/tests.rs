@@ -6277,7 +6277,7 @@ impl wz_session_core::callbacks::AbiCallbacks for PlacedCallbacks {
 
 impl wz_capi_port::EngineCallbacks for PlacedCallbacks {
     type Places = TwoPlaces;
-    type FaceWatcher = wz_session_core::face::FaceRowSink;
+    type FaceWatcher = wz_session_core::face_plane::NoListener;
 }
 
 /// A session of the engine over the callbacks `Abi`, opened to `router` by its config's rows.
@@ -6438,7 +6438,7 @@ impl wz_session_core::callbacks::AbiCallbacks for OrderedCallbacks {
 #[cfg(feature = "connectivity")]
 impl wz_capi_port::EngineCallbacks for OrderedCallbacks {
     type Places = OrderedPlaces;
-    type FaceWatcher = wz_session_core::face::FaceRowSink;
+    type FaceWatcher = wz_session_core::face_plane::NoListener;
 }
 
 /// The ABI's places go after every watcher of the session's faces, each copy of its sink let go

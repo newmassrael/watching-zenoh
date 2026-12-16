@@ -25031,10 +25031,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// plane.
     #[cfg(feature = "connectivity")]
     pub(crate) fn watch_face_rows(&self, sink: FaceRowSink) -> Result<u64, Declined> {
-        let making = <Abi::FaceWatcher as wz_session_core::face_plane::PlaneWatcher>::of_sink(sink);
+        if wz_capi_port::SessionApi::is_closed(self) {
+            return Err(Declined::Closed);
+        }
         // A refused sink is let go of here, with the plane's lock let go of.
-        self.watch_faces_with(making, false)
-            .map_err(|(declined, _)| declined)
+        self.faces.watch_sink(sink).map_err(|_| Declined::TableFull)
     }
 
     /// Write the watcher `making` makes in a row of the session's face plane, and tell it first,
@@ -25068,9 +25069,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 while let Some((row, texts)) = self.announced_face_link_at(at) {
                     // No engine holds a row at `usize::MAX`, so the walk ends there.
                     at = at.saturating_add(1);
-                    wz_session_core::face_plane::PlaneWatcher::tell_announced(
-                        &*called, &row, &texts,
-                    );
+                    called.tell_announced(&row, &texts);
                 }
                 Ok(id)
             }
