@@ -14,6 +14,7 @@
 //! the same `cargo test` invocation cannot pick the same port.
 
 pub mod bounded;
+pub mod owned_probe;
 #[cfg(target_os = "linux")]
 pub mod serial_wire;
 
