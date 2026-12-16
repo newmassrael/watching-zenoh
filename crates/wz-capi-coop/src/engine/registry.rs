@@ -785,8 +785,8 @@ impl Drop for RowHold {
 /// Where faces beside the dial role's come and go and the arena lends the rows' tables (the lent
 /// form with `listen` or `group`), the row's peer is given back (`FaceRow::give_back`), which is
 /// its tables' whole release (`PeerTables::forget_peer`) with what they hold of the session's shared
-/// memory ([`let_go_shm`]), their rows lying in the place's span for the next face's row, so no drop
-/// glue of the peer's tables is compiled, and its life is dropped.
+/// memory ([`let_go_shm`]), their rows lying in the session's pools for the next face's, so no
+/// drop glue of the peer's tables is compiled, and its life is dropped.
 /// Otherwise the row is dropped: where the tables take their memory on use its drop gives each
 /// table's allocation back, and a build of the dial role's face alone gives no row back while it
 /// runs.
@@ -3674,8 +3674,8 @@ mod leg_tests {
 // built where the build takes such faces (`listen`, `group`).
 #[cfg(all(test, wz_face_spans))]
 mod tests {
-    //! Each face's set is lent its rows from its place's span of the session's arena as the face is
-    //! made: the session takes no memory but its arena.
+    //! Each face's set is built over its place's zero bytes as the face is made, its peer's rows in
+    //! the session's pools: the session takes no memory but its arena.
     #[cfg(any(feature = "listen", feature = "group"))]
     use super::test_faces::{add_in, remove_in, row_in};
     #[cfg(all(feature = "std", feature = "liveliness", feature = "listen"))]

@@ -15360,8 +15360,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).engine.rooms).write(rooms);
             let transport = addr_of_mut!((*at).engine.transport);
             // The dial role's row at the first place of the session's table of faces, its set made
-            // where it lies: lent its rows from the first place's span, counted, or placed over the
-            // rows the region keeps for the place.
+            // where it lies: written over the place's zero bytes, its peer's rows in the session's
+            // pools or the region's, or counted.
             let make_dial =
                 |place: &mut core::mem::MaybeUninit<registry::FacePlace<FaceRec<C, L, Abi>>>,
                  sets: &mut registry::Sets| {

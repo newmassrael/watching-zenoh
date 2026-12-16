@@ -245,9 +245,9 @@ pub(in crate::engine) fn lend_session<
         )
     }?;
     // A region whose faces come and go lends, after its head, the pools of what the peers write,
-    // which each face's tables find through the key arena's directory, and a block for each place
-    // of the face table, the place then the span its set is lent its rows from, so a face's bytes
-    // lie in one run; written by nothing until a face first takes the place.
+    // which each face's tables find through the key arena's directory, and the places of the face
+    // table as one run, a set holding no row of its own beside its place; written by nothing until
+    // a face first takes the place.
     #[cfg(wz_face_spans)]
     let sets = {
         wz_session_core::peer_tables::lend_peer_pools(arena.arena_mut(), keys, plan.peers().pools)
