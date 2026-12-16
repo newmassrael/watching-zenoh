@@ -28,6 +28,7 @@ use crate::link::LostCause;
 use crate::member_row::MemberRow;
 use crate::multicast_dispatch::{
     LapseWalk, MulticastDispatcher, MulticastLinkDuties, TableGrowth, TableRef,
+    MISMATCH_ENDS_TRANSPORT,
 };
 use crate::multicast_params::{MulticastOutcome, MulticastParams};
 use crate::multicast_rx::{dispatch_multicast_inbound_held, GroupDatagram, MulticastRxNext};
@@ -698,8 +699,10 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         if dispatcher.is_running() {
             return None;
         }
-        let owed = dispatcher.take_owed_duties();
-        perform_link_duties(dispatcher, link, owed);
+        if MISMATCH_ENDS_TRANSPORT {
+            let owed = dispatcher.take_owed_duties();
+            perform_link_duties(dispatcher, link, owed);
+        }
         Some(MulticastOutcome::Stopped)
     }
 
@@ -919,7 +922,9 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         // once.
         // A session a member's JOIN ended in a read is stepped again at once, which releases its
         // link (`Self::over`).
-        let due_ms = if self.resume.is_some() || !table.get(events.hold()).is_running() {
+        let due_ms = if self.resume.is_some()
+            || (MISMATCH_ENDS_TRANSPORT && !table.get(events.hold()).is_running())
+        {
             DUE_READ_ANEW
         } else {
             let lapse_ms = table.exclusive(events.hold()).first_lapse_ms();
@@ -1432,9 +1437,8 @@ mod tests {
     #[test]
     fn known_peer_mismatch_end_closes_the_link_at_the_next_step() {
         use crate::policy::KnownPeerMismatch;
-        use crate::policy_binding::PolicyValue;
         // A build whose domain holds `forget-peer` alone ends no session for a JOIN.
-        if !KnownPeerMismatch::DOMAIN.contains(KnownPeerMismatch::EndTransport) {
+        if !MISMATCH_ENDS_TRANSPORT {
             return;
         }
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig {

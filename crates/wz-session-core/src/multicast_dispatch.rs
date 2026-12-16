@@ -250,6 +250,14 @@ pub struct MulticastConfig {
     >,
 }
 
+/// Whether the build's domain of `known-peer-mismatch` holds `end-transport`: only there does a
+/// read end a group's session and owe its link a release
+/// ([`MulticastDispatcher::take_owed_duties`]), so a build without it carries no step that pays
+/// one.
+pub const MISMATCH_ENDS_TRANSPORT: bool =
+    <crate::policy::KnownPeerMismatch as crate::policy_binding::PolicyValue>::DOMAIN
+        .contains_index(crate::policy::KnownPeerMismatch::EndTransport as usize);
+
 impl MulticastConfig {
     /// Construct an explicit config. See the field docs for the no-`Default`
     /// rationale. No cap is stated, so a table holds as many members as it has fixed rows, and
@@ -365,11 +373,11 @@ pub enum JoinRefuse {
     /// ([`MulticastDispatcher::member_cap`]): every row of a table that does not grow is live, or
     /// a stated `transport/multicast/max_sessions` is reached.
     PeerTableFull,
-    /// A member's JOIN states another term than the one it was admitted by, under zenoh's rule
-    /// ([`HeardJoin::judges_rejoin`]): the member stands as it was admitted.
+    /// A member's JOIN states terms the member can no longer be read by, and the group's
+    /// `known-peer-mismatch` is `forget-peer`: the member was let go.
     TermsChanged,
-    /// The JOIN states a term the node does not share ([`JoinTerms::Refused`]): no row is taken
-    /// for it, and a member at its address stands or goes as the caller's rule says.
+    /// The JOIN states a term the node does not share ([`JoinTerms::Refused`]) and lets no member
+    /// go: no row is taken for it.
     Unshared,
     /// A member's JOIN stated terms it can no longer be read by, and the group's
     /// `known-peer-mismatch` is `end-transport`: the session ended, every member released
@@ -2044,7 +2052,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// The link duties a session that ended in a receive owes its link's holder: the release of a
-    /// session a member's JOIN ended ([`Self::meet_join`]), once; none otherwise.
+    /// session a member's JOIN ended ([`Self::meet_join`]), once; none otherwise. Owed only where
+    /// [`MISMATCH_ENDS_TRANSPORT`] holds, so a holder asks only there.
     pub fn take_owed_duties(&mut self) -> MulticastLinkDuties {
         MulticastLinkDuties {
             open: false,
@@ -2211,14 +2220,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             }
             left = self.let_go_row(idx, reason, on_evict);
             if !replaced {
-                let refuse = if agreed.is_some() {
-                    JoinRefuse::TermsChanged
-                } else {
-                    JoinRefuse::Unshared
-                };
                 return JoinMet {
                     left,
-                    outcome: JoinOutcome::Refused(refuse),
+                    outcome: JoinOutcome::Refused(JoinRefuse::TermsChanged),
                 };
             }
             found = None;
@@ -3796,7 +3800,7 @@ mod tests {
             gone.left.map(|lost| lost.reason),
             Some(MulticastPeerLostReason::CapabilitiesChanged)
         );
-        assert_eq!(gone.outcome, JoinOutcome::Refused(JoinRefuse::Unshared));
+        assert_eq!(gone.outcome, JoinOutcome::Refused(JoinRefuse::TermsChanged));
         assert_eq!(d.active_peers(), 0);
         let none = d.meet_join(refused(true, SRC_B, 3), |_, _| {
             panic!("no member stands at the address")
@@ -5774,6 +5778,18 @@ mod tests {
     mod known_peer_mismatch {
         use super::*;
 
+        /// A read ends the session only in a build whose domain holds `end-transport`. Turned red
+        /// by a constant that reads another value's place in the domain.
+        #[test]
+        fn a_read_ends_the_session_only_where_the_domain_holds_end_transport() {
+            use crate::policy::KnownPeerMismatch;
+            use crate::policy_binding::PolicyValue;
+            assert_eq!(
+                MISMATCH_ENDS_TRANSPORT,
+                KnownPeerMismatch::DOMAIN.contains(KnownPeerMismatch::EndTransport)
+            );
+        }
+
         /// A running table under `known-peer-mismatch` = `mismatch`, holding the member at `SRC_A`
         /// admitted by a JOIN of `sn0()` at 0; `None` where the build's domain leaves the value out
         /// (a build that serves one upstream alone holds that upstream's value alone).
@@ -5913,7 +5929,7 @@ mod tests {
                     met.left.map(|lost| lost.reason),
                     Some(MulticastPeerLostReason::CapabilitiesChanged)
                 );
-                assert_eq!(met.outcome, JoinOutcome::Refused(JoinRefuse::Unshared));
+                assert_eq!(met.outcome, JoinOutcome::Refused(JoinRefuse::TermsChanged));
                 assert!(d.is_running());
             }
             assert!(read >= 1, "the build's domain holds a value");

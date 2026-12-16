@@ -1390,8 +1390,10 @@ where
     loop {
         if !dispatcher.is_running() {
             // A member's JOIN that ended the session in a read leaves its link's release owed.
-            let owed = dispatcher.take_owed_duties();
-            let _ = perform_link_duties(dispatcher, link, owed).await;
+            if wz_session_core::multicast_dispatch::MISMATCH_ENDS_TRANSPORT {
+                let owed = dispatcher.take_owed_duties();
+                let _ = perform_link_duties(dispatcher, link, owed).await;
+            }
             return MulticastOutcome::Stopped;
         }
         if let Some(limit) = max_iters {
@@ -4222,9 +4224,8 @@ mod tests {
     #[tokio::test]
     async fn known_peer_mismatch_end_transport_ends_the_group_loop() {
         use wz_session_core::policy::KnownPeerMismatch;
-        use wz_session_core::policy_binding::PolicyValue;
         // A build whose domain holds `forget-peer` alone ends no session for a JOIN.
-        if !KnownPeerMismatch::DOMAIN.contains(KnownPeerMismatch::EndTransport) {
+        if !wz_session_core::multicast_dispatch::MISMATCH_ENDS_TRANSPORT {
             return;
         }
         let peer_b = [0x01, 0x02, 0x03, 0x04];
