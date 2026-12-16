@@ -1393,14 +1393,21 @@ mod no_progress_tests {
         }
     }
 
-    /// The build with no policy states is upstream's: the total wait alone, and a blocking
-    /// message that finds no room closes the session.
+    /// The build with no policy states is zenoh-pico's: the total wait alone, and a blocking
+    /// message that finds no room is dropped with the session kept, whichever queue reads the
+    /// defaults. Upstream zenoh's queue, which closes the session there, is its own
+    /// ([`TxQueueConf::upstream`]), which
+    /// `upstreams_queue_holds_upstreams_behaviour_and_the_queues_own_numbers` holds. Turned red by a default of the
+    /// policy that is not zenoh-pico's value.
     #[test]
-    fn a_build_that_states_no_policy_is_upstreams_behaviour() {
+    fn a_build_that_states_no_policy_is_picos_behaviour() {
+        use crate::policy::TxExpiryKeepsSession;
         assert_eq!(zenoh_queue().no_progress_us, None);
-        assert!(!zenoh_queue().expiry_keeps_session);
         assert_eq!(pico_queue().no_progress_us, None);
-        assert!(!pico_queue().expiry_keeps_session);
+        if !TxExpiryKeepsSession::STATED {
+            assert!(zenoh_queue().expiry_keeps_session);
+            assert!(pico_queue().expiry_keeps_session);
+        }
     }
 
     /// A droppable message behind a held conduit: zenoh's profile waits for room out of
