@@ -13,19 +13,23 @@ Area, `pico-api-coop-nostd`: now 155,291 B / target at most 50,269 B / zenoh-pic
 The explain reports of `pico-api-coop-nostd` and `pico-client-coop-nostd` (size ledger
 `--explain`, zenoh-pico pin `6a881c21dad1`), read 2026-12-15 from main between `0a76673413` and
 `c37e188d8b`, on the boundary `0a76673413` set: the cooperative engine's driver (L0) and transport
-(L2) modules are counted in driver and transport, its session work in sessions. The coordinator's
-reading of main `2046ddc676` (all four cases, 2026-12-16) gives the area figures of the table below;
-the api case's bodies of section 3 read the same there (`connectivity` 6,910, `face_table` 3,754,
-`face_plane` 1,417), so the jobs keep their figures and the area moves by its 21 B.
+(L2) modules are counted in driver and transport, its session work in sessions. These reports keep
+every body, and sections 3 and 6 split the api and the client by job from them.
 
-| case | sessions, wz | zenoh-pico | over | the register's rows (old boundary, `59a1f16e3d`) |
-|---|---:|---:|---:|---|
-| `pico-api-coop-nostd` | 155,291 | 55,451 | +99,840 | 191,848 against 55,451 (+136,397) |
-| `pico-client-coop-nostd` | 49,484 | 27,004 | +22,480 | 55,492 against 27,004 (+28,488) |
-| `pico-peer-coop` | 61,314 | 29,888 | +31,426 | 73,505 against 29,888 (+43,617) |
+The coordinator's reading of main `2046ddc676` (all four cases; its log keeps each area's largest 30
+modules and 40 bodies, not every body) gives the figures below. Against the body-level reports it
+moves the api by +21 B and the client by +4 B (`wz_capi_coop::engine` +24 and +12,
+`wz_session_core::runtime_cell` -4 and -5, every other module of the largest 30 equal), so the job
+tables of sections 3 and 6 stand; the peer and the on-use client are split from its module lists.
 
-Every figure of this table is the `2046ddc676` reading's. The register's `[[row]]` entries still hold
-the old boundary and are refreshed by the coordinator.
+| case | sessions, wz, `2046ddc676` | zenoh-pico | over | body-level, `0a76673413` | the register's rows (old boundary, `59a1f16e3d`) |
+|---|---:|---:|---:|---:|---|
+| `pico-api-coop-nostd` | 155,291 | 55,451 | +99,840 | 155,270 | 191,848 against 55,451 (+136,397) |
+| `pico-client-coop-nostd` | 49,484 | 27,004 | +22,480 | 49,480 | 55,492 against 27,004 (+28,488) |
+| `pico-client-coop-nostd-on-use` | 59,350 | 27,004 | +32,346 | - | - |
+| `pico-peer-coop` | 61,314 | 29,888 | +31,426 | - | 73,505 against 29,888 (+43,617) |
+
+The register's `[[row]]` entries still hold the old boundary and are refreshed by the coordinator.
 
 Two facts of the reading shape every structure below:
 
@@ -65,24 +69,24 @@ Estimates are bytes removed from the area, low to high.
 
 | job | wz bodies (largest) | wz | zenoh-pico | elsewhere (zenoh-pico) | bound | owner | steps | estimate | place | left |
 |---|---|---:|---:|---|---:|---|---|---:|---:|---:|
-| DECL own declarations: the row, the key, the admission, the undeclaration | `SessionTables::declare` 3,467, `Session::declare_row` 2,974, `registry::admit_to` 2,151, `undeclare_row` 1,789, `declare_entity` 1,452, `Declarations::remove_row` 1,144, `admit_listener` 954, `declare_keyexpr_on` 710 (core 13,399, engine 10,345) | 24,342 | 5,283 | - | 5,283 | L3-1 (branch `l3-1`, owner to be named by the coordinator) | L3-1 (a) to (c): the engine's half one door each; the core's half in section 4.6 | 15,000 to 19,000 | - | 59 to 4,059 |
+| DECL own declarations: the row, the key, the admission, the undeclaration | `SessionTables::declare` 3,467, `Session::declare_row` 2,974, `undeclare_row` 1,789, `declare_entity` 1,452, `Declarations::remove_row` 1,144, `admit_listener` 954, `declare_keyexpr_on` 710 (core 13,399, engine 8,194) | 22,191 | 5,283 | - | 5,283 | l3-decl-1216 (L3-1, branch `l3-decl-a`) | L3-1 (a) to (c): the engine's half one door each, the core's half in (c) (section 4.6) | 15,000 to 19,000 | - | 0 to 1,908 |
 | READ the read's turn, a face's link life, the faces, the dues | `face_link_at` 1,617, `SessionState::look` 1,516, `session_turn` 1,482, `Session::look` 1,247, `link_wait` 792, `open_ports` 635, `place_link_session` 591, `engine_of` 569 (engine 10,441, core 7,549) | 19,368 | 1,782 | transport 13,545, driver 2,579 | 1,782 | readturn (`l3-one-session-body.md`) | S1 to S5 and the standing wait set (its sections 6, 8.4, 9.5) | 9,000 to 12,000 | 5,000 to 7,000 (4.7) | 0 to 3,600 |
 | GROUP a group, its members, its step and join | `StepReads::take` 1,957, `Session::group_step` 1,587, `parse_group_locator` 1,359, `settle_groups` 1,208, `GroupNotes::answer_owed` 1,187, `note_member` 1,029 | 15,873; about 10,618 once `a73668e755` lands | 83 | transport 7,378, driver 4,159 | 83 | l3-group (`f6-group-face.md`) | G1 to G6; the group's tell in L3-2 (held); WS-2's group reader (1,000 to 1,359) | 7,500 to 10,535 | 5,255 (`a73668e755`) | 0 to 3,035 |
 | PUT a put decided and written | `put_on_faces` 2,589, `decide_put` 1,797, `push_within` 1,576, `chain_from` 1,144, `publish_verdicts_at` 987, `send_as` 639, `put_on_links` 568, `send_by_passes` 563 (engine 7,496, core 6,193) | 15,276 | 593 | transport 3,723, driver 254 | 593 | perf-tx (`s3-6-put-lane.md`, L3-3), thr-cpu, RTC | S3-6 1b, 1c, 2, 2b; S3-5b | 3,500 to 6,000 | 5,500 (4.7) | 3,183 to 5,683 |
-| QUERY a get, its legs, a query, its replies | `get_on` 6,072, `retire_gets_by` 2,838, `hand_reply` 1,698, `pin_request` 1,401, `run_peer_queryable` 1,226, `Replying::stage` 1,012 (engine 17,924) | 25,011 | 13,467 | doors | 13,467 | sz-get (L3-5), edge-doors (GF-1 to GF-3) | L3-5: the get one row of L3; GF-1 to GF-3 | 5,000 to 8,000 | - | 3,544 to 6,544 |
+| QUERY a get, its legs, a query, its replies | `get_on` 6,072, `retire_gets_by` 2,838, `registry::admit_to` (a reply's admission) 2,151, `hand_reply` 1,698, `pin_request` 1,401, `run_peer_queryable` 1,226, `Replying::stage` 1,012 (engine 20,075) | 27,162 | 13,467 | doors | 13,467 | sz-get (L3-5), edge-doors (GF-1 to GF-3) | L3-5: the get one row of L3; GF-1 to GF-3 | 5,000 to 8,000 | - | 5,695 to 8,695 |
 | OPEN the open and the close | `assemble` 2,902, `lend_session` 1,773, `Session::close` 1,757, `OpenEndpoints::write_into` 452, `place_session` 422 | 9,522 | 4,718 | driver | 4,718 | session-open (`open-close-one-body.md`), readturn S4 | OC1 to OC4; S4 | 3,000 to 5,100 | - | 0 to 1,804 |
 | CONN the watchers of the faces and the links | `tell_faces` 3,529, `Connectivity::declare` 914, `link_of_row` 537, `FaceTable` reads | 5,535 | 848 | transport 613; doors `connectivity.c` 5,584 against wz's `connectivity.rs` 6,910 | 848 | ws-conn-1216 | **WS-1** (4.1) | 1,500 to 2,200 | - | 2,487 to 3,187 |
-| TEXT an endpoint's text read and written | `read_endpoint` 662, `read_socket_addr` 551, `EndpointView::link_config` 502, `EndpointText::write` 418, `dialled_text` 224 | 3,991 | 0 | driver 4,736 | 0 | none (beside open-links' accessor) | **WS-2** (4.2): the session's readers and copies | 800 to 1,400 | 2,591 to 3,191 | 0 |
+| TEXT an endpoint's text read and written | `read_endpoint` 662, `read_socket_addr` 551, `EndpointView::link_config` 502, `EndpointText::write` 418, `dialled_text` 224 | 3,991 | 0 | driver 4,736 | 0 | ws-text-scout-1216 (beside open-links' accessor) | **WS-2** (4.2): the session's readers and copies | 800 to 1,400 | 2,591 to 3,191 | 0 |
 | REMOTE what a peer declares | `dispatch_declare_record` 2,212, `DirectSink::declare` 1,481, `resolve_rows` 501 | 5,264 | 1,650 | - | 1,650 | perf-rx (L3-4) | L3-4 one record hand | 1,500 to 2,500 | - | 1,114 to 2,114 |
 | DELIVER a received sample to the rows | `hand_lent_push_held` 2,243, `call_pinned` 1,491, `pin_walk` 1,230 | 7,232 | 3,696 | - | 3,696 | perf-rx (`rx-route-table-1215.md`, L3-4) | L3-4; the route table S1 to S2 | 1,000 to 2,500 | - | 1,036 to 2,536 |
-| ADV the advanced publisher and subscriber | `declare_subscriber_state` 614, `stamp_and_send` 369, `Rows::retract` 250, `AdvSubState::keyexpr` 192, `detect_publishers_on` 178 | 4,076 | 1,947 | doors, driver 271 | 1,947 | none (`left-advanced`) | **WS-4** (4.4) | 1,000 to 2,100 | - | 29 to 1,129 |
-| SCOUT a scout and the open's lookup | `scout_port::open` 840, `z_scout` 496, `Scouting::step` 487, `Scouting::begin` 302, the hello table 541 | 4,212 | 2,597 | - | 2,597 | none | **WS-3** (4.3); WS-2's scout reader (300 to 412) | 1,500 to 2,212 | - | 0 to 115 |
+| ADV the advanced publisher and subscriber | `declare_subscriber_state` 614, `stamp_and_send` 369, `Rows::retract` 250, `AdvSubState::keyexpr` 192, `detect_publishers_on` 178 | 4,076 | 1,947 | doors, driver 271 | 1,947 | ws-adv-1216 (`left-advanced`) | **WS-4** (4.4) | 1,000 to 2,100 | - | 29 to 1,129 |
+| SCOUT a scout and the open's lookup | `scout_port::open` 840, `z_scout` 496, `Scouting::step` 487, `Scouting::begin` 302, the hello table 541 | 4,212 | 2,597 | - | 2,597 | ws-text-scout-1216 | **WS-3** (4.3); WS-2's scout reader (300 to 412) | 1,500 to 2,212 | - | 0 to 115 |
 | REST drop glue and small bodies of no job | `drop_in_place` 297, `ResponseWriter::write_layout` 105, `end_held`, `end_with_links` | 1,912 | 136 | - | 136 | session-open (OC1), WS-F | OC1's one undo; WS-F | 600 to 1,200 | - | 576 to 1,176 |
 | FILTER write filters and matching listeners | `declare_filter_matching_listener` 734, `declare_filtered` 488, `unwatch_filter` 423 | 3,414 | 3,227 | doors 608 | 3,227 | L3-1, perf-tx (L3-3) | in L3-1 and L3-3 | 0 to 500 | - | 0 to 187 |
 | REPLAY the replay and the Interests | `tell_rows` 1,027, `declared_value` 611, `send_change` 514 | 6,021 | 6,709 | - | 6,709 | (under) | L3-2 (held) | 0 | - | -688 |
 | LIVE liveliness | `read_token_view` 839, `hand_lost_tokens` 507 | 2,345 | 6,154 | - | 6,154 | (under) | none | 0 | - | -3,809 |
 | TASKS the tasks, the admin space, encodings | `json::escape_pieces` 586, `z_encoding_from_substr` 264 | 1,876 | 2,561 | - | 2,561 | (under) | none | 0 | - | -685 |
-| area | | 155,291 | 55,451 | | 55,451 | | | 51,900 to 77,047 | 18,946 to 20,346 | |
+| area | | 155,270 | 55,451 | | 55,451 | | | 50,900 to 75,247 | 18,946 to 20,346 | |
 
 The DECL row's estimate holds L3-1's acceptance (api -10,000 or more on the rebased rows, the engine's
 bytes of the declarations one door each) and the core's half (section 4.6). The READ, PUT and GROUP
@@ -250,16 +254,19 @@ build and their moves (instructions and stack). The hot paths keep their lanes' 
 **Held by.** Every engine and door test as it stands; WS-F changes no behaviour. Read after the lanes
 land: its estimate (4,000 to 9,000 B) is what the seam holds today less what the lanes take.
 
-### 4.6 The declarations' core half (pending the owner of L3-1)
+### 4.6 The declarations' core half: L3-1 (c)
 
-L3-1 moves the engine's half of a declaration into one door each. The core's half is 13,399 B
-against zenoh-pico's 5,283 for the whole job. The structure: a declaration is one row written by one
-body over static facts of its kind (the callback's kind, the wire declaration, whether an Interest
-asks for it, the key's policy), so neither the kind nor the storage form makes a copy of
-`SessionTables::declare`, `undeclare_row`, `admit_listener` or `declare_keyexpr_on`
-(`docs/size/steps/size-steps.md` SS-3, read again on the code L3-1 leaves). Whether L3-1's own steps
-(b) and (c) already reach it is the question put to its owner; until it is answered this note neither
-registers it nor counts it beyond the DECL row's estimate.
+L3-1 (lane `l3-decl-1216`) moves the engine's half of a declaration into one door each. The core's
+half is 13,399 B against zenoh-pico's 5,283 for the whole job. The structure: a declaration is one
+row written by one body over static facts of its kind (the callback's kind, the wire declaration,
+whether an Interest asks for it, the key's policy), so neither the kind nor the storage form makes a
+copy of `SessionTables::declare`, `undeclare_row`, `admit_listener` or `declare_keyexpr_on`
+(`docs/size/steps/size-steps.md` SS-3, read again on the code L3-1 leaves). L3-1's owner takes it as
+its step (c): `SessionTables::admit_listener`, `declare_keyexpr_on`, `declare_own` and `name_key`
+made one body of the tables that reads the kind's facts, after (b) makes
+`Session::declare_row` one door and moves its judgement into `SessionTables::declare`. It is
+registered with L3-1 by that lane, not as a step of this note, and the DECL row's estimate (15,000 to
+19,000) is L3-1's range whole.
 
 ### 4.7 Places: the layer's code counted in its area (not steps)
 
@@ -275,13 +282,13 @@ send and its leases are in its transport). The READ and PUT rows count it in the
 | | low | high |
 |---|---:|---:|
 | over-bound jobs, sum of (wz - bound) | 105,001 | 105,001 |
-| the lanes' and this lane's steps (section 3) | 51,900 | 77,047 |
+| the lanes' and this lane's steps (section 3) | 50,900 | 75,247 |
 | places (4.7, `a73668e755`, WS-2's move) | 18,946 | 20,346 |
-| left over the bounds | 34,155 | 7,608 |
-| the area at the end of the table | 84,424 | 57,877 |
+| left over the bounds | 35,155 | 9,408 |
+| the area at the end of the table | 85,424 | 59,677 |
 
 The table does not reach the target at either end. What is left lies where the jobs are written
-twice, once in each layer: DECL (up to 4,059), QUERY (up to 6,544), PUT (up to 5,683), GROUP (up to
+twice, once in each layer: DECL (up to 1,908), CONN (up to 3,187), QUERY (up to 8,695), PUT (up to 5,683), GROUP (up to
 3,035), READ (up to 3,600), DELIVER and REMOTE (up to 4,650). The larger structures that cover it:
 
 - **WS-F** (4.5), the engine no layer: 4,000 to 9,000, read after the lanes.
@@ -317,27 +324,32 @@ WS-F and WS-R to their end, with the layers it deletes and its steps' estimates,
 | QUERY, REPLAY, TASKS, DELIVER, LIVE, ADV, SCOUT | 7,088 | 11,942 | -4,854 | (under) |
 | area | 49,480 | 27,004 | +22,476 | |
 
-`pico-peer-coop` on `2046ddc676`, by the modules that hold its bytes (61,314 against 29,888). The
-reading is a log whose body names are cut before the method, so the engine module's bodies and
-zenoh-pico's split by job are not read from it; the jobs below are the modules' and need the
-report's JSON to be read by body:
+`pico-client-coop-nostd-on-use` is the client with the on-use storage policy: +9,866 B over the
+client, of them `wz_session_core::on_use` 8,925, `engine::open::on_use` 410 and `row_callback`
+351 (the policy's column, paged rows and keys, `docs/size/steps/heap-native.md` N2). Its bound here
+is 0 (zenoh-pico's allocator is in the heap area, 1,521 B); `docs/size/steps/size-steps.md` OU-1
+(built) to OU-3 own it, and the client's rows above hold for the rest.
 
-| job | wz modules | wz |
-|---|---|---:|
-| DECL | `session_tables` 10,333, `own_key` 1,888, `session_tables::told` 468 | 12,689 |
-| (the engine, unsplit) | `wz_capi_coop::engine` | 12,522 |
-| PUT | `push::put` 2,409, `send_place` 2,186, `push::deciding` 574, `filter_verdicts` 555, `pubsub::in_place` 441, `publish_options` 411 | 6,576 |
-| READ | `registry` 1,373, `face_table` 1,217, `face_rejoin` 649, `due_word` 523 | 3,762 |
-| SCOUT | `scout_port` 1,306, `hello_table` 948, `scout` 758, `scouting_host` 459 | 3,471 |
-| TEXT | `endpoint` 1,624, `address_text` 967, `locator_grammar` 750 | 3,341 |
-| REMOTE | `declare::remote` 1,167, `wireexpr_resolve` 824 | 1,991 |
-| OPEN | `open::region` 890, `open_source` 814 | 1,704 |
-| REPLAY | `replay` 849, `replay::at_once` 771 | 1,620 |
-| REST, TASKS, DELIVER | `runtime_cell` 1,157, `push::receive` 403, `encoding_hint` 400 | 1,960 |
-| the other 188 modules | | 11,678 |
-| area | | 61,314 |
+`pico-peer-coop`, read from the module lists of `2046ddc676` (the largest 30 of 218 wz modules,
+49,636 B, and the largest 20 of 36 zenoh-pico files, 29,088 B). A module does several jobs where
+its name does not say one, so a row here is a module's job, not a body's:
 
-Each step's `cases` in the register names the cases its bodies are in.
+| job | wz modules | wz | zenoh-pico files | zenoh-pico | over | owner, steps |
+|---|---|---:|---|---:|---:|---|
+| the engine and its link-layer core | `engine` 12,522, `face_table` 1,217, `runtime_cell` 1,157, `face_rejoin` 649, `due_word` 523, `push::receive` 403 | 16,471 | `rx.c` 1,040, `weak_session.h` 1,569, `sample.c` 1,432, `cancellation.c` 935 | 4,976 | +11,495 | WS-F; readturn, perf-rx; `face_table`, `face_rejoin`, `due_word` places (4.7) |
+| DECL, with the tables' other jobs | `session_tables` 10,333, `own_key` 1,888, `registry` 1,373, `declare::remote` 1,167, `wireexpr_resolve` 824 | 15,585 | `primitives.c` 3,250 (its put too), `session.h` 1,927, `subscription.c` 1,586, `resource.c` 1,323, `subscription.h` 587 | 8,673 | +6,912 | L3-1, WS-R; perf-rx (the remote rows) |
+| PUT | `push::put` 2,409, `send_place` 2,186, `push::deciding` 574, `pubsub::in_place` 441, `publish_options` 411 | 6,021 | (in `primitives.c`, the row above) | 0 | +6,021 | perf-tx; `send_place` a place (4.7) |
+| TEXT | `endpoint` 1,624, `address_text` 967, `locator_grammar` 750 | 3,341 | `config.c` 310 | 310 | +3,031 | WS-2 |
+| SCOUT | `scout_port` 1,306, `hello_table` 948, `scout` 758, `scouting_host` 459 | 3,471 | `scout.c` 2,361 | 2,361 | +1,110 | WS-3, WS-2 (`parse_multicast_locator`) |
+| OPEN | `open::region` 890, `open_source` 814 | 1,704 | `session.c` 4,446, `utils.c` 544 | 4,990 | -3,286 | (the engine's open is in its first row) |
+| REPLAY | `replay` 849, `replay::at_once` 771, `session_tables::told` 468 | 2,088 | `interest.c` 4,077 | 4,077 | -1,989 | (under) |
+| FILTER | `filter_verdicts` 555 | 555 | `filtering.c` 1,532, `filtering.h` 677, `matching.c` 403 | 2,612 | -2,057 | (under) |
+| the rest | `encoding_hint` 400 and 188 modules | 12,078 | 16 files and `encoding.h`, `encoding.c`, `query.c` | 1,889 | +10,189 | split by body when a peer report keeps every body |
+| area | | 61,314 | | 29,888 | +31,426 | |
+
+The peer's over lies where the api's does: the engine, a layer zenoh-pico does not have (WS-F), and
+the declarations' two halves (L3-1). It has no get, group or advanced module, so QUERY, GROUP and ADV
+and their steps are not in it. Each step's `cases` in the register names the cases its bodies are in.
 
 ## 7. Performance
 
@@ -355,10 +367,13 @@ lanes' (perf-tx, perf-rx, readturn), whose own designs state their instruction t
 
 ## 8. The register, the overlaps, and what waits
 
-The register holds WS-1, WS-2, WS-3, WS-4, WS-F and WS-R as steps not started, owner `unowned`
-until the coordinator gives each a lane. The steps of other lanes in section 3 are theirs to register;
-this note registers none of them. Overlaps told before any code: WS-1 with readturn (it no longer
-touches the change's carry), WS-2 with open-links (the session's config reading) and l3-group (the group's locator),
-WS-F with every lane of section 3 (it takes only what they leave), 4.6 with L3-1's owner. Waiting: the
-owner of L3-1, the peer's report as JSON (its split by body), and the register's rows refreshed on
-the new boundary.
+The register holds WS-1, WS-2, WS-3, WS-4, WS-F and WS-R as steps not started. Their owners: WS-1
+`ws-conn-1216`, WS-2 and WS-3 `ws-text-scout-1216`, WS-4 `ws-adv-1216`, WS-F this lane
+(`win-sessions-1216`; it is read after the other lanes' steps land and stays a design until then),
+WS-R `l3-decl-1216` (set on that lane's branch). The steps of other lanes in section 3 are theirs to
+register; this note registers none of them. Overlaps told before any code: WS-1 with readturn (it no
+longer touches the change's carry), WS-2 with open-links (the session's config reading) and l3-group
+(the group's locator), WS-F with every lane of section 3 (it takes only what they leave), 4.6 with
+L3-1's owner (`l3-decl-1216`, which registers L3-1). Waiting: the register's rows refreshed on the
+new boundary (the coordinator's), and a peer report that keeps every body, to split the peer's
+engine, tables and rest by job.
