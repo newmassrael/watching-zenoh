@@ -387,7 +387,7 @@
               "description": "How a node orders two zids when it and a peer dialled each other at the same moment and both ends must keep the same one of the two links: the link the node with the lower zid dialled is kept, and this says which zid is lower.",
               "enum": [
                 "zid-number",
-                "zid-bytes"
+                "package"
               ],
               "default": "zid-number",
               "x-zext-scope": "link",

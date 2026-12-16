@@ -46,7 +46,7 @@ const FLAG_ACK: u8 = 0x20;
 const FLAG_SIZE: u8 = 0x40;
 /// The protocol version every Init carries.
 const VERSION: u8 = 0x09;
-/// The node's zid, four bytes, higher than the session's in either `link-tie-order`.
+/// The node's zid, four bytes, a higher number than the session's.
 const NODE_ZID: [u8; 4] = [0xB0, 0xB1, 0xB2, 0xB3];
 /// The session's zid as its config names it: its first byte 1 and the rest 0.
 const SESSION_ZID: &std::ffi::CStr = c"01000000-0000-0000-0000-000000000000";

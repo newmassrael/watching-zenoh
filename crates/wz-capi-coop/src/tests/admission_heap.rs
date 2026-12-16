@@ -20,7 +20,7 @@ use super::sim::{Sim, SESSION_HOST};
 use super::{admitting, client_config, config_zid};
 use crate::CoopConfig;
 
-/// A node whose zid is lower than the session's (`0xa1` four times) in either `link-tie-order`.
+/// A node whose zid is a lower number than the session's (`0xa1` four times).
 const LOWER: [u8; 1] = [0x01];
 
 /// The zid of the `at`-th node that dials the session: none is `LOWER`, as each has a second

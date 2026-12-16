@@ -139,6 +139,12 @@ extern crate std;
 // loop, the MCU `wz-session-lwip::multicast_drive` loop) reach them through the
 // session SSOT instead of taking a direct `wz-codecs` dependency.
 pub use wz_codecs::wire_const;
+
+// The package this build links in the slot's place, or the slot's own build of none, is one this
+// face takes (docs/design/package-extension-points.md, section 6): a crate that reads the slot asks
+// it for itself, since a build may reach this one and no other that does.
+const _: () = wz_package_face::accept::<wz_package_slot::Selected>();
+
 // The node role type owned by the codec layer, re-exported here because the
 // `SessionInitParams` / `MulticastParams` `whatami` fields are now this type —
 // callers of those param bundles name the role from this crate's surface.

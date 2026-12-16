@@ -16,21 +16,57 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+use core::cmp::Ordering;
+
 /// The major of this face. A package's crate written against another major is refused.
 pub const MAJOR: u16 = 1;
 
 /// The revision of this face: one more for each change to it, whatever its kind. A package's
 /// crate written against a later revision is refused, since it may rely on a meaning this face
 /// lacks.
-pub const REVISION: u32 = 1;
+pub const REVISION: u32 = 2;
+
+/// A node's id, in the sixteen bytes every spelling of it on the wire reads back to: the bytes a
+/// message carries, the first first, then zeros for the ones it trimmed. All zeros for bytes that
+/// spell no id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Zid([u8; 16]);
+
+impl Zid {
+    /// The id of these sixteen bytes.
+    pub const fn new(bytes: [u8; 16]) -> Self {
+        Self(bytes)
+    }
+
+    /// Its sixteen bytes, the first a message carries first.
+    pub const fn bytes(&self) -> &[u8; 16] {
+        &self.0
+    }
+}
+
+/// How the first of two ids stands to the second.
+pub type ZidOrder = fn(&Zid, &Zid) -> Ordering;
 
 /// What a package states to a wz build. Implemented by the `Selected` of a package's crate, and by
 /// the `Selected` of `wz-package-slot` in a build that links none.
+///
+/// An item a policy's value `package` stands for is an `Option` whose default is `None`, so a build
+/// that lets a session take the value and links a package that states no such item is refused as it
+/// is compiled.
 pub trait Package {
     /// The [`MAJOR`] the package was written against.
     const FACE_MAJOR: u16;
     /// The [`REVISION`] the package was written against.
     const FACE_REVISION: u32;
+
+    /// The order of two nodes' ids by which a session whose `link-tie-order` is `package` tells the
+    /// link to keep of two that crossed, the two nodes having dialled each other at once: the one the
+    /// node with the lower id dialled. It is handed the session's own id and then the other node's.
+    ///
+    /// Both ends ask it, each with its own id first, and each ends the link the answer does not
+    /// keep. So it is a total order of the ids alone, the same in every node of a deployment: one
+    /// that answers `Less` at both ends leaves the two nodes no link.
+    const ZID_ORDER: Option<ZidOrder> = None;
 }
 
 /// Whether a build takes a package written against a face's `major` and `revision`.
@@ -74,7 +110,7 @@ pub const fn accept<P: Package>() {
 
 #[cfg(test)]
 mod tests {
-    use super::{accept, acceptance, Acceptance, Package, MAJOR, REVISION};
+    use super::{accept, acceptance, Acceptance, Package, Zid, MAJOR, REVISION};
 
     // The rule a plugin's descriptor is judged by, from the document it is generated from: the
     // stamp's rule is that one with no layout to compare.
@@ -129,4 +165,20 @@ mod tests {
 
     // The check a reader of the slot evaluates, on a package of this face: it builds.
     const _: () = accept::<Current>();
+
+    /// A package that states the stamp alone gives no answer, which is what a build that offers a
+    /// session the package's one is refused by.
+    #[test]
+    fn a_package_of_the_stamp_alone_orders_no_ids() {
+        assert!(Current::ZID_ORDER.is_none());
+    }
+
+    #[test]
+    fn an_id_is_the_bytes_it_was_made_of() {
+        let mut bytes = [0u8; 16];
+        bytes[0] = 1;
+        bytes[15] = 2;
+        assert_eq!(Zid::new(bytes).bytes(), &bytes);
+        assert_ne!(Zid::new(bytes), Zid::new([0; 16]));
+    }
 }

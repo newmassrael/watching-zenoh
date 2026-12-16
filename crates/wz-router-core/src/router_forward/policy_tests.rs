@@ -9,9 +9,10 @@ use super::test_session::TestRouter as RouterForwarder;
 use super::*;
 use wz_session_core::link_admission::judge_second_link_by;
 use wz_session_core::policy::{LinkTieOrder, SessionPolicy};
+use wz_session_core::policy_binding::PolicyValue;
 
-/// Two zids the two tie orders rank differently: read as a number the first is the higher, read
-/// byte by byte from the first wire byte it is the lower.
+/// Two zids whose order is not the one their first bytes stand in: read as a number the first is
+/// the higher.
 const LOCAL: &[u8] = &[0x01, 0x02];
 const REMOTE: &[u8] = &[0x02];
 
@@ -40,13 +41,14 @@ fn a_forwarder_shares_its_tables_as_its_snapshot_says() {
 
 #[test]
 fn a_second_link_is_judged_by_the_tie_order_of_the_snapshot() {
-    // The two orders disagree on these zids, so a forwarder that read the build's order would
-    // answer one of the two arms below wrongly.
-    assert_ne!(
+    use wz_session_core::link_admission::SecondLink;
+    // By number this node is the higher, so the link the other dialled takes the place of its own.
+    assert_eq!(
         judge_second_link_by(LinkTieOrder::ZidNumber, true, false, LOCAL, REMOTE),
-        judge_second_link_by(LinkTieOrder::ZidBytes, true, false, LOCAL, REMOTE)
+        SecondLink::Replace
     );
-    for order in [LinkTieOrder::ZidNumber, LinkTieOrder::ZidBytes] {
+    // The domain holds `package` in a build that links one alone.
+    for &order in LinkTieOrder::ALL {
         let mut policy = SessionPolicy::defaults();
         if policy.select_link_tie_order(order).is_err() {
             continue;

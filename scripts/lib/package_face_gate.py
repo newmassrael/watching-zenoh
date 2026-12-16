@@ -27,7 +27,11 @@ with no compiler:
    patch replaces, so every workspace that reaches it resolves it with no row of its own, and
    evaluates the stamp (`wz_package_face::accept::<wz_package_slot::Selected>()`). At least one
    crate reads it: a patch that no crate uses is one cargo warns of and builds without.
-7. The Kconfig string that names a package's crate (`WZ_PACKAGE_SLOT`, deploy/Kconfig) and the bx
+7. Each policy whose value `package` hands its answer to the package's crate names an item of
+   `Package` (`package_item`, deploy/wz-config.toml), an `Option` whose default is `None`: what the
+   build's own check reads to refuse a build that offers the value and has no answer. Each such
+   item is named by one policy, so no item of the face is read by nothing.
+8. The Kconfig string that names a package's crate (`WZ_PACKAGE_SLOT`, deploy/Kconfig) and the bx
    `[[untracked_input]]` that carries it (`package-slot`) are there together.
 
 ## Modes
@@ -52,6 +56,7 @@ SLOT_DIR = f"crates/{SLOT}"
 STAMP = ("FACE_MAJOR", "FACE_REVISION")
 CARRIED = "profile-input"
 KCONFIG = "deploy/Kconfig"
+DECLARATION = "deploy/wz-config.toml"
 KCONFIG_SYMBOL = "WZ_PACKAGE_SLOT"
 BX_TOML = "bx.toml"
 INPUT_NAME = "package-slot"
@@ -181,6 +186,48 @@ def has_default(item: str) -> bool:
         return item.endswith("}")
     head = item.split(":", 1)[1] if kind[0] == "const" and ":" in item else item
     return "=" in head.replace("=>", "").replace("->", "")
+
+
+def package_items(lib: str) -> dict[str, str] | None:
+    """The items of the face's `Package` by name, or None where the source has no such trait."""
+    code = without_comments(lib)
+    at = re.search(r"\bpub\s+trait\s+Package\b", code)
+    body = block_after(code, at.end()) if at else None
+    if body is None:
+        return None
+    return {kind[1]: item for item in items(body) for kind in [item_name(item)] if kind}
+
+
+OPTIONAL_ITEM = re.compile(r"const\s+\w+\s*:\s*Option\s*<.*>\s*=\s*None\s*;", re.S)
+
+
+def point_findings(tree: Tree) -> list[str]:
+    """Rule 7. A policy's row is read as the lines of its table, so a key of another table that
+    names an item is no policy's."""
+    named: dict[str, list[str]] = {}
+    for table in re.split(r"^\[", tree.read(DECLARATION) or "", flags=re.M):
+        if not table.startswith("[policy]]"):
+            continue
+        item = re.search(r'^package_item = "([^"]*)"', table, re.M)
+        if item:
+            pid = re.search(r'^id = "([^"]*)"', table, re.M)
+            named.setdefault(item.group(1), []).append(pid.group(1) if pid else "?")
+    have = package_items(tree.read(f"{FACE_DIR}/src/lib.rs") or "") or {}
+    out: list[str] = []
+    for item, policies in named.items():
+        if len(policies) > 1:
+            out.append(f"{DECLARATION}: {' and '.join(policies)} both take Package::{item}; an item answers "
+                       "one policy")
+        if item not in have:
+            out.append(f"{DECLARATION}: {policies[0]} takes Package::{item}, which the face does not have")
+        elif not OPTIONAL_ITEM.fullmatch(have[item]):
+            out.append(f"{FACE_DIR}/src/lib.rs: `Package::{item}`, which {policies[0]} takes, is no "
+                       "`Option` whose default is `None`, so no build can tell a package that answers it")
+    for item in have:
+        if item not in STAMP and item not in named:
+            out.append(f"{FACE_DIR}/src/lib.rs: no policy takes `Package::{item}` (`package_item` in "
+                       f"{DECLARATION}), so a package that states it changes nothing")
+    return out
 
 
 def face_findings(tree: Tree) -> list[str]:
@@ -354,7 +401,7 @@ def carry_findings(tree: Tree) -> list[str]:
 
 def findings(tree: Tree) -> list[str]:
     return (root_findings(tree) + face_findings(tree) + slot_findings(tree) + lock_findings(tree)
-            + reader_findings(tree) + carry_findings(tree))
+            + reader_findings(tree) + point_findings(tree) + carry_findings(tree))
 
 
 def fixture() -> dict[str, str]:
@@ -369,8 +416,7 @@ def fixture() -> dict[str, str]:
         f"{FACE_DIR}/src/lib.rs": (
             "#![no_std]\n#![forbid(unsafe_code)]\n/// The face.\npub trait Package {\n"
             "    /// The major.\n    const FACE_MAJOR: u16;\n    const FACE_REVISION: u32;\n"
-            "    const TABLE: &'static [(u8, i8)] = &[];\n"
-            "    fn hook(a: u8) -> Option<u8> {\n        let _ = a;\n        None\n    }\n}\n"),
+            "    const HOOK: Option<fn(u8) -> u8> = None;\n}\n"),
         f"{SLOT_DIR}/Cargo.toml": (f'[package]\nname = "{SLOT}"\n\n[dependencies]\n'
                                    f'{FACE} = {{ path = "../{FACE}" }}\n'),
         f"{SLOT_DIR}/src/lib.rs": ("pub struct Selected;\nimpl wz_package_face::Package for Selected {\n"
@@ -379,6 +425,8 @@ def fixture() -> dict[str, str]:
         "crates/reader/Cargo.toml": (f'[package]\nname = "reader"\n\n[dependencies]\n'
                                      f'{FACE} = {{ path = "../{FACE}" }}\n{SLOT} = {{ path = "../{SLOT}" }}\n'),
         "crates/reader/src/lib.rs": f"const _: () = {STAMP_CALL};\n",
+        DECLARATION: ('[[policy]]\nid = "point"\nchoices = ["own", "package"]\npackage_item = "HOOK"\n\n'
+                      '[policy.original_default]\nzenoh-pico = "own"\n'),
         KCONFIG: f'config {KCONFIG_SYMBOL}\n\tstring "The package crate"\n',
         BX_TOML: f'[[untracked_input]]\nname = "{INPUT_NAME}"\npaths = {INPUT_PATHS}\n',
     }
@@ -429,11 +477,27 @@ def selftest() -> int:
     expect("a face that is not no_std is refused", changed(face_lib, "#![no_std]\n", ""), "is not #![no_std]")
     expect("a face that allows unsafe code is refused", changed(face_lib, "#![forbid(unsafe_code)]\n", ""),
            "forbid(unsafe_code)")
-    expect("a constant without a default is refused",
-           changed(face_lib, "&'static [(u8, i8)] = &[];", "&'static [(u8, i8)];"), "`Package::TABLE` has no default")
-    expect("a hook without a body is refused",
-           changed(face_lib, "Option<u8> {\n        let _ = a;\n        None\n    }", "Option<u8>;"),
-           "`Package::hook` has no default")
+    item = "const HOOK: Option<fn(u8) -> u8> = None;"
+    expect("a constant without a default is refused", changed(face_lib, " = None;", ";"),
+           "`Package::HOOK` has no default")
+    expect("a function without a body is refused",
+           changed(face_lib, item, "fn hook(a: u8) -> Option<u8>;"), "`Package::hook` has no default")
+    expect("an item a policy takes that no build can ask for an answer is refused",
+           changed(face_lib, item, "fn HOOK(a: u8) -> Option<u8> {\n        let _ = a;\n        None\n    }"),
+           "is no `Option` whose default is `None`")
+    expect("an item a policy takes that answers by default is refused",
+           changed(face_lib, item, "const HOOK: Option<u8> = Some(1);"), "is no `Option` whose default")
+    expect("a policy that takes an item the face does not have is refused",
+           changed(DECLARATION, '"HOOK"', '"HOOKS"'), "takes Package::HOOKS, which the face does not have")
+    expect("an item no policy takes is refused", changed(DECLARATION, 'package_item = "HOOK"\n', ""),
+           "no policy takes `Package::HOOK`")
+    expect("an item named outside a policy's row is named by none",
+           changed(DECLARATION, 'package_item = "HOOK"\n\n[policy.original_default]\n',
+                   '\n[policy.original_default]\npackage_item = "HOOK"\n'), "no policy takes `Package::HOOK`")
+    expect("an item two policies take is refused",
+           changed(DECLARATION, "[policy.original_default]",
+                   '[[policy]]\nid = "other"\npackage_item = "HOOK"\n\n[policy.original_default]'),
+           "point and other both take Package::HOOK")
     expect("a stamp with a default is refused",
            changed(face_lib, "const FACE_REVISION: u32;", "const FACE_REVISION: u32 = 1;"),
            "`Package::FACE_REVISION` has a default")
@@ -448,7 +512,7 @@ def selftest() -> int:
     expect("a slot that names the face by version is refused", changed(slot_toml, face_path, '"0.1.0"'),
            "by its path in the tree")
     expect("a slot that states a point is refused",
-           changed(slot_lib, "REVISION;\n}", "REVISION;\n    const TABLE: &'static [(u8, i8)] = &[(1, 2)];\n}"),
+           changed(slot_lib, "REVISION;\n}", "REVISION;\n    const HOOK: Option<fn(u8) -> u8> = Some(u8::not);\n}"),
            "states the stamp alone")
     expect("a slot that implements nothing is refused",
            changed(slot_lib, "impl wz_package_face::Package for Selected", "impl Selected"),

@@ -399,11 +399,9 @@ impl PolicyStatements {
 
     /// Statements of the API layer for a test of what the open does with those it refuses: a
     /// policy only the build decides, or a value the build's domain leaves out
-    /// ([`Against::Refused`]). The test build keeps every value of every policy
-    /// (`policy-selection`, the crate's dev-dependency) and has neither, so there it is the
-    /// statement of a second value of a policy whose domain keeps two, which the resolution admits
-    /// ([`Against::Admitted`]); Layer C1pc runs the tests again over a build whose policies keep
-    /// their defaults alone, where each is refused. A build that refuses nothing and keeps no
+    /// ([`Against::Refused`]), as a build that links no package leaves out `package`. A build that
+    /// has neither states a second value of a policy whose domain keeps two, which the resolution
+    /// admits ([`Against::Admitted`]). A build that refuses nothing and keeps no
     /// second value of any policy has nothing to state, and fails the test that asks.
     #[cfg(test)]
     pub(crate) fn against_the_resolution() -> Against {
