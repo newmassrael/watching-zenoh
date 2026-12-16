@@ -592,14 +592,14 @@ const HANDED_ROWS: usize = 2 * cfg!(all(
 /// The faces' rooms, laid out at the open ([`ArenaPlan::holding_rooms`]); the region holds each
 /// set's place of its room.
 const ROOM_ROWS: usize = 1;
-/// The peers' tables, and the pools their rows lie in where the faces share them with the one span
-/// naming where those rows lie, where faces come and go (`wz_face_spans`): the aliases' and the
-/// declarations' pools, and the interests' where the build keeps a peer's (`KEEPS_INTEREST_ROWS`).
+/// The pools the peers' rows lie in where the faces share them, with the one span naming where those
+/// rows lie, where faces come and go (`wz_face_spans`): the aliases' and the declarations' pools,
+/// and the interests' where the build keeps a peer's (`KEEPS_INTEREST_ROWS`).
 const PEER_ROWS: usize =
-    cfg!(wz_face_spans) as usize * (1 + (3 + KEEPS_INTEREST_ROWS as usize) * SHARES_ROWS as usize);
+    cfg!(wz_face_spans) as usize * (3 + KEEPS_INTEREST_ROWS as usize) * SHARES_ROWS as usize;
 /// The session's table of its faces, a place's row, told column and the engine's record of its face
 /// for each set of face tables, where the arena lends them (`ArenaPlan::lay_face_rows`): where
-/// faces come and go each place lies in one block with its set's peer tables.
+/// faces come and go the places lie in one run.
 const FACE_TABLE_ROWS: usize = cfg!(wz_face_spans) as usize;
 /// The rows of the face table's peers, the members of the groups the session may join
 /// (`group`), lent apart from the table where faces come and go (`wz_face_spans`); a session
