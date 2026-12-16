@@ -62,6 +62,60 @@ pub const fn is_fragment(datagram: &[u8]) -> bool {
     }
 }
 
+/// A number of the `datagram-fragment-pacing` policy that a session under the policy left at 0,
+/// which states none ([`admit`]). wz holds no burst and no gap of its own: they are the
+/// deployment's, stated by the package that turns the policy on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PacingUnstated {
+    /// `DATAGRAM_FRAGMENT_BURST` is 0.
+    Burst,
+    /// `DATAGRAM_FRAGMENT_GAP_US` is 0.
+    Gap,
+}
+
+impl PacingUnstated {
+    /// The name of the limit the session left unstated.
+    pub const fn limit(self) -> &'static str {
+        use crate::limit_binding::LimitSpec;
+        match self {
+            Self::Burst => crate::limits::DatagramFragmentBurst::LIMIT,
+            Self::Gap => crate::limits::DatagramFragmentGapUs::LIMIT,
+        }
+    }
+}
+
+impl core::fmt::Display for PacingUnstated {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            f,
+            "the datagram-fragment-pacing policy is on and {} states no value: state it",
+            self.limit()
+        )
+    }
+}
+
+impl core::error::Error for PacingUnstated {}
+
+/// Whether a session under `policy` and `limits` may be opened as far as the pacing of its
+/// fragments goes: refused, by the name of the first one, when the policy is on and either
+/// number is 0. With the policy off, upstream's behaviour, neither is read. Each engine asks it
+/// where it opens a session, before anything is taken, so that no writer paces on a number
+/// nobody stated.
+pub const fn admit(
+    policy: &crate::policy::SessionPolicy,
+    limits: &crate::limits::SessionLimits,
+) -> Result<(), PacingUnstated> {
+    if !policy.datagram_fragment_pacing() {
+        Ok(())
+    } else if limits.datagram_fragment_burst() == 0 {
+        Err(PacingUnstated::Burst)
+    } else if limits.datagram_fragment_gap_us() == 0 {
+        Err(PacingUnstated::Gap)
+    } else {
+        Ok(())
+    }
+}
+
 /// The pacing of one writer's fragments. See the module note.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FragmentPacer {
@@ -89,9 +143,9 @@ impl FragmentPacer {
     /// `DATAGRAM_FRAGMENT_GAP_US`), the snapshot of the session whose link the writer writes.
     /// Whether a writer holds one at all is the `datagram-fragment-pacing` policy's, which an
     /// engine reads as a type (a writer with the policy off, upstream's behaviour, holds none and
-    /// writes as it always did): this is the pacer such a writer holds when it is on. The
-    /// declaration's ranges hold the burst to `1..=u32::MAX` and the gap to `1..=1000000`, so
-    /// both convert without loss.
+    /// writes as it always did): this is the pacer such a writer holds when it is on, in a
+    /// session the open admitted ([`admit`]), which states both. The declaration's ranges hold
+    /// the burst to `u32` and the gap to `..=1000000`, so both convert without loss.
     pub const fn of_limits(limits: &crate::limits::SessionLimits) -> Self {
         Self::new(
             limits.datagram_fragment_burst() as u32,
@@ -121,6 +175,22 @@ impl FragmentPacer {
     /// Note that the datagram asked about last has been written, at `now_us`.
     pub fn wrote(&mut self, now_us: u64) {
         self.written_at_us = now_us;
+    }
+}
+
+/// The session's clock as it tells a link that paces its fragments the time
+/// (`BoxedLinkDriver::pace_to`): its monotonic microseconds. The link reads no clock of its own;
+/// the session reads this one where it hands the link a batch or asks it for room.
+#[cfg(feature = "fragment-pacing")]
+pub trait PaceClock {
+    /// The time now, in microseconds on the session's monotonic clock.
+    fn now_us(&self) -> u64;
+}
+
+#[cfg(feature = "fragment-pacing")]
+impl<T: wz_runtime_core::TimeSource> PaceClock for T {
+    fn now_us(&self) -> u64 {
+        self.now_monotonic_us()
     }
 }
 
@@ -235,26 +305,86 @@ mod tests {
         assert_eq!(waits(&mut pacer, &run, 0), [0, 100]);
     }
 
+    /// The limits of the build's defaults with `DATAGRAM_FRAGMENT_BURST` at `burst` and
+    /// `DATAGRAM_FRAGMENT_GAP_US` at `gap_us`, or `None` in a build whose domains keep the
+    /// build's values alone.
+    fn limits_stating(burst: usize, gap_us: usize) -> Option<crate::limits::SessionLimits> {
+        let mut limits = crate::limits::SessionLimits::defaults();
+        limits.select_datagram_fragment_burst(burst).ok()?;
+        limits.select_datagram_fragment_gap_us(gap_us).ok()?;
+        Some(limits)
+    }
+
+    /// The policies of the build's defaults with `datagram-fragment-pacing` at `pacing`, or
+    /// `None` in a build whose domain leaves that value out.
+    fn policy_under(
+        pacing: crate::policy::DatagramFragmentPacing,
+    ) -> Option<crate::policy::SessionPolicy> {
+        let mut policy = crate::policy::SessionPolicy::defaults();
+        policy.select_datagram_fragment_pacing(pacing).ok()?;
+        Some(policy)
+    }
+
+    /// wz holds no burst and no gap of its own: a build that states neither holds both at 0,
+    /// which states none. A build that states one through its environment is the package's and
+    /// skips that half. Turned red by a declaration that gives either a default again.
     #[test]
-    fn the_pacer_of_the_build_defaults_holds_the_two_limits() {
-        // Whether a writer holds the pacer is the policy's, read by the engine as a type; the
-        // pacer itself is the snapshot's two limits, and behaves by them: the first fragment
-        // past the burst waits the gap.
-        let mut pacer = FragmentPacer::of_limits(&crate::limits::SessionLimits::defaults());
-        assert_eq!(
-            pacer,
-            FragmentPacer::new(
-                crate::caps::DATAGRAM_FRAGMENT_BURST as u32,
-                crate::caps::DATAGRAM_FRAGMENT_GAP_US as u64,
-            )
-        );
-        for _ in 0..crate::caps::DATAGRAM_FRAGMENT_BURST {
-            assert_eq!(pacer.wait_before(&FRAGMENT, 0), 0);
+    fn the_build_states_no_burst_or_gap_of_its_own() {
+        if option_env!("WZ_LIMIT_DATAGRAM_FRAGMENT_BURST").is_none() {
+            assert_eq!(crate::caps::DATAGRAM_FRAGMENT_BURST, 0);
         }
-        pacer.wrote(0);
-        assert_eq!(
-            pacer.wait_before(&FRAGMENT, 0),
-            crate::caps::DATAGRAM_FRAGMENT_GAP_US as u64
-        );
+        if option_env!("WZ_LIMIT_DATAGRAM_FRAGMENT_GAP_US").is_none() {
+            assert_eq!(crate::caps::DATAGRAM_FRAGMENT_GAP_US, 0);
+        }
+    }
+
+    /// An open whose policy is on is admitted when its limits state both numbers, and refused by
+    /// the name of the first it left at 0 otherwise. Turned red by an admission that lets a
+    /// session pace on a number nobody stated (`admit`'s two checks), or names the other limit.
+    #[test]
+    fn an_open_under_the_policy_is_refused_by_the_name_of_a_number_it_left_unstated() {
+        use crate::policy::DatagramFragmentPacing;
+        let Some(on) = policy_under(DatagramFragmentPacing::On) else {
+            return;
+        };
+        let Some(stated) = limits_stating(3, 700) else {
+            return;
+        };
+        assert_eq!(admit(&on, &stated), Ok(()), "CONTROL: both stated");
+        let no_burst = limits_stating(0, 700).expect("the domain that held 3 holds 0");
+        assert_eq!(admit(&on, &no_burst), Err(PacingUnstated::Burst));
+        assert_eq!(PacingUnstated::Burst.limit(), "DATAGRAM_FRAGMENT_BURST");
+        let no_gap = limits_stating(3, 0).expect("the domain that held 700 holds 0");
+        assert_eq!(admit(&on, &no_gap), Err(PacingUnstated::Gap));
+        assert_eq!(PacingUnstated::Gap.limit(), "DATAGRAM_FRAGMENT_GAP_US");
+        let neither = limits_stating(0, 0).expect("both domains hold 0");
+        assert_eq!(admit(&on, &neither), Err(PacingUnstated::Burst));
+        let said = std::format!("{}", PacingUnstated::Gap);
+        assert!(said.contains("DATAGRAM_FRAGMENT_GAP_US"), "{said}");
+    }
+
+    /// With the policy off, upstream's behaviour, an open reads neither number: one that states
+    /// none is admitted. Turned red by an admission that asks for the numbers whatever the policy.
+    #[test]
+    fn an_open_with_the_policy_off_reads_neither_number() {
+        use crate::policy::DatagramFragmentPacing;
+        let Some(off) = policy_under(DatagramFragmentPacing::Off) else {
+            return;
+        };
+        let neither = limits_stating(0, 0).unwrap_or_else(crate::limits::SessionLimits::defaults);
+        assert_eq!(admit(&off, &neither), Ok(()));
+    }
+
+    /// The pacer of a session's limits paces by the two numbers they state: the first fragment
+    /// past the burst waits the gap.
+    #[test]
+    fn the_pacer_of_a_sessions_limits_holds_the_two_numbers_they_state() {
+        let Some(limits) = limits_stating(2, 300) else {
+            return;
+        };
+        let mut pacer = FragmentPacer::of_limits(&limits);
+        assert_eq!(pacer, FragmentPacer::new(2, 300));
+        let run = [&FRAGMENT[..]; 3];
+        assert_eq!(waits(&mut pacer, &run, 0), [0, 0, 300]);
     }
 }

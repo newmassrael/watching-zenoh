@@ -197,11 +197,15 @@ impl Config {
     /// Judged at once against the build: a profile it does not have, or one that states a value
     /// the build leaves out of a domain, is refused and changes nothing.
     pub fn state_profile(&mut self, profile: &str) -> ZResult<()> {
-        judge_alone(wz_session_core::policy_document::Overrides {
+        use wz_session_core::policy_document::{profile_named, Origin, Overrides};
+
+        let profile =
+            profile_named(profile, Origin::Api).map_err(|refusal| zerror!("{refusal}"))?;
+        judge_alone(Overrides {
             profile: Some(profile),
-            ..wz_session_core::policy_document::Overrides::default()
+            ..Overrides::default()
         })?;
-        self.1.profile = Some(profile.to_owned());
+        self.1.profile = Some(profile);
         Ok(())
     }
 }
@@ -352,7 +356,8 @@ pub(crate) struct ExtStatements {
     /// Each top-level `zext` member of the document other than a `null`, which states nothing.
     member: Vec<Stated>,
     /// The profile the open's caller names.
-    profile: Option<String>,
+    #[cfg(wz_engine)]
+    profile: Option<&'static wz_session_core::policy_document::Profile>,
     /// The policies the open's caller states, by the build's table.
     #[cfg(wz_engine)]
     policies: wz_session_core::policy_document::PolicySet,
@@ -457,7 +462,7 @@ impl ExtStatements {
 
         let tree = self.tree();
         let overrides = Overrides {
-            profile: self.profile.as_deref(),
+            profile: self.profile,
             statements: LayerStated::Set(&self.policies),
             ..Overrides::default()
         };

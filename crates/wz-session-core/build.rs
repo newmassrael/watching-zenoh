@@ -409,16 +409,17 @@ fn main() {
     build_profiles();
 }
 
-/// The profiles the build declares (`src/profile_table.rs`): the `[[profile]]` rows of the file
+/// The profiles the build declares (`src/profile_table.rs`): the `[[profile]]` rows of what
 /// `WZ_SESSION_PROFILES_FILE` names, written as Rust into `build_profiles.rs` of the output
-/// directory, or none where it names no file. A relative path is read from this crate's directory,
-/// as `WZ_STATIC_KEY_IDS` is. The cfg `wz_profile_limits` says a row states a limit, which a
-/// resolution then reads as a layer of its own, `wz_profile_when_built` that a row states a policy
-/// for a build that has it, whose statements this build leaves out a profile reads back, and
-/// `wz_build_profiles` that a file was named,
-/// whose path is handed to the crate as `WZ_SESSION_PROFILES_PATH`, which its test of the rows
-/// reads them back from. A file that cannot be read, or a row that is none, stops the build with
-/// the line it is on.
+/// directory, or none where it names nothing. It names a file, or a directory whose files of
+/// profiles are each file in it whose name ends in `.toml`, read in the byte order of their names
+/// (`profile_rows::profile_files`), so a package hands the build its profiles in as many files as
+/// it keeps them in. A relative path is read from this crate's directory, as `WZ_STATIC_KEY_IDS`
+/// is. The cfg `wz_profile_limits` says a row states a limit, which a resolution then reads as a
+/// layer of its own, `wz_profile_when_built` that a row states a policy for a build that has it,
+/// whose statements this build leaves out a profile reads back, and `wz_build_profiles` that
+/// something was named. A file that cannot be read, a row that is none, a profile two files
+/// declare and a directory with no file of profiles stop the build, naming the file and the line.
 fn build_profiles() {
     println!("cargo:rerun-if-changed=src/profile_rows.rs");
     println!("cargo:rerun-if-env-changed=WZ_SESSION_PROFILES_FILE");
@@ -434,32 +435,77 @@ fn build_profiles() {
                 std::env::var_os("CARGO_MANIFEST_DIR").unwrap_or_default(),
             );
             // `join` keeps an absolute path as it is.
-            let file = crate_dir.join(named);
-            println!("cargo:rerun-if-changed={}", file.display());
-            let source = file.display().to_string();
-            let read = std::fs::read_to_string(&file).unwrap_or_else(|error| {
-                panic!("WZ_SESSION_PROFILES_FILE names {source}, which cannot be read: {error}")
-            });
-            let rows = profile_rows::read(&read)
-                .unwrap_or_else(|why| panic!("the profiles of {source} are refused: {why}"));
+            let named = crate_dir.join(named);
+            // Cargo looks at every file under a directory it is told of, so a file of profiles
+            // added to one builds again.
+            println!("cargo:rerun-if-changed={}", named.display());
+            let files: Vec<profile_rows::File> = profile_paths(&named)
+                .iter()
+                .map(|path| {
+                    let source = path.display().to_string();
+                    let read = std::fs::read_to_string(path).unwrap_or_else(|error| {
+                        panic!("WZ_SESSION_PROFILES_FILE names {source}, which cannot be read: {error}")
+                    });
+                    let rows = profile_rows::read(&read)
+                        .unwrap_or_else(|why| panic!("the profiles of {source} are refused: {why}"));
+                    profile_rows::File { source, rows }
+                })
+                .collect();
             let most = match std::env::var("CARGO_CFG_TARGET_POINTER_WIDTH").as_deref() {
                 Ok("16") => u64::from(u16::MAX),
                 Ok("32") => u64::from(u32::MAX),
                 _ => u64::MAX,
             };
-            let text = profile_rows::emit(&rows, &source, most)
-                .unwrap_or_else(|why| panic!("the profiles of {source} are refused: {why}"));
+            let text = profile_rows::emit(&files, most).unwrap_or_else(|why| {
+                panic!("the profiles of {} are refused: {why}", named.display())
+            });
             println!("cargo:rustc-cfg=wz_build_profiles");
-            if rows.iter().any(|row| !row.limits.is_empty()) {
+            let mut rows = files.iter().flat_map(|file| &file.rows);
+            if rows.clone().any(|row| !row.limits.is_empty()) {
                 println!("cargo:rustc-cfg=wz_profile_limits");
             }
-            if rows.iter().any(|row| !row.when_built.is_empty()) {
+            if rows.any(|row| !row.when_built.is_empty()) {
                 println!("cargo:rustc-cfg=wz_profile_when_built");
             }
-            println!("cargo:rustc-env=WZ_SESSION_PROFILES_PATH={source}");
             text
         }
     };
     std::fs::write(&written, text)
         .unwrap_or_else(|error| panic!("{} cannot be written: {error}", written.display()));
+}
+
+/// The files of profiles `named` holds: itself where it is no directory, and otherwise each
+/// file in it whose name ends in `.toml`, in the byte order of the names. A directory that holds
+/// none stops the build, as does a file of it whose name is no UTF-8 and ends in `.toml`.
+fn profile_paths(named: &std::path::Path) -> Vec<std::path::PathBuf> {
+    if !named.is_dir() {
+        return vec![named.to_path_buf()];
+    }
+    let place = named.display();
+    let entries = std::fs::read_dir(named).unwrap_or_else(|error| {
+        panic!("WZ_SESSION_PROFILES_FILE names {place}, which cannot be read: {error}")
+    });
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry.unwrap_or_else(|error| {
+            panic!("WZ_SESSION_PROFILES_FILE names {place}, which cannot be read: {error}")
+        });
+        // A link to a file is a file of the directory, as the reader of the file follows it.
+        if !entry.path().is_file() {
+            continue;
+        }
+        match entry.file_name().into_string() {
+            Ok(name) => names.push(name),
+            Err(name) => assert!(
+                !name.to_string_lossy().ends_with(".toml"),
+                "{place} holds {name:?}, a file of profiles whose name is no UTF-8"
+            ),
+        }
+    }
+    let names = profile_rows::profile_files(names);
+    assert!(
+        !names.is_empty(),
+        "WZ_SESSION_PROFILES_FILE names {place}, a directory that holds no `.toml` file of profiles"
+    );
+    names.iter().map(|name| named.join(name)).collect()
 }
