@@ -4091,7 +4091,9 @@ fn a_put_whose_faces_stream_ended_under_it_is_reported_aborted_on_that_face_alon
                 Some((LinkOutcome::Sent, vec![])),
                 Some((LinkOutcome::Sent, vec![])),
             ),
-            "CONTROL: seed {seed:#x}: both links up"
+            "CONTROL: seed {seed:#x}: both links up, the put {answered:?}, {} faces up: {:?}",
+            listener.faces_up(),
+            whole.entries()
         );
         sim.end_stream_at(cut);
         for put_of in ["ended within its call", "refused at the closed gate"] {
