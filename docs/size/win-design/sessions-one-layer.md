@@ -30,7 +30,7 @@ or under zenoh-pico's same job.** Every job that is far over is a job wz writes 
 | PUT | 15,276 | 593 | 25.8 | engine `put_on_faces`, `decide_put` over core `send_place::push_within`, `chain_from` |
 | OPEN | 9,522 | 4,718 | 2.0 | engine `assemble`, `lend_session` over core places |
 | DELIVER | 7,232 | 3,696 | 2.0 | engine `call_pinned`, `pin_walk` over core `*::in_place`, `row_callback` |
-| CONN | 5,535 | 848 | 6.5 | engine `tell_faces` over core `face_plane` (WS-1 landed its hub) |
+| CONN | 5,535 | 848 | 6.5 | engine `tell_faces` over core `face_plane` (WS-1, on its branch, deletes the hub) |
 | REMOTE | 5,264 | 1,650 | 3.2 | engine `DirectSink::declare` over core `dispatch_declare_record`, `resolve_rows` |
 | ADV, SCOUT, TEXT, REST | 14,191 | 4,680 | 3.0 | doors and host beside the job (WS-2, WS-3, WS-4) |
 
