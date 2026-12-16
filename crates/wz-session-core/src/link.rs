@@ -3710,8 +3710,9 @@ pub enum LostCause {
     /// as for a read that failed.
     Unreadable,
     /// The stack that carries the link said why it went: a transport the program supplies, which
-    /// names the kind and its own number (`zext_transport_failed`). The statement ends the link
-    /// on that stack, which takes no more bytes over it.
+    /// names the kind and its own number (`zext_transport_failed`), or which says the link closed
+    /// or a send on it failed, told with the kind of the event. The statement ends the link on that
+    /// stack, which takes no more bytes over it.
     Stated(LinkCause),
 }
 
