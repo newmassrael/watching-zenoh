@@ -3701,4 +3701,46 @@ config WZ_POLICY_LEASE_EXPIRY_ALLOWS_ONCE_A_LEASE
 	  Whether `once-a-lease` is allowed beside the chosen value. Nothing after the build
 	  selects this policy, so only the chosen value is allowed unless this is set here.
 
+choice WZ_POLICY_KNOWN_PEER_MISMATCH
+	prompt "known-peer-mismatch"
+	default WZ_POLICY_KNOWN_PEER_MISMATCH_FORGET_PEER
+	help
+	  What a group does when a member it admitted sends a JOIN whose terms it can no
+	  longer read it by: which terms those are is the group's JOIN rule. `end-transport`
+	  is zenoh's: the group's session ends, its members are released and its link is
+	  closed, and nothing joins the group again. `forget-peer` is zenoh-pico's: the
+	  member is let go, its departure told, and the group runs on; the member's next
+	  JOIN admits it again under the terms it then states. Under zenoh's rule a
+	  member's JOIN of another batch size is heard either way, as zenoh reads a
+	  member's batch size only at its admission.
+	  The library is built with one value, which no session or document chooses.
+	  Upstream: Ends the whole group transport when a member's JOIN states another
+	  version, zid, role, resolution, lease or offer of conduits than the one that
+	  admitted it: the JOIN's read fails (`io/zenoh-transport/src/multicast/rx.rs` @
+	  `bail!("{}", e);`), and the link's reader that sees the failure deletes its
+	  transport (`io/zenoh-transport/src/multicast/link.rs` @
+	  `zenoh_runtime::ZRuntime::Net.spawn(async move { c_transport.delete().await });`).
+
+config WZ_POLICY_KNOWN_PEER_MISMATCH_END_TRANSPORT
+	bool "end-transport"
+
+config WZ_POLICY_KNOWN_PEER_MISMATCH_FORGET_PEER
+	bool "forget-peer"
+
+endchoice
+
+config WZ_POLICY_KNOWN_PEER_MISMATCH_ALLOWS_END_TRANSPORT
+	bool "known-peer-mismatch allows end-transport" if !WZ_POLICY_KNOWN_PEER_MISMATCH_END_TRANSPORT
+	default y if WZ_POLICY_KNOWN_PEER_MISMATCH_END_TRANSPORT
+	help
+	  Whether `end-transport` is allowed beside the chosen value. Nothing after the build
+	  selects this policy, so only the chosen value is allowed unless this is set here.
+
+config WZ_POLICY_KNOWN_PEER_MISMATCH_ALLOWS_FORGET_PEER
+	bool "known-peer-mismatch allows forget-peer" if !WZ_POLICY_KNOWN_PEER_MISMATCH_FORGET_PEER
+	default y if WZ_POLICY_KNOWN_PEER_MISMATCH_FORGET_PEER
+	help
+	  Whether `forget-peer` is allowed beside the chosen value. Nothing after the build
+	  selects this policy, so only the chosen value is allowed unless this is set here.
+
 endmenu

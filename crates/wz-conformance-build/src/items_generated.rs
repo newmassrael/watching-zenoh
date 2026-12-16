@@ -1246,6 +1246,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         &["after-last-receipt", "once-a-lease"],
         "once-a-lease",
     ),
+    (
+        "known-peer-mismatch",
+        "WZ_POLICY_KNOWN_PEER_MISMATCH",
+        &["end-transport", "forget-peer"],
+        "forget-peer",
+    ),
 ];
 
 /// Each policy that turns on what a capability's code carries: its environment name and the
@@ -1383,6 +1389,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ),
     ("WZ_POLICY_LEASE_EXPIRY", "zenoh-c", "after-last-receipt"),
     ("WZ_POLICY_LEASE_EXPIRY", "zenoh", "after-last-receipt"),
+    ("WZ_POLICY_KNOWN_PEER_MISMATCH", "zenoh-c", "end-transport"),
+    ("WZ_POLICY_KNOWN_PEER_MISMATCH", "zenoh", "end-transport"),
 ];
 
 /// The variable that forces the rule an allowance the build does not state follows.

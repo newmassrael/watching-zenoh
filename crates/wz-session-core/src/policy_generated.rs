@@ -2048,6 +2048,53 @@ impl Default for LeaseExpiry {
     }
 }
 
+/// `known-peer-mismatch`: What a group does when a member it admitted sends a JOIN whose
+/// terms it can no longer read it by: which terms those are is the group's JOIN rule.
+/// `end-transport` is zenoh's: the group's session ends, its members are released and its
+/// link is closed, and nothing joins the group again. `forget-peer` is zenoh-pico's: the
+/// member is let go, its departure told, and the group runs on; the member's next JOIN
+/// admits it again under the terms it then states. Under zenoh's rule a member's JOIN of
+/// another batch size is heard either way, as zenoh reads a member's batch size only at its
+/// admission. The library is built with one value, which no session or document chooses.
+/// Upstream: Ends the whole group transport when a member's JOIN states another version,
+/// zid, role, resolution, lease or offer of conduits than the one that admitted it: the
+/// JOIN's read fails (`io/zenoh-transport/src/multicast/rx.rs` @ `bail!("{}", e);`), and
+/// the link's reader that sees the failure deletes its transport
+/// (`io/zenoh-transport/src/multicast/link.rs` @
+/// `zenoh_runtime::ZRuntime::Net.spawn(async move { c_transport.delete().await });`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KnownPeerMismatch {
+    /// `end-transport`.
+    EndTransport,
+    /// `forget-peer`.
+    ForgetPeer,
+}
+
+impl KnownPeerMismatch {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::EndTransport => "end-transport",
+            Self::ForgetPeer => "forget-peer",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["end-transport", "forget-peer"];
+    const ALL: [Self; 2] = [Self::EndTransport, Self::ForgetPeer];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_KNOWN_PEER_MISMATCH");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::ForgetPeer)
+    }
+}
+
+impl Default for KnownPeerMismatch {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// An upstream implementation an ABI stands in for: the sessions that ABI opens start from
 /// that implementation's own behaviour ([`SessionPolicy::of_original`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2162,6 +2209,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ),
     ("lease-expiry", Original::ZenohC, "after-last-receipt"),
     ("lease-expiry", Original::Zenoh, "after-last-receipt"),
+    ("known-peer-mismatch", Original::ZenohC, "end-transport"),
+    ("known-peer-mismatch", Original::Zenoh, "end-transport"),
 ];
 
 /// The value `original`'s own build gives the policy named `policy` where it is not the
@@ -2614,6 +2663,14 @@ pub struct SessionPolicy {
     /// expires the link (`io/zenoh-transport/src/unicast/universal/link.rs` @
     /// `bail!("{link}: expired after {} milliseconds", lease_tracker.timeout().as_millis());`).
     lease_expiry: LeaseExpiryBound,
+    /// `known-peer-mismatch`. Upstream: Ends the whole group transport when a member's JOIN
+    /// states another version, zid, role, resolution, lease or offer of conduits than the
+    /// one that admitted it: the JOIN's read fails
+    /// (`io/zenoh-transport/src/multicast/rx.rs` @ `bail!("{}", e);`), and the link's
+    /// reader that sees the failure deletes its transport
+    /// (`io/zenoh-transport/src/multicast/link.rs` @
+    /// `zenoh_runtime::ZRuntime::Net.spawn(async move { c_transport.delete().await });`).
+    known_peer_mismatch: KnownPeerMismatchBound,
 }
 
 impl SessionPolicy {
@@ -2712,6 +2769,7 @@ impl SessionPolicy {
             establishment_failure: Bound::build_default(),
             link_activation: Bound::build_default(),
             lease_expiry: Bound::build_default(),
+            known_peer_mismatch: Bound::build_default(),
         }
     }
 
@@ -2764,6 +2822,7 @@ impl SessionPolicy {
             link_refusal: Bound::inside(LinkRefusal::of_original(original)),
             establishment_failure: Bound::inside(EstablishmentFailure::of_original(original)),
             lease_expiry: Bound::inside(LeaseExpiry::of_original(original)),
+            known_peer_mismatch: Bound::inside(KnownPeerMismatch::of_original(original)),
             ..Self::from_build()
         }
     }
@@ -4030,6 +4089,20 @@ impl SessionPolicy {
         value: LeaseExpiry,
     ) -> Result<(), OutsideDomain<LeaseExpiry>> {
         self.lease_expiry = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `known-peer-mismatch` as this snapshot holds it.
+    pub const fn known_peer_mismatch(&self) -> KnownPeerMismatch {
+        self.known_peer_mismatch.get()
+    }
+
+    /// Selects `known-peer-mismatch`, when the build's domain holds `value`.
+    pub fn select_known_peer_mismatch(
+        &mut self,
+        value: KnownPeerMismatch,
+    ) -> Result<(), OutsideDomain<KnownPeerMismatch>> {
+        self.known_peer_mismatch = Bound::select(value)?;
         Ok(())
     }
 }
@@ -13835,6 +13908,123 @@ impl PolicyField for LeaseExpiry {
     }
 }
 
+/// How `known-peer-mismatch` is held: in no byte when its domain is one value.
+type KnownPeerMismatchBound = Bound<KnownPeerMismatch, { KnownPeerMismatch::HELD }>;
+
+impl PolicyValue for KnownPeerMismatch {
+    const POLICY: &'static str = "known-peer-mismatch";
+    const ALL: &'static [Self] = &[Self::EndTransport, Self::ForgetPeer];
+    const IDS: &'static [&'static str] = &["end-transport", "forget-peer"];
+    const NAMES: &'static str = "known-peer-mismatch\0end-transport\0forget-peer";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_KNOWN_PEER_MISMATCH_ALLOWS_END_TRANSPORT"),
+            option_env!("WZ_POLICY_KNOWN_PEER_MISMATCH_ALLOWS_FORGET_PEER"),
+        ],
+        Self::DEFAULT as usize,
+        BUILD_DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_KNOWN_PEER_MISMATCH_ALLOWS_END_TRANSPORT"),
+        Self::EndTransport as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_KNOWN_PEER_MISMATCH_ALLOWS_END_TRANSPORT"),
+        Self::EndTransport as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(_) if !Self::STATED => Self::unstated(),
+        Some(value) => value,
+        None => Self::ForgetPeer,
+    };
+    const SCOPE: Scope = Scope::Link;
+    const BINDING: Binding = Binding::Build;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl KnownPeerMismatch {
+    /// Whether the build's environment states `known-peer-mismatch` (`WZ_POLICY_KNOWN_PEER_MISMATCH`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_KNOWN_PEER_MISMATCH").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::EndTransport,
+            Original::Zenoh => Self::EndTransport,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_KNOWN_PEER_MISMATCH_ALLOWS_END_TRANSPORT"),
+            Original::Zenoh => option_env!("WZ_POLICY_KNOWN_PEER_MISMATCH_ALLOWS_END_TRANSPORT"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+
+    /// The value the build runs where its environment states no value of the policy: the own
+    /// value of the original whose ABI it serves alone (`SERVED_ALONE`), where it states
+    /// nothing of that value's allowance, as a policy only the build decides is built at one
+    /// value; else the declared default.
+    const fn unstated() -> Self {
+        let Some(original) = SERVED_ALONE else {
+            return Self::ForgetPeer;
+        };
+        let own = match original {
+            Original::ZenohC => Self::EndTransport,
+            Original::Zenoh => Self::EndTransport,
+            _ => Self::ForgetPeer,
+        };
+        if Self::own_allowance_stated(original) {
+            Self::ForgetPeer
+        } else {
+            own
+        }
+    }
+}
+
+const _: () = assert!(
+    KnownPeerMismatch::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<KnownPeerMismatch>(KnownPeerMismatch::DEFAULT as usize),
+    "the default of known-peer-mismatch is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for KnownPeerMismatch {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::KnownPeerMismatch);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_known_peer_mismatch(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.known_peer_mismatch.get()
+    }
+}
+
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
 const CARRIED: [bool; 35] = [
@@ -14019,6 +14209,7 @@ pub enum SnapshotField {
     EstablishmentFailure,
     LinkActivation,
     LeaseExpiry,
+    KnownPeerMismatch,
 }
 
 impl SnapshotField {
@@ -14151,6 +14342,7 @@ impl SnapshotField {
             Self::EstablishmentFailure => EstablishmentFailure::NAMES,
             Self::LinkActivation => LinkActivation::NAMES,
             Self::LeaseExpiry => LeaseExpiry::NAMES,
+            Self::KnownPeerMismatch => KnownPeerMismatch::NAMES,
         }
     }
 
@@ -14292,6 +14484,7 @@ impl SnapshotField {
             Self::EstablishmentFailure => select_at::<EstablishmentFailure>(policy, index),
             Self::LinkActivation => select_at::<LinkActivation>(policy, index),
             Self::LeaseExpiry => select_at::<LeaseExpiry>(policy, index),
+            Self::KnownPeerMismatch => select_at::<KnownPeerMismatch>(policy, index),
         }
     }
 
@@ -14424,13 +14617,14 @@ impl SnapshotField {
             Self::EstablishmentFailure => held_at::<EstablishmentFailure>(policy),
             Self::LinkActivation => held_at::<LinkActivation>(policy),
             Self::LeaseExpiry => held_at::<LeaseExpiry>(policy),
+            Self::KnownPeerMismatch => held_at::<KnownPeerMismatch>(policy),
         }
     }
 }
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 56 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 57 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -14561,6 +14755,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<EstablishmentFailure>(),
     PolicyEntry::of::<LinkActivation>(),
     PolicyEntry::of::<LeaseExpiry>(),
+    PolicyEntry::of::<KnownPeerMismatch>(),
 ];
 
 /// The names of every policy a profile or a document may state, whether or not the build
@@ -15078,7 +15273,7 @@ pub const DECLARED_PROFILES: [Profile; 3] =
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 91] = [
+const OWN_ZENOH_PICO: [OwnValue; 92] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -15530,6 +15725,11 @@ const OWN_ZENOH_PICO: [OwnValue; 91] = [
         "once-a-lease",
         <LeaseExpiry as PolicyValue>::DEFAULT as usize,
     ),
+    OwnValue::new(
+        "known-peer-mismatch",
+        "forget-peer",
+        <KnownPeerMismatch as PolicyValue>::DEFAULT as usize,
+    ),
 ];
 
 /// The profile `zenoh-pico`: every policy a document may state at `zenoh-pico`'s own value,
@@ -15631,7 +15831,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 91] = [
+const OWN_ZENOH_C: [OwnValue; 92] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -16082,6 +16282,11 @@ const OWN_ZENOH_C: [OwnValue; 91] = [
         "lease-expiry",
         "after-last-receipt",
         <LeaseExpiry as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "known-peer-mismatch",
+        "end-transport",
+        <KnownPeerMismatch as PolicyValue>::DEFAULT as usize,
     ),
 ];
 
@@ -16184,7 +16389,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 91] = [
+const OWN_ZENOH: [OwnValue; 92] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -16635,6 +16840,11 @@ const OWN_ZENOH: [OwnValue; 91] = [
         "lease-expiry",
         "after-last-receipt",
         <LeaseExpiry as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "known-peer-mismatch",
+        "end-transport",
+        <KnownPeerMismatch as PolicyValue>::DEFAULT as usize,
     ),
 ];
 
