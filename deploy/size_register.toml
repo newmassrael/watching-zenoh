@@ -692,7 +692,7 @@ families = ["codec"]
 # pico-peer-coop by the same reading: its record walk, lend_next 420 and lend_slot 182 and the
 # read_* heads at f4a5cf0e13, is pull::lend_view 5,435 B at 59a1f16e3d, the walk this step reads.
 cases = ["pico-api-coop-nostd", "pico-peer-coop"]
-owner = "sz-codec-1210"
+owner = "ax-form-1216"
 estimate = [0, 700]
 after = ["codec-C6"]
 
@@ -2238,9 +2238,69 @@ section = "4.2"
 status = "not-started"
 families = ["query", "codec"]
 cases = ["pico-api-coop-nostd"]
-owner = "sz-codec-1210"
+owner = "ax-form-1216"
 estimate = [2000, 4000]
 after = ["codec-C6"]
+
+[[step]]
+id = "AX-5"
+title = "the writer reads the session's record: no parts tree"
+design = "docs/size/steps/codec-one-form.md"
+section = "2"
+status = "not-started"
+families = ["codec"]
+cases = ["pico-api-coop-nostd"]
+owner = "ax-form-1216"
+estimate = [2000, 4000]
+after = ["AX-2b"]
+
+[[step]]
+id = "AX-6"
+title = "the codec's record the one record of the receive: one hand"
+design = "docs/size/steps/codec-one-form.md"
+section = "3"
+status = "not-started"
+families = ["codec", "inbound"]
+cases = ["pico-api-coop-nostd"]
+owner = "ax-form-1216"
+estimate = [2000, 4000]
+after = ["codec-C8"]
+
+[[step]]
+id = "AX-7"
+title = "a reply's body a publication's body: the reply a publication with a rid"
+design = "docs/size/steps/codec-one-form.md"
+section = "4"
+status = "not-started"
+families = ["query", "codec"]
+cases = ["pico-api-coop-nostd"]
+owner = "ax-form-1216"
+estimate = [500, 1200]
+after = ["codec-C6"]
+
+[[step]]
+id = "AX-8"
+title = "a transport message read by its view alone: no second form of its facts"
+design = "docs/size/steps/codec-one-form.md"
+section = "6"
+status = "not-started"
+families = ["codec", "transport"]
+cases = ["pico-api-coop-nostd"]
+owner = "ax-form-1216"
+estimate = [1000, 2000]
+after = ["codec-C8", "codec-C6"]
+
+[[step]]
+id = "AX-9"
+title = "the codec's unread bytes named on the generated walk, and owned"
+design = "docs/size/steps/codec-one-form.md"
+section = "7"
+status = "not-started"
+families = ["codec"]
+cases = ["pico-api-coop-nostd"]
+owner = "ax-form-1216"
+estimate = [0, 4430]
+after = ["codec-C8"]
 
 [[step]]
 id = "AX-3"
@@ -2741,6 +2801,10 @@ about = "a link's close by one path, and the read turn's wait"
 [[document]]
 path = "docs/size/steps/codec-parity.md"
 about = "Codec parity: the codec job at zenoh-pico's bytes"
+
+[[document]]
+path = "docs/size/steps/codec-one-form.md"
+about = "one form a message: the writer reads the record, the reader hands the record, a reply is a publication"
 
 [[document]]
 path = "docs/size/steps/face-site-lends.md"
