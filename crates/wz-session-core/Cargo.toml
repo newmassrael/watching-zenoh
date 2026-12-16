@@ -1023,6 +1023,11 @@ link-settings = ["alloc", "codec-open-body"]
 # for its first link, and the keep-alives a group sends in a lease. Without it a statement has none
 # of them and each is the session's.
 link-times = ["link-settings"]
+# The two buffers of a stream socket (`so_sndbuf`, `so_rcvbuf`) as keys of an endpoint's
+# `#config` the reading of a link takes (`locator_grammar`'s table of keys): an engine that sizes
+# its stream sockets by them turns it on (`wz-runtime-coop`'s `stream-socket-buffers`). Without it
+# the two are keys no link of the build reads, and no byte of the image names them.
+stream-socket-buffers = []
 # SHA-256 compiled small: `sha2`'s rolled software compression (`force-soft-compact`) in place of
 # its unrolled one and of the SHA-NI form it picks at run time. What hashes here is the acceptor's
 # cookie MAC (`signing_key`), a few compressions a handshake and none on a frame after it, so the

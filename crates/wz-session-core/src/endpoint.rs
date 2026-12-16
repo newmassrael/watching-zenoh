@@ -467,6 +467,17 @@ mod tests {
     /// they came, passes over an empty pair, or reads a pair past the first unknown key.
     #[test]
     fn a_link_reads_its_keys_up_to_the_first_it_does_not_know() {
+        // The keys of a `reth/` and a `serial/` link are read where the build has the link.
+        let reth = if LinkKey::Ethtype.read_by_the_build() {
+            "reth/eth0#ethtype=8;whitelist=a"
+        } else {
+            "reth/eth0"
+        };
+        let serial = if LinkKey::Baudrate.read_by_the_build() {
+            "serial/s#baudrate=9600"
+        } else {
+            "serial/s"
+        };
         for (written, expected) in [
             ("udp/a:1#tout=5;iface=lo", "udp/a:1#iface=lo;tout=5"),
             ("udp/a:1#tout=5;tout=6", "udp/a:1#tout=6"),
@@ -476,16 +487,10 @@ mod tests {
             ("udp/a:1?rel=1#join=x", "udp/a:1#join=x"),
             ("tcp/a:1#iface=lo;tout=5", "tcp/a:1"),
             ("tcp/a:1", "tcp/a:1"),
-            (
-                "reth/eth0#whitelist=a;ethtype=8",
-                "reth/eth0#ethtype=8;whitelist=a",
-            ),
+            ("reth/eth0#whitelist=a;ethtype=8", reth),
             ("ws/a:1#tout=5", "ws/a:1#tout=5"),
             ("ws/a:1#path=x;tout=5", "ws/a:1"),
-            (
-                "serial/s#baudrate=9600;exclusive=false",
-                "serial/s#baudrate=9600",
-            ),
+            ("serial/s#baudrate=9600;exclusive=false", serial),
         ] {
             assert_eq!(kept(written), expected, "{written}");
         }
@@ -789,6 +794,7 @@ mod tests {
     /// the first key the link does not know, and written back in the order of its link's mapping.
     /// Turned red by a key of the list left out.
     #[test]
+    #[cfg(feature = "carries-tls-material-at-link")]
     fn a_tls_config_is_read_with_picos_tls_keys() {
         let text = "tls/127.0.0.1:7447#enable_mtls=1;root_ca_certificate_base64=AA;verify_name_on_connect=0;iface=lo;listen_certificate=x";
         let read = pico_read(text);

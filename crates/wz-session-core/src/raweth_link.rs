@@ -1199,7 +1199,8 @@ mod tests {
     #[test]
     fn an_endpoint_past_the_bound_is_refused_by_it() {
         let fill = |len: usize| {
-            let mut text = String::from("reth/01:02:03:04:05:06#x=");
+            // A key the link reads, so a reading of either rule reads the whole text.
+            let mut text = String::from("reth/01:02:03:04:05:06#iface=");
             while text.len() < len {
                 text.push('e');
             }

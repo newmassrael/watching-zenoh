@@ -830,18 +830,18 @@ pub enum LinkKey {
 }
 
 impl LinkKey {
-    /// Every row, in the order a key is looked up, with whether the build reads it: a key of
-    /// zenoh-pico's links (`tout`, `iface`, `join`, zenoh-pico's `tcp.h` and `udp.h`) in every
-    /// build; one only zenoh's links read where the build's `endpoint-pair-rule` may be zenoh's,
-    /// whose reader passes over a key it does not read; and one a capability of the build reads
-    /// where that capability is built. A row the build does not read is not in its table
-    /// ([`Self::TABLE`]), so no byte of the image names it, and a span's pair of it is a key no
-    /// link reads.
+    /// Every row, in the order a key is looked up, with whether the build reads it: the keys of
+    /// zenoh-pico's `tcp/` and `udp/` links in every build (`tout`, `iface`, `join`:
+    /// `vendor/zenoh-pico/include/zenoh-pico/link/config/tcp.h` @ `#define TCP_CONFIG_TOUT_KEY`,
+    /// `vendor/zenoh-pico/include/zenoh-pico/link/config/udp.h` @ `#define UDP_CONFIG_JOIN_KEY`),
+    /// and every other key where a capability of the build that reads it is built. A row the
+    /// build does not read is not in its table ([`Self::TABLE`]), so no byte of the image names
+    /// it, and a span's pair of it is a key no link of the build reads.
     const DECLARED: [(Self, bool); 34] = [
         (Self::Tout, true),
         (Self::Iface, true),
-        (Self::SoSndbuf, ZENOH_RULE),
-        (Self::SoRcvbuf, ZENOH_RULE),
+        (Self::SoSndbuf, cfg!(feature = "stream-socket-buffers")),
+        (Self::SoRcvbuf, cfg!(feature = "stream-socket-buffers")),
         (Self::BatchSize, cfg!(feature = "link-settings")),
         (Self::Batching, cfg!(feature = "link-settings")),
         (Self::Join, true),
@@ -873,8 +873,8 @@ impl LinkKey {
         (Self::ConnectCertificateBase64, TLS_KEYS),
         (Self::VerifyNameOnConnect, TLS_KEYS),
         (Self::Baudrate, SERIAL_KEYS),
-        (Self::Exclusive, SERIAL_KEYS && ZENOH_RULE),
-        (Self::ReleaseOnClose, SERIAL_KEYS && ZENOH_RULE),
+        (Self::Exclusive, SERIAL_KEYS),
+        (Self::ReleaseOnClose, SERIAL_KEYS),
         (Self::Ethtype, RAWETH_KEYS),
         (Self::Mapping, RAWETH_KEYS),
         (Self::Whitelist, RAWETH_KEYS),
@@ -932,6 +932,11 @@ impl LinkKey {
             at = at.wrapping_add(1);
         }
         None
+    }
+
+    /// Whether a link of the build reads the key ([`Self::DECLARED`]).
+    pub const fn read_by_the_build(self) -> bool {
+        Self::slot(self).is_some()
     }
 
     /// The key as a span names it, read off the build's table: the name a reading writes back. A
@@ -1160,13 +1165,16 @@ const ZENOH_RULE: bool =
         .contains_index(crate::policy::EndpointPairRule::Zenoh as usize);
 
 /// Whether a group's `ttl`, `bind` and `dscp` are read: by the build's group sockets
-/// (`multicast-locator-keys`), or to be refused by name under zenoh's rule, whose link reads them.
+/// (`multicast-locator-keys`), or, where the build's `endpoint-pair-rule` may be zenoh's, to be
+/// refused by name, as zenoh's reader reads past a key it does not know and would drop them
+/// unrefused.
 const GROUP_KEYS: bool = cfg!(feature = "multicast-locator-keys") || ZENOH_RULE;
 
 /// Whether the build has a link made of a `tls/` endpoint's material.
 const TLS_KEYS: bool = cfg!(feature = "carries-tls-material-at-link");
 
-/// Whether the build has a `serial/` link.
+/// Whether the build has a `serial/` link. A build without one reads no key of a `serial/`
+/// text: it opens no link of it, and what it reads of one is its address.
 const SERIAL_KEYS: bool = cfg!(feature = "transport-link-serial");
 
 /// Whether the build has a `reth/` link.
@@ -1655,6 +1663,7 @@ mod tests {
     /// value, refuses a key it was not asked for as bad, stops at the first pair left or bad, or
     /// reads a key outside its set.
     #[test]
+    #[cfg(all(feature = "link-settings", feature = "stream-socket-buffers"))]
     fn a_links_span_is_read_in_one_walk_of_its_keys() {
         use super::{
             read_link_config, BadStreamBuffer, LinkConfigRead, LinkConfigRow, LinkKey, LinkKeys,
@@ -1728,7 +1737,7 @@ mod tests {
     /// `;`, passes over an empty pair, or accepts a rest with no `=`.
     #[test]
     fn a_span_read_by_zenoh_picos_rule_ends_at_its_first_unknown_key() {
-        use super::{read_link_config, LinkKey, LinkKeys, PairRule, BATCH_KEYS};
+        use super::{read_link_config, LinkKey, LinkKeys, PairRule};
         let group = LinkKeys::NONE
             .with(LinkKey::Iface)
             .with(LinkKey::Tout)
@@ -1758,11 +1767,16 @@ mod tests {
         }
         let with_ttl = pico_ttl("iface=lo;ttl=1;join=x");
         assert_eq!(with_ttl, (Some("1"), Some("x"), false));
-        let last = read_link_config("batch_size=0;batch_size=512", BATCH_KEYS, PairRule::PICO);
-        assert_eq!((last.row.batch, last.bad), (Some(512), None));
-        let first = read_link_config("batch_size=0;batch_size=512", BATCH_KEYS, PairRule::ZENOH);
-        assert_eq!(first.row.batch, None);
-        assert!(first.bad.is_some());
+        #[cfg(feature = "link-settings")]
+        {
+            use super::BATCH_KEYS;
+            let last = read_link_config("batch_size=0;batch_size=512", BATCH_KEYS, PairRule::PICO);
+            assert_eq!((last.row.batch, last.bad), (Some(512), None));
+            let first =
+                read_link_config("batch_size=0;batch_size=512", BATCH_KEYS, PairRule::ZENOH);
+            assert_eq!(first.row.batch, None);
+            assert!(first.bad.is_some());
+        }
         let metadata = |text| {
             let read = read_link_config(text, LinkKeys::NONE, PairRule::PICO);
             (read.left, read.malformed)
@@ -1832,6 +1846,90 @@ mod tests {
         }
     }
 
+    /// Each row of the table a span is walked against is there where the build reads its key, in
+    /// the order the rows are declared, and the build reads the keys of zenoh-pico's `tcp/` and
+    /// `udp/` links whatever else it has. A key the build does not read names nothing: no reading
+    /// writes it back. Turned red by a row laid out that its build does not read, one left out
+    /// that it does, or a key of zenoh-pico's links left out of a build.
+    #[test]
+    fn the_table_of_keys_holds_the_rows_the_build_reads() {
+        use super::LinkKey;
+        let mut table = LinkKey::TABLE.iter();
+        for (key, built) in LinkKey::DECLARED {
+            assert_eq!(key.read_by_the_build(), built, "{}", key.name());
+            if built {
+                let row = table.next().expect("a row for each key the build reads");
+                assert_eq!((row.key, row.name), (key, key.name()));
+                assert_eq!(key.written(), key.name());
+            } else {
+                assert_eq!(key.written(), "", "{}", key.name());
+            }
+        }
+        assert!(
+            table.next().is_none(),
+            "no row past the keys the build reads"
+        );
+        for key in [LinkKey::Tout, LinkKey::Iface, LinkKey::Join] {
+            assert!(key.read_by_the_build(), "{}", key.name());
+        }
+        // A value is read into the row of a link's statement by the readers of its four keys
+        // alone; every other key is read by its link from the words a walk took.
+        for row in LinkKey::TABLE {
+            let read = matches!(
+                row.key,
+                LinkKey::SoSndbuf | LinkKey::SoRcvbuf | LinkKey::BatchSize | LinkKey::Batching
+            );
+            assert_eq!(row.read.is_some(), read, "{}", row.name);
+        }
+    }
+
+    /// A build with none of the capabilities that read keys beyond zenoh-pico's reads the keys of
+    /// pico's `tcp/` and `udp/` links and, where it reads a group's, those alone; a pair of any
+    /// other key is one no link reads, which ends a walk by zenoh-pico's rule and is passed over by
+    /// zenoh's, its value taken by neither. Turned red by a key of a capability the build does not
+    /// have laid out in its table.
+    #[test]
+    #[cfg(not(any(
+        feature = "link-settings",
+        feature = "stream-socket-buffers",
+        feature = "carries-tls-material-at-link",
+        feature = "transport-link-serial",
+        feature = "transport-link-raweth"
+    )))]
+    fn a_build_without_a_links_capabilities_reads_picos_keys_alone() {
+        use super::{read_link_config, LinkKey, LinkKeys, PairRule, BATCH_KEYS, GROUP_KEYS};
+        let group: &[&str] = if GROUP_KEYS {
+            &["ttl", "bind", "dscp"]
+        } else {
+            &[]
+        };
+        assert!(LinkKey::TABLE
+            .iter()
+            .map(|row| row.name)
+            .eq(["tout", "iface", "join"]
+                .into_iter()
+                .chain(group.iter().copied())));
+        let rate_then_tout = LinkKeys::NONE.with(LinkKey::Baudrate).with(LinkKey::Tout);
+        let pico = read_link_config("baudrate=9600;tout=5", rate_then_tout, PairRule::PICO);
+        assert!(pico.left);
+        assert_eq!(pico.taken, 0);
+        assert_eq!(
+            (
+                pico.words.get(LinkKey::Baudrate),
+                pico.words.get(LinkKey::Tout)
+            ),
+            (None, None)
+        );
+        let zenoh = read_link_config(
+            "batch_size=512;tout=5",
+            BATCH_KEYS.with(LinkKey::Tout),
+            PairRule::ZENOH,
+        );
+        assert!(zenoh.left);
+        assert_eq!(zenoh.row.batch, None);
+        assert_eq!(zenoh.words.get(LinkKey::Tout), Some("5"));
+    }
+
     /// The address and config a locator's parts are written as, after `serial/`.
     fn written(read: &SerialLocatorText<'_>) -> FixedText<128> {
         let mut out = FixedText::new();
@@ -1840,6 +1938,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "transport-link-serial")]
     fn a_serial_locator_is_read_without_a_heap_and_written_back_as_it_was() {
         for text in [
             "serial//dev/ttyUSB0#baudrate=115200",
@@ -1855,6 +1954,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "transport-link-serial")]
     fn the_reader_takes_the_address_baudrate_and_options_apart() {
         assert_eq!(
             zenoh_serial("serial//dev/ttyUSB0?prio=1#baudrate=115200;tout=7"),
@@ -1899,6 +1999,8 @@ mod tests {
             zenoh_serial("serial/#baudrate=9600"),
             Err(SerialTextError::EmptyAddress)
         );
+        // A rate is read where the build has a `serial/` link.
+        #[cfg(feature = "transport-link-serial")]
         assert_eq!(
             zenoh_serial("serial//dev/ttyUSB0#baudrate=0"),
             Err(SerialTextError::BadNumber("0"))
@@ -1921,6 +2023,7 @@ mod tests {
     /// `#define SERIAL_CONFIG_BAUDRATE_STR "baudrate"`); a rest with no `=` is malformed. Turned red
     /// by a reader that takes a key's first value or zenoh's options under pico's rule.
     #[test]
+    #[cfg(feature = "transport-link-serial")]
     fn by_picos_rule_a_serial_locator_reads_its_last_rate_up_to_another_key() {
         use super::{LinkKey, LinkKeys, PairRule};
         let pico = |text| {
